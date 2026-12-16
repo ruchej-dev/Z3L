@@ -76,6 +76,60 @@ impl NodeFilter {
     }
 }
 
+/// Where a render material's record comes from in the merged catalog (U178).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MaterialLibrary {
+    /// The built-in standard library compiled into the program.
+    Standard,
+    /// The workshop's own `library.json` beside its settings file.
+    Workspace,
+    /// A connected external library folder.
+    External,
+}
+
+impl MaterialLibrary {
+    /// Every library origin, in the order a refusal and a help text list them.
+    pub const ALL: [Self; 3] = [Self::Standard, Self::Workspace, Self::External];
+
+    /// The word a report prints and a filter takes.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Workspace => "workspace",
+            Self::External => "external",
+        }
+    }
+
+    /// Reads the word back, without case.
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|origin| origin.word().eq_ignore_ascii_case(text))
+    }
+}
+
+/// The filter of the `render_materials` question (U178): a library origin, a name substring and an
+/// exact global id.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RenderMaterialFilter {
+    /// Keep only records of this library origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library: Option<MaterialLibrary>,
+    /// Keep only records whose name contains this text, compared without case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Keep only the record with this global id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u32>,
+}
+
+impl RenderMaterialFilter {
+    /// Whether the filter names nothing, so the answer lists every record.
+    pub fn is_empty(&self) -> bool {
+        self.library.is_none() && self.name.is_none() && self.id.is_none()
+    }
+}
+
 /// One question about the scene, with the arguments it takes.
 ///
 /// The selector is typed, so a question cannot carry an argument it does not read: a point belongs
@@ -86,7 +140,7 @@ impl NodeFilter {
 ///
 /// The JSON form is one object per question, `{"kind": "tree", "node": 5}`, which is the shape a
 /// tool schema describes (ADR 0185, ADR 0195).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", tag = "kind", deny_unknown_fields)]
 pub enum Query {
     /// Every node with its id, kind, name and children, from `node` down.
@@ -140,6 +194,13 @@ pub enum Query {
     /// the snapshot this session holds and never a file read, so a caller reads the catalogue the
     /// document was built against (ADR 0148).
     Materials,
+    /// Every render material the workshop's merged library holds: its global id, name, library
+    /// origin, read-only flag, base channels and compact decor and roughness summaries (U178).
+    RenderMaterials {
+        /// Narrows the listed records; an empty filter lists every record.
+        #[serde(default, skip_serializing_if = "RenderMaterialFilter::is_empty")]
+        filter: RenderMaterialFilter,
+    },
     /// The empty space around a point, as the fill tool measures it.
     ///
     /// The point is world millimetres and comes from the caller, so a question about a node's own
@@ -152,11 +213,11 @@ pub enum Query {
 
 impl Query {
     /// Every question's name, in the order a refusal and a help text list them.
-    pub const NAMES: [&'static str; 8] =
-        ["tree", "nodes", "box", "bounds", "parts", "diagnostics", "niche", "materials"];
+    pub const NAMES: [&'static str; 9] =
+        ["tree", "nodes", "box", "bounds", "parts", "diagnostics", "niche", "materials", "render_materials"];
 
     /// The question's own name, as the JSON tag and the command line spell it.
-    pub const fn name(self) -> &'static str {
+    pub fn name(&self) -> &'static str {
         match self {
             Self::Tree { .. } => "tree",
             Self::Nodes { .. } => "nodes",
@@ -166,6 +227,7 @@ impl Query {
             Self::Diagnostics => "diagnostics",
             Self::Niche { .. } => "niche",
             Self::Materials => "materials",
+            Self::RenderMaterials { .. } => "render_materials",
         }
     }
 }
@@ -224,6 +286,7 @@ pub(crate) fn answer(session: &Session, query: Query) -> Result<Value, QueryErro
         Query::Diagnostics => Ok(diagnostics(session)),
         Query::Niche { at } => niche(session, at),
         Query::Materials => Ok(materials(session)),
+        Query::RenderMaterials { filter } => Ok(render_materials(session, &filter)),
     }
 }
 
@@ -271,6 +334,138 @@ fn materials(session: &Session) -> Value {
         })
         .collect();
     json!({ "materials": rows })
+}
+
+/// The workshop's render materials: the merged `materials::Catalog` with each record's global id,
+/// name, library origin, read-only flag, base channels and compact decor and roughness summaries.
+///
+/// The session's catalog snapshot is the one source: it already holds the embedded standard set and
+/// the workshop's own library with external connections when the shell read them, so the read
+/// question never opens a file and the command line, the window and the assistant cannot list two
+/// different sets of records (U178).
+fn render_materials(session: &Session, filter: &RenderMaterialFilter) -> Value {
+    let catalog = session.materials();
+    let needle = filter.name.as_ref().map(|name| name.to_lowercase());
+    let rows: Vec<Value> = catalog
+        .records()
+        .filter_map(|material| {
+            let id = material.id();
+            let info = catalog.source_of(id)?;
+            let origin = MaterialLibrary::parse(info.kind().word())?;
+            if filter.library.is_some_and(|wanted| wanted != origin) {
+                return None;
+            }
+            if filter.id.is_some_and(|wanted| wanted != id.get()) {
+                return None;
+            }
+            if let Some(needle) = needle.as_deref()
+                && !material.name().to_lowercase().contains(needle)
+            {
+                return None;
+            }
+            Some(render_material_row(material, info, origin))
+        })
+        .collect();
+    json!({"materials": rows})
+}
+
+/// One render channel as a JSON number rounded to six decimals, so a clean 0.55 is not the
+/// f32 widening `0.550000011920929`.
+fn report_channel(value: f32) -> f64 {
+    (f64::from(value) * 1_000_000.0).round() / 1_000_000.0
+}
+
+/// Three channels rounded through [`report_channel`].
+fn report_channels(values: [f32; 3]) -> [f64; 3] {
+    let [red, green, blue] = values;
+    [report_channel(red), report_channel(green), report_channel(blue)]
+}
+
+/// One render material row: its identity and library, its base channels and compact decor and
+/// roughness summaries, and its coat when one is composed over the base.
+fn render_material_row(
+    material: &materials::Material,
+    info: &materials::LibraryInfo,
+    origin: MaterialLibrary,
+) -> Value {
+    let mut row = json!({
+        "id": material.id().get(),
+        "name": material.name(),
+        "library": origin.word(),
+        "library_name": info.name(),
+        "read_only": !info.editable(),
+    });
+    if let Some(base) = material.base() {
+        insert(
+            &mut row,
+            "base",
+            json!({
+                "colour": report_channels(base.colour()),
+                "roughness": report_channel(base.roughness()),
+                "metallic": report_channel(base.metallic()),
+                "ior": report_channel(base.ior()),
+                "transmission": report_channel(base.transmission()),
+                "absorption": report_channels(base.absorption()),
+                "specular": report_channel(base.specular()),
+                "emission": report_channels(base.emission()),
+                "emission_strength": report_channel(base.emission_strength()),
+                "sheen": report_channel(base.sheen()),
+                "sheen_roughness": report_channel(base.sheen_roughness()),
+                "sheen_tint": report_channels(base.sheen_tint()),
+                "bump": report_channel(base.bump()),
+            }),
+        );
+        if let Some(decor) = base.decor() {
+            let [offset_x, offset_y] = decor.offset();
+            insert(
+                &mut row,
+                "decor",
+                json!({
+                    "picture": decor.picture(),
+                    "width_um": decor.width().micrometres(),
+                    "height_um": decor.height().micrometres(),
+                    "offset_um": [offset_x.micrometres(), offset_y.micrometres()],
+                    "turns": decor.turns().get(),
+                    "projection": match decor.projection() {
+                        materials::DecorProjection::Planar => "planar",
+                        materials::DecorProjection::Box => "box",
+                    },
+                }),
+            );
+        }
+        if let Some(normal) = base.normal_map() {
+            insert(
+                &mut row,
+                "normal_map",
+                json!({"picture": normal.picture(), "strength": report_channel(normal.strength())}),
+            );
+        }
+        if let Some(noise) = base.roughness_noise() {
+            insert(
+                &mut row,
+                "roughness_noise",
+                json!({
+                    "pattern": match noise.pattern() {
+                        materials::RoughnessPattern::Fine => "fine",
+                        materials::RoughnessPattern::Brushed => "brushed",
+                        materials::RoughnessPattern::Grain => "grain",
+                        materials::RoughnessPattern::Pores => "pores",
+                        materials::RoughnessPattern::Cloud => "cloud",
+                    },
+                    "strength": report_channel(noise.strength()),
+                    "scale_um": noise.scale().micrometres(),
+                }),
+            );
+        }
+    }
+    if let Some(coat) = material.coat() {
+        insert(
+            &mut row,
+            "coat",
+            json!({"weight": report_channel(coat.weight()), "gloss": report_channel(coat.gloss()), "ior": report_channel(coat.ior()), "tint": report_channels(coat.tint())}),
+        );
+    }
+    row
 }
 
 /// The node tree: the root with its subtree, or one node with its own.
@@ -945,9 +1140,117 @@ mod tests {
     }
 
     #[test]
+    fn the_render_materials_question_lists_standard_and_workspace_records_with_channels() {
+        let mm = testkit::millimetres;
+        let decor = materials::Decor::mapped(
+            "textures/oak.png",
+            mm(600),
+            mm(1_200),
+            [mm(10), mm(20)],
+            materials::Turns::ALONG,
+            materials::DecorProjection::Planar,
+        )
+        .expect("a decor");
+        let base = materials::Base::new([0.55, 0.38, 0.2], Some(decor), 0.42, 0.0, 1.5, 0.0, [0.0; 3])
+            .expect("a base")
+            .with_roughness_noise(materials::RoughnessPattern::Grain, 0.2, mm(8))
+            .expect("a roughness noise");
+        let record = materials::Material::of_base(materials::MaterialId::new(1).expect("id"), "EGGER Light Oak", base)
+            .expect("a record");
+        let store = materials::Store::at(testkit::scratch_dir("read-render-materials"));
+        std::fs::create_dir_all(store.textures()).expect("the textures folder");
+        testkit::write_png(&store.textures().join("oak.png"), 1, 1, &[200, 150, 100, 255]).expect("a picture");
+        store.write(&materials::Library::new([record]).expect("one record")).expect("the library writes");
+        let catalog = materials::Catalog::open(Some(&store)).expect("the workshop catalog opens");
+        let session =
+            Session::with_directory(testkit::sample_project(), testkit::sample_catalog()).with_materials(catalog);
+        let before = session.project().revision();
+        let answer = session
+            .read(Query::RenderMaterials { filter: RenderMaterialFilter::default() })
+            .expect("the render materials are listed");
+        assert_eq!(session.project().revision(), before, "the read writes nothing");
+        let rows = answer["materials"].as_array().expect("one row per record");
+
+        let workspace = rows.iter().find(|row| row["id"] == 1).expect("the workspace record is listed");
+        assert_eq!(workspace["name"], "EGGER Light Oak");
+        assert_eq!(workspace["library"], "workspace");
+        assert_eq!(workspace["library_name"], "Workspace");
+        assert_eq!(workspace["read_only"], false);
+        assert_eq!(workspace["base"]["colour"], json!([0.55, 0.38, 0.2]));
+        assert_eq!(workspace["base"]["roughness"], 0.42);
+        assert_eq!(workspace["base"]["metallic"], 0.0);
+        assert_eq!(workspace["decor"]["picture"], "textures/oak.png");
+        assert_eq!(workspace["decor"]["width_um"], 600_000);
+        assert_eq!(workspace["decor"]["height_um"], 1_200_000);
+        assert_eq!(workspace["decor"]["offset_um"], json!([10_000, 20_000]));
+        assert_eq!(workspace["decor"]["turns"], 0);
+        assert_eq!(workspace["decor"]["projection"], "planar");
+        assert_eq!(workspace["roughness_noise"]["pattern"], "grain");
+        assert_eq!(workspace["roughness_noise"]["strength"], 0.2);
+        assert_eq!(workspace["roughness_noise"]["scale_um"], 8_000);
+
+        let gold = rows.iter().find(|row| row["id"] == 1_000_001).expect("standard Gold is listed");
+        assert_eq!(gold["name"], "Gold");
+        assert_eq!(gold["library"], "standard");
+        assert_eq!(gold["library_name"], "Standard");
+        assert_eq!(gold["read_only"], true);
+        assert_eq!(gold["base"]["metallic"], 1.0);
+        assert_eq!(gold["base"]["roughness"], 0.16);
+        assert_eq!(gold["roughness_noise"]["pattern"], "brushed");
+        assert!(gold.get("decor").is_none(), "Gold carries no picture");
+
+        // Filters: name without case finds Gold, library excludes the other origins, id is exact.
+        let by_name = session
+            .read(Query::RenderMaterials {
+                filter: RenderMaterialFilter { name: Some("gold".to_owned()), ..RenderMaterialFilter::default() },
+            })
+            .expect("the filtered list");
+        let gold_rows = by_name["materials"].as_array().expect("rows");
+        assert!(gold_rows.iter().any(|row| row["id"] == 1_000_001), "--name gold finds the standard Gold");
+        assert!(gold_rows.iter().all(|row| row["id"] != 1), "and not the workspace record");
+
+        let workspace_only = session
+            .read(Query::RenderMaterials {
+                filter: RenderMaterialFilter {
+                    library: Some(MaterialLibrary::Workspace),
+                    ..RenderMaterialFilter::default()
+                },
+            })
+            .expect("the workspace list");
+        let workspace_rows = workspace_only["materials"].as_array().expect("rows");
+        assert_eq!(workspace_rows.len(), 1, "the library filter excludes the standard records");
+        assert_eq!(workspace_rows[0]["id"], 1);
+
+        let standard_only = session
+            .read(Query::RenderMaterials {
+                filter: RenderMaterialFilter {
+                    library: Some(MaterialLibrary::Standard),
+                    ..RenderMaterialFilter::default()
+                },
+            })
+            .expect("the standard list");
+        let standard_rows = standard_only["materials"].as_array().expect("rows");
+        assert!(!standard_rows.is_empty());
+        assert!(standard_rows.iter().all(|row| row["library"] == "standard" && row["id"] != 1));
+
+        let by_id = session
+            .read(Query::RenderMaterials {
+                filter: RenderMaterialFilter { id: Some(1), ..RenderMaterialFilter::default() },
+            })
+            .expect("the id filter");
+        let id_rows = by_id["materials"].as_array().expect("rows");
+        assert_eq!(id_rows.len(), 1);
+        assert_eq!(id_rows[0]["name"], "EGGER Light Oak");
+
+        let error = serde_json::from_value::<Query>(json!({"kind": "render_materials", "filter": {"colour": "red"}}))
+            .expect_err("an unknown filter key is refused");
+        assert!(error.to_string().contains("colour"), "{error}");
+    }
+
+    #[test]
     fn every_question_has_one_name_and_the_wire_form_speaks_it() {
         // The name is the id of a question on every door, so the list a refusal prints and the tag
-        // the JSON form carries come from the same eight variants.
+        // the JSON form carries come from the same nine variants.
         let questions = [
             Query::Tree { node: None },
             Query::Nodes { filter: NodeFilter::default() },
@@ -957,6 +1260,7 @@ mod tests {
             Query::Diagnostics,
             Query::Niche { at: [0.0; 3] },
             Query::Materials,
+            Query::RenderMaterials { filter: RenderMaterialFilter::default() },
         ];
         let names: Vec<&str> = questions.iter().map(|query| query.name()).collect();
         assert_eq!(names, Query::NAMES, "the list is the enum's own names, in the same order");
@@ -977,7 +1281,7 @@ mod tests {
         let error = serde_json::from_value::<Query>(json!({"kind": "boxes"})).expect_err("there is no such question");
         let message = error.to_string();
         assert!(message.contains("boxes"), "the refusal quotes the name: {message}");
-        assert!(message.contains("tree"), "and lists the eight: {message}");
+        assert!(message.contains("tree"), "and lists the nine: {message}");
 
         let filter = NodeFilter {
             kind: Some(StructuralKind::Object),
@@ -1033,12 +1337,14 @@ mod tests {
             Query::Parts,
             Query::Diagnostics,
             Query::Niche { at: [300.0, 280.0, 360.0] },
+            Query::RenderMaterials { filter: RenderMaterialFilter::default() },
         ] {
+            let name = query.name();
             session.read(query).expect("every question is answered");
-            assert_eq!(session.project().revision(), before, "`{}` moves no revision", query.name());
-            assert!(session.can_undo(), "`{}` adds no undo entry", query.name());
-            assert!(!session.can_redo(), "`{}` clears no history", query.name());
-            assert!(session.is_dirty(), "`{}` writes no revision", query.name());
+            assert_eq!(session.project().revision(), before, "`{name}` moves no revision");
+            assert!(session.can_undo(), "`{name}` adds no undo entry");
+            assert!(!session.can_redo(), "`{name}` clears no history");
+            assert!(session.is_dirty(), "`{name}` writes no revision");
         }
         session.undo().expect("the one edit is still the one entry");
         assert_eq!(

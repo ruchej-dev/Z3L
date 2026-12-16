@@ -332,6 +332,12 @@ fields: a record's kind says which list it stands in, and both name their materi
 board, an edge band and a hardware item therefore speak alike; what differs between them is their
 kind, never how they speak about a material (`view::material`).
 
+`z3l materials` and the `render_materials` read question list the merged library: each record's
+global id, name, library origin (`standard`, `workspace` or `external`), read-only flag, base
+channels and compact decor and roughness summaries. Optional filters select one library origin, a
+name substring without case or one global id; a library that cannot be read is reported as the
+sentence naming its file, never an empty list (U178).
+
 A record that names no material is complete — a workshop may know a plate it does not draw yet. A
 record that names a base or a finish the library no longer carries **still resolves**: it keeps its
 id, its kind and its numbers, and the gap is reported as a diagnostic beside the record with the

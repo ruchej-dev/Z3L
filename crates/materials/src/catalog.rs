@@ -109,6 +109,17 @@ pub enum LibraryKind {
     },
 }
 
+impl LibraryKind {
+    /// The stable word a report prints for where a library comes from (U178).
+    pub const fn word(&self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Workspace => "workspace",
+            Self::External { .. } => "external",
+        }
+    }
+}
+
 /// One library of a catalog, as the material window lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LibraryInfo {

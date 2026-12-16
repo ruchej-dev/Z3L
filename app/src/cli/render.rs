@@ -61,7 +61,7 @@ fn frame_of(
     store: Option<&Store>,
 ) -> Result<(Session, crate::scene_build::EvaluatedScene, Option<String>), CliError> {
     let workshop = crate::materials_watch::open(store);
-    let session = super::recipe::session_of(document)?.with_materials(workshop.library);
+    let session = super::recipe::bare_session_of(document)?.with_materials(workshop.library);
     let mut cache = EvaluationCache::new();
     let mut kernel = TruckKernel::new();
     let mut decors = scene::decor::Decors::new();

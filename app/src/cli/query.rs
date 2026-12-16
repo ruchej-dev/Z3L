@@ -15,18 +15,18 @@
 //!
 //! Changes when: a question is added, a report's fields change, or the resource table grows.
 
-use engine::Query;
-use model::Project;
+use engine::{Query, RenderMaterialFilter, Session};
+use model::{Container, Id, Placement, Project};
 use project::SceneFile;
 use serde_json::{Value, json};
 
-use super::{CliError, QueryArgs};
+use super::{CliError, MaterialsArgs, QueryArgs};
 
 /// The media type of every answer.
 pub const MIME: &str = "application/json";
 
 /// One resource: a stable question, read at an address instead of being called.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Resource {
     /// The URI the resource is read at, and the one a client caches by.
     pub uri: &'static str,
@@ -133,9 +133,10 @@ pub fn report(args: &QueryArgs) -> Result<String, CliError> {
     let scene = SceneFile::read(path).map_err(CliError::Scene)?;
     let session = super::recipe::session_of(scene.into_document())?;
     let query = query_of(args, session.project())?;
+    let name = query.name();
     let rows = session.read(query).map_err(|error| CliError::Query(error.to_string()))?;
     let mut envelope = json!({
-        "query": query.name(),
+        "query": name,
         "document": {"file": file, "revision": session.project().revision().get()},
         "rows": rows,
     });
@@ -152,7 +153,7 @@ pub fn report(args: &QueryArgs) -> Result<String, CliError> {
 fn query_of(args: &QueryArgs, project: &Project) -> Result<Query, CliError> {
     match args.ask {
         // `check` refused every scene and every flag the resource table would have carried.
-        Ask::Resource(resource) => Ok(resource.query),
+        Ask::Resource(resource) => Ok(resource.query.clone()),
         Ask::Resources => Err(CliError::Usage("the resource list needs no scene".to_owned())),
         Ask::Question("tree") => Ok(Query::Tree { node: args.id }),
         Ask::Question("nodes") => Ok(Query::Nodes { filter: args.filter }),
@@ -162,6 +163,7 @@ fn query_of(args: &QueryArgs, project: &Project) -> Result<Query, CliError> {
         Ask::Question("diagnostics") => Ok(Query::Diagnostics),
         Ask::Question("niche") => Ok(Query::Niche { at: point_of(args, project)? }),
         Ask::Question("materials") => Ok(Query::Materials),
+        Ask::Question("render_materials") => Ok(Query::RenderMaterials { filter: RenderMaterialFilter::default() }),
         Ask::Question(other) => Err(CliError::Usage(format!("`{other}` is not a question this door reads"))),
     }
 }
@@ -181,6 +183,47 @@ fn point_of(args: &QueryArgs, project: &Project) -> Result<[f64; 3], CliError> {
         }
         (None, None) => Err(CliError::Usage("`niche` needs a point: `--at x,y,z` or `--id <node>`".to_owned())),
     }
+}
+
+/// Lists the workshop's render material library for the `materials` line (U178).
+pub fn materials(args: &MaterialsArgs) -> Result<String, CliError> {
+    let store = if cfg!(test) { None } else { crate::settings_store::SettingsStore::for_workspace().materials() };
+    materials_with(store.as_ref(), args)
+}
+
+/// The material list over an explicit workshop folder, so a test or another door hands in its own
+/// store and reads the same answer the session does.
+///
+/// The list is `Session::read(Query::RenderMaterials)` — the same read function the MCP `query`
+/// tool and the built-in assistant use — and a library that cannot be read is a sentence naming
+/// its file rather than an empty list.
+pub(crate) fn materials_with(store: Option<&materials::Store>, args: &MaterialsArgs) -> Result<String, CliError> {
+    let catalog = materials::Catalog::open(store).map_err(|error| CliError::Query(error.to_string()))?;
+    let root = Container::new(
+        Id::new(1).ok_or_else(|| CliError::Query("a material list needs a root id".to_owned()))?,
+        "Empty",
+        Placement::IDENTITY,
+        Vec::new(),
+    );
+    let project = Project::new(root).map_err(|error| CliError::Query(error.to_string()))?;
+    let session = Session::new(project).with_materials(catalog);
+    let filter = RenderMaterialFilter { library: args.library, name: args.name.clone(), id: args.id };
+    let answer = session.read(Query::RenderMaterials { filter }).map_err(|error| CliError::Query(error.to_string()))?;
+    if args.short {
+        let mut lines = Vec::new();
+        if let Some(rows) = answer.get("materials").and_then(Value::as_array) {
+            for row in rows {
+                let id = row.get("id").and_then(Value::as_u64).unwrap_or(0);
+                let name = row.get("name").and_then(Value::as_str).unwrap_or("");
+                let library = row.get("library").and_then(Value::as_str).unwrap_or("");
+                let read_only = row.get("read_only").and_then(Value::as_bool).unwrap_or(false);
+                let suffix = if read_only { ", read-only" } else { "" };
+                lines.push(format!("{id}  {name}  ({library}{suffix})"));
+            }
+        }
+        return Ok(lines.join("\n"));
+    }
+    text(answer)
 }
 
 /// Refuses an argument the question the line names does not read.
@@ -249,6 +292,7 @@ fn what(ask: Ask) -> String {
     match ask {
         Ask::Question("niche") => "`niche` takes a point and a node".to_owned(),
         Ask::Question("nodes") => "`nodes` takes a filter, not a node or a point".to_owned(),
+        Ask::Question("render_materials") => "`render_materials` takes no node or point".to_owned(),
         Ask::Question(name) => format!("`{name}` takes a node"),
         Ask::Resource(resource) => format!("`{}` is a resource, so it takes no `--id` or `--at`", resource.uri),
         Ask::Resources => "the resource table takes no argument".to_owned(),
@@ -378,6 +422,7 @@ mod tests {
             (vec!["query", &scene, "parts"], "parts"),
             (vec!["query", &scene, "diagnostics"], "diagnostics"),
             (vec!["query", &scene, "niche", "--at", "300,280,360"], "niche"),
+            (vec!["query", &scene, "render_materials"], "render_materials"),
         ] {
             let answer = report_of(&line);
             assert_eq!(answer["query"], expected, "`{expected}` is answered by its own name");
@@ -468,7 +513,7 @@ mod tests {
     fn an_argument_the_question_does_not_read_is_refused_by_name() {
         assert_eq!(Ask::parse("TREE").expect("a name is not case sensitive"), Ask::Question("tree"));
         assert_eq!(
-            resource_at("z3l://scene/parts").map(|resource| resource.query),
+            resource_at("z3l://scene/parts").map(|resource| resource.query.clone()),
             Some(Query::Parts),
             "a URI names a resource and the question it reads"
         );
@@ -478,6 +523,7 @@ mod tests {
             (vec!["query", "scene.z3l", "bounds", "--id", "2", "--at", "1,2,3"], "`--at` is a point"),
             (vec!["query", "scene.z3l", "parts", "--id", "5"], "`--id 5` has no place"),
             (vec!["query", "scene.z3l", "diagnostics", "--id", "5"], "`--id 5` has no place"),
+            (vec!["query", "scene.z3l", "render_materials", "--id", "5"], "`--id 5` has no place"),
             (vec!["query", "scene.z3l", "z3l://scene/tree", "--id", "5"], "takes no `--id` or `--at`"),
         ] {
             let error = crate::cli::parse(&words(&line)).expect_err("the argument has no place");
@@ -560,6 +606,95 @@ mod tests {
             },
         );
         assert_eq!(filtered.body()["answer"], paths["rows"], "and the filtered answer too");
+    }
+
+    #[test]
+    fn the_materials_line_lists_the_library_filters_it_and_matches_the_server() {
+        let directory = scratch_dir("cli-materials");
+        let store = materials::Store::at(&directory);
+        std::fs::create_dir_all(store.textures()).expect("the textures folder");
+        testkit::write_png(&store.textures().join("oak.png"), 1, 1, &[200, 150, 100, 255]).expect("a picture");
+        let mm = |value: i64| units::Length::from_millimetres(value).expect("a length");
+        let decor = materials::Decor::mapped(
+            "textures/oak.png",
+            mm(600),
+            mm(1_200),
+            [mm(10), mm(20)],
+            materials::Turns::ALONG,
+            materials::DecorProjection::Planar,
+        )
+        .expect("a decor");
+        let base = materials::Base::new([0.55, 0.38, 0.2], Some(decor), 0.42, 0.0, 1.5, 0.0, [0.0; 3]).expect("a base");
+        let record = materials::Material::of_base(materials::MaterialId::new(1).expect("id"), "EGGER Light Oak", base)
+            .expect("a record");
+        store.write(&materials::Library::new([record]).expect("one record")).expect("the library writes");
+        let before_file = std::fs::read(directory.join("library.json")).expect("the library file reads");
+
+        let args = MaterialsArgs::default();
+        let text = materials_with(Some(&store), &args).expect("the list is printed");
+        let printed: Value = serde_json::from_str(&text).expect("the list is JSON");
+        let rows = printed["materials"].as_array().expect("one row per record");
+        assert!(rows.iter().any(|row| row["id"] == 1
+            && row["name"] == "EGGER Light Oak"
+            && row["library"] == "workspace"
+            && row["read_only"] == false));
+        assert!(rows.iter().any(|row| row["id"] == 1_000_001
+            && row["name"] == "Gold"
+            && row["library"] == "standard"
+            && row["read_only"] == true));
+        assert_eq!(rows.iter().find(|row| row["id"] == 1).expect("the record")["decor"]["picture"], "textures/oak.png");
+
+        // Filters: name without case, library, id, and the short list mode.
+        let gold_text =
+            materials_with(Some(&store), &MaterialsArgs { name: Some("gold".to_owned()), ..MaterialsArgs::default() })
+                .expect("the name filter");
+        let gold: Value = serde_json::from_str(&gold_text).expect("JSON");
+        assert!(gold["materials"].as_array().is_some_and(|rows| rows.iter().any(|row| row["id"] == 1_000_001)));
+        let workspace_text = materials_with(
+            Some(&store),
+            &MaterialsArgs { library: Some(engine::MaterialLibrary::Workspace), ..MaterialsArgs::default() },
+        )
+        .expect("the library filter");
+        let workspace: Value = serde_json::from_str(&workspace_text).expect("JSON");
+        assert_eq!(
+            workspace["materials"].as_array().map(|rows| rows.len()),
+            Some(1),
+            "the library filter excludes the standard records"
+        );
+        let by_id = materials_with(Some(&store), &MaterialsArgs { id: Some(1), ..MaterialsArgs::default() })
+            .expect("the id filter");
+        let by_id: Value = serde_json::from_str(&by_id).expect("JSON");
+        assert_eq!(by_id["materials"].as_array().map(|rows| rows.len()), Some(1));
+        let short = materials_with(Some(&store), &MaterialsArgs { short: true, ..MaterialsArgs::default() })
+            .expect("the short list");
+        assert!(
+            short.lines().any(|line| line.contains("1000001") && line.contains("Gold") && line.contains("standard")),
+            "{short}"
+        );
+        assert!(short.lines().any(|line| line.contains("1  EGGER Light Oak") && line.contains("workspace")), "{short}");
+
+        // One read function: the MCP `query` answer is the CLI's rows, byte for byte.
+        let catalog = materials::Catalog::open(Some(&store)).expect("the workshop catalog opens");
+        let root =
+            model::Container::new(model::Id::new(1).expect("id"), "Empty", model::Placement::IDENTITY, Vec::new());
+        let session = Session::new(model::Project::new(root).expect("a project")).with_materials(catalog);
+        let served = mcp::asking(&session, Query::RenderMaterials { filter: RenderMaterialFilter::default() });
+        assert!(!served.failed(), "the server lists the library: {:?}", served.body());
+        assert_eq!(served.body()["answer"], printed, "the MCP answer equals the CLI answer");
+
+        // Nothing is written by the list.
+        assert_eq!(std::fs::read(directory.join("library.json")).expect("the library file reads"), before_file);
+    }
+
+    #[test]
+    fn a_refused_workspace_library_is_a_sentence_naming_the_file() {
+        let directory = scratch_dir("cli-materials-bad");
+        std::fs::write(directory.join("library.json"), b"{ not a library").expect("the broken library writes");
+        let error = materials_with(Some(&materials::Store::at(&directory)), &MaterialsArgs::default())
+            .expect_err("a broken library is refused");
+        let message = error.to_string();
+        assert!(message.contains("library.json"), "the sentence names the file: {message}");
+        assert!(message.contains("not a material library") || message.contains("cannot read"), "{message}");
     }
 
     #[test]

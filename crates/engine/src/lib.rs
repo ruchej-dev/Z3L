@@ -103,7 +103,9 @@ pub use parts::{
 };
 pub use preview::Preview;
 pub use product_cmds::{ProductCreate, ProductEnvelopeSet};
-pub use read::{DEFAULT_NODE_LIMIT, MAX_NODE_LIMIT, NodeFilter, Query, QueryError};
+pub use read::{
+    DEFAULT_NODE_LIMIT, MAX_NODE_LIMIT, MaterialLibrary, NodeFilter, Query, QueryError, RenderMaterialFilter,
+};
 pub use resolve::{SelectionCache, Stamp, anchor_of, appearance, choice_of, resolve_slot};
 pub use scene_cmds::{
     CameraAimSet, CameraCreate, CameraLensSet, CameraProjectionSet, CameraSizeSet, LIGHT_RIG_CREATE_ID, LightAimSet,

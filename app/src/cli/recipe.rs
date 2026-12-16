@@ -83,14 +83,35 @@ pub fn perform(args: &RunArgs) -> Result<Vec<String>, CliError> {
     Ok(lines)
 }
 
-/// Opens the session a headless run works in: the document, the default catalogue and the contact
-/// adapter, which is the same three the window gives a scene (`docs/domain/scene-file.md` records
-/// that the file carries no catalogue, so a headless run starts from the build's own).
+/// Opens the session a headless run works in: the document, the default catalogue, the workshop's
+/// render material library and the contact adapter, which is the same four the window gives a
+/// scene (`docs/domain/scene-file.md` records that the file carries no catalogue, so a headless run
+/// starts from the build's own).
 ///
-/// `query` opens the same session, so a report and a recipe read one document in one way.
+/// `query` opens the same session, so a report and a recipe read one document in one way, and a
+/// render material list reads the same merged library from every door (U178).
 pub(super) fn session_of(document: model::Project) -> Result<Session, CliError> {
     let catalog = crate::scene_build::default_catalog().map_err(CliError::Catalog)?;
+    let materials = workshop_catalog()?;
+    Ok(Session::with_directory(document, catalog)
+        .with_materials(materials)
+        .with_contact(crate::scene_build::contact_engine()))
+}
+
+/// The session without a render-material snapshot, for a command that installs its own workshop
+/// library after reading it (the `render` line, which reports a refused library as a line rather
+/// than failing the run).
+pub(super) fn bare_session_of(document: model::Project) -> Result<Session, CliError> {
+    let catalog = crate::scene_build::default_catalog().map_err(CliError::Catalog)?;
     Ok(Session::with_directory(document, catalog).with_contact(crate::scene_build::contact_engine()))
+}
+
+/// The workshop's render-material catalog: the embedded standard set always and, outside a test
+/// build, the workshop folder's own library when it is present. A refused library is the sentence
+/// naming its file, never a silently empty list (U178).
+fn workshop_catalog() -> Result<materials::Catalog, CliError> {
+    let store = if cfg!(test) { None } else { crate::settings_store::SettingsStore::for_workspace().materials() };
+    materials::Catalog::open(store.as_ref()).map_err(|error| CliError::Query(error.to_string()))
 }
 
 /// Opens the product the recipe builds in.

@@ -420,9 +420,12 @@ pub fn headless_definitions() -> Vec<Tool> {
         Tool::new(
             TOOL_QUERY,
             "Ask the scene one question and write nothing: `tree`, `nodes`, `box`, `bounds`, `parts`, \
-             `diagnostics`, `niche`, or `materials` — the records the workshop's catalogue carries, \
+             `diagnostics`, `niche`, `materials` — the records the workshop's catalogue carries, \
              with the id a command names a board or a band by, its thickness, the sheet it is bought \
-             in and the width a band covers. `nodes` is one row per node with its geometry kind, \
+             in and the width a band covers — or `render_materials`, the merged render material \
+             library with each record's global id, name, library origin, read-only flag, base \
+             channels and compact decor and roughness summaries, narrowed by an optional `filter` \
+             (`library`, `name`, `id`). `nodes` is one row per node with its geometry kind, \
              vertex and face counts, bounds, material and render material and its import leftover, \
              narrowed by an optional `filter` (`kind`, `geometry`, `group`, `missing_material`, \
              `limit`); the answer carries `total`, the bounded `nodes` rows and the `leftovers` \

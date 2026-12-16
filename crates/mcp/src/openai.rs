@@ -477,9 +477,11 @@ fn tools() -> Value {
                 "description": "Ask the open document a question and write nothing: the node tree, \
                                 the node rows with geometry, bounds, materials and leftovers, \
                                 one node's box or measured bounds, the parts table, the panel \
-                                diagnostics, the niche around a point, or `materials` — the records \
+                                diagnostics, the niche around a point, `materials` — the records \
                                 the workshop's catalogue carries, with the id a board or a band is \
-                                named by and its thickness. Call it to see what a batch left before \
+                                named by and its thickness — or `render_materials`, the merged \
+                                render library with ids, origins, read-only flags, channels and \
+                                decor/roughness summaries. Call it to see what a batch left before \
                                 you say what it did, and to name a material a command needs.",
                 "parameters": schema::<Query>(),
             }

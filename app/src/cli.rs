@@ -33,7 +33,7 @@ pub use query::Ask;
 use std::io::Write as _;
 use std::path::PathBuf;
 
-use engine::{CommandError, NodeFilter};
+use engine::{CommandError, MaterialLibrary, NodeFilter};
 use export::{DocumentMeta, ExportError, ExportOptions, OrderPackage, now_timestamp};
 use model::{GeometryKind, Id, StructuralKind};
 use project::{SceneFile, SceneFileError};
@@ -67,10 +67,11 @@ usage: z3l                 open the editor
        z3l mcp bridge    carry this process's standard streams into the open window's channel
        z3l inspect <scene.z3l> [--product <node>]
        z3l query --resources
-       z3l query <scene.z3l> tree|nodes|box|bounds|parts|diagnostics|niche|materials [--id <node>]
-                    [--at <x,y,z>] [--kind <kind>] [--geometry <kind>] [--group <node>]
-                    [--missing-material] [--limit <n>]
+       z3l query <scene.z3l> tree|nodes|box|bounds|parts|diagnostics|niche|materials|render_materials
+                    [--id <node>] [--at <x,y,z>] [--kind <kind>] [--geometry <kind>]
+                    [--group <node>] [--missing-material] [--limit <n>]
        z3l query <scene.z3l> z3l://scene/tree|box|parts|diagnostics
+       z3l materials [--library standard|workspace|external] [--name <text>] [--id <n>] [--short]
 
 export writes an order package from a saved scene without opening a window:
   --out <path>       the package directory for `bundle`, the package file for `single`
@@ -145,6 +146,8 @@ query reads the scene and prints one JSON answer; it never writes:
   diagnostics  every panel problem the catalogue resolves, with a stable code
   niche        the empty space around a point: `--at <x,y,z>` in world millimetres, or `--id`
                of a node for the space at its origin
+  render_materials  every render material of the merged library: global id, name, library origin,
+               read-only flag, base channels and compact decor and roughness summaries
   --id <node>  the node a report is about, where the report takes one
   --at <x,y,z> the point `niche` measures, in world millimetres
   --kind <kind>       `nodes` only: panel, container, object, camera, light, instance or drilling
@@ -161,6 +164,14 @@ inspect runs the rules over a saved scene and prints one JSON list of what they 
   --product <node>   the product the rules start from; a scene with one product is read without it
   Every finding carries its stable code, its severity, the document ids it blames, one sentence and
   the commands a fix would dispatch; nothing is written and the file is never changed.
+
+materials lists the workshop's render material library as one JSON object; it never writes:
+  --library <origin> keep only one library: standard, workspace or external
+  --name <text>      keep only names containing the text, without case
+  --id <n>           keep only the record with this global id
+  --short            print one line per record with id, name, origin and read-only state
+  It reads the embedded standard set and the workshop's library beside settings.json; a library
+  that cannot be read is reported as a sentence naming the file.
 ";
 
 /// What one run of the program does.
@@ -207,6 +218,8 @@ pub enum Command {
     McpBridge,
     /// Read the scene and print one JSON report.
     Query(QueryArgs),
+    /// List the workshop's render material library and exit (U178).
+    Materials(MaterialsArgs),
     /// Run the inspector's rules over a saved scene and print what they prove.
     Inspect(InspectArgs),
 }
@@ -250,6 +263,19 @@ pub struct QueryArgs {
     pub at: Option<[f64; 3]>,
     /// The filter of the `nodes` report; empty for every other report.
     pub filter: NodeFilter,
+}
+
+/// One `materials` request, already read from the line (U178).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MaterialsArgs {
+    /// Keep only records of this library origin.
+    pub library: Option<MaterialLibrary>,
+    /// Keep only names containing this text, without case.
+    pub name: Option<String>,
+    /// Keep only the record with this global id.
+    pub id: Option<u32>,
+    /// Print one line per record instead of JSON.
+    pub short: bool,
 }
 
 /// One `inspect` request, already checked.
@@ -402,6 +428,7 @@ pub fn parse(args: &[String]) -> Result<Command, CliError> {
         Some("run") => run_args(&args[1..]),
         Some("mcp") => mcp_args(&args[1..]),
         Some("query") => query_args(&args[1..]),
+        Some("materials") => materials_args(&args[1..]),
         Some("inspect") => inspect_args(&args[1..]),
         Some("render") => render_args(&args[1..]),
         Some("catalogue") => catalogue_args(&args[1..]),
@@ -537,6 +564,37 @@ fn days(text: &str) -> Result<u32, CliError> {
 /// The value that follows a flag.
 fn value<'a>(words: &mut std::slice::Iter<'a, String>, flag: &str) -> Result<&'a str, CliError> {
     words.next().map(String::as_str).ok_or_else(|| CliError::Usage(format!("`{flag}` needs a value")))
+}
+
+/// Reads the words after `materials`: optional library, name and id filters, and the short mode.
+fn materials_args(args: &[String]) -> Result<Command, CliError> {
+    let mut request = MaterialsArgs::default();
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "-h" | "--help" => return Ok(Command::Help(USAGE)),
+            "--library" => {
+                let text = value(&mut words, "--library")?;
+                let library = MaterialLibrary::parse(text).ok_or_else(|| {
+                    CliError::Usage(format!("`{text}` is not a material library; name standard, workspace or external"))
+                })?;
+                request.library = Some(library);
+            }
+            "--name" => request.name = Some(value(&mut words, "--name")?.to_owned()),
+            "--id" => {
+                let text = value(&mut words, "--id")?;
+                request.id =
+                    Some(text.parse::<u32>().map_err(|_| {
+                        CliError::Usage(format!("`{text}` is not a material id; it is one whole number"))
+                    })?);
+            }
+            "--short" => request.short = true,
+            other => {
+                return Err(CliError::Usage(format!("`{other}` is not a materials option; run `z3l --help`")));
+            }
+        }
+    }
+    Ok(Command::Materials(request))
 }
 
 /// Reads the words after `guide`: nothing but the help flag.
@@ -847,6 +905,10 @@ pub fn run(command: &Command) -> Option<i32> {
             Ok(report) => print_stdout(&(report + "\n")),
             Err(error) => fail(&error, EXIT_FAILED),
         }),
+        Command::Materials(args) => Some(match query::materials(args) {
+            Ok(report) => print_stdout(&(report + "\n")),
+            Err(error) => fail(&error, EXIT_FAILED),
+        }),
         Command::Inspect(args) => Some(match inspect::report(args) {
             Ok(report) => print_stdout(&(report + "\n")),
             Err(error) => fail(&error, EXIT_FAILED),
@@ -1111,7 +1173,11 @@ mod tests {
             "--group",
             "--missing-material",
             "--limit",
-            "tree|nodes|box|bounds|parts|diagnostics|niche",
+            "--library",
+            "--name",
+            "--short",
+            "materials [--library",
+            "tree|nodes|box|bounds|parts|diagnostics|niche|materials|render_materials",
             "--version",
         ] {
             assert!(USAGE.contains(flag), "the help names `{flag}`: {USAGE}");
@@ -1178,6 +1244,28 @@ mod tests {
                 filter: NodeFilter::default(),
             })
         );
+
+        let materials =
+            parse(&words(&["materials", "--library", "workspace", "--name", "oak", "--id", "7", "--short"]))
+                .expect("the materials flags");
+        assert_eq!(
+            materials,
+            Command::Materials(MaterialsArgs {
+                library: Some(MaterialLibrary::Workspace),
+                name: Some("oak".to_owned()),
+                id: Some(7),
+                short: true,
+            })
+        );
+        assert_eq!(parse(&words(&["materials"])).expect("no flag"), Command::Materials(MaterialsArgs::default()));
+        for (line, expected) in [
+            (vec!["materials", "--library", "nowhere"], "not a material library"),
+            (vec!["materials", "--id", "many"], "not a material id"),
+            (vec!["materials", "--bogus"], "not a materials option"),
+        ] {
+            let error = parse(&words(&line)).expect_err("the flag is refused");
+            assert!(error.to_string().contains(expected), "`{expected}` is missing from: {error}");
+        }
     }
 
     #[test]

@@ -69,7 +69,7 @@ fn answer(session: &mut Session, call: &Call) -> Answer {
     match call {
         Call::List(request) => listing(session, request.command.as_deref()),
         Call::Dispatch(request) => dispatch(session, request, Door::Window { sink: None, scope: None }),
-        Call::Ask(query) => mcp::asking(session, *query),
+        Call::Ask(query) => mcp::asking(session, query.clone()),
         Call::Undo => mcp::undo(session),
         Call::Findings => Answer::ok(mcp::findings(session)),
         Call::Preview(request) => mcp::preview(session, request, None),

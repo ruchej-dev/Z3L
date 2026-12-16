@@ -6,9 +6,10 @@ goal: A command lists the render materials of a workshop with their library, ids
 
 steps:
   [ ] starting the task
+  [ ] LibraryKind::word, Query::RenderMaterials with filter/rows, z3l materials CLI and workshop catalog in session_of
 
-now: starting the task
+now: full gate: cargo xtask ci
 blocked: nothing
-run: cargo xtask task U178
-resume: read the first `files:` path and its callers
+run: cargo xtask ci
+resume: cargo xtask ci
 ```

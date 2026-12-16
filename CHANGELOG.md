@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- `z3l materials` and the `render_materials` query list the workshop's merged render material library — global id, name, library origin, read-only flag, base channels and compact decor and roughness summaries — with `--library`, `--name`, `--id` filters and a `--short` one-line mode; a library that cannot be read is reported as a sentence naming the file, and the assistant reads the same list through its `query` tool (U178).
+
 - Cameras and lights can be aimed at a world point: `look_at` on `camera.create`/`light.create`, `camera.aim.set` and `light.aim.set` point local `-Z` at a target with up near world `+Z` and refuse a target at the eye, the camera and light cards carry target fields, and `light.rig.create` stages a room rig of Key sun, Window, Fill, Ceiling and Pendant lights in one undo entry (U177).
 
 - One `scene.room.create` command builds a room shell — floor, ceiling, four walls and rectangular window openings with an optional jamb/sill/head frame and centred glass — as one group of painted boards with no catalogue board needed, the near side marked for the cutaway, in one undo entry (U176).
