@@ -48,22 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[~]` **U181** A material library of another schema is reported by name and can be upgraded to the current layout
-  Why: U170 moved `library.json` from schema 2 to 3 and the owner's six EGGER records silently
-   stopped loading until the version was edited by hand; before 1.0 ADR 0096 refuses an old
-   loader, so a shop sees a refusal but has no path forward in the program.
-  Shape: `materials::Store` gains a version probe and an explicit conversion that writes a
-   schema-current copy after backing up the old file (legal only if the owner amends ADR 0096
-   for a workshop library; otherwise keep the refusal and add the file/versions sentence to the
-   material window). The shell shows the refusal in the status bar and the material window with
-   a button to convert or start from the standard set, and `z3l materials` reports the same
-   sentence; never converts silently and never overwrites the only copy.
-  Done: Tests: a schema-2 workshop library with a valid record is reported with both version
-   numbers and a backup file path; the conversion command writes a schema-current file that
-   loads with the record preserved and leaves the original beside it; declining leaves the file
-   byte for byte as it was; the material window shows the same sentence; `cargo xtask ci` is
-   green.
-  `files: app/src/materials_watch.rs,app/src/settings_store.rs,crates/materials/src/store.rs,crates/text/src/messages.rs,crates/materials/src/wire.rs`
 - `[ ]` **U182** Imported objects get meaningful names, and the scene tree finds nodes by geometry and missing material
   Why: The U170 kitchen had 3 497 nodes called Part N, so a person or the assistant could not
    tell the fridge from a shard without rendering isolated groups; the tree has no search or
@@ -176,6 +160,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
 
 ## Done
+
+- `[x]` **U181** A material library of another schema is reported by name and can be upgraded to the current layout
+  Why: U170 moved `library.json` from schema 2 to 3 and the owner's six EGGER records silently
+   stopped loading until the version was edited by hand; before 1.0 ADR 0096 refuses an old
+   loader, so a shop sees a refusal but has no path forward in the program.
+  Shape: `materials::Store` gains a version probe and an explicit conversion that writes a
+   schema-current copy after backing up the old file (legal only if the owner amends ADR 0096
+   for a workshop library; otherwise keep the refusal and add the file/versions sentence to the
+   material window). The shell shows the refusal in the status bar and the material window with
+   a button to convert or start from the standard set, and `z3l materials` reports the same
+   sentence; never converts silently and never overwrites the only copy.
+  Done: Tests: a schema-2 workshop library with a valid record is reported with both version
+   numbers and a backup file path; the conversion command writes a schema-current file that
+   loads with the record preserved and leaves the original beside it; declining leaves the file
+   byte for byte as it was; the material window shows the same sentence; `cargo xtask ci` is
+   green.
+  `files: app/src/materials_watch.rs,app/src/settings_store.rs,crates/materials/src/store.rs,crates/text/src/messages.rs,crates/materials/src/wire.rs` — `b65e5cb`
 
 - `[x]` **U180** The shell can save what the viewport draws as a PNG
   Why: U170 opened the editor with `niri` and captured the real window with `grim` to show the
