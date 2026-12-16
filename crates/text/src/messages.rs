@@ -608,6 +608,40 @@ messages! {
     ProfileLength = ["Length", "Длина"],
     ProfileFinish = ["Section", "Секция"],
     ProfileWholeContour = ["Whole contour", "Весь контур"],
+    ProfileBandTrimmed = [
+        "The profile trims the edge band on this edge.",
+        "Профиль срежет кромку на этом торце."
+    ],
+    ProfileWholeContourBandTrimmed = [
+        "The whole-contour profile trims every edge band.",
+        "Профиль всего контура срежет все кромки."
+    ],
+    ProfileClearBand = ["Clear band", "Убрать кромку"],
+    ProfileConflictBevel = [
+        "This edge has a bevel; clear the bevel first.",
+        "На этом торце есть фаска; сначала снимите фаску."
+    ],
+    ProfileConflictWholeContourBevel = [
+        "A bevel conflicts with the whole-contour profile; clear the bevel first.",
+        "Фаска мешает профилю всего контура; сначала снимите фаску."
+    ],
+    ProfileConflictWholeContourOverlap = [
+        "An edge profile already covers this contour; clear it first.",
+        "Профиль торца уже задан на контуре; сначала снимите его."
+    ],
+    ProfileConflictEdgeUnderWholeContour = [
+        "A whole-contour profile already covers this edge; clear it first.",
+        "Весь контур уже профилирован; сначала снимите профиль контура."
+    ],
+    ProfileLimitReached = [
+        "The panel already carries the most end profiles; clear one first.",
+        "У панели уже максимальное число профилей торцов; сначала снимите один."
+    ],
+    ProfileClearBevel = ["Clear bevel", "Убрать фаску"],
+    ProfileRadiiTooLarge = [
+        "The radii together exceed the {} mm thickness.",
+        "Сумма радиусов больше толщины {} мм."
+    ],
     CornerWith = ["Corner {}", "Угол {}"],
     Inward = ["in", "внутрь"],
     Outward = ["out", "наружу"],

@@ -1060,6 +1060,55 @@ impl PanelCard {
                     thickness,
                 );
             });
+            let block = profile_block(panel, target);
+            if let Some(block) = block {
+                let message = profile_block_reason(block);
+                ui.horizontal(|ui| {
+                    ui.colored_label(theme::warn(ui), message.text(lang));
+                    match block {
+                        ProfileBlock::Bevel(source) | ProfileBlock::WholeContourBevel(source) => {
+                            if ui.button(Message::ProfileClearBevel.text(lang)).clicked() {
+                                actions.push(Action::ClearBevel { panel: panel_id, source });
+                            }
+                        }
+                        ProfileBlock::WholeContourOverlap(other) => {
+                            if ui.button(Message::Clear.text(lang)).clicked() {
+                                actions.push(Action::ClearProfile { panel: panel_id, target: other });
+                            }
+                        }
+                        ProfileBlock::EdgeUnderWholeContour => {
+                            if ui.button(Message::Clear.text(lang)).clicked() {
+                                actions.push(Action::ClearProfile {
+                                    panel: panel_id,
+                                    target: ProfileTarget::WholeContour,
+                                });
+                            }
+                        }
+                        ProfileBlock::Limit => {}
+                    }
+                });
+                // A refused target draws no radius field that the command would refuse.
+                continue;
+            }
+            let banded_clear = match target {
+                ProfileTarget::Edge { source } if panel.has_band_on(source) => Some(source),
+                _ => None,
+            };
+            if let Some(source) = banded_clear {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(Message::ProfileBandTrimmed.text(lang)).color(theme::text_dim(ui)));
+                    if ui.button(Message::ProfileClearBand.text(lang)).clicked() {
+                        match source {
+                            EdgeRef::Rect { edge } => actions.push(Action::ClearBand { panel: panel_id, edge }),
+                            EdgeRef::Ring { segment } => {
+                                actions.push(Action::ClearRingBand { panel: panel_id, segment });
+                            }
+                        }
+                    }
+                });
+            } else if target == ProfileTarget::WholeContour && panel.has_banding() {
+                ui.label(RichText::new(Message::ProfileWholeContourBandTrimmed.text(lang)).color(theme::text_dim(ui)));
+            }
             let top = current.map_or(Length::ZERO, EdgeProfile::top_radius);
             let bottom = current.map_or(Length::ZERO, EdgeProfile::bottom_radius);
             let mut edited_top = None;
@@ -1083,6 +1132,12 @@ impl PanelCard {
                     if current.is_some() {
                         actions.push(Action::ClearProfile { panel: panel_id, target });
                     }
+                } else if next_top.millimetres_f64() + next_bottom.millimetres_f64() > thickness.millimetres_f64() {
+                    // The card says why instead of sending a number the command would refuse.
+                    ui.colored_label(
+                        theme::danger(ui),
+                        Message::ProfileRadiiTooLarge.with(lang, [thickness.millimetres_text()]),
+                    );
                 } else if let Some(profile) = edited_profile(
                     current,
                     target,
@@ -1727,6 +1782,61 @@ pub(crate) fn edge_label(edge: u32) -> String {
 }
 
 /// The rectangle edge one stable id names, when the outline has the four rectangle edges.
+/// Why a profile target cannot be edited on the card right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProfileBlock {
+    /// The edge carries a bevel, which excludes a profile on the same edge.
+    Bevel(EdgeRef),
+    /// A whole-contour profile conflicts with a bevel anywhere on the panel.
+    WholeContourBevel(EdgeRef),
+    /// A whole-contour profile overlaps the named edge profile.
+    WholeContourOverlap(ProfileTarget),
+    /// An edge profile is already covered by the whole-contour profile.
+    EdgeUnderWholeContour,
+    /// The panel already carries the most profiles its cap allows.
+    Limit,
+}
+
+/// The sentence a blocked target prints before any number is typed.
+fn profile_block_reason(block: ProfileBlock) -> Message {
+    match block {
+        ProfileBlock::Bevel(_) => Message::ProfileConflictBevel,
+        ProfileBlock::WholeContourBevel(_) => Message::ProfileConflictWholeContourBevel,
+        ProfileBlock::WholeContourOverlap(_) => Message::ProfileConflictWholeContourOverlap,
+        ProfileBlock::EdgeUnderWholeContour => Message::ProfileConflictEdgeUnderWholeContour,
+        ProfileBlock::Limit => Message::ProfileLimitReached,
+    }
+}
+
+/// The conflict that blocks editing `target`, read from the panel's own records so the card
+/// explains a refusal before a number is typed.
+fn profile_block(panel: &Panel, target: ProfileTarget) -> Option<ProfileBlock> {
+    if target == ProfileTarget::WholeContour {
+        if let Some(bevel) = panel.bevels().first() {
+            return Some(ProfileBlock::WholeContourBevel(bevel.source()));
+        }
+        if let Some(other) = panel
+            .edge_profiles()
+            .iter()
+            .map(|profile| profile.target())
+            .find(|other| *other != ProfileTarget::WholeContour)
+        {
+            return Some(ProfileBlock::WholeContourOverlap(other));
+        }
+    } else if let ProfileTarget::Edge { source } = target {
+        if panel.bevel_at(source).is_some() {
+            return Some(ProfileBlock::Bevel(source));
+        }
+        if panel.profile_on(ProfileTarget::WholeContour).is_some() && panel.profile_on(target).is_none() {
+            return Some(ProfileBlock::EdgeUnderWholeContour);
+        }
+    }
+    if panel.profile_on(target).is_none() && panel.edge_profiles().len() >= model::MAX_PANEL_PROFILES {
+        return Some(ProfileBlock::Limit);
+    }
+    None
+}
+
 /// A tiny cross-section of the panel thickness with its face-A and face-B roundovers.
 ///
 /// The bar is the board across its thickness; the top radius rounds its top-right corner and the
@@ -2918,6 +3028,218 @@ mod tests {
         crate::set_language(&context, crate::Lang::En);
         let texts = drawn_texts(&context, &mut session, panel_id);
         assert!(texts.iter().any(|text| text == Message::SectionProfiles.text(crate::Lang::En)), "{texts:?}");
+    }
+
+    /// One frame of the card's end-profile rows, returning the actions it asked for and the frame.
+    fn profile_frame(
+        context: &egui::Context,
+        session: &Session,
+        panel_id: Id,
+        events: Vec<egui::Event>,
+    ) -> (Vec<Action>, egui::FullOutput) {
+        let mut actions = Vec::new();
+        let output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 800.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                if let Some(panel) = session.project().panel(panel_id) {
+                    let card = PanelCard {
+                        kind: PanelType::of_panel(panel, session.project().class(panel_id)),
+                        ..Default::default()
+                    };
+                    card.show_profiles(ui, panel_id, panel, &mut actions);
+                }
+            },
+        );
+        (actions, output)
+    }
+
+    #[test]
+    fn banded_and_beveled_profile_rows_explain_their_state_and_clear_the_conflict() {
+        // U189: the card says why a row cannot take a profile before a number is typed, and a
+        // banded edge says the profile will trim its band with a one-click clear beside it.
+        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let panel_id = Id::new(2).expect("panel id");
+        run_action(
+            &mut session,
+            &Action::SetBand {
+                panel: panel_id,
+                edge: RectEdge::Bottom.id(),
+                material: testkit::sample_edge_material_id(),
+                included_in_size: false,
+            },
+        )
+        .expect("band the bottom edge");
+        let top = EdgeRef::Rect { edge: RectEdge::Top.id() };
+        run_action(
+            &mut session,
+            &Action::SetBevel { panel: panel_id, source: top, angle: Degrees::from_millidegrees(45_000) },
+        )
+        .expect("bevel the top edge");
+
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let (_, output) = profile_frame(&context, &session, panel_id, Vec::new());
+        let texts = painted(&output);
+        assert!(texts.iter().any(|text| text == Message::ProfileBandTrimmed.text(crate::Lang::En)), "{texts:?}");
+        assert!(texts.iter().any(|text| text == Message::ProfileClearBand.text(crate::Lang::En)), "{texts:?}");
+        assert!(texts.iter().any(|text| text == Message::ProfileConflictBevel.text(crate::Lang::En)), "{texts:?}");
+        assert!(texts.iter().any(|text| text == Message::ProfileClearBevel.text(crate::Lang::En)), "{texts:?}");
+        // The beveled edge draws no radius field: three free edges keep their two fields each.
+        let tops = texts.iter().filter(|text| *text == Message::ProfileTopRadius.text(crate::Lang::En)).count();
+        assert_eq!(tops, 3, "the refused edge draws no radius field: {texts:?}");
+        let spins = output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .map(|update| {
+                update.nodes.iter().filter(|(_, node)| node.role() == egui::accesskit::Role::SpinButton).count()
+            })
+            .unwrap_or(0);
+        assert_eq!(spins, 6, "three free edges, two radii each");
+        // The messages exist in both languages.
+        for message in [
+            Message::ProfileBandTrimmed,
+            Message::ProfileWholeContourBandTrimmed,
+            Message::ProfileClearBand,
+            Message::ProfileConflictBevel,
+            Message::ProfileConflictWholeContourBevel,
+            Message::ProfileConflictWholeContourOverlap,
+            Message::ProfileConflictEdgeUnderWholeContour,
+            Message::ProfileLimitReached,
+            Message::ProfileClearBevel,
+            Message::ProfileRadiiTooLarge,
+        ] {
+            assert!(!message.text(crate::Lang::Ru).trim().is_empty(), "{message:?} has Russian words");
+        }
+
+        // Clear band dispatches the edge's band clear.
+        let at = role_center(&output, egui::accesskit::Role::Button, Message::ProfileClearBand.text(crate::Lang::En))
+            .expect("the banded row draws its clear button");
+        output.drop_without_applying_deltas();
+        let mut actions = Vec::new();
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ] {
+            let (asked, frame) = profile_frame(&context, &session, panel_id, events);
+            actions.extend(asked);
+            frame.drop_without_applying_deltas();
+        }
+        assert!(
+            actions.iter().any(|action| matches!(
+                action,
+                Action::ClearBand { panel, edge } if *panel == panel_id && *edge == RectEdge::Bottom.id()
+            )),
+            "Clear band asks for the band's removal: {actions:?}"
+        );
+
+        // Clear bevel dispatches the conflicting bevel's removal.
+        let (_, output) = profile_frame(&context, &session, panel_id, Vec::new());
+        let at = role_center(&output, egui::accesskit::Role::Button, Message::ProfileClearBevel.text(crate::Lang::En))
+            .expect("the beveled row draws its clear button");
+        output.drop_without_applying_deltas();
+        let mut actions = Vec::new();
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ] {
+            let (asked, frame) = profile_frame(&context, &session, panel_id, events);
+            actions.extend(asked);
+            frame.drop_without_applying_deltas();
+        }
+        assert!(
+            actions.iter().any(|action| matches!(
+                action,
+                Action::ClearBevel { panel, source } if *panel == panel_id && *source == top
+            )),
+            "Clear bevel asks for the bevel's removal: {actions:?}"
+        );
+    }
+
+    #[test]
+    fn a_free_profile_edge_accepts_a_typed_radius() {
+        let session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let panel_id = Id::new(2).expect("panel id");
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let run = |events: Vec<egui::Event>| {
+            let (actions, output) = profile_frame(&context, &session, panel_id, events);
+            output.drop_without_applying_deltas();
+            actions
+        };
+        run(Vec::new());
+        run(vec![key_event(egui::Key::Tab)]);
+        run(Vec::new());
+        run(vec![egui::Event::Text("3".to_owned())]);
+        let mut actions = run(vec![key_event(egui::Key::Enter)]);
+        actions.extend(run(Vec::new()));
+        assert!(
+            actions.iter().any(|action| matches!(
+                action,
+                Action::SetProfile { panel, target, profile }
+                    if *panel == panel_id
+                        && *target == ProfileTarget::Edge { source: EdgeRef::Rect { edge: RectEdge::Bottom.id() } }
+                        && profile.top_radius() == mm(3)
+            )),
+            "typing 3 mm into a free edge asks for its profile: {actions:?}"
+        );
+    }
+
+    #[test]
+    fn a_contour_edge_profile_explains_its_overlap_with_the_whole_contour() {
+        let (mut session, panel_id) = contour_session();
+        let panel = session.project().panel(panel_id).expect("panel").clone();
+        let segment = panel
+            .outline_contour()
+            .and_then(|contour| contour.entries().first().map(|entry| entry.id()))
+            .expect("a ring segment");
+        let source = EdgeRef::Ring { segment };
+        let target = ProfileTarget::Edge { source };
+        let profile = EdgeProfile::roundover(source, mm(3)).expect("a profile");
+        run_action(&mut session, &Action::SetProfile { panel: panel_id, target, profile })
+            .expect("profile a ring edge");
+
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let (_, output) = profile_frame(&context, &session, panel_id, Vec::new());
+        let texts = painted(&output);
+        output.drop_without_applying_deltas();
+        assert!(
+            texts.iter().any(|text| text == Message::ProfileConflictWholeContourOverlap.text(crate::Lang::En)),
+            "the whole-contour row names its conflicting edge profile: {texts:?}"
+        );
+        let tops = texts.iter().filter(|text| *text == Message::ProfileTopRadius.text(crate::Lang::En)).count();
+        assert_eq!(tops, 1, "only the profiled ring edge keeps its radius row: {texts:?}");
     }
 
     #[test]

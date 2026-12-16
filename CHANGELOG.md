@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- The panel card's end-profile rows explain a refused or banded edge before a radius is typed: a beveled edge says why and offers *Clear bevel* with no radius field, a banded edge says the profile trims its band and offers *Clear band*, an overlapping whole-contour or edge profile names its conflict, and radii over the panel thickness are refused with a sentence (U189).
+
 - *Find in tree* in the node context menu, the scene tree search header and on Ctrl+F clears the tree filter, opens every ancestor and scrolls the selected node's row into view, bringing the tree panel back if it was hidden or folded, without changing the document (U187).
 
 - The inspector's first row names the selected node's kind — with a glyph for panel, group, object, camera, light, instance and drilling — its name and a readable identity such as a panel's thickness and material or a group's children, and a group offers *Enter group* to open its contents without changing the document (U186).
