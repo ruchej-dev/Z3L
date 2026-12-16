@@ -166,25 +166,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    library schema round-trips and an older schema is refused/upgraded per ADR 0096/0306; the
    kitchen copy turns its doors' grain vertical; cargo xtask ci is green.
   `files: crates/materials/src/material.rs,crates/materials/src/wire.rs,crates/scene/src/decor.rs,crates/materials/assets/standard/library.json,crates/ui/src/material_window.rs,app/src/scene_build.rs`
-- `[ ]` **N39** A postform end treatment carries K3's full section: top and bottom radii, shift, offset and length on a contour, insert or cutout edge
-  Why: K3 wiki «Торцевые обработки» and operation 25 let an end treatment be a groove, chamfer
-   or roundover with rT/rB, thickness-shift coefficient, offset and length, attached to the
-   main contour, an insert or an outgrowth and to a side/corner or the whole ring, with its own
-   finishing section. Z3L has one face-A Roundover relation on a rectangle edge; postformed
-   worktops, profiled doors and edge treatments on a cutout cannot be authored or imported
-   fully.
-  Shape: Extend `EdgeProfile` (or a new end-treatment record) with the K3 parameter set that
-   the owner confirms: top and bottom radii, shift/offset, length/segment span, target contour
-   (main/insert/outgrowth) and optional finish section reference; make the kernel/mesh
-   evaluator build the section along a line segment and later along a ring segment, keep
-   nominal size and caching, expose it in the card and read it on K3 import where the file
-   states operation 25. Keep the record optional and version per ADR 0096; write the ADR for
-   the expanded record.
-  Done: Tests: a rectangle edge with rT != rB, shift/offset and a partial length builds the
-   expected section and volume; an insert/cutout profile round-trips in a scene and the order
-   package; a K3 operation-25 sample imports to the record; an unsupported target is refused by
-   name; cargo xtask ci is green.
-  `files: crates/model/src/panel_features.rs,crates/param/src/lib.rs,crates/model/src/panel/mod.rs,docs/domain/panels.md,crates/ui/src/panel_card.rs`
 - `[ ]` **N40** An end profile follows a contour ring and curved plan edges, including the rounded worktop 689
   Why: N38 models roundovers only on a rectangular outline edge; the declared-refusal
    `ProfileNeedsRectangle` means contour panels (including the 38 mm rounded worktop 689 and
@@ -417,6 +398,26 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: .pi/skills/visual-render-check/SKILL.md,.pi/skills/scene-clean-materialize/SKILL.md,AGENTS.md`
 
 ## Done
+
+- `[x]` **N39** A postform end treatment carries K3's full section: top and bottom radii, shift, offset and length on a contour, insert or cutout edge
+  Why: K3 wiki «Торцевые обработки» and operation 25 let an end treatment be a groove, chamfer
+   or roundover with rT/rB, thickness-shift coefficient, offset and length, attached to the
+   main contour, an insert or an outgrowth and to a side/corner or the whole ring, with its own
+   finishing section. Z3L has one face-A Roundover relation on a rectangle edge; postformed
+   worktops, profiled doors and edge treatments on a cutout cannot be authored or imported
+   fully.
+  Shape: Extend `EdgeProfile` (or a new end-treatment record) with the K3 parameter set that
+   the owner confirms: top and bottom radii, shift/offset, length/segment span, target contour
+   (main/insert/outgrowth) and optional finish section reference; make the kernel/mesh
+   evaluator build the section along a line segment and later along a ring segment, keep
+   nominal size and caching, expose it in the card and read it on K3 import where the file
+   states operation 25. Keep the record optional and version per ADR 0096; write the ADR for
+   the expanded record.
+  Done: Tests: a rectangle edge with rT != rB, shift/offset and a partial length builds the
+   expected section and volume; an insert/cutout profile round-trips in a scene and the order
+   package; a K3 operation-25 sample imports to the record; an unsupported target is refused by
+   name; cargo xtask ci is green.
+  `files: crates/model/src/panel_features.rs,crates/param/src/lib.rs,crates/model/src/panel/mod.rs,docs/domain/panels.md,crates/ui/src/panel_card.rs` — `af8e334`
 
 - `[x]` **X159** An end profile is a smooth postform radius that trims the edge and can be set on every worktop edge K3 profiles
   Why: Owner, 2026-12-16: on the 38 mm worktop, edge 1 with a 10 mm profile drew two straight
