@@ -684,7 +684,7 @@ impl PanelCard {
                                 .decimals(3)
                                 .unit("mm")
                                 .parse(scrub::parse_millimetres)
-                                .policy(CommitPolicy::Live)
+                                .policy(CommitPolicy::OnRelease)
                                 .edit(fresh)
                                 .show(ui);
                             if let Some(message) = outcome.error {
@@ -1460,7 +1460,7 @@ fn show_material(
             .decimals(3)
             .unit("mm")
             .parse(scrub::parse_millimetres)
-            .policy(CommitPolicy::Live)
+            .policy(CommitPolicy::OnRelease)
             .edit(fresh)
             .show(ui);
         if let Some(message) = outcome.error {

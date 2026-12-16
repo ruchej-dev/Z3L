@@ -1,9 +1,9 @@
 //! The selected light card.
 //!
 //! A light is a scene object ([ADR 0036]): the card renames it and edits its kind, colour and
-//! intensity or power. Every number is a scrub and commits as one edit — a drag writes the document
-//! while the hand moves and is one undo entry, typed text lands after a short debounce — so there is
-//! no Apply button. A sun intensity is a multiplier; a point power is in watts ([ADR 0039]); a window
+//! intensity or power. Every number is a scrub and commits as one edit — a drag shows the running
+//! number and commits once on release as one undo entry, typed text lands after a short debounce — so
+//! there is no Apply button. A sun intensity is a multiplier; a point power is in watts ([ADR 0039]); a window
 //! is watts over a face, and the card gives the face its two sides in millimetres ([ADR 0247]).
 //!
 //! [ADR 0036]: ../docs/decisions/0036-cameras-and-lights-are-scene-objects.md
@@ -129,7 +129,7 @@ impl LightCard {
                         .speed(0.01)
                         .range(0.0..=1.0)
                         .decimals(3)
-                        .policy(CommitPolicy::Live)
+                        .policy(CommitPolicy::OnRelease)
                         .edit(fresh)
                         .show(ui);
                     if outcome.commit {
@@ -153,7 +153,7 @@ impl LightCard {
                     .range(0.0..=LightNode::MAX_INTENSITY)
                     .decimals(2)
                     .unit(unit)
-                    .policy(CommitPolicy::Live)
+                    .policy(CommitPolicy::OnRelease)
                     .edit(fresh)
                     .show(ui);
                 if outcome.commit {
@@ -185,7 +185,7 @@ impl LightCard {
                         .range(-AIM_LIMIT_MM..=AIM_LIMIT_MM)
                         .decimals(1)
                         .unit("mm")
-                        .policy(CommitPolicy::Live)
+                        .policy(CommitPolicy::OnRelease)
                         .edit(aim_fresh)
                         .show(ui);
                     if outcome.commit {
@@ -287,7 +287,7 @@ fn side_field(
             .range(millimetres(LightSize::MIN)..=millimetres(LightSize::MAX))
             .decimals(0)
             .unit("mm")
-            .policy(CommitPolicy::Live)
+            .policy(CommitPolicy::OnRelease)
             .edit(fresh)
             .show(ui);
         if outcome.commit {

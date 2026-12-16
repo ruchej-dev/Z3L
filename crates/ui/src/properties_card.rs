@@ -310,7 +310,7 @@ fn edit_row(
             PropertyValue::Integer { value } => {
                 let mut number = *value;
                 let outcome =
-                    Scrub::new(&mut number).speed(1.0).decimals(0).policy(CommitPolicy::Live).edit(fresh).show(ui);
+                    Scrub::new(&mut number).speed(1.0).decimals(0).policy(CommitPolicy::OnRelease).edit(fresh).show(ui);
                 if changes.committed(&outcome) {
                     changes.edits.push(Edit::Set {
                         key: key.to_owned(),
@@ -332,7 +332,7 @@ fn edit_row(
                     .decimals(3)
                     .unit("mm")
                     .parse(scrub::parse_millimetres)
-                    .policy(CommitPolicy::Live)
+                    .policy(CommitPolicy::OnRelease)
                     .edit(fresh)
                     .show(ui);
                 if changes.committed(&outcome) {
@@ -357,7 +357,7 @@ fn edit_row(
                     .decimals(3)
                     .unit("°")
                     .parse(scrub::parse_degrees)
-                    .policy(CommitPolicy::Live)
+                    .policy(CommitPolicy::OnRelease)
                     .edit(fresh)
                     .show(ui);
                 if changes.committed(&outcome) {

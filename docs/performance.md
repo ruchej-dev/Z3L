@@ -283,6 +283,51 @@ chunk and stage boundary, and the prepared scene returns without a GPU handle so
 and installs the tab on the frame it lands. The first painting frame is the second pass of the modal
 surface — 1.3 ms after Open — against 0.7 s of work the worker does while the window keeps drawing.
 
+### 1.8 Editing the imported kitchen
+
+Release, headless, 2026-12-16, the owner's `kitchen.z3l` (13 MB, 3 631 nodes, 927 drawables), probes
+`a_kitchen_parameter_scrub_evaluates_once_on_release_and_not_per_frame` and
+`a_drag_of_one_part_in_the_imported_kitchen_holds_the_frame_budget` (`app/src/frame_tests.rs`),
+`a_rebuild_reads_and_decodes_no_decor_it_already_holds` and
+`a_kitchen_edit_uploads_changed_drawables_and_not_the_scene` (`app/src/scene_build.rs`), all run
+with `Z3L_SCENE` naming the kitchen; the upload probe needs a GPU adapter.
+
+The report was a freeze on moving an object, shifting a panel or changing a parameter. Measured
+before the fix, one edit frame paid two full costs: `FrameMaterials::decor_of` asked the picture
+source and decoded the PNG for every drawable on every rebuild even when `Decors` already held it,
+and every document-bound scrub field committed with `CommitPolicy::Live`, so each pointer frame
+dispatched a command and `Document::refresh` re-evaluated and re-uploaded the scene. Release
+headless, one placement edit took 14.7–16.9 ms (evaluate 11.9–14.9 ms, drilling shapes 0.6–0.8 ms,
+upload 0.25–0.46 ms) and the drag's drop frame 16.6 ms; in the debug daily build the same edit cost
+20–23 ms.
+
+After the fix: the decor picture is read and decoded once per library revision (the counting test
+asserts one read across two evaluations), document-bound scrub fields — placement, panel length and
+width and thickness, camera and light numbers, pivot and typed properties — use
+`CommitPolicy::OnRelease`, and the evaluation cache still returns the same mesh `Arc` for every
+unchanged node.
+
+| kitchen cost (release, headless) | before | after |
+|---|---|---|
+| idle frame | 1.3 ms | 1.3 ms |
+| a scrub's press / pointer-move frames | 15–17 ms per frame (live commit) | **2.9 / 1.4–1.6 ms** |
+| the scrub's release frame and its one evaluation | — | **2.9 / 7.5 ms** |
+| a panel drag frame (best–worst of eight) | 1.7–2.3 ms | **1.8–2.2 ms** |
+| the drag's drop frame | 16.6 ms | **8.0 ms** |
+| full scene refreshes per pointer frame | 1 (scrub) / 0 (drag preview) | **0 / 0** |
+
+The scrub probe asserts the revision and the refresh counter do not move during the eight pointer
+steps, that release is one command and one revision, and that the first frame afterwards evaluates
+once. The drag probe asserts no revision and no refresh during the eight drag frames, one refresh on
+the release, one revision and one undo entry that restores the placement.
+
+Upload probe on the real adapter: 927 drawables cold-upload in 61.8 ms, an unchanged frame in
+0.50 ms, one panel placement edit in 1.05 ms (it rebuilds that panel's face and edge slots and keeps
+the other 926), and a preview moving the 64 drawables of the 635-node group `1250` in 4.77 ms.
+`an_edit_uploads_one_drawable_and_not_the_scene` in `scene_build` proves the same ratio on the
+sphere field; the renderer's `SlotCache` keys unchanged buffers by mesh, transform and colour
+(X57), and a group preview rebuilds only the drawables whose transforms changed.
+
 ## 2. Memory layout and alignment
 
 ### 2.1 The four mechanisms, and what each is good for

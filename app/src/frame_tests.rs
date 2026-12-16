@@ -11893,18 +11893,27 @@ fn a_drag_of_one_part_in_the_imported_kitchen_holds_the_frame_budget() {
     }
     let press = presses.iter().copied().fold(f64::MAX, f64::min);
     let _ = time(&mut harness, vec![button(handle, true)]);
+    let drag_revision = harness.revision();
+    let drag_refreshes = harness.app.tabs.active().refreshes();
     let mut drags = Vec::new();
     for step in 1..=8 {
         let point = handle + direction * (step as f32 * 6.0);
         drags.push(time(&mut harness, vec![egui::Event::PointerMoved(point)]));
     }
+    assert_eq!(harness.revision(), drag_revision, "no drag frame writes a revision");
+    assert_eq!(harness.app.tabs.active().refreshes(), drag_refreshes, "no drag frame evaluates the scene");
     let drop_at = handle + direction * 48.0;
     let before = harness.revision();
     let before_at = harness.app.tabs.active().session.project().node(part).map(|node| node.placement());
+    let before_refreshes = harness.app.tabs.active().refreshes();
+    assert_eq!(harness.app.tabs.active().refreshes(), before_refreshes, "no drag frame evaluated the scene");
     let drop = time(&mut harness, vec![button(drop_at, false)]);
     let _ = time(&mut harness, Vec::new());
+    let after_refreshes = harness.app.tabs.active().refreshes();
+    assert_eq!(after_refreshes, before_refreshes + 1, "the release evaluated the scene once");
     let after = harness.revision();
     let after_at = harness.app.tabs.active().session.project().node(part).map(|node| node.placement());
+    assert_eq!(after.get(), before.get() + 1, "the released drag commits one revision");
     let moved = after.get() > before.get() && after_at != before_at;
     let drag_best = drags.iter().copied().fold(f64::MAX, f64::min);
     let drag_worst = drags.iter().copied().fold(0.0_f64, f64::max);
@@ -11922,6 +11931,15 @@ fn a_drag_of_one_part_in_the_imported_kitchen_holds_the_frame_budget() {
         );
         assert!(drag_best < 16.7, "a drag frame cost {drag_best:.1} ms: {drags:?}");
     }
+    assert!(harness.app.tabs.active().can_undo(), "the released drag is one undo entry");
+    let landed = harness.app.tabs.active().session.project().node(part).map(|node| node.placement());
+    harness.app.tabs.active_mut().session.undo().expect("one undo takes the drag back");
+    assert_eq!(
+        harness.app.tabs.active().session.project().node(part).map(|node| node.placement()),
+        before_at,
+        "undo restores the placement the drag started from"
+    );
+    assert_ne!(landed, before_at, "the drag moved the part before it was undone");
 }
 
 /// A reader the test drives: it names a stage and waits for the next command, so the opening state
@@ -12176,5 +12194,87 @@ fn the_kitchen_camera_probe_selects_the_countertop_on_the_first_click() {
             Some(model::Id::new(id).expect("id")),
             "the first click selects the visible countertop"
         );
+    }
+}
+
+/// X158: scrubbing a placement field in the inspector previews the number without evaluating the
+/// kitchen per frame, and commits one command, one revision and one undo entry on release.
+#[test]
+#[ignore = "the owner's scene: run with Z3L_SCENE, in release"]
+fn a_kitchen_parameter_scrub_evaluates_once_on_release_and_not_per_frame() {
+    use std::time::Instant;
+    let Ok(path) = std::env::var("Z3L_SCENE") else {
+        println!("Z3L_SCENE names no saved scene");
+        return;
+    };
+    let scene = project::SceneFile::read(std::path::Path::new(&path)).expect("the owner's scene reads");
+    let session = engine::Session::with_directory(scene.into_document(), testkit::sample_catalog())
+        .with_contact(crate::scene_build::contact_engine())
+        .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine());
+    let mut harness = Harness::in_folder("frame-kitchen-scrub", session, |_| {});
+    harness.settle();
+    let panel = model::Id::new(687).expect("the worktop");
+    harness.app.tabs.active_mut().editor.select_node(Some(panel));
+    let chrome = harness.settle();
+    let inspector = chrome.panels.right.expect("the inspector is up");
+    let header = harness
+        .drawn_rects
+        .iter()
+        .find(|(rect, text)| inspector.contains_rect(*rect) && text == "Dimensions")
+        .map(|(rect, _)| rect.center())
+        .expect("the Dimensions section header");
+    harness.click(header, egui::PointerButton::Primary);
+    let chrome = harness.settle();
+    let inspector = chrome.panels.right.expect("the inspector is up");
+    let before = harness.app.tabs.active().session.project().panel(panel).expect("the worktop").nominal_size();
+    let field = harness
+        .field_at(inspector, &before.length().millimetres_f64().round().to_string())
+        .expect("the Length field prints the nominal length");
+    let revision = harness.revision();
+    let refreshes = harness.app.tabs.active().refreshes();
+
+    // Press and drag: the field shows its running number, the document stays still.
+    let started = Instant::now();
+    harness.press_at(field, egui::PointerButton::Primary);
+    let press = started.elapsed().as_secs_f64() * 1000.0;
+    let mut moves = Vec::new();
+    for step in 7..=8 {
+        let started = Instant::now();
+        harness.run(vec![egui::Event::PointerMoved(field + egui::vec2(step as f32, 0.0))]);
+        moves.push(started.elapsed().as_secs_f64() * 1000.0);
+    }
+    assert_eq!(harness.revision(), revision, "a scrub previews without writing a revision per frame");
+    assert_eq!(harness.app.tabs.active().refreshes(), refreshes, "a scrub frame evaluates no scene");
+
+    // Release commits the number once and the next frame evaluates the scene once.
+    let started = Instant::now();
+    harness.release_at(field + egui::vec2(8.0, 0.0), egui::PointerButton::Primary);
+    let release_frame = started.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(harness.revision().get(), revision.get() + 1, "release is one command and one revision");
+    let started = Instant::now();
+    harness.frame();
+    let first_frame = started.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(harness.app.tabs.active().refreshes(), refreshes + 1, "release evaluates the scene once");
+    let after = harness.app.tabs.active().session.project().panel(panel).expect("the worktop").nominal_size();
+    assert!(
+        (after.length().millimetres_f64() - before.length().millimetres_f64() - 4.0).abs() < 0.001,
+        "eight points move the field four millimetres: {} from {}",
+        after.length().millimetres_f64(),
+        before.length().millimetres_f64()
+    );
+    assert!(harness.app.tabs.active().can_undo(), "the scrub is one undo entry");
+    println!(
+        "scrub: press {press:.1} ms, move frames {moves:?}, release frame {release_frame:.1} ms, first frame {first_frame:.1} ms"
+    );
+    harness.app.tabs.active_mut().session.undo().expect("one undo takes the scrub back");
+    assert_eq!(
+        harness.app.tabs.active().session.project().panel(panel).expect("the worktop").nominal_size(),
+        before,
+        "undo restores the nominal size"
+    );
+    if !cfg!(debug_assertions) {
+        assert!(moves.iter().all(|ms| *ms < 16.7), "every scrub frame stays inside the frame budget: {moves:?}");
+        assert!(release_frame < 16.7, "the release frame stays inside the frame budget: {release_frame:.1} ms");
+        assert!(first_frame < 16.7, "the one evaluation frame stays inside the budget: {first_frame:.1} ms");
     }
 }

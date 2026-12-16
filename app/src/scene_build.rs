@@ -158,32 +158,39 @@ impl<'a> FrameMaterials<'a> {
         let reference = reference?;
         let record = self.record(reference)?;
         let decor = record.base()?.decor()?;
-        let pictures = self.pictures?;
-        let picture = match pictures.picture(record) {
-            Ok(picture) => picture?,
-            Err(refusal) => {
-                log::warn!("the decor of material {reference} could not be read: {refusal}");
-                return None;
-            }
-        };
-        let image = DecorImage::from_rgba8(picture.width(), picture.height(), picture.rgba8()).ok()?;
-        let projection = match decor.projection() {
-            materials::DecorProjection::Planar => scene::DecorProjection::Planar,
-            materials::DecorProjection::Box => scene::DecorProjection::Box,
-        };
-        let frame_picture = Picture::sized(
-            Arc::new(image),
-            decor.width(),
-            decor.height(),
-            decor.offset(),
-            Turns::new(decor.turns().get()),
-            projection,
-        );
-        let frame_picture = match decor.direction() {
-            Some(direction) => frame_picture.with_direction(frame_direction_of(direction)),
-            None => frame_picture,
-        };
-        self.decors.decor(u64::from(reference.get()), || Some(frame_picture)).cloned()
+        let pictures = self.pictures;
+        // The picture is read and decoded only on a cache miss; a rebuild of a scene whose library
+        // did not move pays nothing for the decors it already holds (X158).
+        self.decors
+            .decor(u64::from(reference.get()), || {
+                let pictures = pictures?;
+                let picture = match pictures.picture(record) {
+                    Ok(picture) => picture?,
+                    Err(refusal) => {
+                        log::warn!("the decor of material {reference} could not be read: {refusal}");
+                        return None;
+                    }
+                };
+                let image = DecorImage::from_rgba8(picture.width(), picture.height(), picture.rgba8()).ok()?;
+                let projection = match decor.projection() {
+                    materials::DecorProjection::Planar => scene::DecorProjection::Planar,
+                    materials::DecorProjection::Box => scene::DecorProjection::Box,
+                };
+                let frame_picture = Picture::sized(
+                    Arc::new(image),
+                    decor.width(),
+                    decor.height(),
+                    decor.offset(),
+                    Turns::new(decor.turns().get()),
+                    projection,
+                );
+                let frame_picture = match decor.direction() {
+                    Some(direction) => frame_picture.with_direction(frame_direction_of(direction)),
+                    None => frame_picture,
+                };
+                Some(frame_picture)
+            })
+            .cloned()
     }
 
     /// The normal map a node's material names, decoded once per library revision.
@@ -191,17 +198,21 @@ impl<'a> FrameMaterials<'a> {
         let reference = reference?;
         let record = self.record(reference)?;
         let normal = record.base()?.normal_map()?;
-        let pictures = self.pictures?;
-        let picture = match pictures.normal_picture(record) {
-            Ok(picture) => picture?,
-            Err(refusal) => {
-                log::warn!("the normal map of material {reference} could not be read: {refusal}");
-                return None;
-            }
-        };
-        let image = Arc::new(DecorImage::from_rgba8(picture.width(), picture.height(), picture.rgba8()).ok()?);
+        let pictures = self.pictures;
         let strength = normal.strength();
-        self.decors.normal(u64::from(reference.get()), || Some((image, strength)))
+        // As the decor, the normal picture is decoded only the first time it is asked for (X158).
+        self.decors.normal(u64::from(reference.get()), || {
+            let pictures = pictures?;
+            let picture = match pictures.normal_picture(record) {
+                Ok(picture) => picture?,
+                Err(refusal) => {
+                    log::warn!("the normal map of material {reference} could not be read: {refusal}");
+                    return None;
+                }
+            };
+            let image = Arc::new(DecorImage::from_rgba8(picture.width(), picture.height(), picture.rgba8()).ok()?);
+            Some((image, strength))
+        })
     }
 }
 
@@ -1560,7 +1571,9 @@ fn describe(error: impl std::fmt::Display) -> String {
 mod tests {
     #![allow(clippy::expect_used)]
 
-    use materials::{Library, PictureSource, Store};
+    use std::cell::Cell;
+
+    use materials::{Library, LoadError, Material, Picture, PictureSource, Store};
 
     use super::*;
     use model::{ClassCode, ContourSegment, Geometry, Path, Revision};
@@ -3442,6 +3455,69 @@ mod tests {
         assert_ne!(first.uv[0], first.uv[1], "the corners carry the projection, not one coordinate");
     }
 
+    /// A picture source that counts reads while forwarding to the workshop's store.
+    struct Counted<'a> {
+        store: &'a Store,
+        reads: Cell<usize>,
+    }
+
+    impl PictureSource for Counted<'_> {
+        fn picture(&self, material: &Material) -> Result<Option<Picture>, LoadError> {
+            self.reads.set(self.reads.get().saturating_add(1));
+            self.store.picture(material)
+        }
+
+        fn normal_picture(&self, material: &Material) -> Result<Option<Picture>, LoadError> {
+            self.store.normal_picture(material)
+        }
+    }
+
+    #[test]
+    fn a_rebuild_reads_and_decodes_no_decor_it_already_holds() {
+        // X158: a rebuild used to call the picture source and decode the PNG for every drawable
+        // even when the decor cache already held the picture, which made one parameter edit pay the
+        // whole kitchen's textures again. The cache is asked first now.
+        let decor =
+            materials::Decor::new("textures/stripes.png", millimetres(600).expect("covers"), materials::Turns::ACROSS)
+                .expect("a decor");
+        let (store, library) = store_of("scene-build-decor-cache", [board(1, [0.6, 0.45, 0.25], Some(decor))]);
+        write_png(&store.textures().join("stripes.png"), 2, 1, &[[255, 0, 0, 255], [0, 0, 255, 255]]);
+        let session = shelf_session(Some(material(1)), library);
+        let counted = Counted { store: &store, reads: Cell::new(0) };
+        let mut cache = EvaluationCache::new();
+        let mut kernel = TruckKernel::new();
+        let mut decors = Decors::new();
+        decors.follow(session.materials_version());
+
+        let first = evaluate_with(
+            &mut cache,
+            &mut kernel,
+            &session,
+            &ViewFlags::default(),
+            None,
+            FrameMaterials::new(session.materials(), Some(&counted as &dyn PictureSource), &mut decors),
+        )
+        .expect("the first frame");
+        let second = evaluate_with(
+            &mut cache,
+            &mut kernel,
+            &session,
+            &ViewFlags::default(),
+            None,
+            FrameMaterials::new(session.materials(), Some(&counted as &dyn PictureSource), &mut decors),
+        )
+        .expect("the second frame");
+        assert_eq!(counted.reads.get(), 1, "the decor picture was read and decoded once, not per rebuild");
+        let one = first.frame.drawables.first().expect("a board");
+        let two = second.frame.drawables.first().expect("a board again");
+        assert_eq!(
+            one.decor.as_ref().map(|decor| decor.id()),
+            two.decor.as_ref().map(|decor| decor.id()),
+            "the second frame reuses the same decor record"
+        );
+        assert!(std::sync::Arc::ptr_eq(&one.mesh, &two.mesh), "and the same cached mesh");
+    }
+
     #[test]
     fn two_panels_of_one_record_share_one_decoded_picture() {
         let decor =
@@ -3709,5 +3785,65 @@ mod tests {
             Some(id(2).expect("id")),
             "and the countertop owns the click"
         );
+    }
+    /// A real-adapter probe of the owner's kitchen: one panel edit re-uploads it and not the
+    /// 927-drawable scene, and a group preview rebuilds only the transformed drawables (X158).
+    #[test]
+    #[ignore = "needs a GPU adapter and Z3L_SCENE; measures kitchen upload reuse"]
+    fn a_kitchen_edit_uploads_changed_drawables_and_not_the_scene() {
+        use std::time::{Duration, Instant};
+        let Ok(path) = std::env::var("Z3L_SCENE") else {
+            println!("Z3L_SCENE names no saved scene");
+            return;
+        };
+        let Ok(render_state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to upload the scene with");
+            return;
+        };
+        let scene = project::SceneFile::read(std::path::Path::new(&path)).expect("the scene reads");
+        let mut session = Session::with_directory(scene.into_document(), sample_catalog())
+            .with_contact(contact_engine())
+            .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine());
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        let mut decors = Decors::new();
+        let materials = FrameMaterials::new(session.materials(), None, &mut decors);
+        let mut frame = evaluate_with(&mut cache, &mut kernel, &session, &ViewFlags::default(), None, materials)
+            .expect("the kitchen")
+            .frame;
+        frame.camera = scene_camera(session.project(), scene::Camera::default());
+        let mut renderer = render::ViewportRenderer::new(&render_state.device, 1280, 800);
+        let upload = |renderer: &mut render::ViewportRenderer, frame: &SceneFrame| {
+            let started = Instant::now();
+            renderer.upload(&render_state.device, &render_state.queue, frame).expect("the frame uploads");
+            started.elapsed()
+        };
+        let cold = upload(&mut renderer, &frame);
+        let warm = (0..3).map(|_| upload(&mut renderer, &frame)).min().unwrap_or(Duration::MAX);
+        let panel = id(3).expect("the plinth");
+        let before = session.project().node(panel).expect("the plinth").placement();
+        let moved = Placement::new(before.translation() + DVec3::Z, before.rotation()).expect("a placement");
+        let params = serde_json::to_value(engine::NodePlacementSet { node: panel, placement: moved, unmeasured: true })
+            .expect("params");
+        session.dispatch(engine::node_cmds::NODE_PLACEMENT_SET_ID, &params).expect("the panel moves");
+        let mut decors = Decors::new();
+        let materials = FrameMaterials::new(session.materials(), None, &mut decors);
+        let edited = evaluate_with(&mut cache, &mut kernel, &session, &ViewFlags::default(), None, materials)
+            .expect("the edited kitchen")
+            .frame;
+        let edit = upload(&mut renderer, &edited);
+        let group = id(1250).expect("the large group");
+        let ids = session.project().geometry_ids_under(group).unwrap_or_default();
+        let preview = edited.with_world_translation(&ids, DVec3::Z * 10.0);
+        let preview_upload = upload(&mut renderer, &preview);
+        let drawables = frame.drawables().len();
+        println!(
+            "kitchen upload: {drawables} drawables, cold {cold:?}, unchanged {warm:?}, one panel edit {edit:?}, \
+             a {}-drawable group preview {preview_upload:?}",
+            ids.len()
+        );
+        assert!(edit * 10 < cold, "one panel edit re-uploads a fraction of the kitchen: {edit:?} of {cold:?}");
+        assert!(warm < edit, "an unchanged frame costs less than an edit: {warm:?} against {edit:?}");
+        assert!(preview_upload * 5 < cold, "a group preview re-uploads only the moved drawables: {preview_upload:?}");
     }
 }

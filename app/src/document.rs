@@ -709,6 +709,10 @@ pub(crate) struct Document {
     pub(crate) render_place: crate::render_place::RenderPlace,
     /// Whether this tab shows its render place instead of its scene (U161).
     pub(crate) render_open: bool,
+    /// How many times this tab has evaluated a new scene, for the X158 kitchen probes: a gesture
+    /// that previews in view state moves no revision and evaluates nothing.
+    #[cfg(test)]
+    refreshes: usize,
 }
 
 /// The workspace's snap choice: what may capture the pointer, and how the answer reads.
@@ -980,6 +984,8 @@ impl Document {
             chat: Chat::new(),
             render_place: crate::render_place::RenderPlace::new(),
             render_open: false,
+            #[cfg(test)]
+            refreshes: 0,
         })
     }
 
@@ -2076,6 +2082,12 @@ impl Document {
         self.session.is_dirty()
     }
 
+    /// How many full scene evaluations this tab has run, for the X158 kitchen probes.
+    #[cfg(test)]
+    pub(crate) fn refreshes(&self) -> usize {
+        self.refreshes
+    }
+
     /// Whether the header's undo button has an entry to take back.
     pub(crate) fn can_undo(&self) -> bool {
         self.session.can_undo()
@@ -2716,6 +2728,10 @@ impl Document {
             && materials == self.scene_materials
         {
             return Ok(());
+        }
+        #[cfg(test)]
+        {
+            self.refreshes = self.refreshes.saturating_add(1);
         }
         // A delete or an undo can take a flag with it; pruning before the rebuild keeps a stale
         // hidden or locked id out of the frame the user is about to see.

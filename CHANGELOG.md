@@ -628,6 +628,12 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- Editing a large scene stays responsive: parameter and placement scrubs show their number live and
+  commit one command, one revision and one undo entry on release instead of rebuilding the whole
+  scene every pointer frame, and a rebuild reads and decodes each material decor once instead of
+  once per drawable, so shifting a panel or changing a parameter in a kitchen no longer stalls the
+  window (X158).
+
 - A click on the visible worktop picks the worktop instead of a hidden hole, a fastener or a light's
   translucent pane: accounting for source light panes and occlusion in the drilling overlay, a click
   on a solid surface returns that board, a ray through a real cutout reaches the panel behind it, and

@@ -2,11 +2,12 @@
 //!
 //! The coordinates are the origin local to the parent container and are entered in millimetres.
 //! Rotation is shown as intrinsic XYZ Euler angles in degrees; the document keeps a unit
-//! quaternion, so the angles are only a view of it. Every field is a scrub: a drag writes the
-//! document while the hand moves and the whole gesture is one undo entry, typed text lands after a
-//! short debounce, and Escape during a drag puts the value back. Each field changes its own
-//! component and leaves the other five exactly as the document holds them, so a translation edit
-//! keeps the stored quaternion bit-for-bit and a rotation edit keeps the stored translation.
+//! quaternion, so the angles are only a view of it. Every field is a scrub: a drag shows the running
+//! number and commits it once on release, so the whole gesture is one command and one undo entry;
+//! typed text lands after a short debounce, and Escape during a drag puts the value back. Each field
+//! changes its own component and leaves the other five exactly as the document holds them, so a
+//! translation edit keeps the stored quaternion bit-for-bit and a rotation edit keeps the stored
+//! translation.
 //!
 //! A drag moves a coordinate by one millimetre per point of travel and prints whole millimetres: a
 //! place in the workshop is a whole number, and a fraction per point made a piece creep (U137,
@@ -266,7 +267,7 @@ fn draw_axis(ui: &mut Ui, axis: Axis, value: &mut f64, fresh: EditScope) -> crat
         .width(crate::scrub::FIELD_WIDTH)
         .unit(axis.unit())
         .parse(axis.parse())
-        .policy(CommitPolicy::Live)
+        .policy(CommitPolicy::OnRelease)
         .edit(fresh)
         .show(ui)
 }

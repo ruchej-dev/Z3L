@@ -2,8 +2,8 @@
 //!
 //! The pivot is a `PivotLocal` offset from the node's origin and is entered in millimetres. For a
 //! container, object, camera or light it is authored data: it never follows a resize or a reparent,
-//! and both gizmos use the same point. Every field is a scrub: a drag moves the pivot while the hand
-//! moves and the whole gesture is one undo entry, typed text lands after a short debounce, and Escape
+//! and both gizmos use the same point. Every field is a scrub: a drag shows the running number and
+//! commits once on release as one undo entry, typed text lands after a short debounce, and Escape
 //! during a drag puts the value back. The Center button dispatches `node.pivot.center`, which puts
 //! the offset at the centre of the node's local bounds. An unchanged value does not touch history.
 //! A panel's pivot is derived from its geometry — the base corner — so the card draws nothing at
@@ -103,7 +103,7 @@ impl PivotCard {
                         .decimals(3)
                         .unit("mm")
                         .parse(scrub::parse_millimetres)
-                        .policy(CommitPolicy::Live)
+                        .policy(CommitPolicy::OnRelease)
                         .edit(fresh)
                         .show(ui);
                     if outcome.commit

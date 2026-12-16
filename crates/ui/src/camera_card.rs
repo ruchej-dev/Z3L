@@ -3,8 +3,9 @@
 //! A camera is a scene object ([ADR 0036]): the card renames it, edits its projection and its lens,
 //! and can make it the camera the viewport renders from. The projection is two numeric fields — a
 //! field of view in degrees or an orthographic height in millimetres — and the lens is two more, the
-//! aperture radius and the focus distance in millimetres; each one commits as a scrub: a drag writes
-//! the document while the hand moves and is one undo entry, typed text lands after a short debounce.
+//! aperture radius and the focus distance in millimetres; each one commits as a scrub: a drag shows
+//! the running number and commits once on release as one undo entry, typed text lands after a short
+//! debounce.
 //! The active-camera toggle is a single command of its own.
 //!
 //! The lens is saved with the camera ([ADR 0249]), so a scene renders the picture its author framed
@@ -141,7 +142,7 @@ impl CameraCard {
                         .decimals(3)
                         .unit("°")
                         .parse(scrub::parse_degrees)
-                        .policy(CommitPolicy::Live)
+                        .policy(CommitPolicy::OnRelease)
                         .edit(fresh)
                         .show(ui);
                     if outcome.commit {
@@ -163,7 +164,7 @@ impl CameraCard {
                         .decimals(3)
                         .unit("mm")
                         .parse(scrub::parse_millimetres)
-                        .policy(CommitPolicy::Live)
+                        .policy(CommitPolicy::OnRelease)
                         .edit(fresh)
                         .show(ui);
                     if outcome.commit {
@@ -187,7 +188,7 @@ impl CameraCard {
                     .range(0.0..=CameraLensBounds::MAX_APERTURE_MM)
                     .decimals(1)
                     .unit("mm")
-                    .policy(CommitPolicy::Live)
+                    .policy(CommitPolicy::OnRelease)
                     .edit(fresh)
                     .show(ui);
                 if outcome.commit {
@@ -203,7 +204,7 @@ impl CameraCard {
                     .range(CameraLensBounds::MIN_FOCUS_MM..=CameraLensBounds::MAX_FOCUS_MM)
                     .decimals(0)
                     .unit("mm")
-                    .policy(CommitPolicy::Live)
+                    .policy(CommitPolicy::OnRelease)
                     .edit(fresh)
                     .show(ui);
                 if outcome.commit {
@@ -234,7 +235,7 @@ impl CameraCard {
                     .range(CameraSize::MIN_SIDE..=CameraSize::MAX_SIDE)
                     .decimals(0)
                     .unit("px")
-                    .policy(CommitPolicy::Live)
+                    .policy(CommitPolicy::OnRelease)
                     .edit(fresh)
                     .show(ui);
                 if outcome.commit {
@@ -250,7 +251,7 @@ impl CameraCard {
                     .range(CameraSize::MIN_SIDE..=CameraSize::MAX_SIDE)
                     .decimals(0)
                     .unit("px")
-                    .policy(CommitPolicy::Live)
+                    .policy(CommitPolicy::OnRelease)
                     .edit(fresh)
                     .show(ui);
                 if outcome.commit {
@@ -274,7 +275,7 @@ impl CameraCard {
                         .range(-AIM_LIMIT_MM..=AIM_LIMIT_MM)
                         .decimals(1)
                         .unit("mm")
-                        .policy(CommitPolicy::Live)
+                        .policy(CommitPolicy::OnRelease)
                         .edit(aim_fresh)
                         .show(ui);
                     if outcome.commit {
