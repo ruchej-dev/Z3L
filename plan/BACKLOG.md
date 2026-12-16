@@ -123,6 +123,72 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
+- `[ ]` **N38** A panel end profile carries a radius across its thickness for postformed worktops, and the end face maps decor along its edge
+  Why: The imported kitchen's worktops are 16 mm slabs with square cut ends. panel.bevel.set
+   only cuts a planar wedge at an angle across the thickness; there is no radius, roundover or
+   postform section, although K3 worktops are postformed with radiused ends. Existing
+   EdgeBanding is a thin strip whose material the renderer ignores and which cannot coexist
+   with a bevel, and the worktop end faces read planar (x,y) decor so the texture is stretched
+   across the thickness.
+  Shape: Add a panel end profile keyed by an outline EdgeRef: at first Roundover { radius } (a
+   circular arc across the thickness), with the profile vocabulary open to a bullnose/postform
+   section. Commands panel.edge_profile.set and panel.edge_profile.clear validate the radius
+   against the thickness (at most half the thickness for a full roundover, positive), the
+   kernel sweeps the profile across the end instead of a rectangular core face, and mesh
+   bounds, caching, export and CNC see the same derivation. The panel card's Shape section gets
+   an end-profile row with a section preview and radius field; curved and flat end faces map
+   the decor along the edge's length rather than stretching planar UVs across thickness. The
+   rules for profile/banding/bevel conflicts and a flat-end fallback are decided with the
+   geometry task.
+  Done: Tests: a 16 mm board with radius 3 mm roundover has a curved end profile in the mesh
+   with nominal overall bounds; radius zero clears and radius past half thickness or over a
+   banded edge is refused by name; an edge strip decor on the end face runs along the edge
+   length and does not stretch across thickness; a profile round-trips in a saved scene and in
+   the order package; undo restores the flat end in one entry; cargo xtask ci is green.
+  `files: crates/model/src/panel_features.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/engine/src/node_cmds.rs,crates/ui/src/panel_card.rs`
+- `[ ]` **U184** Every view keeps its own camera, and the scene's active camera is only the render camera
+  Why: scene_build::scene_camera(project, view) returns the document's active authored camera
+   whenever project.active_camera() is set, and every tab and every leaf in app/src/document.rs
+   calls it. Ticking the camera card's render toggle therefore replaces the camera of every
+   viewport and every split view, and the cutaway rule reads the document active camera, unlike
+   Blender and other editors where each view keeps its own camera and the active render camera
+   is only the scene's render choice.
+  Shape: Store a per-leaf CameraMode in app/src/view_layout.rs: Free, the leaf's own navigable
+   camera, or Pinned Authored with an optional view-through-scene-camera state. The document's
+   active_camera remains the render camera only. The camera card keeps the render-camera toggle
+   and adds a per-view 'look from this camera' action with a pin/lock; navigating a non-pinned
+   view releases it to Free, and a small camera badge and lock appear on that viewport. The
+   viewport frame uses the leaf's effective eye for its own presentation and cutaway, while the
+   final render and headless render keep the document active camera; the Render tab's camera
+   choice stays its own. Choosing or leaving a view camera changes no document revision.
+  Done: Tests: two leaves with different camera modes keep different cameras after activating
+   another scene camera; ticking the render toggle changes no leaf's camera; a non-pinned view
+   returns to Free when orbited while a pinned one stays; cutaway uses each leaf's eye in the
+   viewport and active_camera in the final render; the scene still stores only active_camera;
+   cargo xtask ci is green.
+  `files: app/src/view_layout.rs,app/src/document.rs,app/src/scene_build.rs,crates/ui/src/camera_card.rs,crates/ui/src/view_flags.rs`
+- `[ ]` **U185** A material's decor records its fibre axis, so along-length direction turns a portrait picture's grain along the panel's length
+  Why: The six EGGER pictures are portrait (951x2048) with the fibre along the picture's long
+   side (V, image height). Decor::uv3_with maps U to the panel's local X, so every panel with
+   no direction shows grain along local Y (the width) and every upright door and worktop
+   renders horizontal grain. U183 added DecorDirection but it labels the picture U axis as the
+   grain, and the material library carries neither a fibre axis nor a default direction; K3
+   records a texture direction per non-isotropic material/panel (wiki: Направление текстуры —
+   Вдоль B, Вдоль D, По углу, Игнорируется).
+  Shape: Give the material decor record an explicit fibre axis (width or height, defaulting to
+   width for old files) and bump the material library schema/wire. Set EGGER workshop/standard
+   records to height after checking each picture's own gradient; square standard wood stays
+   width. Scene decor UV composes the record fibre axis with the panel direction so AlongLength
+   puts the picture's fibre along panel local +X, AlongWidth along +Y, and Angle is measured
+   from +X; clearing the panel choice returns to the record default. Add the field to the
+   material window and panel card, read the K3 panel direction on import when present, and
+   update the guide, wiki and the order package's grain column.
+  Done: Tests: a portrait fibre-along-height decor with AlongLength varies its U across local Y
+   (fibre runs along X) while the same decor AlongWidth keeps fibre along Y; a square
+   width-fibre decor keeps its old UV; clearing returns to the record default; the material
+   library schema round-trips and an older schema is refused/upgraded per ADR 0096/0306; the
+   kitchen copy turns its doors' grain vertical; cargo xtask ci is green.
+  `files: crates/materials/src/material.rs,crates/materials/src/wire.rs,crates/scene/src/decor.rs,crates/materials/assets/standard/library.json,crates/ui/src/material_window.rs,app/src/scene_build.rs`
 
 ## Done
 
