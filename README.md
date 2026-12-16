@@ -71,9 +71,11 @@ the format is what tells whether a saved scene still opens.
 ## License
 
 Z3L is proprietary, source-available software distributed under the
-[`Z3L Non-Commercial License 1.0`](LICENSE). Personal, non-commercial use is permitted; commercial
-use, commercial copying, renaming and rebranding, republication, and publication in any app store,
-marketplace, public software repository or website are prohibited without the prior written
-permission of the copyright holder. Attribution notices are in [`NOTICE`](NOTICE).
+[`Z3L Non-Commercial License 1.0`](LICENSE). Personal, non-commercial use and free redistribution of
+unmodified copies on other platforms are permitted, provided the author link
+(https://github.com/ruchej-dev) and all notices stay intact. Commercial use, commercial copying,
+renaming or rebranding, paid distribution and paid placement on third-party platforms are prohibited
+without the prior written permission of the copyright holder. Attribution notices are in
+[`NOTICE`](NOTICE).
 
 Copyright 2026 Alexander Grigoryevich Vinogradov. All rights reserved.

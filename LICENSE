@@ -26,7 +26,9 @@ revocable, royalty-free permission to:
 
   a) read and inspect the source code of the Work;
   b) build and run the unmodified Work on devices you personally own or control;
-  c) make a reasonable number of backup copies for your own personal use.
+  c) make a reasonable number of backup copies for your own personal use;
+  d) distribute unmodified copies of the Work free of charge in accordance with
+     Section 4.
 
 No other rights are granted. All rights not expressly granted are reserved.
 
@@ -36,30 +38,35 @@ You may NOT, without the prior written permission of the Copyright holder:
 
   a) use the Work or any part of it for any Commercial use;
   b) copy, reproduce, modify, adapt, translate, merge, rename, rebrand or create
-     derivative works of the Work for Commercial use;
+     derivative works of the Work, except for the unmodified redistribution
+     expressly permitted in Section 4;
   c) distribute, publish, upload, sublicense, sell, rent, transfer or otherwise
      make the Work, or any modified, renamed or derivative version of it,
      available to any third party for Commercial use;
   d) remove, alter or obscure any copyright notice, license notice or
      attribution contained in the Work.
 
-4. PROHIBITED PUBLICATION AND DISTRIBUTION
+4. FREE REDISTRIBUTION
 
-You may NOT, under any circumstances — whether or not the activity is
-commercial — publish, upload, submit, distribute or otherwise make the Work,
-any part of it, or any modified, renamed or derivative version available to
-third parties:
+You may distribute, publish or upload copies of the Work to third parties,
+including on other platforms, free of charge, provided that you:
 
-  a) in any application store or marketplace, including but not limited to
-     Google Play, Apple App Store, Samsung Galaxy Store, Huawei AppGallery,
-     Amazon Appstore, RuStore, F-Droid, Aptoide or APKPure;
-  b) in any public software repository, package registry, file-sharing service
-     or public website, except as expressly permitted in writing by the
-     Copyright holder;
-  c) under any other name, package name, application ID, icon or branding.
+  a) distribute the Work verbatim and unmodified, in its original name, without
+     renaming, rebranding, repackaging or changing any file, including this
+     License and `NOTICE`;
+  b) keep all copyright, license and attribution notices intact;
+  c) include a clear and visible link to the author at
+     https://github.com/ruchej-dev;
+  d) do not charge any fee, rent, monetize or otherwise receive direct or
+     indirect financial gain from the distribution or placement of the Work;
+  e) do not publish the Work under any other name, package name, application ID,
+     icon or branding.
 
-Requests for commercial use or for any use not covered by this License must be
-approved in writing by the Copyright holder.
+Any publication in an application store, marketplace, public software
+repository, package registry, file-sharing service or website is permitted only
+free of charge and subject to the conditions above. Requests for commercial use
+or for any use not covered by this License must be approved in writing by the
+Copyright holder.
 
 5. THIRD-PARTY COMPONENTS
 

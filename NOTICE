@@ -4,9 +4,11 @@ All rights reserved.
 
 Z3L is proprietary, source-available software distributed under the
 Z3L Non-Commercial License in LICENSE. Commercial use, commercial copying,
-renaming or rebranding, and republication, including in any app store,
-marketplace or public repository, are prohibited without the prior written
-permission of the copyright holder.
+renaming or rebranding, and paid republication or paid placement on third-party
+platforms are prohibited without the prior written permission of the copyright
+holder. Unmodified copies may be redistributed free of charge on other platforms
+with a clear link to the author at https://github.com/ruchej-dev and all notices
+kept intact.
 
 Third-party components keep their own licenses and notices; the program is built
 with Rust crates fetched as Cargo dependencies (including `truck`, `wgpu` and
