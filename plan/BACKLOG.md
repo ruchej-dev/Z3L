@@ -123,21 +123,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **U191** Scene queries are script-friendly: one node in full, JSONL and field selection, bounds/group filters and scene info/diff
-  Why: During the kitchen audit I had to extract scene.json with a temporary Python script,
-   walk the tree, compute world transforms and list panels by world bounds. `z3l query nodes`
-   returns nested JSON with fixed fields and `--id` is rejected; there is no compact row
-   output, outline-segment world coordinates, scene summary or diff.
-  Shape: Add `z3l query node <id> --full` (placement, world matrix, outline segments with
-   local/world coordinates, banding, profiles, machining, materials), `nodes --jsonl --fields
-   ... --in-bounds x0,y0,z0,x1,y1,z1 --near x,y,z,r --under <id>`, and `scene info`/`scene diff
-   <a> <b>` summaries; keep JSON output backward compatible and include a `--compact` mode.
-   Every output is read-only and deterministic; print one row per line in JSONL.
-  Done: Tests: JSONL parses one node per line with requested fields; bounds/near/under filters
-   find the kitchen worktop 687 and round worktop 689; `query node --full` lists world outline
-   segments and profiles; scene diff reports a moved node/added profile; existing query tests
-   pass; cargo xtask ci is green.
-  `files: app/src/cli/query.rs,app/src/cli/inspect.rs,app/src/cli.rs,crates/model/src/project/query.rs`
 - `[ ]` **U192** Render crops and a batch/sweep mode make look iteration fast: crop a region and render a contact sheet of variants
   Why: During the kitchen session every look test rendered a whole 800x600 image from a
    hand-written Python loop, and end-face details were inspected by cropping the final PNG with
@@ -264,6 +249,22 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: .pi/skills/visual-render-check/SKILL.md,.pi/skills/scene-clean-materialize/SKILL.md,AGENTS.md`
 
 ## Done
+
+- `[x]` **U191** Scene queries are script-friendly: one node in full, JSONL and field selection, bounds/group filters and scene info/diff
+  Why: During the kitchen audit I had to extract scene.json with a temporary Python script,
+   walk the tree, compute world transforms and list panels by world bounds. `z3l query nodes`
+   returns nested JSON with fixed fields and `--id` is rejected; there is no compact row
+   output, outline-segment world coordinates, scene summary or diff.
+  Shape: Add `z3l query node <id> --full` (placement, world matrix, outline segments with
+   local/world coordinates, banding, profiles, machining, materials), `nodes --jsonl --fields
+   ... --in-bounds x0,y0,z0,x1,y1,z1 --near x,y,z,r --under <id>`, and `scene info`/`scene diff
+   <a> <b>` summaries; keep JSON output backward compatible and include a `--compact` mode.
+   Every output is read-only and deterministic; print one row per line in JSONL.
+  Done: Tests: JSONL parses one node per line with requested fields; bounds/near/under filters
+   find the kitchen worktop 687 and round worktop 689; `query node --full` lists world outline
+   segments and profiles; scene diff reports a moved node/added profile; existing query tests
+   pass; cargo xtask ci is green.
+  `files: app/src/cli/query.rs,app/src/cli/inspect.rs,app/src/cli.rs,crates/model/src/project/query.rs` — `18e1d1c`
 
 - `[x]` **U185** A material's decor records its fibre axis, so along-length direction turns a portrait picture's grain along the panel's length
   Why: The six EGGER pictures are portrait (951x2048) with the fibre along the picture's long
