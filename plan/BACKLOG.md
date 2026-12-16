@@ -49,21 +49,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Now
 
 ## Bugs
-- `[ ]` **X156** Opening a large imported scene shows a progress state at once and keeps the window responsive
-  Why: Owner, 2026-12-16: pressing Open on the 13.4 MB kitchen does nothing visible for a long
-   time; the scene is slow to open and there is no reading/busy indicator. `Document::open` /
-   `open_tab` call `SceneFile::read` synchronously before a tab or first frame exists, so the
-   window cannot paint progress or answer input while the container is read and evaluated.
-  Shape: Paint an opening state immediately when a scene is opened: file name, stage (reading
-   bytes / decoding / first evaluation) and a spinner or determinate bar where bytes are known,
-   with Esc/Cancel, then install the tab when ready. Read/parse/decode off the UI frame or in
-   bounded slices and report the stages; keep the existing single-document swap and errors
-   readable in the opening state. Measure time to first paint and total open on the kitchen
-   copy and record both.
-  Done: A headless test drives a delayed reader and sees the opening state painted before
-   completion, with progress moving and cancel leaving the old tab active; the kitchen opens
-   with a measured time to first paint and without a frozen window; cargo xtask ci is green.
-  `files: app/src/main.rs,app/src/document.rs,crates/ui/src/home.rs,app/src/tabs.rs,crates/project/src/lib.rs`
 - `[ ]` **X157** A viewport click picks the visible countertop under the pointer, not a hidden hole, fastener or covered part
   Why: Owner, 2026-12-16: clicking the countertop picked a hole, then another hidden detail,
    and only the third click in another place selected the countertop; another click picked a
@@ -489,6 +474,22 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: .pi/skills/visual-render-check/SKILL.md,.pi/skills/scene-clean-materialize/SKILL.md,AGENTS.md`
 
 ## Done
+
+- `[x]` **X156** Opening a large imported scene shows a progress state at once and keeps the window responsive
+  Why: Owner, 2026-12-16: pressing Open on the 13.4 MB kitchen does nothing visible for a long
+   time; the scene is slow to open and there is no reading/busy indicator. `Document::open` /
+   `open_tab` call `SceneFile::read` synchronously before a tab or first frame exists, so the
+   window cannot paint progress or answer input while the container is read and evaluated.
+  Shape: Paint an opening state immediately when a scene is opened: file name, stage (reading
+   bytes / decoding / first evaluation) and a spinner or determinate bar where bytes are known,
+   with Esc/Cancel, then install the tab when ready. Read/parse/decode off the UI frame or in
+   bounded slices and report the stages; keep the existing single-document swap and errors
+   readable in the opening state. Measure time to first paint and total open on the kitchen
+   copy and record both.
+  Done: A headless test drives a delayed reader and sees the opening state painted before
+   completion, with progress moving and cancel leaving the old tab active; the kitchen opens
+   with a measured time to first paint and without a frozen window; cargo xtask ci is green.
+  `files: app/src/main.rs,app/src/document.rs,crates/ui/src/home.rs,app/src/tabs.rs,crates/project/src/lib.rs` — `4dc4ae6`
 
 - `[x]` **N38** A panel end profile carries a radius across its thickness for postformed worktops, and the end face maps decor along its edge
   Why: The imported kitchen's worktops are 16 mm slabs with square cut ends. panel.bevel.set
