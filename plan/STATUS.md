@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=U179 state=doing base=d67e0a0 updated=2026-12-16
+STATE: milestone=M7 phase=T task=- state=idle base=19121a2 updated=2026-12-16
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -54,7 +54,7 @@ merge (P34, ADR 0285).
 
 ## Next
 
-U179 is next: A render preview can frame one node or group and hide named nodes for diagnosis
+Nothing is scheduled: 9 open tasks wait in `## Next`.
 
 ## Index
 
