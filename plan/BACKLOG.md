@@ -48,6 +48,72 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
+- `[ ]` **U180** The shell can save what the viewport draws as a PNG
+  Why: U170 opened the editor with `niri` and captured the real window with `grim` to show the
+   result because the program has no command to save the viewport picture; the offscreen shot
+   path lives only in `#[cfg(test)]` shots.
+  Shape: A shell action and CLI subcommand that draws the active tab's viewport frame with the
+   same `render::ViewportRenderer` and camera, including the active authored camera when
+   present, and writes a PNG through the existing image writer; it never touches the document,
+   the selection or the undo history, reports a machine with no device as a sentence, and
+   reuses the preview port rather than creating a second renderer. Put it in the View or File
+   menu beside the render picture doors and document it in the guide.
+  Done: Tests: a headless frame with a device writes a PNG of the requested size from the
+   active camera and leaves the document revision and dirty flag unchanged; a request without a
+   device is a readable refusal; the viewport picture and the headless preview of the same view
+   agree on a flat board's colour; `cargo xtask ci` is green.
+  `files: app/src/preview.rs,app/src/document.rs,app/src/main.rs,app/src/file_menu.rs,app/src/ui_shots.rs`
+- `[ ]` **U181** A material library of another schema is reported by name and can be upgraded to the current layout
+  Why: U170 moved `library.json` from schema 2 to 3 and the owner's six EGGER records silently
+   stopped loading until the version was edited by hand; before 1.0 ADR 0096 refuses an old
+   loader, so a shop sees a refusal but has no path forward in the program.
+  Shape: `materials::Store` gains a version probe and an explicit conversion that writes a
+   schema-current copy after backing up the old file (legal only if the owner amends ADR 0096
+   for a workshop library; otherwise keep the refusal and add the file/versions sentence to the
+   material window). The shell shows the refusal in the status bar and the material window with
+   a button to convert or start from the standard set, and `z3l materials` reports the same
+   sentence; never converts silently and never overwrites the only copy.
+  Done: Tests: a schema-2 workshop library with a valid record is reported with both version
+   numbers and a backup file path; the conversion command writes a schema-current file that
+   loads with the record preserved and leaves the original beside it; declining leaves the file
+   byte for byte as it was; the material window shows the same sentence; `cargo xtask ci` is
+   green.
+  `files: app/src/materials_watch.rs,app/src/settings_store.rs,crates/materials/src/store.rs,crates/text/src/messages.rs,crates/materials/src/wire.rs`
+- `[ ]` **U182** Imported objects get meaningful names, and the scene tree finds nodes by geometry and missing material
+  Why: The U170 kitchen had 3 497 nodes called Part N, so a person or the assistant could not
+   tell the fridge from a shard without rendering isolated groups; the tree has no search or
+   filter by geometry kind or missing material.
+  Shape: An import naming pass names a node from what the geometry is when the source has no
+   name (panel, board, profile, cylinder, sphere, frame, mesh with its size; a tableware or
+   appliance template only when the source states it), never inventing a brand; one command
+   accepts a pattern or the import's names, and the scene tree gains a search field with
+   filters for geometry kind, missing render material and hidden state, showing counts. The CLI
+   nodes query from the inspection task carries the same names and filters.
+  Done: Tests: a fixture of an unnamed panel, a path shard and a mesh with no name receives a
+   readable name after import while a named node keeps its name; the tree search finds a node
+   by a substring, by missing material and by geometry kind; a count equal to the filtered rows
+   is shown; cargo xtask ci is green.
+  `files: crates/import/src/plan.rs,app/src/document.rs,crates/ui/src/scene_tree.rs,crates/ui/src/node_actions.rs,app/src/cli/query.rs,crates/engine/src/read.rs`
+- `[ ]` **U183** A panel's material carries a texture direction like K3: along length, along width or at an angle
+  Why: K3 lets a panel's material set the texture direction for non-isotropic decor: along
+   length (Вдоль B), along width (Вдоль D), or at an angle (По углу), with a drawer/front
+   switch for texture panels; Z3L has a decor turn count and a per-node mapping, but no
+   panel-material direction choice and no arbitrary angle, so grain direction is not authored
+   the way a workshop expects.
+  Shape: Extend the panel's decor direction as document data: a typed direction along length,
+   along width or angle in degrees, stored beside the panel's material slot and mapping, with
+   the existing quarter-turn mapping kept for compat; the frame computes one rotation for the
+   decor UV from it, the material record may name a default direction for anisotropic decors, a
+   command writes it in one undo entry, and the panel card exposes the three choices where the
+   material is chosen; the guide and the wiki note the K3 behaviour and the ADR records the
+   angle limit and the mapping composition.
+  Done: Tests: a striped decor on a panel shows stripes along the panel's length for along
+   length, across it for along width, and at the stated angle for angle, in both the frame UV
+   and the tracer picture; the direction round-trips in a saved scene; clearing it returns to
+   the record default; an angle outside the accepted range is refused by name; cargo xtask ci
+   is green.
+  `files: crates/model/src/decor.rs,crates/model/src/panel/mod.rs,crates/engine/src/node_cmds.rs,crates/ui/src/panel_card.rs,crates/materials/src/material.rs,crates/scene/src/decor.rs`
+
 ## Bugs
 
 ## Next
@@ -123,71 +189,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **U180** The shell can save what the viewport draws as a PNG
-  Why: U170 opened the editor with `niri` and captured the real window with `grim` to show the
-   result because the program has no command to save the viewport picture; the offscreen shot
-   path lives only in `#[cfg(test)]` shots.
-  Shape: A shell action and CLI subcommand that draws the active tab's viewport frame with the
-   same `render::ViewportRenderer` and camera, including the active authored camera when
-   present, and writes a PNG through the existing image writer; it never touches the document,
-   the selection or the undo history, reports a machine with no device as a sentence, and
-   reuses the preview port rather than creating a second renderer. Put it in the View or File
-   menu beside the render picture doors and document it in the guide.
-  Done: Tests: a headless frame with a device writes a PNG of the requested size from the
-   active camera and leaves the document revision and dirty flag unchanged; a request without a
-   device is a readable refusal; the viewport picture and the headless preview of the same view
-   agree on a flat board's colour; `cargo xtask ci` is green.
-  `files: app/src/preview.rs,app/src/document.rs,app/src/main.rs,app/src/file_menu.rs,app/src/ui_shots.rs`
-- `[ ]` **U181** A material library of another schema is reported by name and can be upgraded to the current layout
-  Why: U170 moved `library.json` from schema 2 to 3 and the owner's six EGGER records silently
-   stopped loading until the version was edited by hand; before 1.0 ADR 0096 refuses an old
-   loader, so a shop sees a refusal but has no path forward in the program.
-  Shape: `materials::Store` gains a version probe and an explicit conversion that writes a
-   schema-current copy after backing up the old file (legal only if the owner amends ADR 0096
-   for a workshop library; otherwise keep the refusal and add the file/versions sentence to the
-   material window). The shell shows the refusal in the status bar and the material window with
-   a button to convert or start from the standard set, and `z3l materials` reports the same
-   sentence; never converts silently and never overwrites the only copy.
-  Done: Tests: a schema-2 workshop library with a valid record is reported with both version
-   numbers and a backup file path; the conversion command writes a schema-current file that
-   loads with the record preserved and leaves the original beside it; declining leaves the file
-   byte for byte as it was; the material window shows the same sentence; `cargo xtask ci` is
-   green.
-  `files: app/src/materials_watch.rs,app/src/settings_store.rs,crates/materials/src/store.rs,crates/text/src/messages.rs,crates/materials/src/wire.rs`
-- `[ ]` **U182** Imported objects get meaningful names, and the scene tree finds nodes by geometry and missing material
-  Why: The U170 kitchen had 3 497 nodes called Part N, so a person or the assistant could not
-   tell the fridge from a shard without rendering isolated groups; the tree has no search or
-   filter by geometry kind or missing material.
-  Shape: An import naming pass names a node from what the geometry is when the source has no
-   name (panel, board, profile, cylinder, sphere, frame, mesh with its size; a tableware or
-   appliance template only when the source states it), never inventing a brand; one command
-   accepts a pattern or the import's names, and the scene tree gains a search field with
-   filters for geometry kind, missing render material and hidden state, showing counts. The CLI
-   nodes query from the inspection task carries the same names and filters.
-  Done: Tests: a fixture of an unnamed panel, a path shard and a mesh with no name receives a
-   readable name after import while a named node keeps its name; the tree search finds a node
-   by a substring, by missing material and by geometry kind; a count equal to the filtered rows
-   is shown; cargo xtask ci is green.
-  `files: crates/import/src/plan.rs,app/src/document.rs,crates/ui/src/scene_tree.rs,crates/ui/src/node_actions.rs,app/src/cli/query.rs,crates/engine/src/read.rs`
-- `[ ]` **U183** A panel's material carries a texture direction like K3: along length, along width or at an angle
-  Why: K3 lets a panel's material set the texture direction for non-isotropic decor: along
-   length (Вдоль B), along width (Вдоль D), or at an angle (По углу), with a drawer/front
-   switch for texture panels; Z3L has a decor turn count and a per-node mapping, but no
-   panel-material direction choice and no arbitrary angle, so grain direction is not authored
-   the way a workshop expects.
-  Shape: Extend the panel's decor direction as document data: a typed direction along length,
-   along width or angle in degrees, stored beside the panel's material slot and mapping, with
-   the existing quarter-turn mapping kept for compat; the frame computes one rotation for the
-   decor UV from it, the material record may name a default direction for anisotropic decors, a
-   command writes it in one undo entry, and the panel card exposes the three choices where the
-   material is chosen; the guide and the wiki note the K3 behaviour and the ADR records the
-   angle limit and the mapping composition.
-  Done: Tests: a striped decor on a panel shows stripes along the panel's length for along
-   length, across it for along width, and at the stated angle for angle, in both the frame UV
-   and the tracer picture; the direction round-trips in a saved scene; clearing it returns to
-   the record default; an angle outside the accepted range is refused by name; cargo xtask ci
-   is green.
-  `files: crates/model/src/decor.rs,crates/model/src/panel/mod.rs,crates/engine/src/node_cmds.rs,crates/ui/src/panel_card.rs,crates/materials/src/material.rs,crates/scene/src/decor.rs`
 
 ## Done
 
