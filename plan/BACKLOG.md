@@ -123,28 +123,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **U185** A material's decor records its fibre axis, so along-length direction turns a portrait picture's grain along the panel's length
-  Why: The six EGGER pictures are portrait (951x2048) with the fibre along the picture's long
-   side (V, image height). Decor::uv3_with maps U to the panel's local X, so every panel with
-   no direction shows grain along local Y (the width) and every upright door and worktop
-   renders horizontal grain. U183 added DecorDirection but it labels the picture U axis as the
-   grain, and the material library carries neither a fibre axis nor a default direction; K3
-   records a texture direction per non-isotropic material/panel (wiki: Направление текстуры —
-   Вдоль B, Вдоль D, По углу, Игнорируется).
-  Shape: Give the material decor record an explicit fibre axis (width or height, defaulting to
-   width for old files) and bump the material library schema/wire. Set EGGER workshop/standard
-   records to height after checking each picture's own gradient; square standard wood stays
-   width. Scene decor UV composes the record fibre axis with the panel direction so AlongLength
-   puts the picture's fibre along panel local +X, AlongWidth along +Y, and Angle is measured
-   from +X; clearing the panel choice returns to the record default. Add the field to the
-   material window and panel card, read the K3 panel direction on import when present, and
-   update the guide, wiki and the order package's grain column.
-  Done: Tests: a portrait fibre-along-height decor with AlongLength varies its U across local Y
-   (fibre runs along X) while the same decor AlongWidth keeps fibre along Y; a square
-   width-fibre decor keeps its old UV; clearing returns to the record default; the material
-   library schema round-trips and an older schema is refused/upgraded per ADR 0096/0306; the
-   kitchen copy turns its doors' grain vertical; cargo xtask ci is green.
-  `files: crates/materials/src/material.rs,crates/materials/src/wire.rs,crates/scene/src/decor.rs,crates/materials/assets/standard/library.json,crates/ui/src/material_window.rs,app/src/scene_build.rs`
 - `[ ]` **U191** Scene queries are script-friendly: one node in full, JSONL and field selection, bounds/group filters and scene info/diff
   Why: During the kitchen audit I had to extract scene.json with a temporary Python script,
    walk the tree, compute world transforms and list panels by world bounds. `z3l query nodes`
@@ -286,6 +264,29 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: .pi/skills/visual-render-check/SKILL.md,.pi/skills/scene-clean-materialize/SKILL.md,AGENTS.md`
 
 ## Done
+
+- `[x]` **U185** A material's decor records its fibre axis, so along-length direction turns a portrait picture's grain along the panel's length
+  Why: The six EGGER pictures are portrait (951x2048) with the fibre along the picture's long
+   side (V, image height). Decor::uv3_with maps U to the panel's local X, so every panel with
+   no direction shows grain along local Y (the width) and every upright door and worktop
+   renders horizontal grain. U183 added DecorDirection but it labels the picture U axis as the
+   grain, and the material library carries neither a fibre axis nor a default direction; K3
+   records a texture direction per non-isotropic material/panel (wiki: Направление текстуры —
+   Вдоль B, Вдоль D, По углу, Игнорируется).
+  Shape: Give the material decor record an explicit fibre axis (width or height, defaulting to
+   width for old files) and bump the material library schema/wire. Set EGGER workshop/standard
+   records to height after checking each picture's own gradient; square standard wood stays
+   width. Scene decor UV composes the record fibre axis with the panel direction so AlongLength
+   puts the picture's fibre along panel local +X, AlongWidth along +Y, and Angle is measured
+   from +X; clearing the panel choice returns to the record default. Add the field to the
+   material window and panel card, read the K3 panel direction on import when present, and
+   update the guide, wiki and the order package's grain column.
+  Done: Tests: a portrait fibre-along-height decor with AlongLength varies its U across local Y
+   (fibre runs along X) while the same decor AlongWidth keeps fibre along Y; a square
+   width-fibre decor keeps its old UV; clearing returns to the record default; the material
+   library schema round-trips and an older schema is refused/upgraded per ADR 0096/0306; the
+   kitchen copy turns its doors' grain vertical; cargo xtask ci is green.
+  `files: crates/materials/src/material.rs,crates/materials/src/wire.rs,crates/scene/src/decor.rs,crates/materials/assets/standard/library.json,crates/ui/src/material_window.rs,app/src/scene_build.rs` — `fecb9ab`
 
 - `[x]` **U188** A compact view and camera picker in the viewport corner switches the active view's camera or standard view quickly
   Why: Owner, 2026-12-16: there is no fast way to switch the view camera; asked for a view
