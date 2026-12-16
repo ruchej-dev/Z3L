@@ -48,24 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[~]` **U178** A command lists the render materials of a workshop with their library, ids and channels
-  Why: U170 had to read `~/.config/z3l/library.json` and
-   `crates/materials/assets/standard/library.json` by hand to know that standard Gold was id
-   1000001 and EGGER Light Oak was id 1; `query materials` lists catalogue boards, not render
-   library records.
-  Shape: A read question and a `z3l materials` line that list the merged `materials::Catalog`:
-   global id, name, library origin (standard/workspace/external), read-only flag, base channels
-   and a compact decor/roughness summary, with optional `--library`, `--name` and `--id`
-   filters and a short list mode. It reads the workshop folder when present and the embedded
-   standard set always, reports a refused library as a sentence rather than an empty list, and
-   is available to the built-in assistant through the MCP `query` tool from the same read
-   function.
-  Done: Tests: the list contains standard and workspace records with their global ids and
-   origins; `--name gold` finds the standard Gold and a filter by library excludes the others;
-   an unreadable workspace library is reported by path; CLI and MCP list the same rows; the
-   command writes nothing; `cargo xtask ci` is green.
-  `files: app/src/cli.rs,app/src/cli/query.rs,crates/engine/src/read.rs,crates/materials/src/catalog.rs,crates/materials/src/standard.rs`
-
 ## Bugs
 
 ## Next
@@ -223,6 +205,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/model/src/decor.rs,crates/model/src/panel/mod.rs,crates/engine/src/node_cmds.rs,crates/ui/src/panel_card.rs,crates/materials/src/material.rs,crates/scene/src/decor.rs`
 
 ## Done
+
+- `[x]` **U178** A command lists the render materials of a workshop with their library, ids and channels
+  Why: U170 had to read `~/.config/z3l/library.json` and
+   `crates/materials/assets/standard/library.json` by hand to know that standard Gold was id
+   1000001 and EGGER Light Oak was id 1; `query materials` lists catalogue boards, not render
+   library records.
+  Shape: A read question and a `z3l materials` line that list the merged `materials::Catalog`:
+   global id, name, library origin (standard/workspace/external), read-only flag, base channels
+   and a compact decor/roughness summary, with optional `--library`, `--name` and `--id`
+   filters and a short list mode. It reads the workshop folder when present and the embedded
+   standard set always, reports a refused library as a sentence rather than an empty list, and
+   is available to the built-in assistant through the MCP `query` tool from the same read
+   function.
+  Done: Tests: the list contains standard and workspace records with their global ids and
+   origins; `--name gold` finds the standard Gold and a filter by library excludes the others;
+   an unreadable workspace library is reported by path; CLI and MCP list the same rows; the
+   command writes nothing; `cargo xtask ci` is green.
+  `files: app/src/cli.rs,app/src/cli/query.rs,crates/engine/src/read.rs,crates/materials/src/catalog.rs,crates/materials/src/standard.rs` — `d67e0a0`
 
 - `[x]` **U177** A camera and a light can be aimed at a point and staged from presets
   Why: U170 aimed the kitchen camera, sun, window, fill and two point lights with hand-computed
