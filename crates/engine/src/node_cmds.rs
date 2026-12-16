@@ -108,6 +108,167 @@ fn node_rename_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> R
     Ok(CommandOutcome::changed())
 }
 
+/// Stable id of the name-by-geometry command.
+pub const NODE_NAME_AUTO_ID: &str = "node.name.auto";
+
+/// User-facing label of the name-by-geometry command.
+pub const NODE_NAME_AUTO_LABEL: Message = Message::CmdNameByGeometry;
+
+/// Parameters for `node.name.auto` (U182).
+///
+/// One criterion names the nodes to rename: an explicit `nodes` list, a `pattern` over their
+/// current names, or the placeholders an import wrote (`imported`). Every matched node takes the
+/// name its geometry states — a panel, board, profile, frame, cylinder, sphere, cone or mesh with
+/// its size — in one revision and one undo entry; a node already carrying that name is left alone.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeNameAuto {
+    /// The nodes to name by their geometry; empty when `pattern` or `imported` picks them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<Id>,
+    /// A name pattern: a substring without case, or a glob where `*` stands for any run of
+    /// characters (for example `Part *`); empty is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
+    /// Whether the nodes an import left with its own placeholder names (`Part N`, `Group N`,
+    /// `Imported model`) are the targets instead of a pattern.
+    #[serde(default)]
+    pub imported: bool,
+}
+
+impl NodeNameAuto {
+    /// The nodes this request renames, or the sentence that says why none are named.
+    fn targets(&self, project: &Project) -> Result<Vec<Id>, String> {
+        let criteria =
+            usize::from(!self.nodes.is_empty()) + usize::from(self.pattern.is_some()) + usize::from(self.imported);
+        if criteria == 0 {
+            return Err("name `nodes`, a `pattern` or the import's `imported` placeholders".to_owned());
+        }
+        if criteria > 1 {
+            return Err("name one of `nodes`, `pattern` or `imported`, not several".to_owned());
+        }
+        let root = project.root().id();
+        if !self.nodes.is_empty() {
+            for id in &self.nodes {
+                if !project.contains_node(*id) {
+                    return Err(format!("node {id} is not in this document"));
+                }
+                if *id == root {
+                    return Err("the root names no geometry".to_owned());
+                }
+            }
+            return Ok(self.nodes.clone());
+        }
+        let pattern = self.pattern.as_deref().map(|text| text.trim().to_lowercase());
+        if let Some(pattern) = &pattern
+            && pattern.is_empty()
+        {
+            return Err("`pattern` is empty; name a substring or a glob like `Part *`".to_owned());
+        }
+        let matched: Vec<Id> = project
+            .node_entries()
+            .into_iter()
+            .filter(|entry| entry.id != root)
+            .filter(|entry| {
+                let name = project.node(entry.id).map(Node::name).unwrap_or_default();
+                if self.imported {
+                    import_placeholder(name)
+                } else {
+                    pattern.as_deref().is_some_and(|pattern| name_matches(name, pattern))
+                }
+            })
+            .map(|entry| entry.id)
+            .collect();
+        if matched.is_empty() {
+            return Err(if self.imported {
+                "no node carries the import's placeholder name".to_owned()
+            } else if let Some(pattern) = &self.pattern {
+                format!("no node name matches `{pattern}`")
+            } else {
+                "no node was named".to_owned()
+            });
+        }
+        Ok(matched)
+    }
+}
+
+/// Whether `name` is one of the placeholder names the shell's import wrote for a node the file
+/// left unnamed: `Part N`, `Group N`, `Imported model`, or the bare words.
+fn import_placeholder(name: &str) -> bool {
+    let name = name.trim();
+    if matches!(name, "Imported model" | "Part" | "Group") {
+        return true;
+    }
+    let numbered = |prefix: &str| {
+        name.strip_prefix(prefix).is_some_and(|rest| !rest.is_empty() && rest.chars().all(|ch| ch.is_ascii_digit()))
+    };
+    numbered("Part ") || numbered("Group ")
+}
+
+/// Whether `name` matches a case-insensitive substring or a glob with `*` wildcards.
+fn name_matches(name: &str, pattern: &str) -> bool {
+    let name = name.to_lowercase();
+    let pattern = pattern.to_lowercase();
+    if !pattern.contains('*') {
+        return name.contains(&pattern);
+    }
+    let name = name.as_bytes();
+    let pattern = pattern.as_bytes();
+    let (mut at, mut part) = (0usize, 0usize);
+    let (mut star, mut mark) = (None::<usize>, 0usize);
+    while at < name.len() {
+        if pattern.get(part) == Some(&b'*') {
+            star = Some(part);
+            part = part.saturating_add(1);
+            mark = at;
+        } else if pattern.get(part) == Some(&name[at]) {
+            at = at.saturating_add(1);
+            part = part.saturating_add(1);
+        } else if let Some(star_at) = star {
+            part = star_at.saturating_add(1);
+            mark = mark.saturating_add(1);
+            at = mark;
+        } else {
+            return false;
+        }
+    }
+    pattern.get(part..).is_none_or(|rest| rest.iter().all(|byte| *byte == b'*'))
+}
+
+/// The `node.name.auto` command.
+pub(crate) const NODE_NAME_AUTO: CommandSpec = CommandSpec::new::<NodeNameAuto>(
+    NODE_NAME_AUTO_ID,
+    NODE_NAME_AUTO_LABEL,
+    node_name_auto_enabled,
+    node_name_auto_run,
+);
+
+fn node_name_auto_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<NodeNameAuto>(params, NODE_NAME_AUTO_ID) else {
+        return false;
+    };
+    params.targets(session.project()).is_ok()
+}
+
+fn node_name_auto_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<NodeNameAuto>(params, NODE_NAME_AUTO_ID)?;
+    let targets = params
+        .targets(project)
+        .map_err(|message| CommandError::InvalidParams { command: NODE_NAME_AUTO_ID, message })?;
+    let renames: Vec<(Id, String)> = targets
+        .into_iter()
+        .filter_map(|id| {
+            let derived = model::naming::of_node(project, id);
+            let current = project.node(id).map(Node::name).unwrap_or_default();
+            (derived != current).then_some((id, derived))
+        })
+        .collect();
+    if !renames.is_empty() {
+        project.rename_nodes(&renames)?;
+    }
+    Ok(CommandOutcome::changed())
+}
+
 /// Stable id of the node deletion command.
 pub const NODE_DELETE_ID: &str = "node.delete";
 

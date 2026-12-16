@@ -43,7 +43,7 @@ pub const MAX_NODE_LIMIT: u32 = 1_000;
 /// ignored (`deny_unknown_fields`). An empty filter reads every node below the root. It is the
 /// `filter` field of the `nodes` question rather than flat fields beside the tag, because the tag
 /// itself is called `kind`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NodeFilter {
     /// The structural kind a node must have: `panel`, `container`, `object`, `camera`, `light`,
@@ -60,6 +60,9 @@ pub struct NodeFilter {
     /// that wear one; absent keeps every node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missing_material: Option<bool>,
+    /// A substring of the node's name, compared without case (U182).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// How many rows the answer carries, 1 to 1000; 100 when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
@@ -72,6 +75,7 @@ impl NodeFilter {
             && self.geometry.is_none()
             && self.group.is_none()
             && self.missing_material.is_none()
+            && self.name.is_none()
             && self.limit.is_none()
     }
 }
@@ -638,6 +642,14 @@ fn node_matches(project: &Project, entry: &NodeEntry, filter: &NodeFilter, group
         }
         Some(false) if project.node_render_material(entry.id).is_none() => return false,
         Some(_) | None => {}
+    }
+    if let Some(needle) = filter.name.as_deref().map(|needle| needle.to_lowercase())
+        && !needle.is_empty()
+    {
+        let name = project.node(entry.id).map(Node::name).unwrap_or_default();
+        if !name.to_lowercase().contains(&needle) {
+            return false;
+        }
     }
     true
 }
@@ -1372,15 +1384,16 @@ mod tests {
             geometry: Some(GeometryKind::Asset),
             group: Some(node),
             missing_material: Some(true),
+            name: Some("oak".to_owned()),
             limit: Some(10),
         };
         let wire = json!({
             "kind": "nodes",
-            "filter": {"kind": "object", "geometry": "asset", "group": 5, "missing_material": true, "limit": 10}
+            "filter": {"kind": "object", "geometry": "asset", "group": 5, "missing_material": true, "name": "oak", "limit": 10}
         });
         assert_eq!(
             serde_json::from_value::<Query>(wire.clone()).expect("the nodes filter parses"),
-            Query::Nodes { filter }
+            Query::Nodes { filter: filter.clone() }
         );
         assert_eq!(serde_json::to_value(Query::Nodes { filter }).expect("it writes back"), wire);
         assert_eq!(
@@ -1624,6 +1637,19 @@ mod tests {
             ..NodeFilter::default()
         });
         assert_eq!(ids_of(&missing_panels), vec![4]);
+
+        let fridge = read(NodeFilter { name: Some("FRIDGE".to_owned()), ..NodeFilter::default() });
+        assert_eq!(ids_of(&fridge), vec![7], "the name filter is a case-insensitive substring");
+        let shard = read(NodeFilter { name: Some("shard".to_owned()), ..NodeFilter::default() });
+        assert_eq!(ids_of(&shard), vec![8]);
+        let none = read(NodeFilter { name: Some("nothing".to_owned()), ..NodeFilter::default() });
+        assert!(ids_of(&none).is_empty());
+        let named_meshes = read(NodeFilter {
+            name: Some("fridge".to_owned()),
+            geometry: Some(GeometryKind::Asset),
+            ..NodeFilter::default()
+        });
+        assert_eq!(ids_of(&named_meshes), vec![7], "the name filter combines with the others");
     }
 
     #[test]

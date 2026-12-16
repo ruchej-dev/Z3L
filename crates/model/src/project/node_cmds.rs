@@ -260,6 +260,31 @@ impl Project {
         Ok(next_revision)
     }
 
+    /// Renames several nodes in one revision and one undo entry (U182).
+    ///
+    /// Every id must be in the document; the first missing one refuses the whole batch and writes
+    /// nothing. The names are stored verbatim, as [`Project::rename_node`] stores one.
+    pub fn rename_nodes(&mut self, renames: &[(Id, String)]) -> Result<Revision, ProjectError> {
+        if renames.is_empty() {
+            return Ok(self.revision);
+        }
+        for (id, _) in renames {
+            if !self.contains_node(*id) {
+                return Err(ProjectError::NodeNotFound { id: *id });
+            }
+        }
+        let next_revision = self.next_revision()?;
+        for (id, name) in renames {
+            if *id == self.root.id() {
+                self.root.set_name(name.clone());
+            } else if let Some(node) = self.node_mut(*id) {
+                node.set_name(name.clone());
+            }
+        }
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
     /// Replaces a panel or container placement and bumps the revision once.
     ///
     /// The root container defines the world frame and cannot be moved. The placement stays relative to

@@ -10693,6 +10693,31 @@ fn the_render_place_opens_the_material_window_and_a_new_record_lands_in_the_libr
 }
 
 #[test]
+fn the_scene_tree_searches_and_filters_rows_with_a_match_count_and_no_revision() {
+    // U182: the tree's search field and filters are view state: a search keeps the matches and
+    // their path to them, a kind or material filter narrows the same way, the count equals the
+    // matched nodes, and no filter moves the document.
+    let mut harness = Harness::new("frame-tree-search");
+    harness.settle();
+    let revision = harness.revision();
+    assert!(harness.drew(Message::TreeSearchHint.text(Lang::En)), "the search field is drawn");
+    harness.app.tabs.active_mut().editor.tree_filter_mut().search = "drawer".to_owned();
+    harness.settle();
+    assert_eq!(harness.revision(), revision, "a search moves no document");
+    assert!(harness.drew("2 of 5 nodes"), "Drawer and Drawer front match");
+    assert!(harness.drew("Drawer front"), "the matching child is drawn");
+    assert!(harness.drew("Drawer  [component]"), "its container stays as the path to it");
+    assert!(!harness.drew("Loose shelf"), "a non-matching row leaves the tree");
+
+    harness.app.tabs.active_mut().editor.tree_filter_mut().search.clear();
+    harness.app.tabs.active_mut().editor.tree_filter_mut().kind = Some(model::StructuralKind::Panel);
+    harness.settle();
+    assert!(harness.drew("3 of 5 nodes"), "three panels match");
+    assert!(harness.drew("Back panel") && harness.drew("Loose shelf") && harness.drew("Drawer front"));
+    assert_eq!(harness.revision(), revision, "a kind filter moves no document");
+}
+
+#[test]
 fn a_schema_two_library_offers_its_upgrade_and_declining_leaves_the_file_byte_for_byte() {
     // U181: opening the shell over an older workshop library shows the refusal with both schema
     // numbers and the backup path in the status bar and the material window, with an explicit

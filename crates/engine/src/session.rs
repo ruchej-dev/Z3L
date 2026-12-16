@@ -1143,9 +1143,9 @@ mod tests {
 
     use crate::class_rules::{ClassRefusal, Dimension};
     use crate::node_cmds::{
-        AssemblyCreate, NODE_CUTAWAY_SET_ID, NODE_DELETE_MANY_ID, NODE_MATERIAL_SET_MANY_ID,
+        AssemblyCreate, NODE_CUTAWAY_SET_ID, NODE_DELETE_MANY_ID, NODE_MATERIAL_SET_MANY_ID, NODE_NAME_AUTO_ID,
         NodeComponentConvertToGroup, NodeCutawaySet, NodeDecorSet, NodeDelete, NodeDeleteMany, NodeDuplicate,
-        NodeGroup, NodeMaterialSet, NodeMaterialSetMany, NodeOriginRebase, NodePivotCenter, NodePivotSet,
+        NodeGroup, NodeMaterialSet, NodeMaterialSetMany, NodeNameAuto, NodeOriginRebase, NodePivotCenter, NodePivotSet,
         NodePlacement, NodePlacementSet, NodePlacementSetMany, NodePlacementWorldZero, NodeProperty, NodePropertyClear,
         NodePropertySet, NodePropertySetMany, NodeRename, NodeSelector, NodeUngroup, SelectorBox,
     };
@@ -5337,6 +5337,92 @@ mod tests {
                 finish: Some(base),
             })
         ));
+    }
+
+    #[test]
+    fn a_name_by_geometry_command_names_nodes_by_placeholders_pattern_or_list_in_one_undo() {
+        // U182: `node.name.auto` applies the naming pass to existing nodes — the import's own
+        // placeholder names, a name pattern with `*` wildcards or an explicit list — in one revision
+        // and one undo entry, and refuses a criterion that names nothing.
+        let (mut session, ids) = cabinet_session();
+        let root = session.project().root().id();
+        for (id, name) in [(ids.outer_panel, "Part 123"), (ids.inner_panel, "Group 4"), (ids.body, "Part 7")] {
+            session
+                .dispatch("node.rename", &json_params(&NodeRename { node: id, name: name.to_owned() }))
+                .expect("a placeholder name");
+        }
+        let before = session.project().revision();
+        session
+            .dispatch(NODE_NAME_AUTO_ID, &json_params(&NodeNameAuto { imported: true, ..NodeNameAuto::default() }))
+            .expect("the placeholders are named from their geometry");
+        assert_eq!(session.project().revision().get(), before.get() + 1, "one revision");
+        let project = session.project();
+        assert_eq!(project.panel(ids.outer_panel).map(model::Panel::name), Some("Panel 200 × 100 × 18 mm"));
+        assert_eq!(project.panel(ids.inner_panel).map(model::Panel::name), Some("Panel 200 × 100 × 18 mm"));
+        assert_eq!(project.object(ids.body).map(model::Object::name), Some("Board 100 × 80 × 60 mm"));
+        assert_eq!(project.object(ids.path_a).map(model::Object::name), Some("Outline"), "a named node keeps its name");
+        session.undo().expect("one undo takes the whole batch back");
+        assert_eq!(
+            session.project().panel(ids.outer_panel).map(model::Panel::name),
+            Some("Part 123"),
+            "the placeholder is restored in one entry"
+        );
+
+        // A pattern with a wildcard names the nodes whose names match it.
+        session
+            .dispatch(
+                NODE_NAME_AUTO_ID,
+                &json_params(&NodeNameAuto { pattern: Some("Part *".to_owned()), ..NodeNameAuto::default() }),
+            )
+            .expect("the pattern matches the two Part placeholders");
+        assert_eq!(session.project().panel(ids.outer_panel).map(model::Panel::name), Some("Panel 200 × 100 × 18 mm"));
+        assert_eq!(session.project().object(ids.body).map(model::Object::name), Some("Board 100 × 80 × 60 mm"));
+        assert_eq!(session.project().panel(ids.inner_panel).map(model::Panel::name), Some("Group 4"));
+
+        // An explicit list names paths and meshes by what they are.
+        let names = [ids.path_a, ids.path_b, ids.micro];
+        session
+            .dispatch(
+                NODE_NAME_AUTO_ID,
+                &json_params(&NodeNameAuto { nodes: names.to_vec(), ..NodeNameAuto::default() }),
+            )
+            .expect("the explicit nodes are named by their geometry");
+        let project = session.project();
+        assert_eq!(project.object(ids.path_a).map(model::Object::name), Some("Frame 100 × 50 mm"));
+        assert_eq!(project.object(ids.path_b).map(model::Object::name), Some("Profile 100 mm"));
+        assert_eq!(project.object(ids.micro).map(model::Object::name), Some("Mesh 3 × 2 × 0 mm"));
+
+        // A node already carrying its geometric name is left alone: no revision moves.
+        let revision = session.project().revision();
+        session
+            .dispatch(
+                NODE_NAME_AUTO_ID,
+                &json_params(&NodeNameAuto { nodes: vec![ids.path_b], ..NodeNameAuto::default() }),
+            )
+            .expect("the same name is no change");
+        assert_eq!(session.project().revision(), revision);
+
+        // Refusals: no criterion, several criteria, nothing matched, an empty pattern, the root.
+        let registry = CommandRegistry::new();
+        let command = registry.get(NODE_NAME_AUTO_ID).expect("node.name.auto is registered");
+        for (params, needle) in [
+            (NodeNameAuto::default(), "name `nodes`"),
+            (NodeNameAuto { nodes: vec![ids.body], imported: true, ..NodeNameAuto::default() }, "not several"),
+            (
+                NodeNameAuto { pattern: Some("nothing-matches".to_owned()), ..NodeNameAuto::default() },
+                "nothing-matches",
+            ),
+            (NodeNameAuto { pattern: Some("  ".to_owned()), ..NodeNameAuto::default() }, "`pattern` is empty"),
+            (NodeNameAuto { nodes: vec![root], ..NodeNameAuto::default() }, "the root names no geometry"),
+            (
+                NodeNameAuto { nodes: vec![Id::new(999).expect("an id")], ..NodeNameAuto::default() },
+                "not in this document",
+            ),
+        ] {
+            assert!(!command.enabled(&session, &json_params(&params)), "disabled: {params:?}");
+            let error = session.dispatch(NODE_NAME_AUTO_ID, &json_params(&params)).expect_err("refused");
+            assert!(error.to_string().contains(needle), "`{needle}` is missing from: {error}");
+        }
     }
 }
 

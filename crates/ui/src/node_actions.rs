@@ -60,6 +60,10 @@ pub enum NodeAction {
     AddChild {
         parent: Id,
     },
+    /// Rewrites the node's name from what its geometry is, through `node.name.auto` (U182).
+    NameByGeometry {
+        node: Id,
+    },
     /// Arms the insertion tool in this container, so the next click places a catalogue record (O14).
     ///
     /// The record itself is chosen on the tool card, which is what the armed tool draws: the menu
@@ -501,6 +505,7 @@ fn action_of(id: &str, node: Id, container: Option<&Container>, source: &MenuSou
         // The niche is a read inside the open product, so the entry only appears on a product the
         // menu can open; every other container is skipped rather than refused (ADR 0098, 0118).
         "probe.void" if container.is_some_and(Container::is_product) => NodeAction::ArmVoid { product: node },
+        "node.name.auto" => NodeAction::NameByGeometry { node },
         "node.duplicate" => NodeAction::Duplicate { node },
         "node.delete" => NodeAction::Delete { node },
         "node.group" if source.selection.len() >= 2 && source.project.validate_group(source.selection).is_ok() => {
@@ -861,6 +866,7 @@ mod tests {
                 Message::ObjectRotate,
                 Message::AxesGlobal,
                 Message::AxesLocal,
+                Message::CmdNameByGeometry,
                 Message::CmdDuplicate,
                 Message::CmdDelete,
             ],
@@ -920,6 +926,7 @@ mod tests {
                 Message::AxesLocal,
                 Message::TreeAddChild,
                 Message::CmdInsertRecord,
+                Message::CmdNameByGeometry,
                 Message::CmdDuplicate,
                 Message::CmdConvertToGroup,
                 Message::CmdDelete,
@@ -954,6 +961,7 @@ mod tests {
                 Message::ObjectRotate,
                 Message::AxesGlobal,
                 Message::AxesLocal,
+                Message::CmdNameByGeometry,
                 Message::CmdDuplicate,
                 Message::CmdDelete,
             ],

@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- An import names a node the source left unnamed from what its geometry is — a panel, board, profile, frame, cylinder, sphere, cone or mesh with its size — and keeps a name the source states; `node.name.auto` names existing nodes by an explicit list, a name pattern or the import's placeholders, and the scene tree gains a search field with kind, geometry, missing-material and hidden filters, a match count, and the same name filter on `z3l query nodes --name` (U182).
+
 - A workshop's render material library of an older schema is now reported with its file, both schema numbers and the backup path an upgrade would keep the old bytes in, and can be upgraded explicitly from `z3l materials --upgrade` or the material window's *Upgrade library* button: the old file is kept byte for byte as `library.json.v<schema>.bak`, the validated records are written in the current schema, and a current, newer or unconvertible file, an external folder or a declined offer is written nowhere (U181, ADR 0306).
 
 - The viewport picture can be saved as a PNG: **File > Save viewport picture…** and `z3l viewport <scene.z3l> --out <path> [--size <w>x<h>]` write what the viewport draws — the active authored camera when the scene has one, the fitted view otherwise, at that camera's frame size or 1920×1080 — without touching the scene, its selection or its undo history (U180).

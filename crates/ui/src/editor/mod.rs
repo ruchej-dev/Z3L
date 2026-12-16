@@ -124,6 +124,8 @@ pub struct Editor {
     /// it belongs to a tab.
     orientation_request: Option<crate::transform::Orientation>,
     toolbars: toolbars::Toolbars,
+    /// What the scene tree's search field and filters keep (U182); view state like the flags.
+    tree_filter: crate::scene_tree::Filter,
     name_field: NameField,
     card: PanelCard,
     container_card: ContainerCard,
@@ -143,6 +145,16 @@ impl Editor {
     /// Creates an editor with no node selected; the scene tree selects the first panel on first show.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The scene tree's search and filters (U182), for a shell test that reads or sets them.
+    pub fn tree_filter(&self) -> &crate::scene_tree::Filter {
+        &self.tree_filter
+    }
+
+    /// The scene tree's search and filters, as the tree edits them.
+    pub fn tree_filter_mut(&mut self) -> &mut crate::scene_tree::Filter {
+        &mut self.tree_filter
     }
 
     /// The ribbon's view state, for a test that asserts opening its variant list writes nothing.

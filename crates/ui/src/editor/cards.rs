@@ -88,7 +88,15 @@ impl Editor {
             ui.separator();
         }
         let base = self.boolean.as_ref().map(BooleanArm::base);
-        let actions = scene_tree::show(ui, session, &mut self.selection, &mut self.flags, base, orientation);
+        let actions = scene_tree::show(
+            ui,
+            session,
+            &mut self.selection,
+            &mut self.flags,
+            base,
+            orientation,
+            &mut self.tree_filter,
+        );
         if actions.is_empty() {
             return;
         }
@@ -270,6 +278,13 @@ impl Editor {
             NodeAction::PanelBuild { panel, mode } => {
                 let params = json(&engine::panel_cmds::PanelBuildSet { panel, mode })?;
                 dispatch(session, engine::panel_cmds::BUILD_SET_ID, &params)?;
+            }
+            NodeAction::NameByGeometry { node } => {
+                let params = json(&engine::node_cmds::NodeNameAuto {
+                    nodes: vec![node],
+                    ..engine::node_cmds::NodeNameAuto::default()
+                })?;
+                dispatch(session, engine::node_cmds::NODE_NAME_AUTO_ID, &params)?;
             }
             NodeAction::Duplicate { node } => {
                 let params = json(&NodeDuplicate { node })?;

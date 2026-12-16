@@ -1140,15 +1140,7 @@ impl Document {
             let index = run.next;
             let Some(node) = run.plan.nodes().get(index) else { break };
             let parent = node.parent.and_then(|parent| run.ids.get(parent).copied().flatten()).unwrap_or(root);
-            let name = node.name.clone().unwrap_or_else(|| match node.kind {
-                // A file that states a body but no name for it is named by the file: a `.f3d` calls
-                // its solid «Вычитание тел1», which is the operation that built it and not a part
-                // (I5), and a root's own frame is the product's.
-                _ if node.parent.is_none() => fallback.clone(),
-                import::plan::PlannedKind::Product { .. } => fallback.clone(),
-                import::plan::PlannedKind::Component => format!("Group {}", index.saturating_add(1)),
-                _ => format!("Part {}", index.saturating_add(1)),
-            });
+            let name = node.resolved_name(&fallback);
             let created =
                 self.create_planned(scope, parent, name.clone(), node, banding).and_then(|id| match (id, node) {
                     // A board's class is written by the command that creates its panel, so the file's
@@ -8407,6 +8399,42 @@ mod import_tests {
         assert_eq!(document.import_progress(), None, "the job is spent");
         let landed = document.import_sentence().map(|landed| landed.text(Lang::En)).unwrap_or_default();
         assert!(landed.contains(&total.to_string()), "the bar says what the import made: {landed}");
+    }
+
+    #[test]
+    fn an_imported_node_with_no_source_name_takes_a_name_from_its_geometry() {
+        // U182: the shell no longer names an unnamed node `Part N` or `Group N`; it names the node
+        // from what its geometry is (here the room's guide lines become profiles), while a node the
+        // file names keeps the file's own name.
+        let mut document = document();
+        document
+            .import_project(std::path::Path::new("../crates/import/tests/fixtures/k3/1.k3"))
+            .expect("the room imports");
+        let project = document.session.project();
+        let names: Vec<String> = project
+            .node_entries()
+            .iter()
+            .filter_map(|entry| project.node(entry.id))
+            .map(|node| node.name().to_owned())
+            .collect();
+        assert!(
+            names.iter().all(|name| {
+                let numbered = |prefix: &str| {
+                    name.strip_prefix(prefix)
+                        .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|ch| ch.is_ascii_digit()))
+                };
+                !numbered("Part ") && !numbered("Group ")
+            }),
+            "no `Part N` or `Group N` placeholder remains: {names:?}"
+        );
+        assert!(
+            names.iter().any(|name| name.starts_with("Profile ") && name.ends_with(" mm")),
+            "the unnamed guide path takes a profile name with its length: {names:?}"
+        );
+        assert!(
+            names.iter().any(|name| name.chars().any(|ch| ch.is_alphabetic() && !ch.is_ascii())),
+            "a node the file names keeps its own name: {names:?}"
+        );
     }
 
     #[test]

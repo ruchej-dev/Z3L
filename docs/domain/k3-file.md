@@ -503,8 +503,9 @@ name the list can give it is a size match, and that match is used only where the
 their rows (K29, above). Where they did, a node takes the first unused element of its own size within
 the tolerance, once each, and a product two different names share stays unnamed rather than choosing.
 Where they did not — the kitchen `81_1.k3`, the owner's `3.k3` and `72.k3`, the wardrobe `80_7.k3` and
-the room `1.k3` — no size is claimed, no placed part is named from the columns, the shell's `Part N`
-stays, and the reader counts them in `Skipped::unnamed_parts`: 2 382 placed parts in `81_1.k3`, 2 501
+the room `1.k3` — no size is claimed, no placed part is named from the columns, the shell names
+each node from its geometry (U182) instead of `Part N`, and the reader counts them in
+`Skipped::unnamed_parts`: 2 382 placed parts in `81_1.k3`, 2 501
 bodies and one box in `3.k3`, 630 parts in `80_7.k3`. A banded edge is never a part.
 
 Even where the columns align, the size match is a match, not a key: two elements of one size are told

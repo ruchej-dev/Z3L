@@ -156,7 +156,7 @@ fn query_of(args: &QueryArgs, project: &Project) -> Result<Query, CliError> {
         Ask::Resource(resource) => Ok(resource.query.clone()),
         Ask::Resources => Err(CliError::Usage("the resource list needs no scene".to_owned())),
         Ask::Question("tree") => Ok(Query::Tree { node: args.id }),
-        Ask::Question("nodes") => Ok(Query::Nodes { filter: args.filter }),
+        Ask::Question("nodes") => Ok(Query::Nodes { filter: args.filter.clone() }),
         Ask::Question("box") => Ok(Query::Box { node: args.id }),
         Ask::Question("bounds") => Ok(Query::Bounds { node: args.id.ok_or_else(bounds_needs_a_node)? }),
         Ask::Question("parts") => Ok(Query::Parts),
@@ -268,6 +268,8 @@ pub fn check(args: &QueryArgs) -> Result<(), CliError> {
             Some("--group")
         } else if args.filter.missing_material.is_some() {
             Some("--missing-material")
+        } else if args.filter.name.is_some() {
+            Some("--name")
         } else if args.filter.limit.is_some() {
             Some("--limit")
         } else {
@@ -606,6 +608,14 @@ mod tests {
         );
         let group = report_of(&["query", &scene, "nodes", "--group", "3"]);
         assert_eq!(group["rows"]["total"], 2, "the drawer container and its front");
+        let named = report_of(&["query", &scene, "nodes", "--name", "BALL"]);
+        assert_eq!(named["rows"]["total"], 1, "the name filter is a case-insensitive substring");
+        assert_eq!(named["rows"]["nodes"][0]["id"], primitive.get());
+        let both = report_of(&["query", &scene, "nodes", "--name", "f", "--kind", "panel"]);
+        assert_eq!(both["rows"]["total"], 2, "Shelf and Front both hold `f` and are panels: {both}");
+        let error = crate::cli::parse(&words(&["query", "scene.z3l", "tree", "--name", "oak"]))
+            .expect_err("only nodes reads a filter");
+        assert!(error.to_string().contains("--name"), "{error}");
 
         // One read model, two doors: the server's answer is the command line's report, byte for byte.
         let file = SceneFile::read(&scene_path).expect("the saved scene reads");

@@ -504,6 +504,13 @@ pub const ROWS: &[Row] = &[
         applies: Applies::Context(ActsOn::Node),
         icon: None,
     },
+    Row {
+        id: "node.name.auto",
+        label: Message::CmdNameByGeometry,
+        places: &[Place::ContextMenu],
+        applies: Applies::Context(ActsOn::Node),
+        icon: None,
+    },
     // The build a part was made with is the one property its own menu rewrites; the row it draws is
     // named after the build it makes, so the table answers those words through `live_words` (U123).
     Row {

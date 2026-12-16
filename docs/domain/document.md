@@ -79,6 +79,14 @@ marker and the prototype keys and then flattens the container into its parent. A
 six-digit `GG.TT.VV` code stored in `class`; `000000` means unclassified and is the default. The
 registry, the traits and the query rules live in [Semantic classes](classes.md).
 
+A node that an import leaves unnamed takes a readable name from what its geometry is:
+`Panel 600 × 400 × 18 mm`, `Board …`, `Profile …`, `Frame …`, `Cylinder …`, `Sphere …`, `Cone …` or
+`Mesh …` with its size. A name the source states is kept, and the pass never invents a brand or an
+appliance. `node.name.auto` applies the same naming to existing nodes by an explicit list, a name
+pattern (a substring, or a glob where `*` stands for any run) or the import's placeholders (`Part N`,
+`Group N`, `Imported model`), in one revision and one undo entry; a criterion that matches nothing
+is refused (U182).
+
 Every node carries a property bag: an ordered map from a dotted key to a typed value (`Bool`,
 `Integer`, `Length`, `Angle`, `Text`, `Choice`, `Reference`, `Class` or `Structured` JSON). Name,
 placement, pivot_local, panel size and material stay typed fields and are not duplicated in the bag.

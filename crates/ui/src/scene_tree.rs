@@ -15,11 +15,13 @@
 //! skipped by both the scene builder and picking, and a locked node is refused a drag and a
 //! destructive edit by the shell.
 
+use std::collections::HashSet;
+
 use egui::collapsing_header::CollapsingState;
 use egui::{Align2, Color32, CornerRadius, FontId, RichText, Sense, Ui, Vec2};
 use engine::Session;
-use model::{Container, Id, Mount, Node, Panel, Project, Supply};
-use text::Message;
+use model::{Container, GeometryKind, Id, Mount, Node, Panel, Project, StructuralKind, Supply};
+use text::{Lang, Message};
 
 use crate::icons;
 use crate::node_actions::{self, MenuSource, NodeAction, Subject};
@@ -67,6 +69,112 @@ impl Pick {
             Self::Replace
         }
     }
+}
+
+/// What the scene tree's search field and filters narrow the rows to (U182).
+///
+/// The state is the tab's view state, never document data: a search or a filter changes what the
+/// tree draws and writes no revision, no undo entry and no hidden flag. An empty filter shows the
+/// whole tree; any criterion keeps the matching nodes and their ancestors so a match inside a
+/// collapsed or filtered container still stands under the path to it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Filter {
+    /// A substring the node's name must contain, compared without case.
+    pub search: String,
+    /// Only nodes of this structural kind (`panel`, `container`, `object`, ...).
+    pub kind: Option<StructuralKind>,
+    /// Only objects of this geometry kind (`path`, `asset`, `feature`, `primitive`).
+    pub geometry: Option<GeometryKind>,
+    /// Only panels and objects that carry no render material.
+    pub missing_material: bool,
+    /// Only nodes hidden by the session's hidden flags, own or an ancestor's.
+    pub hidden: bool,
+}
+
+impl Filter {
+    /// Whether the filter names no criterion, so every node is shown.
+    pub fn is_empty(&self) -> bool {
+        self.search.trim().is_empty()
+            && self.kind.is_none()
+            && self.geometry.is_none()
+            && !self.missing_material
+            && !self.hidden
+    }
+
+    /// Whether `id` passes every criterion the filter names.
+    pub fn matches(&self, project: &Project, flags: &ViewFlags, id: Id) -> bool {
+        if id == project.root().id() {
+            return false;
+        }
+        let search = self.search.trim().to_lowercase();
+        if !search.is_empty() {
+            let name = project.node(id).map(Node::name).unwrap_or_default();
+            if !name.to_lowercase().contains(&search) {
+                return false;
+            }
+        }
+        if let Some(kind) = self.kind
+            && structural_kind(project, id) != Some(kind)
+        {
+            return false;
+        }
+        if let Some(geometry) = self.geometry
+            && project.geometry_kind(id) != Some(geometry)
+        {
+            return false;
+        }
+        if self.missing_material && !(project.takes_render_material(id) && project.node_render_material(id).is_none()) {
+            return false;
+        }
+        if self.hidden && !flags.hides(project, id) {
+            return false;
+        }
+        true
+    }
+}
+
+/// The structural kind of one node, for the tree's kind filter.
+fn structural_kind(project: &Project, id: Id) -> Option<StructuralKind> {
+    if project.panel(id).is_some() {
+        Some(StructuralKind::Panel)
+    } else if project.is_container(id) {
+        Some(StructuralKind::Container)
+    } else if project.object(id).is_some() {
+        Some(StructuralKind::Object)
+    } else if project.camera(id).is_some() {
+        Some(StructuralKind::Camera)
+    } else if project.light(id).is_some() {
+        Some(StructuralKind::Light)
+    } else if project.instance(id).is_some() {
+        Some(StructuralKind::Instance)
+    } else if project.drilling(id).is_some() {
+        Some(StructuralKind::Drilling)
+    } else {
+        None
+    }
+}
+
+/// The nodes the tree keeps while a filter stands: every match and all its ancestors, so a match
+/// is drawn under the path to it.
+fn kept_ids(project: &Project, flags: &ViewFlags, filter: &Filter) -> HashSet<Id> {
+    let root = project.root().id();
+    let mut keep = HashSet::new();
+    for entry in project.node_entries() {
+        if entry.id == root || !filter.matches(project, flags, entry.id) {
+            continue;
+        }
+        let mut current = entry.id;
+        for _ in 0..=Project::MAX_ASSEMBLY_DEPTH {
+            if !keep.insert(current) {
+                break;
+            }
+            match project.parent_of(current) {
+                Some(parent) if current != root => current = parent,
+                _ => break,
+            }
+        }
+    }
+    keep
 }
 
 /// The selected document nodes, in click order, and the one joint a click may name instead.
@@ -245,18 +353,104 @@ pub(crate) fn show(
     flags: &mut ViewFlags,
     base: Option<Id>,
     orientation: Orientation,
+    filter: &mut Filter,
 ) -> Vec<NodeAction> {
-    let rows = Rows { project: session.project(), active: session.active_product(), base, orientation };
+    let project = session.project();
+    search_controls(ui, project, flags, filter);
+    let keep = (!filter.is_empty()).then(|| kept_ids(project, flags, filter));
+    let rows = Rows { project, active: session.active_product(), base, orientation, keep };
     let mut actions = Vec::new();
     for group in Group::ALL {
-        let members: Vec<&Node> =
-            rows.project.root().children().iter().filter(|node| group_of(rows.project, node) == group).collect();
+        let members: Vec<&Node> = rows
+            .project
+            .root()
+            .children()
+            .iter()
+            .filter(|node| group_of(rows.project, node) == group && rows.visible(node.id()))
+            .collect();
         if members.is_empty() {
             continue;
         }
         show_group(ui, &rows, group, &members, selection, flags, &mut actions);
     }
     actions
+}
+
+/// The search field and the four filter switches, and the count of what the filter keeps.
+///
+/// The count line names the matches out of the nodes below the root and is drawn only while a
+/// criterion stands, so the tree at rest keeps its height and a filtered tree says how many rows
+/// it matched even when the height below the controls is short.
+fn search_controls(ui: &mut Ui, project: &Project, flags: &ViewFlags, filter: &mut Filter) {
+    let lang = crate::language(ui.ctx());
+    ui.add(
+        egui::TextEdit::singleline(&mut filter.search)
+            .hint_text(Message::TreeSearchHint.text(lang))
+            .desired_width(f32::INFINITY),
+    );
+    ui.horizontal_wrapped(|ui| {
+        egui::ComboBox::from_id_salt("tree.filter.kind")
+            .selected_text(filter.kind.map_or_else(|| Message::TreeFilterAll.text(lang), |kind| kind_word(kind, lang)))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut filter.kind, None, Message::TreeFilterAll.text(lang));
+                for kind in StructuralKind::ALL {
+                    ui.selectable_value(&mut filter.kind, Some(kind), kind_word(kind, lang));
+                }
+            });
+        egui::ComboBox::from_id_salt("tree.filter.geometry")
+            .selected_text(
+                filter.geometry.map_or_else(|| Message::TreeFilterAll.text(lang), |kind| geometry_word(kind, lang)),
+            )
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut filter.geometry, None, Message::TreeFilterAll.text(lang));
+                for kind in GeometryKind::ALL {
+                    ui.selectable_value(&mut filter.geometry, Some(kind), geometry_word(kind, lang));
+                }
+            });
+        ui.checkbox(&mut filter.missing_material, Message::TreeFilterNoMaterial.text(lang));
+        ui.checkbox(&mut filter.hidden, Message::TreeFilterHidden.text(lang));
+    });
+    if !filter.is_empty() {
+        let root = project.root().id();
+        let total = project.node_entries().into_iter().filter(|entry| entry.id != root).count();
+        let shown = project
+            .node_entries()
+            .into_iter()
+            .filter(|entry| entry.id != root && filter.matches(project, flags, entry.id))
+            .count();
+        let shown_text = shown.to_string();
+        let total_text = total.to_string();
+        ui.label(
+            RichText::new(Message::TreeFilterCount.with(lang, [shown_text.as_str(), total_text.as_str()]))
+                .small()
+                .color(theme::text_dim(ui)),
+        );
+    }
+}
+
+/// The structural kind's name in the tree filter.
+fn kind_word(kind: StructuralKind, lang: Lang) -> &'static str {
+    match kind {
+        StructuralKind::Panel => Message::TreeFilterPanel,
+        StructuralKind::Container => Message::TreeFilterContainer,
+        StructuralKind::Object => Message::TreeFilterObject,
+        StructuralKind::Camera => Message::TreeFilterCamera,
+        StructuralKind::Light => Message::TreeFilterLight,
+        StructuralKind::Instance => Message::TreeFilterInstance,
+        StructuralKind::Drilling => Message::TreeFilterDrilling,
+    }
+    .text(lang)
+}
+
+/// The geometry kind's name in the tree filter.
+fn geometry_word(kind: GeometryKind, lang: Lang) -> &'static str {
+    match kind {
+        GeometryKind::Path => Message::TreeFilterPath,
+        GeometryKind::Asset => Message::TreeFilterAsset,
+        GeometryKind::Feature => Message::TreeFilterFeature,
+        GeometryKind::Primitive => Message::TreeFilterPrimitive,
+    }
+    .text(lang)
 }
 
 /// One group: a heading that names it and counts what it holds, and its members under it.
@@ -304,6 +498,20 @@ struct Rows<'a> {
     base: Option<Id>,
     /// The axes frame the node menu's two rows tick, which is the window's own value (U152).
     orientation: Orientation,
+    /// The nodes a filter keeps, matches and their ancestors; `None` while the filter is empty.
+    keep: Option<HashSet<Id>>,
+}
+
+impl Rows<'_> {
+    /// Whether the tree draws `id` in this frame.
+    fn visible(&self, id: Id) -> bool {
+        self.keep.as_ref().is_none_or(|keep| keep.contains(&id))
+    }
+
+    /// Whether a filter stands, so every container opens to expose its matches.
+    fn filtering(&self) -> bool {
+        self.keep.is_some()
+    }
 }
 
 /// What one row is in the frame's selection, and whether it is a boolean's base.
@@ -367,12 +575,15 @@ fn show_container(
     let id = container.id();
     let is_product = container.is_product();
     let state_id = ui.make_persistent_id(("scene_container", id.get()));
-    let state = CollapsingState::load_with_default_open(ui.ctx(), state_id, depth < 2);
+    let state = CollapsingState::load_with_default_open(ui.ctx(), state_id, depth < 2 || rows.filtering());
     let label = container_label(ui, rows.project, container, rows.active);
     let role = role_of(rows, selection, id);
     let (_toggle, header, _) =
         state.show_header(ui, |ui| row(ui, RowKey::Node(id), label.0, role, flags, true)).body(|ui| {
             for child in container.children() {
+                if !rows.visible(child.id()) {
+                    continue;
+                }
                 show_node(ui, rows, child, selection, flags, actions, depth.saturating_add(1));
             }
         });
@@ -402,6 +613,9 @@ fn show_node(
     actions: &mut Vec<NodeAction>,
     depth: u32,
 ) {
+    if !rows.visible(node.id()) {
+        return;
+    }
     match node {
         Node::Container(container) => show_container(ui, rows, container, selection, flags, actions, depth),
         Node::Panel(panel) => show_panel(ui, rows, panel, selection, flags, actions),
@@ -750,15 +964,32 @@ mod tests {
         flags: &mut ViewFlags,
         base: Option<Id>,
     ) -> (Vec<(String, Color32)>, usize) {
+        draw_with_filter(session, selection, flags, base, &mut Filter::default())
+    }
+
+    /// One run of the tree with a search/filter applied.
+    fn draw_with_filter(
+        session: &Session,
+        selection: &mut Selection,
+        flags: &mut ViewFlags,
+        base: Option<Id>,
+        filter: &mut Filter,
+    ) -> (Vec<(String, Color32)>, usize) {
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);
         let output = ctx.run_ui(Default::default(), |ui| {
-            show(ui, session, selection, flags, base, Orientation::Global);
+            show(ui, session, selection, flags, base, Orientation::Global, filter);
         });
         let texts = drawn_text(&output.shapes);
         let images = drawn_images(&output.shapes);
         output.drop_without_applying_deltas();
         (texts, images)
+    }
+
+    /// The labels the tree drew for one search/filter.
+    fn filtered_labels(session: &Session, flags: &mut ViewFlags, filter: &mut Filter) -> Vec<String> {
+        let (texts, _) = draw_with_filter(session, &mut Selection::default(), flags, None, filter);
+        texts.into_iter().map(|(text, _)| text).collect()
     }
 
     /// The ink a run painted `row` in, for a row the tree drew.
@@ -960,7 +1191,7 @@ mod tests {
         let mut content = 0.0;
         let output = ctx.run_ui(Default::default(), |ui| {
             ui.set_max_width(PANEL);
-            show(ui, &session, &mut selection, &mut flags, None, Orientation::Global);
+            show(ui, &session, &mut selection, &mut flags, None, Orientation::Global, &mut Filter::default());
             content = ui.min_rect().width();
         });
         let texts = drawn_text(&output.shapes);
@@ -1103,5 +1334,98 @@ mod tests {
             &[camera, light],
             "a camera and a light are scene nodes, so the next frame keeps them selected"
         );
+    }
+    /// The sample project plus a mesh object and a closed path object, so the geometry and
+    /// material filters have every kind to choose from (U182).
+    fn filter_session() -> (Session, Id, Id) {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let cube = model::Mesh::cuboid(
+            [units::Length::ZERO; 3],
+            [
+                units::Length::from_millimetres(100).expect("a length"),
+                units::Length::from_millimetres(80).expect("a length"),
+                units::Length::from_millimetres(60).expect("a length"),
+            ],
+        )
+        .expect("a mesh");
+        let mesh =
+            project.add_object(root, "Body", Placement::IDENTITY, model::Geometry::mesh(cube)).expect("a mesh object");
+        project
+            .set_node_material(mesh, Some(model::Appearance::base_only(model::MaterialRef::new(7).expect("a record"))))
+            .expect("the mesh wears a render material");
+        let closed = model::Path::rectangle(
+            [units::Length::ZERO, units::Length::ZERO],
+            [
+                units::Length::from_millimetres(100).expect("a length"),
+                units::Length::from_millimetres(50).expect("a length"),
+            ],
+        )
+        .expect("a closed path");
+        let path =
+            project.add_object(root, "Outline", Placement::IDENTITY, model::Geometry::Path(closed)).expect("a path");
+        let session = Session::with_directory(project, sample_catalog());
+        (session, mesh, path)
+    }
+
+    #[test]
+    fn the_search_field_finds_a_node_by_a_name_substring_and_shows_the_match_count() {
+        // U182: a search keeps the matching node and its ancestors, hides the other branches and
+        // says how many nodes matched out of the whole tree.
+        let (session, _, _) = filter_session();
+        let mut flags = ViewFlags::default();
+        let mut filter = Filter { search: "front".to_owned(), ..Filter::default() };
+        let texts = filtered_labels(&session, &mut flags, &mut filter);
+        assert!(texts.iter().any(|text| text.contains("Front")), "the matching panel is drawn: {texts:?}");
+        assert!(texts.iter().any(|text| text.contains("Drawer")), "its container stands above it: {texts:?}");
+        assert!(!texts.iter().any(|text| text.contains("Shelf")), "a non-matching sibling is hidden");
+        assert!(!texts.iter().any(|text| text.contains("Body")), "and another branch too");
+        assert!(texts.iter().any(|text| text == "1 of 5 nodes"), "one match out of five: {texts:?}");
+        let matched_rows = texts.iter().filter(|text| text.contains("Front")).count();
+        assert_eq!(matched_rows, 1, "the shown count equals the matched rows drawn");
+    }
+
+    #[test]
+    fn the_tree_filters_by_missing_material_geometry_kind_node_kind_and_hidden_state() {
+        let (session, mesh, path) = filter_session();
+        let mut flags = ViewFlags::default();
+
+        // Missing render material keeps the panels without one and hides the object that wears one.
+        let mut missing = Filter { missing_material: true, ..Filter::default() };
+        let texts = filtered_labels(&session, &mut flags, &mut missing);
+        assert!(texts.iter().any(|text| text.contains("Shelf")) && texts.iter().any(|text| text.contains("Front")));
+        assert!(!texts.iter().any(|text| text.contains("Body")), "the materialled mesh is hidden: {texts:?}");
+        assert!(texts.iter().any(|text| text.contains("Outline")), "the path with no material is kept");
+        assert!(texts.iter().any(|text| text == "3 of 5 nodes"), "three nodes miss a material: {texts:?}");
+
+        // Geometry kind keeps the objects whose payload is that kind, with the path above them.
+        let mut assets = Filter { geometry: Some(model::GeometryKind::Asset), ..Filter::default() };
+        let texts = filtered_labels(&session, &mut flags, &mut assets);
+        assert!(texts.iter().any(|text| text.contains("Body")));
+        assert!(!texts.iter().any(|text| text.contains("Outline")), "a path is not an asset: {texts:?}");
+        assert!(texts.iter().any(|text| text == "1 of 5 nodes"));
+
+        // Structural kind keeps the panels (their container is kept only as the path to a match).
+        let mut panels = Filter { kind: Some(model::StructuralKind::Panel), ..Filter::default() };
+        let texts = filtered_labels(&session, &mut flags, &mut panels);
+        assert!(texts.iter().any(|text| text.contains("Shelf")) && texts.iter().any(|text| text.contains("Front")));
+        assert!(!texts.iter().any(|text| text.contains("Body")) && !texts.iter().any(|text| text.contains("Outline")));
+        assert!(texts.iter().any(|text| text == "2 of 5 nodes"));
+
+        // Hidden state keeps only the nodes a hidden flag (own or ancestor) covers.
+        flags.set_hidden(mesh, true);
+        let mut hidden = Filter { hidden: true, ..Filter::default() };
+        let texts = filtered_labels(&session, &mut flags, &mut hidden);
+        assert!(texts.iter().any(|text| text.contains("Body")), "the hidden mesh is listed: {texts:?}");
+        assert!(!texts.iter().any(|text| text.contains("Shelf")), "a visible node is hidden by the filter");
+        assert!(texts.iter().any(|text| text == "1 of 5 nodes"));
+
+        // Object with material is visible again once its hidden flag is cleared.
+        flags.set_hidden(mesh, false);
+        let mut hidden = Filter { hidden: true, ..Filter::default() };
+        let texts = filtered_labels(&session, &mut flags, &mut hidden);
+        assert!(!texts.iter().any(|text| text.contains("Body")), "nothing is hidden now: {texts:?}");
+        assert!(texts.iter().any(|text| text == "0 of 5 nodes"), "an active filter says nothing matched: {texts:?}");
+        let _ = path;
     }
 }

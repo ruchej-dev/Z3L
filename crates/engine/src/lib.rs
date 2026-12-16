@@ -77,7 +77,7 @@ pub use mesh_cmds::{MESH_VERTICES_MOVE_ID, MESH_VERTICES_MOVE_LABEL, MeshVertexM
 pub use no_contact::NoContact;
 pub use node_cmds::{
     AssemblyCreate, NodeComponentConvertToGroup, NodeCutawaySet, NodeDelete, NodeDeleteMany, NodeDuplicate, NodeGroup,
-    NodeMaterialSet, NodeMaterialSetMany, NodePivotCenter, NodePivotSet, NodePlacement, NodePlacementSet,
+    NodeMaterialSet, NodeMaterialSetMany, NodeNameAuto, NodePivotCenter, NodePivotSet, NodePlacement, NodePlacementSet,
     NodePlacementSetMany, NodePlacementWorldZero, NodeProperty, NodePropertyClear, NodePropertySet,
     NodePropertySetMany, NodeRename, NodeSelector, NodeUngroup, SelectorBox,
 };

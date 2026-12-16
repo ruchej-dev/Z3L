@@ -36,13 +36,7 @@ pub(crate) fn convert_basis_part(document: &import::basis::Document, fallback: &
     let mut ids: Vec<Option<Id>> = vec![None; plan.nodes().len()];
     for (index, node) in plan.nodes().iter().enumerate() {
         let parent = node.parent.and_then(|parent| ids.get(parent).copied().flatten()).unwrap_or(root);
-        let name = match node.name.as_deref().map(str::trim).filter(|name| !name.is_empty()) {
-            Some(name) => name.to_owned(),
-            None => match node.kind {
-                PlannedKind::Product { .. } | PlannedKind::Component => fallback.to_owned(),
-                _ => format!("Part {}", index.saturating_add(1)),
-            },
-        };
+        let name = node.resolved_name(fallback);
         let id = create_node(&mut project, parent, name, node)?;
         if let Some(id) = id
             && let Some(class) = node.class

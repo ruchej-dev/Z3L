@@ -3602,3 +3602,29 @@ fn the_arm_holds_whether_the_record_has_a_model_and_what_a_click_does_about_it()
     editor.cancel_insertion();
     assert!(editor.insert_arm().is_none());
 }
+
+#[test]
+fn naming_a_node_by_geometry_from_its_menu_entry_writes_one_undo_entry() {
+    // U182: the node menu's `Name by geometry` entry dispatches `node.name.auto` for the node in
+    // one undo entry, naming a placeholder from the panel's own geometry.
+    let project = sample_project();
+    let mut session = Session::with_directory(project, sample_catalog());
+    let panel = Id::new(2).expect("the shelf");
+    session
+        .dispatch(
+            engine::node_cmds::NODE_RENAME_ID,
+            &serde_json::to_value(engine::NodeRename { node: panel, name: "Part 9".to_owned() }).expect("params"),
+        )
+        .expect("the placeholder name");
+    let mut editor = Editor::new();
+    editor
+        .apply_node_action(&mut session, NodeAction::NameByGeometry { node: panel }, crate::Lang::En)
+        .expect("the menu entry names the node");
+    assert_eq!(
+        session.project().panel(panel).map(model::Panel::name),
+        Some("Panel 700 × 500 × 18 mm"),
+        "the panel's nominal size and thickness name it"
+    );
+    session.undo().expect("one undo");
+    assert_eq!(session.project().panel(panel).map(model::Panel::name), Some("Part 9"));
+}

@@ -37,6 +37,7 @@ mod ids;
 mod instance;
 mod light;
 mod mesh;
+pub mod naming;
 mod node;
 mod object;
 mod panel;

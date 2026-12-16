@@ -72,7 +72,7 @@ usage: z3l                 open the editor
        z3l query --resources
        z3l query <scene.z3l> tree|nodes|box|bounds|parts|diagnostics|niche|materials|render_materials
                     [--id <node>] [--at <x,y,z>] [--kind <kind>] [--geometry <kind>]
-                    [--group <node>] [--missing-material] [--limit <n>]
+                    [--group <node>] [--missing-material] [--name <text>] [--limit <n>]
        z3l query <scene.z3l> z3l://scene/tree|box|parts|diagnostics
        z3l materials [--library standard|workspace|external] [--name <text>] [--id <n>] [--short]
        z3l materials --upgrade
@@ -167,6 +167,7 @@ query reads the scene and prints one JSON answer; it never writes:
   --geometry <kind>   `nodes` only: path, asset, feature or primitive
   --group <node>      `nodes` only: the container whose subtree the rows cover
   --missing-material  `nodes` only: keep the panels and objects with no render material
+  --name <text>       `nodes` only: keep rows whose node name contains the text, without case
   --limit <n>         `nodes` only: how many rows to print, 1 to 1000
   --resources  list the questions a client may read by URI instead of calling, and the media
                type of their answers; the reserved boxes, the tree, the cut list and the issues
@@ -851,6 +852,7 @@ fn query_args(args: &[String]) -> Result<Command, CliError> {
             "--geometry" => filter.geometry = Some(geometry_kind(value(&mut words, "--geometry")?)?),
             "--group" => filter.group = Some(node_id(value(&mut words, "--group")?)?),
             "--missing-material" => filter.missing_material = Some(true),
+            "--name" => filter.name = Some(value(&mut words, "--name")?.to_owned()),
             "--limit" => filter.limit = Some(row_limit(value(&mut words, "--limit")?)?),
             other if other.starts_with('-') => {
                 return Err(CliError::Usage(format!("`{other}` is not a query option; run `z3l --help`")));

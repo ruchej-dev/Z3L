@@ -310,6 +310,7 @@ static COMMANDS: &[CommandSpec] = &[
     product_cmds::PRODUCT_ENVELOPE_SET,
     panel_cmds::RENAME,
     node_cmds::NODE_RENAME,
+    node_cmds::NODE_NAME_AUTO,
     panel_cmds::RESIZE,
     panel_cmds::TRIM_SET,
     panel_cmds::MATERIAL_SET,
@@ -899,7 +900,11 @@ mod tests {
         // records, and the line goes with it in the same act (U159).
         let join = registry.get("connection.join").expect("connection.join is registered");
         assert_eq!(join.label().text(Lang::En), "Join the fastener to a board");
-        assert_eq!(registry.specs().len(), 99);
+        // A name derived from geometry, applied by pattern, impersonation of the import's
+        // placeholders or an explicit list (U182).
+        let name = registry.get("node.name.auto").expect("node.name.auto is registered");
+        assert_eq!(name.label().text(Lang::En), "Name by geometry");
+        assert_eq!(registry.specs().len(), 100);
     }
 
     #[test]
