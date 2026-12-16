@@ -166,20 +166,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    library schema round-trips and an older schema is refused/upgraded per ADR 0096/0306; the
    kitchen copy turns its doors' grain vertical; cargo xtask ci is green.
   `files: crates/materials/src/material.rs,crates/materials/src/wire.rs,crates/scene/src/decor.rs,crates/materials/assets/standard/library.json,crates/ui/src/material_window.rs,app/src/scene_build.rs`
-- `[ ]` **N40** An end profile follows a contour ring and curved plan edges, including the rounded worktop 689
-  Why: N38 models roundovers only on a rectangular outline edge; the declared-refusal
-   `ProfileNeedsRectangle` means contour panels (including the 38 mm rounded worktop 689 and
-   any curved plan corner) cannot carry an end radius. K3 applies an end treatment to the whole
-   contour or to a side/corner of a closed contour, not only to four rectangle ends.
-  Shape: Resolve a profile against a contour segment or a continuous ring path: build the swept
-   rounded section along a straight or arc segment, blend adjacent profile segments at joints,
-   reuse the mesh/kernel path selected by X159, and remove the rectangle-only refusal once the
-   body evaluates. Extend cache inputs and decor mapping along curved edges; keep the profile
-   editable per ring segment or added as one contour-wide treatment.
-  Done: A contour ring with a straight and a curved segment takes a roundover on the whole
-   path; the kitchen 689 rounded corner builds with the profile and no missing panel; a changed
-   radius rebuilds the panel; undo restores the square edge; cargo xtask ci is green.
-  `files: crates/model/src/panel/contour.rs,crates/model/src/panel_features.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs`
 - `[ ]` **U186** The inspector header names the selected node's kind and identity, and a group card says it is a group with its contents
   Why: Owner, 2026-12-16: selecting the countertop showed `81_1` and it was unclear it was a
    group; the card did not immediately say what type of object was selected. The owner asks for
@@ -398,6 +384,21 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: .pi/skills/visual-render-check/SKILL.md,.pi/skills/scene-clean-materialize/SKILL.md,AGENTS.md`
 
 ## Done
+
+- `[x]` **N40** An end profile follows a contour ring and curved plan edges, including the rounded worktop 689
+  Why: N38 models roundovers only on a rectangular outline edge; the declared-refusal
+   `ProfileNeedsRectangle` means contour panels (including the 38 mm rounded worktop 689 and
+   any curved plan corner) cannot carry an end radius. K3 applies an end treatment to the whole
+   contour or to a side/corner of a closed contour, not only to four rectangle ends.
+  Shape: Resolve a profile against a contour segment or a continuous ring path: build the swept
+   rounded section along a straight or arc segment, blend adjacent profile segments at joints,
+   reuse the mesh/kernel path selected by X159, and remove the rectangle-only refusal once the
+   body evaluates. Extend cache inputs and decor mapping along curved edges; keep the profile
+   editable per ring segment or added as one contour-wide treatment.
+  Done: A contour ring with a straight and a curved segment takes a roundover on the whole
+   path; the kitchen 689 rounded corner builds with the profile and no missing panel; a changed
+   radius rebuilds the panel; undo restores the square edge; cargo xtask ci is green.
+  `files: crates/model/src/panel/contour.rs,crates/model/src/panel_features.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs` — `a038b2f`
 
 - `[x]` **N39** A postform end treatment carries K3's full section: top and bottom radii, shift, offset and length on a contour, insert or cutout edge
   Why: K3 wiki «Торцевые обработки» and operation 25 let an end treatment be a groove, chamfer
