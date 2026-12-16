@@ -49,30 +49,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Now
 
 ## Bugs
-- `[ ]` **X159** An end profile is a smooth postform radius that trims the edge and can be set on every worktop edge K3 profiles
-  Why: Owner, 2026-12-16: on the 38 mm worktop, edge 1 with a 10 mm profile drew two straight
-   broken lines instead of a visible radius; trying edge 2 gave `panel 687 cannot profile edge
-   2: the edge is banded`, and the other edges could not take a profile either; the band still
-   sticks out and the profile should cut it. K3 wiki «Торцевые обработки» describes end
-   treatments with type (паз/скос/скругление), top and bottom radii (rT/rB),
-   shift/offset/length, on the main contour or inserts, whole contour or sides, and
-   colour/section inclusion; Z3L has only a two-tangent face-A Roundover on one or two
-   non-adjacent unbanded rectangle edges and refuses contour rings.
-  Shape: Read the K3 pages «Торцевые обработки», «Установить/Прочитать торцевую обработку» and
-   the panel parameter card, record their exact model and cite them in the task note. Make
-   Roundover a real smooth arc (analytic or enough segments/mesh path, not two chords), allow
-   it on any rectangle edge including a banded one (the profile trims/consumes or replaces that
-   edge band with a clear rule), and make adjacent edges and the 38 mm worktop edges 2/3/4 work
-   in the kernel or via a mesh-based body; keep the nominal outline/size, undo, cache and
-   side-face decor mapping. Record the measured kernel rule and the fallback for edges it still
-   cannot build.
-  Done: A 38 mm x 1704 mm worktop edge with radius 6 mm has a smooth curved section in the mesh
-   and render, not two straight chords; profiling a banded edge trims/removes the band and
-   leaves no sticking-out strip; at least the front and end edges of 687 take the profile
-   (adjacent/contour limits are named only if measured); the K3 wiki pages are cited in
-   plan/notes/X159.md; tests cover radius, band, mesh smoothness, undo and cache; cargo xtask
-   ci is green.
-  `files: crates/model/src/panel_features.rs,crates/model/src/panel/mod.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/engine/src/panel_cmds/panel.rs,crates/ui/src/panel_card.rs,docs/decisions/0308-an-end-profile-is-a-face-a-roundover-on-a-rectangular-panel.md`
 
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
@@ -441,6 +417,31 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: .pi/skills/visual-render-check/SKILL.md,.pi/skills/scene-clean-materialize/SKILL.md,AGENTS.md`
 
 ## Done
+
+- `[x]` **X159** An end profile is a smooth postform radius that trims the edge and can be set on every worktop edge K3 profiles
+  Why: Owner, 2026-12-16: on the 38 mm worktop, edge 1 with a 10 mm profile drew two straight
+   broken lines instead of a visible radius; trying edge 2 gave `panel 687 cannot profile edge
+   2: the edge is banded`, and the other edges could not take a profile either; the band still
+   sticks out and the profile should cut it. K3 wiki «Торцевые обработки» describes end
+   treatments with type (паз/скос/скругление), top and bottom radii (rT/rB),
+   shift/offset/length, on the main contour or inserts, whole contour or sides, and
+   colour/section inclusion; Z3L has only a two-tangent face-A Roundover on one or two
+   non-adjacent unbanded rectangle edges and refuses contour rings.
+  Shape: Read the K3 pages «Торцевые обработки», «Установить/Прочитать торцевую обработку» and
+   the panel parameter card, record their exact model and cite them in the task note. Make
+   Roundover a real smooth arc (analytic or enough segments/mesh path, not two chords), allow
+   it on any rectangle edge including a banded one (the profile trims/consumes or replaces that
+   edge band with a clear rule), and make adjacent edges and the 38 mm worktop edges 2/3/4 work
+   in the kernel or via a mesh-based body; keep the nominal outline/size, undo, cache and
+   side-face decor mapping. Record the measured kernel rule and the fallback for edges it still
+   cannot build.
+  Done: A 38 mm x 1704 mm worktop edge with radius 6 mm has a smooth curved section in the mesh
+   and render, not two straight chords; profiling a banded edge trims/removes the band and
+   leaves no sticking-out strip; at least the front and end edges of 687 take the profile
+   (adjacent/contour limits are named only if measured); the K3 wiki pages are cited in
+   plan/notes/X159.md; tests cover radius, band, mesh smoothness, undo and cache; cargo xtask
+   ci is green.
+  `files: crates/model/src/panel_features.rs,crates/model/src/panel/mod.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/engine/src/panel_cmds/panel.rs,crates/ui/src/panel_card.rs,docs/decisions/0308-an-end-profile-is-a-face-a-roundover-on-a-rectangular-panel.md` — `30fd681`
 
 - `[x]` **X158** Moving or editing any node in the large kitchen stays interactive and does not rebuild or upload the whole scene
   Why: Owner, 2026-12-16: moving any object, shifting a panel or changing any parameter freezes
