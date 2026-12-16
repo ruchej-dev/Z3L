@@ -635,6 +635,20 @@ pub const ROWS: &[Row] = &[
         icon: None,
     },
     Row {
+        id: "panel.edge_profile.set",
+        label: Message::CmdSetEdgeProfile,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Panel),
+        icon: None,
+    },
+    Row {
+        id: "panel.edge_profile.clear",
+        label: Message::CmdClearEdgeProfile,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Panel),
+        icon: None,
+    },
+    Row {
         id: "panel.trim.set",
         label: Message::CmdSetPanelTrim,
         places: &[Place::Card],

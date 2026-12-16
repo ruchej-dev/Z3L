@@ -249,6 +249,101 @@ impl TryFrom<EdgeBevelWire> for EdgeBevel {
     }
 }
 
+/// The largest number of profiled edges one panel may carry.
+///
+/// The geometry kernel resolves two profiled edges on one panel cleanly; more overlapping tangent
+/// cuts on one body were refused, so the model bounds the list before evaluation.
+pub const MAX_PANEL_PROFILES: usize = 2;
+
+/// The section cut across one outline edge, across the panel thickness.
+///
+/// An end profile removes material from the edge's cross-section without changing the nominal
+/// rectangle or its outline; the body keeps the same length, width and thickness. A roundover
+/// cuts the corner of face `A` (the top face in the panel frame) into the end by a circular arc
+/// whose radius is at most half the thickness; face `B` and the underside corner stay square.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum EdgeProfileKind {
+    /// A circular arc of this radius on the face `A` corner of the end, at most half the thickness.
+    Roundover {
+        /// Radius of the end's arc, in document length units.
+        radius: Length,
+    },
+}
+
+impl EdgeProfileKind {
+    /// Checks the dimensions the record itself owns; the thickness limit is a project rule.
+    pub fn validate(self) -> Result<(), PanelDimensionError> {
+        match self {
+            Self::Roundover { radius } => validate_feature_dimension("profile_radius", radius),
+        }
+    }
+
+    /// The radius the profile cuts into the end.
+    pub const fn radius(self) -> Length {
+        match self {
+            Self::Roundover { radius } => radius,
+        }
+    }
+}
+
+/// One end profile on a nominal outline edge: a roundover across the panel thickness.
+///
+/// The edge is a topology reference: one edge of the nominal rectangle. The profile is stored on
+/// the panel and applied as convex tangent cutters after the core extrusion, side by side with
+/// the end bevel; the two cannot name the same edge, neither can a banded edge, two profiled edges
+/// cannot meet at a corner, and a panel carries at most two profiles. The kernel did not resolve
+/// the same cutters on a contour ring, so a ring profile is refused before evaluation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "EdgeProfileWire")]
+pub struct EdgeProfile {
+    source: EdgeRef,
+    kind: EdgeProfileKind,
+}
+
+impl EdgeProfile {
+    /// Creates a profile on one outline edge, checking the record's own dimensions.
+    pub fn new(source: EdgeRef, kind: EdgeProfileKind) -> Result<Self, PanelDimensionError> {
+        kind.validate()?;
+        Ok(Self { source, kind })
+    }
+
+    /// Creates a roundover profile of `radius` on `source`.
+    pub fn roundover(source: EdgeRef, radius: Length) -> Result<Self, PanelDimensionError> {
+        Self::new(source, EdgeProfileKind::Roundover { radius })
+    }
+
+    /// The outline edge this profile belongs to.
+    pub const fn source(self) -> EdgeRef {
+        self.source
+    }
+
+    /// The kind and dimension of the profile.
+    pub const fn kind(self) -> EdgeProfileKind {
+        self.kind
+    }
+
+    /// The radius the profile cuts into the end.
+    pub const fn radius(self) -> Length {
+        self.kind.radius()
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct EdgeProfileWire {
+    source: EdgeRef,
+    kind: EdgeProfileKind,
+}
+
+impl TryFrom<EdgeProfileWire> for EdgeProfile {
+    type Error = PanelDimensionError;
+
+    fn try_from(wire: EdgeProfileWire) -> Result<Self, Self::Error> {
+        Self::new(wire.source, wire.kind)
+    }
+}
+
 /// Largest trim one end of a panel may carry, either way: one metre, the document's ceiling.
 ///
 /// A trim is signed, so the cap is on its magnitude; the panel's own size check refuses a trim that
@@ -559,5 +654,27 @@ mod tests {
         );
         let bad_bow: PanelWire = serde_json::from_value(bad_bow).expect("panel wire");
         assert_eq!(Panel::try_from(bad_bow), Err(PanelError::DuplicateEdgeBow { edge: RectEdge::Bottom.id() }));
+    }
+    #[test]
+    fn an_edge_profile_round_trips_and_requires_a_positive_radius() {
+        let source = EdgeRef::Rect { edge: RectEdge::Bottom.id() };
+        let profile = EdgeProfile::roundover(source, millimetres(3)).expect("a positive roundover");
+        assert_eq!(profile.source(), source);
+        assert_eq!(profile.kind(), EdgeProfileKind::Roundover { radius: millimetres(3) });
+        let text = serde_json::to_string(&profile).expect("serializes");
+        assert_eq!(serde_json::from_str::<EdgeProfile>(&text).expect("deserializes"), profile);
+        assert!(EdgeProfile::roundover(source, Length::ZERO).is_err());
+        assert!(
+            serde_json::from_str::<EdgeProfile>(
+                r#"{"source":{"kind":"rect","edge":1},"kind":{"kind":"roundover","radius":0}}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<EdgeProfile>(
+                r#"{"source":{"kind":"rect","edge":1},"kind":{"kind":"bullnose","radius":1000}}"#
+            )
+            .is_err()
+        );
     }
 }

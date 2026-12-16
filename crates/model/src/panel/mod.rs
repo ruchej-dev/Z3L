@@ -42,7 +42,9 @@ pub(crate) use machining::core_violation_of;
 
 use crate::panel::banding::{normalize_band_order, validate_corner_banding};
 use crate::panel::geometry::validate_dimension;
-use crate::panel_features::{CornerFeature, EdgeBevel, EdgeBow, PanelTrims, validate_contour_features};
+use crate::panel_features::{
+    CornerFeature, EdgeBevel, EdgeBow, EdgeProfile, MAX_PANEL_PROFILES, PanelTrims, validate_contour_features,
+};
 use crate::{
     Appearance, Contour, ContourError, ContourSegmentError, ContourSegmentId, DecorDirection, DecorMapping, EdgeId, Id,
     ItemId, MachiningId, MaterialRef, PanelType, PivotLocal, Placement, ProjectError, Properties, PropertyError,
@@ -180,6 +182,9 @@ pub struct Panel {
     /// Banded segments in application order; the last one is drawn on top.
     band_order: Vec<SegmentSource>,
     bevels: Vec<EdgeBevel>,
+    /// End profiles keyed by outline edge, in application order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    edge_profiles: Option<Box<[EdgeProfile]>>,
     /// The end trims, one signed number per nominal edge (ADR 0240).
     ///
     /// The field is written on every panel, zeros included: it is one of the four numbers that
@@ -230,6 +235,7 @@ impl Panel {
             ring_banding: Vec::new(),
             band_order: Vec::new(),
             bevels: Vec::new(),
+            edge_profiles: None,
             trims: PanelTrims::ZERO,
             properties: Properties::new(),
             render_material: None,
@@ -269,6 +275,7 @@ impl Panel {
             ring_banding: Vec::new(),
             band_order: Vec::new(),
             bevels: Vec::new(),
+            edge_profiles: None,
             trims: PanelTrims::ZERO,
             properties: Properties::new(),
             render_material: None,
@@ -681,6 +688,76 @@ impl Panel {
         self.bevels = bevels;
     }
 
+    /// End profiles in application order, one per profiled outline edge.
+    pub fn edge_profiles(&self) -> &[EdgeProfile] {
+        self.edge_profiles.as_deref().unwrap_or(&[])
+    }
+
+    /// The end profile on one outline edge, if present.
+    pub fn profile_at(&self, source: EdgeRef) -> Option<EdgeProfile> {
+        self.edge_profiles().iter().copied().find(|profile| profile.source() == source)
+    }
+
+    /// Replaces the profile on its source, keeping the rest in application order.
+    pub(crate) fn upsert_profile(&mut self, profile: EdgeProfile) {
+        let mut profiles = self.edge_profiles.take().map(|stored| stored.into_vec()).unwrap_or_default();
+        profiles.retain(|existing| existing.source() != profile.source());
+        profiles.push(profile);
+        self.edge_profiles = Some(profiles.into_boxed_slice());
+    }
+
+    /// Removes the profile on one source; returns whether it was there.
+    pub(crate) fn remove_profile(&mut self, source: EdgeRef) -> bool {
+        let Some(stored) = self.edge_profiles.take() else {
+            return false;
+        };
+        let mut profiles = stored.into_vec();
+        let before = profiles.len();
+        profiles.retain(|existing| existing.source() != source);
+        let removed = profiles.len() != before;
+        if !profiles.is_empty() {
+            self.edge_profiles = Some(profiles.into_boxed_slice());
+        }
+        removed
+    }
+
+    /// Checks that every stored profile names a straight, unbanded, unbeveled edge of this panel's
+    /// own outline and that the two corner treatments do not claim one edge.
+    pub(crate) fn validate_profiles(&self) -> Result<(), PanelError> {
+        let profiles = self.edge_profiles();
+        if profiles.len() > MAX_PANEL_PROFILES {
+            return Err(PanelError::TooManyEdgeProfiles { found: profiles.len(), max: MAX_PANEL_PROFILES });
+        }
+        let ring = self.outline.contour();
+        let mut seen = HashSet::new();
+        for profile in profiles {
+            let source = profile.source();
+            if !seen.insert(source) {
+                return Err(PanelError::DuplicateEdgeProfile { on: source });
+            }
+            match source {
+                EdgeRef::Rect { edge } => {
+                    if ring.is_some() || !(1..=4).contains(&edge.get()) {
+                        return Err(PanelError::UnsupportedEdgeProfile { on: source });
+                    }
+                    if self.edge_bow(edge).is_some() {
+                        return Err(PanelError::CurvedEdgeProfile { on: source });
+                    }
+                }
+                EdgeRef::Ring { .. } => {
+                    return Err(PanelError::UnsupportedEdgeProfile { on: source });
+                }
+            }
+            if self.has_band_on(source) {
+                return Err(PanelError::BandedProfile { on: source });
+            }
+            if self.bevel_at(source).is_some() {
+                return Err(PanelError::ProfileOnBeveledEdge { on: source });
+            }
+        }
+        Ok(())
+    }
+
     /// Checks that every stored bevel names a straight, unbanded edge of this panel's own outline.
     ///
     /// This is the record rule a loaded file must satisfy: an angle is validated by
@@ -717,6 +794,9 @@ impl Panel {
             }
             if self.has_band_on(source) {
                 return Err(PanelError::BandedBevel { on: source });
+            }
+            if self.profile_at(source).is_some() {
+                return Err(PanelError::BevelOnProfiledEdge { on: source });
             }
         }
         Ok(())
@@ -1098,6 +1178,50 @@ pub enum PanelError {
         /// The outline edge that carries both records.
         on: EdgeRef,
     },
+    /// Two end profiles name the same outline edge.
+    #[error("panel has duplicate end profile on {on}")]
+    DuplicateEdgeProfile {
+        /// The duplicated outline edge.
+        on: EdgeRef,
+    },
+    /// An end profile names an edge or ring segment this panel's outline does not have.
+    #[error("panel end profile uses unsupported {on}")]
+    UnsupportedEdgeProfile {
+        /// The rejected outline edge.
+        on: EdgeRef,
+    },
+    /// An end profile names a curved segment, which has no straight cross-section to cut.
+    #[error("panel end profile on {on} is refused: the segment is curved")]
+    CurvedEdgeProfile {
+        /// The rejected outline edge.
+        on: EdgeRef,
+    },
+    /// A profiled edge also carries an edge band, which cannot follow its rounded end.
+    #[error("panel end profile on {on} is refused while the edge is banded")]
+    BandedProfile {
+        /// The outline edge that carries both records.
+        on: EdgeRef,
+    },
+    /// An edge profile and a bevel name the same outline edge.
+    #[error("panel end profile on {on} is refused while the edge is beveled")]
+    ProfileOnBeveledEdge {
+        /// The outline edge that carries both records.
+        on: EdgeRef,
+    },
+    /// A bevel names an edge that already carries an end profile.
+    #[error("panel bevel on {on} is refused while the edge carries an end profile")]
+    BevelOnProfiledEdge {
+        /// The outline edge that carries both records.
+        on: EdgeRef,
+    },
+    /// A panel stores more end profiles than the geometry kernel evaluates together.
+    #[error("panel carries {found} end profiles; at most {max} are supported")]
+    TooManyEdgeProfiles {
+        /// How many records the panel stores.
+        found: usize,
+        /// The largest supported number.
+        max: usize,
+    },
 }
 
 /// Serialized form of [`Panel`]: the current layout, and nothing else.
@@ -1134,6 +1258,8 @@ pub(crate) struct PanelWire {
     band_order: Vec<SegmentSource>,
     #[serde(default)]
     bevels: Vec<EdgeBevel>,
+    #[serde(default)]
+    edge_profiles: Vec<EdgeProfile>,
     trims: PanelTrims,
     #[serde(default)]
     properties: Properties,
@@ -1179,7 +1305,9 @@ impl TryFrom<PanelWire> for Panel {
         panel.band_order =
             normalize_band_order(wire.band_order, &panel.edge_banding, &panel.corner_banding, &panel.ring_banding);
         panel.bevels = wire.bevels;
+        panel.edge_profiles = (!wire.edge_profiles.is_empty()).then(|| wire.edge_profiles.into_boxed_slice());
         panel.validate_bevels()?;
+        panel.validate_profiles()?;
         panel.trims = wire.trims;
         panel.properties = wire.properties;
         panel.render_material = wire.render_material;
@@ -1737,5 +1865,17 @@ mod tests {
         .expect("a panel");
         let text = serde_json::to_string(&panel).expect("the panel serializes");
         text.replacen('}', &format!(",\"decor_direction\":{direction}}}"), 1)
+    }
+    #[test]
+    fn a_panel_with_more_than_two_profiles_is_refused() {
+        let panel = sample_panel(Id::new(2).expect("id"), "Shelf");
+        let mut value = serde_json::to_value(&panel).expect("serialize panel");
+        value["edge_profiles"] = serde_json::json!([
+            {"source": {"kind": "rect", "edge": 1}, "kind": {"kind": "roundover", "radius": 2000}},
+            {"source": {"kind": "rect", "edge": 3}, "kind": {"kind": "roundover", "radius": 2000}},
+            {"source": {"kind": "rect", "edge": 1}, "kind": {"kind": "roundover", "radius": 1000}}
+        ]);
+        let error = serde_json::from_value::<Panel>(value).expect_err("three profiles are refused");
+        assert!(error.to_string().contains("at most 2"), "the count is refused: {error}");
     }
 }

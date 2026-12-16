@@ -29,9 +29,9 @@
 use geom::{ContourError, DVec2, DVec3, Frame, Region, RegionError, Segment};
 use kernel::{BodyId, BooleanOp, KernelError, Profile, SolidKernel};
 use model::{
-    BandingSpec, ContourSegmentId, Cutout, CutoutDepth, CutoutShape, EdgeBanding, EdgeBevel, EdgeId, EdgeRef, FaceSide,
-    Groove, GrooveSpan, ItemId, MachiningId, MachiningStage, Milling, Panel, PanelContourError, PanelGeometry,
-    SegmentSource, VertexId,
+    BandingSpec, ContourSegmentId, Cutout, CutoutDepth, CutoutShape, EdgeBanding, EdgeBevel, EdgeId, EdgeProfile,
+    EdgeProfileKind, EdgeRef, FaceSide, Groove, GrooveSpan, ItemId, MachiningId, MachiningStage, Milling, Panel,
+    PanelContourError, PanelGeometry, SegmentSource, VertexId,
 };
 use thiserror::Error;
 use units::Length;
@@ -146,6 +146,22 @@ pub enum ParamError {
     BevelTooSteep {
         /// The outline edge the bevel names.
         on: EdgeRef,
+    },
+    /// An end profile names an outline segment that is not a straight line.
+    #[error("the end profile on {on} has no straight segment to round")]
+    ProfileNotStraight {
+        /// The outline edge the profile names.
+        on: EdgeRef,
+    },
+    /// An end profile's radius is larger than half the panel thickness.
+    #[error("the end profile on {on} has radius {radius} over half the panel thickness {thickness}")]
+    ProfileRadiusTooLarge {
+        /// The outline edge the profile names.
+        on: EdgeRef,
+        /// The radius the profile asks for.
+        radius: Length,
+        /// The resolved panel thickness.
+        thickness: Length,
     },
     /// The contour samples to more points than one extrusion cap can hold.
     #[error(
@@ -775,6 +791,81 @@ pub(crate) fn build_bevel_tool(
     let points = vec![foot, crest, DVec2::new(far, thickness + over), DVec2::new(far, -over)];
     let profile = Profile::new(points, Vec::new())?;
     extrusion_plan(profile, frame, length + 2.0 * TOOL_OVERSHOOT_MM)
+}
+
+/// Builds the convex corner cutters that round the face-A corner of one straight end.
+///
+/// Each tangent plane to the quarter-circle at the corner cuts a small convex triangular prism;
+/// two tangents leave a polygon that circumscribes the arc by a small fraction of its radius.
+/// Convex prisms are what the geometry kernel's booleans resolve reliably on a rectangular panel;
+/// the contour ring is refused by the model before evaluation.
+pub(crate) fn build_profile_tools(
+    panel: &Panel,
+    profile: EdgeProfile,
+    geometry: &PanelGeometry,
+) -> Result<Vec<SolidPlan>, ParamError> {
+    let on = profile.source();
+    let thickness_length = geometry.thickness();
+    let thickness = thickness_length.millimetres_f64();
+    let radius_length = match profile.kind() {
+        EdgeProfileKind::Roundover { radius } => radius,
+    };
+    let half = Length::from_micrometres(thickness_length.micrometres() / 2);
+    if radius_length > half || thickness <= 0.0 || !thickness.is_finite() {
+        return Err(ParamError::ProfileRadiusTooLarge { on, radius: radius_length, thickness: thickness_length });
+    }
+    let radius = radius_length.millimetres_f64();
+    if !radius.is_finite() || radius <= 0.0 {
+        return Err(ParamError::ProfileRadiusTooLarge { on, radius: radius_length, thickness: thickness_length });
+    }
+    let want = match on {
+        EdgeRef::Rect { edge } => SegmentSource::Edge(edge),
+        EdgeRef::Ring { segment } => SegmentSource::Ring(segment),
+    };
+    let segments = panel.nominal_segments()?;
+    let Some((segment, _)) = segments.iter().find(|(_, source)| *source == want) else {
+        return Err(ParamError::ProfileNotStraight { on });
+    };
+    let Segment::Line(line) = *segment else {
+        return Err(ParamError::ProfileNotStraight { on });
+    };
+    let (start, end) = (line.start(), line.end());
+    let length = (end - start).length();
+    if !length.is_finite() || length <= 0.0 {
+        return Err(ParamError::ProfileNotStraight { on });
+    }
+    /// How far a cutter overshoots the panel faces so no cutter face is coplanar with them.
+    const OVERSHOOT_MM: f64 = 0.05;
+    /// Two tangent planes per corner; the circumscribed polygon stays within a fraction of a pixel.
+    const TANGENT_CUTS: usize = 2;
+    let direction = line.direction();
+    let inward = line.left_normal();
+    let frame = Frame::from_origin_axes(
+        DVec3::new(start.x, start.y, 0.0) - DVec3::new(direction.x, direction.y, 0.0) * OVERSHOOT_MM,
+        DVec3::new(inward.x, inward.y, 0.0),
+        DVec3::Z,
+    )
+    .ok_or(ParamError::ProfileNotStraight { on })?;
+    let over = OVERSHOOT_MM;
+    let mut tools = Vec::with_capacity(TANGENT_CUTS);
+    for cut in 0..TANGENT_CUTS {
+        let fraction = (cut as f64 + 0.5) / TANGENT_CUTS as f64;
+        let angle = std::f64::consts::FRAC_PI_2 + std::f64::consts::FRAC_PI_2 * fraction;
+        let (sin, cos) = angle.sin_cos();
+        if sin.abs() <= 1.0e-9 || cos.abs() <= 1.0e-9 {
+            continue;
+        }
+        let v_left = thickness - radius + (radius - cos * (-over - radius)) / sin;
+        let u_top = radius + (radius - sin * (radius + over)) / cos;
+        if !v_left.is_finite() || !u_top.is_finite() {
+            continue;
+        }
+        let points =
+            vec![DVec2::new(-over, thickness + over), DVec2::new(-over, v_left), DVec2::new(u_top, thickness + over)];
+        let profile_shape = Profile::new(points, Vec::new())?;
+        tools.push(extrusion_plan(profile_shape, frame, length + 2.0 * OVERSHOOT_MM)?);
+    }
+    Ok(tools)
 }
 
 pub(crate) fn build_cutout_tool(

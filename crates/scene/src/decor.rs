@@ -480,7 +480,7 @@ impl Decor {
             return [0.0, 0.0];
         }
         let (u, v) = match self.projection {
-            DecorProjection::Planar => (local.x, local.y),
+            DecorProjection::Planar => planar_axes(local, normal),
             DecorProjection::Box => {
                 let n = if normal.is_finite() { normal } else { DVec3::Z };
                 let absolute = DVec3::new(n.x.abs(), n.y.abs(), n.z.abs());
@@ -508,6 +508,25 @@ impl Decor {
             },
         };
         [(x / across) as f32, (y / down) as f32]
+    }
+}
+
+/// The two local coordinates a planar decor reads on a face.
+///
+/// On a panel's broad faces the face normal is `Z` and the board reads as its own `XY`; on a side
+/// face — a worktop edge or a rounded-over end — the picture runs along the edge's length and
+/// across the thickness, not as a single smeared line of the top picture. The dominant horizontal
+/// normal chooses which horizontal coordinate runs along the edge, and the vertical normal keeps
+/// the broad face's own `XY` plane.
+fn planar_axes(local: DVec3, normal: DVec3) -> (f64, f64) {
+    let n = if normal.is_finite() { normal } else { DVec3::Z };
+    let (ax, ay, az) = (n.x.abs(), n.y.abs(), n.z.abs());
+    if az >= ax && az >= ay {
+        (local.x, local.y)
+    } else if ay >= ax {
+        (local.x, local.z)
+    } else {
+        (local.y, local.z)
     }
 }
 
@@ -846,6 +865,23 @@ mod tests {
         assert_eq!(image.texel(2, 0), None);
         // Three bytes per texel is not what a decoder hands over.
         assert!(DecorImage::from_rgba8(2, 1, &bytes[..7]).is_err());
+    }
+
+    #[test]
+    fn a_planar_decor_on_a_side_face_runs_along_the_edge_and_across_the_thickness() {
+        let decor = decor(Turns::ALONG);
+        // The broad face keeps XY.
+        assert_eq!(
+            decor.uv3_with(DVec3::new(300.0, 150.0, 8.0), DVec3::Z, None, None),
+            decor.uv(DVec2::new(300.0, 150.0), None)
+        );
+        // A face normal to Y (an edge running along X) reads X along the edge and Z across thickness.
+        let along_x = decor.uv3_with(DVec3::new(300.0, 0.0, 8.0), DVec3::new(0.0, -1.0, 0.0), None, None);
+        assert_eq!(along_x, decor.uv(DVec2::new(300.0, 8.0), None));
+        // A face normal to X (an edge running along Y) reads Y along the edge and Z across thickness.
+        let along_y = decor.uv3_with(DVec3::new(800.0, 150.0, 8.0), DVec3::new(-1.0, 0.0, 0.0), None, None);
+        assert_eq!(along_y, decor.uv(DVec2::new(150.0, 8.0), None));
+        assert_ne!(along_y[0], decor.uv(DVec2::new(800.0, 8.0), None)[0], "the end face is not one smeared line");
     }
 
     #[test]

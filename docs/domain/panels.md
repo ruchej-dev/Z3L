@@ -384,6 +384,30 @@ parameter that does (ADR 0107).
 - **Commands.** `panel.bevel.set` (panel, source, angle) and `panel.bevel.clear` (panel, source). The
   card draws one row per straight edge with a degree field and a clear action; a field at zero clears.
 
+## 6.1 End profiles
+
+A postformed worktop rounds the top corner of an end into the board. `EdgeProfile` stores that
+section beside the bevels; it is a shape record, not a machining step, and never changes the
+nominal rectangle, outline or thickness.
+
+- **Record.** One `EdgeProfile` per rectangle outline edge: `EdgeProfileKind::Roundover { radius }`
+  cuts the corner of face `A` (`z = thickness`) across the thickness and leaves face `B` square.
+  The radius is positive and at most half the resolved thickness; a contour ring, an arc, a bowed
+  edge, a banded edge, a beveled edge and a second profile sharing a corner are refused by name
+  (`ProfileNeedsRectangle`, `ProfileOnBandedEdge`, `ProfileOnBeveledEdge`, `ProfilesTouch`), and a
+  panel holds at most two profiles (`MAX_PANEL_PROFILES`).
+- **Geometry.** `param::build_profile_tools` builds two convex tangent triangular prisms at the
+  corner and the panel plan subtracts each with `BooleanOp::Difference` after the core extrusion.
+  The two tangents circumscribe the quarter-circle; the cant is small at a worktop radius, and the
+  convex prisms are what the geometry kernel resolves cleanly on a rectangular body.
+- **Decor.** A planar decor on a face normal to `X` maps `(local.y, local.z)` and on a face normal
+  to `Y` maps `(local.x, local.z)`; the broad `Z` faces keep `(x, y)`. The end face and the rounded
+  arc therefore carry the picture along the edge's length and across the thickness instead of one
+  smeared line.
+- **Commands.** `panel.edge_profile.set` (panel, source, profile) and `panel.edge_profile.clear`
+  (panel, source), one undo entry; the card has an *End profiles* section with a millimetre radius
+  field (zero clears) and a section preview. ADR 0308 records the limits.
+
 ## 7. Machining and cutouts
 
 Machining is an ordered list of records, not a set of cutouts. Every record has a stable
@@ -531,6 +555,10 @@ All changes are `engine` commands with stable ids and typed parameters. The UI n
 - `panel.bevel.set` — panel, source (a rectangle edge or a ring segment), and a positive angle below
   89°. Refused on a curved segment, on a banded edge, and when the far face would vanish.
 - `panel.bevel.clear` — panel and source. Refused when that edge has no bevel.
+- `panel.edge_profile.set` — panel, rectangle edge source, and `profile` (`Roundover { radius }`).
+  The radius is positive and at most half the thickness; contour panels, bands, bevels, adjacent
+  profiled edges and a third profile are refused.
+- `panel.edge_profile.clear` — panel and source. Refused when that edge has no profile.
 - `assembly.create` — parent container, non-blank name, placement. Creates an empty assembly component.
 - `node.rename` — panel, group or assembly, and a non-blank name; the root group is included.
 - `node.delete` — panel, group or nested assembly. A container is removed with all of its children; the root is rejected.

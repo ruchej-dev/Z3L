@@ -11,21 +11,23 @@ use egui::{Button, ComboBox, RichText, TextEdit, Ui};
 use engine::node_cmds::{NODE_DECOR_DIRECTION_SET_ID, NODE_MATERIAL_SET_ID};
 use engine::panel_cmds::{
     BEVEL_CLEAR_ID, BEVEL_SET_ID, BOW_CLEAR_ID, BOW_SET_ID, CORNER_BANDING_CLEAR_ID, CORNER_BANDING_SET_ID,
-    CORNER_CLEAR_ID, CORNER_SET_ID, EDGE_BANDING_CLEAR_ID, EDGE_BANDING_SET_ID, MACHINING_ADD_ID, MACHINING_UPDATE_ID,
-    MATERIAL_SET_ID, OUTLINE_CONTOUR_ID, RESIZE_ID, RING_BANDING_CLEAR_ID, RING_BANDING_SET_ID, THICKNESS_SET_ID,
-    TRIM_SET_ID,
+    CORNER_CLEAR_ID, CORNER_SET_ID, EDGE_BANDING_CLEAR_ID, EDGE_BANDING_SET_ID, EDGE_PROFILE_CLEAR_ID,
+    EDGE_PROFILE_SET_ID, MACHINING_ADD_ID, MACHINING_UPDATE_ID, MATERIAL_SET_ID, OUTLINE_CONTOUR_ID, RESIZE_ID,
+    RING_BANDING_CLEAR_ID, RING_BANDING_SET_ID, THICKNESS_SET_ID, TRIM_SET_ID,
 };
 use engine::{
     CONNECTION_JOIN_ID, ConnectionJoin, Dimension, EditScope, NodeDecorDirectionSet, NodeMaterialSet, NodeRules,
     PanelBevelClear, PanelBevelSet, PanelBowClear, PanelBowSet, PanelCornerBandingClear, PanelCornerBandingSet,
-    PanelCornerClear, PanelCornerSet, PanelDiagnostic, PanelEdgeBandingClear, PanelEdgeBandingSet, PanelMachiningAdd,
-    PanelMachiningUpdate, PanelMaterialSet, PanelOutlineToContour, PanelResize, PanelRingBandingClear,
-    PanelRingBandingSet, PanelThicknessSet, PanelTrimSet, Session,
+    PanelCornerClear, PanelCornerSet, PanelDiagnostic, PanelEdgeBandingClear, PanelEdgeBandingSet,
+    PanelEdgeProfileClear, PanelEdgeProfileSet, PanelMachiningAdd, PanelMachiningUpdate, PanelMaterialSet,
+    PanelOutlineToContour, PanelResize, PanelRingBandingClear, PanelRingBandingSet, PanelThicknessSet, PanelTrimSet,
+    Session,
 };
 use model::{
-    ContourSegmentId, CornerBanding, CornerFeature, CornerFeatureKind, DecorDirection, EdgeBanding, EdgeId, EdgeRef,
-    Extent, Id, ItemId, MAX_BEVEL_ANGLE, MachiningAnchor, MachiningId, MachiningKind, MachiningParams, MaterialRef,
-    Operation, Panel, PanelNominalSize, PanelType, RectCorner, RectEdge, RingBanding, SegmentSource, VertexId,
+    ContourSegmentId, CornerBanding, CornerFeature, CornerFeatureKind, DecorDirection, EdgeBanding, EdgeId,
+    EdgeProfile, EdgeProfileKind, EdgeRef, Extent, Id, ItemId, MAX_BEVEL_ANGLE, MachiningAnchor, MachiningId,
+    MachiningKind, MachiningParams, MaterialRef, Operation, Panel, PanelNominalSize, PanelType, RectCorner, RectEdge,
+    RingBanding, SegmentSource, VertexId,
 };
 use serde_json::Value;
 use text::Message;
@@ -485,6 +487,15 @@ enum Action {
         trim: Length,
     },
     ClearBevel {
+        panel: Id,
+        source: EdgeRef,
+    },
+    SetProfile {
+        panel: Id,
+        source: EdgeRef,
+        radius: Length,
+    },
+    ClearProfile {
         panel: Id,
         source: EdgeRef,
     },
@@ -949,6 +960,11 @@ impl PanelCard {
         ui.add_space(theme::STEP * 2.0);
         ui.label(RichText::new(Message::SectionBevels.text(lang)).color(theme::text_dim(ui)));
         self.show_bevels(ui, panel_id, panel, actions);
+        if !panel.is_contour() {
+            ui.add_space(theme::STEP * 2.0);
+            ui.label(RichText::new(Message::SectionProfiles.text(lang)).color(theme::text_dim(ui)));
+            self.show_profiles(ui, panel_id, panel, actions);
+        }
         request
     }
 
@@ -1015,6 +1031,53 @@ impl PanelCard {
                 if current.is_some() && ui.button(Message::Clear.text(lang)).clicked() {
                     actions.push(Action::ClearBevel { panel: panel_id, source });
                 }
+            });
+        }
+    }
+
+    /// Draws one row per straight outline edge that can take an end profile.
+    ///
+    /// A radius of zero clears the profile, the same gesture as the *Clear* button. The small bar
+    /// beside the field is the section across the end: its rounded corners grow with the radius,
+    /// so a person reads what the number will cut before they type it.
+    fn show_profiles(&self, ui: &mut Ui, panel_id: Id, panel: &Panel, actions: &mut Vec<Action>) {
+        let lang = crate::language(ui.ctx());
+        if panel.is_contour() {
+            return;
+        }
+        let kind = self.kind;
+        let thickness = panel.last_known_thickness();
+        for (source, label) in bevel_sources(panel) {
+            let current = panel.profile_at(source);
+            let hover = match source {
+                EdgeRef::Rect { edge } => {
+                    rect_edge_of(edge).map(|edge| kind.rect_edge_name(edge).text(lang).to_owned())
+                }
+                EdgeRef::Ring { .. } => None,
+            };
+            ui.horizontal(|ui| {
+                labeled_hover(ui, label, hover, |ui| {
+                    let (committed, _) = millimetre_field(
+                        ui,
+                        current.map_or(Length::ZERO, EdgeProfile::radius),
+                        0.0..=MAX_THICKNESS_MM / 2.0,
+                    );
+                    if let Some(millimetres) = committed
+                        && let Some(radius) = scrub::millimetres(millimetres)
+                    {
+                        if radius.is_zero() {
+                            if current.is_some() {
+                                actions.push(Action::ClearProfile { panel: panel_id, source });
+                            }
+                        } else if current.is_none_or(|profile| profile.radius() != radius) {
+                            actions.push(Action::SetProfile { panel: panel_id, source, radius });
+                        }
+                    }
+                    if current.is_some() && ui.button(Message::Clear.text(lang)).clicked() {
+                        actions.push(Action::ClearProfile { panel: panel_id, source });
+                    }
+                });
+                profile_preview(ui, current.map_or(Length::ZERO, EdgeProfile::radius), thickness);
             });
         }
     }
@@ -1506,6 +1569,18 @@ fn run_action(session: &mut Session, action: &Action) -> Result<(), String> {
             let params = json(&PanelBevelClear { panel: *panel, source: *source })?;
             dispatch(session, BEVEL_CLEAR_ID, &params)
         }
+        Action::SetProfile { panel, source, radius } => {
+            let params = json(&PanelEdgeProfileSet {
+                panel: *panel,
+                source: *source,
+                profile: EdgeProfileKind::Roundover { radius: *radius },
+            })?;
+            dispatch(session, EDGE_PROFILE_SET_ID, &params)
+        }
+        Action::ClearProfile { panel, source } => {
+            let params = json(&PanelEdgeProfileClear { panel: *panel, source: *source })?;
+            dispatch(session, EDGE_PROFILE_CLEAR_ID, &params)
+        }
         Action::SetTrim { panel, edge, trim } => {
             let params = json(&PanelTrimSet { panel: *panel, edge: *edge, trim: *trim })?;
             dispatch(session, TRIM_SET_ID, &params)
@@ -1537,6 +1612,30 @@ pub(crate) fn edge_label(edge: u32) -> String {
 }
 
 /// The rectangle edge one stable id names, when the outline has the four rectangle edges.
+/// A tiny cross-section of the panel thickness with its face-A roundover.
+///
+/// The bar is the board across its thickness; the radius pushes the top-right corner in
+/// proportionally, so the drawing is a section of the same shape the cutter will take.
+fn profile_preview(ui: &mut Ui, radius: Length, thickness: Length) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(22.0, 12.0), egui::Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let ratio = if thickness.is_positive() {
+        (radius.millimetres_f64() / thickness.millimetres_f64()).clamp(0.0, 0.5)
+    } else {
+        0.0
+    };
+    let corner = (ratio * f64::from(rect.height())).round().clamp(0.0, 6.0) as u8;
+    let bar = rect.shrink2(egui::vec2(3.0, 1.0));
+    ui.painter().rect_stroke(
+        bar,
+        egui::CornerRadius { nw: 0, ne: corner, sw: 0, se: 0 },
+        egui::Stroke::new(1.0, theme::text_dim(ui)),
+        egui::StrokeKind::Inside,
+    );
+}
+
 fn rect_edge_of(edge: EdgeId) -> Option<RectEdge> {
     RectEdge::ALL.iter().copied().find(|candidate| candidate.id() == edge)
 }
@@ -2625,6 +2724,25 @@ mod tests {
         )
         .expect_err("a banded edge cannot be beveled");
         assert!(error.contains("banded"), "error was {error}");
+    }
+
+    #[test]
+    fn profile_actions_dispatch_and_the_card_lists_the_profile_section() {
+        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let panel_id = Id::new(2).expect("panel id");
+        let source = EdgeRef::Rect { edge: RectEdge::Bottom.id() };
+        let radius = Length::from_millimetres(3).expect("3 mm");
+        run_action(&mut session, &Action::SetProfile { panel: panel_id, source, radius }).expect("set profile");
+        let panel = session.project().panel(panel_id).expect("panel");
+        assert_eq!(panel.profile_at(source).map(EdgeProfile::radius), Some(radius));
+
+        run_action(&mut session, &Action::ClearProfile { panel: panel_id, source }).expect("clear profile");
+        assert!(session.project().panel(panel_id).expect("panel").edge_profiles().is_empty());
+
+        let context = egui::Context::default();
+        crate::set_language(&context, crate::Lang::En);
+        let texts = drawn_texts(&context, &mut session, panel_id);
+        assert!(texts.iter().any(|text| text == Message::SectionProfiles.text(crate::Lang::En)), "{texts:?}");
     }
 
     #[test]

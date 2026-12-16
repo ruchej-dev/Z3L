@@ -160,6 +160,11 @@ impl PanelPlan {
             let tool = crate::build_bevel_tool(panel, *bevel, geometry)?;
             plan.steps.push(PlanStep::new(BooleanOp::Difference, tool));
         }
+        for profile in panel.edge_profiles() {
+            for tool in crate::build_profile_tools(panel, *profile, geometry)? {
+                plan.steps.push(PlanStep::new(BooleanOp::Difference, tool));
+            }
+        }
         Ok(plan)
     }
 
@@ -485,5 +490,44 @@ mod tests {
             ))
             .expect_err("an empty core is not a panel");
         assert!(matches!(error, ParamError::CoreNotOneRegion));
+    }
+    fn profiled_panel(radius_mm: i64) -> Panel {
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("project");
+        let nominal = PanelNominalSize::new(millimetres(100), millimetres(50)).expect("panel size");
+        let panel_id = project
+            .add_panel(project.root().id(), "End", nominal, None, millimetres(18), Placement::IDENTITY)
+            .expect("add panel");
+        let profile =
+            model::EdgeProfile::roundover(EdgeRef::Rect { edge: RectEdge::Bottom.id() }, millimetres(radius_mm))
+                .expect("profile");
+        project.set_panel_profile(panel_id, profile).expect("set profile");
+        project.panel(panel_id).expect("panel").clone()
+    }
+
+    #[test]
+    fn a_roundover_removes_material_across_the_edge_and_keeps_the_nominal_size() {
+        let panel = profiled_panel(3);
+        let geometry = geometry(&panel);
+        let plan = PanelPlan::of_panel(&panel, &geometry, NO_CUTTERS).expect("panel plan");
+        assert_eq!(plan.steps().len(), 2, "one tangent prism per cut of the roundover");
+        assert_eq!(plan.steps()[0].op(), BooleanOp::Difference);
+        let base = 100.0 * 50.0 * 18.0;
+        let measured = volume(&plan);
+        let removed = base - measured;
+        assert!(removed > 50.0 && removed < 200.0, "a 3 mm roundover on 100 mm removes {removed} mm3");
+        assert_eq!(geometry.overall_width(), millimetres(50), "the nominal frame is untouched");
+        assert_eq!(geometry.thickness(), millimetres(18));
+    }
+
+    #[test]
+    fn a_roundover_larger_than_half_the_thickness_is_refused() {
+        let panel = profiled_panel(2);
+        let geometry = geometry(&panel);
+        let profile = model::EdgeProfile::roundover(EdgeRef::Rect { edge: RectEdge::Bottom.id() }, millimetres(10))
+            .expect("positive profile");
+        let error = crate::build_profile_tools(&panel, profile, &geometry).expect_err("too wide");
+        assert!(matches!(error, ParamError::ProfileRadiusTooLarge { .. }), "{error:?}");
+        assert!(error.to_string().contains("half the panel thickness"));
     }
 }

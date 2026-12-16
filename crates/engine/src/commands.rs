@@ -327,6 +327,8 @@ static COMMANDS: &[CommandSpec] = &[
     panel_cmds::BOW_CLEAR,
     panel_cmds::BEVEL_SET,
     panel_cmds::BEVEL_CLEAR,
+    panel_cmds::EDGE_PROFILE_SET,
+    panel_cmds::EDGE_PROFILE_CLEAR,
     panel_cmds::MACHINING_ADD,
     panel_cmds::MACHINING_UPDATE,
     panel_cmds::MACHINING_REMOVE,
@@ -905,7 +907,7 @@ mod tests {
         // placeholders or an explicit list (U182).
         let name = registry.get("node.name.auto").expect("node.name.auto is registered");
         assert_eq!(name.label().text(Lang::En), "Name by geometry");
-        assert_eq!(registry.specs().len(), 101);
+        assert_eq!(registry.specs().len(), 103);
     }
 
     #[test]

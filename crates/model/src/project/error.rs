@@ -528,6 +528,76 @@ pub enum ProjectError {
         /// The panel whose body the bevels would consume.
         panel: Id,
     },
+    /// The requested outline edge has no end profile to clear.
+    #[error("panel {panel} has no end profile on {on}")]
+    ProfileNotFound {
+        /// The panel that owns the profile.
+        panel: Id,
+        /// The outline edge that was requested.
+        on: EdgeRef,
+    },
+    /// An end profile on an edge that already carries a band.
+    #[error("panel {panel} cannot profile {on}: the edge is banded")]
+    ProfileOnBandedEdge {
+        /// The panel that owns both records.
+        panel: Id,
+        /// The outline edge that is banded.
+        on: EdgeRef,
+    },
+    /// An end profile on an edge that already carries a bevel.
+    #[error("panel {panel} cannot profile {on}: the edge is beveled")]
+    ProfileOnBeveledEdge {
+        /// The panel that owns both records.
+        panel: Id,
+        /// The outline edge that is beveled.
+        on: EdgeRef,
+    },
+    /// An end profile's radius is larger than half the panel thickness.
+    #[error(
+        "panel {panel} end profile on {on} has radius {radius} over the half-thickness limit for thickness {thickness}"
+    )]
+    ProfileRadiusTooLarge {
+        /// The panel that owns the profile.
+        panel: Id,
+        /// The outline edge that was profiled.
+        on: EdgeRef,
+        /// The rejected radius.
+        radius: Length,
+        /// The panel thickness the limit is derived from.
+        thickness: Length,
+    },
+    /// A bevel on an edge that already carries an end profile.
+    #[error("panel {panel} cannot bevel {on}: the edge carries an end profile")]
+    BevelOnProfiledEdge {
+        /// The panel that owns both records.
+        panel: Id,
+        /// The outline edge that is profiled.
+        on: EdgeRef,
+    },
+    /// An end profile was asked of a contour panel, whose ring the kernel does not profile.
+    #[error("panel {panel} is a contour panel; end profiles need a rectangular panel")]
+    ProfileNeedsRectangle {
+        /// The panel that is not a rectangle.
+        panel: Id,
+    },
+    /// Two profiled edges meet at one outline corner.
+    #[error("panel {panel} cannot profile {on}: its corner is shared with profiled edge {other}")]
+    ProfilesTouch {
+        /// The panel that owns both profiles.
+        panel: Id,
+        /// The new outline edge.
+        on: EdgeRef,
+        /// The existing profiled edge at the corner.
+        other: EdgeRef,
+    },
+    /// A band on an edge that already carries an end profile.
+    #[error("panel {panel} cannot band {on}: the edge carries an end profile")]
+    BandOnProfiledEdge {
+        /// The panel that owns both records.
+        panel: Id,
+        /// The outline edge that is profiled.
+        on: EdgeRef,
+    },
     /// A through cutout does not reach the core, or a blind cutout is not fully inside it.
     #[error("cutout on panel {panel} lies outside the core")]
     CutoutOutsidePanel {

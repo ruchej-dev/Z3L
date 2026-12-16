@@ -28,9 +28,9 @@ use std::sync::Arc;
 use geom::{Aabb, DVec3, MeshData, triangulate_face};
 use kernel::{BodyId, KernelError, SolidKernel, TessOptions};
 use model::{
-    BandingSpec, Constructive, CornerBanding, DerivedHoles, Drilling, EdgeBanding, EdgeBevel, HoleError, Id, ItemId,
-    Machining, Mesh, Object, Panel, PanelGeometry, PanelNominalSize, PanelOutline, PanelTrims, Path, Placement,
-    Primitive, Revision, RingBanding, SegmentSource, derive_holes,
+    BandingSpec, Constructive, CornerBanding, DerivedHoles, Drilling, EdgeBanding, EdgeBevel, EdgeProfile, HoleError,
+    Id, ItemId, Machining, Mesh, Object, Panel, PanelGeometry, PanelNominalSize, PanelOutline, PanelTrims, Path,
+    Placement, Primitive, Revision, RingBanding, SegmentSource, derive_holes,
 };
 use param::{EdgeBandProfile, ParamError, build_constructive_mesh, build_panel_parts_with};
 use thiserror::Error;
@@ -552,6 +552,7 @@ struct PanelInputs {
     ring_banding: Vec<RingBanding>,
     band_order: Vec<SegmentSource>,
     bevels: Vec<EdgeBevel>,
+    edge_profiles: Vec<EdgeProfile>,
     thickness: units::Length,
     profiles: Vec<(BandingSpec, EdgeBandProfile)>,
     cutters: Vec<(ItemId, Option<Length>)>,
@@ -592,6 +593,7 @@ impl PanelInputs {
             ring_banding: panel.ring_banding().to_vec(),
             band_order: panel.band_order().to_vec(),
             bevels: panel.bevels().to_vec(),
+            edge_profiles: panel.edge_profiles().to_vec(),
             thickness: geometry.thickness(),
             profiles,
             cutters,
@@ -615,6 +617,7 @@ impl PanelInputs {
             && self.ring_banding.as_slice() == panel.ring_banding()
             && self.band_order.as_slice() == panel.band_order()
             && self.bevels.as_slice() == panel.bevels()
+            && self.edge_profiles.as_slice() == panel.edge_profiles()
             && self.thickness == geometry.thickness()
             && self.profiles.iter().all(|(spec, known)| profile(spec) == *known)
             && self.cutters.iter().all(|(wanted, radius)| cutter(*wanted) == *radius)
@@ -700,6 +703,7 @@ struct HoleInputs {
     trims: PanelTrims,
     machining: Vec<Machining>,
     bevels: Vec<EdgeBevel>,
+    edge_profiles: Vec<EdgeProfile>,
     thickness: units::Length,
     placement: Placement,
     drillings: Vec<Drilling>,
@@ -714,6 +718,7 @@ impl HoleInputs {
             trims: request.panel.trims(),
             machining: request.panel.machining().to_vec(),
             bevels: request.panel.bevels().to_vec(),
+            edge_profiles: request.panel.edge_profiles().to_vec(),
             thickness: request.geometry.thickness(),
             placement: request.placement,
             drillings: request.drillings.to_vec(),
@@ -729,6 +734,7 @@ impl HoleInputs {
             && self.trims == request.panel.trims()
             && self.machining.as_slice() == request.panel.machining()
             && self.bevels.as_slice() == request.panel.bevels()
+            && self.edge_profiles.as_slice() == request.panel.edge_profiles()
             && self.thickness == request.geometry.thickness()
             && self.placement.same_transform(request.placement)
             && self.drillings.as_slice() == request.drillings
@@ -1988,6 +1994,43 @@ mod tests {
         assert!(
             !Arc::ptr_eq(before.body().expect("first"), after.body().expect("second")),
             "the new angle is a new body"
+        );
+    }
+
+    #[test]
+    fn a_changed_edge_profile_rebuilds_the_panel() {
+        use model::{EdgeProfile, Project};
+
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        let mut project: Project = crate::tests::project_with_two_panels();
+        let id = Id::new(1).expect("id");
+        let source = EdgeRef::Rect { edge: RectEdge::Bottom.id() };
+        let profile = |radius| {
+            EdgeProfile::roundover(source, units::Length::from_millimetres(radius).expect("mm")).expect("profile")
+        };
+        project.set_panel_profile(id, profile(3)).expect("first profile");
+
+        let panel = project.panel(id).expect("panel").clone();
+        let geometry = panel.geometry_with_fallbacks().expect("geometry");
+        cache.start();
+        let before = cache
+            .panel(project.revision(), &plain(&panel, &geometry), &mut kernel, &TessOptions::default())
+            .expect("the first body");
+        cache.finish();
+
+        project.set_panel_profile(id, profile(5)).expect("second radius");
+        let panel = project.panel(id).expect("panel").clone();
+        let geometry = panel.geometry_with_fallbacks().expect("geometry");
+        cache.start();
+        let after = cache
+            .panel(project.revision(), &plain(&panel, &geometry), &mut kernel, &TessOptions::default())
+            .expect("the second body");
+        cache.finish();
+
+        assert!(
+            !Arc::ptr_eq(before.body().expect("first"), after.body().expect("second")),
+            "a changed roundover radius is a new body"
         );
     }
 

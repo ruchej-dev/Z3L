@@ -18,9 +18,9 @@ use catalog::Catalogue;
 use geom::Contact;
 use geom::DVec3;
 use model::{
-    ClassCode, Contour, EdgeBevel, EdgeId, EdgeRef, FillMode, FillMount, FillRequest, Id, ItemId, Level, Operation,
-    Panel, PanelNominalSize, PanelOutline, PanelTrims, PanelType, Placement, Project, ProjectError, PropertyValue,
-    SYSTEM_CLASS, Sight,
+    ClassCode, Contour, EdgeBevel, EdgeId, EdgeProfile, EdgeProfileKind, EdgeRef, FillMode, FillMount, FillRequest, Id,
+    ItemId, Level, Operation, Panel, PanelNominalSize, PanelOutline, PanelTrims, PanelType, Placement, Project,
+    ProjectError, PropertyValue, SYSTEM_CLASS, Sight,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -329,6 +329,112 @@ fn bevel_clear_enabled(session: &Session, params: &Value) -> bool {
 fn bevel_clear_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = PanelBevelClear::parse(params)?;
     project.clear_panel_bevel(params.panel, params.source)?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the end-profile command.
+pub const EDGE_PROFILE_SET_ID: &str = "panel.edge_profile.set";
+
+/// User-facing label of the end-profile command.
+pub const EDGE_PROFILE_SET_LABEL: Message = Message::CmdSetEdgeProfile;
+
+/// Parameters for `panel.edge_profile.set`.
+///
+/// The source is an outline edge — a rectangle edge or a ring segment — and the profile is the
+/// section cut across the panel thickness on that edge. A roundover takes both corners of the end
+/// by the same radius, at most half the resolved thickness; the nominal rectangle and the outline
+/// stay as they were.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PanelEdgeProfileSet {
+    /// Id of the panel whose end is profiled.
+    pub panel: Id,
+    /// The outline edge the profile runs along.
+    pub source: EdgeRef,
+    /// The profile kind and its dimensions.
+    pub profile: EdgeProfileKind,
+}
+
+impl PanelEdgeProfileSet {
+    fn parse(params: &Value) -> Result<Self, CommandError> {
+        serde_json::from_value(params.clone())
+            .map_err(|error| CommandError::InvalidParams { command: EDGE_PROFILE_SET_ID, message: error.to_string() })
+    }
+
+    fn profile(&self) -> Result<EdgeProfile, CommandError> {
+        EdgeProfile::new(self.source, self.profile)
+            .map_err(|error| CommandError::InvalidParams { command: EDGE_PROFILE_SET_ID, message: error.to_string() })
+    }
+}
+
+/// The `panel.edge_profile.set` command.
+pub(crate) const EDGE_PROFILE_SET: CommandSpec = CommandSpec::new::<PanelEdgeProfileSet>(
+    EDGE_PROFILE_SET_ID,
+    EDGE_PROFILE_SET_LABEL,
+    profile_set_enabled,
+    profile_set_run,
+);
+
+fn profile_set_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = PanelEdgeProfileSet::parse(params) else {
+        return false;
+    };
+    let Ok(profile) = params.profile() else {
+        return false;
+    };
+    class_allows_contour(session.project(), params.panel, EDGE_PROFILE_SET_ID).is_ok()
+        && session.project().validate_panel_profile(params.panel, profile).is_ok()
+}
+
+fn profile_set_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
+    let params = PanelEdgeProfileSet::parse(params)?;
+    let profile = params.profile()?;
+    class_allows_contour(project, params.panel, EDGE_PROFILE_SET_ID)?;
+    project.set_panel_profile(params.panel, profile)?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the end-profile clear command.
+pub const EDGE_PROFILE_CLEAR_ID: &str = "panel.edge_profile.clear";
+
+/// User-facing label of the end-profile clear command.
+pub const EDGE_PROFILE_CLEAR_LABEL: Message = Message::CmdClearEdgeProfile;
+
+/// Parameters for `panel.edge_profile.clear`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PanelEdgeProfileClear {
+    /// Id of the panel whose end profile is removed.
+    pub panel: Id,
+    /// The outline edge to clear.
+    pub source: EdgeRef,
+}
+
+impl PanelEdgeProfileClear {
+    fn parse(params: &Value) -> Result<Self, CommandError> {
+        serde_json::from_value(params.clone())
+            .map_err(|error| CommandError::InvalidParams { command: EDGE_PROFILE_CLEAR_ID, message: error.to_string() })
+    }
+}
+
+/// The `panel.edge_profile.clear` command.
+pub(crate) const EDGE_PROFILE_CLEAR: CommandSpec = CommandSpec::new::<PanelEdgeProfileClear>(
+    EDGE_PROFILE_CLEAR_ID,
+    EDGE_PROFILE_CLEAR_LABEL,
+    profile_clear_enabled,
+    profile_clear_run,
+);
+
+fn profile_clear_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = PanelEdgeProfileClear::parse(params) else {
+        return false;
+    };
+    session.project().panel(params.panel).is_some_and(|panel| panel.profile_at(params.source).is_some())
+}
+
+fn profile_clear_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
+    let params = PanelEdgeProfileClear::parse(params)?;
+    project.clear_panel_profile(params.panel, params.source)?;
     Ok(CommandOutcome::changed())
 }
 
@@ -1328,6 +1434,55 @@ mod tests {
             session.dispatch(BEVEL_SET_ID, &params(&missing)),
             Err(CommandError::Model(ProjectError::PanelNotFound { id: missing.panel }))
         );
+    }
+
+    #[test]
+    fn one_edge_profile_command_is_one_undo_entry_and_refuses_impossible_shapes() {
+        let mut session = session();
+        let registry = CommandRegistry::new();
+        let source = EdgeRef::Rect { edge: RectEdge::Bottom.id() };
+        let request = PanelEdgeProfileSet {
+            panel: panel_id(),
+            source,
+            profile: EdgeProfileKind::Roundover { radius: Length::from_millimetres(3).expect("radius") },
+        };
+        let asked = params(&request);
+        let spec = registry.get(EDGE_PROFILE_SET_ID).expect("registered");
+        assert!(spec.enabled(&session, &asked), "the sample panel takes a profile");
+        session.dispatch(EDGE_PROFILE_SET_ID, &asked).expect("set the profile");
+        let panel = session.project().panel(panel_id()).expect("panel");
+        assert_eq!(panel.profile_at(source).map(EdgeProfile::radius), Some(Length::from_millimetres(3).expect("3 mm")));
+        session.undo().expect("undo the profile");
+        assert!(session.project().panel(panel_id()).expect("panel").edge_profiles().is_empty());
+        session.redo().expect("redo the profile");
+        assert_eq!(session.project().panel(panel_id()).expect("panel").edge_profiles().len(), 1);
+
+        let clear = PanelEdgeProfileClear { panel: panel_id(), source };
+        assert!(registry.get(EDGE_PROFILE_CLEAR_ID).expect("registered").enabled(&session, &params(&clear)));
+        session.dispatch(EDGE_PROFILE_CLEAR_ID, &params(&clear)).expect("clear the profile");
+        assert!(session.project().panel(panel_id()).expect("panel").edge_profiles().is_empty());
+        assert_eq!(
+            session.dispatch(EDGE_PROFILE_CLEAR_ID, &params(&clear)),
+            Err(CommandError::Model(ProjectError::ProfileNotFound { panel: panel_id(), on: source }))
+        );
+
+        let too_large = PanelEdgeProfileSet {
+            panel: panel_id(),
+            source,
+            profile: EdgeProfileKind::Roundover { radius: Length::from_millimetres(10).expect("10 mm") },
+        };
+        assert!(!spec.enabled(&session, &params(&too_large)), "10 mm is past half the 18 mm sample");
+        assert!(matches!(
+            session.dispatch(EDGE_PROFILE_SET_ID, &params(&too_large)),
+            Err(CommandError::Model(ProjectError::ProfileRadiusTooLarge { .. }))
+        ));
+        let adjacent = PanelEdgeProfileSet {
+            panel: panel_id(),
+            source: EdgeRef::Rect { edge: RectEdge::Right.id() },
+            profile: EdgeProfileKind::Roundover { radius: Length::from_millimetres(3).expect("radius") },
+        };
+        session.dispatch(EDGE_PROFILE_SET_ID, &asked).expect("set bottom");
+        assert!(!spec.enabled(&session, &params(&adjacent)), "adjacent edges meet at a corner");
     }
 
     #[test]
