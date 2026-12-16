@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- *Find in tree* in the node context menu, the scene tree search header and on Ctrl+F clears the tree filter, opens every ancestor and scrolls the selected node's row into view, bringing the tree panel back if it was hidden or folded, without changing the document (U187).
+
 - The inspector's first row names the selected node's kind — with a glyph for panel, group, object, camera, light, instance and drilling — its name and a readable identity such as a panel's thickness and material or a group's children, and a group offers *Enter group* to open its contents without changing the document (U186).
 
 - A postform end profile follows a contour ring and curved plan edges: a whole-contour roundover on a rounded worktop and profiles on ring segments build, a baked rectangle carries its profiles onto the ring, and a decor on a curved side face reads continuously along the edge (N40, ADR 0312).

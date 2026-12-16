@@ -2602,6 +2602,10 @@ impl App {
             if shortcuts.grid_snap {
                 self.tabs.active_mut().toggle_draw_grid();
             }
+            if shortcuts.find_in_tree && self.tabs.active_mut().find_in_tree() {
+                self.shell.panels.reveal_scene();
+                ui.ctx().request_repaint();
+            }
             if shortcuts.shadows {
                 self.tabs.active_mut().toggle_shadows();
             }

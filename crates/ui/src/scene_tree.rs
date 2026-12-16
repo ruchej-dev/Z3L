@@ -18,7 +18,7 @@
 use std::collections::HashSet;
 
 use egui::collapsing_header::CollapsingState;
-use egui::{Align2, Color32, CornerRadius, FontId, RichText, Sense, Ui, Vec2};
+use egui::{Align, Align2, Color32, CornerRadius, FontId, RichText, Sense, Ui, Vec2};
 use engine::Session;
 use model::{Container, GeometryKind, Id, Mount, Node, Panel, Project, StructuralKind, Supply};
 use text::{Lang, Message};
@@ -346,20 +346,43 @@ fn group_of(project: &Project, node: &Node) -> Group {
 /// The tree owns no toolbar and no heading: the surface it sits on draws its own header, and every
 /// node action is reached from the row's context menu. The one multi-node action, grouping, is
 /// offered there while two or more nodes are selected.
+/// The view state one tree frame draws with: the armed boolean's base, the axes frame and the
+/// optional reveal request (U187).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct TreeView {
+    /// The base ring of an armed boolean, marked in the base ink (X99).
+    pub(crate) base: Option<Id>,
+    /// The axes frame the node menu's two rows tick, which is the window's own value (U152).
+    pub(crate) orientation: Orientation,
+    /// The node to reveal this frame: its ancestors open and its row scrolls into view (U187).
+    pub(crate) reveal: Option<Id>,
+}
+
 pub(crate) fn show(
     ui: &mut Ui,
     session: &Session,
     selection: &mut Selection,
     flags: &mut ViewFlags,
-    base: Option<Id>,
-    orientation: Orientation,
     filter: &mut Filter,
+    view: TreeView,
 ) -> Vec<NodeAction> {
     let project = session.project();
-    search_controls(ui, project, flags, filter);
-    let keep = (!filter.is_empty()).then(|| kept_ids(project, flags, filter));
-    let rows = Rows { project, active: session.active_product(), base, orientation, keep };
+    if let Some(target) = view.reveal {
+        open_path(ui, project, target);
+    }
     let mut actions = Vec::new();
+    if search_controls(ui, project, flags, filter, selection) {
+        actions.push(NodeAction::FindInTree);
+    }
+    let keep = (!filter.is_empty()).then(|| kept_ids(project, flags, filter));
+    let rows = Rows {
+        project,
+        active: session.active_product(),
+        base: view.base,
+        orientation: view.orientation,
+        keep,
+        reveal: view.reveal,
+    };
     for group in Group::ALL {
         let members: Vec<&Node> = rows
             .project
@@ -376,18 +399,80 @@ pub(crate) fn show(
     actions
 }
 
-/// The search field and the four filter switches, and the count of what the filter keeps.
+/// The stable memory key under which one container keeps its open state.
+fn container_fold_id(id: Id) -> egui::Id {
+    egui::Id::unique(("scene_container", id.get()))
+}
+
+/// The stable memory key under which one top-level meaning group keeps its open state.
+fn group_fold_id(group: Group) -> egui::Id {
+    egui::Id::unique(("scene_group", group.slot()))
+}
+
+/// Opens every ancestor container and the meaning group above `target`, so its row is drawn.
+///
+/// The tree keeps each container's fold in egui memory under the same persistent id its header
+/// reads; writing the open state before the rows draw makes the reveal take effect in one frame.
+fn open_path(ui: &Ui, project: &Project, target: Id) {
+    let root = project.root().id();
+    if target == root {
+        return;
+    }
+    let mut current = target;
+    while let Some(parent) = project.parent_of(current) {
+        if parent == root {
+            break;
+        }
+        let id = container_fold_id(parent);
+        let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, true);
+        state.set_open(true);
+        state.store(ui.ctx());
+        current = parent;
+    }
+    if let Some(node) = project.node(current) {
+        let group = group_of(project, node);
+        let id = group_fold_id(group);
+        let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, true);
+        state.set_open(true);
+        state.store(ui.ctx());
+    }
+}
+
+/// The search field, the find-in-tree button and the four filter switches, and the count of what
+/// the filter keeps.
 ///
 /// The count line names the matches out of the nodes below the root and is drawn only while a
 /// criterion stands, so the tree at rest keeps its height and a filtered tree says how many rows
-/// it matched even when the height below the controls is short.
-fn search_controls(ui: &mut Ui, project: &Project, flags: &ViewFlags, filter: &mut Filter) {
+/// it matched even when the height below the controls is short. The find button returns `true` when
+/// pressed; it is disabled until a node is selected.
+fn search_controls(
+    ui: &mut Ui,
+    project: &Project,
+    flags: &ViewFlags,
+    filter: &mut Filter,
+    selection: &Selection,
+) -> bool {
     let lang = crate::language(ui.ctx());
-    ui.add(
-        egui::TextEdit::singleline(&mut filter.search)
-            .hint_text(Message::TreeSearchHint.text(lang))
-            .desired_width(f32::INFINITY),
-    );
+    let can_find = selection.primary().is_some_and(|id| id != project.root().id() && project.contains_node(id));
+    let mut find = false;
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            let button = ui.add_enabled(can_find, egui::Button::new(Message::FindInTree.text(lang)));
+            let button = if can_find {
+                button.on_hover_text(Message::FindInTreeHint.text(lang))
+            } else {
+                button.on_disabled_hover_text(Message::SelectNodeInTree.text(lang))
+            };
+            find = button.clicked();
+            ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut filter.search)
+                        .hint_text(Message::TreeSearchHint.text(lang))
+                        .desired_width(ui.available_width()),
+                );
+            });
+        });
+    });
     ui.horizontal_wrapped(|ui| {
         egui::ComboBox::from_id_salt("tree.filter.kind")
             .selected_text(filter.kind.map_or_else(|| Message::TreeFilterAll.text(lang), |kind| kind_word(kind, lang)))
@@ -426,6 +511,7 @@ fn search_controls(ui: &mut Ui, project: &Project, flags: &ViewFlags, filter: &m
                 .color(theme::text_dim(ui)),
         );
     }
+    find
 }
 
 /// The structural kind's name in the tree filter.
@@ -467,7 +553,7 @@ fn show_group(
     flags: &mut ViewFlags,
     actions: &mut Vec<NodeAction>,
 ) {
-    let state_id = ui.make_persistent_id(("scene_group", group.slot()));
+    let state_id = group_fold_id(group);
     let state = CollapsingState::load_with_default_open(ui.ctx(), state_id, true);
     let label = group.label().text(crate::language(ui.ctx()));
     let label = RichText::new(format!("{label}  ({})", members.len())).strong();
@@ -500,6 +586,8 @@ struct Rows<'a> {
     orientation: Orientation,
     /// The nodes a filter keeps, matches and their ancestors; `None` while the filter is empty.
     keep: Option<HashSet<Id>>,
+    /// The node to scroll into view this frame, after its ancestors were opened (U187).
+    reveal: Option<Id>,
 }
 
 impl Rows<'_> {
@@ -574,7 +662,7 @@ fn show_container(
 ) {
     let id = container.id();
     let is_product = container.is_product();
-    let state_id = ui.make_persistent_id(("scene_container", id.get()));
+    let state_id = container_fold_id(id);
     let state = CollapsingState::load_with_default_open(ui.ctx(), state_id, depth < 2 || rows.filtering());
     let label = container_label(ui, rows.project, container, rows.active);
     let role = role_of(rows, selection, id);
@@ -588,6 +676,9 @@ fn show_container(
             }
         });
     let mut header = header.inner;
+    if rows.reveal == Some(id) {
+        header.scroll_to_me_animation(Some(Align::Center), egui::style::ScrollAnimation::none());
+    }
     if let Some(tooltip) = label.1 {
         header = header.on_hover_text(tooltip);
     }
@@ -641,6 +732,9 @@ fn show_leaf(
     let label = RichText::new(format!("{}  [{}]", node.name(), kind.text(crate::language(ui.ctx()))));
     let role = role_of(rows, selection, id);
     let response = row(ui, RowKey::Node(id), label, role, flags, true);
+    if rows.reveal == Some(id) {
+        response.scroll_to_me_animation(Some(Align::Center), egui::style::ScrollAnimation::none());
+    }
     if response.clicked() {
         select(ui, selection, id);
     }
@@ -670,6 +764,9 @@ fn show_object(
     let label = RichText::new(format!("{}  [{}]", object.name(), kind.text(lang)));
     let role = role_of(rows, selection, id);
     let response = row(ui, RowKey::Node(id), label, role, flags, true);
+    if rows.reveal == Some(id) {
+        response.scroll_to_me_animation(Some(Align::Center), egui::style::ScrollAnimation::none());
+    }
     if response.clicked() {
         select(ui, selection, id);
     }
@@ -714,6 +811,9 @@ fn show_panel(
     let id = panel.id();
     let role = role_of(rows, selection, id);
     let response = row(ui, RowKey::Node(id), RichText::new(panel.name()), role, flags, true);
+    if rows.reveal == Some(id) {
+        response.scroll_to_me_animation(Some(Align::Center), egui::style::ScrollAnimation::none());
+    }
     if response.clicked() {
         select(ui, selection, id);
     }
@@ -978,7 +1078,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);
         let output = ctx.run_ui(Default::default(), |ui| {
-            show(ui, session, selection, flags, base, Orientation::Global, filter);
+            show(ui, session, selection, flags, filter, TreeView { base, ..TreeView::default() });
         });
         let texts = drawn_text(&output.shapes);
         let images = drawn_images(&output.shapes);
@@ -1191,7 +1291,7 @@ mod tests {
         let mut content = 0.0;
         let output = ctx.run_ui(Default::default(), |ui| {
             ui.set_max_width(PANEL);
-            show(ui, &session, &mut selection, &mut flags, None, Orientation::Global, &mut Filter::default());
+            show(ui, &session, &mut selection, &mut flags, &mut Filter::default(), TreeView::default());
             content = ui.min_rect().width();
         });
         let texts = drawn_text(&output.shapes);
@@ -1383,6 +1483,154 @@ mod tests {
         assert!(texts.iter().any(|text| text == "1 of 5 nodes"), "one match out of five: {texts:?}");
         let matched_rows = texts.iter().filter(|text| text.contains("Front")).count();
         assert_eq!(matched_rows, 1, "the shown count equals the matched rows drawn");
+    }
+
+    #[test]
+    fn reveal_opens_the_ancestors_and_scrolls_the_selected_row_into_the_viewport() {
+        // U187: a selected node inside a closed container near the bottom of a long list is
+        // unreachable until the reveal opens every ancestor and scrolls the row into view.
+        let inner = container(3, vec![Node::Panel(panel(4))]);
+        let outer = container(2, vec![Node::Container(inner)]);
+        let mut children: Vec<Node> = (100..130).map(|id| Node::Panel(panel(id))).collect();
+        children.push(Node::Container(outer));
+        let root = container(1, children);
+        let project = Project::new(root).expect("a deep project");
+        let target = Id::new(4).expect("target id");
+        let session = Session::with_directory(project, sample_catalog());
+        let revision = session.project().revision();
+
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let mut flags = ViewFlags::default();
+        let mut selection = Selection::default();
+        selection.replace(target);
+        let mut filter = Filter::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 160.0));
+        let mut viewport = egui::Rect::NOTHING;
+        let mut found = None;
+        // The first frame opens the path and sets the scroll target; the next frames draw the list
+        // at the scrolled offset, which is where the row lands inside the viewport.
+        for frame in 0..4 {
+            let reveal = (frame == 0).then_some(target);
+            let output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                let scrolled = egui::ScrollArea::both().id_salt("reveal_test").max_height(120.0).show(ui, |ui| {
+                    show(
+                        ui,
+                        &session,
+                        &mut selection,
+                        &mut flags,
+                        &mut filter,
+                        TreeView { reveal, ..TreeView::default() },
+                    );
+                });
+                viewport = scrolled.inner_rect;
+            });
+            let mut rect = None;
+            fn walk(shape: &egui::Shape, rect: &mut Option<egui::Rect>) {
+                match shape {
+                    egui::Shape::Text(text) if text.galley.text() == "Panel 4" => {
+                        *rect = Some(egui::Rect::from_min_size(text.pos, text.galley.size()));
+                    }
+                    egui::Shape::Vec(shapes) => {
+                        for shape in shapes {
+                            walk(shape, rect);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for clipped in &output.shapes {
+                walk(&clipped.shape, &mut rect);
+            }
+            output.drop_without_applying_deltas();
+            if frame >= 1 {
+                found = rect;
+            }
+        }
+        let row = found.expect("the target row is drawn after its ancestors open");
+        assert!(
+            viewport.expand(1.0).contains_rect(row),
+            "the revealed row sits inside the tree viewport: {row:?} in {viewport:?}"
+        );
+        assert_eq!(session.project().revision(), revision, "revealing writes no revision");
+        assert!(filter.is_empty(), "a direct reveal leaves the filter empty");
+    }
+
+    #[test]
+    fn the_search_header_find_button_echoes_the_tree_action_and_is_off_when_nothing_is_selected() {
+        let session = Session::with_directory(sample_project(), sample_catalog());
+        let target = Id::new(2).expect("shelf id");
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        crate::set_language(&ctx, crate::Lang::En);
+        ctx.enable_accesskit();
+        let label = Message::FindInTree.text(crate::Lang::En);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 320.0));
+        let mut flags = ViewFlags::default();
+        let mut filter = Filter::default();
+        let mut selection = Selection::default();
+        let frame = |ctx: &egui::Context,
+                     selection: &mut Selection,
+                     flags: &mut ViewFlags,
+                     filter: &mut Filter,
+                     events: Vec<egui::Event>|
+         -> (Vec<NodeAction>, egui::FullOutput) {
+            let mut actions = Vec::new();
+            let output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                actions = show(ui, &session, selection, flags, filter, TreeView::default());
+            });
+            (actions, output)
+        };
+        let button_at = |output: &egui::FullOutput| -> egui::Pos2 {
+            output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .and_then(|update| {
+                    update.nodes.iter().find_map(|(_, node)| {
+                        if node.label() == Some(label) {
+                            let bounds = node.bounds()?;
+                            Some(egui::pos2(
+                                ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                                ((bounds.y0 + bounds.y1) / 2.0) as f32,
+                            ))
+                        } else {
+                            None
+                        }
+                    })
+                })
+                .unwrap_or(egui::Pos2::ZERO)
+        };
+        let click = |ctx: &egui::Context,
+                     selection: &mut Selection,
+                     flags: &mut ViewFlags,
+                     filter: &mut Filter|
+         -> Vec<NodeAction> {
+            let (_, output) = frame(ctx, selection, flags, filter, Vec::new());
+            let at = button_at(&output);
+            output.drop_without_applying_deltas();
+            let press = |pressed: bool| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let (_, output) = frame(ctx, selection, flags, filter, vec![egui::Event::PointerMoved(at)]);
+            output.drop_without_applying_deltas();
+            let (_, output) = frame(ctx, selection, flags, filter, vec![press(true)]);
+            output.drop_without_applying_deltas();
+            let (actions, output) = frame(ctx, selection, flags, filter, vec![press(false)]);
+            output.drop_without_applying_deltas();
+            actions
+        };
+        assert!(click(&ctx, &mut selection, &mut flags, &mut filter).is_empty(), "disabled with no selection");
+        selection.replace(target);
+        assert_eq!(
+            click(&ctx, &mut selection, &mut flags, &mut filter),
+            vec![NodeAction::FindInTree],
+            "the header button echoes the tree action"
+        );
     }
 
     #[test]

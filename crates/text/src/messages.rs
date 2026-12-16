@@ -940,6 +940,11 @@ messages! {
     TreeGroupLong = ["Long parts", "Длинномеры"],
     TreeGroupOther = ["Other", "Прочее"],
     TreeSearchHint = ["Search by name", "Поиск по имени"],
+    FindInTree = ["Find in tree", "Найти в дереве"],
+    FindInTreeHint = [
+        "Clear the tree filter, open the ancestors and scroll to the selected node",
+        "Сбросить фильтр дерева, раскрыть предков и прокрутить к выбранному узлу"
+    ],
     TreeFilterAll = ["All", "Все"],
     TreeFilterKind = ["Kind", "Тип"],
     TreeFilterGeometry = ["Geometry", "Геометрия"],

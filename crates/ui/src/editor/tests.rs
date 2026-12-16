@@ -1705,6 +1705,34 @@ fn double_click_enters_one_level_and_reveals_the_child_under_the_pointer() {
 }
 
 #[test]
+fn find_in_tree_clears_the_filter_and_asks_for_the_selection_without_a_revision() {
+    let session = Session::with_directory(sample_project(), sample_catalog());
+    let mut editor = Editor::new();
+    let before = session.project().revision();
+    let front = Id::new(4).expect("front id");
+
+    assert!(!editor.find_in_tree(session.project()), "no selection does nothing");
+    editor.tree_filter = crate::scene_tree::Filter {
+        search: "nothing".to_owned(),
+        kind: Some(model::StructuralKind::Panel),
+        missing_material: true,
+        ..crate::scene_tree::Filter::default()
+    };
+    editor.select_node(Some(front));
+    assert!(editor.find_in_tree(session.project()), "a selected node asks the tree to reveal it");
+    assert!(editor.tree_filter.is_empty(), "the search and filters are cleared");
+    assert_eq!(editor.tree_reveal, Some(front), "the tree receives the target");
+    assert_eq!(session.project().revision(), before, "finding in the tree writes no revision");
+
+    editor.tree_reveal = None;
+    editor.select_node(Some(Id::new(999).expect("id")));
+    assert!(!editor.find_in_tree(session.project()), "a nonexistent node does nothing");
+    assert_eq!(editor.tree_reveal, None);
+    editor.select_node(Some(session.project().root().id()));
+    assert!(!editor.find_in_tree(session.project()), "the root has no row to reveal");
+}
+
+#[test]
 fn the_inspector_enter_group_opens_the_group_and_selects_its_first_child_without_a_revision() {
     let (project, group, _drawer, _front) = grouped_project();
     let first = project.container(group).and_then(|container| container.children().first()).map(|node| node.id());

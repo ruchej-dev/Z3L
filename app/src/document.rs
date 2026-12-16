@@ -2157,6 +2157,14 @@ impl Document {
         }
     }
 
+    /// Asks the scene tree to reveal the selected node; `true` when there is a node to reveal (U187).
+    ///
+    /// The shell calls this from the shortcut and shows the tree panel itself, so a scene with the
+    /// panel hidden or folded still has a place to scroll the row into.
+    pub(crate) fn find_in_tree(&mut self) -> bool {
+        self.editor.find_in_tree(self.session.project())
+    }
+
     /// Draws the inspector's body: the armed tool's parameters first, then the selection's card.
     ///
     /// The tool section draws the same rows the card at the pointer draws, from the same draft, and

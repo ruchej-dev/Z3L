@@ -106,6 +106,14 @@ impl Panels {
         self.scene.expanded = false;
     }
 
+    /// Shows and unfolds the scene tree, so *Find in tree* has a visible panel to reveal a row in (U187).
+    pub(crate) fn reveal_scene(&mut self) {
+        let was = self.scene;
+        self.scene.visible = true;
+        self.scene.expanded = true;
+        self.note_scene_opening(was);
+    }
+
     /// Unfolds the scene tree from its strip, opening its list at the leftmost level again.
     pub(crate) fn unfold_scene(&mut self) {
         let was = self.scene;

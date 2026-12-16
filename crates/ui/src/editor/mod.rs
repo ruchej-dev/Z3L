@@ -126,6 +126,9 @@ pub struct Editor {
     toolbars: toolbars::Toolbars,
     /// What the scene tree's search field and filters keep (U182); view state like the flags.
     tree_filter: crate::scene_tree::Filter,
+    /// The node the tree must reveal on its next draw: its ancestors open and its row scrolls into
+    /// view (U187). View state only, cleared once the tree has drawn it.
+    tree_reveal: Option<Id>,
     name_field: NameField,
     card: PanelCard,
     container_card: ContainerCard,

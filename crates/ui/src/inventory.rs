@@ -213,6 +213,8 @@ pub const TRANSFORM_OBJECT_ROTATE: &str = "view.transform.object-rotate";
 /// One id for both values, because the key toggles one fact: the picker and the node menu list the
 /// values, and a value is not a capability of its own.
 pub const ORIENTATION: &str = "view.transform.orientation";
+/// The id of *Find in tree*: view state only, so no engine command answers for it (U187).
+pub const FIND_IN_TREE: &str = "view.tree.find";
 
 /// Every interface action the shell runs from a key, with no command behind it.
 pub const ACTIONS: &[Action] = &[
@@ -273,6 +275,8 @@ pub const KEYS: &[Binding] = &[
     // hand makes while transforming — which gesture, and in which frame — are one reach apart (U152).
     Binding { id: ORIENTATION, key: egui::Key::Q, chord: Chord::Shift, label: "Shift+Q" },
     Binding { id: "node.delete", key: egui::Key::Delete, chord: Chord::Plain, label: "Delete" },
+    // Find in tree: the shell clears the tree filter and asks the tree to reveal the selected row (U187).
+    Binding { id: FIND_IN_TREE, key: egui::Key::F, chord: Chord::Ctrl, label: "Ctrl+F" },
     Binding { id: "view.projection.toggle", key: egui::Key::O, chord: Chord::Plain, label: "O" },
     Binding { id: "view.projection.frame-all", key: egui::Key::F, chord: Chord::Plain, label: "F" },
     Binding { id: "view.snaps.grid", key: egui::Key::G, chord: Chord::Plain, label: "G" },
@@ -1263,6 +1267,15 @@ pub const ROWS: &[Row] = &[
         applies: Applies::Context(ActsOn::Node),
         icon: None,
     },
+    // Find in tree is view state: it clears the tree filter, opens the ancestors and scrolls to the
+    // selected row without writing a revision. The row is an atom because no command answers for it.
+    Row {
+        id: "view.tree.find",
+        label: Message::FindInTree,
+        places: &[Place::ContextMenu],
+        applies: Applies::Context(ActsOn::Node),
+        icon: None,
+    },
 ];
 
 /// The row a command id names, if the inventory knows it.
@@ -1278,6 +1291,7 @@ pub fn row(id: &str) -> Option<&'static Row> {
 pub const ATOMS: &[&str] = &[
     "sketch.measure.length",
     "probe.void",
+    "view.tree.find",
     "snap.scene",
     "view.display.shadows",
     "view.display.decor_grid",

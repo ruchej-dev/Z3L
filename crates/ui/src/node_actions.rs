@@ -121,6 +121,9 @@ pub enum NodeAction {
         node: Id,
     },
     ShowAll,
+    /// Reveals the selected node in the scene tree: clears the tree filter, opens its ancestors and
+    /// scrolls to its row (U187). View state only, no revision and no undo entry.
+    FindInTree,
     /// Sets one option of the fill the window has armed (U128).
     ///
     /// The choice is the operation's, not the document's: it lives in the editor's build, so the
@@ -505,6 +508,14 @@ fn action_of(id: &str, node: Id, container: Option<&Container>, source: &MenuSou
         // The niche is a read inside the open product, so the entry only appears on a product the
         // menu can open; every other container is skipped rather than refused (ADR 0098, 0118).
         "probe.void" if container.is_some_and(Container::is_product) => NodeAction::ArmVoid { product: node },
+        inventory::FIND_IN_TREE
+            if source
+                .selection
+                .last()
+                .is_some_and(|id| *id != source.project.root().id() && source.project.contains_node(*id)) =>
+        {
+            NodeAction::FindInTree
+        }
         "node.name.auto" => NodeAction::NameByGeometry { node },
         "node.duplicate" => NodeAction::Duplicate { node },
         "node.delete" => NodeAction::Delete { node },
@@ -868,6 +879,7 @@ mod tests {
                 Message::AxesLocal,
                 Message::CmdNameByGeometry,
                 Message::CmdDuplicate,
+                Message::FindInTree,
                 Message::CmdDelete,
             ],
             "a panel's menu: the eye, the padlock, the view entries and the five gestures, then its edits"
@@ -929,6 +941,7 @@ mod tests {
                 Message::CmdNameByGeometry,
                 Message::CmdDuplicate,
                 Message::CmdConvertToGroup,
+                Message::FindInTree,
                 Message::CmdDelete,
             ],
             "a component is a container: it takes a child and converts, it does not ungroup"
@@ -963,6 +976,7 @@ mod tests {
                 Message::AxesLocal,
                 Message::CmdNameByGeometry,
                 Message::CmdDuplicate,
+                Message::FindInTree,
                 Message::CmdDelete,
             ],
             "a scene object is a node like any other, so it keeps the same entries"
@@ -1133,6 +1147,27 @@ mod tests {
                 row.id
             );
         }
+    }
+
+    #[test]
+    fn find_in_tree_is_offered_only_with_a_selected_node_and_is_labelled_in_both_languages() {
+        let project = sample_project();
+        let flags = ViewFlags::default();
+        let row = inventory::row(inventory::FIND_IN_TREE).expect("the inventory row");
+        assert_eq!(row.label, Message::FindInTree);
+        assert!(inventory::binding(inventory::FIND_IN_TREE).is_some(), "a key runs the row");
+        for lang in [text::Lang::En, text::Lang::Ru] {
+            assert!(!row.label.text(lang).trim().is_empty(), "{lang:?} labels the row");
+        }
+        let offered = menu(&project, &flags, &[id(2)], Subject::Node(id(2)));
+        let entry = offered
+            .iter()
+            .find(|entry| entry.id == Some(inventory::FIND_IN_TREE))
+            .expect("a selected node offers Find in tree");
+        assert_eq!(entry.action, NodeAction::FindInTree);
+        assert!(entry.enabled);
+        let none = menu(&project, &flags, &[], Subject::Node(id(2)));
+        assert!(none.iter().all(|entry| entry.id != Some(inventory::FIND_IN_TREE)), "no selection hides the action");
     }
 
     #[test]

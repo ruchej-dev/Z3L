@@ -1093,6 +1093,33 @@ fn the_tree_reads_by_meaning_and_a_part_inside_a_group_still_picks() {
 }
 
 #[test]
+fn find_in_tree_shows_and_unfolds_the_tree_and_keeps_the_revision() {
+    // U187: with the tree panel hidden, Ctrl+F brings the panel back, unfolds it and leaves the
+    // document alone.
+    let session = engine::Session::with_directory(model::testing::sample_project(), testkit::sample_catalog());
+    let front = Id::new(4).expect("sample front panel");
+    let mut harness = Harness::with_session("frame-find-in-tree", session);
+    harness.app.tabs.active_mut().editor.select_node(Some(front));
+    let before = harness.revision();
+    harness.app.shell.panels.scene.visible = false;
+    harness.frame();
+    assert_eq!(harness.settle().panels.left, None, "the tree is hidden to start");
+    harness.press(egui::Key::F, egui::Modifiers::CTRL);
+    for _ in 0..20 {
+        harness.frame();
+    }
+    assert!(
+        harness.app.shell.panels.scene.visible && harness.app.shell.panels.scene.expanded,
+        "the tree comes back unfolded"
+    );
+    let chrome = harness.frame();
+    let row = harness.tree_row(&chrome, "Front");
+    let left = chrome.panels.left.expect("the tree is up");
+    assert!(left.contains(row), "the selected row is inside the tree panel: {row:?} in {left:?}");
+    assert_eq!(harness.revision(), before, "revealing writes no document revision");
+}
+
+#[test]
 fn the_delete_key_asks_before_it_removes_a_multi_selection() {
     // U85: Shift-click builds a multi-selection but nothing removed it, and looping `node.delete`
     // left one undo entry per node. The key takes the whole set in one command and asks first,

@@ -60,6 +60,8 @@ pub(crate) struct Shortcuts {
     /// It is the toggle and not the value: the key's table row names the switch, and the window
     /// holds the value it switches.
     pub(crate) orientation: bool,
+    /// Reveal the selected node in the scene tree (U187).
+    pub(crate) find_in_tree: bool,
 }
 
 #[cfg(test)]
@@ -67,7 +69,8 @@ impl Shortcuts {
     /// Whether the frame pressed the binding with `id`, for the test that walks the key table.
     fn pressed(&self, id: &str) -> bool {
         use ui::inventory::{
-            ASSISTANT_OPEN, EDIT_REDO, EDIT_UNDO, FILE_CLOSE, FILE_NEW, FILE_SAVE, PALETTE_OPEN, RENDER_IMAGE,
+            ASSISTANT_OPEN, EDIT_REDO, EDIT_UNDO, FILE_CLOSE, FILE_NEW, FILE_SAVE, FIND_IN_TREE, PALETTE_OPEN,
+            RENDER_IMAGE,
         };
         use ui::inventory::{PANELS_COLLAPSE, PANELS_HIDE};
         match id {
@@ -89,6 +92,7 @@ impl Shortcuts {
             "view.layout.maximize" => self.maximize,
             "sketch.measure.length" => self.measure,
             "probe.void" => self.niche,
+            FIND_IN_TREE => self.find_in_tree,
             _ if id == Orientation::Global.id() => self.orientation,
             _ => ui::TransformMode::ALL.into_iter().any(|mode| mode.id() == id && self.mode == Some(mode)),
         }
@@ -117,6 +121,7 @@ impl Shortcuts {
             self.collapse_panels,
             self.mode.is_some(),
             self.orientation,
+            self.find_in_tree,
         ]
         .iter()
         .filter(|pressed| **pressed)
@@ -177,6 +182,7 @@ pub(crate) fn take_shortcuts(ctx: &egui::Context) -> Shortcuts {
             render_image: consume(input, ui::inventory::RENDER_IMAGE),
             mode: take_mode(input),
             orientation,
+            find_in_tree: consume(input, ui::inventory::FIND_IN_TREE),
         }
     })
 }
@@ -340,12 +346,12 @@ mod tests {
         output.drop_without_applying_deltas();
         assert_eq!(read, Shortcuts { frame: true, ..Shortcuts::default() });
 
-        // `F` with a modifier is a different shortcut and must not reframe.
+        // `F` with Ctrl is its own shortcut: Find in tree, never a reframe.
         let output = ctx.run_ui(key_input(egui::Key::F, egui::Modifiers::CTRL), |ui| {
             read = take_shortcuts(ui.ctx());
         });
         output.drop_without_applying_deltas();
-        assert_eq!(read, Shortcuts::default());
+        assert_eq!(read, Shortcuts { find_in_tree: true, ..Shortcuts::default() });
 
         let output = ctx.run_ui(key_input(egui::Key::K, egui::Modifiers::COMMAND), |ui| {
             read = take_shortcuts(ui.ctx());

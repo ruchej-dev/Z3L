@@ -16,7 +16,7 @@ use engine::node_cmds::{
     NODE_COMPONENT_CONVERT_TO_GROUP_ID, NODE_DELETE_ID, NODE_DUPLICATE_ID, NODE_GROUP_ID, NODE_UNGROUP_ID,
 };
 use engine::{NodeComponentConvertToGroup, NodeDelete, NodeDuplicate, NodeGroup, NodeUngroup, Session};
-use model::{Id, Placement};
+use model::{Id, Placement, Project};
 use text::Message;
 
 use super::Editor;
@@ -87,16 +87,12 @@ impl Editor {
             ui.colored_label(theme::danger(ui), error);
             ui.separator();
         }
-        let base = self.boolean.as_ref().map(BooleanArm::base);
-        let actions = scene_tree::show(
-            ui,
-            session,
-            &mut self.selection,
-            &mut self.flags,
-            base,
+        let view = scene_tree::TreeView {
+            base: self.boolean.as_ref().map(BooleanArm::base),
             orientation,
-            &mut self.tree_filter,
-        );
+            reveal: self.tree_reveal.take(),
+        };
+        let actions = scene_tree::show(ui, session, &mut self.selection, &mut self.flags, &mut self.tree_filter, view);
         if actions.is_empty() {
             return;
         }
@@ -108,6 +104,21 @@ impl Editor {
             }
         }
         ui.ctx().request_repaint();
+    }
+
+    /// Asks the scene tree to reveal the primary selection on its next draw (U187).
+    ///
+    /// Clears the search and every filter that could hide the row, then records the reveal request;
+    /// a missing selection or a node no longer in the document does nothing. View state only: no
+    /// revision and no undo entry.
+    pub fn find_in_tree(&mut self, project: &Project) -> bool {
+        let Some(node) = self.selection.primary() else { return false };
+        if node == project.root().id() || !project.contains_node(node) {
+            return false;
+        }
+        self.tree_filter = crate::scene_tree::Filter::default();
+        self.tree_reveal = Some(node);
+        true
     }
 
     /// Draws the inspector card for the primary selection, with the armed tool's parameters above it.
@@ -332,6 +343,9 @@ impl Editor {
                 self.flags.isolate(session.project(), node);
             }
             NodeAction::ShowAll => self.flags.show_all(),
+            NodeAction::FindInTree => {
+                let _ = self.find_in_tree(session.project());
+            }
             // A fill's choice is the operation's, so it writes no document either: the build lives
             // in the editor, and the class or the build re-arms the tool so the ghost, the pair the
             // class fills and the part the click makes all follow one value (U123, U128).
