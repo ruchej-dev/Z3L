@@ -166,20 +166,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    library schema round-trips and an older schema is refused/upgraded per ADR 0096/0306; the
    kitchen copy turns its doors' grain vertical; cargo xtask ci is green.
   `files: crates/materials/src/material.rs,crates/materials/src/wire.rs,crates/scene/src/decor.rs,crates/materials/assets/standard/library.json,crates/ui/src/material_window.rs,app/src/scene_build.rs`
-- `[ ]` **U187** The context menu and a shortcut find and reveal the selected node in the scene tree
-  Why: Owner, 2026-12-16: a selected object cannot be found quickly in the tree; the context
-   menu needs a Find in tree action. The tree has search and filters but no reveal path that
-   clears a filter, opens ancestors and scrolls to the selected row.
-  Shape: Add one view-only Find in tree action in the node/viewport context menu (and a key
-   from the shortcut inventory): clear any tree search/filter that hides the target, expand
-   every ancestor, select the row and scroll the tree so the row is visible and marked. It must
-   write no document revision and do nothing for an unselected/nonexistent node; echo the same
-   action from the tree context menu and the scene tree search header.
-  Done: Tests: with filters hiding the selection, Find in tree clears them, opens the
-   ancestors, brings the selected row into the tree viewport and keeps catalog/document
-   revision unchanged; unavailable with no selection; the inventory row and label exist in both
-   languages; `cargo xtask ui-rules` and `cargo xtask ci` are green.
-  `files: crates/ui/src/scene_tree.rs,crates/ui/src/node_actions.rs,crates/ui/src/editor/mod.rs,app/src/document.rs,app/src/side_panels.rs`
 - `[ ]` **U188** A compact view and camera picker in the viewport corner switches the active view's camera or standard view quickly
   Why: Owner, 2026-12-16: there is no fast way to switch the view camera; asked for a view
    selector in the view panel or a small dropdown in the corner of the scene. The corner
@@ -368,6 +354,21 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: .pi/skills/visual-render-check/SKILL.md,.pi/skills/scene-clean-materialize/SKILL.md,AGENTS.md`
 
 ## Done
+
+- `[x]` **U187** The context menu and a shortcut find and reveal the selected node in the scene tree
+  Why: Owner, 2026-12-16: a selected object cannot be found quickly in the tree; the context
+   menu needs a Find in tree action. The tree has search and filters but no reveal path that
+   clears a filter, opens ancestors and scrolls to the selected row.
+  Shape: Add one view-only Find in tree action in the node/viewport context menu (and a key
+   from the shortcut inventory): clear any tree search/filter that hides the target, expand
+   every ancestor, select the row and scroll the tree so the row is visible and marked. It must
+   write no document revision and do nothing for an unselected/nonexistent node; echo the same
+   action from the tree context menu and the scene tree search header.
+  Done: Tests: with filters hiding the selection, Find in tree clears them, opens the
+   ancestors, brings the selected row into the tree viewport and keeps catalog/document
+   revision unchanged; unavailable with no selection; the inventory row and label exist in both
+   languages; `cargo xtask ui-rules` and `cargo xtask ci` are green.
+  `files: crates/ui/src/scene_tree.rs,crates/ui/src/node_actions.rs,crates/ui/src/editor/mod.rs,app/src/document.rs,app/src/side_panels.rs` — `df88675`
 
 - `[x]` **U186** The inspector header names the selected node's kind and identity, and a group card says it is a group with its contents
   Why: Owner, 2026-12-16: selecting the countertop showed `81_1` and it was unclear it was a
