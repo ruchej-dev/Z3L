@@ -1582,6 +1582,67 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_contour_profile_on_a_round_ring_panel_is_one_undo_entry() {
+        let mut session = session();
+        let point = |x: i64, y: i64| [Length::from_micrometres(x), Length::from_micrometres(y)];
+        let ring = Contour::new(vec![
+            model::ContourSegment::line(point(0, 0), point(90_000, 0)).expect("line"),
+            model::ContourSegment::arc(
+                point(90_000, 10_000),
+                Length::from_micrometres(10_000),
+                Degrees::from_millidegrees(-90_000),
+                Degrees::from_millidegrees(90_000),
+            )
+            .expect("arc"),
+            model::ContourSegment::line(point(100_000, 10_000), point(100_000, 50_000)).expect("line"),
+            model::ContourSegment::line(point(100_000, 50_000), point(0, 50_000)).expect("line"),
+            model::ContourSegment::line(point(0, 50_000), point(0, 0)).expect("line"),
+        ])
+        .expect("a rounded ring");
+        let anchored = Panel::anchored_contour(&ring).expect("anchored ring");
+        let size = Panel::contour_size(&anchored).expect("ring size");
+        let request = PanelCreate {
+            parent: session.project().root().id(),
+            name: "Rounded top".to_owned(),
+            nominal_size: size,
+            material: testkit::sample_material_id(),
+            kind: PanelType::Shelf,
+            placement: Placement::IDENTITY,
+            class: None,
+            outline: Some(PanelOutline::Contour { contour: anchored }),
+            bevels: Vec::new(),
+            trims: PanelTrims::ZERO,
+        };
+        let panel = session
+            .dispatch(CREATE_ID, &params(&request))
+            .expect("the ring panel is created")
+            .created_id()
+            .expect("an id");
+        assert!(session.project().panel(panel).expect("panel").is_contour());
+        let request = PanelEdgeProfileSet {
+            panel,
+            target: ProfileTarget::WholeContour,
+            profile: EdgeProfileKind::Roundover {
+                top_radius: Length::from_millimetres(3).expect("radius"),
+                bottom_radius: Length::ZERO,
+            },
+            shift: ThicknessShift::ZERO,
+            offset: Length::ZERO,
+            length: Length::ZERO,
+            finish: None,
+        };
+        session.dispatch(EDGE_PROFILE_SET_ID, &params(&request)).expect("the whole contour takes the profile");
+        assert!(session.project().panel(panel).expect("panel").profile_on(ProfileTarget::WholeContour).is_some());
+        session.undo().expect("one undo");
+        assert!(
+            session.project().panel(panel).expect("panel").profile_on(ProfileTarget::WholeContour).is_none(),
+            "undo restores the square ring edge"
+        );
+        session.redo().expect("one redo");
+        assert!(session.project().panel(panel).expect("panel").profile_on(ProfileTarget::WholeContour).is_some());
+    }
+
+    #[test]
     fn a_typed_thickness_is_one_undo_entry_and_displaces_the_record() {
         // D8: a board is either the record's thickness or the number the maker typed, never both,
         // and one undo returns the record with its own number.

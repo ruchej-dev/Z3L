@@ -718,6 +718,11 @@ impl Panel {
         self.edge_profiles = Some(profiles.into_boxed_slice());
     }
 
+    /// Replaces every profile, used when a rectangle outline bakes into a ring.
+    pub(crate) fn set_profiles(&mut self, profiles: Vec<EdgeProfile>) {
+        self.edge_profiles = (!profiles.is_empty()).then(|| profiles.into_boxed_slice());
+    }
+
     /// Removes the profile on one target; returns whether it was there.
     pub(crate) fn remove_profile(&mut self, target: ProfileTarget) -> bool {
         let Some(stored) = self.edge_profiles.take() else {
@@ -771,18 +776,17 @@ impl Panel {
                         if ring.is_some() || !(1..=4).contains(&edge.get()) {
                             return Err(PanelError::UnsupportedEdgeProfile { on: target });
                         }
-                        if self.edge_bow(edge).is_some() {
-                            return Err(PanelError::CurvedEdgeProfile { on: source });
-                        }
                     }
-                    EdgeRef::Ring { .. } => {
-                        return Err(PanelError::UnsupportedEdgeProfile { on: target });
+                    EdgeRef::Ring { segment } => {
+                        let Some(ring) = ring else {
+                            return Err(PanelError::UnsupportedEdgeProfile { on: target });
+                        };
+                        if ring.segment(segment).is_none() {
+                            return Err(PanelError::UnsupportedEdgeProfile { on: target });
+                        }
                     }
                 },
                 ProfileTarget::WholeContour => {
-                    if ring.is_some() {
-                        return Err(PanelError::UnsupportedEdgeProfile { on: target });
-                    }
                     if profile.is_partial() {
                         return Err(PanelError::ProfileSpanOnWholeContour { on: target });
                     }
@@ -1274,12 +1278,6 @@ pub enum PanelError {
     UnsupportedEdgeProfile {
         /// The rejected target.
         on: ProfileTarget,
-    },
-    /// An end profile names a curved rectangle segment, which has no straight cross-section to cut.
-    #[error("panel end profile on {on} is refused: the segment is curved")]
-    CurvedEdgeProfile {
-        /// The rejected outline edge.
-        on: EdgeRef,
     },
     /// An edge profile and a bevel name the same outline edge.
     #[error("panel end profile on {on} is refused while the edge is beveled")]

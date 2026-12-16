@@ -588,6 +588,11 @@ impl EdgeProfile {
         self
     }
 
+    /// The same validated record on another edge target, used when a rectangle bakes into a ring.
+    pub(crate) fn on_source(self, source: EdgeRef) -> Self {
+        Self { target: ProfileTarget::Edge { source }, ..self }
+    }
+
     /// The same record with its finish section cleared.
     pub const fn without_finish(mut self) -> Self {
         self.finish = None;

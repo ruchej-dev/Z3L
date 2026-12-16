@@ -564,12 +564,6 @@ pub enum ProjectError {
         /// The outline edge that is profiled.
         on: EdgeRef,
     },
-    /// An end profile was asked of a contour panel, whose ring the kernel does not profile.
-    #[error("panel {panel} is a contour panel; end profiles need a rectangular panel")]
-    ProfileNeedsRectangle {
-        /// The panel that is not a rectangle.
-        panel: Id,
-    },
     /// A band on an edge that already carries an end profile.
     #[error("panel {panel} cannot band {on}: the edge carries an end profile")]
     BandOnProfiledEdge {

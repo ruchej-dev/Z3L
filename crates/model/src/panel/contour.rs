@@ -128,6 +128,7 @@ pub struct BakedOutline {
     banding: Vec<RingBanding>,
     order: Vec<SegmentSource>,
     bevels: Vec<EdgeBevel>,
+    profiles: Vec<crate::EdgeProfile>,
 }
 
 impl BakedOutline {
@@ -149,6 +150,11 @@ impl BakedOutline {
     /// The end bevels, each moved onto the ring segment its edge became.
     pub fn bevels(&self) -> &[EdgeBevel] {
         &self.bevels
+    }
+
+    /// The end profiles, each edge profile moved onto the ring segment its edge became.
+    pub fn profiles(&self) -> &[crate::EdgeProfile] {
+        &self.profiles
     }
 }
 
@@ -332,7 +338,19 @@ impl Panel {
             };
             bevels.push(bevel.on_source(EdgeRef::Ring { segment }));
         }
-        Ok(BakedOutline { contour, banding, order, bevels })
+        let mut profiles = Vec::with_capacity(self.edge_profiles().len());
+        for profile in self.edge_profiles() {
+            match profile.target() {
+                crate::ProfileTarget::Edge { source: EdgeRef::Rect { edge } } => {
+                    let Some(segment) = ring_source_id(&contour, &sources, SegmentSource::Edge(edge)) else {
+                        continue;
+                    };
+                    profiles.push(profile.on_source(EdgeRef::Ring { segment }));
+                }
+                _ => profiles.push(*profile),
+            }
+        }
+        Ok(BakedOutline { contour, banding, order, bevels, profiles })
     }
 
     /// Groups the nominal outline into maximal tangent-continuous paths.

@@ -398,8 +398,9 @@ the nominal rectangle, outline or thickness.
   reaches the edge's end, a negative offset or length measures from the end; a span outside the edge
   is refused by name. A whole-contour profile cannot be partial. A cutout target must name a cutout
   machining record of the panel.
-- **Targets and bands.** On a rectangle the four ends are available; a contour ring's segments and
-  the whole contour are available; a whole-contour profile overlaps no per-edge profile. Setting a
+- **Targets and bands.** On a rectangle the four ends (including a bowed, curved edge) are
+  available; a contour ring's segments and the whole contour are available and evaluate through the
+  same mesh path; a whole-contour profile overlaps no per-edge profile. Setting a
   profile trims the band on its edge in the same revision (every band for a whole-contour profile);
   evaluation also skips a band on a profiled edge, so a hand-edited file never draws a strip past the
   profile. Adding a band back remains `BandOnProfiledEdge`, and a bevel and a profile still exclude
@@ -414,9 +415,11 @@ the nominal rectangle, outline or thickness.
   other post steps still cut the mesh body through the kernel. A cutout target is recorded and
   exported but the evaluator refuses it by name (`ProfileTargetUnsupported`) until cutting an insert
   contour is designed.
-- **Decor.** A planar decor on a side face reads the edge's length along the boundary tangent and
-  the panel thickness across it; the broad `Z` faces keep `(x, y)`. End faces and rounded arcs
-  therefore run the picture along the edge instead of one smeared line.
+- **Decor.** A planar decor on a side face blends the local `x` and `y` axes by the normal's
+  components and reads the panel thickness across it; on a face square to `X` or `Y` that is the
+  old `(y, z)` / `(x, z)` mapping, and around a curved plan edge the coordinate stays continuous.
+  The broad `Z` faces keep `(x, y)`. End faces and rounded arcs therefore run the picture along the
+  edge instead of one smeared line.
 - **Commands.** `panel.edge_profile.set` (panel, target, profile kind, shift, offset, length,
   finish) and `panel.edge_profile.clear` (panel, target), one revision and one undo entry; the card
   lists the whole contour and each edge or ring segment with both radius fields, and an existing

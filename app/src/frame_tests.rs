@@ -12279,8 +12279,9 @@ fn a_kitchen_parameter_scrub_evaluates_once_on_release_and_not_per_frame() {
     }
 }
 
-/// X159: the owner's 687 worktop takes the profile on its banded front and end edges, trims those
-/// bands and meshes a smooth arc; the contour worktop 689 still refuses a profile by name.
+/// X159/N40: the owner's 687 worktop takes the profile on its banded front and end edges, trims
+/// those bands and meshes a smooth arc; the contour worktop 689 takes one whole-contour roundover
+/// on its rounded plan ring and builds without a missing panel.
 #[test]
 #[ignore = "the owner's scene: run with Z3L_SCENE, in release"]
 fn the_kitchen_worktops_take_the_profile_and_trim_their_bands() {
@@ -12305,11 +12306,17 @@ fn the_kitchen_worktops_take_the_profile_and_trim_their_bands() {
     assert!(!panel.has_band_on(right), "the end band is trimmed");
     assert!(!panel.has_band_on(top), "the front band is trimmed");
     assert!(panel.edge_banding().is_empty(), "both bands of 687 were on the profiled edges");
-    let profile = model::EdgeProfile::roundover(right, testkit::millimetres(6)).expect("profile");
-    assert_eq!(
-        project.validate_panel_profile(ring, profile),
-        Err(model::ProjectError::ProfileNeedsRectangle { panel: ring }),
-        "a contour ring still names the rectangle limit"
+    let ring_profile = model::EdgeProfile::postform(
+        model::ProfileTarget::WholeContour,
+        testkit::millimetres(6),
+        units::Length::ZERO,
+        model::ThicknessShift::ZERO,
+    )
+    .expect("whole-contour ring profile");
+    project.set_panel_profile(ring, ring_profile).expect("the contour worktop takes the whole-contour profile");
+    assert!(
+        project.panel(ring).expect("ring worktop").profile_on(model::ProfileTarget::WholeContour).is_some(),
+        "689 carries the whole-contour profile"
     );
 
     let session = engine::Session::with_directory(project, testkit::sample_catalog());
@@ -12318,6 +12325,10 @@ fn the_kitchen_worktops_take_the_profile_and_trim_their_bands() {
     let evaluated = crate::scene_build::evaluate(&mut cache, &mut kernel, &session, &ui::ViewFlags::default(), None)
         .expect("the profiled kitchen evaluates");
     assert!(evaluated.failures.is_empty(), "no profile failure: {:?}", evaluated.failures);
+    assert!(
+        evaluated.frame.drawables().iter().any(|drawable| drawable.id == ring),
+        "the rounded contour worktop 689 is still drawn"
+    );
     let drawable =
         evaluated.frame.drawables().iter().find(|drawable| drawable.id == worktop).expect("the worktop body draws");
     let mut arc: std::collections::BTreeSet<(i64, i64)> = std::collections::BTreeSet::new();

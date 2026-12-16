@@ -697,6 +697,58 @@ mod tests {
     }
 
     #[test]
+    fn a_contour_ring_with_a_straight_and_a_curved_segment_takes_a_whole_path_roundover() {
+        // N40: a rounded worktop ring with a straight and a quarter-arc segment takes one
+        // whole-contour profile; the body builds through the analytic mesh with no missing panel.
+        let ring = model::Contour::new(vec![
+            model::ContourSegment::line([millimetres(0), millimetres(0)], [millimetres(90), millimetres(0)])
+                .expect("line"),
+            model::ContourSegment::arc(
+                [millimetres(90), millimetres(10)],
+                millimetres(10),
+                units::Degrees::from_millidegrees(-90_000),
+                units::Degrees::from_millidegrees(90_000),
+            )
+            .expect("quarter arc"),
+            model::ContourSegment::line([millimetres(100), millimetres(10)], [millimetres(100), millimetres(50)])
+                .expect("line"),
+            model::ContourSegment::line([millimetres(100), millimetres(50)], [millimetres(0), millimetres(50)])
+                .expect("line"),
+            model::ContourSegment::line([millimetres(0), millimetres(50)], [millimetres(0), millimetres(0)])
+                .expect("line"),
+        ])
+        .expect("a rounded ring");
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("project");
+        let panel_id = project
+            .add_panel_contour(project.root().id(), "Worktop", &ring, None, millimetres(18), Placement::IDENTITY)
+            .expect("contour panel");
+        let profile = model::EdgeProfile::postform(
+            model::ProfileTarget::WholeContour,
+            millimetres(3),
+            millimetres(0),
+            model::ThicknessShift::ZERO,
+        )
+        .expect("whole-contour profile");
+        project.set_panel_profile(panel_id, profile).expect("a rounded ring takes the profile");
+        let panel = project.panel(panel_id).expect("panel").clone();
+        let measured = geometry(&panel);
+        let plan = PanelPlan::of_panel(&panel, &measured, NO_CUTTERS).expect("the ring body builds");
+        let mesh = plan.solid().expect("solid").base().mesh().expect("analytic mesh").clone();
+        assert!(mesh.triangles().len() > 12, "the ring profile has side walls, caps and an arc");
+        let ring_area = panel.nominal_contour().expect("ring contour").signed_area().expect("area");
+        let base = ring_area * 18.0;
+        let removed = base - volume(&plan);
+        assert!(
+            removed > 450.0 && removed < 700.0,
+            "the roundover removes about a rim of material: {removed} vs {base}"
+        );
+        let arc_points =
+            mesh.positions().iter().filter(|p| p.x > 89.9 && p.x < 100.1 && p.y > 0.0 && p.y < 10.1).count();
+        assert!(arc_points > 4, "the curved plan edge is sampled, not a single chord");
+    }
+
+    #[test]
     fn a_cutout_profile_is_refused_by_name_when_the_body_is_built() {
         let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
         let mut project = Project::new(root).expect("project");

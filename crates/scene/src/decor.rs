@@ -519,15 +519,21 @@ impl Decor {
 /// normal chooses which horizontal coordinate runs along the edge, and the vertical normal keeps
 /// the broad face's own `XY` plane.
 fn planar_axes(local: DVec3, normal: DVec3) -> (f64, f64) {
-    let n = if normal.is_finite() { normal } else { DVec3::Z };
+    let n = if normal.is_finite() && normal.length() > 1.0e-9 { normal } else { DVec3::Z };
     let (ax, ay, az) = (n.x.abs(), n.y.abs(), n.z.abs());
     if az >= ax && az >= ay {
-        (local.x, local.y)
-    } else if ay >= ax {
-        (local.x, local.z)
-    } else {
-        (local.y, local.z)
+        return (local.x, local.y);
     }
+    let horizontal = ax + ay;
+    if horizontal <= 1.0e-9 {
+        return (local.x, local.z);
+    }
+    // A side face reads the picture along its edge's own horizontal tangent and across the
+    // thickness. Blending the two horizontal axes by the normal's own components keeps the
+    // coordinate continuous around a curved plan edge, and lands on the old `x` or `y` on a face
+    // square to the axis.
+    let along = (local.x * ay + local.y * ax) / horizontal;
+    (along, local.z)
 }
 
 impl PartialEq for Decor {
@@ -882,6 +888,17 @@ mod tests {
         let along_y = decor.uv3_with(DVec3::new(800.0, 150.0, 8.0), DVec3::new(-1.0, 0.0, 0.0), None, None);
         assert_eq!(along_y, decor.uv(DVec2::new(150.0, 8.0), None));
         assert_ne!(along_y[0], decor.uv(DVec2::new(800.0, 8.0), None)[0], "the end face is not one smeared line");
+    }
+
+    #[test]
+    fn a_planar_decor_keeps_its_side_coordinate_continuous_around_a_curve() {
+        let decor = decor(Turns::ALONG);
+        let point = DVec3::new(300.0, 150.0, 8.0);
+        let first = DVec3::new(1.0, -1.0, 0.0).normalize();
+        let second = DVec3::new(1.02, -1.0, 0.0).normalize();
+        let a = decor.uv3_with(point, first, None, None)[0];
+        let b = decor.uv3_with(point, second, None, None)[0];
+        assert!((a - b).abs() < 0.02, "the coordinate does not jump between two neighbouring normals: {a} vs {b}");
     }
 
     #[test]

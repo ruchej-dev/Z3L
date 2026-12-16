@@ -2035,6 +2035,64 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_profile_radius_rebuilds_a_contour_ring_panel() {
+        use model::{Container, Contour, ContourSegment, Project};
+
+        let ring = Contour::new(vec![
+            ContourSegment::line([millimetres(0), millimetres(0)], [millimetres(90), millimetres(0)]).expect("line"),
+            ContourSegment::arc(
+                [millimetres(90), millimetres(10)],
+                millimetres(10),
+                Degrees::from_millidegrees(-90_000),
+                Degrees::from_millidegrees(90_000),
+            )
+            .expect("quarter arc"),
+            ContourSegment::line([millimetres(100), millimetres(10)], [millimetres(100), millimetres(50)])
+                .expect("line"),
+            ContourSegment::line([millimetres(100), millimetres(50)], [millimetres(0), millimetres(50)]).expect("line"),
+            ContourSegment::line([millimetres(0), millimetres(50)], [millimetres(0), millimetres(0)]).expect("line"),
+        ])
+        .expect("a rounded ring");
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("project");
+        let id = project
+            .add_panel_contour(project.root().id(), "Ring", &ring, None, millimetres(18), Placement::IDENTITY)
+            .expect("contour panel");
+        let profile = |radius| {
+            EdgeProfile::postform(
+                model::ProfileTarget::WholeContour,
+                millimetres(radius),
+                Length::ZERO,
+                model::ThicknessShift::ZERO,
+            )
+            .expect("profile")
+        };
+        project.set_panel_profile(id, profile(3)).expect("first radius");
+        let panel = project.panel(id).expect("panel").clone();
+        let geometry = panel.geometry_with_fallbacks().expect("geometry");
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        cache.start();
+        let before = cache
+            .panel(project.revision(), &plain(&panel, &geometry), &mut kernel, &TessOptions::default())
+            .expect("the ring body");
+        cache.finish();
+
+        project.set_panel_profile(id, profile(5)).expect("second radius");
+        let panel = project.panel(id).expect("panel").clone();
+        let geometry = panel.geometry_with_fallbacks().expect("geometry");
+        cache.start();
+        let after = cache
+            .panel(project.revision(), &plain(&panel, &geometry), &mut kernel, &TessOptions::default())
+            .expect("the second ring body");
+        cache.finish();
+        assert!(
+            !Arc::ptr_eq(before.body().expect("first"), after.body().expect("second")),
+            "a changed ring profile radius is a new body"
+        );
+    }
+
+    #[test]
     fn a_roundover_profile_meshes_a_smooth_arc_not_two_chords() {
         // X159: the worktop's 6 mm roundover must show a sampled curve in the mesh, not the two
         // tangent chords of N38. Count the distinct vertices along the quarter-circle section on

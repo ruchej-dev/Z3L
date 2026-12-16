@@ -1044,9 +1044,13 @@ fn profile_pieces(
             ProfileTarget::Edge { .. } | ProfileTarget::WholeContour => {}
         }
     }
-    let _ = geometry;
     let nominal = panel.nominal_segments()?;
-    let segments: Vec<Segment> = nominal.iter().map(|(segment, _)| *segment).collect();
+    let core = geometry.core_region().outer();
+    let segments: Vec<Segment> = if core.segments().len() == nominal.len() {
+        core.segments().to_vec()
+    } else {
+        nominal.iter().map(|(segment, _)| *segment).collect()
+    };
     let sources: Vec<SegmentSource> = nominal.iter().map(|(_, source)| *source).collect();
     let whole = profiles.iter().copied().find(|profile| profile.target() == ProfileTarget::WholeContour);
     let find_edge = |source: SegmentSource| -> Option<EdgeProfile> {

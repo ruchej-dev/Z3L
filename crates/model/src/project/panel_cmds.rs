@@ -245,9 +245,6 @@ impl Project {
     /// Builds and validates the ring panel a rectangle bakes into, without touching the tree.
     fn converted_panel(&self, id: Id) -> Result<Panel, ProjectError> {
         let panel = self.panel(id).ok_or(ProjectError::PanelNotFound { id })?;
-        if !panel.edge_profiles().is_empty() {
-            return Err(ProjectError::ProfileNeedsRectangle { panel: id });
-        }
         let baked = panel.to_contour_ring()?;
         let (min, _) = baked.contour().bounds_micrometres();
         let anchored = Panel::anchored_contour(baked.contour())?;
@@ -262,6 +259,7 @@ impl Project {
         candidate.set_trims(PanelTrims::ZERO);
         candidate.set_contour_banding(baked.banding().to_vec(), baked.order().to_vec());
         candidate.set_bevels(baked.bevels().to_vec());
+        candidate.set_profiles(baked.profiles().to_vec());
         candidate.validate_profiles()?;
         candidate.geometry_with_fallbacks()?;
         Ok(candidate)
@@ -590,9 +588,6 @@ impl Project {
     pub fn validate_panel_profile(&self, id: Id, profile: EdgeProfile) -> Result<(), ProjectError> {
         let panel = self.panel(id).ok_or(ProjectError::PanelNotFound { id })?;
         let target = profile.target();
-        if panel.is_contour() {
-            return Err(ProjectError::ProfileNeedsRectangle { panel: id });
-        }
         if let Some(on) = target.edge()
             && panel.bevel_at(on).is_some()
         {
@@ -3047,27 +3042,41 @@ mod tests {
     }
 
     #[test]
-    fn a_profile_refuses_baking_into_a_contour_ring() {
+    fn a_profile_moves_onto_the_ring_when_a_rectangle_bakes_and_a_ring_segment_takes_one() {
         let mut project = sample_project();
         let id = small_panel(&mut project);
         project.set_panel_profile(id, profile(RectEdge::Bottom, 3)).expect("profile bottom");
-        assert_eq!(
-            project.validate_panel_contour_conversion(id),
-            Err(ProjectError::ProfileNeedsRectangle { panel: id })
-        );
-        assert_eq!(project.convert_panel_to_contour(id), Err(ProjectError::ProfileNeedsRectangle { panel: id }));
-        assert_eq!(project.panel(id).expect("panel").edge_profiles().len(), 1);
+        project.validate_panel_contour_conversion(id).expect("a profiled rectangle bakes into a ring");
+        project.convert_panel_to_contour(id).expect("convert");
+        let panel = project.panel(id).expect("panel");
+        assert_eq!(panel.edge_profiles().len(), 1);
+        let converted = panel.edge_profiles()[0];
+        let EdgeRef::Ring { segment } = converted.source().expect("an edge profile") else {
+            panic!("the baked profile names a ring segment");
+        };
+        assert!(panel.outline_contour().expect("ring").segment(segment).is_some());
+        assert_eq!(converted.top_radius(), millimetres(3));
+
         let contour = rounded_ring();
         let contour_id = project
             .add_panel_contour(project.root().id(), "Ring", &contour, None, sample_thickness(), Placement::IDENTITY)
             .expect("contour panel");
-        assert_eq!(
-            project.validate_panel_profile(
+        let profile = EdgeProfile::roundover(EdgeRef::Ring { segment: contour.entries()[0].id() }, millimetres(3))
+            .expect("profile");
+        project.validate_panel_profile(contour_id, profile).expect("a ring segment takes a profile");
+        project.set_panel_profile(contour_id, profile).expect("set ring profile");
+        let whole =
+            EdgeProfile::postform(ProfileTarget::WholeContour, millimetres(4), millimetres(0), ThicknessShift::ZERO)
+                .expect("whole profile");
+        let error = project.validate_panel_profile(contour_id, whole).expect_err("whole overlaps an edge profile");
+        assert!(matches!(error, ProjectError::Panel(PanelError::ProfileOverlapsWholeContour { .. })), "{error:?}");
+        project
+            .clear_panel_profile(
                 contour_id,
-                EdgeProfile::roundover(EdgeRef::Ring { segment: contour.entries()[0].id() }, millimetres(3))
-                    .expect("profile")
-            ),
-            Err(ProjectError::ProfileNeedsRectangle { panel: contour_id })
-        );
+                ProfileTarget::Edge { source: EdgeRef::Ring { segment: contour.entries()[0].id() } },
+            )
+            .expect("clear edge");
+        project.set_panel_profile(contour_id, whole).expect("whole contour profile");
+        assert!(project.panel(contour_id).expect("panel").profile_on(ProfileTarget::WholeContour).is_some());
     }
 }

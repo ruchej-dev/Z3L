@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A postform end profile follows a contour ring and curved plan edges: a whole-contour roundover on a rounded worktop and profiles on ring segments build, a baked rectangle carries its profiles onto the ring, and a decor on a curved side face reads continuously along the edge (N40, ADR 0312).
+
 - A postform end profile carries K3's full roundover section — top and bottom radii, thickness shift, offset and length along the edge, an optional finish section and a cutout/contour target — edited in the panel card, exported in the order package's `profiles` table, and the K3 operation-25 input array imports to the record; scene files from schema 51 no longer open (N39, ADR 0311).
 
 - A panel end can be rounded into a postformed worktop edge: `panel.edge_profile.set` / `.clear` give a rectangle edge a face-A roundover radius up to half the board thickness, edited in the panel card's *End profiles* section with a section preview, and planar decor now runs along the edge and across the thickness on side faces instead of smearing the end (N38, ADR 0308).
