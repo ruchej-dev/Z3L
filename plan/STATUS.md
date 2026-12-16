@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=U174 state=doing base=258246e updated=2026-12-16
+STATE: milestone=M7 phase=T task=- state=idle base=31d0c70 updated=2026-12-16
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -54,8 +54,7 @@ merge (P34, ADR 0285).
 
 ## Next
 
-U174 is next: Inspect names import leftovers and coplanar overlapping faces before they render as
-black noise
+Nothing is scheduled: 14 open tasks wait in `## Next`.
 
 ## Index
 
