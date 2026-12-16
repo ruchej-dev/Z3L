@@ -48,21 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **U180** The shell can save what the viewport draws as a PNG
-  Why: U170 opened the editor with `niri` and captured the real window with `grim` to show the
-   result because the program has no command to save the viewport picture; the offscreen shot
-   path lives only in `#[cfg(test)]` shots.
-  Shape: A shell action and CLI subcommand that draws the active tab's viewport frame with the
-   same `render::ViewportRenderer` and camera, including the active authored camera when
-   present, and writes a PNG through the existing image writer; it never touches the document,
-   the selection or the undo history, reports a machine with no device as a sentence, and
-   reuses the preview port rather than creating a second renderer. Put it in the View or File
-   menu beside the render picture doors and document it in the guide.
-  Done: Tests: a headless frame with a device writes a PNG of the requested size from the
-   active camera and leaves the document revision and dirty flag unchanged; a request without a
-   device is a readable refusal; the viewport picture and the headless preview of the same view
-   agree on a flat board's colour; `cargo xtask ci` is green.
-  `files: app/src/preview.rs,app/src/document.rs,app/src/main.rs,app/src/file_menu.rs,app/src/ui_shots.rs`
 - `[ ]` **U181** A material library of another schema is reported by name and can be upgraded to the current layout
   Why: U170 moved `library.json` from schema 2 to 3 and the owner's six EGGER records silently
    stopped loading until the version was edited by hand; before 1.0 ADR 0096 refuses an old
@@ -191,6 +176,22 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
 
 ## Done
+
+- `[x]` **U180** The shell can save what the viewport draws as a PNG
+  Why: U170 opened the editor with `niri` and captured the real window with `grim` to show the
+   result because the program has no command to save the viewport picture; the offscreen shot
+   path lives only in `#[cfg(test)]` shots.
+  Shape: A shell action and CLI subcommand that draws the active tab's viewport frame with the
+   same `render::ViewportRenderer` and camera, including the active authored camera when
+   present, and writes a PNG through the existing image writer; it never touches the document,
+   the selection or the undo history, reports a machine with no device as a sentence, and
+   reuses the preview port rather than creating a second renderer. Put it in the View or File
+   menu beside the render picture doors and document it in the guide.
+  Done: Tests: a headless frame with a device writes a PNG of the requested size from the
+   active camera and leaves the document revision and dirty flag unchanged; a request without a
+   device is a readable refusal; the viewport picture and the headless preview of the same view
+   agree on a flat board's colour; `cargo xtask ci` is green.
+  `files: app/src/preview.rs,app/src/document.rs,app/src/main.rs,app/src/file_menu.rs,app/src/ui_shots.rs` — `98b888c`
 
 - `[x]` **U179** A render preview can frame one node or group and hide named nodes for diagnosis
   Why: U170 diagnosed garbage and coplanar noise by deleting every other root group on scratch
