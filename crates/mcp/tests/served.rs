@@ -90,9 +90,15 @@ struct MarkedPreview {
 }
 
 impl Previewer for MarkedPreview {
-    fn preview(&self, session: &Session, size: PreviewSize) -> Result<Vec<u8>, String> {
+    fn preview(
+        &self,
+        session: &Session,
+        size: PreviewSize,
+        selection: &engine::FrameSelection,
+    ) -> Result<Vec<u8>, String> {
         self.asked.lock().map_err(|_| "the test's own lock is broken".to_owned())?.push(size);
         assert_eq!(session.project().revision(), session.project().revision(), "the session travels");
+        let _ = selection;
         match self.bytes {
             Some(bytes) => Ok(vec![7u8; bytes]),
             None => Ok(b"png".to_vec()),

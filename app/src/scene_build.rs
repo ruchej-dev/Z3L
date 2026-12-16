@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use engine::{InstanceState, Resolve, Session};
+use engine::{FrameSelection, InstanceState, Resolve, Session};
 use geom::{Aabb, DMat4, DVec2, DVec3, MeshData};
 use kernel::TessOptions;
 use kernel_truck::TruckKernel;
@@ -1389,6 +1389,37 @@ fn with_cached_edges(drawable: Drawable, edges: Option<&Arc<[u32]>>, all_edges: 
 fn active_camera_eye(project: &Project) -> Option<DVec3> {
     let id = project.active_camera()?;
     project.origin_world(id)
+}
+
+/// Drops the drawables, line chains and product envelopes the selection does not show, on the
+/// already-derived frame (U179).
+///
+/// The frame is a copy of the document's geometry; filtering it changes neither the document nor its
+/// revision, and an empty selection leaves it whole so the default picture is the full scene.
+pub fn filter_frame(project: &Project, frame: &mut SceneFrame, selection: &FrameSelection) {
+    if selection.is_empty() {
+        return;
+    }
+    frame.drawables.retain(|drawable| selection.shows(project, drawable.id));
+    frame.polylines.retain(|line| selection.shows(project, line.id));
+    frame.product_envelopes.retain(|envelope| selection.shows(project, envelope.id));
+}
+
+/// The bounds a picture frames: the isolated node's world box when the selection names one, else
+/// the evaluated scene's own bounds (U179).
+///
+/// A node that occupies no box (an empty container, a camera, a light) frames an empty box, which
+/// `home_camera` answers with its default frame rather than a guess.
+pub fn picture_bounds(project: &Project, scene_bounds: Bounds, selection: &FrameSelection) -> Bounds {
+    if selection.only.is_none() {
+        return scene_bounds;
+    }
+    match selection.focus_bounds(project) {
+        Some((min, max)) => {
+            Aabb::of_points([min, max]).map_or(Bounds::empty(), |extent| Bounds { extent: Some(extent) })
+        }
+        None => Bounds::empty(),
+    }
 }
 
 /// Places the initial camera so the whole scene fits in the viewport.

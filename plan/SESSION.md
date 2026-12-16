@@ -6,9 +6,10 @@ goal: A render preview can frame one node or group and hide named nodes for diag
 
 steps:
   [ ] starting the task
+  [ ] FrameSelection, frame filter, picture bounds, CLI --only/--hide and MCP preview selectors
 
-now: starting the task
+now: full gate: cargo xtask ci
 blocked: nothing
-run: cargo xtask task U179
-resume: read the first `files:` path and its callers
+run: cargo xtask ci
+resume: cargo xtask ci
 ```

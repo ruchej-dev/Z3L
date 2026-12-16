@@ -60,6 +60,7 @@ usage: z3l                 open the editor
                     [--price-max-age <days>]
        z3l render <scene.z3l> --out <path> [--size <w>x<h>] [--samples <n>] [--exposure <stops>]
                     [--studio <percent>] [--camera scene|fit] [--no-denoise]
+                    [--only <node>] [--hide <node>]...
        z3l guide           print the domain guide a caller reads before it builds
        z3l commands [--json]
        z3l run <scene.z3l> --commands <recipe.jsonl> [--out <scene>] [--product <node>] [--dry-run]
@@ -94,6 +95,8 @@ render draws the final image of a saved scene and writes it as a PNG, with no wi
                      is what a scene without a camera, or one whose camera looks elsewhere, needs
   --no-denoise       write the samples' own average and no filter over it: the picture is grainier
                      and a board's own texture stays as sharp as the sample count allows
+  --only <node>      draw only this node and its descendants, framed on its world bounds
+  --hide <node>      omit this node and its descendants; may be repeated
   The document is read and never written.
 
 guide prints the domain this build works in as one JSON value: the two worlds of the program,
@@ -323,6 +326,10 @@ pub struct RenderArgs {
     pub camera: CameraChoice,
     /// Whether the finished image is left unfiltered, which keeps a board's own texture sharp.
     pub no_denoise: bool,
+    /// Show only this node and its descendants, framing its bounds (U179).
+    pub only: Option<Id>,
+    /// Omit these nodes and their descendants (U179).
+    pub hide: Vec<Id>,
 }
 
 /// The two cameras a headless render can draw from.
@@ -510,6 +517,8 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
     let mut studio = 30.0f32;
     let mut camera = CameraChoice::Scene;
     let mut no_denoise = false;
+    let mut only = None;
+    let mut hide = Vec::new();
     let mut words = args.iter();
     while let Some(word) = words.next() {
         match word.as_str() {
@@ -521,6 +530,8 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
             "--studio" => studio = percent(value(&mut words, "--studio")?)?,
             "--camera" => camera = CameraChoice::parse(value(&mut words, "--camera")?)?,
             "--no-denoise" => no_denoise = true,
+            "--only" => only = Some(node_id(value(&mut words, "--only")?)?),
+            "--hide" => hide.push(node_id(value(&mut words, "--hide")?)?),
             other if other.starts_with('-') => {
                 return Err(CliError::Usage(format!("`{other}` is not a render option; run `z3l render --help`")));
             }
@@ -533,7 +544,19 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
     let scene = scene
         .ok_or_else(|| CliError::Usage("render needs a scene: `z3l render <scene.z3l> --out <path>`".to_owned()))?;
     let out = out.ok_or_else(|| CliError::Usage("render needs `--out <path>` to know where to write".to_owned()))?;
-    Ok(Command::Render(RenderArgs { scene, out, width, height, samples, exposure, studio, camera, no_denoise }))
+    Ok(Command::Render(RenderArgs {
+        scene,
+        out,
+        width,
+        height,
+        samples,
+        exposure,
+        studio,
+        camera,
+        no_denoise,
+        only,
+        hide,
+    }))
 }
 
 /// A whole number a flag carries, refusing one that is not a number.
@@ -1177,6 +1200,8 @@ mod tests {
             "--name",
             "--short",
             "materials [--library",
+            "--only",
+            "--hide",
             "tree|nodes|box|bounds|parts|diagnostics|niche|materials|render_materials",
             "--version",
         ] {
@@ -1283,6 +1308,8 @@ mod tests {
                 studio: 30.0,
                 camera: CameraChoice::Scene,
                 no_denoise: false,
+                only: None,
+                hide: Vec::new(),
             })
         );
         let named = parse(&words(&[
@@ -1315,6 +1342,27 @@ mod tests {
                 studio: 40.0,
                 camera: CameraChoice::Fit,
                 no_denoise: true,
+                only: None,
+                hide: Vec::new(),
+            })
+        );
+        let narrowed =
+            parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--only", "5", "--hide", "7", "--hide", "8"]))
+                .expect("the selector flags parse");
+        assert_eq!(
+            narrowed,
+            Command::Render(RenderArgs {
+                scene: PathBuf::from("scene.z3l"),
+                out: PathBuf::from("plate.png"),
+                width: render::DEFAULT_SIZE.0,
+                height: render::DEFAULT_SIZE.1,
+                samples: render::DEFAULT_SAMPLES,
+                exposure: 1.0,
+                studio: 30.0,
+                camera: CameraChoice::Scene,
+                no_denoise: false,
+                only: Some(Id::new(5).expect("an id")),
+                hide: vec![Id::new(7).expect("an id"), Id::new(8).expect("an id")],
             })
         );
     }

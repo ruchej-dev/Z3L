@@ -75,15 +75,30 @@ fn frame_of(
 
 /// Renders a saved scene to one PNG and returns the lines to print.
 pub fn perform(args: &RenderArgs) -> Result<Vec<String>, CliError> {
-    let scene = SceneFile::read(&args.scene).map_err(CliError::Scene)?;
     // The workshop's own folder, the same one the window reads: the library and the pictures beside
     // the settings file, never a copy taken at the last save.
     let store = crate::settings_store::SettingsStore::for_workspace().materials();
-    let (session, evaluated, refusal) = frame_of(scene.into_document(), store.as_ref())?;
-    let fallback = crate::scene_build::home_camera(evaluated.bounds).map_err(CliError::Render)?;
-    let camera = match args.camera {
-        super::CameraChoice::Scene => crate::scene_build::scene_camera(session.project(), fallback),
-        super::CameraChoice::Fit => fallback,
+    perform_with(args, store.as_ref())
+}
+
+/// The same render over an explicit workshop folder: a scene's own library when the caller read it,
+/// and a test's fixture folder with no settings directory behind it (U179).
+fn perform_with(args: &RenderArgs, store: Option<&Store>) -> Result<Vec<String>, CliError> {
+    let scene = SceneFile::read(&args.scene).map_err(CliError::Scene)?;
+    let (session, mut evaluated, refusal) = frame_of(scene.into_document(), store)?;
+    let selection = engine::FrameSelection { only: args.only, hide: args.hide.clone() };
+    selection.validate(session.project()).map_err(CliError::Render)?;
+    crate::scene_build::filter_frame(session.project(), &mut evaluated.frame, &selection);
+    let bounds = crate::scene_build::picture_bounds(session.project(), evaluated.bounds, &selection);
+    let fallback = crate::scene_build::home_camera(bounds).map_err(CliError::Render)?;
+    let camera = if selection.only.is_some() {
+        // Isolating one node frames its box even when the scene names an authored camera (U179).
+        fallback
+    } else {
+        match args.camera {
+            super::CameraChoice::Scene => crate::scene_build::scene_camera(session.project(), fallback),
+            super::CameraChoice::Fit => fallback,
+        }
     };
     let revision = session.project().revision().get();
     let request = Request::new(args.width, args.height, args.samples).map_err(describe)?;
@@ -204,6 +219,142 @@ mod tests {
 
     use super::*;
 
+    /// A scene with two cabinet groups of boxes, one at the origin and one four metres away,
+    /// and one wall between them that a diagnostic picture can omit.
+    fn two_groups() -> (Project, model::Id, model::Id, model::Id) {
+        let mm = |value: i64| Length::from_millimetres(value).expect("a length");
+        let root = Container::new(model::Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("a project");
+        let root = project.root().id();
+        let box_mesh = |width: i64, depth: i64, height: i64| {
+            model::Geometry::mesh(
+                model::Mesh::cuboid([Length::ZERO; 3], [mm(width), mm(depth), mm(height)]).expect("a box"),
+            )
+        };
+        let placed = |x: f64| Placement::new(geom::DVec3::new(x, 0.0, 0.0), geom::DQuat::IDENTITY).expect("a place");
+        let a1 = project.add_object(root, "A1", placed(0.0), box_mesh(600, 500, 800)).expect("a box");
+        let a2 = project.add_object(root, "A2", placed(620.0), box_mesh(600, 500, 800)).expect("a box");
+        let wanted = project.group_nodes(&[a1, a2], "Wanted").expect("a group");
+        let b1 = project.add_object(root, "B1", placed(4_000.0), box_mesh(600, 500, 800)).expect("a box");
+        let b2 = project.add_object(root, "B2", placed(4_620.0), box_mesh(600, 500, 800)).expect("a box");
+        let other = project.group_nodes(&[b1, b2], "Other").expect("a group");
+        let wall_at = Placement::new(geom::DVec3::new(2_600.0, -1_000.0, 0.0), geom::DQuat::IDENTITY).expect("a place");
+        let wall = project.add_object(root, "Wall", wall_at, box_mesh(100, 2_000, 1_600)).expect("a wall");
+        (project, wanted, other, wall)
+    }
+
+    /// Decodes a PNG into its size and RGBA pixels.
+    fn decode_png(path: &std::path::Path) -> (u32, u32, Vec<u8>) {
+        let file = std::fs::File::open(path).expect("the PNG opens");
+        let decoder = png::Decoder::new(std::io::BufReader::new(file));
+        let mut reader = decoder.read_info().expect("the PNG header reads");
+        let mut buffer = vec![0; reader.output_buffer_size().expect("the PNG pixel size")];
+        let info = reader.next_frame(&mut buffer).expect("the PNG frame reads");
+        buffer.truncate(info.buffer_size());
+        (info.width, info.height, buffer)
+    }
+
+    /// The share of pixels that differ from the background corner by more than five.
+    fn subject_share(width: u32, height: u32, pixels: &[u8]) -> f64 {
+        let total = f64::from(width) * f64::from(height);
+        if total <= 0.0 {
+            return 0.0;
+        }
+        let Some(background) = pixels.get(0..4) else {
+            return 0.0;
+        };
+        let drawn = pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|pixel| pixel.iter().zip(background).any(|(channel, bg)| channel.abs_diff(*bg) > 5))
+            .count() as f64;
+        drawn / total
+    }
+
+    #[test]
+    fn a_render_only_frames_one_group_and_hide_omits_a_subtree_without_writing() {
+        let directory = testkit::scratch_dir("render-only-hide");
+        let (project, wanted, other, wall) = two_groups();
+        let scene = directory.join("groups.z3l");
+        SceneFile::new(project.clone()).write(&scene).expect("the scene writes");
+        let before = std::fs::read(&scene).expect("the scene reads");
+        let revision = project.revision();
+
+        // The selectors work on the derived frame: only keeps the group's subtree, hide drops it.
+        let (_, mut filtered, _) = frame_of(project.clone(), None).expect("the scene evaluates");
+        let only_selection = engine::FrameSelection { only: Some(wanted), hide: Vec::new() };
+        crate::scene_build::filter_frame(&project, &mut filtered.frame, &only_selection);
+        assert!(!filtered.frame.drawables.is_empty());
+        assert!(
+            filtered.frame.drawables.iter().all(|drawable| project.is_in_subtree(drawable.id, wanted)),
+            "only keeps the isolated group and its descendants"
+        );
+        let (_, mut hidden_frame, _) = frame_of(project.clone(), None).expect("the scene evaluates");
+        let hide_selection = engine::FrameSelection { only: None, hide: vec![wall] };
+        crate::scene_build::filter_frame(&project, &mut hidden_frame.frame, &hide_selection);
+        assert!(
+            hidden_frame.frame.drawables.iter().all(|drawable| !project.is_in_subtree(drawable.id, wall)),
+            "hide omits the hidden wall"
+        );
+        assert!(
+            hidden_frame.frame.drawables.iter().any(|drawable| project.is_in_subtree(drawable.id, wanted))
+                && hidden_frame.frame.drawables.iter().any(|drawable| project.is_in_subtree(drawable.id, other)),
+            "the rest of the scene stays"
+        );
+
+        // An id outside the scene is refused by id before any device or write is touched.
+        let missing = model::Id::new(9_999).expect("id");
+        let refused_args = RenderArgs {
+            scene: scene.clone(),
+            out: directory.join("refused.png"),
+            width: 64,
+            height: 48,
+            samples: 1,
+            exposure: 1.0,
+            studio: 30.0,
+            camera: super::super::CameraChoice::Fit,
+            no_denoise: true,
+            only: None,
+            hide: vec![missing],
+        };
+        let error = perform_with(&refused_args, None).expect_err("an unknown hide id is refused");
+        assert!(error.to_string().contains("9999"), "{error}");
+        assert!(!refused_args.out.exists(), "a refusal writes no picture");
+
+        // The picture itself: a real render needs a device; on a machine without one the derived
+        // frame assertions above are still checked.
+        if crate::preview::render_state().is_err() {
+            return;
+        }
+        let full = RenderArgs { only: None, hide: Vec::new(), ..refused_args.clone() };
+        let full = RenderArgs { out: directory.join("full.png"), ..full };
+        perform_with(&full, None).expect("the full draft renders");
+        let only_args = RenderArgs { out: directory.join("only.png"), only: Some(wanted), ..full.clone() };
+        perform_with(&only_args, None).expect("the isolated group renders");
+        let (full_width, full_height, full_pixels) = decode_png(&full.out);
+        let (only_width, only_height, only_pixels) = decode_png(&only_args.out);
+        let full_share = subject_share(full_width, full_height, &full_pixels);
+        let only_share = subject_share(only_width, only_height, &only_pixels);
+        assert!(
+            only_share > full_share,
+            "the isolated group fills more of the picture: only {only_share} vs full {full_share}"
+        );
+
+        // Hiding the wall leaves the picture and writes no node.
+        let hidden_args = RenderArgs { out: directory.join("hidden.png"), hide: vec![wall], ..full.clone() };
+        perform_with(&hidden_args, None).expect("the hidden group renders");
+        let (hidden_width, hidden_height, hidden_pixels) = decode_png(&hidden_args.out);
+        assert_ne!(
+            subject_share(full_width, full_height, &full_pixels),
+            subject_share(hidden_width, hidden_height, &hidden_pixels),
+            "the hidden subtree leaves the image"
+        );
+
+        assert_eq!(std::fs::read(&scene).expect("the scene reads"), before, "the scene file is unchanged");
+        assert_eq!(SceneFile::read(&scene).expect("the scene reads").into_document().revision(), revision);
+    }
+
     #[test]
     fn a_size_is_two_numbers_and_anything_else_is_a_sentence() {
         assert_eq!(parse_size("1920x1080").expect("a size"), (1920, 1080));
@@ -236,6 +387,8 @@ mod tests {
             studio: 30.0,
             camera: super::super::CameraChoice::Fit,
             no_denoise: false,
+            only: None,
+            hide: Vec::new(),
         };
         let lines = perform(&args).expect("the demo renders");
         assert!(out.is_file(), "{}", lines.join("\n"));

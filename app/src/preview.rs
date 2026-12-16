@@ -19,7 +19,7 @@
 
 use eframe::egui_wgpu;
 use eframe::wgpu;
-use engine::Session;
+use engine::{FrameSelection, Session};
 use kernel_truck::TruckKernel;
 use mcp::{PreviewSize, Previewer};
 use mesh::EvaluationCache;
@@ -74,22 +74,32 @@ impl ScenePreview {
 }
 
 impl Previewer for ScenePreview {
-    fn preview(&self, session: &Session, size: PreviewSize) -> Result<Vec<u8>, String> {
-        draw(&self.state, session, size)
+    fn preview(&self, session: &Session, size: PreviewSize, selection: &FrameSelection) -> Result<Vec<u8>, String> {
+        draw(&self.state, session, size, selection)
     }
 }
 
-/// Draws the scene `session` holds at `size` and answers the bytes of one PNG.
+/// Draws the scene `session` holds at `size`, filtered by `selection`, and answers the bytes of one
+/// PNG.
 ///
 /// The evaluation is the viewport's own call, with an empty cache: a preview is asked for once by a
 /// client, so a cache here would either be empty anyway or hold a second copy of every mesh.
-pub(crate) fn draw(state: &egui_wgpu::RenderState, session: &Session, size: PreviewSize) -> Result<Vec<u8>, String> {
+pub(crate) fn draw(
+    state: &egui_wgpu::RenderState,
+    session: &Session,
+    size: PreviewSize,
+    selection: &FrameSelection,
+) -> Result<Vec<u8>, String> {
     let mut kernel = TruckKernel::new();
     let mut cache = EvaluationCache::new();
     let evaluated = evaluate(&mut cache, &mut kernel, session, &ViewFlags::default(), session.active_product())?;
-    let camera = scene_camera(session.project(), home_camera(evaluated.bounds)?);
+    let project = session.project();
     let mut frame: SceneFrame = evaluated.frame;
-    frame.camera = camera;
+    crate::scene_build::filter_frame(project, &mut frame, selection);
+    let bounds = crate::scene_build::picture_bounds(project, evaluated.bounds, selection);
+    let fit = home_camera(bounds)?;
+    // Isolating one node frames its box even when the scene names an authored camera (U179).
+    frame.camera = if selection.only.is_some() { fit } else { scene_camera(project, fit) };
 
     let mut renderer = ViewportRenderer::new(&state.device, size.width, size.height);
     renderer
@@ -139,10 +149,59 @@ mod tests {
         // Two sizes, so the picture is measured rather than remembered: a renderer that ignored the
         // request and kept one target size would pass a single-size test.
         for size in [PreviewSize { width: 320, height: 200 }, PreviewSize { width: 96, height: 160 }] {
-            let png = draw(&state, &session, size).expect("the scene draws");
+            let png = draw(&state, &session, size, &FrameSelection::default()).expect("the scene draws");
             assert_eq!(header(&png), Some((size.width, size.height)), "the file says the size it was asked for");
             assert!(has_image_data(&png), "the picture carries image data, not an empty file");
         }
+    }
+
+    #[test]
+    fn the_preview_request_accepts_only_and_hide_and_refuses_an_unknown_id() {
+        let session = match crate::scene_build::demo_session() {
+            Ok(session) => session,
+            Err(refusal) => {
+                println!("the demonstration scene could not be built: {refusal}");
+                return;
+            }
+        };
+        let project = session.project();
+        let node = project
+            .geometry_ids_under(project.root().id())
+            .and_then(|ids| ids.first().copied())
+            .expect("the demo scene holds drawable geometry");
+        let missing = model::Id::new(9_999).expect("id");
+        let refused = mcp::preview(
+            &session,
+            &mcp::PreviewRequest { width: 64, height: 64, only: Some(missing), hide: Vec::new() },
+            None,
+        );
+        assert!(refused.failed(), "an unknown only id is refused before any device is asked for");
+        assert!(
+            refused.body()["error"].as_str().is_some_and(|sentence| sentence.contains("9999")),
+            "the refusal names the id: {:?}",
+            refused.body()
+        );
+
+        let Some(state) = render_state().ok() else {
+            println!("this machine has no GPU adapter, so a preview cannot be drawn here");
+            return;
+        };
+        let previewer = ScenePreview::new(state);
+        let shown = mcp::preview(
+            &session,
+            &mcp::PreviewRequest { width: 96, height: 72, only: Some(node), hide: Vec::new() },
+            Some(&previewer),
+        );
+        assert!(!shown.failed(), "the MCP preview accepts an isolated node: {:?}", shown.body());
+        assert_eq!(shown.image().and_then(header), Some((96, 72)));
+        let hidden = mcp::preview(
+            &session,
+            &mcp::PreviewRequest { width: 96, height: 72, only: None, hide: vec![node] },
+            Some(&previewer),
+        );
+        assert!(!hidden.failed(), "the MCP preview accepts a hidden subtree: {:?}", hidden.body());
+        assert_eq!(hidden.image().and_then(header), Some((96, 72)));
+        assert_ne!(shown.image(), hidden.image(), "isolating and hiding the same node draw two pictures");
     }
 
     #[test]
@@ -161,7 +220,11 @@ mod tests {
         };
         // An empty document is not a refusal — it draws its floor and grid — so what is asserted
         // here is that the port answers rather than panics: the empty scene is a legitimate picture.
-        let png = ScenePreview::new(state).preview(&session, PreviewSize { width: 96, height: 96 });
+        let png = ScenePreview::new(state).preview(
+            &session,
+            PreviewSize { width: 96, height: 96 },
+            &FrameSelection::default(),
+        );
         let png = png.expect("an empty document is still a picture");
         assert_eq!(header(&png), Some((96, 96)));
     }

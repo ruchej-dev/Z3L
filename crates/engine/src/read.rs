@@ -130,6 +130,61 @@ impl RenderMaterialFilter {
     }
 }
 
+/// Which parts of an evaluated frame a diagnostic picture shows (U179).
+///
+/// A selection names at most one node to isolate (`only`) and any number to omit (`hide`), each
+/// with its whole subtree. The ids name nodes of the document the frame was built from; the frame
+/// is filtered on its derived copy after evaluation, so nothing in the document changes and its
+/// revision stays.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FrameSelection {
+    /// Keep only this node and its descendants, when one is named.
+    pub only: Option<Id>,
+    /// Omit these nodes and their descendants.
+    pub hide: Vec<Id>,
+}
+
+impl FrameSelection {
+    /// Whether the selection names nothing, so the whole frame is drawn.
+    pub fn is_empty(&self) -> bool {
+        self.only.is_none() && self.hide.is_empty()
+    }
+
+    /// Checks that every named node is in the document, refusing an unknown id with a sentence
+    /// naming the id and the field it came from.
+    pub fn validate(&self, project: &Project) -> Result<(), String> {
+        if let Some(only) = self.only
+            && !project.contains_node(only)
+        {
+            return Err(format!("`only` names node {only}, which is not in this scene"));
+        }
+        for id in &self.hide {
+            if !project.contains_node(*id) {
+                return Err(format!("`hide` names node {id}, which is not in this scene"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a drawable, line chain or envelope of `id` is shown under this selection.
+    ///
+    /// The parent walk is the document's own subtree rule: a container hides every node below it
+    /// and isolating a container keeps its whole subtree.
+    pub fn shows(&self, project: &Project, id: Id) -> bool {
+        if let Some(only) = self.only
+            && !project.is_in_subtree(id, only)
+        {
+            return false;
+        }
+        !self.hide.iter().any(|hidden| project.is_in_subtree(id, *hidden))
+    }
+
+    /// The world box of the isolated node, when the selection names one and it occupies a box.
+    pub fn focus_bounds(&self, project: &Project) -> Option<(DVec3, DVec3)> {
+        project.bounds_world(self.only?)
+    }
+}
+
 /// One question about the scene, with the arguments it takes.
 ///
 /// The selector is typed, so a question cannot carry an argument it does not read: a point belongs
@@ -1245,6 +1300,35 @@ mod tests {
         let error = serde_json::from_value::<Query>(json!({"kind": "render_materials", "filter": {"colour": "red"}}))
             .expect_err("an unknown filter key is refused");
         assert!(error.to_string().contains("colour"), "{error}");
+    }
+
+    #[test]
+    fn a_frame_selection_keeps_or_hides_whole_subtrees_and_refuses_unknown_ids() {
+        let project = sample_project();
+        let root = project.root().id();
+        let shelf = Id::new(2).expect("the shelf");
+        let drawer = Id::new(3).expect("the drawer");
+        let front = Id::new(4).expect("the front");
+        let only = FrameSelection { only: Some(drawer), hide: Vec::new() };
+        assert!(only.validate(&project).is_ok());
+        assert!(only.shows(&project, drawer) && only.shows(&project, front), "only keeps the subtree");
+        assert!(!only.shows(&project, shelf) && !only.shows(&project, root), "and nothing outside it");
+        assert!(only.focus_bounds(&project).is_some(), "the isolated container answers its box");
+
+        let hide = FrameSelection { only: None, hide: vec![drawer] };
+        assert!(!hide.shows(&project, drawer) && !hide.shows(&project, front), "hide omits the subtree");
+        assert!(hide.shows(&project, shelf), "a sibling stays");
+        assert!(hide.focus_bounds(&project).is_none(), "hiding isolates nothing");
+
+        let missing = Id::new(999).expect("an id");
+        let error = FrameSelection { only: Some(missing), hide: Vec::new() }
+            .validate(&project)
+            .expect_err("an unknown only id is refused");
+        assert!(error.contains("999") && error.contains("only"), "{error}");
+        let error = FrameSelection { only: None, hide: vec![missing] }
+            .validate(&project)
+            .expect_err("an unknown hide id is refused");
+        assert!(error.contains("999") && error.contains("hide"), "{error}");
     }
 
     #[test]

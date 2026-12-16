@@ -46,7 +46,7 @@ pub const TOOL_PREVIEW: &str = "render_preview";
 /// Both sides are pixels and both are bounded; a call that names no size asks for the default, and a
 /// size outside the bounds is refused with the bound in the sentence rather than clamped into a
 /// picture the caller did not ask for (ADR 0228).
-#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PreviewRequest {
     /// The picture's width in pixels, from 64 to 1600.
@@ -55,11 +55,24 @@ pub struct PreviewRequest {
     /// The picture's height in pixels, from 64 to 1600.
     #[serde(default = "default_height")]
     pub height: u32,
+    /// Keep only this node and its descendants, framing its world bounds (U179).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Id>,
+    /// Omit these nodes and their descendants from the picture (U179).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hide: Vec<Id>,
 }
 
 impl Default for PreviewRequest {
     fn default() -> Self {
-        Self { width: default_width(), height: default_height() }
+        Self { width: default_width(), height: default_height(), only: None, hide: Vec::new() }
+    }
+}
+
+impl PreviewRequest {
+    /// The frame selection this request names, for the shell's previewer.
+    pub fn selection(&self) -> engine::FrameSelection {
+        engine::FrameSelection { only: self.only, hide: self.hide.clone() }
     }
 }
 
@@ -457,10 +470,13 @@ pub fn headless_definitions() -> Vec<Tool> {
              document's own camera when it has one and otherwise framed to fit the whole scene. The \
              arguments are `width` and `height` in pixels, each from 64 to 1600, and the default is \
              640 by 480; a size outside the bounds is refused with the bound in the sentence, and a \
-             picture that encodes to more than 4 MiB is refused rather than sent. The answer carries \
-             the image as a block of its own beside a JSON report of the width, height, byte count \
-             and revision it drew — a picture is what a person would look at, so look at it before \
-             describing what you built. The call writes nothing and moves no revision.",
+             picture that encodes to more than 4 MiB is refused rather than sent. Optional `only` \
+             and `hide` by node id narrow a diagnostic picture: `only` keeps one node and its \
+             descendants and frames its bounds, `hide` omits each named node's subtree, and an id \
+             not in the scene is refused with the id. The answer carries the image as a block of its \
+             own beside a JSON report of the width, height, byte count and revision it drew — a \
+             picture is what a person would look at, so look at it before describing what you \
+             built. The call writes nothing and moves no revision.",
             object_schema::<PreviewRequest>(),
         ),
     ]
@@ -674,6 +690,19 @@ mod tests {
         let misspelt = serde_json::from_value::<JsonObject>(json!({ "widht": 320 })).expect("an arguments object");
         parse::<PreviewRequest>(TOOL_PREVIEW, Some(misspelt))
             .expect_err("a misspelt side is refused instead of ignored");
+
+        // The diagnostic selectors parse as ids, and an absent selector keeps the default picture.
+        let narrowed =
+            serde_json::from_value::<JsonObject>(json!({ "only": 7, "hide": [11, 12] })).expect("an arguments object");
+        let narrowed: PreviewRequest = parse(TOOL_PREVIEW, Some(narrowed)).expect("the selector parses");
+        assert_eq!(
+            narrowed.selection(),
+            engine::FrameSelection {
+                only: Some(Id::new(7).expect("id")),
+                hide: vec![Id::new(11).expect("id"), Id::new(12).expect("id")]
+            }
+        );
+        assert!(default.selection().is_empty(), "a call with no selector draws the full scene");
     }
 
     #[test]

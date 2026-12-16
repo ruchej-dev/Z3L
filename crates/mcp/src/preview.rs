@@ -16,7 +16,7 @@
 
 use std::fmt;
 
-use engine::Session;
+use engine::{FrameSelection, Session};
 
 /// The smallest side of a preview, in pixels.
 ///
@@ -73,8 +73,8 @@ impl PreviewSize {
 /// The picture is framed by the document itself and never by a viewport: a headless process has no
 /// window, so "what the person is looking at" is not a rule both doors can keep.
 pub trait Previewer: fmt::Debug + Send + Sync {
-    /// Draws the scene of `session` at `size` and answers its PNG.
-    fn preview(&self, session: &Session, size: PreviewSize) -> Result<Vec<u8>, String>;
+    /// Draws the scene of `session` at `size`, filtered by `selection`, and answers its PNG.
+    fn preview(&self, session: &Session, size: PreviewSize, selection: &FrameSelection) -> Result<Vec<u8>, String>;
 }
 
 /// The bytes of `data` in base64, standard alphabet, padded.

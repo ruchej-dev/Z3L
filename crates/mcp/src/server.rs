@@ -421,10 +421,14 @@ pub fn preview(session: &Session, request: &PreviewRequest, previewer: Option<&d
         Ok(size) => size,
         Err(sentence) => return Answer::refused(sentence),
     };
+    let selection = request.selection();
+    if let Err(sentence) = selection.validate(session.project()) {
+        return Answer::refused(sentence);
+    }
     let Some(previewer) = previewer else {
         return Answer::refused(NO_DEVICE);
     };
-    let png = match previewer.preview(session, size) {
+    let png = match previewer.preview(session, size, &selection) {
         Ok(png) => png,
         Err(sentence) => return Answer::refused(sentence),
     };
