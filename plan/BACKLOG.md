@@ -48,7 +48,7 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **U181** A material library of another schema is reported by name and can be upgraded to the current layout
+- `[~]` **U181** A material library of another schema is reported by name and can be upgraded to the current layout
   Why: U170 moved `library.json` from schema 2 to 3 and the owner's six EGGER records silently
    stopped loading until the version was edited by hand; before 1.0 ADR 0096 refuses an old
    loader, so a shop sees a refusal but has no path forward in the program.
