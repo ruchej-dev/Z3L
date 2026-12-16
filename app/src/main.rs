@@ -1042,6 +1042,14 @@ impl App {
             }
             return;
         }
+        // The viewport picture is the File menu's save of what the scene in front draws, written
+        // straight to the path the person picked (U180).
+        if order.mode == PickMode::ViewportImage {
+            if let Some(path) = answer {
+                self.save_viewport_picture(&path);
+            }
+            return;
+        }
         // A decor picture belongs to the material window, which is the shell's and not a tab's.
         if order.mode == PickMode::Picture {
             if let Some(path) = answer {
@@ -1086,12 +1094,13 @@ impl App {
             // The editor never asks for a price list: that pick belongs to the directory application.
             PickMode::Prices
             | PickMode::Image
+            | PickMode::ViewportImage
             | PickMode::Picture
             | PickMode::CatalogueModel
             | PickMode::CatalogueSet
             | PickMode::MaterialLibrary => {
                 // Both are answered before this point: the price list belongs to the directory
-                // application, and an image to the render place.
+                // application, and an image to the render place or the viewport picture.
                 log::warn!("a pick that is not a scene reached the tab that asked for it");
                 return;
             }
@@ -2187,6 +2196,33 @@ impl App {
         let state = self.render_state.clone();
         if let Err(error) = document.render_place.start_draft(ctx, state.as_ref(), frame, camera, revision) {
             log::warn!(target: "z3l::shell", "the camera draft did not start: {error}");
+        }
+    }
+
+    /// Saves what the active tab's viewport draws to `path` as one PNG (U180).
+    ///
+    /// The picture is the preview port's own drawing: the scene evaluated as the viewport evaluates
+    /// it, framed by the active authored camera when the document has one and fitted to the scene
+    /// otherwise, at the frame that camera carries (or 1920×1080). It reads the session and writes
+    /// no field of it, so the document's revision, selection, history and dirty flag stay where they
+    /// were; a window with no device refuses with a sentence instead of a file.
+    pub(crate) fn save_viewport_picture(&mut self, path: &Path) {
+        let Some(state) = self.render_state.clone() else {
+            self.failed("this window has no device to draw a viewport picture with: it has no GPU adapter".to_owned());
+            return;
+        };
+        let result = {
+            let document = self.tabs.active();
+            let size = preview::picture_size(document.session.project());
+            preview::write_picture(&state, &document.session, size, path)
+                .map(|()| format!("{} x {}", size.width(), size.height()))
+        };
+        match result {
+            Ok(size) => {
+                self.tabs.active_mut().last_error = None;
+                log::info!(target: "z3l::shell", "saved the viewport picture to {} ({size})", path.display());
+            }
+            Err(error) => self.failed(error),
         }
     }
 

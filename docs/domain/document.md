@@ -158,6 +158,12 @@ both would change a camera the document owns. Clearing the active camera returns
 built-in, navigable camera, whose projection the viewport toggles between perspective and
 orthographic ([ADR 0049](../decisions/0049-the-viewport-toggles-its-own-projection.md)).
 
+The viewport picture — what the viewport draws — is saved as one PNG from the File menu's *Save
+viewport picture…* row and from `z3l viewport <scene> --out <path> [--size <w>x<h>]`: it is drawn
+from the active authored camera when the document has one and fitted to the scene otherwise, at that
+camera's frame size or 1920×1080 when the line names no size, and reading the scene for the picture
+moves no revision, selection, history or dirty flag (U180).
+
 ### 2.3. Catalogue instances
 
 A node may be an **instance** of a catalogue item: a hinge, a runner, a handle, a fastener, a facade

@@ -27,6 +27,7 @@ mod query;
 mod recipe;
 mod render;
 mod served;
+mod viewport;
 
 pub use query::Ask;
 
@@ -35,7 +36,7 @@ use std::path::PathBuf;
 
 use engine::{CommandError, MaterialLibrary, NodeFilter};
 use export::{DocumentMeta, ExportError, ExportOptions, OrderPackage, now_timestamp};
-use model::{GeometryKind, Id, StructuralKind};
+use model::{CameraSize, GeometryKind, Id, StructuralKind};
 use project::{SceneFile, SceneFileError};
 
 use crate::build_info;
@@ -61,6 +62,7 @@ usage: z3l                 open the editor
        z3l render <scene.z3l> --out <path> [--size <w>x<h>] [--samples <n>] [--exposure <stops>]
                     [--studio <percent>] [--camera scene|fit] [--no-denoise]
                     [--only <node>] [--hide <node>]...
+       z3l viewport <scene.z3l> --out <path> [--size <w>x<h>]
        z3l guide           print the domain guide a caller reads before it builds
        z3l commands [--json]
        z3l run <scene.z3l> --commands <recipe.jsonl> [--out <scene>] [--product <node>] [--dry-run]
@@ -98,6 +100,13 @@ render draws the final image of a saved scene and writes it as a PNG, with no wi
   --only <node>      draw only this node and its descendants, framed on its world bounds
   --hide <node>      omit this node and its descendants; may be repeated
   The document is read and never written.
+
+viewport draws what the viewport shows of a saved scene and writes it as a PNG, with no window:
+  --out <path>       where the PNG goes
+  --size <w>x<h>     the picture size in pixels; the active authored camera's frame when the scene has
+                     one, 1920x1080 otherwise
+  The document is read and never written: the picture is the viewport's own look, drawn from the
+  active authored camera when the scene has one and fitted to the scene otherwise.
 
 guide prints the domain this build works in as one JSON value: the two worlds of the program,
 the order of a build from scratch, the shapes a product frame takes, the three stances of a
@@ -203,6 +212,8 @@ pub enum Command {
     Export(ExportArgs),
     /// Draw the final image of a saved scene and exit.
     Render(RenderArgs),
+    /// Draw the viewport picture of a saved scene and write it as one PNG (U180).
+    Viewport(ViewportArgs),
     /// Print the domain guide a caller reads before it builds and exit.
     Guide,
     /// List the commands this build can dispatch and exit.
@@ -332,6 +343,17 @@ pub struct RenderArgs {
     pub hide: Vec<Id>,
 }
 
+/// One `viewport` request, already read from the line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewportArgs {
+    /// The saved scene to read.
+    pub scene: PathBuf,
+    /// Where the PNG goes.
+    pub out: PathBuf,
+    /// The picture size, or the active authored camera's frame when the line names none (U180).
+    pub size: Option<CameraSize>,
+}
+
 /// The two cameras a headless render can draw from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CameraChoice {
@@ -398,6 +420,8 @@ pub enum CliError {
     Query(String),
     /// A final render cannot be made: no device, or a request its own ranges refuse.
     Render(String),
+    /// A viewport picture cannot be made: no device, or a size its own bounds refuse (U180).
+    Viewport(String),
     /// The tool server cannot start, or stopped with a failure.
     Mcp(String),
 }
@@ -413,6 +437,7 @@ impl std::fmt::Display for CliError {
             Self::Dispatch { line, command, error } => write!(formatter, "line {line} `{command}`: {error}"),
             Self::Query(message) => formatter.write_str(message),
             Self::Render(message) => formatter.write_str(message),
+            Self::Viewport(message) => formatter.write_str(message),
             Self::Mcp(message) => formatter.write_str(message),
         }
     }
@@ -438,6 +463,7 @@ pub fn parse(args: &[String]) -> Result<Command, CliError> {
         Some("materials") => materials_args(&args[1..]),
         Some("inspect") => inspect_args(&args[1..]),
         Some("render") => render_args(&args[1..]),
+        Some("viewport") => viewport_args(&args[1..]),
         Some("catalogue") => catalogue_args(&args[1..]),
         Some(other) if other.starts_with("-psn_") => Ok(Command::Window),
         // One scene path opens the editor on it; the extension is the claim, because a path that
@@ -557,6 +583,40 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
         only,
         hide,
     }))
+}
+
+/// Reads the words after `viewport`: one scene, `--out` and an optional picture size.
+fn viewport_args(args: &[String]) -> Result<Command, CliError> {
+    let mut scene: Option<PathBuf> = None;
+    let mut out: Option<PathBuf> = None;
+    let mut size: Option<CameraSize> = None;
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "-h" | "--help" => return Ok(Command::Help(USAGE)),
+            "--out" => out = Some(PathBuf::from(value(&mut words, "--out")?)),
+            "--size" => {
+                let text = value(&mut words, "--size")?;
+                let (width, height) = render::parse_size(text)?;
+                size = Some(CameraSize::new(width, height).map_err(|_| {
+                    CliError::Usage(format!(
+                        "`{text}` is not a picture size: a side is 16 to 8192 pixels and the frame at most 16 megapixels"
+                    ))
+                })?);
+            }
+            other if other.starts_with('-') => {
+                return Err(CliError::Usage(format!("`{other}` is not a viewport option; run `z3l viewport --help`")));
+            }
+            other if scene.is_some() => {
+                return Err(CliError::Usage(format!("viewport reads one scene, so `{other}` has no place")));
+            }
+            other => scene = Some(PathBuf::from(other)),
+        }
+    }
+    let scene = scene
+        .ok_or_else(|| CliError::Usage("viewport needs a scene: `z3l viewport <scene.z3l> --out <path>`".to_owned()))?;
+    let out = out.ok_or_else(|| CliError::Usage("viewport needs `--out <path>` to know where to write".to_owned()))?;
+    Ok(Command::Viewport(ViewportArgs { scene, out, size }))
 }
 
 /// A whole number a flag carries, refusing one that is not a number.
@@ -921,6 +981,10 @@ pub fn run(command: &Command) -> Option<i32> {
             Err(error) => fail(&error, EXIT_FAILED),
         }),
         Command::Render(args) => Some(match render::perform(args) {
+            Ok(lines) => print_stdout(&(lines.join("\n") + "\n")),
+            Err(error) => fail(&error, EXIT_FAILED),
+        }),
+        Command::Viewport(args) => Some(match viewport::perform(args) {
             Ok(lines) => print_stdout(&(lines.join("\n") + "\n")),
             Err(error) => fail(&error, EXIT_FAILED),
         }),
@@ -1389,6 +1453,41 @@ mod tests {
         assert!(error.to_string().contains("two.z3l"), "{error}");
         let error = parse(&words(&["render", "scene.z3l", "--out"])).expect_err("a flag without a value");
         assert!(error.to_string().contains("--out"), "{error}");
+    }
+
+    #[test]
+    fn viewport_reads_one_scene_an_out_and_an_optional_size() {
+        let plain = parse(&words(&["viewport", "scene.z3l", "--out", "view.png"])).expect("a viewport picture");
+        assert_eq!(
+            plain,
+            Command::Viewport(ViewportArgs {
+                scene: PathBuf::from("scene.z3l"),
+                out: PathBuf::from("view.png"),
+                size: None,
+            })
+        );
+        let sized = parse(&words(&["viewport", "scene.z3l", "--out", "view.png", "--size", "320x200"]))
+            .expect("a sized viewport picture");
+        assert_eq!(
+            sized,
+            Command::Viewport(ViewportArgs {
+                scene: PathBuf::from("scene.z3l"),
+                out: PathBuf::from("view.png"),
+                size: Some(CameraSize::new(320, 200).expect("a frame")),
+            })
+        );
+        let error = parse(&words(&["viewport", "--out", "view.png"])).expect_err("a viewport picture needs a scene");
+        assert!(error.to_string().contains("scene.z3l"), "{error}");
+        let error = parse(&words(&["viewport", "scene.z3l"])).expect_err("a viewport picture needs a destination");
+        assert!(error.to_string().contains("--out"), "{error}");
+        for broken in ["a4", "8x8"] {
+            let error = parse(&words(&["viewport", "scene.z3l", "--out", "view.png", "--size", broken]))
+                .expect_err("a broken size is refused");
+            assert!(error.to_string().contains(broken), "{broken}: {error}");
+        }
+        let error =
+            parse(&words(&["viewport", "one.z3l", "two.z3l", "--out", "view.png"])).expect_err("one scene is read");
+        assert!(error.to_string().contains("two.z3l"), "{error}");
     }
 
     #[test]

@@ -47,6 +47,7 @@ messages! {
     MenuImportBasis = ["Basis document…", "Документ Базис…"],
     MenuSave = ["Save", "Сохранить"],
     MenuSaveAs = ["Save As…", "Сохранить как…"],
+    MenuSaveViewportPicture = ["Save viewport picture…", "Сохранить изображение вида…"],
     MenuCloseTab = ["Close tab", "Закрыть вкладку"],
     MenuExit = ["Exit", "Выход"],
     Untitled = ["Untitled", "Без имени"],

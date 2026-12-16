@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- The viewport picture can be saved as a PNG: **File > Save viewport picture…** and `z3l viewport <scene.z3l> --out <path> [--size <w>x<h>]` write what the viewport draws — the active authored camera when the scene has one, the fitted view otherwise, at that camera's frame size or 1920×1080 — without touching the scene, its selection or its undo history (U180).
+
 - A diagnostic render can frame one node or group and omit named nodes: `z3l render --only <node>` and repeated `--hide <node>` (and the MCP `render_preview` request's `only`/`hide` fields) filter the evaluated frame on a copy without writing the scene, frame the isolated node's bounds, and refuse a node id not in the scene (U179).
 
 - `z3l materials` and the `render_materials` query list the workshop's merged render material library — global id, name, library origin, read-only flag, base channels and compact decor and roughness summaries — with `--library`, `--name`, `--id` filters and a `--short` one-line mode; a library that cannot be read is reported as a sentence naming the file, and the assistant reads the same list through its `query` tool (U178).

@@ -35,6 +35,8 @@ pub(crate) enum PickMode {
     Prices,
     /// Write a final render: a PNG, chosen by the render place.
     Image,
+    /// Write the viewport picture: a PNG the File menu's save row picks.
+    ViewportImage,
     /// Read a decor picture for a material: a PNG the library copies beside its file.
     Picture,
     /// Read a model a person has: an STL or a binary glTF, imported into the open document.
@@ -78,7 +80,7 @@ impl Order {
             PickMode::Open => Message::OpenSceneTitle,
             PickMode::Save => Message::SaveSceneAsTitle,
             PickMode::Prices => Message::PriceListTitle,
-            PickMode::Image => Message::SaveImageAsTitle,
+            PickMode::Image | PickMode::ViewportImage => Message::SaveImageAsTitle,
             PickMode::Picture => Message::ChoosePictureTitle,
             PickMode::Model => Message::ImportModelTitle,
             PickMode::CatalogueModel => Message::CatalogueChooseModelFile,
@@ -94,7 +96,7 @@ impl Order {
     pub(crate) fn filter(&self) -> &'static str {
         match self.mode {
             PickMode::Prices => Message::PriceListFiles,
-            PickMode::Image | PickMode::Picture => Message::ImageFiles,
+            PickMode::Image | PickMode::ViewportImage | PickMode::Picture => Message::ImageFiles,
             PickMode::Model => Message::ModelFiles,
             PickMode::Project => Message::ProjectFiles,
             PickMode::Basis => Message::BasisFiles,
@@ -112,7 +114,7 @@ impl Order {
     pub(crate) fn extensions(&self) -> &'static [&'static str] {
         match self.mode {
             PickMode::Prices => &[PRICE_LIST_EXTENSION],
-            PickMode::Image | PickMode::Picture => &[IMAGE_EXTENSION],
+            PickMode::Image | PickMode::ViewportImage | PickMode::Picture => &[IMAGE_EXTENSION],
             PickMode::Model => import::EXTENSIONS,
             PickMode::Project => import::k3::EXTENSIONS,
             PickMode::Basis => import::basis::EXTENSIONS,
@@ -280,7 +282,7 @@ fn ask(order: &Order) -> Option<PathBuf> {
         | PickMode::CatalogueModel
         | PickMode::Project
         | PickMode::Basis => pollster::block_on(dialog.pick_file()),
-        PickMode::Save | PickMode::Image => pollster::block_on(dialog.save_file()),
+        PickMode::Save | PickMode::Image | PickMode::ViewportImage => pollster::block_on(dialog.save_file()),
         PickMode::CatalogueSet | PickMode::MaterialLibrary => pollster::block_on(dialog.pick_folder()),
     };
     picked.map(|handle| handle.path().to_owned())

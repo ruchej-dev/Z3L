@@ -17,6 +17,8 @@
 //!
 //! Changes when: what a preview frames, which passes it draws or how it is encoded changes.
 
+use std::path::Path;
+
 use eframe::egui_wgpu;
 use eframe::wgpu;
 use engine::{FrameSelection, Session};
@@ -75,19 +77,46 @@ impl ScenePreview {
 
 impl Previewer for ScenePreview {
     fn preview(&self, session: &Session, size: PreviewSize, selection: &FrameSelection) -> Result<Vec<u8>, String> {
-        draw(&self.state, session, size, selection)
+        draw(&self.state, session, size.width, size.height, selection)
     }
 }
 
-/// Draws the scene `session` holds at `size`, filtered by `selection`, and answers the bytes of one
-/// PNG.
+/// The picture size a scene asks for: the frame its active authored camera carries, or 1920×1080.
+///
+/// A camera stores the width and height it frames in pixels (ADR 0304), so a picture drawn from it
+/// keeps the frame the scene remembers; a scene with no active authored camera has no frame of its
+/// own and takes the default one.
+pub(crate) fn picture_size(project: &model::Project) -> model::CameraSize {
+    project.active_camera().and_then(|id| project.camera(id)).map_or(model::CameraSize::DEFAULT, |camera| camera.size())
+}
+
+/// Writes the viewport picture of `session` to `path` as one PNG of `size` pixels.
+///
+/// The shell's *Save viewport picture* action and `z3l viewport` both call this: the drawing is the
+/// preview port's own [`draw`], the encoding is `final`'s one writer and the file lands through its
+/// atomic rename, so the picture a person saves and the picture the agent asks for are one drawing
+/// (ADR 0228, U180). Nothing in the session is written: the scene is evaluated into a fresh cache
+/// and the document's revision, selection and history stay where they were.
+pub(crate) fn write_picture(
+    state: &egui_wgpu::RenderState,
+    session: &Session,
+    size: model::CameraSize,
+    path: &Path,
+) -> Result<(), String> {
+    let png = draw(state, session, size.width(), size.height(), &FrameSelection::default())?;
+    r#final::image::write_atomic(path, &png).map_err(|error| error.to_string())
+}
+
+/// Draws the scene `session` holds at `width` x `height`, filtered by `selection`, and answers the
+/// bytes of one PNG.
 ///
 /// The evaluation is the viewport's own call, with an empty cache: a preview is asked for once by a
 /// client, so a cache here would either be empty anyway or hold a second copy of every mesh.
 pub(crate) fn draw(
     state: &egui_wgpu::RenderState,
     session: &Session,
-    size: PreviewSize,
+    width: u32,
+    height: u32,
     selection: &FrameSelection,
 ) -> Result<Vec<u8>, String> {
     let mut kernel = TruckKernel::new();
@@ -101,7 +130,7 @@ pub(crate) fn draw(
     // Isolating one node frames its box even when the scene names an authored camera (U179).
     frame.camera = if selection.only.is_some() { fit } else { scene_camera(project, fit) };
 
-    let mut renderer = ViewportRenderer::new(&state.device, size.width, size.height);
+    let mut renderer = ViewportRenderer::new(&state.device, width, height);
     renderer
         .upload(&state.device, &state.queue, &frame)
         .map_err(|error| format!("the scene cannot be drawn: {error}"))?;
@@ -149,7 +178,8 @@ mod tests {
         // Two sizes, so the picture is measured rather than remembered: a renderer that ignored the
         // request and kept one target size would pass a single-size test.
         for size in [PreviewSize { width: 320, height: 200 }, PreviewSize { width: 96, height: 160 }] {
-            let png = draw(&state, &session, size, &FrameSelection::default()).expect("the scene draws");
+            let png =
+                draw(&state, &session, size.width, size.height, &FrameSelection::default()).expect("the scene draws");
             assert_eq!(header(&png), Some((size.width, size.height)), "the file says the size it was asked for");
             assert!(has_image_data(&png), "the picture carries image data, not an empty file");
         }
@@ -227,5 +257,69 @@ mod tests {
         );
         let png = png.expect("an empty document is still a picture");
         assert_eq!(header(&png), Some((96, 96)));
+    }
+
+    /// Decodes a PNG into its size and RGBA pixels.
+    fn decode(png: &[u8]) -> (u32, u32, Vec<u8>) {
+        let decoder = png::Decoder::new(std::io::Cursor::new(png));
+        let mut reader = decoder.read_info().expect("the PNG header reads");
+        let mut buffer = vec![0; reader.output_buffer_size().expect("the PNG pixel size")];
+        let info = reader.next_frame(&mut buffer).expect("the PNG frame reads");
+        buffer.truncate(info.buffer_size());
+        (info.width, info.height, buffer)
+    }
+
+    /// A scene of one flat board with an authored camera active at `width` x `height` pixels.
+    fn scene_with_active_camera(width: u32, height: u32) -> (Session, model::CameraSize) {
+        let mut project = testkit::sample_project();
+        let root = project.root().id();
+        let placement =
+            model::Placement::new(geom::DVec3::new(350.0, 250.0, 1_500.0), geom::DQuat::IDENTITY).expect("a place");
+        let camera = project
+            .add_camera(root, "Camera", placement, model::CameraProjection::DEFAULT)
+            .expect("a camera in front of the board");
+        let size = model::CameraSize::new(width, height).expect("a frame size");
+        project.set_active_camera(Some(camera)).expect("the camera is active");
+        project.set_camera_size(camera, size).expect("the camera keeps its frame");
+        let session = Session::with_directory(project, testkit::sample_catalog())
+            .with_contact(crate::scene_build::contact_engine())
+            .with_materials(materials::Catalog::open(None).unwrap_or_default());
+        (session, size)
+    }
+
+    #[test]
+    fn a_headless_frame_with_a_device_saves_the_active_cameras_picture_and_leaves_the_document_alone() {
+        // U180: the shell's *Save viewport picture* action draws the active tab's viewport picture
+        // through the preview port, at the frame its active authored camera carries, and writes it
+        // where the file manager says without touching the document, its revision or its history.
+        let Some(state) = render_state().ok() else {
+            println!("this machine has no GPU adapter, so a viewport picture cannot be drawn here");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let workspace = testkit::scratch_dir("preview-viewport-picture").join("workspace.json");
+        let (session, size) = scene_with_active_camera(96, 64);
+        let revision = session.project().revision();
+        let mut app =
+            crate::App::test_app(&ctx, Some(state.clone()), workspace, ui::settings::Settings::default(), session)
+                .expect("the shell builds");
+        let out = testkit::scratch_dir("preview-viewport-picture-out").join("view.png");
+        app.save_viewport_picture(&out);
+        assert_eq!(app.tabs.active().last_error, None, "the save did not refuse");
+        let bytes = std::fs::read(&out).expect("the picture is written where the pick said");
+        assert_eq!(header(&bytes), Some((size.width(), size.height())), "the active camera's frame is the size");
+        assert_eq!(app.tabs.active().session.project().revision(), revision, "saving a picture moves no revision");
+        assert!(!app.tabs.active().is_dirty(), "and a picture is not an edit");
+
+        // The viewport picture and the headless preview of the same view are one drawing: a flat
+        // board keeps the same colour through both doors.
+        let preview = ScenePreview::new(state)
+            .preview(
+                &app.tabs.active().session,
+                PreviewSize { width: size.width(), height: size.height() },
+                &FrameSelection::default(),
+            )
+            .expect("the headless preview draws the same view");
+        assert_eq!(decode(&bytes), decode(&preview), "one view draws one flat board colour");
     }
 }

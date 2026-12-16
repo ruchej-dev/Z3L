@@ -8321,6 +8321,18 @@ fn a_channel_call_is_answered_at_the_frame_boundary() {
 }
 
 #[test]
+fn saving_the_viewport_picture_without_a_device_is_a_readable_refusal() {
+    // U180: the shell's save row draws the viewport picture through the preview port, so a window
+    // built with no device (App::headless) answers the refusal in a sentence and writes no file.
+    let mut harness = Harness::new("frame-viewport-picture-no-device");
+    let out = testkit::scratch_dir("frame-viewport-picture-no-device-out").join("view.png");
+    harness.app.save_viewport_picture(&out);
+    let sentence = harness.app.tabs.active().last_error.clone().expect("the refusal reaches the status bar");
+    assert!(sentence.contains("device"), "the sentence names the missing device: {sentence}");
+    assert!(!out.exists(), "a refusal writes no picture");
+}
+
+#[test]
 fn a_picture_asked_of_a_window_with_no_device_is_a_refusal_and_the_other_calls_answer() {
     // A window built with no device (`App::headless`) still routes the call: the picture is the one
     // thing that needs a GPU, and it says so instead of failing the protocol or drawing nothing
