@@ -48,23 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[~]` **U175** A wall can be cut away from the camera and the cutaway is saved in the scene
-  Why: U170 had to omit the camera-side walls from the kitchen because the editor's hidden flag
-   is session state and does not travel in the scene file; a reopened scene with all four walls
-   would block the interior again.
-  Shape: A saved cutaway property on a wall panel or room group (not the transient hide flag):
-   the node stays visible in the tree and in an outside view, and the frame omits it when the
-   active camera is on its outer side; one command `node.cutaway.set` writes the property in
-   one undo entry, the frame follows the active camera without a document write, and the wall
-   builder sets it on near-side walls by default. Alternatively a session cutaway plane stored
-   in workspace settings if the owner chooses that shape; no hidden-state leakage into the
-   document.
-  Done: Tests: one wall with the cutaway property disappears from the frame when the active
-   camera stands outside it and returns when the camera moves to the room side; the property
-   round-trips in a saved scene and survives undo; an ordinary hidden node keeps its
-   session-only behaviour; `cargo xtask ci` is green.
-  `files: crates/model/src/properties.rs,crates/model/src/object.rs,crates/model/src/panel/mod.rs,crates/ui/src/view_flags.rs,app/src/scene_build.rs`
-
 ## Bugs
 
 ## Next
@@ -271,6 +254,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/model/src/decor.rs,crates/model/src/panel/mod.rs,crates/engine/src/node_cmds.rs,crates/ui/src/panel_card.rs,crates/materials/src/material.rs,crates/scene/src/decor.rs`
 
 ## Done
+
+- `[x]` **U175** A wall can be cut away from the camera and the cutaway is saved in the scene
+  Why: U170 had to omit the camera-side walls from the kitchen because the editor's hidden flag
+   is session state and does not travel in the scene file; a reopened scene with all four walls
+   would block the interior again.
+  Shape: A saved cutaway property on a wall panel or room group (not the transient hide flag):
+   the node stays visible in the tree and in an outside view, and the frame omits it when the
+   active camera is on its outer side; one command `node.cutaway.set` writes the property in
+   one undo entry, the frame follows the active camera without a document write, and the wall
+   builder sets it on near-side walls by default. Alternatively a session cutaway plane stored
+   in workspace settings if the owner chooses that shape; no hidden-state leakage into the
+   document.
+  Done: Tests: one wall with the cutaway property disappears from the frame when the active
+   camera stands outside it and returns when the camera moves to the room side; the property
+   round-trips in a saved scene and survives undo; an ordinary hidden node keeps its
+   session-only behaviour; `cargo xtask ci` is green.
+  `files: crates/model/src/properties.rs,crates/model/src/object.rs,crates/model/src/panel/mod.rs,crates/ui/src/view_flags.rs,app/src/scene_build.rs` — `43918ca`
 
 - `[x]` **U174** Inspect names import leftovers and coplanar overlapping faces before they render as black noise
   Why: In the U170 kitchen the old wall panels shared a face plane with cabinet backs and
