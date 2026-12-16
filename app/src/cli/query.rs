@@ -155,6 +155,7 @@ fn query_of(args: &QueryArgs, project: &Project) -> Result<Query, CliError> {
         Ask::Resource(resource) => Ok(resource.query),
         Ask::Resources => Err(CliError::Usage("the resource list needs no scene".to_owned())),
         Ask::Question("tree") => Ok(Query::Tree { node: args.id }),
+        Ask::Question("nodes") => Ok(Query::Nodes { filter: args.filter }),
         Ask::Question("box") => Ok(Query::Box { node: args.id }),
         Ask::Question("bounds") => Ok(Query::Bounds { node: args.id.ok_or_else(bounds_needs_a_node)? }),
         Ask::Question("parts") => Ok(Query::Parts),
@@ -188,8 +189,8 @@ fn point_of(args: &QueryArgs, project: &Project) -> Result<[f64; 3], CliError> {
 /// question is caught: a client that sends a typed selector cannot make the mistake at all.
 pub fn check(args: &QueryArgs) -> Result<(), CliError> {
     if args.ask == Ask::Resources {
-        return match (args.scene.is_some(), args.id, args.at) {
-            (false, None, None) => Ok(()),
+        return match (args.scene.is_some(), args.id, args.at, args.filter.is_empty()) {
+            (false, None, None, true) => Ok(()),
             _ => Err(CliError::Usage("the resource table is printed on its own: `z3l query --resources`".to_owned())),
         };
     }
@@ -201,6 +202,27 @@ pub fn check(args: &QueryArgs) -> Result<(), CliError> {
         Ask::Question("tree" | "box" | "bounds") => (true, false),
         _ => (false, false),
     };
+    if args.ask != Ask::Question("nodes") {
+        let flag = if args.filter.kind.is_some() {
+            Some("--kind")
+        } else if args.filter.geometry.is_some() {
+            Some("--geometry")
+        } else if args.filter.group.is_some() {
+            Some("--group")
+        } else if args.filter.missing_material.is_some() {
+            Some("--missing-material")
+        } else if args.filter.limit.is_some() {
+            Some("--limit")
+        } else {
+            None
+        };
+        if let Some(flag) = flag {
+            return Err(CliError::Usage(format!(
+                "`{flag}` has no place: only `nodes` reads a filter, and {} does not",
+                report_name(args.ask)
+            )));
+        }
+    }
     if args.ask == Ask::Question("bounds") && args.id.is_none() {
         return Err(bounds_needs_a_node());
     }
@@ -213,10 +235,20 @@ pub fn check(args: &QueryArgs) -> Result<(), CliError> {
     Ok(())
 }
 
+/// The name of the report a line asked for, for the sentence that refuses a flag.
+fn report_name(ask: Ask) -> String {
+    match ask {
+        Ask::Question(name) => format!("`{name}`"),
+        Ask::Resource(resource) => format!("`{}`", resource.uri),
+        Ask::Resources => "`--resources`".to_owned(),
+    }
+}
+
 /// What the thing a line names takes, for the sentence that refuses an argument.
 fn what(ask: Ask) -> String {
     match ask {
         Ask::Question("niche") => "`niche` takes a point and a node".to_owned(),
+        Ask::Question("nodes") => "`nodes` takes a filter, not a node or a point".to_owned(),
         Ask::Question(name) => format!("`{name}` takes a node"),
         Ask::Resource(resource) => format!("`{}` is a resource, so it takes no `--id` or `--at`", resource.uri),
         Ask::Resources => "the resource table takes no argument".to_owned(),
@@ -340,6 +372,7 @@ mod tests {
         let scene = path.display().to_string();
         for (line, expected) in [
             (vec!["query", &scene, "tree"], "tree"),
+            (vec!["query", &scene, "nodes"], "nodes"),
             (vec!["query", &scene, "box"], "box"),
             (vec!["query", &scene, "bounds", "--id", "2"], "bounds"),
             (vec!["query", &scene, "parts"], "parts"),
@@ -454,6 +487,79 @@ mod tests {
         let error = crate::cli::parse(&words(&["query", "--resources", "scene.z3l", "tree"]))
             .expect_err("the resource table takes no scene");
         assert!(error.to_string().contains("resource"), "{error}");
+
+        for (line, expected) in [
+            (vec!["query", "scene.z3l", "tree", "--kind", "panel"], "has no place"),
+            (vec!["query", "scene.z3l", "parts", "--geometry", "asset"], "has no place"),
+            (vec!["query", "scene.z3l", "nodes", "--id", "5"], "takes a filter"),
+            (vec!["query", "scene.z3l", "nodes", "--at", "1,2,3"], "takes a filter"),
+            (vec!["query", "scene.z3l", "nodes", "--kind", "drawer"], "not a node kind"),
+            (vec!["query", "scene.z3l", "nodes", "--geometry", "box"], "not a geometry kind"),
+            (vec!["query", "scene.z3l", "nodes", "--limit", "many"], "not a row limit"),
+            (vec!["query", "scene.z3l", "nodes", "--colour", "red"], "not a query option"),
+        ] {
+            let error = crate::cli::parse(&words(&line)).expect_err("the flag is refused");
+            assert!(error.to_string().contains(expected), "`{expected}` is missing from: {error}");
+        }
+    }
+
+    #[test]
+    fn the_nodes_report_filters_the_scene_and_answers_as_the_server_does() {
+        let directory = scratch_dir("cli-query-nodes");
+        let p = millimetres;
+        let mut project = sample_project();
+        let root = project.root().id();
+        let closed = model::Path::rectangle([p(0), p(0)], [p(100), p(50)]).expect("a closed rectangle");
+        let path = project
+            .add_object(root, "Outline", Placement::IDENTITY, model::Geometry::Path(closed))
+            .expect("a closed path");
+        let ball = model::Primitive::sphere(p(30), 16, 8).expect("a sphere");
+        let primitive = project
+            .add_object(root, "Ball", Placement::IDENTITY, model::Geometry::Primitive(ball))
+            .expect("a primitive");
+        let scene_path = directory.join("nodes.z3l");
+        SceneFile::new(project).write(&scene_path).expect("the fixture scene is saved");
+        let scene = scene_path.display().to_string();
+
+        let answer = report_of(&["query", &scene, "nodes"]);
+        assert_eq!(answer["query"], "nodes");
+        assert_eq!(answer["rows"]["leftovers"]["closed_paths"], 1);
+        assert_eq!(answer["rows"]["total"], 5, "the three fixture nodes and the two objects added here");
+
+        let paths = report_of(&["query", &scene, "nodes", "--geometry", "path"]);
+        assert_eq!(paths["rows"]["total"], 1);
+        assert_eq!(paths["rows"]["nodes"][0]["id"], path.get());
+        let objects = report_of(&["query", &scene, "nodes", "--kind", "object"]);
+        assert_eq!(objects["rows"]["total"], 2);
+        assert_eq!(objects["rows"]["nodes"][1]["id"], primitive.get());
+        let limited = report_of(&["query", &scene, "nodes", "--limit", "2"]);
+        assert_eq!(limited["rows"]["nodes"].as_array().map(Vec::len), Some(2));
+        assert_eq!(limited["rows"]["total"], 5);
+        let missing = report_of(&["query", &scene, "nodes", "--missing-material"]);
+        assert!(
+            missing["rows"]["nodes"].as_array().is_some_and(|rows| {
+                rows.iter().all(|row| {
+                    row.get("render_material").is_none() && (row["kind"] == "panel" || row["kind"] == "object")
+                })
+            }),
+            "only panels and objects can miss a render material: {missing}"
+        );
+        let group = report_of(&["query", &scene, "nodes", "--group", "3"]);
+        assert_eq!(group["rows"]["total"], 2, "the drawer container and its front");
+
+        // One read model, two doors: the server's answer is the command line's report, byte for byte.
+        let file = SceneFile::read(&scene_path).expect("the saved scene reads");
+        let session = super::super::recipe::session_of(file.into_document()).expect("a session");
+        let served = mcp::asking(&session, Query::Nodes { filter: engine::NodeFilter::default() });
+        assert!(!served.failed(), "the server answers the nodes question: {:?}", served.body());
+        assert_eq!(served.body()["answer"], answer["rows"], "the MCP answer equals the CLI answer");
+        let filtered = mcp::asking(
+            &session,
+            Query::Nodes {
+                filter: engine::NodeFilter { geometry: Some(model::GeometryKind::Path), ..Default::default() },
+            },
+        );
+        assert_eq!(filtered.body()["answer"], paths["rows"], "and the filtered answer too");
     }
 
     #[test]

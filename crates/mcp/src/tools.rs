@@ -419,11 +419,15 @@ pub fn headless_definitions() -> Vec<Tool> {
         ),
         Tool::new(
             TOOL_QUERY,
-            "Ask the scene one question and write nothing: `tree`, `box`, `bounds`, `parts`, \
+            "Ask the scene one question and write nothing: `tree`, `nodes`, `box`, `bounds`, `parts`, \
              `diagnostics`, `niche`, or `materials` — the records the workshop's catalogue carries, \
              with the id a command names a board or a band by, its thickness, the sheet it is bought \
-             in and the width a band covers. The answer is the report the command line prints, so a \
-             caller and the window cannot disagree about the document.",
+             in and the width a band covers. `nodes` is one row per node with its geometry kind, \
+             vertex and face counts, bounds, material and render material and its import leftover, \
+             narrowed by an optional `filter` (`kind`, `geometry`, `group`, `missing_material`, \
+             `limit`); the answer carries `total`, the bounded `nodes` rows and the `leftovers` \
+             counts of the selection. The answer is the report the command line prints, so a caller \
+             and the window cannot disagree about the document.",
             object_schema::<Query>(),
         ),
         Tool::new(
@@ -557,6 +561,34 @@ mod tests {
             vec![TOOL_LIST, TOOL_RUN, TOOL_BATCH, TOOL_UNDO, TOOL_QUERY, TOOL_FINDINGS, TOOL_PREVIEW, TOOL_INSPECT],
             "an attached channel adds the window's own report to the same tools"
         );
+    }
+
+    #[test]
+    fn the_query_tool_reads_the_nodes_filter_and_refuses_an_unknown_key() {
+        let arguments = serde_json::from_value::<JsonObject>(json!({
+            "kind": "nodes",
+            "filter": {"kind": "object", "geometry": "asset", "missing_material": true, "limit": 25},
+        }))
+        .expect("an arguments object");
+        let query: Query = parse(TOOL_QUERY, Some(arguments)).expect("the nodes filter parses");
+        assert_eq!(query.name(), "nodes");
+        assert!(
+            matches!(query, Query::Nodes { filter } if filter.limit == Some(25) && filter.geometry.is_some()),
+            "the filter keeps its typed fields"
+        );
+
+        let arguments = serde_json::from_value::<JsonObject>(json!({
+            "kind": "nodes",
+            "filter": {"colour": "red"},
+        }))
+        .expect("an arguments object");
+        let refusal = parse::<Query>(TOOL_QUERY, Some(arguments)).expect_err("an unknown filter key is refused");
+        let sentence = refusal.body()["error"].as_str().unwrap_or_default();
+        assert!(sentence.contains("colour"), "the sentence names the key: {sentence}");
+        assert!(sentence.contains("missing_material"), "and lists the filter keys: {sentence}");
+
+        let schema = serde_json::to_string(&schemars::schema_for!(Query)).expect("the schema is JSON");
+        assert!(schema.contains("\"nodes\""), "the query tool publishes the nodes question: {schema}");
     }
 
     #[test]

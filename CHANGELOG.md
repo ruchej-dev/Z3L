@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- `z3l query <scene> nodes` and the assistant's `query` tool list one row per node with its geometry kind, vertex and face counts, local and world bounds, material, render material and import leftover class, filtered by kind, geometry kind, group or missing material and capped by a row limit, with `total` and a `leftovers` summary of closed paths, submicro meshes, flat fragments, degenerate extrusions and empty containers (U172).
+
 - The built-in assistant carries two workflow skills inside the program — cleaning and materializing an imported scene, and checking a render visually — and reads them in full before acting when a request matches (U171).
 
 - A built-in standard material library ships with the render: metals, glass (clear, frosted, mirror,

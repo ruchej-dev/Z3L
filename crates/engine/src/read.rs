@@ -21,13 +21,60 @@
 
 use export::{DocumentMeta, ExportError, ExportOptions, OrderPackage, TableData};
 use geom::DVec3;
-use model::{Id, NicheRefusal, Node, NodeQuery, Project, Sight};
+use model::{
+    Geometry, GeometryKind, Id, Leftover, NicheRefusal, Node, NodeEntry, NodeQuery, Project, Sight, StructuralKind,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::diagnostics::PanelDiagnostic;
 use crate::session::Session;
+
+/// Rows the `nodes` question returns when the filter names no limit.
+pub const DEFAULT_NODE_LIMIT: u32 = 100;
+
+/// Largest row limit the `nodes` question accepts.
+pub const MAX_NODE_LIMIT: u32 = 1_000;
+
+/// The filter of the `nodes` question: which nodes the rows and the leftover summary cover.
+///
+/// A filter is one JSON object of named keys, and a key it does not read is refused rather than
+/// ignored (`deny_unknown_fields`). An empty filter reads every node below the root. It is the
+/// `filter` field of the `nodes` question rather than flat fields beside the tag, because the tag
+/// itself is called `kind`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeFilter {
+    /// The structural kind a node must have: `panel`, `container`, `object`, `camera`, `light`,
+    /// `instance` or `drilling`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<StructuralKind>,
+    /// The object geometry kind a node must have: `path`, `asset`, `feature` or `primitive`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geometry: Option<GeometryKind>,
+    /// The container whose subtree the rows must stand in; the container itself is part of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<Id>,
+    /// `true` keeps the panels and objects whose render material is missing; `false` keeps the ones
+    /// that wear one; absent keeps every node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_material: Option<bool>,
+    /// How many rows the answer carries, 1 to 1000; 100 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+impl NodeFilter {
+    /// Whether the filter names nothing, so the answer reads every node.
+    pub const fn is_empty(&self) -> bool {
+        self.kind.is_none()
+            && self.geometry.is_none()
+            && self.group.is_none()
+            && self.missing_material.is_none()
+            && self.limit.is_none()
+    }
+}
 
 /// One question about the scene, with the arguments it takes.
 ///
@@ -50,6 +97,17 @@ pub enum Query {
         /// The node the answer starts at; absent starts at the document root.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         node: Option<Id>,
+    },
+    /// One row per node below the root: its geometry kind, vertex and face counts, bounds, material
+    /// and render material, with the import leftovers the selection holds (U172).
+    ///
+    /// The rows are bounded by the filter's `limit` (100 by default), while `total` counts every
+    /// match and `leftovers` counts the leftover classes over the same selection, so a large scene
+    /// cannot fill a caller's context with every row.
+    Nodes {
+        /// Narrows the rows and the leftover summary; an empty filter reads every node.
+        #[serde(default, skip_serializing_if = "NodeFilter::is_empty")]
+        filter: NodeFilter,
     },
     /// The box every product reserves, or the one `node` names.
     ///
@@ -94,12 +152,14 @@ pub enum Query {
 
 impl Query {
     /// Every question's name, in the order a refusal and a help text list them.
-    pub const NAMES: [&'static str; 7] = ["tree", "box", "bounds", "parts", "diagnostics", "niche", "materials"];
+    pub const NAMES: [&'static str; 8] =
+        ["tree", "nodes", "box", "bounds", "parts", "diagnostics", "niche", "materials"];
 
     /// The question's own name, as the JSON tag and the command line spell it.
     pub const fn name(self) -> &'static str {
         match self {
             Self::Tree { .. } => "tree",
+            Self::Nodes { .. } => "nodes",
             Self::Box { .. } => "box",
             Self::Bounds { .. } => "bounds",
             Self::Parts => "parts",
@@ -139,6 +199,17 @@ pub enum QueryError {
     /// The package publishes no `parts` table, which is a build the table registry did not make.
     #[error("the order package publishes no `parts` table")]
     NoPartsTable,
+    /// The row limit of `nodes` is outside the accepted range.
+    #[error("`limit` is 1 to {max} rows, got {limit}")]
+    NodeLimit {
+        /// The limit the filter asked for.
+        limit: u32,
+        /// The largest accepted limit.
+        max: u32,
+    },
+    /// The `group` filter names a node that holds no group of nodes.
+    #[error("node {0} is not a container, so no node stands in its group")]
+    NotAGroup(Id),
 }
 
 /// Answers one question, reading the session and writing nothing.
@@ -146,6 +217,7 @@ pub(crate) fn answer(session: &Session, query: Query) -> Result<Value, QueryErro
     let project = session.project();
     match query {
         Query::Tree { node } => tree(project, node),
+        Query::Nodes { filter } => nodes(session, &filter),
         Query::Box { node } => box_report(project, node),
         Query::Bounds { node } => bounds_report(project, node),
         Query::Parts => parts(project, session),
@@ -237,6 +309,189 @@ const fn kind(node: &Node) -> &'static str {
         Node::Instance(_) => "instance",
         Node::Drilling(_) => "drilling",
     }
+}
+
+/// One row per node below the root, with the leftover summary of the same selection (U172).
+///
+/// The answer is an object: `nodes` holds the rows up to the limit, `total` counts every match,
+/// `limit` echoes the limit that was read, and `leftovers` counts each leftover class over the
+/// selection. The filter is applied to the whole walk, so a limit never changes `total` or the
+/// leftover counts.
+fn nodes(session: &Session, filter: &NodeFilter) -> Result<Value, QueryError> {
+    let project = session.project();
+    let limit = filter.limit.unwrap_or(DEFAULT_NODE_LIMIT);
+    if limit == 0 || limit > MAX_NODE_LIMIT {
+        return Err(QueryError::NodeLimit { limit, max: MAX_NODE_LIMIT });
+    }
+    let group = match filter.group {
+        Some(id) => {
+            if !project.contains_node(id) {
+                return Err(QueryError::NoNode(id));
+            }
+            if project.container(id).is_none() {
+                return Err(QueryError::NotAGroup(id));
+            }
+            Some(id)
+        }
+        None => None,
+    };
+    let mut total = 0_u64;
+    let mut counts = [0_u64; 5];
+    let mut rows = Vec::new();
+    for entry in project.node_entries() {
+        if !node_matches(project, &entry, filter, group) {
+            continue;
+        }
+        total = total.saturating_add(1);
+        if let Some(leftover) = project.leftover(entry.id)
+            && let Some(slot) = Leftover::ALL.iter().position(|class| *class == leftover)
+            && let Some(count) = counts.get_mut(slot)
+        {
+            *count = count.saturating_add(1);
+        }
+        if u64::try_from(rows.len()).unwrap_or(u64::MAX) < u64::from(limit) {
+            rows.push(node_row(project, &entry));
+        }
+    }
+    let mut summary = Map::new();
+    for (class, count) in Leftover::ALL.iter().zip(counts) {
+        summary.insert(class.count_key().to_owned(), Value::from(count));
+    }
+    Ok(json!({
+        "nodes": rows,
+        "total": total,
+        "limit": limit,
+        "leftovers": Value::Object(summary),
+    }))
+}
+
+/// Whether one node entry passes every named filter key.
+fn node_matches(project: &Project, entry: &NodeEntry, filter: &NodeFilter, group: Option<Id>) -> bool {
+    if let Some(kind) = filter.kind
+        && entry.kind != kind
+    {
+        return false;
+    }
+    if let Some(geometry) = filter.geometry
+        && project.geometry_kind(entry.id) != Some(geometry)
+    {
+        return false;
+    }
+    if let Some(root) = group
+        && !in_subtree(project, entry.id, root)
+    {
+        return false;
+    }
+    match filter.missing_material {
+        Some(true) if !project.takes_render_material(entry.id) || project.node_render_material(entry.id).is_some() => {
+            return false;
+        }
+        Some(false) if project.node_render_material(entry.id).is_none() => return false,
+        Some(_) | None => {}
+    }
+    true
+}
+
+/// Whether `id` is `root` itself or stands at or below it, bounded by the document's nesting limit.
+fn in_subtree(project: &Project, id: Id, root: Id) -> bool {
+    let mut current = Some(id);
+    let mut depth = 0_u32;
+    while let Some(node) = current {
+        if node == root {
+            return true;
+        }
+        if depth >= Project::MAX_ASSEMBLY_DEPTH {
+            break;
+        }
+        depth = depth.saturating_add(1);
+        current = project.parent_of(node);
+    }
+    false
+}
+
+/// One node row: its own fields, its geometry and counts, its bounds and its materials.
+///
+/// A field a node does not have is left out rather than printed as a null: a container has no
+/// geometry kind, a camera has no bounds, and a node with no material names none.
+fn node_row(project: &Project, entry: &NodeEntry) -> Value {
+    let name = project.node(entry.id).map(Node::name).unwrap_or_default();
+    let mut row = json!({
+        "id": entry.id.get(),
+        "name": name,
+        "kind": entry.kind.word(),
+        "parent": entry.parent.get(),
+    });
+    if let Some(group) = entry.group {
+        insert(&mut row, "group", Value::from(group.get()));
+    }
+    if let Some(object) = project.object(entry.id) {
+        let geometry = object.geometry();
+        insert(&mut row, "geometry", Value::from(geometry.kind().word()));
+        if let Some((vertices, faces)) = mesh_counts(geometry) {
+            insert(&mut row, "vertices", Value::from(vertices));
+            insert(&mut row, "faces", Value::from(faces));
+        }
+    }
+    if let Some((min, max)) = project.bounds_local(entry.id)
+        && let Some((world_min, world_max)) = world_min_max(project, entry.id, min, max)
+    {
+        insert(&mut row, "local_min_mm", json!([min.x, min.y, min.z]));
+        insert(&mut row, "local_max_mm", json!([max.x, max.y, max.z]));
+        insert(&mut row, "local_size_mm", json!([max.x - min.x, max.y - min.y, max.z - min.z]));
+        insert(&mut row, "world_min_mm", json!([world_min.x, world_min.y, world_min.z]));
+        insert(&mut row, "world_max_mm", json!([world_max.x, world_max.y, world_max.z]));
+    }
+    if let Some(material) = project.node_material(entry.id) {
+        insert(&mut row, "material", Value::from(material.to_string()));
+    }
+    if let Some(render) = project.node_render_material(entry.id) {
+        insert(&mut row, "render_material", Value::from(render.get()));
+    }
+    if let Some(leftover) = project.leftover(entry.id) {
+        insert(&mut row, "leftover", Value::from(leftover.word()));
+    }
+    row
+}
+
+/// The vertex and face counts of an object's derived mesh, when it can be derived without a kernel.
+///
+/// A baked mesh answers its stored counts; a plain constructive body or primitive answers the mesh
+/// the document derives from it. A body with a boolean step or an outline hole is built by the
+/// geometry kernel, which a read does not hold, so its counts are left out rather than guessed.
+fn mesh_counts(geometry: &Geometry) -> Option<(usize, usize)> {
+    match geometry {
+        Geometry::Mesh(asset) => {
+            let mesh = asset.as_mesh();
+            Some((mesh.positions().len(), mesh.faces().len()))
+        }
+        Geometry::Constructive(body) => {
+            mesh::evaluate_constructive(body).ok().map(|mesh| (mesh.positions().len(), mesh.faces().len()))
+        }
+        Geometry::Primitive(primitive) => {
+            mesh::evaluate_primitive(primitive).ok().map(|mesh| (mesh.positions().len(), mesh.faces().len()))
+        }
+        Geometry::Path(_) | Geometry::Contours(_) => None,
+    }
+}
+
+/// The tightest world box around a node's local box, in millimetres.
+///
+/// The eight local corners pass through the node's world placement — the panel stance included —
+/// and the answer is the box around them, so a turned node answers the box it really stands in.
+fn world_min_max(project: &Project, id: Id, min: DVec3, max: DVec3) -> Option<(DVec3, DVec3)> {
+    let placement = project.world_placement(id)?;
+    let mut world_min = DVec3::splat(f64::INFINITY);
+    let mut world_max = DVec3::splat(f64::NEG_INFINITY);
+    for x in [min.x, max.x] {
+        for y in [min.y, max.y] {
+            for z in [min.z, max.z] {
+                let corner = placement.transform_point(DVec3::new(x, y, z));
+                world_min = world_min.min(corner);
+                world_max = world_max.max(corner);
+            }
+        }
+    }
+    if world_min.is_finite() && world_max.is_finite() { Some((world_min, world_max)) } else { None }
 }
 
 /// The box every product reserves, or the one `--id` names.
@@ -484,9 +739,13 @@ mod tests {
 
     use std::sync::Arc;
 
-    use geom::DQuat;
-    use model::{ClassCode, Envelope, LightSpec, Placement};
+    use geom::{DQuat, DVec3};
+    use model::{
+        Appearance, ClassCode, Constructive, Envelope, Geometry, ItemId, LightSpec, MaterialRef, Mesh, Path, Placement,
+        Primitive, StructuralKind,
+    };
     use testkit::{millimetres, sample_catalog, sample_project};
+    use units::Length;
 
     use super::*;
 
@@ -725,9 +984,10 @@ mod tests {
     #[test]
     fn every_question_has_one_name_and_the_wire_form_speaks_it() {
         // The name is the id of a question on every door, so the list a refusal prints and the tag
-        // the JSON form carries come from the same six variants.
+        // the JSON form carries come from the same eight variants.
         let questions = [
             Query::Tree { node: None },
+            Query::Nodes { filter: NodeFilter::default() },
             Query::Box { node: None },
             Query::Bounds { node: Id::new(2).expect("an id") },
             Query::Parts,
@@ -754,7 +1014,34 @@ mod tests {
         let error = serde_json::from_value::<Query>(json!({"kind": "boxes"})).expect_err("there is no such question");
         let message = error.to_string();
         assert!(message.contains("boxes"), "the refusal quotes the name: {message}");
-        assert!(message.contains("tree"), "and lists the six: {message}");
+        assert!(message.contains("tree"), "and lists the eight: {message}");
+
+        let filter = NodeFilter {
+            kind: Some(StructuralKind::Object),
+            geometry: Some(GeometryKind::Asset),
+            group: Some(node),
+            missing_material: Some(true),
+            limit: Some(10),
+        };
+        let wire = json!({
+            "kind": "nodes",
+            "filter": {"kind": "object", "geometry": "asset", "group": 5, "missing_material": true, "limit": 10}
+        });
+        assert_eq!(
+            serde_json::from_value::<Query>(wire.clone()).expect("the nodes filter parses"),
+            Query::Nodes { filter }
+        );
+        assert_eq!(serde_json::to_value(Query::Nodes { filter }).expect("it writes back"), wire);
+        assert_eq!(
+            serde_json::to_value(Query::Nodes { filter: NodeFilter::default() }).expect("an empty filter is left out"),
+            json!({"kind": "nodes"})
+        );
+
+        let error = serde_json::from_value::<Query>(json!({"kind": "nodes", "filter": {"colour": "red"}}))
+            .expect_err("an unknown filter key is refused");
+        let message = error.to_string();
+        assert!(message.contains("colour"), "the refusal names the key: {message}");
+        assert!(message.contains("missing_material") && message.contains("geometry"), "{message}");
 
         // The schema a tool publishes names the same five kinds, so a model reads the selector the
         // parser enforces (ADR 0185, ADR 0195).
@@ -777,6 +1064,7 @@ mod tests {
 
         for query in [
             Query::Tree { node: None },
+            Query::Nodes { filter: NodeFilter::default() },
             Query::Box { node: None },
             Query::Bounds { node: Id::new(6).expect("an id") },
             Query::Parts,
@@ -795,5 +1083,256 @@ mod tests {
             Some("Cabinet"),
             "undo restores the name, so no question touched the history"
         );
+    }
+
+    /// The nodes a test fixture names, so a row is asked for by id instead of by list order.
+    struct NodesFixture {
+        group: Id,
+        nested: Id,
+        mesh: Id,
+        micro: Id,
+        sheet: Id,
+        path: Id,
+        extrusion: Id,
+        primitive: Id,
+        empty: Id,
+    }
+
+    /// A scene holding one node of every geometry kind, one of every leftover class, a panel with a
+    /// board and a render material, and an object that wears one.
+    fn nodes_session() -> (Session, NodesFixture) {
+        let p = millimetres;
+        let mut project = sample_project();
+        let root = project.root().id();
+        let panel = Id::new(2).expect("the shelf");
+        project
+            .set_panel_material(panel, ItemId::new(1, 1).expect("a catalogue id"), p(18))
+            .expect("the shelf names a board");
+        project
+            .set_node_material(panel, Some(Appearance::base_only(MaterialRef::new(9).expect("a render material"))))
+            .expect("the shelf wears a material");
+        let group = project.add_component(root, "Kitchen", Placement::IDENTITY).expect("a top-level group");
+        let nested = project.add_component(group, "Nested", Placement::IDENTITY).expect("a nested group");
+        let offset = Placement::new(DVec3::new(10.0, 20.0, 30.0), DQuat::IDENTITY).expect("a placement");
+        let real = Mesh::cuboid([p(0); 3], [p(100), p(80), p(60)]).expect("a real box");
+        let mesh = project.add_object(group, "Fridge", offset, Geometry::mesh(real)).expect("a real mesh");
+        project
+            .set_node_material(mesh, Some(Appearance::base_only(MaterialRef::new(7).expect("a render material"))))
+            .expect("the mesh wears a material");
+        let triangle = Mesh::new(vec![[p(0), p(0), p(0)], [p(3), p(0), p(0)], [p(0), p(2), p(0)]], vec![vec![0, 1, 2]])
+            .expect("a micro triangle");
+        let micro =
+            project.add_object(group, "Shard", Placement::IDENTITY, Geometry::mesh(triangle)).expect("a micro mesh");
+        let sheet = Mesh::cuboid([p(0); 3], [p(10), p(10), Length::from_micrometres(20)]).expect("a thin sheet");
+        let thin =
+            project.add_object(group, "Sheet", Placement::IDENTITY, Geometry::mesh(sheet)).expect("a flat sheet");
+        let closed = Path::rectangle([p(0), p(0)], [p(100), p(50)]).expect("a closed rectangle");
+        let path =
+            project.add_object(nested, "Outline", Placement::IDENTITY, Geometry::Path(closed)).expect("a closed path");
+        let squat = Constructive::extrude(Path::rectangle([p(0), p(0)], [p(100), p(50)]).expect("a rectangle"), p(1))
+            .expect("a one-millimetre extrusion");
+        let extrusion = project
+            .add_object(nested, "Squat", Placement::IDENTITY, Geometry::Constructive(squat))
+            .expect("a degenerate extrusion");
+        let ball = Primitive::sphere(p(30), 16, 8).expect("a sphere");
+        let primitive = project
+            .add_object(group, "Ball", Placement::IDENTITY, Geometry::Primitive(ball))
+            .expect("a parametric primitive");
+        let empty = project.add_component(root, "Empty", Placement::IDENTITY).expect("an empty group");
+        let session = Session::with_directory(project, sample_catalog());
+        (session, NodesFixture { group, nested, mesh, micro, sheet: thin, path, extrusion, primitive, empty })
+    }
+
+    /// One row of a nodes answer by its node id.
+    fn row_for(answer: &Value, id: Id) -> &Value {
+        answer["nodes"].as_array().expect("the rows").iter().find(|row| row["id"] == id.get()).expect("the node row")
+    }
+
+    #[test]
+    fn the_nodes_report_rows_every_geometry_kind_with_counts_bounds_and_materials() {
+        let (session, ids) = nodes_session();
+        let before = session.project().revision();
+        let answer = session.read(Query::Nodes { filter: NodeFilter::default() }).expect("the node rows are answered");
+        assert_eq!(session.project().revision(), before, "a read writes nothing");
+        assert_eq!(answer["limit"], u64::from(DEFAULT_NODE_LIMIT));
+        assert_eq!(answer["total"], 12);
+        assert_eq!(answer["nodes"].as_array().map(Vec::len), Some(12));
+
+        let mesh = row_for(&answer, ids.mesh);
+        assert_eq!(mesh["kind"], "object");
+        assert_eq!(mesh["name"], "Fridge");
+        assert_eq!(mesh["parent"], ids.group.get());
+        assert_eq!(mesh["group"], ids.group.get());
+        assert_eq!(mesh["geometry"], "asset");
+        assert_eq!(mesh["vertices"], 8);
+        assert_eq!(mesh["faces"], 6);
+        assert_eq!(mesh["local_min_mm"], json!([0.0, 0.0, 0.0]));
+        assert_eq!(mesh["local_size_mm"], json!([100.0, 80.0, 60.0]));
+        assert_eq!(mesh["world_min_mm"], json!([10.0, 20.0, 30.0]));
+        assert_eq!(mesh["world_max_mm"], json!([110.0, 100.0, 90.0]));
+        assert_eq!(mesh["render_material"], 7);
+        assert!(mesh.get("material").is_none(), "an object names no catalogue board");
+        assert!(mesh.get("leftover").is_none(), "a real mesh is no leftover");
+
+        let panel = row_for(&answer, Id::new(2).expect("the shelf"));
+        assert_eq!(panel["kind"], "panel");
+        assert_eq!(panel["material"], "1-1");
+        assert_eq!(panel["render_material"], 9);
+        assert!(panel.get("geometry").is_none() && panel.get("vertices").is_none());
+        assert!(panel.get("group").is_none(), "a leaf at the root stands in no group");
+        assert_eq!(panel["local_size_mm"], json!([700.0, 500.0, 18.0]));
+
+        let path = row_for(&answer, ids.path);
+        assert_eq!(path["geometry"], "path");
+        assert_eq!(path["leftover"], "closed_path");
+        assert_eq!(path["parent"], ids.nested.get());
+        assert_eq!(path["group"], ids.group.get());
+        assert_eq!(path["local_size_mm"], json!([100.0, 50.0, 0.0]));
+
+        let extrusion = row_for(&answer, ids.extrusion);
+        assert_eq!(extrusion["geometry"], "feature");
+        assert_eq!(extrusion["leftover"], "degenerate_extrusion");
+        assert!(extrusion["vertices"].as_u64().is_some_and(|count| count > 0), "{extrusion}");
+        assert!(extrusion["faces"].as_u64().is_some_and(|count| count > 0), "{extrusion}");
+
+        let primitive = row_for(&answer, ids.primitive);
+        assert_eq!(primitive["geometry"], "primitive");
+        assert!(primitive.get("leftover").is_none());
+        assert!(
+            primitive["vertices"].as_u64().is_some_and(|count| count > 0),
+            "a plain primitive derives a mesh: {primitive}"
+        );
+
+        assert_eq!(row_for(&answer, ids.micro)["leftover"], "mesh_under_5mm");
+        assert_eq!(row_for(&answer, ids.sheet)["leftover"], "flat_fragment");
+        let empty = row_for(&answer, ids.empty);
+        assert_eq!(empty["kind"], "container");
+        assert_eq!(empty["leftover"], "empty_container");
+        assert_eq!(empty["group"], ids.empty.get(), "a top-level container is its own group");
+        assert!(empty.get("local_size_mm").is_none(), "an empty container occupies nothing");
+
+        assert_eq!(
+            answer["leftovers"],
+            json!({
+                "closed_paths": 1,
+                "meshes_under_5mm": 1,
+                "flat_fragments": 1,
+                "degenerate_extrusions": 1,
+                "empty_containers": 1,
+            }),
+            "every garbage class is counted once: {answer}"
+        );
+    }
+
+    #[test]
+    fn the_nodes_filter_selects_by_kind_geometry_group_and_missing_material() {
+        let (session, ids) = nodes_session();
+        let ids_of = |answer: &Value| -> Vec<u64> {
+            answer["nodes"].as_array().expect("the rows").iter().filter_map(|row| row["id"].as_u64()).collect()
+        };
+        let read = |filter: NodeFilter| session.read(Query::Nodes { filter }).expect("the nodes answer");
+
+        let objects = read(NodeFilter { kind: Some(StructuralKind::Object), ..NodeFilter::default() });
+        assert_eq!(ids_of(&objects), vec![10, 11, 7, 8, 9, 12], "the six objects in tree order");
+
+        let assets = read(NodeFilter { geometry: Some(GeometryKind::Asset), ..NodeFilter::default() });
+        assert_eq!(ids_of(&assets), vec![7, 8, 9], "three baked meshes");
+        let features = read(NodeFilter { geometry: Some(GeometryKind::Feature), ..NodeFilter::default() });
+        assert_eq!(ids_of(&features), vec![11]);
+        let paths = read(NodeFilter { geometry: Some(GeometryKind::Path), ..NodeFilter::default() });
+        assert_eq!(ids_of(&paths), vec![10]);
+        let primitives = read(NodeFilter { geometry: Some(GeometryKind::Primitive), ..NodeFilter::default() });
+        assert_eq!(ids_of(&primitives), vec![12]);
+
+        let group = read(NodeFilter { group: Some(ids.group), ..NodeFilter::default() });
+        assert_eq!(ids_of(&group), vec![5, 6, 10, 11, 7, 8, 9, 12], "the group and its whole subtree");
+        let nested = read(NodeFilter { group: Some(ids.nested), ..NodeFilter::default() });
+        assert_eq!(ids_of(&nested), vec![6, 10, 11]);
+
+        let missing = read(NodeFilter { missing_material: Some(true), ..NodeFilter::default() });
+        assert_eq!(
+            ids_of(&missing),
+            vec![4, 10, 11, 8, 9, 12],
+            "the front and the objects without a render material; the shelf and the fridge wear one"
+        );
+        assert!(
+            missing["nodes"]
+                .as_array()
+                .expect("the rows")
+                .iter()
+                .all(|row| row.get("render_material").is_none() && (row["kind"] == "panel" || row["kind"] == "object")),
+            "only panels and objects can miss a render material"
+        );
+        let wearing = read(NodeFilter { missing_material: Some(false), ..NodeFilter::default() });
+        assert_eq!(ids_of(&wearing), vec![2, 7]);
+        let missing_panels = read(NodeFilter {
+            kind: Some(StructuralKind::Panel),
+            missing_material: Some(true),
+            ..NodeFilter::default()
+        });
+        assert_eq!(ids_of(&missing_panels), vec![4]);
+    }
+
+    #[test]
+    fn the_nodes_answer_is_bounded_by_the_limit_and_counts_the_whole_selection() {
+        let p = millimetres;
+        let mut project = sample_project();
+        let root = project.root().id();
+        let group = project.add_component(root, "Big", Placement::IDENTITY).expect("a group");
+        for index in 0..130 {
+            let line = Path::polyline(vec![[p(0), p(0)], [p(100), p(0)]], false).expect("an open line");
+            project
+                .add_object(group, format!("Line {index}"), Placement::IDENTITY, Geometry::Path(line))
+                .expect("a line object");
+        }
+        let session = Session::with_directory(project, sample_catalog());
+        let answer = session.read(Query::Nodes { filter: NodeFilter::default() }).expect("the nodes answer");
+        assert_eq!(
+            answer["nodes"].as_array().map(Vec::len),
+            Some(DEFAULT_NODE_LIMIT as usize),
+            "the default limit bounds a large scene"
+        );
+        assert_eq!(answer["total"], 134, "three sample nodes, the group and 130 lines");
+        assert_eq!(answer["limit"], u64::from(DEFAULT_NODE_LIMIT));
+
+        let limited = session
+            .read(Query::Nodes { filter: NodeFilter { limit: Some(5), ..NodeFilter::default() } })
+            .expect("the nodes answer");
+        assert_eq!(limited["nodes"].as_array().map(Vec::len), Some(5));
+        assert_eq!(limited["total"], 134, "the limit never changes the total");
+
+        let (session, _) = nodes_session();
+        let limited = session
+            .read(Query::Nodes { filter: NodeFilter { limit: Some(3), ..NodeFilter::default() } })
+            .expect("the nodes answer");
+        assert_eq!(limited["nodes"].as_array().map(Vec::len), Some(3));
+        assert_eq!(limited["leftovers"]["closed_paths"], 1, "the summary covers the whole selection");
+        assert_eq!(limited["leftovers"]["empty_containers"], 1);
+    }
+
+    #[test]
+    fn the_nodes_filter_refuses_a_limit_or_group_it_cannot_read() {
+        let (session, _) = nodes_session();
+        for limit in [0, MAX_NODE_LIMIT.saturating_add(1)] {
+            let error = session
+                .read(Query::Nodes { filter: NodeFilter { limit: Some(limit), ..NodeFilter::default() } })
+                .expect_err("the limit is out of range");
+            let message = error.to_string();
+            assert!(message.contains("limit"), "{message}");
+            assert!(message.contains("1000"), "the sentence names the bound: {message}");
+        }
+
+        let missing = Id::new(9_999).expect("an id");
+        let error = session
+            .read(Query::Nodes { filter: NodeFilter { group: Some(missing), ..NodeFilter::default() } })
+            .expect_err("an unknown group is refused");
+        assert!(error.to_string().contains("9999"), "{error}");
+
+        let panel = Id::new(2).expect("the shelf");
+        let error = session
+            .read(Query::Nodes { filter: NodeFilter { group: Some(panel), ..NodeFilter::default() } })
+            .expect_err("a panel holds no group");
+        let message = error.to_string();
+        assert!(message.contains("2") && message.contains("not a container"), "{message}");
     }
 }

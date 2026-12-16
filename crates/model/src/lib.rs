@@ -86,7 +86,8 @@ pub use mesh::{
 pub use node::Node;
 pub use object::{
     AreaError, Boolean, BooleanError, BooleanOp, BooleanTool, Constructive, ConstructiveError, Contours, ContoursError,
-    Extrude, Feature, Geometry, MAX_BOOLEAN_DEPTH, MAX_CONTOURS, MAX_OBJECT_FEATURES, MAX_TOOL_NAME, Object, ToolBody,
+    Extrude, Feature, Geometry, GeometryKind, MAX_BOOLEAN_DEPTH, MAX_CONTOURS, MAX_OBJECT_FEATURES, MAX_TOOL_NAME,
+    Object, ToolBody,
 };
 pub use panel::{
     BakedOutline, BandingSpec, ContourPath, CoreViolation, CornerBanding, Cutout, CutoutDepth, CutoutShape,
@@ -112,11 +113,13 @@ pub use profile::{
     Sheet, Standards, StandardsError, WorkshopProfile,
 };
 pub use project::{
-    AxisPanel, Capture, DrillingAt, FillMode, FillMount, FillPlan, FillRefusal, FillRequest, FillRowAsk, FillRowPlan,
-    FillRowRefusal, MoveAxes, MoveAxis, MoveLimit, MoveRule, MoveSettings, Niche, NichePlane, NicheRefusal, NicheShape,
-    Probe, ProbeFace, ProbeHit, Project, ProjectError, Resting, RotateLimit, RotateRule, SNAP_GRID_MM, SceneMark,
-    Sight, SnapAnswer, SnapAxis, SnapEnd, SnapKind, SnapKinds, SnapMode, SnapPlane, SnapRequest, SnapSettings,
-    SnapSurface, SnapTarget, Stop, SurfaceKind, fill_row, free_axis, round_free_coordinate, snap_axis, snap_grid,
+    AxisPanel, Capture, DEGENERATE_EXTRUSION_HEIGHT_MM, DEGENERATE_PATH_MM, DEGENERATE_PATH_SIDE_MM, DrillingAt,
+    FLAT_FRAGMENT_MAX_SIDE_MM, FLAT_FRAGMENT_THICKNESS_MM, FillMode, FillMount, FillPlan, FillRefusal, FillRequest,
+    FillRowAsk, FillRowPlan, FillRowRefusal, Leftover, MoveAxes, MoveAxis, MoveLimit, MoveRule, MoveSettings, Niche,
+    NichePlane, NicheRefusal, NicheShape, NodeEntry, Probe, ProbeFace, ProbeHit, Project, ProjectError, Resting,
+    RotateLimit, RotateRule, SMALL_MESH_MM, SMALL_MESH_VERTICES, SNAP_GRID_MM, SceneMark, Sight, SnapAnswer, SnapAxis,
+    SnapEnd, SnapKind, SnapKinds, SnapMode, SnapPlane, SnapRequest, SnapSettings, SnapSurface, SnapTarget, Stop,
+    SurfaceKind, fill_row, free_axis, round_free_coordinate, snap_axis, snap_grid,
 };
 pub use properties::{
     K3_ELEMENTS, Properties, PropertyChange, PropertyError, PropertyValue, SYSTEM_CLASS, SYSTEM_COMPONENT,

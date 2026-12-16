@@ -33,9 +33,9 @@ pub use query::Ask;
 use std::io::Write as _;
 use std::path::PathBuf;
 
-use engine::CommandError;
+use engine::{CommandError, NodeFilter};
 use export::{DocumentMeta, ExportError, ExportOptions, OrderPackage, now_timestamp};
-use model::Id;
+use model::{GeometryKind, Id, StructuralKind};
 use project::{SceneFile, SceneFileError};
 
 use crate::build_info;
@@ -67,8 +67,9 @@ usage: z3l                 open the editor
        z3l mcp bridge    carry this process's standard streams into the open window's channel
        z3l inspect <scene.z3l> [--product <node>]
        z3l query --resources
-       z3l query <scene.z3l> tree|box|bounds|parts|diagnostics|niche|materials [--id <node>]
-                    [--at <x,y,z>]
+       z3l query <scene.z3l> tree|nodes|box|bounds|parts|diagnostics|niche|materials [--id <node>]
+                    [--at <x,y,z>] [--kind <kind>] [--geometry <kind>] [--group <node>]
+                    [--missing-material] [--limit <n>]
        z3l query <scene.z3l> z3l://scene/tree|box|parts|diagnostics
 
 export writes an order package from a saved scene without opening a window:
@@ -132,6 +133,10 @@ closes. The token is never in the bridge's own arguments.
 
 query reads the scene and prints one JSON answer; it never writes:
   tree         every node with its id, kind, name and children
+  nodes        one row per node below the root: its geometry kind, vertex and face counts, local
+               and world bounds, material and render material, and the import leftover it is;
+               `total` counts every match and `leftovers` counts the garbage classes, while the
+               rows stop at `--limit` (100 by default, at most 1000)
   box          the box a product reserves, in its own frame and in world millimetres
   bounds       the box a node occupies, in its own frame and in the world: `--id <node>` of a
                panel, a body, a product or a container with a part in it
@@ -141,6 +146,11 @@ query reads the scene and prints one JSON answer; it never writes:
                of a node for the space at its origin
   --id <node>  the node a report is about, where the report takes one
   --at <x,y,z> the point `niche` measures, in world millimetres
+  --kind <kind>       `nodes` only: panel, container, object, camera, light, instance or drilling
+  --geometry <kind>   `nodes` only: path, asset, feature or primitive
+  --group <node>      `nodes` only: the container whose subtree the rows cover
+  --missing-material  `nodes` only: keep the panels and objects with no render material
+  --limit <n>         `nodes` only: how many rows to print, 1 to 1000
   --resources  list the questions a client may read by URI instead of calling, and the media
                type of their answers; the reserved boxes, the tree, the cut list and the issues
                are stable, so a resource is read at z3l://scene/<name> and cached by the
@@ -237,6 +247,8 @@ pub struct QueryArgs {
     pub id: Option<Id>,
     /// The point `niche` measures, in world millimetres.
     pub at: Option<[f64; 3]>,
+    /// The filter of the `nodes` report; empty for every other report.
+    pub filter: NodeFilter,
 }
 
 /// One `inspect` request, already checked.
@@ -670,6 +682,7 @@ fn query_args(args: &[String]) -> Result<Command, CliError> {
     let mut resources = false;
     let mut id: Option<Id> = None;
     let mut at: Option<[f64; 3]> = None;
+    let mut filter = NodeFilter::default();
     let mut words = args.iter();
     while let Some(word) = words.next() {
         match word.as_str() {
@@ -677,6 +690,11 @@ fn query_args(args: &[String]) -> Result<Command, CliError> {
             "--resources" => resources = true,
             "--id" => id = Some(node_id(value(&mut words, "--id")?)?),
             "--at" => at = Some(point(value(&mut words, "--at")?)?),
+            "--kind" => filter.kind = Some(structural_kind(value(&mut words, "--kind")?)?),
+            "--geometry" => filter.geometry = Some(geometry_kind(value(&mut words, "--geometry")?)?),
+            "--group" => filter.group = Some(node_id(value(&mut words, "--group")?)?),
+            "--missing-material" => filter.missing_material = Some(true),
+            "--limit" => filter.limit = Some(row_limit(value(&mut words, "--limit")?)?),
             other if other.starts_with('-') => {
                 return Err(CliError::Usage(format!("`{other}` is not a query option; run `z3l --help`")));
             }
@@ -704,9 +722,30 @@ fn query_args(args: &[String]) -> Result<Command, CliError> {
     } else {
         report.ok_or_else(|| CliError::Usage(format!("query needs a report: {}", Ask::names())))?
     };
-    let args = QueryArgs { scene, ask, id, at };
+    let args = QueryArgs { scene, ask, id, at, filter };
     query::check(&args)?;
     Ok(Command::Query(args))
+}
+
+/// Reads one structural kind word: a node kind of the `nodes` report filter.
+fn structural_kind(text: &str) -> Result<StructuralKind, CliError> {
+    StructuralKind::parse(text).ok_or_else(|| {
+        let words: Vec<&str> = StructuralKind::ALL.iter().map(|kind| kind.word()).collect();
+        CliError::Usage(format!("`{text}` is not a node kind; name {}", words.join(", ")))
+    })
+}
+
+/// Reads one geometry kind word: an object geometry kind of the `nodes` report filter.
+fn geometry_kind(text: &str) -> Result<GeometryKind, CliError> {
+    GeometryKind::parse(text).ok_or_else(|| {
+        let words: Vec<&str> = GeometryKind::ALL.iter().map(|kind| kind.word()).collect();
+        CliError::Usage(format!("`{text}` is not a geometry kind; name {}", words.join(", ")))
+    })
+}
+
+/// Reads a row count for `--limit`.
+fn row_limit(text: &str) -> Result<u32, CliError> {
+    text.parse::<u32>().map_err(|_| CliError::Usage(format!("`{text}` is not a row limit; it is a whole number")))
 }
 
 /// Reads a node id: a non-zero whole number, because zero is the document's "no entity".
@@ -1066,7 +1105,12 @@ mod tests {
             "--id",
             "--at",
             "--resources",
-            "tree|box|bounds|parts|diagnostics|niche",
+            "--kind",
+            "--geometry",
+            "--group",
+            "--missing-material",
+            "--limit",
+            "tree|nodes|box|bounds|parts|diagnostics|niche",
             "--version",
         ] {
             assert!(USAGE.contains(flag), "the help names `{flag}`: {USAGE}");
@@ -1120,11 +1164,18 @@ mod tests {
                 ask: Ask::Question("niche"),
                 id: None,
                 at: Some([1.5, -2.0, 3.0]),
+                filter: NodeFilter::default(),
             })
         );
         assert_eq!(
             parse(&words(&["query", "--resources"])).expect("the resource table"),
-            Command::Query(QueryArgs { scene: None, ask: Ask::Resources, id: None, at: None })
+            Command::Query(QueryArgs {
+                scene: None,
+                ask: Ask::Resources,
+                id: None,
+                at: None,
+                filter: NodeFilter::default(),
+            })
         );
     }
 

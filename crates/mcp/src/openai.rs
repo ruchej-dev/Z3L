@@ -475,6 +475,7 @@ fn tools() -> Value {
             "function": {
                 "name": TOOL_QUERY,
                 "description": "Ask the open document a question and write nothing: the node tree, \
+                                the node rows with geometry, bounds, materials and leftovers, \
                                 one node's box or measured bounds, the parts table, the panel \
                                 diagnostics, the niche around a point, or `materials` — the records \
                                 the workshop's catalogue carries, with the id a board or a band is \

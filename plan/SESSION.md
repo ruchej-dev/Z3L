@@ -6,9 +6,10 @@ goal: A scene query reports every node's geometry, bounds and material, and flag
 
 steps:
   [ ] starting the task
+  [ ] Query::Nodes with NodeFilter, model leftover rules, CLI flags and MCP schema
 
-now: starting the task
+now: full gate: cargo xtask ci
 blocked: nothing
-run: cargo xtask task U172
-resume: read the first `files:` path and its callers
+run: cargo xtask ci
+resume: cargo xtask ci
 ```

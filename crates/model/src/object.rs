@@ -723,6 +723,44 @@ fn validate_holes(holes: &[Path]) -> Result<(), ConstructiveError> {
     Ok(())
 }
 
+/// The payload kind a geometry report names: a flat drawing, a baked mesh, a feature history or a
+/// parametric shape.
+///
+/// The word of each variant is the stable id a read report prints and a selector filter takes
+/// (U172), so a client names one of four kinds instead of matching the payload's Rust type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GeometryKind {
+    /// A flat drawing: a path or a contour set, with no solid yet.
+    Path,
+    /// A baked mesh, named by the asset the scene stores it as — an imported part among them.
+    Asset,
+    /// A constructive body: a path and its feature history, whose mesh is derived.
+    Feature,
+    /// A parametric primitive whose mesh is derived from its parameters.
+    Primitive,
+}
+
+impl GeometryKind {
+    /// Every geometry kind, in the order a refusal and a help text list them.
+    pub const ALL: [Self; 4] = [Self::Path, Self::Asset, Self::Feature, Self::Primitive];
+
+    /// The stable word a report prints and a filter takes.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Path => "path",
+            Self::Asset => "asset",
+            Self::Feature => "feature",
+            Self::Primitive => "primitive",
+        }
+    }
+
+    /// Reads the word back, without case.
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.word().eq_ignore_ascii_case(text))
+    }
+}
+
 /// The geometry payload of an object node.
 ///
 /// Exactly one payload is stored. A `Mesh` is edited directly; a [`Constructive`] payload is
@@ -749,6 +787,18 @@ pub enum Geometry {
 }
 
 impl Geometry {
+    /// The payload kind a report names.
+    ///
+    /// A contour set is a flat drawing without a solid, as a path is, so both answer `path`.
+    pub const fn kind(&self) -> GeometryKind {
+        match self {
+            Self::Path(_) | Self::Contours(_) => GeometryKind::Path,
+            Self::Mesh(_) => GeometryKind::Asset,
+            Self::Constructive(_) => GeometryKind::Feature,
+            Self::Primitive(_) => GeometryKind::Primitive,
+        }
+    }
+
     /// A baked mesh, stored as the asset the scene names by its digest.
     pub fn mesh(mesh: Mesh) -> Self {
         Self::Mesh(MeshAsset::new(mesh))

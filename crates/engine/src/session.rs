@@ -617,7 +617,7 @@ impl Session {
 
     /// Answers one question about the scene, reading it and writing nothing.
     ///
-    /// The five questions are the read model of [`Query`] and every answer reuses the derivation
+    /// The questions are the read model of [`Query`] and every answer reuses the derivation
     /// that already owns it, so a headless caller, the assistant and the window cannot disagree
     /// about what the document holds. A question never enters the history and never moves the
     /// revision: [`Session::can_undo`] and `project().revision()` are the same after it as before.
