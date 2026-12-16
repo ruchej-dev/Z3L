@@ -48,24 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[~]` **U173** Bulk commands select nodes by kind, geometry, size, group or material and edit them in one undo entry
-  Why: U170 built an 818-line recipe with hundreds of one-id `node.material.set` and
-   `node.delete.many` inputs because a scene has no selector: assigning one material to a whole
-   cabinet group or deleting every path object needed Python to enumerate ids.
-  Shape: One serializable node selector shared by bulk commands: kind
-   (panel/object/container/drilling/camera/light), geometry kind, a subtree root, bounds bounds
-   in millimetres or a size threshold, material id or missing material, and a name substring;
-   `node.material.set_many` assigns base and optional finish to every match, `node.delete.many`
-   accepts the selector as an alternative to an explicit list, and `node.rename_many` or a
-   rename pattern if the tree task needs it; one edit scope, one undo entry, a dry-run report
-   of match count and ids, and a refusal naming an unknown selector key. Single-node commands
-   stay the primitive and the selector is executed through the same project mutations.
-  Done: Tests: one `node.material.set_many` paints a cabinet group's panels and objects and one
-   undo takes it back; one delete selector removes every path object and no mesh above the
-   threshold; an empty match writes nothing and says so; a selector naming an unknown field is
-   refused by field name; `cargo xtask ci` is green.
-  `files: crates/engine/src/node_cmds.rs,crates/engine/src/commands.rs,crates/engine/src/session.rs,crates/ui/src/inventory.rs`
-
 ## Bugs
 
 ## Next
@@ -304,6 +286,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/model/src/decor.rs,crates/model/src/panel/mod.rs,crates/engine/src/node_cmds.rs,crates/ui/src/panel_card.rs,crates/materials/src/material.rs,crates/scene/src/decor.rs`
 
 ## Done
+
+- `[x]` **U173** Bulk commands select nodes by kind, geometry, size, group or material and edit them in one undo entry
+  Why: U170 built an 818-line recipe with hundreds of one-id `node.material.set` and
+   `node.delete.many` inputs because a scene has no selector: assigning one material to a whole
+   cabinet group or deleting every path object needed Python to enumerate ids.
+  Shape: One serializable node selector shared by bulk commands: kind
+   (panel/object/container/drilling/camera/light), geometry kind, a subtree root, bounds bounds
+   in millimetres or a size threshold, material id or missing material, and a name substring;
+   `node.material.set_many` assigns base and optional finish to every match, `node.delete.many`
+   accepts the selector as an alternative to an explicit list, and `node.rename_many` or a
+   rename pattern if the tree task needs it; one edit scope, one undo entry, a dry-run report
+   of match count and ids, and a refusal naming an unknown selector key. Single-node commands
+   stay the primitive and the selector is executed through the same project mutations.
+  Done: Tests: one `node.material.set_many` paints a cabinet group's panels and objects and one
+   undo takes it back; one delete selector removes every path object and no mesh above the
+   threshold; an empty match writes nothing and says so; a selector naming an unknown field is
+   refused by field name; `cargo xtask ci` is green.
+  `files: crates/engine/src/node_cmds.rs,crates/engine/src/commands.rs,crates/engine/src/session.rs,crates/ui/src/inventory.rs` — `258246e`
 
 - `[x]` **U172** A scene query reports every node's geometry, bounds and material, and flags import leftovers
   Why: U170 kitchen cleanup needed extracting scene.json and parsing binary assets by hand:
