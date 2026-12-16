@@ -14,6 +14,7 @@
 //! without a window or a GPU, and the shell turns each one into a scissored render pass.
 
 use eframe::egui;
+use model::{Id, Project};
 use scene::{Camera, ContactShadows, SceneFrame};
 use ui::display::{OpeningView, ShadingStyle};
 
@@ -273,12 +274,50 @@ impl Node {
     }
 }
 
-/// One view: its own camera, the preset it is in, the display style it draws with, whether it draws
-/// the ground shadow and whether it draws a decorated board's tiling grid.
+/// The camera one view looks through (U184).
+///
+/// The document's active camera is the render camera only; a view chooses its own camera and the
+/// choice is view state, never written to the scene file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CameraMode {
+    /// The leaf's own navigable camera.
+    #[default]
+    Free,
+    /// Looking through an authored camera without a lock: the first navigation returns to Free.
+    Authored(Id),
+    /// Locked to an authored camera: navigation leaves the view on that camera.
+    Pinned(Id),
+}
+
+impl CameraMode {
+    /// The authored camera this mode looks through, if any.
+    pub(crate) const fn camera(self) -> Option<Id> {
+        match self {
+            Self::Free => None,
+            Self::Authored(id) | Self::Pinned(id) => Some(id),
+        }
+    }
+
+    /// Whether the view is locked to its authored camera.
+    pub(crate) const fn is_pinned(self) -> bool {
+        matches!(self, Self::Pinned(_))
+    }
+
+    /// Whether the view is in its own navigable camera.
+    pub(crate) const fn is_free(self) -> bool {
+        matches!(self, Self::Free)
+    }
+}
+
+/// One view: its own camera, the camera mode it is in, the preset it is in, the display style it
+/// draws with, whether it draws the ground shadow and whether it draws a decorated board's tiling
+/// grid.
 #[derive(Clone, Debug)]
 pub(crate) struct Leaf {
     id: LeafId,
     camera: Camera,
+    /// The camera mode this view is in (U184): its own camera, or an authored camera it looks through.
+    camera_mode: CameraMode,
     /// The preset the camera is in, or `None` once the user has looked elsewhere.
     preset: Option<OpeningView>,
     /// The display style this view draws with (ADR 0070).
@@ -305,9 +344,44 @@ pub(crate) struct Leaf {
 }
 
 impl Leaf {
-    /// The leaf's camera.
+    /// The leaf's own navigable camera, whatever mode it is in.
     pub(crate) const fn camera(&self) -> Camera {
         self.camera
+    }
+
+    /// The camera mode this leaf is in (U184).
+    pub(crate) const fn camera_mode(&self) -> CameraMode {
+        self.camera_mode
+    }
+
+    /// Sets the leaf's camera mode; the leaf's own camera is kept when it enters or leaves an
+    /// authored view, so leaving returns to the free camera it had.
+    pub(crate) fn set_camera_mode(&mut self, mode: CameraMode) {
+        self.camera_mode = mode;
+    }
+
+    /// The camera this leaf really draws with: its own in Free, the authored camera node in
+    /// Authored or Pinned, falling back to its own when that node is gone (U184).
+    pub(crate) fn effective_camera(&self, project: &Project) -> Camera {
+        match self.camera_mode {
+            CameraMode::Free => self.camera,
+            CameraMode::Authored(id) | CameraMode::Pinned(id) => {
+                crate::scene_build::camera_by_id(project, id).unwrap_or(self.camera)
+            }
+        }
+    }
+
+    /// Whether navigation may move this leaf: a pinned view ignores it, an authored unpinned one
+    /// leaves its camera view for its own camera (U184).
+    fn begin_navigation(&mut self) -> bool {
+        match self.camera_mode {
+            CameraMode::Pinned(_) => false,
+            CameraMode::Authored(_) => {
+                self.camera_mode = CameraMode::Free;
+                true
+            }
+            CameraMode::Free => true,
+        }
     }
 
     /// The display style this view draws with.
@@ -349,6 +423,9 @@ impl Leaf {
     /// the projection and the target move; the axonometric view keeps its target, its distance and
     /// its projection, because it is the familiar angle and not a standard view (ADR 0049, X121).
     pub(crate) fn apply_preset(&mut self, preset: OpeningView, fit: Camera) {
+        if !self.begin_navigation() {
+            return;
+        }
         let [x, y, z] = preset.direction();
         let direction = geom::DVec3::new(x, y, z);
         if preset.is_standard() {
@@ -387,6 +464,9 @@ impl Leaf {
     /// on it makes the view the person's (X119). The automatic fit goes to [`Leaf::place`] instead,
     /// because a view that fits itself has not been framed by anybody.
     pub(crate) fn frame(&mut self, fit: Camera) {
+        if !self.begin_navigation() {
+            return;
+        }
         self.framed = true;
         self.place(fit);
     }
@@ -439,11 +519,17 @@ impl Leaf {
     /// The familiar angle is not a standard view: it keeps the target, the distance and the
     /// projection, and only turns the camera (ADR 0049).
     pub(crate) fn home(&mut self) {
+        if !self.begin_navigation() {
+            return;
+        }
         self.apply_preset(OpeningView::Axonometric, self.camera);
     }
 
     /// Orbits the leaf, which leaves its preset name and makes the view the person's.
     pub(crate) fn orbit(&mut self, delta_yaw: f64, delta_pitch: f64) {
+        if !self.begin_navigation() {
+            return;
+        }
         self.camera.orbit(delta_yaw, delta_pitch);
         self.preset = None;
         self.framed = true;
@@ -456,6 +542,9 @@ impl Leaf {
     /// scene exactly as a standard preset does and makes the camera orthographic; a free direction
     /// keeps the projection and the frame (X121).
     pub(crate) fn look_from(&mut self, direction: geom::DVec3, fit: Camera) {
+        if !self.begin_navigation() {
+            return;
+        }
         if along_world_axis(direction) {
             self.aim_standard(direction, fit);
         } else {
@@ -470,6 +559,9 @@ impl Leaf {
     /// The roll is view state; a preset, Home or Frame all writes the same field back to zero
     /// through `look_from_oriented` (ADR 0078), so a rolled view is no longer a preset basis.
     pub(crate) fn roll_to(&mut self, radians: f64) {
+        if !self.begin_navigation() {
+            return;
+        }
         self.camera.roll_to(radians);
         self.preset = None;
         self.framed = true;
@@ -477,6 +569,9 @@ impl Leaf {
 
     /// Turns the view about its own axis by `radians`, which leaves its preset name.
     pub(crate) fn roll_by(&mut self, radians: f64) {
+        if !self.begin_navigation() {
+            return;
+        }
         self.camera.roll_by(radians);
         self.preset = None;
         self.framed = true;
@@ -484,6 +579,9 @@ impl Leaf {
 
     /// Pans the leaf; the view direction and its preset name are untouched.
     pub(crate) fn pan_pixels(&mut self, delta_x: f64, delta_y: f64, viewport_height: f64) {
+        if !self.begin_navigation() {
+            return;
+        }
         self.camera.pan_pixels(delta_x, delta_y, viewport_height);
         self.framed = true;
     }
@@ -494,6 +592,9 @@ impl Leaf {
     /// and a piece held in the hand stays in it (X67). A shade with no point to keep — a shot that
     /// only needs the frame — passes `None` and gets the plain zoom about the target.
     pub(crate) fn zoom_about(&mut self, factor: f64, anchor: Option<geom::DVec3>) {
+        if !self.begin_navigation() {
+            return;
+        }
         self.camera.zoom_about(factor, anchor);
         self.framed = true;
     }
@@ -503,7 +604,14 @@ impl Leaf {
     /// The answer says whether the frame survived it: a height perspective cannot show is the
     /// caller's to repair, by fitting the view on the scene (X120).
     pub(crate) fn toggle_projection(&mut self) -> scene::ProjectionToggle {
-        self.camera.toggle_projection()
+        match self.camera_mode {
+            CameraMode::Pinned(_) => scene::ProjectionToggle::Pinned,
+            CameraMode::Authored(_) => {
+                self.camera_mode = CameraMode::Free;
+                self.camera.toggle_projection()
+            }
+            CameraMode::Free => self.camera.toggle_projection(),
+        }
     }
 
     /// Puts the leaf's camera at `camera`, for a test that has to hold a state no gesture reaches.
@@ -619,6 +727,7 @@ impl LayoutState {
             let mut leaf = Leaf {
                 id,
                 camera: fit,
+                camera_mode: CameraMode::Free,
                 preset: None,
                 style,
                 shadows: ContactShadows::default().visible,
@@ -752,7 +861,30 @@ impl Layout {
     /// The one question the shell asks every frame before it looks for the scene's bounds: a
     /// workspace whose views are all claimed costs a scan of at most four flags (X119).
     pub(crate) fn follows_the_scene(&self) -> bool {
-        self.current().leaves.iter().any(|leaf| !leaf.framed)
+        self.current().leaves.iter().any(|leaf| leaf.camera_mode.is_free() && !leaf.framed)
+    }
+
+    /// The camera mode of the active leaf (U184).
+    pub(crate) fn active_camera_mode(&self) -> CameraMode {
+        self.active_leaf().camera_mode
+    }
+
+    /// The effective camera of the active leaf in `project` (U184).
+    pub(crate) fn active_effective_camera(&self, project: &Project) -> Camera {
+        self.active_leaf().effective_camera(project)
+    }
+
+    /// Leaves every view whose authored camera node is gone in Free mode (U184).
+    pub(crate) fn forget_missing_cameras(&mut self, project: &Project) {
+        for state in &mut self.states {
+            for leaf in &mut state.leaves {
+                if let Some(id) = leaf.camera_mode.camera()
+                    && project.camera(id).is_none()
+                {
+                    leaf.camera_mode = CameraMode::Free;
+                }
+            }
+        }
     }
 
     /// The preset a leaf is in, if it has not been orbited since.
@@ -761,6 +893,7 @@ impl Layout {
     }
 
     /// The camera of the active leaf.
+    #[cfg(test)]
     pub(crate) fn active_camera(&self) -> Camera {
         self.active_leaf().camera
     }
@@ -1825,5 +1958,75 @@ mod tests {
         assert_eq!(layout.active(), last, "the four-view layout remembered it");
         layout.set_active(LeafId(999));
         assert_eq!(layout.active(), last, "an unknown id is ignored");
+    }
+
+    #[cfg(test)]
+    mod camera_mode_tests {
+        use super::*;
+        use model::{CameraProjection, Container, Placement, Project};
+        use testkit::{millimetres, sample_project};
+
+        #[test]
+        fn a_camera_mode_names_its_authored_camera_and_whether_it_is_pinned() {
+            let id = Id::new(7).expect("id");
+            assert_eq!(CameraMode::Free.camera(), None);
+            assert!(CameraMode::Free.is_free() && !CameraMode::Free.is_pinned());
+            assert_eq!(CameraMode::Authored(id).camera(), Some(id));
+            assert!(!CameraMode::Authored(id).is_pinned(), "an unpinned look-through is released by navigation");
+            assert_eq!(CameraMode::Pinned(id).camera(), Some(id));
+            assert!(CameraMode::Pinned(id).is_pinned());
+        }
+
+        #[test]
+        fn a_leaf_uses_its_authored_camera_and_returns_to_its_free_camera_on_navigation() {
+            let mut project = sample_project();
+            let root = project.root().id();
+            let camera =
+                project.add_camera(root, "Shot", Placement::IDENTITY, CameraProjection::DEFAULT).expect("camera");
+            let fit = Camera::default();
+            let layout = Layout::new(fit, ui::display::OpeningView::Axonometric, ui::display::ShadingStyle::default());
+            let mut leaf = layout.active_leaf().clone();
+            assert_eq!(leaf.effective_camera(&project), leaf.camera());
+
+            leaf.set_camera_mode(CameraMode::Authored(camera));
+            assert_eq!(
+                leaf.effective_camera(&project),
+                crate::scene_build::camera_by_id(&project, camera).expect("camera")
+            );
+            leaf.orbit(0.2, 0.1);
+            assert!(leaf.camera_mode().is_free(), "navigating an unpinned view returns it to Free");
+            assert_eq!(leaf.effective_camera(&project), leaf.camera());
+
+            leaf.set_camera_mode(CameraMode::Pinned(camera));
+            let pinned = leaf.camera();
+            leaf.orbit(0.4, 0.2);
+            leaf.pan_pixels(20.0, 10.0, 600.0);
+            leaf.zoom_about(1.2, None);
+            assert_eq!(leaf.camera_mode(), CameraMode::Pinned(camera), "a pinned view stays pinned");
+            assert_eq!(leaf.camera(), pinned, "and its own camera does not move");
+            assert_eq!(
+                leaf.effective_camera(&project),
+                crate::scene_build::camera_by_id(&project, camera).expect("camera")
+            );
+        }
+
+        #[test]
+        fn a_missing_authored_camera_falls_back_to_the_free_view_and_is_forgotten() {
+            let project =
+                Project::new(Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new()))
+                    .expect("a project");
+            let mut layout = Layout::new(
+                Camera::default(),
+                ui::display::OpeningView::Axonometric,
+                ui::display::ShadingStyle::default(),
+            );
+            let leaf = layout.active_leaf_mut();
+            let free = leaf.camera();
+            leaf.set_camera_mode(CameraMode::Authored(Id::new(99).expect("id")));
+            assert_eq!(leaf.effective_camera(&project), free, "a camera the document lost falls back to Free");
+            layout.forget_missing_cameras(&project);
+            assert!(layout.active_leaf().camera_mode().is_free(), "and the mode is cleared");
+            let _ = millimetres(1);
+        }
     }
 }

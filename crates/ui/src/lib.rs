@@ -77,6 +77,7 @@ mod void;
 
 pub use area::{Area, AreaRefusal};
 pub use box_tool::{BoxBase, BoxDraft, BoxDraftError, MIN_BOX_HEIGHT_MM};
+pub use camera_card::{ViewCameraRequest, ViewCameraState};
 pub use catalogue::CatalogueEditor;
 pub use contour_edit::{ContourDraft, ContourEdit, ContourTarget};
 pub use contour_grips::{ContourGrip, GripNumber, GripValue};

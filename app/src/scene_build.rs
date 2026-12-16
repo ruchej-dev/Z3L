@@ -410,7 +410,7 @@ pub fn check_geometry(session: &Session) -> Result<GeometryCheck, String> {
     let mut decors = Decors::new();
     let materials = FrameMaterials::new(session.materials(), None, &mut decors);
     let flags = ViewFlags::default();
-    let mut evaluation = Evaluation::new(&mut cache, &mut kernel, session, &flags, None, materials);
+    let mut evaluation = Evaluation::new(&mut cache, &mut kernel, session, &flags, None, None, materials);
     let root_world = Placement::compose(Placement::IDENTITY, session.project().root().placement()).map_err(describe)?;
     let mut checked = 0_usize;
     for child in session.project().root().children() {
@@ -598,10 +598,41 @@ pub fn evaluate_with(
     open_product: Option<Id>,
     materials: FrameMaterials<'_>,
 ) -> Result<EvaluatedScene, String> {
+    let eye = active_camera_eye(session.project());
+    evaluate_eye(cache, kernel, session, flags, open_product, eye, materials)
+}
+
+/// Evaluates the scene with a view's own eye for the cutaway rule (U184).
+///
+/// A viewport leaf looks through its own or an authored camera and cuts a saved wall from that leaf's
+/// eye; the final render and the headless commands keep the document's active camera through
+/// [`evaluate_with`].
+pub fn evaluate_view_with(
+    cache: &mut EvaluationCache,
+    kernel: &mut TruckKernel,
+    session: &Session,
+    flags: &ViewFlags,
+    open_product: Option<Id>,
+    eye: DVec3,
+    materials: FrameMaterials<'_>,
+) -> Result<EvaluatedScene, String> {
+    evaluate_eye(cache, kernel, session, flags, open_product, Some(eye), materials)
+}
+
+/// The one evaluation path with the cutaway eye resolved by its caller.
+fn evaluate_eye(
+    cache: &mut EvaluationCache,
+    kernel: &mut TruckKernel,
+    session: &Session,
+    flags: &ViewFlags,
+    open_product: Option<Id>,
+    camera_eye: Option<DVec3>,
+    materials: FrameMaterials<'_>,
+) -> Result<EvaluatedScene, String> {
     let project = session.project();
     let root_world = Placement::compose(Placement::IDENTITY, project.root().placement()).map_err(describe)?;
     cache.start();
-    let mut evaluation = Evaluation::new(cache, kernel, session, flags, open_product, materials);
+    let mut evaluation = Evaluation::new(cache, kernel, session, flags, open_product, camera_eye, materials);
     let mut scene_bounds = Bounds::empty();
     for child in project.root().children() {
         scene_bounds.include_bounds(evaluation.collect(std::slice::from_ref(child), root_world));
@@ -936,6 +967,7 @@ impl<'a> Evaluation<'a> {
         session: &'a Session,
         flags: &'a ViewFlags,
         open_product: Option<Id>,
+        camera_eye: Option<DVec3>,
         materials: FrameMaterials<'a>,
     ) -> Self {
         Self {
@@ -944,7 +976,7 @@ impl<'a> Evaluation<'a> {
             session,
             resolve: session.instances(),
             flags,
-            camera_eye: active_camera_eye(session.project()),
+            camera_eye,
             open_product,
             options: TessOptions::default(),
             frame: SceneFrame::default(),
@@ -3675,6 +3707,48 @@ mod tests {
         let shown = evaluate(&mut cache, &mut kernel, &session, &ViewFlags::default(), None).expect("the frame");
         assert!(!drawn_for(&shown.frame, table).is_empty(), "and a fresh session shows it again");
     }
+    #[test]
+    fn a_cutaway_wall_follows_a_view_eye_while_the_render_keeps_the_active_camera() {
+        use model::{CameraProjection, PanelNominalSize, PropertyValue, SYSTEM_CUTAWAY};
+
+        let mm = |value: i64| units::Length::from_millimetres(value).expect("a length");
+        let root = Container::new(id(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("a project");
+        let root = project.root().id();
+        let wall_at = Placement::new(DVec3::new(0.0, 500.0, 0.0), DQuat::from_xyzw(-0.5, -0.5, -0.5, 0.5))
+            .expect("a wall placement");
+        let wall_size = PanelNominalSize::new(mm(600), mm(400)).expect("a wall size");
+        let wall = project.add_panel(root, "Wall", wall_size, None, mm(18), wall_at).expect("a wall");
+        project.set_property(wall, SYSTEM_CUTAWAY, PropertyValue::bool(true)).expect("a saved cutaway wall");
+        let inside_at = Placement::new(DVec3::new(300.0, 200.0, 300.0), DQuat::IDENTITY).expect("inside");
+        let camera = project.add_camera(root, "Camera", inside_at, CameraProjection::DEFAULT).expect("a camera");
+        project.set_active_camera(Some(camera)).expect("the render camera is inside");
+        let session = Session::with_directory(project, sample_catalog());
+        let mut cache = EvaluationCache::new();
+        let mut kernel = TruckKernel::new();
+
+        // The final render and headless evaluation keep the document's active camera eye.
+        let rendered = evaluate(&mut cache, &mut kernel, &session, &ViewFlags::default(), None).expect("the render");
+        assert!(!drawn_for(&rendered.frame, wall).is_empty(), "the camera inside the room keeps the wall");
+
+        // A viewport leaf outside the wall cuts it from its own eye, with the document untouched.
+        let mut decors = Decors::new();
+        let materials = FrameMaterials::new(session.materials(), None, &mut decors);
+        let outside_eye = DVec3::new(300.0, 900.0, 300.0);
+        let viewed =
+            evaluate_view_with(&mut cache, &mut kernel, &session, &ViewFlags::default(), None, outside_eye, materials)
+                .expect("the viewport frame");
+        assert!(drawn_for(&viewed.frame, wall).is_empty(), "the leaf outside the wall cuts it");
+        assert_eq!(session.project().revision(), session.project().revision());
+        let inside_eye = DVec3::new(300.0, 200.0, 300.0);
+        let mut decors = Decors::new();
+        let materials = FrameMaterials::new(session.materials(), None, &mut decors);
+        let viewed_inside =
+            evaluate_view_with(&mut cache, &mut kernel, &session, &ViewFlags::default(), None, inside_eye, materials)
+                .expect("the viewport frame inside");
+        assert!(!drawn_for(&viewed_inside.frame, wall).is_empty(), "a leaf inside the room keeps the wall");
+    }
+
     #[test]
     fn a_panels_texture_direction_turns_the_decor_uv_and_clearing_returns_to_the_record_default() {
         // U183: the frame UV follows a panel's three choices; the record's default direction stands

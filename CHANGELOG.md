@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- Every viewport leaf keeps its own camera: the camera card can make the active view look through an authored scene camera or pin it, navigating an unpinned view returns to its free camera, a pinned view shows a camera badge with a lock, and the scene's active camera is only the render camera, so ticking the render toggle no longer replaces every view; the viewport cutaway follows the view's eye while the final render follows the active camera, and the scene still stores only `active_camera` (U184, ADR 0313).
+
 - A scene can be geometry-checked before render: `z3l validate <scene>` (alias `z3l eval`) builds every panel, object and instance through the geometry kernel, reports each refused node id and sentence, exits nonzero on failure and writes nothing, with `--json` for a machine report; `z3l run` checks the result by default unless `--no-check`, `z3l render` fails instead of writing a blank picture when a visible node or its `--only` target cannot build, and `z3l inspect --geometry` carries the same checked and failures list (U190).
 
 - The panel card's end-profile rows explain a refused or banded edge before a radius is typed: a beveled edge says why and offers *Clear bevel* with no radius field, a banded edge says the profile trims its band and offers *Clear band*, an overlapping whole-contour or edge profile names its conflict, and radii over the panel thickness are refused with a sentence (U189).

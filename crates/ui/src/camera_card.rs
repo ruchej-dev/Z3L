@@ -50,6 +50,32 @@ pub(crate) struct CameraCard {
     error: Option<String>,
 }
 
+/// The active view's camera state, read by the camera card (U184).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ViewCameraState {
+    /// The authored camera the active view looks through, or `None` in free view.
+    pub camera: Option<Id>,
+    /// Whether navigation keeps that camera (a pinned view).
+    pub pinned: bool,
+}
+
+/// What the camera card asks the shell to do to the active view's camera mode (U184).
+///
+/// This is view state, not a document command: applying it moves no revision and leaves no undo
+/// entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewCameraRequest {
+    /// Look through this authored camera; `pinned` locks navigation to it.
+    LookFrom {
+        /// The camera node to look through.
+        camera: Id,
+        /// Whether the view is pinned to that camera.
+        pinned: bool,
+    },
+    /// Return the active view to its own navigable camera.
+    Free,
+}
+
 /// The values being edited and the projection they were read from.
 ///
 /// The numbers are the field's own units — degrees and millimetres — because that is what a scrub
@@ -97,14 +123,20 @@ fn aim_point(world: Placement) -> [f64; 3] {
 }
 
 impl CameraCard {
-    /// Draws the camera card and dispatches accepted edits.
-    pub(crate) fn show(&mut self, ui: &mut Ui, session: &mut Session, camera_id: Id) {
+    /// Draws the camera card and dispatches accepted edits, answering a view-camera request.
+    pub(crate) fn show(
+        &mut self,
+        ui: &mut Ui,
+        session: &mut Session,
+        camera_id: Id,
+        view: ViewCameraState,
+    ) -> Option<ViewCameraRequest> {
         // One token per frame for the two projection fields: the edit that takes it is one undo entry.
         let fresh = session.edit_scope();
         let Some(camera) = session.project().camera(camera_id) else {
             self.draft = None;
             self.error = None;
-            return;
+            return None;
         };
         let world = session.project().world_placement(camera_id).unwrap_or(camera.placement());
         let project = (camera.projection(), camera.lens(), camera.size(), world);
@@ -112,9 +144,7 @@ impl CameraCard {
             self.error = None;
             self.draft = Some(Draft::new(camera_id, project.0, project.1, project.2, project.3));
         }
-        let Some(draft) = self.draft.as_mut() else {
-            return;
-        };
+        let draft = self.draft.as_mut()?;
 
         let lang = crate::language(ui.ctx());
         let mut switched = false;
@@ -388,6 +418,7 @@ impl CameraCard {
 
         let mut active = session.project().active_camera() == Some(camera_id);
         ui.separator();
+        let mut requested = None;
         section(ui, "camera.active", Message::SectionRenderView.text(lang), false, |ui| {
             if ui.checkbox(&mut active, Message::RenderFromCamera.text(lang)).changed() {
                 let request = SceneActiveCameraSet { camera: active.then_some(camera_id) };
@@ -396,7 +427,25 @@ impl CameraCard {
                 }
                 ui.ctx().request_repaint();
             }
+            let looking = view.camera == Some(camera_id);
+            ui.horizontal(|ui| {
+                let label = if looking { Message::ViewCameraFree } else { Message::ViewCameraLookFrom };
+                if ui.button(label.text(lang)).clicked() {
+                    requested = Some(if looking {
+                        ViewCameraRequest::Free
+                    } else {
+                        ViewCameraRequest::LookFrom { camera: camera_id, pinned: false }
+                    });
+                }
+                let mut pinned = looking && view.pinned;
+                let pin = ui.add_enabled(looking, egui::Checkbox::new(&mut pinned, Message::ViewCameraPin.text(lang)));
+                let pin = pin.on_hover_text(Message::ViewCameraPinHint.text(lang));
+                if pin.changed() && looking {
+                    requested = Some(ViewCameraRequest::LookFrom { camera: camera_id, pinned });
+                }
+            });
         });
+        requested
     }
 }
 
@@ -731,5 +780,95 @@ mod tests {
         set_active_camera(&mut session, SceneActiveCameraSet { camera: None }).expect("clear");
         assert_eq!(session.project().active_camera(), None);
         assert!(session.can_undo());
+    }
+
+    /// The centre of the accessibility node with `role` and label `label`.
+    fn role_center(output: &egui::FullOutput, role: egui::accesskit::Role, label: &str) -> Option<egui::Pos2> {
+        let update = output.platform_output.accesskit_update.as_ref()?;
+        update.nodes.iter().find_map(|(_, node)| {
+            if node.role() != role || node.label() != Some(label) {
+                return None;
+            }
+            let bounds = node.bounds()?;
+            Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
+        })
+    }
+
+    #[test]
+    fn the_card_asks_the_shell_to_look_through_and_pin_the_view_without_an_edit() {
+        use egui::{Event, Modifiers, PointerButton, RawInput, Rect, pos2, vec2};
+        fn frame(
+            ctx: &egui::Context,
+            session: &mut Session,
+            card: &mut CameraCard,
+            camera: Id,
+            screen: Rect,
+            view: ViewCameraState,
+            events: Vec<Event>,
+        ) -> (egui::FullOutput, Option<ViewCameraRequest>) {
+            let mut request = None;
+            let output = ctx.run_ui(RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                ui.set_width(300.0);
+                request = card.show(ui, session, camera, view);
+            });
+            (output, request)
+        }
+        let (mut session, camera) = camera_session();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        crate::theme::install(&ctx);
+        crate::set_language(&ctx, crate::Lang::En);
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(340.0, 1600.0));
+        let mut card = CameraCard::default();
+        let opened = crate::section::opening::card(&ctx, screen, |ui| {
+            ui.set_width(300.0);
+            let _ = card.show(ui, &mut session, camera, ViewCameraState::default());
+        });
+        opened.drop_without_applying_deltas();
+        let before = session.project().revision();
+
+        let (output, _) = frame(&ctx, &mut session, &mut card, camera, screen, ViewCameraState::default(), Vec::new());
+        let at = role_center(&output, egui::accesskit::Role::Button, Message::ViewCameraLookFrom.text(crate::Lang::En))
+            .expect("the card offers Look from this camera");
+        output.drop_without_applying_deltas();
+        let press = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut request = None;
+        for events in [vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)]] {
+            let (output, asked) =
+                frame(&ctx, &mut session, &mut card, camera, screen, ViewCameraState::default(), events);
+            if asked.is_some() {
+                request = asked;
+            }
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(request, Some(ViewCameraRequest::LookFrom { camera, pinned: false }));
+        assert_eq!(session.project().revision(), before, "looking from a camera writes no document field");
+
+        let view = ViewCameraState { camera: Some(camera), pinned: false };
+        let (output, _) = frame(&ctx, &mut session, &mut card, camera, screen, view, Vec::new());
+        let at = role_center(&output, egui::accesskit::Role::CheckBox, Message::ViewCameraPin.text(crate::Lang::En))
+            .expect("the card offers the pin");
+        output.drop_without_applying_deltas();
+        let press = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut request = None;
+        for events in [vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)]] {
+            let (output, asked) = frame(&ctx, &mut session, &mut card, camera, screen, view, events);
+            if asked.is_some() {
+                request = asked;
+            }
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(request, Some(ViewCameraRequest::LookFrom { camera, pinned: true }));
     }
 }

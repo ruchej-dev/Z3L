@@ -19,7 +19,7 @@ use std::collections::HashSet;
 use model::Id;
 
 use crate::box_tool::BoxDraft;
-use crate::camera_card::CameraCard;
+use crate::camera_card::{CameraCard, ViewCameraRequest, ViewCameraState};
 use crate::container_card::ContainerCard;
 use crate::contour_edit::ContourEdit;
 use crate::draw::{DrawDraft, DrawIntent};
@@ -134,6 +134,11 @@ pub struct Editor {
     container_card: ContainerCard,
     object_card: ObjectCard,
     camera_card: CameraCard,
+    /// The active view's camera mode the camera card reads (U184); the shell sets it before the card
+    /// draws because the layout belongs to the tab's app state, not to this crate.
+    view_camera: ViewCameraState,
+    /// The view-camera change the camera card asked for, for the shell to apply (U184).
+    view_camera_request: Option<ViewCameraRequest>,
     instance_card: InstanceCard,
     drilling_card: crate::drilling_card::DrillingCard,
     light_card: LightCard,
@@ -181,5 +186,15 @@ impl Editor {
     /// frame after the menus have drawn (U152).
     pub fn take_orientation_request(&mut self) -> Option<crate::transform::Orientation> {
         self.orientation_request.take()
+    }
+
+    /// Tells the camera card which camera mode the active view holds this frame (U184).
+    pub fn set_view_camera(&mut self, camera: Option<Id>, pinned: bool) {
+        self.view_camera = ViewCameraState { camera, pinned };
+    }
+
+    /// Takes the view-camera change the camera card asked for, leaving none behind (U184).
+    pub fn take_view_camera_request(&mut self) -> Option<ViewCameraRequest> {
+        self.view_camera_request.take()
     }
 }

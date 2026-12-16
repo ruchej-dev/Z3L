@@ -139,6 +139,7 @@ impl Editor {
         panel: egui::Rect,
     ) -> ToolOutcome {
         let mut outcome = ToolOutcome::default();
+        self.view_camera_request = None;
         if let Some(view) = tool
             && !view.rows.is_empty()
         {
@@ -218,7 +219,9 @@ impl Editor {
             // placement's own switch, and edits neither the record nor the model (O39).
             self.instance_card.show(ui, session, primary);
         } else if session.project().camera(primary).is_some() {
-            self.camera_card.show(ui, session, primary);
+            if let Some(request) = self.camera_card.show(ui, session, primary, self.view_camera) {
+                self.view_camera_request = Some(request);
+            }
         } else if session.project().light(primary).is_some() {
             self.light_card.show(ui, session, primary);
         } else if session.project().is_container(primary) {

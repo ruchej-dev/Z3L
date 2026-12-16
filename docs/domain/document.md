@@ -162,11 +162,16 @@ without a sun keeps the built-in key light, and point lights add to that key. A 
 `XY`, emitting from one side along its local `-Z` with its intensity read as watts over that face.
 Four of them reach one frame, and the final render samples each by solid angle
 ([ADR 0247](../decisions/0247-a-rectangular-light-is-a-face-at-watts.md)); the viewport shades the
-room from the middle of the face, at the same power. While an active camera
-is set the viewport draws through it, and navigation and the projection toggle are disabled, because
-both would change a camera the document owns. Clearing the active camera returns the viewport to the
-built-in, navigable camera, whose projection the viewport toggles between perspective and
-orthographic ([ADR 0049](../decisions/0049-the-viewport-toggles-its-own-projection.md)).
+room from the middle of the face, at the same power. The document's active camera is the scene's **render** camera: the final render, the headless
+commands and the Render place's default read it. Each viewport leaf keeps its own camera mode — Free
+(its navigable camera), Authored (a temporary look through an authored scene camera) or Pinned
+(locked to that camera) — and the document active camera never replaces it. The camera card's *Look
+from this camera* / *Free view* and *Pin view* choose the active leaf's mode; navigating an unpinned
+authored view returns to Free, while a pinned view ignores navigation and the projection toggle.
+Choosing or leaving a view camera writes no field and moves no revision; the scene file stores only
+`active_camera`, never a per-view camera ([ADR 0313](../decisions/0313-every-view-keeps-its-own-camera.md)).
+The viewport's cutaway rule reads the active leaf's effective eye, while the final render and
+headless renders cut from the document active camera ([ADR 0049](../decisions/0049-the-viewport-toggles-its-own-projection.md)).
 
 The viewport picture — what the viewport draws — is saved as one PNG from the File menu's *Save
 viewport picture…* row and from `z3l viewport <scene> --out <path> [--size <w>x<h>]`: it is drawn

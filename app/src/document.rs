@@ -41,8 +41,8 @@ use text::Lang;
 use ui::settings::{Settings, ViewportSettings};
 use ui::{
     ContourGrip, DistanceFields, Distances, DrawDraft, Editor, FieldPlacement, GripValue, MeshElement, Message,
-    Orientation, PaletteContext, Pick, Side, ToolAction, ToolOutcome, ToolParam, ToolView, TransformMode, ViewFlags,
-    tool_card,
+    Orientation, PaletteContext, Pick, Side, ToolAction, ToolOutcome, ToolParam, ToolView, TransformMode,
+    ViewCameraRequest, ViewFlags, tool_card,
 };
 use units::Length;
 
@@ -78,7 +78,7 @@ use crate::vertex_gizmo;
 use crate::vertex_gizmo::{MeshVertexCommit, VertexGizmo, VertexPreview};
 use crate::view_cluster;
 use crate::view_cluster::{ClusterAction, ClusterView, NavigationMode, ViewCluster};
-use crate::view_layout::{Layout, LayoutKind, LeafId};
+use crate::view_layout::{CameraMode, Layout, LayoutKind, LeafId};
 use crate::void_gizmo::{self, VoidGizmo};
 use crate::{Shell, Transform, theme};
 
@@ -530,6 +530,10 @@ pub(crate) struct Document {
     /// rebuild watches the session's own counter, and a picture a shop replaced reaches the frame
     /// without a restart (Y8).
     scene_materials: u64,
+    /// The nodes carrying the saved cutaway flag, in tree order, refreshed with the frame (U184).
+    cutaway_nodes: Vec<Id>,
+    /// The cutaway nodes the current frame omits for the active view's eye (U184).
+    scene_cutaway_omitted: Vec<Id>,
     /// The decor pictures this tab decoded, one per material, so a board pays one decode and every
     /// panel cut from the same record shares the texels (Y8, Y7).
     decors: Decors,
@@ -887,7 +891,7 @@ impl Document {
         let display = Display::of(&settings.viewport, colors);
         layout.apply_frame_display(&mut scene);
         display.apply(&mut scene);
-        scene.camera = crate::scene_build::scene_camera(session.project(), layout.active_camera());
+        scene.camera = layout.active_effective_camera(session.project());
 
         let mut editor = Editor::new();
         // The fold and the pinned method of each tool are the ribbon state the workspace remembers; a
@@ -901,13 +905,17 @@ impl Document {
         let mut file = FileMenu::new();
         file.set_path(path);
 
-        Ok(Self {
+        let mut document = Self {
             scene_revision: session.project().revision(),
             scene_visibility: 0,
             scene_preview: session.preview_version(),
             scene_product: session.active_product(),
             scene_directory: session.directory_version(),
             scene_materials: session.materials_version(),
+            cutaway_nodes: cutaway_nodes(session.project()),
+            scene_cutaway_omitted: render_eye(session.project())
+                .map(|eye| cutaway_omitted(session.project(), &cutaway_nodes(session.project()), eye))
+                .unwrap_or_default(),
             decors,
             rebuild: Rebuild::default(),
             osd: osd::Meter::default(),
@@ -986,7 +994,13 @@ impl Document {
             render_open: false,
             #[cfg(test)]
             refreshes: 0,
-        })
+        };
+        // The prepared frame was evaluated with the document's active camera eye; when the free
+        // viewport's own eye cuts a wall differently, rebuild it once before the first frame (U184).
+        if document.cutaway_omitted_now() != document.scene_cutaway_omitted {
+            document.refresh()?;
+        }
+        Ok(document)
     }
 
     /// Installs the workshop's numbers the shell read at start (O2).
@@ -2180,7 +2194,12 @@ impl Document {
             let at = self.translate_gizmo.live_placement(node).or_else(|| self.rotate_gizmo.live_placement(node))?;
             Some((node, at))
         });
+        self.sync_view_camera_card();
         let reported = self.editor.show_card(ui, &mut self.session, tool.as_mut(), live, panel);
+        if let Some(request) = self.editor.take_view_camera_request() {
+            self.apply_view_camera_request(request);
+            ui.ctx().request_repaint();
+        }
         self.apply_tool_outcome(ui.ctx(), reported);
     }
 
@@ -2501,12 +2520,59 @@ impl Document {
         self.camera().projection()
     }
 
-    /// The camera the last drawn frame looked through.
-    ///
-    /// A camera or a light the document owns pins the view, so this is the authored camera in that
-    /// case and the active view's own otherwise.
+    /// The camera the last drawn frame looked through: the active view's effective camera (U184).
     pub(crate) fn camera(&self) -> Camera {
         self.scene.camera
+    }
+
+    /// The active view's effective camera in the document (U184).
+    fn active_view_camera(&self) -> Camera {
+        self.layout.active_effective_camera(self.session.project())
+    }
+
+    /// The camera a leaf draws with, falling back to the frame's camera when the leaf is gone (U184).
+    fn leaf_camera(&self, leaf: LeafId) -> Camera {
+        self.layout.leaf(leaf).map(|leaf| leaf.effective_camera(self.session.project())).unwrap_or(self.scene.camera)
+    }
+
+    /// Whether navigation may move `leaf`: a pinned view ignores it (U184).
+    fn navigation_allowed(&self, leaf: LeafId) -> bool {
+        self.layout.leaf(leaf).is_some_and(|leaf| !leaf.camera_mode().is_pinned())
+    }
+
+    /// The cutaway nodes omitted for the active view's present eye (U184).
+    fn cutaway_omitted_now(&self) -> Vec<Id> {
+        let eye = self.active_view_camera().eye();
+        cutaway_omitted(self.session.project(), &self.cutaway_nodes, eye)
+    }
+
+    /// Tells the camera card which view camera mode the active leaf holds (U184).
+    fn sync_view_camera_card(&mut self) {
+        match self.layout.active_camera_mode() {
+            CameraMode::Free => self.editor.set_view_camera(None, false),
+            CameraMode::Authored(id) => self.editor.set_view_camera(Some(id), false),
+            CameraMode::Pinned(id) => self.editor.set_view_camera(Some(id), true),
+        }
+    }
+
+    /// Applies a view-camera request from the camera card to the active leaf (U184).
+    ///
+    /// View state only: no document revision, no undo entry.
+    fn apply_view_camera_request(&mut self, request: ViewCameraRequest) {
+        let active = self.layout.active();
+        let mode = match request {
+            ViewCameraRequest::Free => CameraMode::Free,
+            ViewCameraRequest::LookFrom { camera, pinned } => {
+                if self.session.project().camera(camera).is_none() {
+                    return;
+                }
+                if pinned { CameraMode::Pinned(camera) } else { CameraMode::Authored(camera) }
+            }
+        };
+        if let Some(leaf) = self.layout.leaf_mut(active) {
+            leaf.set_camera_mode(mode);
+        }
+        self.scene.camera = self.active_view_camera();
     }
 
     /// Zooms the active view by `factor`, the way the wheel does: above one moves out.
@@ -2519,6 +2585,7 @@ impl Document {
         if let Some(leaf) = self.layout.leaf_mut(active) {
             leaf.zoom_about(factor, None);
         }
+        self.scene.camera = self.active_view_camera();
     }
 
     /// The scene rectangle the last drawn frame gave the split views, or `None` before the first
@@ -2577,6 +2644,7 @@ impl Document {
             || self.session.active_product() != self.scene_product
             || self.session.directory_version() != self.scene_directory
             || self.session.materials_version() != self.scene_materials
+            || self.cutaway_omitted_now() != self.scene_cutaway_omitted
     }
 
     /// Installs a newer snapshot of the workshop's directory in this tab's session.
@@ -2664,7 +2732,7 @@ impl Document {
             return;
         }
         self.fit_notice = Some(FitNotice { since: Instant::now(), message: Message::StatusFitted });
-        self.scene.camera = crate::scene_build::scene_camera(self.session.project(), self.layout.active_camera());
+        self.scene.camera = self.active_view_camera();
     }
 
     /// Whether a gesture or an armed tool is reading the scene right now.
@@ -2734,6 +2802,7 @@ impl Document {
             && product == self.scene_product
             && directory == self.scene_directory
             && materials == self.scene_materials
+            && self.cutaway_omitted_now() == self.scene_cutaway_omitted
         {
             return Ok(());
         }
@@ -2752,24 +2821,29 @@ impl Document {
         // The resolve is the session's: a new instance, a moved one or a reloaded directory is one
         // comparison here and a walk only when something moved (O13).
         self.session.resolve_instances();
+        self.layout.forget_missing_cameras(self.session.project());
+        let view_eye = self.active_view_camera().eye();
         let source: &dyn materials::PictureSource = self.session.materials();
         let materials_source =
             crate::scene_build::FrameMaterials::new(self.session.materials(), Some(source), &mut self.decors);
-        let evaluated = crate::scene_build::evaluate_with(
+        let evaluated = crate::scene_build::evaluate_view_with(
             &mut self.cache,
             &mut self.kernel,
             &self.session,
             self.editor.flags(),
             product,
+            view_eye,
             materials_source,
         )?;
         self.scene_bounds = evaluated.bounds;
         self.level_bounds = evaluated.levels;
         self.note_scene_failures(evaluated.failures);
+        self.cutaway_nodes = cutaway_nodes(self.session.project());
+        self.scene_cutaway_omitted = cutaway_omitted(self.session.project(), &self.cutaway_nodes, view_eye);
         let mut scene = evaluated.frame;
         self.layout.apply_frame_display(&mut scene);
         self.display.apply(&mut scene);
-        scene.camera = crate::scene_build::scene_camera(self.session.project(), self.layout.active_camera());
+        scene.camera = self.active_view_camera();
         self.scene = scene;
         // The drillings are not a body and the frame carries none of them, so their picture is built
         // here with everything else a rebuild derives: a bore's cylinder is the answer the panels'
@@ -5100,7 +5174,7 @@ impl Document {
             }
         };
         self.layout.active_leaf_mut().frame(fit);
-        self.scene.camera = crate::scene_build::scene_camera(self.session.project(), self.layout.active_camera());
+        self.scene.camera = self.active_view_camera();
     }
 
     /// Returns the active view to *Axonometric* without refitting the scene.
@@ -5109,7 +5183,7 @@ impl Document {
     /// not move and the view keeps its target, its distance and its projection (ADR 0049).
     pub(crate) fn home_view(&mut self) {
         self.layout.active_leaf_mut().home();
-        self.scene.camera = crate::scene_build::scene_camera(self.session.project(), self.layout.active_camera());
+        self.scene.camera = self.active_view_camera();
     }
 
     /// Zooms one view by a step of `points` about the point under the pointer, which keeps that
@@ -5121,6 +5195,9 @@ impl Document {
     /// share while the view holds the scene, a share of the gap once the view stands outside the
     /// scene's own frame, so a camera left far away comes back in a few notches (X120).
     fn zoom_about_pointer(&mut self, leaf: LeafId, viewport: egui::Rect, pointer: egui::Pos2, points: f64) {
+        if !self.navigation_allowed(leaf) {
+            return;
+        }
         let Some(camera) = self.layout.leaf(leaf).map(|leaf| leaf.camera()) else {
             return;
         };
@@ -5148,7 +5225,7 @@ impl Document {
     /// has: the fallback is the active view's own camera, so a preset never moves a view to a point
     /// nobody can see (X121).
     fn scene_fit(&self) -> Camera {
-        home_camera(self.scene_bounds).unwrap_or_else(|_| self.layout.active_camera())
+        home_camera(self.scene_bounds).unwrap_or_else(|_| self.active_view_camera())
     }
 
     /// Turns the active view to a standard preset, the way the corner widget and the view menu do.
@@ -5161,8 +5238,7 @@ impl Document {
     pub(crate) fn apply_view_preset(&mut self, preset: ui::display::OpeningView) {
         let fit = self.scene_fit();
         self.layout.active_leaf_mut().apply_preset(preset, fit);
-        let camera = self.layout.active_camera();
-        self.scene.camera = crate::scene_build::scene_camera(self.session.project(), camera);
+        self.scene.camera = self.active_view_camera();
     }
 
     /// Switches the active view's projection and refreshes the camera the viewport draws with.
@@ -5182,8 +5258,7 @@ impl Document {
                 self.fit_notice = Some(FitNotice { since: Instant::now(), message: Message::StatusRefitted });
             }
         }
-        let camera = self.layout.active_camera();
-        self.scene.camera = crate::scene_build::scene_camera(self.session.project(), camera);
+        self.scene.camera = self.active_view_camera();
     }
 
     pub(crate) fn viewport(
@@ -5321,12 +5396,11 @@ impl Document {
         let target_leaf = self.layout.active();
         let target_rect =
             regions.iter().find(|(leaf, _)| *leaf == target_leaf).map(|(_, rect)| *rect).unwrap_or(content);
-        let target_camera = self.layout.leaf(target_leaf).map(|leaf| leaf.camera()).unwrap_or_default();
+        let target_camera = self.leaf_camera(target_leaf);
         let pointer_over_active =
             pointer.is_some_and(|pointer| !chrome.covers(pointer) && target_rect.contains(pointer));
-        // The scene's camera is the one the active view draws with; an authored camera wins over
-        // both, exactly as it does for a single view (ADR 0049).
-        self.scene.camera = crate::scene_build::scene_camera(self.session.project(), target_camera);
+        // The scene's camera is the active view's effective camera (U184).
+        self.scene.camera = target_camera;
         let rect = target_rect;
         // The orientation widget belongs to the free corner of the view: below the ribbon band and
         // clear of both floating panels, mirrored to the left when the inspector leaves no room
@@ -5873,12 +5947,11 @@ impl Document {
             }
         };
 
-        // Looking through an authored camera pins the view: navigation would move a camera the
-        // document owns, and a command is the only way to edit document data. The gesture acts on
-        // the view under the pointer, so an orbit in one view leaves its neighbour alone.
-        let navigable = viewport_owns_view(self.session.project());
+        // A pinned view ignores navigation; an authored unpinned view leaves its camera view for its
+        // own camera on the first drag (U184). The gesture acts on the view under the pointer, so an
+        // orbit in one view leaves its neighbour alone.
+        let navigable = self.navigation_allowed(target_leaf) && interactive;
         let navigation_rect = target_rect;
-        let navigable = navigable && interactive;
         if navigable && response.hovered() && pointer_over_active && !dragging {
             let scroll = ui.input(|input| input.smooth_scroll_delta.y);
             if scroll != 0.0
@@ -5945,9 +6018,8 @@ impl Document {
         {
             leaf.pan_pixels(f64::from(drag.x), f64::from(drag.y), f64::from(navigation_rect.height()));
         }
-        // The composite camera follows the navigated view unless an authored camera wins.
-        let target_camera = self.layout.leaf(target_leaf).map(|leaf| leaf.camera()).unwrap_or(target_camera);
-        self.scene.camera = crate::scene_build::scene_camera(self.session.project(), target_camera);
+        // The composite camera follows the navigated view's effective camera (U184).
+        self.scene.camera = self.leaf_camera(target_leaf);
 
         let pointer_over_gizmo = response
             .interact_pointer_pos()
@@ -6232,6 +6304,7 @@ impl Document {
                 ui.painter().with_clip_rect(area).rect_filled(area, 0.0, ui.visuals().extreme_bg_color);
             }
         }
+        self.paint_view_camera_modes(ui, &regions);
         // The overlaid feedback is drawn per view, with that view's camera and rectangle, so a
         // camera glyph or a selection outline lands where its own pass drew the model. A piece in
         // hand takes its brackets with it: the overlay reads the drag's preview, as the renderer
@@ -6245,11 +6318,7 @@ impl Document {
         self.brackets.clear();
         for (leaf, view_rect) in &regions {
             let active = *leaf == self.layout.active();
-            let camera = self
-                .layout
-                .leaf(*leaf)
-                .map(|leaf| crate::scene_build::scene_camera(self.session.project(), leaf.camera()))
-                .unwrap_or(self.scene.camera);
+            let camera = self.leaf_camera(*leaf);
             // The brackets come first: they mark the level the next click works in, and a gizmo over
             // them is a handle of the object that level holds (U89).
             self.brackets.extend(open_frame::show(ui, *view_rect, camera, &open_boxes));
@@ -6383,7 +6452,7 @@ impl Document {
         }
         // The widget belongs to the view under the pointer, so clicking an axis snaps that view and
         // the readout names the camera it draws with.
-        if self.session.project().active_camera().is_none()
+        if !self.layout.active_camera_mode().is_pinned()
             && let Some(widget) = gizmo_rect
             && shell.cluster.widget_visible()
             && let Some(action) = self.gizmo.show(ui, widget, target_camera, settings.viewport.roll_step_degrees)
@@ -6402,8 +6471,7 @@ impl Document {
                     self.layout.active_leaf_mut().roll_by(degrees.radians_f64());
                 }
             }
-            let target_camera = self.layout.leaf(target_leaf).map(|leaf| leaf.camera()).unwrap_or(target_camera);
-            self.scene.camera = crate::scene_build::scene_camera(self.session.project(), target_camera);
+            self.scene.camera = self.leaf_camera(target_leaf);
         }
 
         // The on-screen display hangs below the corner widget, or in the corner itself while the
@@ -6421,7 +6489,7 @@ impl Document {
         // tool card follows the pointer rather than the bottom centre, so the cluster never moves for
         // it (ADR 0119).
         let view = ClusterView {
-            owns_view: viewport_owns_view(self.session.project()),
+            owns_view: !self.layout.active_camera_mode().is_pinned(),
             // The gesture the band in that row arms: window view state, so the shell holds it and
             // the cluster only reads it back (ADR 0113, U153).
             mode: shell.mode,
@@ -6610,7 +6678,49 @@ impl Document {
         // ones the document opened with: an unframed view among them follows the scene at once
         // instead of after the next rebuild (X119).
         self.fit_left_behind();
-        self.scene.camera = crate::scene_build::scene_camera(self.session.project(), self.layout.active_camera());
+        self.scene.camera = self.active_view_camera();
+    }
+
+    /// Paints a small camera chip on every view looking through an authored camera, and a lock
+    /// inside it when the view is pinned to that camera (U184).
+    ///
+    /// The chip is view chrome over the scene and takes no click: the camera card chooses and pins
+    /// the camera, and the picker beside the corner widget names it.
+    fn paint_view_camera_modes(&self, ui: &egui::Ui, regions: &[(LeafId, egui::Rect)]) {
+        for (leaf_id, view_rect) in regions {
+            let Some(leaf) = self.layout.leaf(*leaf_id) else { continue };
+            let mode = leaf.camera_mode();
+            if mode.is_free() {
+                continue;
+            }
+            let pinned = mode.is_pinned();
+            let width = if pinned { 38.0 } else { 24.0 };
+            let rect = egui::Rect::from_min_size(
+                egui::pos2(view_rect.center().x - width * 0.5, view_rect.top() + 8.0),
+                egui::vec2(width, 22.0),
+            );
+            let painter = ui.painter().with_clip_rect(*view_rect);
+            let fill = ui::theme::at_opacity(ui::theme::surface(ui), 85);
+            painter.rect_filled(rect, egui::CornerRadius::same(ui::theme::RADIUS), fill);
+            painter.rect_stroke(
+                rect,
+                egui::CornerRadius::same(ui::theme::RADIUS),
+                egui::Stroke::new(1.0, ui::theme::line(ui)),
+                egui::StrokeKind::Inside,
+            );
+            let icon_rect = egui::Rect::from_center_size(
+                egui::pos2(if pinned { rect.left() + 12.0 } else { rect.center().x }, rect.center().y),
+                egui::Vec2::splat(14.0),
+            );
+            ui::icons::draw_icon(ui, ui::icons::scene::CAMERA, icon_rect, 14.0, ui::theme::text(ui));
+            if pinned {
+                let lock_rect = egui::Rect::from_center_size(
+                    egui::pos2(rect.right() - 11.0, rect.center().y),
+                    egui::Vec2::splat(12.0),
+                );
+                ui::icons::draw_icon(ui, ui::icons::actions::LOCK, lock_rect, 12.0, ui::theme::text(ui));
+            }
+        }
     }
 
     /// Paints the dimension runs the frame measured, over the model they measure.
@@ -6811,11 +6921,8 @@ impl Document {
         settings: &Settings,
     ) -> bool {
         let view = ui::RibbonView {
-            perspective: matches!(
-                crate::scene_build::scene_camera(self.session.project(), self.layout.active_camera()).projection(),
-                Projection::Perspective { .. }
-            ),
-            owns_view: viewport_owns_view(self.session.project()),
+            perspective: matches!(self.active_view_camera().projection(), Projection::Perspective { .. }),
+            owns_view: !self.layout.active_camera_mode().is_pinned(),
             snaps: self.snaps(),
             snap_mode: self.snap_mode(),
             // The shadow switch is the active view's; its intensity is the workspace's and has no
@@ -6966,7 +7073,7 @@ impl Document {
             .iter()
             .filter_map(|(leaf, view_rect)| {
                 let leaf = self.layout.leaf(*leaf)?;
-                let camera = crate::scene_build::scene_camera(self.session.project(), leaf.camera());
+                let camera = leaf.effective_camera(self.session.project());
                 Some(ViewSpec {
                     camera,
                     region: view_region(area, *view_rect, points_per_pixel),
@@ -7276,12 +7383,21 @@ fn locked_command_refusal(editor: &Editor, project: &Project, id: &str, lang: La
     editor.locked_refusal(project, primary, lang)
 }
 
-/// Whether the viewport owns its view.
-///
-/// An authored camera stores its placement and projection in the document, so looking through one
-/// pins both navigation and the projection toggle; a command is the only way to change either.
-fn viewport_owns_view(project: &Project) -> bool {
-    project.active_camera().is_none()
+/// The eye the final render and the headless commands cut walls from: the document's active camera,
+/// or `None` while none is active (U175, U184).
+fn render_eye(project: &Project) -> Option<DVec3> {
+    let id = project.active_camera()?;
+    project.origin_world(id)
+}
+
+/// Every node carrying the saved cutaway flag, in tree order (U184).
+fn cutaway_nodes(project: &Project) -> Vec<Id> {
+    project.node_entries().into_iter().map(|entry| entry.id).filter(|id| project.cutaway(*id)).collect()
+}
+
+/// The cutaway nodes omitted from a view whose eye is `eye` (U184).
+fn cutaway_omitted(project: &Project, nodes: &[Id], eye: DVec3) -> Vec<Id> {
+    nodes.iter().copied().filter(|id| project.cutaway_omits(*id, eye)).collect()
 }
 
 /// Where the corner orientation widget draws this frame, or `None` while it is hidden.
@@ -8157,13 +8273,26 @@ mod tests {
     }
 
     #[test]
-    fn an_authored_camera_takes_the_view_out_of_the_viewport() {
+    fn an_authored_camera_is_the_render_camera_and_does_not_replace_a_views_free_camera() {
+        // U184: the scene's active camera is its render choice; a free view keeps its own camera and
+        // a view that looks through an authored camera does so by its own mode.
         let mut fixture = fixture();
-        assert!(viewport_owns_view(&fixture.project), "the built-in camera is view state");
-        fixture.project.set_active_camera(Some(fixture.camera)).expect("activate the camera");
-        assert!(!viewport_owns_view(&fixture.project), "an authored camera owns navigation and projection");
-        fixture.project.set_active_camera(None).expect("clear the camera");
-        assert!(viewport_owns_view(&fixture.project));
+        let view = Camera::default();
+        let mut layout = Layout::new(view, ui::display::OpeningView::Axonometric, ui::display::ShadingStyle::default());
+        assert_eq!(layout.active_camera_mode(), CameraMode::Free);
+        fixture.project.set_active_camera(Some(fixture.camera)).expect("activate the render camera");
+        assert_eq!(
+            layout.active_effective_camera(&fixture.project),
+            layout.active_leaf().camera(),
+            "a free view ignores the render camera"
+        );
+
+        layout.active_leaf_mut().set_camera_mode(CameraMode::Authored(fixture.camera));
+        let authored = crate::scene_build::camera_by_id(&fixture.project, fixture.camera).expect("camera");
+        assert_eq!(layout.active_effective_camera(&fixture.project), authored, "an authored mode looks through it");
+        assert!(!layout.active_camera_mode().is_pinned(), "an authored look-through is not pinned");
+        layout.active_leaf_mut().set_camera_mode(CameraMode::Pinned(fixture.camera));
+        assert!(layout.active_camera_mode().is_pinned(), "a pinned view locks navigation");
     }
 
     #[test]
@@ -8244,18 +8373,15 @@ mod tests {
     }
 
     #[test]
-    fn the_projection_button_follows_the_camera_the_viewport_draws_with() {
-        // The strip reads the frame camera, which is the authored camera when one is active and the
-        // viewport's own camera otherwise. Both paths must lead to the icon of the mode that is
-        // actually drawn, which is what ADR 0049 promises an authored camera.
+    fn the_projection_button_follows_the_camera_the_active_view_draws_with() {
         let mut fixture = fixture();
         let view = Camera::default();
+        let mut layout = Layout::new(view, ui::display::OpeningView::Axonometric, ui::display::ShadingStyle::default());
         assert_eq!(
-            projection_button(crate::scene_build::scene_camera(&fixture.project, view).projection()).0,
+            projection_button(layout.active_effective_camera(&fixture.project).projection()).0,
             icons::view::PERSPECTIVE,
-            "with no authored camera the viewport draws its own perspective view"
+            "a free view draws its own perspective view"
         );
-
         fixture.project.set_active_camera(Some(fixture.camera)).expect("activate the camera");
         fixture
             .project
@@ -8264,15 +8390,20 @@ mod tests {
                 CameraProjection::Orthographic { height: Length::from_millimetres(500).expect("height") },
             )
             .expect("set the projection");
+        assert_eq!(
+            projection_button(layout.active_effective_camera(&fixture.project).projection()).0,
+            icons::view::PERSPECTIVE,
+            "the render camera is not the view's camera"
+        );
 
-        let drawn = crate::scene_build::scene_camera(&fixture.project, view);
+        layout.active_leaf_mut().set_camera_mode(CameraMode::Authored(fixture.camera));
+        let drawn = layout.active_effective_camera(&fixture.project);
         assert!(matches!(drawn.projection(), Projection::Orthographic { .. }));
         assert_eq!(
             projection_button(drawn.projection()).0,
             icons::view::ORTHOGRAPHIC,
-            "an authored orthographic camera draws its own mode, not the viewport's"
+            "a view looking through the authored orthographic camera draws its mode"
         );
-        assert!(!viewport_owns_view(&fixture.project), "and the toggle stays disabled");
     }
 
     fn outline_viewport() -> egui::Rect {
@@ -8412,6 +8543,129 @@ mod tests {
             panic!("a locked node must refuse the gesture, got {request:?}");
         };
         assert!(sentence.contains("Shelf") && sentence.contains("locked"), "the sentence names it: {sentence}");
+    }
+
+    #[test]
+    fn two_views_keep_their_cameras_when_another_scene_camera_is_activated() {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let first =
+            project.add_camera(root, "First", Placement::IDENTITY, CameraProjection::DEFAULT).expect("first camera");
+        let second =
+            project.add_camera(root, "Second", Placement::IDENTITY, CameraProjection::DEFAULT).expect("second camera");
+        let third =
+            project.add_camera(root, "Third", Placement::IDENTITY, CameraProjection::DEFAULT).expect("third camera");
+        project.set_active_camera(Some(first)).expect("render camera");
+        let session = engine::Session::with_directory(project, testkit::sample_catalog());
+        let settings = Settings::default();
+        let shell = Shell::default();
+        let mut document =
+            Document::new(None, &settings, &shell, session, PreservedSections::new(), None).expect("a document");
+        document.set_layout(LayoutKind::TwoColumns);
+        let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let ids: Vec<LeafId> = document.layout.regions(area).into_iter().map(|(leaf, _)| leaf).collect();
+        let left = ids[0];
+        let right = ids[1];
+        document.layout.leaf_mut(left).expect("left leaf").set_camera_mode(CameraMode::Authored(second));
+        document.layout.leaf_mut(right).expect("right leaf").set_camera_mode(CameraMode::Pinned(third));
+        let project = document.session.project();
+        let left_before = document.layout.leaf(left).expect("left").effective_camera(project);
+        let right_before = document.layout.leaf(right).expect("right").effective_camera(project);
+
+        // Tick another scene camera as the render camera: it changes no view's camera.
+        let params = serde_json::to_value(engine::SceneActiveCameraSet { camera: Some(third) }).expect("params");
+        document.session.dispatch(engine::scene_cmds::SCENE_ACTIVE_CAMERA_SET_ID, &params).expect("activate third");
+        let project = document.session.project();
+        assert_eq!(project.active_camera(), Some(third), "the document render camera moved");
+        assert_eq!(document.layout.leaf(left).expect("left").effective_camera(project), left_before);
+        assert_eq!(document.layout.leaf(right).expect("right").effective_camera(project), right_before);
+        assert_eq!(document.layout.leaf(left).expect("left").camera_mode(), CameraMode::Authored(second));
+        assert_eq!(document.layout.leaf(right).expect("right").camera_mode(), CameraMode::Pinned(third));
+
+        // Leaving or choosing a view camera is view state and moves no document revision.
+        let revision = document.session.project().revision();
+        document.apply_view_camera_request(ViewCameraRequest::Free);
+        assert_eq!(document.session.project().revision(), revision, "leaving a view camera writes nothing");
+        assert!(document.layout.active_leaf().camera_mode().is_free());
+        document.apply_view_camera_request(ViewCameraRequest::LookFrom { camera: first, pinned: true });
+        assert_eq!(document.session.project().revision(), revision, "choosing a view camera writes nothing");
+        assert_eq!(document.layout.active_camera_mode(), CameraMode::Pinned(first));
+    }
+
+    #[test]
+    fn a_viewport_cutaway_uses_the_active_views_eye_while_the_render_uses_the_active_camera() {
+        use model::{PanelNominalSize, PropertyValue, SYSTEM_CUTAWAY};
+        let mut project = sample_project();
+        let root = project.root().id();
+        let wall_at = Placement::new(DVec3::new(0.0, 500.0, 0.0), DQuat::from_xyzw(-0.5, -0.5, -0.5, 0.5))
+            .expect("a wall placement");
+        let wall_size = PanelNominalSize::new(millimetres(600), millimetres(400)).expect("a wall size");
+        let wall = project.add_panel(root, "Wall", wall_size, None, millimetres(18), wall_at).expect("a wall");
+        project.set_property(wall, SYSTEM_CUTAWAY, PropertyValue::bool(true)).expect("a saved cutaway wall");
+        let inside = project
+            .add_camera(
+                root,
+                "Inside",
+                Placement::new(DVec3::new(300.0, 200.0, 300.0), DQuat::IDENTITY).expect("inside"),
+                CameraProjection::DEFAULT,
+            )
+            .expect("camera");
+        let outside = project
+            .add_camera(
+                root,
+                "Outside",
+                Placement::new(DVec3::new(300.0, 900.0, 300.0), DQuat::IDENTITY).expect("outside"),
+                CameraProjection::DEFAULT,
+            )
+            .expect("outside camera");
+        project.set_active_camera(Some(outside)).expect("the render camera is outside");
+        let session = engine::Session::with_directory(project, testkit::sample_catalog());
+        let settings = Settings::default();
+        let shell = Shell::default();
+        let mut document =
+            Document::new(None, &settings, &shell, session, PreservedSections::new(), None).expect("a document");
+        let inside_camera =
+            crate::scene_build::camera_by_id(document.session.project(), inside).expect("inside camera");
+        let outside_camera =
+            crate::scene_build::camera_by_id(document.session.project(), outside).expect("outside camera");
+        let active = document.layout.active();
+        document.layout.leaf_mut(active).expect("active").set_camera(inside_camera);
+        document.refresh().expect("the viewport reevaluates for its eye");
+        assert!(
+            document.frame().drawables().iter().any(|drawable| drawable.id == wall),
+            "a free view inside the room keeps the cutaway wall in its frame"
+        );
+
+        // The final render keeps the document's active camera and cuts the wall from that eye.
+        let scene = evaluate(&mut document.cache, &mut document.kernel, &document.session, &ViewFlags::default(), None)
+            .expect("the render frame");
+        assert!(
+            !scene.frame.drawables().iter().any(|drawable| drawable.id == wall),
+            "the active render camera outside the room cuts the wall"
+        );
+
+        document.layout.leaf_mut(active).expect("active").set_camera(outside_camera);
+        document.refresh().expect("the viewport reevaluates for the outside eye");
+        assert!(
+            !document.frame().drawables().iter().any(|drawable| drawable.id == wall),
+            "a free view outside also cuts the wall"
+        );
+    }
+
+    #[test]
+    fn the_scene_file_keeps_only_the_active_camera_and_no_view_state() {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let camera =
+            project.add_camera(root, "Camera", Placement::IDENTITY, CameraProjection::DEFAULT).expect("camera");
+        project.set_active_camera(Some(camera)).expect("active camera");
+        let value = serde_json::to_value(&project).expect("JSON");
+        let text = value.to_string();
+        assert!(value.get("active_camera").is_some());
+        assert!(!text.contains("camera_mode") && !text.contains("view_camera"), "no per-view state is saved");
+        let bytes = project::SceneFile::new(project).to_bytes().expect("scene bytes");
+        let loaded = project::SceneFile::parse(&bytes).expect("reads").into_document();
+        assert_eq!(loaded.active_camera(), Some(camera), "only the active render camera survives");
     }
 }
 
