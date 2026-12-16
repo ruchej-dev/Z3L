@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=904471e updated=2026-12-16
+STATE: milestone=M7 phase=T task=U177 state=doing base=904471e updated=2026-12-16
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -54,7 +54,7 @@ merge (P34, ADR 0285).
 
 ## Next
 
-Nothing is scheduled: 12 open tasks wait in `## Next`.
+U177 is next: A camera and a light can be aimed at a point and staged from presets
 
 ## Index
 
