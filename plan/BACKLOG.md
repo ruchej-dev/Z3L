@@ -181,22 +181,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    revision; the corner picker fits 640 pt and is reachable by keyboard; `cargo xtask ui-rules`
    and `cargo xtask ci` are green.
   `files: app/src/view_cluster.rs,app/src/view_layout.rs,crates/ui/src/view_flags.rs,app/src/document.rs,app/src/gizmo.rs`
-- `[ ]` **U189** The end-profile card explains each refused edge and offers a one-click clear of its edge band
-  Why: Owner, 2026-12-16: trying the 38 mm worktop edge 2 gave a cryptic `panel 687 cannot
-   profile edge 2: the edge is banded`, and other edges could not be assigned; the maker could
-   not tell why or what to do. The card currently rows every straight edge without showing
-   band/bevel conflicts or an action to clear the band.
-  Shape: Have the end-profile rows state their state visibly: a banded edge draws a sentence
-   that the profile will trim/clear the band (after X159) or offers Clear band + Set profile in
-   one action; a beveled/adjacent/contour edge says why in one short sentence before a number
-   is typed, with a link/button to the conflicting feature. Keep radius field and section
-   preview, show K3-like top/bottom radii if N39 has landed, and never show only a raw engine
-   error toast after a blind edit.
-  Done: Headless card test: a banded edge row shows the band reason and Clear band action, a
-   beveled/adjacent edge shows its reason and no enabled radius field that would be refused, a
-   free edge accepts a radius; messages exist in English and Russian; `cargo xtask ui-rules`
-   and `cargo xtask ci` are green.
-  `files: crates/ui/src/panel_card.rs,crates/text/src/messages.rs,crates/ui/src/panel_card.rs`
 - `[ ]` **U190** A scene can be geometry-checked before render, and run/render exit nonzero when a panel or node fails to build
   Why: During the kitchen session a profile passed dry-run and saved, yet its panel disappeared
    at render with exit code zero; `--only` could output a blank panel and mask the error;
@@ -354,6 +338,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: .pi/skills/visual-render-check/SKILL.md,.pi/skills/scene-clean-materialize/SKILL.md,AGENTS.md`
 
 ## Done
+
+- `[x]` **U189** The end-profile card explains each refused edge and offers a one-click clear of its edge band
+  Why: Owner, 2026-12-16: trying the 38 mm worktop edge 2 gave a cryptic `panel 687 cannot
+   profile edge 2: the edge is banded`, and other edges could not be assigned; the maker could
+   not tell why or what to do. The card currently rows every straight edge without showing
+   band/bevel conflicts or an action to clear the band.
+  Shape: Have the end-profile rows state their state visibly: a banded edge draws a sentence
+   that the profile will trim/clear the band (after X159) or offers Clear band + Set profile in
+   one action; a beveled/adjacent/contour edge says why in one short sentence before a number
+   is typed, with a link/button to the conflicting feature. Keep radius field and section
+   preview, show K3-like top/bottom radii if N39 has landed, and never show only a raw engine
+   error toast after a blind edit.
+  Done: Headless card test: a banded edge row shows the band reason and Clear band action, a
+   beveled/adjacent edge shows its reason and no enabled radius field that would be refused, a
+   free edge accepts a radius; messages exist in English and Russian; `cargo xtask ui-rules`
+   and `cargo xtask ci` are green.
+  `files: crates/ui/src/panel_card.rs,crates/text/src/messages.rs,crates/ui/src/panel_card.rs` — `a09e04e`
 
 - `[x]` **U187** The context menu and a shortcut find and reveal the selected node in the scene tree
   Why: Owner, 2026-12-16: a selected object cannot be found quickly in the tree; the context
