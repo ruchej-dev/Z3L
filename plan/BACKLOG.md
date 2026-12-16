@@ -48,6 +48,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
+- `[~]` **U174** Inspect names import leftovers and coplanar overlapping faces before they render as black noise
+  Why: In the U170 kitchen the old wall panels shared a face plane with cabinet backs and
+   rendered as black noise, and 2 837 tiny path and plane objects cluttered the tree; `inspect`
+   reported no finding for either and only `connection_stack` warnings existed.
+  Shape: Add inspected findings: `import_leftover` for a scene summary of closed paths, meshes
+   under 5 mm, flat fragments and empty containers, and `coplanar_faces` for two panels or wall
+   faces whose world planes agree within 0.05 mm and overlap by more than a stated area, naming
+   both nodes, the axis, the plane and the overlap. The findings are warnings, refuse no load,
+   share one threshold table, and reach `z3l inspect`, the MCP `inspect` tool and the assistant
+   findings panel from one rule function; no geometry is edited by the rule itself.
+  Done: Tests on a fixture with two overlapping wall panels at the same y, a clean pair of
+   touching shelves and a scene with path and micro-mesh objects: the overlapping pair is named
+   with both ids and the plane, clean contacts produce no finding, leftovers are counted once,
+   CLI and MCP answers match, and a clean fixture still passes with no finding; `cargo xtask
+   ci` is green.
+  `files: crates/engine/src/inspect.rs,crates/engine/src/diagnostics.rs,app/src/cli/inspect.rs,crates/mcp/src/tools.rs`
+
 ## Bugs
 
 ## Next
@@ -123,22 +140,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **U174** Inspect names import leftovers and coplanar overlapping faces before they render as black noise
-  Why: In the U170 kitchen the old wall panels shared a face plane with cabinet backs and
-   rendered as black noise, and 2 837 tiny path and plane objects cluttered the tree; `inspect`
-   reported no finding for either and only `connection_stack` warnings existed.
-  Shape: Add inspected findings: `import_leftover` for a scene summary of closed paths, meshes
-   under 5 mm, flat fragments and empty containers, and `coplanar_faces` for two panels or wall
-   faces whose world planes agree within 0.05 mm and overlap by more than a stated area, naming
-   both nodes, the axis, the plane and the overlap. The findings are warnings, refuse no load,
-   share one threshold table, and reach `z3l inspect`, the MCP `inspect` tool and the assistant
-   findings panel from one rule function; no geometry is edited by the rule itself.
-  Done: Tests on a fixture with two overlapping wall panels at the same y, a clean pair of
-   touching shelves and a scene with path and micro-mesh objects: the overlapping pair is named
-   with both ids and the plane, clean contacts produce no finding, leftovers are counted once,
-   CLI and MCP answers match, and a clean fixture still passes with no finding; `cargo xtask
-   ci` is green.
-  `files: crates/engine/src/inspect.rs,crates/engine/src/diagnostics.rs,app/src/cli/inspect.rs,crates/mcp/src/tools.rs`
 - `[ ]` **U175** A wall can be cut away from the camera and the cutaway is saved in the scene
   Why: U170 had to omit the camera-side walls from the kitchen because the editor's hidden flag
    is session state and does not travel in the scene file; a reopened scene with all four walls
