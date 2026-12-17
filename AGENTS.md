@@ -97,12 +97,17 @@ where a feature lives.
 
 Before changing anything under `crates/ui/` or the app chrome in `app/src`, read
 `.pi/skills/ui-design/SKILL.md`: it carries the procedure, the invariants and the review form. Its
-`references/checklist.md` is the rubric and `/ui-review` runs it over a diff. Two parts of that work
-have their own procedure: read `.pi/skills/place-capability/SKILL.md` when a command id or a place is
-added, renamed or removed — the inventory row, the places, the context, the key, the icon and the
-atoms it consumes — and `.pi/skills/design-operation/SKILL.md` when a gesture or a mode appears —
-the state machine, the preview, the typed number, the cancel, the one undo entry, the feedback
-budget and the cursor. Scene work has its own procedures: read
+`references/checklist.md` is the rubric and `/ui-review` runs it over a diff. The interface audit in
+`.pi/skills/ui-design/references/audit.md` is mandatory before and after adding or changing any
+panel, card, form, dialog, menu (a context-menu row above all), button, field or shortcut: the
+pre-flight audit goes in the task note before the first edit, the post-flight audit before the task
+is called done. A context menu carries only the actions the object under the pointer owns and an
+engineer expects there; a new form, button or menu row that was not audited is not finished. Two
+parts of that work have their own procedure: read `.pi/skills/place-capability/SKILL.md` when a
+command id or a place is added, renamed or removed — the inventory row, the places, the context,
+the key, the icon and the atoms it consumes — and `.pi/skills/design-operation/SKILL.md` when a
+gesture or a mode appears — the state machine, the preview, the typed number, the cancel, the one
+undo entry, the feedback budget and the cursor. Scene work has its own procedures: read
 `.pi/skills/render-photo-staging/SKILL.md` before staging or iterating a photographic render,
 `.pi/skills/headless-recipe-workflow/SKILL.md` before editing a scene through `z3l run` or any
 headless recipe, `.pi/skills/panel-geometry-feature/SKILL.md` before adding or changing a

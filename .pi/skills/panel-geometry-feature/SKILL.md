@@ -52,7 +52,8 @@ untouched until the answer arrives (AGENTS.md §8).
 6. **UI card** — `crates/ui/src/panel_card.rs` draws the rows and dispatches the command by id;
    `crates/ui/src/inventory.rs` keeps the capability inventory. Read `.pi/skills/ui-design/SKILL.md`,
    `.pi/skills/place-capability/SKILL.md` and (for a gesture or preview) `.pi/skills/design-operation/SKILL.md`
-   before editing.
+   before editing, and run the pre-flight and post-flight audit in
+   `.pi/skills/ui-design/references/audit.md` around the card change.
 7. **Wire, export, import, docs, tests** — scene wire and validation in model/project, the order
    package table when the field is a cut-list fact, the K3 operation parser when an import carries
    it, `docs/domain/panels.md`, an ADR in `docs/decisions/README.md` when the decision is not

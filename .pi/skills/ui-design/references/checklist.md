@@ -69,6 +69,42 @@ the same change.
 27. A row says one fact once: it does not repeat a value another row shows, it does not repeat the
     section's caption, and it is not drawn empty.
 
+## I. Forms and buttons
+
+28. A form reads in the order the work is done, one label column with fields aligned, groups under
+    one caption; a row does not repeat a fact or the caption.
+29. One primary commit and one cancel; Enter commits the field then the form, Escape cancels without
+    writing, the focus ring and Tab order follow the reading order.
+30. A dependent control is disabled with a reason or updates its linked value; the range, unit and
+    default are explicit and the clamped value is visible.
+31. A dimension is a typed number with its unit outside; a slider is never the only way to enter an
+    exact size.
+32. A button's label is the verb the person says, its icon matches the action, and one surface
+    carries one button per command.
+
+## J. Access, search and context
+
+33. The frequent action is ≤ 2 interactions from the current context and every command has a
+    keyboard or palette path; search is a rescue, never the only route.
+34. Every list that can grow has a search or filter: it matches what the maker types, reports the
+    count, says when nothing matches, keeps the selection visible, and Escape clears it first.
+35. A context menu carries only entries the subject under the pointer owns and an engineer expects
+    there: no document-wide or view-only command, no text entry, no batch-only action, no filler;
+    its exact set is asserted per subject kind in a test.
+36. A context menu groups related entries in workflow order, puts destructive entries last, and
+    every disabled entry carries the sentence that says why (ADR 0115).
+37. Empty space owns only what applies to empty space; a menu that needs scrolling is a finding.
+
+## K. CAD expectations
+
+38. The surface names the subject it acts on (selection, node under the pointer, armed tool, active
+    view); a multi-selection acts once and says it acts on all of them; nothing falls back silently
+    to another target.
+39. No wizard or modal hides the model to collect parameters; a long form folds or previews in
+    place, and the ribbon does not move.
+40. The pre-flight and post-flight audits in `references/audit.md` are answered in the task note
+    with the evidence, and the result was looked at in the worst case, not the fixture's value.
+
 ## Eyes only
 
 These cannot be decided from code, a rectangle or a test. Name the check that was used:
@@ -90,6 +126,8 @@ verdict: PASS | FAIL (n items)
 A1 PASS  crates/ui/src/…: the card's one primary action is Apply
 C10 FAIL …: the caret face is 8 x 8 pt, under 24
 C10 FAIL accepted → plan/debt.md "[ui] the caret face is 8 pt"
+audit: pre-flight in plan/notes/<ID>.md; post-flight PASS / FAIL lines
+menu: exact set asserted by node_actions.rs test `…`
 eyes: light theme not checked — needs an offscreen render or a live run
 ```
 

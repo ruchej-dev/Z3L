@@ -1,6 +1,6 @@
 ---
 name: ui-design
-description: "Design and review Z3L's interface: a panel, dialog, toolbar cell, ribbon, popover, tool card, palette, icon, colour, spacing, wording, cursor, drag or keyboard behaviour. Use before changing anything under crates/ui or the app chrome in app/src, and when judging whether a screen works for a furniture maker."
+description: "Design, audit and review Z3L's interface: a panel, card, form, dialog, toolbar cell, ribbon, popover, context menu, tool card, palette, icon, colour, spacing, wording, cursor, drag or keyboard behaviour. Use before and after adding or changing any panel, form, button, field, menu or shortcut under crates/ui or the app chrome in app/src, and when judging whether a screen works for a furniture maker."
 license: MIT
 compatibility: pi
 metadata:
@@ -49,6 +49,17 @@ procedure, and the brief names which one it needs:
 
 Each ends at a gate command; a change that needs none of them is a layout or a wording change.
 
+## Audit is part of the work, before and after
+
+This audit is not left to a review someone runs at the end. Before the first edit of any new panel,
+card, form, dialog, popup, button, field, ribbon cell, menu row (a context-menu row above all),
+palette row or shortcut, run the **pre-flight audit** in `references/audit.md`: inventory the
+existing controls, name the subject and context, write the engineer's access path, the control and
+form logic and the context-menu admission table. After the last edit, run the **post-flight audit**:
+the diff walk, the rubric with evidence, the worst case in every state, the context-menu exact set,
+the search check and the verification actually used. Both live in the task note; a UI change whose
+audits are not answered is not done. `/ui-review` runs the same form over a diff on demand.
+
 ## Sources of truth
 
 Read the row and only the row you need; never re-derive a rule that is already written.
@@ -91,6 +102,10 @@ fix the document in the same change (AGENTS §1, "if the hint is wrong, fix the 
   confirmed action commits it (ADR 0093).
 - Nothing is available only by hovering, and nothing destructive is confirmed by a dialog when undo
   would do.
+- A context menu is the grammar of the object under the pointer, not a menu of the program: only
+  subject-owned entries an engineer expects there, related rows in one section, destructive last,
+  disabled with a reason (ADR 0115, 0117). Filler, document-wide and view commands, inline text
+  entry and batch-only actions stay out; a menu that needs scrolling is a finding.
 
 ## The product in one screen
 
@@ -109,11 +124,13 @@ fix the document in the same change (AGENTS §1, "if the hint is wrong, fix the 
 
 ## Procedure
 
-1. **Brief in five lines** before any code: the screen and its owner, the person's goal, the one
-   primary action, the density (toolbar / inspector / transient), and what is removed. A surface
-   with two primary actions has not been briefed. A surface with states or modes adds their **row
-   inventory** before the first edit: which rows each state draws, which fact each row edits, and
-   which rows are the same on both sides — a mode is not two independent lists that happen to
+1. **Pre-flight audit and five-line brief** before any code: run `references/audit.md` — read the
+   inventory, name the subject and context, write the access path, the control and form logic and
+   the context-menu admission table. Then the brief: the screen and its owner, the person's goal,
+   the one primary action, the density (toolbar / inspector / transient), and what is removed. A
+   surface with two primary actions has not been briefed. A surface with states or modes adds its
+   **row inventory** before the first edit: which rows each state draws, which fact each row edits,
+   and which rows are the same on both sides — a mode is not two independent lists that happen to
    look alike.
 2. **Options**: two or three, each with its cost in code and in learned conventions. One option is
    not a design, three is a debate; write the trade-off in a line each.
@@ -124,7 +141,10 @@ fix the document in the same change (AGENTS §1, "if the hint is wrong, fix the 
    box keeps the old behaviour behind a setting, or the owner approves the break.
 5. **Implement through the tokens and the shared widgets**, not beside them. If a widget is missing,
    the shared one grows; the feature does not grow a private copy.
-6. **Verify**, then move on. The default check is headless; the eye check is named explicitly.
+6. **Post-flight audit and verify**, then move on. Walk the diff, answer `references/checklist.md`
+   line by line with evidence, check the worst case in every state and the exact context-menu set,
+   then verify: the default check is headless, the eye check is named explicitly. Both audits live
+   in the task note; a UI change without them is not done.
 
 ## Human factors
 
@@ -166,6 +186,8 @@ skill, or it will be wrong within a release and quietly outvote the code.
 
 ## References
 
+- `references/audit.md` — the mandatory pre-flight and post-flight audit, the CAD engineer's lens
+  and the verdict block.
 - `references/human-factors.md` — Fitts, Hick, feedback budgets, target sizes, contrast, motor rules.
 - `references/surfaces.md` — every surface, its file and its ADR; the place of a capability is the
   inventory in `crates/ui/src/inventory.rs`.
