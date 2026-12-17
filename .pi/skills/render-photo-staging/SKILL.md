@@ -85,7 +85,7 @@ and never assume a number is a length. The traps measured in the kitchen session
 | `camera.lens.set` `aperture`, `focus` | micrometres (`8000` = 8 mm radius, `3700000` = 3.7 m) |
 | `light.params.set` `size` | micrometres (`1700000` × `40000` = 1.7 m × 40 mm strip) |
 | `light.params.set` `intensity` | sun multiplier (dimensionless) or point/area watts |
-| `panel.edge_profile.set` `radius` | micrometres (`6000` = 6 mm) |
+| `panel.edge_profile.set` `top_radius`/`bottom_radius`, `offset`, `length` | micrometres (`6000` = 6 mm) |
 
 A camera translated with micrometres lands kilometres away and renders black; a target in
 millimetres aims at the floor near the origin. Aim and placement are different fields with
