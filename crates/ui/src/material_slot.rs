@@ -119,7 +119,7 @@ fn wears(current: Option<MaterialRef>, record: MaterialId) -> bool {
 ///
 /// The document names the number the library handed out (ADR 0245), so the conversion is the only
 /// place the two types meet inside the interface.
-fn record_of(library: &Catalog, reference: MaterialRef) -> Option<&materials::Material> {
+pub(crate) fn record_of(library: &Catalog, reference: MaterialRef) -> Option<&materials::Material> {
     library.get(MaterialId::new(reference.get())?)
 }
 

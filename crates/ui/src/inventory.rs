@@ -872,7 +872,7 @@ pub const ROWS: &[Row] = &[
     Row {
         id: "node.decor.set",
         label: Message::CmdSetDecor,
-        places: &[Place::Api],
+        places: &[Place::Card],
         applies: Applies::Context(ActsOn::Node),
         icon: None,
     },

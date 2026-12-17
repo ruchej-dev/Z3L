@@ -38,6 +38,7 @@ use units::{Degrees, Length};
 
 use crate::command::{dispatch as dispatch_command, json};
 use crate::contour_edit::{ContourEntry, ContourTarget};
+use crate::decor_mapping::{self, DecorEdit};
 use crate::form::labeled;
 use crate::machining::fasten::{self, FastenDraft};
 use crate::machining::{Group, MachiningAction, MachiningSection, diagnostic_machining};
@@ -623,6 +624,11 @@ enum Action {
         panel: Id,
         direction: Option<DecorDirection>,
     },
+    /// Stores or clears the node's own picture placement (Y17).
+    SetDecor {
+        panel: Id,
+        edit: DecorEdit,
+    },
     SetBand {
         panel: Id,
         edge: EdgeId,
@@ -996,6 +1002,16 @@ impl PanelCard {
                     actions.push(Action::SetSurface { panel: panel_id, material });
                 }
                 direction_field(ui, lang, panel_id, panel.decor_direction(), &mut actions);
+                let placed = decor_mapping::section(ui, session, panel_id, panel.decor(), fresh);
+                if let Some(scope) = placed.cancelled {
+                    actions.push(Action::CancelEdit(scope));
+                }
+                if let Some(error) = placed.error {
+                    errors.push(error);
+                }
+                if let Some(edit) = placed.edit {
+                    actions.push(Action::SetDecor { panel: panel_id, edit });
+                }
             }
             PanelCategory::Shape => {
                 contour_request = self.show_shape(ui, panel_id, panel, panel_entry, rules, &mut actions);
@@ -1846,6 +1862,7 @@ fn run_action(session: &mut Session, action: &Action) -> Result<(), String> {
             let params = json(&NodeDecorDirectionSet { node: *panel, direction: *direction })?;
             dispatch(session, NODE_DECOR_DIRECTION_SET_ID, &params)
         }
+        Action::SetDecor { panel, edit } => decor_mapping::run(session, *panel, *edit),
         Action::SetBand { panel, edge, material, included_in_size } => {
             let params = json(&PanelEdgeBandingSet {
                 panel: *panel,
@@ -4434,5 +4451,74 @@ mod tests {
         assert_eq!(session.project().revision().get(), revision.get() + 1, "one revision");
         session.undo().expect("one undo");
         assert_eq!(session.project().panel(panel).and_then(model::Panel::decor_direction), None);
+    }
+
+    /// A sample session whose render-material library holds one decorated board, worn by panel 2.
+    fn board_session() -> (Session, Id) {
+        use engine::NodeMaterialSet;
+        use materials::{Base, Catalog, Decor, DecorProjection, Library, Material, MaterialId};
+
+        let mm = |value: i64| Length::from_millimetres(value).expect("whole millimetres");
+        let decor = Decor::mapped(
+            "textures/oak.png",
+            mm(600),
+            mm(600),
+            [mm(-40), mm(15)],
+            materials::Turns::ALONG,
+            DecorProjection::Planar,
+        )
+        .expect("a decor");
+        let base = Base::new([0.6, 0.45, 0.25], Some(decor), 0.7, 0.0, 1.5, 0.0, [0.0; 3]).expect("a base");
+        let board = Material::of_base(MaterialId::new(1).expect("id"), "Oak", base).expect("a record");
+        let mut session = Session::new(testkit::sample_project())
+            .with_materials(Catalog::from(Library::new([board]).expect("a library")));
+        let panel = Id::new(2).expect("panel id");
+        let params =
+            json(&NodeMaterialSet { node: panel, material: MaterialRef::new(1), finish: None }).expect("parameters");
+        session.dispatch(NODE_MATERIAL_SET_ID, &params).expect("assign the board");
+        session.mark_saved();
+        (session, panel)
+    }
+
+    #[test]
+    fn the_material_category_draws_the_picture_placement_and_dispatches_node_decor_set() {
+        let (mut session, panel) = board_session();
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let texts = drawn_texts(&context, &mut session, panel);
+        assert!(texts.iter().any(|text| text == "Picture placement"), "{texts:?}");
+        assert!(texts.iter().any(|text| text == "The material record's numbers"), "{texts:?}");
+        assert!(texts.iter().any(|text| text.contains("600")), "the record's tile width: {texts:?}");
+        assert!(texts.iter().any(|text| text.contains("-40")), "the record's X offset: {texts:?}");
+
+        let mm = |value: i64| Length::from_millimetres(value).expect("whole millimetres");
+        let mapping = model::DecorMapping::new(mm(280), [mm(-12), mm(4)], model::Turns::ACROSS).expect("a mapping");
+        let before = session.project().revision();
+        run_action(&mut session, &Action::SetDecor { panel, edit: DecorEdit::Set { mapping, scope: None } })
+            .expect("the card dispatches node.decor.set");
+        assert_eq!(session.project().panel(panel).and_then(Panel::decor), Some(mapping));
+        assert_eq!(session.project().revision().get(), before.get() + 1, "one revision");
+        session.undo().expect("one undo");
+        assert_eq!(session.project().panel(panel).and_then(Panel::decor), None);
+
+        run_action(&mut session, &Action::SetDecor { panel, edit: DecorEdit::Set { mapping, scope: None } })
+            .expect("store the mapping again");
+        run_action(&mut session, &Action::SetDecor { panel, edit: DecorEdit::Clear }).expect("the clear row clears it");
+        assert_eq!(session.project().panel(panel).and_then(Panel::decor), None);
+        let texts = drawn_texts(&context, &mut session, panel);
+        assert!(texts.iter().any(|text| text == "The material record's numbers"), "{texts:?}");
+    }
+
+    #[test]
+    fn a_panel_whose_record_names_no_picture_draws_no_picture_placement() {
+        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let panel = Id::new(2).expect("panel id");
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let texts = drawn_texts(&context, &mut session, panel);
+        assert!(!texts.iter().any(|text| text == "Picture placement"), "{texts:?}");
+        assert!(!texts.iter().any(|text| text == "Tile width"), "{texts:?}");
     }
 }

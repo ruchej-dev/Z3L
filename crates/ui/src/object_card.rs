@@ -559,6 +559,24 @@ impl ObjectCard {
         {
             self.error = dispatch(session, NODE_MATERIAL_SET_ID, &params).err();
         }
+        let placed = crate::decor_mapping::section(
+            ui,
+            session,
+            object_id,
+            session.project().object(object_id).and_then(|object| object.decor()),
+            fresh,
+        );
+        if let Some(scope) = placed.cancelled {
+            session.cancel_edit(scope);
+        }
+        if let Some(error) = placed.error {
+            self.error = Some(error);
+        }
+        if let Some(edit) = placed.edit
+            && let Err(error) = crate::decor_mapping::run(session, object_id, edit)
+        {
+            self.error = Some(error);
+        }
         let (figure_result, figure_report) = self.figure_fields(ui, &summary, contour_editing, fresh);
         let (height_result, height_report) = self.height_field(ui, &summary, contour_editing, fresh);
         // The viewport owns the working copy while the mode is live; a number replacement or a
@@ -2053,5 +2071,124 @@ mod tests {
         assert_ne!(english, russian, "the same card draws different words");
         assert_eq!(english_revision, russian_revision, "a language switch moves no revision");
         assert_eq!(english_undo, russian_undo, "a language switch leaves the undo stack alone");
+    }
+
+    /// A sample session whose render-material library holds one decorated board, worn by `object`.
+    fn board_session(object: Id) -> Session {
+        use engine::NodeMaterialSet;
+        use materials::{Base, Catalog, Decor, DecorProjection, Library, Material, MaterialId};
+
+        let mm = |value: i64| Length::from_millimetres(value).expect("whole millimetres");
+        let decor = Decor::mapped(
+            "textures/oak.png",
+            mm(600),
+            mm(600),
+            [mm(-40), mm(15)],
+            materials::Turns::ALONG,
+            DecorProjection::Planar,
+        )
+        .expect("a decor");
+        let base = Base::new([0.6, 0.45, 0.25], Some(decor), 0.7, 0.0, 1.5, 0.0, [0.0; 3]).expect("a base");
+        let board = Material::of_base(MaterialId::new(1).expect("id"), "Oak", base).expect("a record");
+        let (project, _) = object_project();
+        let mut session =
+            Session::new(project).with_materials(Catalog::from(Library::new([board]).expect("a library")));
+        let params =
+            crate::command::json(&NodeMaterialSet { node: object, material: model::MaterialRef::new(1), finish: None })
+                .expect("parameters");
+        session.dispatch(engine::node_cmds::NODE_MATERIAL_SET_ID, &params).expect("assign the board");
+        session.mark_saved();
+        session
+    }
+
+    #[test]
+    fn the_object_card_draws_picture_placement_and_dispatches_node_decor_set() {
+        let (_, object) = object_project();
+        let mut session = board_session(object);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::install(&ctx);
+        crate::set_language(&ctx, Lang::En);
+        let mut card = ObjectCard::default();
+        let mut draw = |session: &mut Session, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 600.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_max_width(300.0);
+                    card.show(ui, session, object, None, false, true);
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let first = draw(&mut session, Vec::new());
+        let texts = drawn_text(&first.shapes);
+        assert!(texts.iter().any(|text| text == "Picture placement"), "{texts:?}");
+        assert!(texts.iter().any(|text| text == "The material record's numbers"), "{texts:?}");
+        assert!(texts.iter().any(|text| text.contains("600")), "{texts:?}");
+        let update = first.platform_output.accesskit_update.as_ref().expect("accessibility is on");
+        let at = update
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                if node.role() != egui::accesskit::Role::SpinButton {
+                    return None;
+                }
+                if (node.numeric_value()? - 600.0).abs() > 1.0e-6 {
+                    return None;
+                }
+                let bounds = node.bounds()?;
+                Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
+            })
+            .expect("the tile-width field shows the record's number");
+        let _ = draw(&mut session, vec![egui::Event::PointerMoved(at)]);
+        let _ = draw(
+            &mut session,
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let _ = draw(
+            &mut session,
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let _ = draw(&mut session, vec![egui::Event::Text("250".to_owned())]);
+        let before = session.project().revision();
+        let _ = draw(
+            &mut session,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let stored = session.project().object(object).and_then(|object| object.decor()).expect("a mapping");
+        assert_eq!(stored.scale(), Length::from_millimetres(250).expect("mm"), "the typed number landed");
+        assert_eq!(session.project().revision().get(), before.get() + 1, "one settled edit is one revision");
+        session.undo().expect("one undo");
+        assert_eq!(session.project().object(object).and_then(|object| object.decor()), None);
+    }
+
+    #[test]
+    fn an_object_whose_record_names_no_picture_draws_no_picture_placement() {
+        let (project, object) = object_project();
+        let mut session = Session::with_directory(project, sample_catalog());
+        let texts = drew_card(&mut session, object);
+        assert!(!drew(&texts, "Picture placement"), "{texts:?}");
+        assert!(!drew(&texts, "Tile width"), "{texts:?}");
     }
 }
