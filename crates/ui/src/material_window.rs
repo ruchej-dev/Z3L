@@ -21,8 +21,8 @@ use std::path::PathBuf;
 use egui::{Align2, Color32, Context, FontId, Id, Rect, Response, RichText, Sense, Stroke, StrokeKind, TextureHandle};
 use egui::{Ui, Window, pos2};
 use materials::{
-    Base, Catalog, Coat, Decor, DecorProjection, FibreAxis, LibraryKind, MAX_ABSORPTION, MAX_EMISSION_STRENGTH,
-    MAX_IOR, MAX_NORMAL_STRENGTH, Material, MaterialError, MaterialId, RoughnessPattern, Turns,
+    Base, Catalog, Coat, Decor, DecorDirection, DecorProjection, FibreAxis, LibraryKind, MAX_ABSORPTION,
+    MAX_EMISSION_STRENGTH, MAX_IOR, MAX_NORMAL_STRENGTH, Material, MaterialError, MaterialId, RoughnessPattern, Turns,
 };
 use text::{Lang, Message};
 use units::Length;
@@ -1040,6 +1040,9 @@ struct Editing {
     turns: u8,
     projection: DecorProjection,
     fibre: FibreAxis,
+    /// The record's default texture direction, kept through an edit though the window draws no
+    /// field for it yet, so an edit of another channel never erases it (X160).
+    direction: Option<DecorDirection>,
     normal_picture: String,
     normal_strength: f32,
     coat: bool,
@@ -1083,6 +1086,7 @@ impl Editing {
             turns: 0,
             projection: DecorProjection::Planar,
             fibre: FibreAxis::Width,
+            direction: None,
             normal_picture: String::new(),
             normal_strength: 1.0,
             coat: false,
@@ -1132,6 +1136,7 @@ impl Editing {
             turns: decor.map_or(0, |decor| decor.turns().get()),
             projection: decor.map_or(DecorProjection::Planar, Decor::projection),
             fibre: decor.map_or(FibreAxis::Width, Decor::fibre),
+            direction: decor.and_then(Decor::direction),
             normal_picture: normal.map_or_else(String::new, |normal| normal.picture().to_owned()),
             normal_strength: normal.map_or(1.0, |normal| normal.strength()),
             coat: coat.is_some(),
@@ -1157,7 +1162,12 @@ impl Editing {
                             .ok_or(MaterialError::Covers { covers: Length::ZERO })?,
                     ];
                     let turns = Turns::new(self.turns).ok_or(MaterialError::Turns { turns: self.turns })?;
-                    Some(Decor::mapped(picture, width, height, offset, turns, self.projection)?.with_fibre(self.fibre))
+                    let decor =
+                        Decor::mapped(picture, width, height, offset, turns, self.projection)?.with_fibre(self.fibre);
+                    Some(match self.direction {
+                        Some(direction) => decor.with_direction(direction),
+                        None => decor,
+                    })
                 }
                 _ => None,
             };
@@ -1341,7 +1351,8 @@ mod tests {
     fn a_record_reads_back_as_the_fields_it_was_made_of() {
         let decor = Decor::new("textures/oak.png", Length::from_millimetres(900).expect("a length"), Turns::ACROSS)
             .expect("a decor")
-            .with_fibre(FibreAxis::Height);
+            .with_fibre(FibreAxis::Height)
+            .with_direction(DecorDirection::AlongWidth);
         let base = Base::new([0.62, 0.42, 0.22], Some(decor), 0.7, 0.0, 1.9, 0.3, [0.5, 1.5, 2.5]).expect("a board");
         let coat = Coat::new(0.75, 70.0, 1.62).expect("a coat");
         let record = Material::new(id(7), "Oak", Some(base), Some(coat)).expect("a record");

@@ -202,7 +202,7 @@ fn scene_of(material: &Material, catalog: Option<&Catalog>) -> Result<SceneFrame
             materials::DecorProjection::Planar => DecorProjection::Planar,
             materials::DecorProjection::Box => DecorProjection::Box,
         };
-        Decor::sized(
+        let built = Decor::sized(
             DecorId::new(1)?,
             Arc::new(image),
             decor.width(),
@@ -211,7 +211,12 @@ fn scene_of(material: &Material, catalog: Option<&Catalog>) -> Result<SceneFrame
             Turns::new(decor.turns().get()),
             projection,
         )
-        .ok()
+        .ok()?;
+        let built = built.with_fibre(crate::scene_build::frame_fibre_of(decor.fibre()));
+        Some(match decor.direction() {
+            Some(direction) => built.with_direction(crate::scene_build::frame_direction_of(direction)),
+            None => built,
+        })
     });
     let normal = base.and_then(Base::normal_map).and_then(|normal| {
         let catalog = catalog?;
@@ -367,6 +372,32 @@ mod tests {
             image.pixels.iter().any(|pixel| pixel.r() > 20 || pixel.g() > 20 || pixel.b() > 20),
             "the material catches some light"
         );
+    }
+
+    #[test]
+    fn a_preview_decor_keeps_the_records_fibre_axis_and_direction() {
+        // X160: the preview draws the same decor the render does, fibre axis and default direction
+        // included, so a material window preview never disagrees with a frame.
+        let decor = materials::Decor::new(
+            "textures/oak.png",
+            units::Length::from_millimetres(600).expect("a size"),
+            materials::Turns::ALONG,
+        )
+        .expect("a decor")
+        .with_fibre(materials::FibreAxis::Height)
+        .with_direction(materials::DecorDirection::AlongWidth);
+        let base = Base::matte([0.6, 0.45, 0.25]).expect("a board").with_decor(Some(decor));
+        let material = Material::of_base(MaterialId::new(1).expect("an id"), "Oak", base).expect("a record");
+        let store = materials::Store::at(testkit::scratch_dir("material-preview-decor"));
+        store.write(&materials::Library::new([material.clone()]).expect("one record")).expect("the library file");
+        std::fs::create_dir_all(store.textures()).expect("the textures folder");
+        testkit::write_png(&store.textures().join("oak.png"), 1, 1, &[200, 150, 100, 255]).expect("a picture");
+        let catalog = materials::Catalog::open(Some(&store)).expect("the catalog opens");
+
+        let frame = scene_of(&material, Some(&catalog)).expect("the preview scene builds");
+        let decor = frame.drawables().iter().find_map(|drawable| drawable.decor.as_ref()).expect("a faced shape");
+        assert_eq!(decor.fibre(), scene::FibreAxis::Height);
+        assert_eq!(decor.direction(), Some(scene::DecorDirection::AlongWidth));
     }
 
     #[test]

@@ -319,7 +319,9 @@ The frame merges the two records into one `Surface` before the tracer sees it: t
 base channels and the finish supplies the coat, never a second drawable and never a second lobe, so
 30 veneers and 5 lacquers are 35 library records and 150 composed surfaces rather than 150 records.
 The scene stores the same two ids (`model::Appearance`): a part naming a base alone reaches the frame
-with no coat, and a library edit reaches every part that names it without a document revision.
+with the base record's own coat when that record carries one and with no coat otherwise; a named
+finish supplies the coat over the base in place of the base record's own. A library edit reaches
+every part that names it without a document revision.
 
 A finish named without a base is a refusal naming the finish: a coat has nothing to be seen through.
 A base that is itself a finish (a record with no base group) and a finish whose record carries no

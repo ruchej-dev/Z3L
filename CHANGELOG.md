@@ -658,6 +658,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- A material's coat edited in the material window now reaches the render like the preview: a base
+  record that carries its own coat keeps it when a node names that record alone, and the preview and
+  the window keep a record's decor fibre axis and default direction through an edit (X160).
+
 - An end profile on a 38 mm worktop is now a real smooth roundover instead of two straight chords:
   the profiled body is an analytic mesh with sixteen arc chords per edge, a banded edge takes the
   profile and has its band trimmed away in the same undo entry, and adjacent rectangle edges — the

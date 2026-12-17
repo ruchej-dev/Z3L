@@ -13,7 +13,9 @@ use crate::material::{Base, Coat, ComposeError, Material, MaterialError};
 /// One base group and its optional coat, both read from one library (O18).
 ///
 /// The frame turns this into its own surface once: the base's channels stay the base's and the
-/// finish's coat becomes the clear layer over them, never a second drawable (ADR 0243).
+/// finish's coat becomes the clear layer over them, never a second drawable (ADR 0243). A base
+/// named alone carries its own coat when its record has one, so a combined record draws the same
+/// coat the material window previews (X160).
 #[derive(Clone, Copy, Debug)]
 pub struct Composition<'a> {
     base: &'a Base,
@@ -26,7 +28,8 @@ impl<'a> Composition<'a> {
         self.base
     }
 
-    /// The finish laid over the base, when the appearance named one.
+    /// The clear layer over the base: the finish record's coat, or the base record's own when no
+    /// finish is named.
     pub const fn coat(&self) -> Option<Coat> {
         self.coat
     }
@@ -81,16 +84,17 @@ impl Library {
 
     /// One surface composed from a base record and an optional finish record (ADR 0243, O18).
     ///
-    /// The base supplies the base group only and the finish supplies the coat group only, so a part
-    /// that names a base alone reaches the frame with no coat and a veneer and a lacquer are two
-    /// records composed where the frame asks. A record that is only a coat cannot be a base, and a
-    /// record without a coat cannot be a finish; both are refused with the record named.
+    /// The base supplies the base group and the finish supplies the coat group, so a veneer and a
+    /// lacquer are two records composed where the frame asks. A base named alone supplies its own
+    /// coat when its record carries one (X160), and a bare base reaches the frame with no coat. A
+    /// record that is only a coat cannot be a base, and a record without a coat cannot be a finish;
+    /// both are refused with the record named.
     pub fn compose(&self, base: MaterialId, finish: Option<MaterialId>) -> Result<Composition<'_>, ComposeError> {
         let record = self.records.get(&base).ok_or(ComposeError::MissingBase { base })?;
         let base_group =
             record.base().ok_or_else(|| ComposeError::BaseIsFinish { base, name: record.name().to_owned() })?;
         let coat = match finish {
-            None => None,
+            None => record.coat().copied(),
             Some(finish) => {
                 let finish_record = self.records.get(&finish).ok_or(ComposeError::MissingFinish { finish })?;
                 let coat = finish_record
@@ -181,15 +185,17 @@ mod tests {
         let records = [
             Material::of_base(id(1), "Veneer oak", base.clone()).expect("a base"),
             Material::new(id(2), "Lacquer 90", None, Some(coat)).expect("a finish"),
-            // A record carrying both groups is still one record of the library; composed as a base
-            // alone it hands over its base group and no coat (O18).
+            Material::new(id(4), "Lacquer 50", None, Some(Coat::glossed(50.0).expect("a satin")))
+                .expect("a satin finish"),
+            // A record carrying both groups is still one record of the library, and its own coat is
+            // the coat of the surface it names (X160).
             Material::new(id(3), "Melamine", Some(base.clone()), Some(coat)).expect("a combined record"),
         ];
-        let library = Library::new(records).expect("three records");
+        let library = Library::new(records).expect("four records");
 
         let alone = library.compose(id(1), None).expect("a base alone");
         assert_eq!(alone.base().roughness(), 0.8);
-        assert_eq!(alone.coat(), None, "a base named alone reaches the frame with no coat");
+        assert_eq!(alone.coat(), None, "a bare base named alone reaches the frame with no coat");
 
         let composed = library.compose(id(1), Some(id(2))).expect("a veneer under a lacquer");
         assert_eq!(composed.base().colour(), [0.6, 0.45, 0.25]);
@@ -197,7 +203,15 @@ mod tests {
         assert_eq!((coat.weight(), coat.gloss()), (1.0, 90.0));
 
         let combined_alone = library.compose(id(3), None).expect("a combined record as a base");
-        assert_eq!(combined_alone.coat(), None, "its own coat is not the finish of a base named alone");
+        let own = combined_alone.coat().expect("a combined record keeps its own coat");
+        assert_eq!((own.weight(), own.gloss()), (1.0, 90.0));
+
+        let overridden = library.compose(id(3), Some(id(4))).expect("a finish over a combined record");
+        assert_eq!(
+            overridden.coat().map(|coat| coat.gloss()),
+            Some(50.0),
+            "a named finish is the coat over the base, replacing the base's own"
+        );
     }
 
     #[test]

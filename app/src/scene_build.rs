@@ -1495,7 +1495,7 @@ fn frame_direction(direction: model::DecorDirection) -> scene::DecorDirection {
 }
 
 /// The material record's fibre axis in the frame's own terms (U185).
-fn frame_fibre_of(fibre: materials::FibreAxis) -> scene::FibreAxis {
+pub(crate) fn frame_fibre_of(fibre: materials::FibreAxis) -> scene::FibreAxis {
     match fibre {
         materials::FibreAxis::Width => scene::FibreAxis::Width,
         materials::FibreAxis::Height => scene::FibreAxis::Height,
@@ -1503,7 +1503,7 @@ fn frame_fibre_of(fibre: materials::FibreAxis) -> scene::FibreAxis {
 }
 
 /// The same for the material library's direction type.
-fn frame_direction_of(direction: materials::DecorDirection) -> scene::DecorDirection {
+pub(crate) fn frame_direction_of(direction: materials::DecorDirection) -> scene::DecorDirection {
     match direction {
         materials::DecorDirection::AlongLength => scene::DecorDirection::AlongLength,
         materials::DecorDirection::AlongWidth => scene::DecorDirection::AlongWidth,
@@ -3472,6 +3472,25 @@ mod tests {
         let drawable = bare.frame.drawables.first().expect("the shelf draws");
         assert_eq!(drawable.surface.coat, scene::Coat::NONE, "a base named alone reaches the frame with no coat");
         assert_eq!(drawable.surface.roughness, 0.8, "and the base's own surface");
+    }
+
+    #[test]
+    fn a_combined_record_supplies_its_own_coat_when_named_alone() {
+        // X160: the window and `materials set --coat` write one record holding a base and its coat,
+        // and a node naming that record alone must reach the frame with the coat its preview shows.
+        let board = materials::Base::new([0.6, 0.45, 0.25], None, 0.8, 0.0, 1.5, 0.0, [0.0; 3]).expect("a board");
+        let coat = materials::Coat::glossed(80.0).expect("a lacquer");
+        let record = Material::new(MaterialId::new(1).expect("id"), "Lacquered oak", Some(board), Some(coat))
+            .expect("a combined record");
+        let store = Store::at(testkit::scratch_dir("scene-build-combined"));
+        let library = Library::new([record]).expect("one record");
+        store.write(&library).expect("the library file");
+
+        let scene = paint(&shelf_session(Some(material(1)), library), &store);
+        let drawable = scene.frame.drawables.first().expect("the shelf draws");
+        let painted = drawable.surface.coat;
+        assert_eq!(painted.weight, 1.0, "the record's own coat covers the board");
+        assert!((painted.alpha - 0.04).abs() < 1.0e-6, "80 % gloss is a twentieth of an alpha: {}", painted.alpha);
     }
 
     #[test]
