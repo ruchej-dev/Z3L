@@ -49,19 +49,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Now
 
 ## Bugs
-- `[ ]` **X161** a selected panel's edges take the selection ink and a screen-space outline, so a pick is visible
-  Why: Owner report, 2026-12-17: selecting a panel shows almost nothing — its form edges keep
-   the black ink and the screen-space selection outline paints line chains only, so only a
-   faint 35% orange tint marks the panel.
-  Shape: A picked drawable carries an explicit edge ink in the frame (the selection cyan, the
-   boolean base its rose) that the renderer builds its edge buffer in, and the shell keeps the
-   picked drawables' form edges of the uploaded frame and paints them with the same
-   screen-space stroke the picked chains already use (dark underlay, then the bright ink).
-  Done: Headless tests: picking a drawable sets its edge ink to the selection ink while an
-   unpicked frame is unchanged, the base keeps its own ink, and the projected world edges land
-   where the grid projects them; an offscreen picture of a picked panel was rendered and looked
-   at; cargo xtask ci is green.
-  `files: crates/scene/src/lib.rs,crates/render/src/lib.rs,app/src/document.rs`
 
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
@@ -118,6 +105,20 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/plan.rs,crates/import/src/k3,crates/model/src/naming.rs,app/src/document.rs`
 
 ## Done
+
+- `[x]` **X161** a selected panel's edges take the selection ink and a screen-space outline, so a pick is visible
+  Why: Owner report, 2026-12-17: selecting a panel shows almost nothing — its form edges keep
+   the black ink and the screen-space selection outline paints line chains only, so only a
+   faint 35% orange tint marks the panel.
+  Shape: A picked drawable carries an explicit edge ink in the frame (the selection cyan, the
+   boolean base its rose) that the renderer builds its edge buffer in, and the shell keeps the
+   picked drawables' form edges of the uploaded frame and paints them with the same
+   screen-space stroke the picked chains already use (dark underlay, then the bright ink).
+  Done: Headless tests: picking a drawable sets its edge ink to the selection ink while an
+   unpicked frame is unchanged, the base keeps its own ink, and the projected world edges land
+   where the grid projects them; an offscreen picture of a picked panel was rendered and looked
+   at; cargo xtask ci is green.
+  `files: crates/scene/src/lib.rs,crates/render/src/lib.rs,app/src/document.rs` — `084a260`
 
 - `[x]` **U195** the viewport anti-aliases its faces and lines with 4x multisampling
   Why: Hilo3D's raster antialiases its geometry; our viewport draws every frame at sample_count
