@@ -85,13 +85,17 @@ pub const SWEEP_KEYS: [&str; 5] = ["size", "samples", "studio", "exposure", "cam
 /// One function for the two halves a workshop expects to agree: the session carries the render
 /// library and the frame is built with the folder its pictures live in, so a panel that names a
 /// record arrives with that record's decor and finish instead of the placeholder tone (Y7, Y8, Y9).
-/// A folder that cannot be read is the report's line and an empty library, never a failed run.
+/// A folder that cannot be read is the report's line and an empty library, never a failed run. The
+/// scene's own records, when it carries any, stand in front of the workshop library in memory
+/// without touching the file on disk (U194).
 fn frame_of(
     document: model::Project,
     store: Option<&Store>,
+    overrides: Option<&materials::Library>,
 ) -> Result<(Session, crate::scene_build::EvaluatedScene, Option<String>), CliError> {
     let workshop = crate::materials_watch::open(store);
-    let session = super::recipe::bare_session_of(document)?.with_materials(workshop.library);
+    let library = super::material::catalog_with_scene(workshop.library, overrides);
+    let session = super::recipe::bare_session_of(document)?.with_materials(library);
     let mut cache = EvaluationCache::new();
     let mut kernel = TruckKernel::new();
     let mut decors = scene::decor::Decors::new();
@@ -116,7 +120,8 @@ struct Prepared {
 /// Reads the scene, evaluates its frame once and validates the selection every render shares.
 fn prepare(args: &RenderArgs, store: Option<&Store>) -> Result<Prepared, CliError> {
     let scene = SceneFile::read(&args.scene).map_err(CliError::Scene)?;
-    let (session, mut evaluated, refusal) = frame_of(scene.into_document(), store)?;
+    let overrides = super::material::scene_overrides(&scene, &args.scene)?;
+    let (session, mut evaluated, refusal) = frame_of(scene.into_document(), store, overrides.as_ref())?;
     let selection = engine::FrameSelection { only: args.only, hide: args.hide.clone() };
     selection.validate(session.project()).map_err(CliError::Render)?;
     crate::scene_build::filter_frame(session.project(), &mut evaluated.frame, &selection);
@@ -915,7 +920,7 @@ mod tests {
         let revision = project.revision();
 
         // The selectors work on the derived frame: only keeps the group's subtree, hide drops it.
-        let (_, mut filtered, _) = frame_of(project.clone(), None).expect("the scene evaluates");
+        let (_, mut filtered, _) = frame_of(project.clone(), None, None).expect("the scene evaluates");
         let only_selection = engine::FrameSelection { only: Some(wanted), hide: Vec::new() };
         crate::scene_build::filter_frame(&project, &mut filtered.frame, &only_selection);
         assert!(!filtered.frame.drawables.is_empty());
@@ -923,7 +928,7 @@ mod tests {
             filtered.frame.drawables.iter().all(|drawable| project.is_in_subtree(drawable.id, wanted)),
             "only keeps the isolated group and its descendants"
         );
-        let (_, mut hidden_frame, _) = frame_of(project.clone(), None).expect("the scene evaluates");
+        let (_, mut hidden_frame, _) = frame_of(project.clone(), None, None).expect("the scene evaluates");
         let hide_selection = engine::FrameSelection { only: None, hide: vec![wall] };
         crate::scene_build::filter_frame(&project, &mut hidden_frame.frame, &hide_selection);
         assert!(
@@ -1117,7 +1122,7 @@ mod tests {
         // panel that names a record of the workshop's library arrives faced with that record's picture
         // and finish, and not with the placeholder tone the shell starts from (Y7, Y8, Y9).
         let slot = model::MaterialRef::new(1).expect("a material");
-        let (_, evaluated, refusal) = frame_of(shelf(slot), Some(&folder("cli-render-decor"))).expect("a frame");
+        let (_, evaluated, refusal) = frame_of(shelf(slot), Some(&folder("cli-render-decor")), None).expect("a frame");
         assert!(refusal.is_none(), "the workshop's library was read: {refusal:?}");
         assert!(
             evaluated.frame.drawables.first().expect("the shelf draws").decor.is_some(),
@@ -1126,8 +1131,63 @@ mod tests {
 
         // A workspace with no workshop folder is the ordinary answer of a session that named nothing:
         // the frame is still one image, drawn in the tone every board was.
-        let (_, plain, _) = frame_of(shelf(slot), None).expect("a frame");
+        let (_, plain, _) = frame_of(shelf(slot), None, None).expect("a frame");
         assert!(plain.frame.drawables.first().expect("the shelf draws").decor.is_none());
+    }
+
+    #[test]
+    fn a_scene_material_override_reaches_the_frame_without_changing_the_workshop_file() {
+        // U194: a scene carries its own records in its `materials` section; the render stands them in
+        // front of the workshop library in memory, and the library file is byte for byte as it was.
+        let slot = model::MaterialRef::new(1).expect("a material");
+        let store = folder("cli-render-override");
+        let library_before = std::fs::read(store.library_path()).expect("the library reads");
+        let overridden = Material::of_base(
+            MaterialId::new(1).expect("a material"),
+            "Scene board",
+            Base::matte([1.0, 1.0, 1.0]).expect("a board").with_roughness(0.35).expect("a roughness"),
+        )
+        .expect("a record");
+        let value =
+            materials::records_to_value(&Library::new([overridden]).expect("one record")).expect("the section value");
+        let directory = testkit::scratch_dir("cli-render-override-scene");
+        let scene_path = directory.join("scene.z3l");
+        SceneFile::new(shelf(slot)).with_materials(value).write(&scene_path).expect("the scene writes");
+        let args = RenderArgs {
+            scene: scene_path,
+            out: directory.join("out.png"),
+            width: 64,
+            height: 48,
+            samples: 1,
+            exposure: 1.0,
+            studio: 30.0,
+            camera: super::super::CameraChoice::Fit,
+            no_denoise: true,
+            only: None,
+            hide: Vec::new(),
+            crop: None,
+            region: None,
+        };
+        let prepared = prepare(&args, Some(&store)).expect("the scene prepares");
+        let drawable = prepared.evaluated.frame.drawables.first().expect("the shelf draws");
+        assert!(
+            (drawable.surface.roughness - 0.35).abs() < 1e-6,
+            "the override reaches the frame: {}",
+            drawable.surface.roughness
+        );
+        assert_eq!(
+            std::fs::read(store.library_path()).expect("the library reads"),
+            library_before,
+            "the workshop file is untouched"
+        );
+        // Without the section the workshop's own roughness is what the frame wears.
+        let (_, workshop_frame, _) = frame_of(shelf(slot), Some(&store), None).expect("a frame");
+        let workshop_drawable = workshop_frame.frame.drawables.first().expect("the shelf draws");
+        assert!(
+            (workshop_drawable.surface.roughness - 0.6).abs() < 1e-6,
+            "the workshop record still wears its own roughness: {}",
+            workshop_drawable.surface.roughness
+        );
     }
 
     /// The studio still life the recipes carry, rendered by the real pipeline into one PNG a person
@@ -1142,7 +1202,7 @@ mod tests {
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("recipes").join("studio");
         let scene = project::SceneFile::read(&folder.join("studio-still-life.z3l")).expect("the still life reads");
         let store = Store::at(&folder);
-        let (session, evaluated, refusal) = frame_of(scene.into_document(), Some(&store)).expect("a frame");
+        let (session, evaluated, refusal) = frame_of(scene.into_document(), Some(&store), None).expect("a frame");
         assert!(refusal.is_none(), "the still life's library reads: {refusal:?}");
         let fallback = crate::scene_build::home_camera(evaluated.bounds).expect("a fitted view");
         let camera = crate::scene_build::scene_camera(session.project(), fallback);
@@ -1219,7 +1279,7 @@ mod tests {
         };
         // The crop plan is derived without a device, so the rectangle and its bounds are checked on
         // every machine; the picture comparison needs an adapter.
-        let (_, evaluated, _) = frame_of(project.clone(), None).expect("the scene evaluates");
+        let (_, evaluated, _) = frame_of(project.clone(), None, None).expect("the scene evaluates");
         let bounds = crate::scene_build::picture_bounds(&project, evaluated.bounds, &Default::default());
         let fallback = crate::scene_build::home_camera(bounds).expect("a fitted camera");
         let crop = CropRect { x: 64, y: 32, width: 96, height: 64 };
@@ -1276,7 +1336,7 @@ mod tests {
         }
         assert_eq!(crop_pixels, expected, "the crop is the full render's own pixels over that rectangle");
         let (region_w, region_h, region_pixels) = decode_rgba(&region_args.out);
-        let (_, evaluated, _) = frame_of(project.clone(), None).expect("the scene evaluates");
+        let (_, evaluated, _) = frame_of(project.clone(), None, None).expect("the scene evaluates");
         let bounds = crate::scene_build::picture_bounds(&project, evaluated.bounds, &Default::default());
         let fallback = crate::scene_build::home_camera(bounds).expect("a fitted camera");
         let region = region_rect(&project, wanted, fallback, 256, 192).expect("the region frames the group");

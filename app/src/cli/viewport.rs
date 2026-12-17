@@ -37,8 +37,10 @@ fn perform_with(
     state: &eframe::egui_wgpu::RenderState,
 ) -> Result<Vec<String>, CliError> {
     let scene = SceneFile::read(&args.scene).map_err(CliError::Scene)?;
+    let overrides = super::material::scene_overrides(&scene, &args.scene)?;
     let workshop = crate::materials_watch::open(store);
-    let session = super::recipe::bare_session_of(scene.into_document())?.with_materials(workshop.library);
+    let library = super::material::catalog_with_scene(workshop.library, overrides.as_ref());
+    let session = super::recipe::bare_session_of(scene.into_document())?.with_materials(library);
     let size = args.size.unwrap_or_else(|| crate::preview::picture_size(session.project()));
     crate::preview::write_picture(state, &session, size, &args.out).map_err(CliError::Viewport)?;
     let mut lines = Vec::new();

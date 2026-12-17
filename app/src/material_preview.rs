@@ -124,8 +124,9 @@ fn render(
     render_with(device, queue, material, catalog, WIDTH, HEIGHT, SAMPLES)
 }
 
-/// The same trace at an explicit size and sample count, so a test needs a tiny picture.
-fn render_with(
+/// The same trace at an explicit size and sample count, so a test needs a tiny picture, and so
+/// `z3l materials preview` draws the same scene the window draws (U194).
+pub(crate) fn render_with(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     material: &Material,

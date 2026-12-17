@@ -136,7 +136,12 @@ pub fn report(args: &QueryArgs) -> Result<String, CliError> {
         .ok_or_else(|| CliError::Usage("query needs a scene: `z3l query <scene.z3l> tree`".to_owned()))?;
     let file = path.file_name().map(|name| name.to_string_lossy().into_owned());
     let scene = SceneFile::read(path).map_err(CliError::Scene)?;
-    let session = super::recipe::session_of(scene.into_document())?;
+    let overrides = super::material::scene_overrides(&scene, path)?;
+    let mut session = super::recipe::session_of(scene.into_document())?;
+    if let Some(records) = overrides {
+        let catalog = session.materials().with_overrides(&records);
+        session = session.with_materials(std::sync::Arc::new(catalog));
+    }
     let query = query_of(args, session.project())?;
     let name = query.name();
     let mut rows = session.read(query).map_err(|error| CliError::Query(error.to_string()))?;
@@ -1074,6 +1079,32 @@ mod tests {
 
         // Nothing is written by the list.
         assert_eq!(std::fs::read(directory.join("library.json")).expect("the library file reads"), before_file);
+    }
+
+    #[test]
+    fn a_scene_material_override_is_listed_as_the_scene_library() {
+        // U194: the scene's own record stands in front of the libraries for that scene alone, and
+        // the query shows where the frame's record comes from.
+        let directory = scratch_dir("cli-query-scene-material");
+        let path = directory.join("scene.z3l");
+        let record = serde_json::json!({
+            "id": 1_000_001,
+            "name": "Scene gold",
+            "base": { "colour": [0.9, 0.8, 0.4], "metallic": 1.0 }
+        });
+        SceneFile::new(sample_project())
+            .with_materials(serde_json::json!([record]))
+            .write(&path)
+            .expect("the scene writes");
+        let scene = path.display().to_string();
+        let answer = report_of(&["query", &scene, "render_materials"]);
+        let rows = answer["rows"]["materials"].as_array().expect("one row per record");
+        let row = rows.iter().find(|row| row["id"] == 1_000_001).expect("the overridden record");
+        assert_eq!(row["name"], "Scene gold");
+        assert_eq!(row["library"], "scene");
+        assert_eq!(row["read_only"], true);
+        let gold = rows.iter().filter(|row| row["id"] == 1_000_001).count();
+        assert_eq!(gold, 1, "the override replaces the standard record instead of duplicating it");
     }
 
     #[test]

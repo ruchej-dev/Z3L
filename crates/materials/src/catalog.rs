@@ -45,6 +45,9 @@ pub const MAX_CONNECTIONS: usize = 64;
 /// The display name of the embedded standard library, before a language names it.
 pub const STANDARD_NAME: &str = "Standard";
 
+/// The display name of the scene's own material records (U194).
+pub const SCENE_NAME: &str = "Scene";
+
 /// One external library connected to the workspace.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -107,6 +110,8 @@ pub enum LibraryKind {
         /// The folder holding this library.
         path: PathBuf,
     },
+    /// The scene's own records, which stand in front of the libraries for that scene alone (U194).
+    Scene,
 }
 
 impl LibraryKind {
@@ -116,6 +121,7 @@ impl LibraryKind {
             Self::Standard => "standard",
             Self::Workspace => "workspace",
             Self::External { .. } => "external",
+            Self::Scene => "scene",
         }
     }
 }
@@ -327,6 +333,42 @@ impl Catalog {
         }
         self.merged = Library::from_map(merged);
         Ok(())
+    }
+
+    /// The same catalog with scene-local `records` standing in front of every library (U194).
+    ///
+    /// An override replaces the record with the same global id wherever it came from, and an id the
+    /// catalog does not hold is added beside the workspace's own. The override's decor is read from
+    /// the workshop folder, the folder every library path is relative to. Nothing on disk is written.
+    pub fn with_overrides(&self, records: &Library) -> Self {
+        let mut catalog = self.clone();
+        let store = catalog
+            .sources
+            .iter()
+            .find(|source| source.info.kind == LibraryKind::Workspace)
+            .map(|source| source.store.clone())
+            .unwrap_or(SourceStore::None);
+        let index = catalog.sources.len();
+        catalog.sources.push(Source {
+            info: LibraryInfo {
+                index,
+                name: SCENE_NAME.to_owned(),
+                kind: LibraryKind::Scene,
+                base: 0,
+                count: records.len(),
+            },
+            library: records.clone(),
+            store,
+        });
+        let mut merged: BTreeMap<MaterialId, Material> =
+            catalog.merged.records().map(|record| (record.id(), record.clone())).collect();
+        for record in records.records() {
+            let id = record.id();
+            merged.insert(id, record.clone());
+            catalog.lookup.insert(id, (index, id));
+        }
+        catalog.merged = Library::from_map(merged);
+        catalog
     }
 
     /// The record `id` names, or `None` when the catalog holds no such material.
@@ -719,6 +761,32 @@ mod tests {
         )
         .expect("write");
         assert!(workspace.read_connections().expect_err("one base twice").to_string().contains("id base"));
+    }
+
+    #[test]
+    fn a_scene_override_stands_in_front_of_the_workshop_record_and_writes_nothing() {
+        let workspace = Store::at(testkit::scratch_dir("catalog-overrides"));
+        let original = board(1, "Workshop oak");
+        workspace.write(&Library::new([original.clone()]).expect("one record")).expect("write");
+        let before = std::fs::read(workspace.library_path()).expect("the file reads");
+        let catalog = Catalog::open(Some(&workspace)).expect("opens");
+
+        let overridden = Material::of_base(
+            id(1),
+            "Scene oak",
+            Base::matte([0.5, 0.4, 0.3]).expect("a board").with_roughness(0.25).expect("a roughness"),
+        )
+        .expect("a record");
+        let with_scene = catalog.with_overrides(&Library::new([overridden]).expect("one record"));
+        let row = with_scene.get(id(1)).expect("the record is there");
+        assert_eq!(row.name(), "Scene oak");
+        assert_eq!(row.base().map(Base::roughness), Some(0.25));
+        let info = with_scene.source_of(id(1)).expect("the record has a source");
+        assert_eq!(info.kind().word(), "scene");
+        assert!(!info.editable(), "a scene override is not edited in the workshop library");
+        assert_eq!(with_scene.records().count(), catalog.records().count(), "no record is duplicated");
+        assert_eq!(std::fs::read(workspace.library_path()).expect("the file reads"), before, "nothing was written");
+        assert_eq!(catalog.get(id(1)).map(Material::name), Some("Workshop oak"), "the read catalog is unchanged");
     }
 
     #[test]

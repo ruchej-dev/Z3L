@@ -23,6 +23,7 @@
 mod commands;
 mod guide;
 mod inspect;
+mod material;
 mod query;
 mod recipe;
 mod render;
@@ -86,8 +87,12 @@ usage: z3l                 open the editor
        z3l query <scene.z3l> z3l://scene/tree|box|parts|diagnostics
        z3l scene info <scene.z3l> [--compact]
        z3l scene diff <a.z3l> <b.z3l> [--compact]
-       z3l materials [--library standard|workspace|external] [--name <text>] [--id <n>] [--short]
+       z3l materials [--library standard|workspace|external|scene] [--name <text>] [--id <n>] [--short]
        z3l materials --upgrade
+       z3l materials set <id> [--roughness <f>] [--coat <f>] [--finish <f>] [--fibre-axis width|height]
+                    [--colour r,g,b] [--metallic <f>] [--ior <f>] [--specular <f>] [--bump <f>]
+                    [--coat-ior <f>] [--coat-tint r,g,b] [--name <text>] [--dry-run]
+       z3l materials preview <id> --out <path> [--size <w>x<h>] [--samples <n>]
 
 export writes an order package from a saved scene without opening a window:
   --out <path>       the package directory for `bundle`, the package file for `single`
@@ -248,6 +253,34 @@ materials lists the workshop's render material library as one JSON object; it ne
                      keeping the old file beside it as a backup; an older file the current reader
                      still accepts is validated first, and a current, newer or unconvertible file
                      is refused with a sentence and written nowhere (ADR 0306)
+
+materials set edits one record of the workshop's own library and prints the record it wrote back:
+  --roughness <f>    the base's microfacet roughness, 0 to 1
+  --colour r,g,b     the base's linear RGB albedo, 0 to 1 per channel
+  --metallic <f>     the base's metallic level, 0 to 1
+  --ior <f>          the base's index of refraction, 1 to 4
+  --specular <f>     the base's dielectric specular level, 0 to 1
+  --bump <f>         the base's bump strength, 0 to 1
+  --coat <f>         the coat's weight, 0 to 1; a record without a coat gains one at full weight
+  --finish <f>       the coat's gloss in percent, 0 to 100; a record without a coat gains one
+  --coat-ior <f>     the coat's own index of refraction, 1 to 4
+  --coat-tint r,g,b  the coat's linear RGB tint, 0 to 1 per channel
+  --fibre-axis width|height
+                     which axis of the decor picture the board's fibre runs along
+  --name <text>      a new name for the record
+  --dry-run          validate the edit and print the record it would write; write nothing
+  Before the new library is written atomically the old file is copied byte for byte into the first
+  free sibling library.json.bak, library.json.2.bak and so on, and the backup is named in the
+  report. The embedded standard set and a connected external library are read-only: a record of
+  theirs is refused with the library or the file it belongs to and written nowhere. A value out of
+  range is refused with the field and the range it crossed.
+
+materials preview traces one record to a PNG with the material window's own preview scene:
+  --out <path>       where the PNG goes
+  --size <w>x<h>     the image size in pixels; 360x250 by default
+  --samples <n>      the samples per pixel; 12 by default
+  The record may come from any library the workspace reads: standard, workspace, external or the
+  scene's own overrides (U194).
 ";
 
 /// What one run of the program does.
@@ -315,6 +348,10 @@ pub enum Command {
     SceneDiff(SceneDiffArgs),
     /// List the workshop's render material library and exit (U178).
     Materials(MaterialsArgs),
+    /// Edit one record of the workshop's own render-material library (U194).
+    MaterialSet(MaterialSetArgs),
+    /// Trace one render material record to a PNG, with no window (U194).
+    MaterialPreview(MaterialPreviewArgs),
     /// Run the inspector's rules over a saved scene and print what they prove.
     Inspect(InspectArgs),
 }
@@ -412,6 +449,32 @@ pub struct MaterialsArgs {
     pub short: bool,
     /// Rewrite the workshop's own library file in the schema this build reads, keeping a backup.
     pub upgrade: bool,
+}
+
+/// One `materials set` request, already read from the line (U194).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaterialSetArgs {
+    /// The global id of the record to edit.
+    pub id: u32,
+    /// The channels the edit changes.
+    pub edit: materials::MaterialEdit,
+    /// Validate and print the record without writing the library.
+    pub dry_run: bool,
+}
+
+/// One `materials preview` request, already read from the line (U194).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaterialPreviewArgs {
+    /// The global id of the record to trace.
+    pub id: u32,
+    /// Where the PNG goes.
+    pub out: PathBuf,
+    /// The picture width in pixels.
+    pub width: u32,
+    /// The picture height in pixels.
+    pub height: u32,
+    /// The samples per pixel.
+    pub samples: u32,
 }
 
 /// One `inspect` request, already checked.
@@ -613,6 +676,8 @@ pub enum CliError {
     Geometry(String),
     /// A command report cannot be serialized (U193).
     Report(String),
+    /// A render material library or a material preview cannot be edited, read or traced (U194).
+    Material(String),
 }
 
 impl std::fmt::Display for CliError {
@@ -630,6 +695,7 @@ impl std::fmt::Display for CliError {
             Self::Mcp(message) => formatter.write_str(message),
             Self::Geometry(message) => formatter.write_str(message),
             Self::Report(message) => formatter.write_str(message),
+            Self::Material(message) => formatter.write_str(message),
         }
     }
 }
@@ -954,8 +1020,13 @@ fn value<'a>(words: &mut std::slice::Iter<'a, String>, flag: &str) -> Result<&'a
     words.next().map(String::as_str).ok_or_else(|| CliError::Usage(format!("`{flag}` needs a value")))
 }
 
-/// Reads the words after `materials`: optional library, name and id filters, and the short mode.
+/// Reads the words after `materials`: `set` and `preview` first, otherwise the list and upgrade flags.
 fn materials_args(args: &[String]) -> Result<Command, CliError> {
+    match args.first().map(String::as_str) {
+        Some("set") => return materials_set_args(&args[1..]),
+        Some("preview") => return materials_preview_args(&args[1..]),
+        _ => {}
+    }
     let mut request = MaterialsArgs::default();
     let mut words = args.iter();
     while let Some(word) = words.next() {
@@ -964,7 +1035,9 @@ fn materials_args(args: &[String]) -> Result<Command, CliError> {
             "--library" => {
                 let text = value(&mut words, "--library")?;
                 let library = MaterialLibrary::parse(text).ok_or_else(|| {
-                    CliError::Usage(format!("`{text}` is not a material library; name standard, workspace or external"))
+                    CliError::Usage(format!(
+                        "`{text}` is not a material library; name standard, workspace, external or scene"
+                    ))
                 })?;
                 request.library = Some(library);
             }
@@ -991,6 +1064,117 @@ fn materials_args(args: &[String]) -> Result<Command, CliError> {
         ));
     }
     Ok(Command::Materials(request))
+}
+
+/// One float a `materials set` flag names.
+fn set_number(words: &mut std::slice::Iter<'_, String>, flag: &str) -> Result<f32, CliError> {
+    let text = value(words, flag)?;
+    text.parse::<f32>().map_err(|_| CliError::Usage(format!("`{flag}` takes a number, and `{text}` is not one")))
+}
+
+/// Three comma-separated floats `r,g,b` one `materials set` flag names.
+fn set_colour(words: &mut std::slice::Iter<'_, String>, flag: &str) -> Result<[f32; 3], CliError> {
+    let text = value(words, flag)?;
+    let parts: Vec<&str> = text.split(',').map(str::trim).collect();
+    let numbers: Vec<f32> = parts.iter().filter_map(|part| part.parse::<f32>().ok()).collect();
+    if parts.len() != 3 || numbers.len() != 3 {
+        return Err(CliError::Usage(format!("`{flag}` takes three numbers r,g,b, and `{text}` is not three")));
+    }
+    Ok([numbers[0], numbers[1], numbers[2]])
+}
+
+/// Reads the words after `materials set`: one id and the channels to change (U194).
+fn materials_set_args(args: &[String]) -> Result<Command, CliError> {
+    let mut words = args.iter();
+    let first = words.next().ok_or_else(|| {
+        CliError::Usage("`materials set` needs a material id: `z3l materials set <id> --roughness 0.35`".to_owned())
+    })?;
+    if matches!(first.as_str(), "-h" | "--help") {
+        return Ok(Command::Help(USAGE));
+    }
+    let id = first
+        .parse::<u32>()
+        .map_err(|_| CliError::Usage(format!("`{first}` is not a material id; it is one whole number")))?;
+    let mut edit = materials::MaterialEdit::default();
+    let mut dry_run = false;
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "-h" | "--help" => return Ok(Command::Help(USAGE)),
+            "--dry-run" => dry_run = true,
+            "--name" => edit.name = Some(value(&mut words, "--name")?.to_owned()),
+            "--colour" => edit.colour = Some(set_colour(&mut words, "--colour")?),
+            "--roughness" => edit.roughness = Some(set_number(&mut words, "--roughness")?),
+            "--metallic" => edit.metallic = Some(set_number(&mut words, "--metallic")?),
+            "--ior" => edit.ior = Some(set_number(&mut words, "--ior")?),
+            "--specular" => edit.specular = Some(set_number(&mut words, "--specular")?),
+            "--bump" => edit.bump = Some(set_number(&mut words, "--bump")?),
+            "--coat" => edit.coat_weight = Some(set_number(&mut words, "--coat")?),
+            "--finish" => edit.coat_gloss = Some(set_number(&mut words, "--finish")?),
+            "--coat-ior" => edit.coat_ior = Some(set_number(&mut words, "--coat-ior")?),
+            "--coat-tint" => edit.coat_tint = Some(set_colour(&mut words, "--coat-tint")?),
+            "--fibre-axis" => {
+                let text = value(&mut words, "--fibre-axis")?;
+                edit.fibre_axis = Some(if text.eq_ignore_ascii_case("width") {
+                    materials::FibreAxis::Width
+                } else if text.eq_ignore_ascii_case("height") {
+                    materials::FibreAxis::Height
+                } else {
+                    return Err(CliError::Usage(format!("`{text}` is not a fibre axis; name `width` or `height`")));
+                });
+            }
+            other => {
+                return Err(CliError::Usage(format!(
+                    "`{other}` is not an option of `materials set`; run `z3l --help`"
+                )));
+            }
+        }
+    }
+    if edit.is_empty() {
+        return Err(CliError::Usage(
+            "`materials set` needs at least one channel: name `--roughness`, `--coat`, `--finish`, \
+             `--fibre-axis` or another channel"
+                .to_owned(),
+        ));
+    }
+    Ok(Command::MaterialSet(MaterialSetArgs { id, edit, dry_run }))
+}
+
+/// Reads the words after `materials preview`: one id, an output path, and optional size and samples.
+fn materials_preview_args(args: &[String]) -> Result<Command, CliError> {
+    let mut words = args.iter();
+    let first = words.next().ok_or_else(|| {
+        CliError::Usage("`materials preview` needs a material id: `z3l materials preview <id> --out <path>`".to_owned())
+    })?;
+    if matches!(first.as_str(), "-h" | "--help") {
+        return Ok(Command::Help(USAGE));
+    }
+    let id = first
+        .parse::<u32>()
+        .map_err(|_| CliError::Usage(format!("`{first}` is not a material id; it is one whole number")))?;
+    let mut out = None;
+    let (mut width, mut height) = material::PREVIEW_SIZE;
+    let mut samples = material::PREVIEW_SAMPLES;
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "-h" | "--help" => return Ok(Command::Help(USAGE)),
+            "--out" => out = Some(PathBuf::from(value(&mut words, "--out")?)),
+            "--size" => (width, height) = render::parse_size(value(&mut words, "--size")?)?,
+            "--samples" => {
+                let text = value(&mut words, "--samples")?;
+                samples = text
+                    .parse::<u32>()
+                    .map_err(|_| CliError::Usage(format!("`{text}` is not a sample count; it is one whole number")))?;
+            }
+            other => {
+                return Err(CliError::Usage(format!(
+                    "`{other}` is not an option of `materials preview`; run `z3l --help`"
+                )));
+            }
+        }
+    }
+    let out = out
+        .ok_or_else(|| CliError::Usage("`materials preview` needs `--out <path>` to know where to write".to_owned()))?;
+    Ok(Command::MaterialPreview(MaterialPreviewArgs { id, out, width, height, samples }))
 }
 
 /// Reads the words after `guide`: nothing but the help flag.
@@ -1506,6 +1690,14 @@ pub fn run(command: &Command) -> Option<i32> {
             Ok(report) => print_stdout(&(report + "\n")),
             Err(error) => fail(&error, EXIT_FAILED),
         }),
+        Command::MaterialSet(args) => Some(match material::set(args) {
+            Ok(report) => print_stdout(&(report + "\n")),
+            Err(error) => fail(&error, EXIT_FAILED),
+        }),
+        Command::MaterialPreview(args) => Some(match material::preview(args) {
+            Ok(report) => print_stdout(&(report + "\n")),
+            Err(error) => fail(&error, EXIT_FAILED),
+        }),
         Command::Inspect(args) => Some(match inspect::report(args) {
             Ok(report) => print_stdout(&(report + "\n")),
             Err(error) => fail(&error, EXIT_FAILED),
@@ -1950,6 +2142,69 @@ mod tests {
             (vec!["materials", "--bogus"], "not a materials option"),
         ] {
             let error = parse(&words(&line)).expect_err("the flag is refused");
+            assert!(error.to_string().contains(expected), "`{expected}` is missing from: {error}");
+        }
+    }
+
+    #[test]
+    fn materials_set_and_preview_read_their_ids_channels_and_output() {
+        let set = parse(&words(&[
+            "materials",
+            "set",
+            "7",
+            "--roughness",
+            "0.35",
+            "--coat",
+            "0.8",
+            "--finish",
+            "50",
+            "--fibre-axis",
+            "height",
+            "--colour",
+            "0.5,0.4,0.3",
+            "--dry-run",
+        ]))
+        .expect("the set line parses");
+        let Command::MaterialSet(args) = set else { panic!("the line names a material set") };
+        assert_eq!(args.id, 7);
+        assert!(args.dry_run);
+        assert_eq!(args.edit.roughness, Some(0.35));
+        assert_eq!(args.edit.coat_weight, Some(0.8));
+        assert_eq!(args.edit.coat_gloss, Some(50.0));
+        assert_eq!(args.edit.colour, Some([0.5, 0.4, 0.3]));
+        assert_eq!(args.edit.fibre_axis, Some(materials::FibreAxis::Height));
+
+        let preview =
+            parse(&words(&["materials", "preview", "7", "--out", "look.png", "--size", "120x90", "--samples", "4"]))
+                .expect("the preview line parses");
+        assert_eq!(
+            preview,
+            Command::MaterialPreview(MaterialPreviewArgs {
+                id: 7,
+                out: PathBuf::from("look.png"),
+                width: 120,
+                height: 90,
+                samples: 4,
+            })
+        );
+        let defaults =
+            parse(&words(&["materials", "preview", "7", "--out", "look.png"])).expect("the preview defaults parse");
+        let Command::MaterialPreview(defaults) = defaults else { panic!("the line names a material preview") };
+        assert_eq!((defaults.width, defaults.height), material::PREVIEW_SIZE);
+        assert_eq!(defaults.samples, material::PREVIEW_SAMPLES);
+        for (line, expected) in [
+            (vec!["materials", "set"], "needs a material id"),
+            (vec!["materials", "set", "7"], "at least one channel"),
+            (vec!["materials", "set", "many", "--roughness", "0.5"], "not a material id"),
+            (vec!["materials", "set", "7", "--roughness", "dark"], "takes a number"),
+            (vec!["materials", "set", "7", "--colour", "1,2"], "three numbers"),
+            (vec!["materials", "set", "7", "--fibre-axis", "diagonal"], "fibre axis"),
+            (vec!["materials", "set", "7", "--bogus"], "not an option of `materials set`"),
+            (vec!["materials", "preview", "7"], "needs `--out"),
+            (vec!["materials", "preview", "many", "--out", "x.png"], "not a material id"),
+            (vec!["materials", "preview", "7", "--out", "x.png", "--samples", "many"], "sample count"),
+        ] {
+            let error = parse(&words(&line)).expect_err("the line is refused");
             assert!(error.to_string().contains(expected), "`{expected}` is missing from: {error}");
         }
     }

@@ -533,6 +533,36 @@ impl Base {
         })
     }
 
+    /// The same base with another linear RGB albedo.
+    pub fn with_colour(mut self, colour: [f32; 3]) -> Result<Self, MaterialError> {
+        self.colour = channels("base colour", colour, 0.0, 1.0)?;
+        Ok(self)
+    }
+
+    /// The same base with another microfacet roughness, `0..=1` (U194).
+    pub fn with_roughness(mut self, roughness: f32) -> Result<Self, MaterialError> {
+        self.roughness = channel("base roughness", roughness, 0.0, 1.0)?;
+        Ok(self)
+    }
+
+    /// The same base with another metallic level, `0..=1` (U194).
+    pub fn with_metallic(mut self, metallic: f32) -> Result<Self, MaterialError> {
+        self.metallic = channel("base metallic", metallic, 0.0, 1.0)?;
+        Ok(self)
+    }
+
+    /// The same base with another index of refraction (U194).
+    pub fn with_ior(mut self, ior: f32) -> Result<Self, MaterialError> {
+        self.ior = channel("base ior", ior, 1.0, MAX_IOR)?;
+        Ok(self)
+    }
+
+    /// The same base faced with `decor`, or with none for the flat colour alone (U194).
+    pub fn with_decor(mut self, decor: Option<Decor>) -> Self {
+        self.decor = decor;
+        self
+    }
+
     /// The same base with its dielectric specular level, `0..=1`.
     pub fn with_specular(mut self, specular: f32) -> Result<Self, MaterialError> {
         self.specular = channel("base specular", specular, 0.0, 1.0)?;
@@ -695,6 +725,24 @@ impl Coat {
             ior: channel("coat ior", ior, 1.0, MAX_IOR)?,
             tint: [1.0; 3],
         })
+    }
+
+    /// The same coat with another weight, `0..=1` (U194).
+    pub fn with_weight(mut self, weight: f32) -> Result<Self, MaterialError> {
+        self.weight = channel("coat weight", weight, 0.0, 1.0)?;
+        Ok(self)
+    }
+
+    /// The same coat with another gloss in percent, `0..=100` (U194).
+    pub fn with_gloss(mut self, gloss: f32) -> Result<Self, MaterialError> {
+        self.gloss = channel("coat gloss", gloss, 0.0, 100.0)?;
+        Ok(self)
+    }
+
+    /// The same coat with another index of refraction (U194).
+    pub fn with_ior(mut self, ior: f32) -> Result<Self, MaterialError> {
+        self.ior = channel("coat ior", ior, 1.0, MAX_IOR)?;
+        Ok(self)
     }
 
     /// The same coat with its tint in linear RGB, `0..=1` per channel.

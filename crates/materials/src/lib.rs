@@ -42,6 +42,7 @@
 )]
 
 mod catalog;
+mod edit;
 mod id;
 mod library;
 mod material;
@@ -55,6 +56,7 @@ pub use catalog::{
     Catalog, Connection, FIRST_EXTERNAL_BASE, LIBRARIES_FILE, LIBRARIES_VERSION, LIBRARY_STRIDE, LibraryInfo,
     LibraryKind, MAX_CONNECTIONS, PictureSource, STANDARD_NAME, next_connection_base,
 };
+pub use edit::{EditError, MaterialEdit};
 pub use id::MaterialId;
 pub use library::{Composition, Library};
 pub use material::{
@@ -66,7 +68,9 @@ pub use picture::{MAX_PICTURE_SIDE, Picture, PictureError};
 pub use roughness::{MAX_NOISE_SCALE, MIN_NOISE_SCALE, RoughnessNoise, RoughnessPattern};
 pub use standard::{ROOM_CEILING, ROOM_FLOOR, ROOM_FRAME, ROOM_GLASS, ROOM_WALL};
 pub use store::{
-    ImportError, LIBRARY_FILE, LoadError, MAX_BACKUP_COPIES, MAX_PICTURE_COPIES, Revision, SaveError, Store,
+    Edited, ImportError, LIBRARY_FILE, LoadError, MAX_BACKUP_COPIES, MAX_PICTURE_COPIES, Revision, SaveError, Store,
     TEXTURES_DIR, UpgradeError, Upgraded,
 };
-pub use wire::LIBRARY_VERSION;
+pub use wire::{
+    LIBRARY_VERSION, RecordError, record_from_value, record_to_value, records_from_value, records_to_value,
+};

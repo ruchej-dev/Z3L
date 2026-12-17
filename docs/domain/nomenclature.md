@@ -344,6 +344,21 @@ channels and compact decor and roughness summaries. Optional filters select one 
 name substring without case or one global id; a library that cannot be read is reported as the
 sentence naming its file, never an empty list (U178).
 
+`z3l materials set <id>` edits one record of the workshop's own library from the line: roughness,
+colour, metallic, ior, specular, bump, coat weight and gloss (`--coat`, `--finish`), coat ior and
+tint, the decor's fibre axis and the name, each validated by the same ranges the material window
+uses. `--dry-run` validates and prints the record it would write; a write keeps the old
+`library.json` byte for byte in the first free sibling `library.json.bak`, `library.json.2.bak` and
+so on before the atomic write, and prints the record read back from disk. The embedded standard set
+and a connected external folder are read-only and are refused with the library or the file they
+belong to. `z3l materials preview <id> --out <path>` traces one record to a PNG with the material
+window's own preview scene (U194).
+
+A scene may carry its own material records in its envelope's `materials` section, written by a
+recipe's `{"material": {…}}` line; a render and a viewport stand them in front of the workshop
+library in memory and the `render_materials` question lists them with the origin `scene`. The
+workshop's file is never touched by a scene override (U194).
+
 A workshop `library.json` declaring another schema is refused with its file and both schema numbers;
 when it declares an older schema the current reader still accepts (schema 2 → 3 added one optional
 field, schema 4 the optional decor direction and schema 5 the decor fibre axis), the refusal also

@@ -1237,6 +1237,7 @@ messages! {
     MaterialsEmpty = ["The library holds no material yet.", "В библиотеке пока нет ни одного материала."],
     MaterialsLibraryStandard = ["Standard library", "Стандартная библиотека"],
     MaterialsLibraryWorkspace = ["Workspace library", "Библиотека рабочей области"],
+    MaterialsLibraryScene = ["Scene materials", "Материалы сцены"],
     MaterialsReadOnly = [
         "This library is read-only; copy the record to the workspace to change it.",
         "Эта библиотека только для чтения; скопируйте материал в рабочую область, чтобы изменить его."

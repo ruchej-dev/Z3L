@@ -22,31 +22,63 @@
 use std::path::Path;
 
 use engine::{BatchOptions, BatchReport, BatchStep, CommandError, CommandRegistry, ParamEcho, Session, StepOutcome};
+use materials::{Library, Material};
 use project::SceneFile;
 use serde_json::{Map, Value};
 
 use super::{CliError, RunArgs};
 
-/// One line of a recipe, already read and checked.
+/// One line of a recipe, already read and checked: a command to dispatch, or a scene-local material
+/// record that stands in front of the workshop library for this scene alone (U194).
 #[derive(Clone, Debug, PartialEq)]
-struct Step {
-    /// The line it came from, counting from one, so an error can name it.
-    line: usize,
-    /// The stable command id it dispatches.
-    command: String,
-    /// The parameters it hands that command; an empty object when the line omits them.
-    params: Value,
-    /// The name this line gives the node it creates, for a later line to refer to.
-    name: Option<String>,
+enum Step {
+    /// A command line dispatched into the one batch.
+    Command {
+        /// The line it came from, counting from one, so an error can name it.
+        line: usize,
+        /// The stable command id it dispatches.
+        command: String,
+        /// The parameters it hands that command; an empty object when the line omits them.
+        params: Value,
+        /// The name this line gives the node it creates, for a later line to refer to.
+        name: Option<String>,
+    },
+    /// A material record the scene carries as its own (U194).
+    Material {
+        /// The line it came from, counting from one.
+        line: usize,
+        /// The validated record, in the shape `library.json` writes.
+        record: Box<Material>,
+    },
 }
 
 impl Step {
-    /// The engine step this line dispatches into the batch.
-    fn batch(&self) -> BatchStep {
-        let step = BatchStep::new(self.command.clone(), self.params.clone());
-        match &self.name {
-            Some(name) => step.named(name.clone()),
-            None => step,
+    /// The line of the recipe file this step came from.
+    fn line(&self) -> usize {
+        match self {
+            Self::Command { line, .. } | Self::Material { line, .. } => *line,
+        }
+    }
+
+    /// The engine step this line dispatches into the batch, or `None` for a material record.
+    fn batch(&self) -> Option<BatchStep> {
+        match self {
+            Self::Command { command, params, name, .. } => {
+                let step = BatchStep::new(command.clone(), params.clone());
+                Some(match name {
+                    Some(name) => step.named(name.clone()),
+                    None => step,
+                })
+            }
+            Self::Material { .. } => None,
+        }
+    }
+
+    /// The command id of a command step, for a refusal sentence.
+    fn command(&self) -> Option<&str> {
+        match self {
+            Self::Command { command, .. } => Some(command),
+            Self::Material { .. } => None,
         }
     }
 }
@@ -56,10 +88,13 @@ impl Step {
 /// The scene is read once, the commands run as one batch, and the document is written once: to
 /// `--out` when the line names one, over the scene read otherwise. `--dry-run` plans the whole batch
 /// without changing the document, so a recipe can be checked against a real document before it
-/// changes a file.
+/// changes a file. A `{"material": {…}}` line adds the record to the scene's own `materials`
+/// section, which a render reads in front of the workshop library without editing it (U194).
 pub fn perform(args: &RunArgs) -> Result<Vec<String>, CliError> {
     let scene = SceneFile::read(&args.scene).map_err(CliError::Scene)?;
+    let settings = scene.settings();
     let extra = scene.extra().clone();
+    let existing_materials = scene.materials().cloned();
     let mut session = session_of(scene.into_document())?;
     open_product(&mut session, args.product)?;
     let steps = parse(&read(&args.commands)?)?;
@@ -70,11 +105,12 @@ pub fn perform(args: &RunArgs) -> Result<Vec<String>, CliError> {
         return Ok(vec![format!("{}: the recipe holds no step, so nothing was written", args.commands.display())]);
     }
     let echoes = preflight(&steps)?;
-    let batch: Vec<BatchStep> = steps.iter().map(Step::batch).collect();
+    let batch: Vec<BatchStep> = steps.iter().filter_map(Step::batch).collect();
     let report = session.batch(&batch, BatchOptions::ALL_OR_NOTHING.dry_run(args.dry_run));
     if let Some((number, error)) = report.refusal() {
         return Err(dispatch_error(&steps, number, error));
     }
+    let materials_value = recipe_materials(&steps, &existing_materials, &args.scene)?;
     let mut lines = performed(&steps, &report, &echoes, args.dry_run);
     let revision = session.project().revision().get();
     if args.check_geometry {
@@ -93,9 +129,45 @@ pub fn perform(args: &RunArgs) -> Result<Vec<String>, CliError> {
         return Ok(lines);
     }
     let target = args.out.as_deref().unwrap_or(args.scene.as_path());
-    SceneFile::new(session.project().clone()).with_extra(extra).write(target).map_err(CliError::Scene)?;
+    let mut file = SceneFile::new(session.project().clone()).with_settings(settings).with_extra(extra);
+    if let Some(value) = materials_value {
+        file = file.with_materials(value);
+    }
+    file.write(target).map_err(CliError::Scene)?;
     lines.push(format!("{} steps, revision {revision} -> {}", steps.len(), target.display()));
     Ok(lines)
+}
+
+/// The scene's material section after a recipe's material lines are folded in, or the section the
+/// scene already carried when the recipe names none (U194).
+fn recipe_materials(
+    steps: &[Step],
+    existing: &Option<Value>,
+    scene_path: &std::path::Path,
+) -> Result<Option<Value>, CliError> {
+    let records: Vec<&Material> = steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Material { record, .. } => Some(record.as_ref()),
+            Step::Command { .. } => None,
+        })
+        .collect();
+    if records.is_empty() {
+        return Ok(existing.clone());
+    }
+    let mut library = match existing {
+        Some(value) => materials::records_from_value(value).map_err(|error| {
+            CliError::Material(format!("{}: the scene's `materials` section is refused: {error}", scene_path.display()))
+        })?,
+        None => Library::default(),
+    };
+    for record in records {
+        library = library
+            .with_record(record.clone())
+            .map_err(|error| CliError::Recipe(format!("the recipe's material records are refused: {error}")))?;
+    }
+    let value = materials::records_to_value(&library).map_err(|error| CliError::Material(error.to_string()))?;
+    Ok(Some(value))
 }
 
 /// Opens the session a headless run works in: the document, the default catalogue, the workshop's
@@ -156,21 +228,25 @@ pub(super) fn open_product(session: &mut Session, product: Option<model::Id>) ->
 /// past the scene's physical bound before the batch runs.
 ///
 /// A unit refusal is a dispatch refusal, so it carries the line number and the command's own
-/// sentence; an unknown command is refused by the same preflight instead of a batch report.
+/// sentence; an unknown command is refused by the same preflight instead of a batch report. Material
+/// steps have no parameters to echo.
 fn preflight(steps: &[Step]) -> Result<Vec<ParamEcho>, CliError> {
     let registry = CommandRegistry::new();
     let mut echoes = Vec::with_capacity(steps.len());
     for step in steps {
-        let spec = registry.get(&step.command).ok_or_else(|| CliError::Dispatch {
-            line: step.line,
-            command: step.command.clone(),
-            error: CommandError::UnknownCommand { id: step.command.clone() },
+        let Step::Command { line, command, params, .. } = step else {
+            continue;
+        };
+        let spec = registry.get(command).ok_or_else(|| CliError::Dispatch {
+            line: *line,
+            command: command.clone(),
+            error: CommandError::UnknownCommand { id: command.clone() },
         })?;
-        let echo = spec.param_echo(&step.params);
+        let echo = spec.param_echo(params);
         if !echo.refusals.is_empty() {
             return Err(CliError::Dispatch {
-                line: step.line,
-                command: step.command.clone(),
+                line: *line,
+                command: command.clone(),
                 error: CommandError::InvalidParams { command: spec.id(), message: echo.refusals.join("; ") },
             });
         }
@@ -188,22 +264,37 @@ fn preflight(steps: &[Step]) -> Result<Vec<ParamEcho>, CliError> {
 /// with.
 fn performed(steps: &[Step], report: &BatchReport, echoes: &[ParamEcho], dry_run: bool) -> Vec<String> {
     let mut lines = Vec::new();
-    for (index, (step, source)) in report.steps().iter().zip(steps).enumerate() {
-        if dry_run && let Some(echo) = echoes.get(index) {
-            for line in &echo.lines {
-                lines.push(format!("{}: {} {}", source.line, source.command, line.text));
+    let mut index = 0usize;
+    for step in steps {
+        match step {
+            Step::Command { line, command, .. } => {
+                let source = report.steps().get(index);
+                let echo = echoes.get(index);
+                index += 1;
+                if dry_run && let Some(echo) = echo {
+                    for line_text in &echo.lines {
+                        lines.push(format!("{line}: {command} {}", line_text.text));
+                    }
+                    for warning in &echo.warnings {
+                        lines.push(format!("{line}: {command} warning: {warning}"));
+                    }
+                }
+                let Some(source) = source else {
+                    continue;
+                };
+                let StepOutcome::Ran(outcome) = source.outcome() else {
+                    continue;
+                };
+                lines.push(match outcome.created_id() {
+                    Some(id) => format!("{line}: {} created {id}", source.command()),
+                    None => format!("{line}: {} ok", source.command()),
+                });
             }
-            for warning in &echo.warnings {
-                lines.push(format!("{}: {} warning: {}", source.line, source.command, warning));
+            Step::Material { line, record } => {
+                let outcome = if dry_run { "would override" } else { "overrides" };
+                lines.push(format!("{line}: {} (`{}`) {outcome} the scene's record", record.id(), record.name()));
             }
         }
-        let StepOutcome::Ran(outcome) = step.outcome() else {
-            continue;
-        };
-        lines.push(match outcome.created_id() {
-            Some(id) => format!("{}: {} created {id}", source.line, step.command()),
-            None => format!("{}: {} ok", source.line, step.command()),
-        });
     }
     lines
 }
@@ -213,8 +304,13 @@ fn performed(steps: &[Step], report: &BatchReport, echoes: &[ParamEcho], dry_run
 /// A batch is one answer, so the run stops at the first refusal; the report is what says what the
 /// applied steps would have been, and the command line writes none of it.
 fn dispatch_error(steps: &[Step], number: usize, error: &engine::CommandError) -> CliError {
-    match steps.get(number.saturating_sub(1)) {
-        Some(step) => CliError::Dispatch { line: step.line, command: step.command.clone(), error: error.clone() },
+    let commands: Vec<&Step> = steps.iter().filter(|step| step.command().is_some()).collect();
+    match commands.get(number.saturating_sub(1)) {
+        Some(step) => CliError::Dispatch {
+            line: step.line(),
+            command: step.command().unwrap_or("").to_owned(),
+            error: error.clone(),
+        },
         None => CliError::Recipe(format!("step {number} refused: {error}")),
     }
 }
@@ -248,7 +344,22 @@ fn parse(text: &str) -> Result<Vec<Step>, CliError> {
 }
 
 /// Reads one step out of the object a line held.
+///
+/// A line naming `material` is a scene-local material record in the shape `library.json` writes
+/// (U194) and names nothing else; any other line is one command step with `command`, optional
+/// `params` and optional `as`, and any other key is refused rather than ignored, because a
+/// misspelt `param` would otherwise run the command with no parameters at all.
 fn step(number: usize, object: Map<String, Value>) -> Result<Step, CliError> {
+    if let Some(value) = object.get("material").cloned() {
+        if object.len() != 1 {
+            return Err(CliError::Recipe(format!(
+                "line {number}: a material step names only `material`, not other keys"
+            )));
+        }
+        let record = materials::record_from_value(value)
+            .map_err(|error| CliError::Recipe(format!("line {number}: the material record is refused: {error}")))?;
+        return Ok(Step::Material { line: number, record: Box::new(record) });
+    }
     for key in object.keys() {
         if key != "command" && key != "params" && key != "as" {
             return Err(CliError::Recipe(format!(
@@ -280,7 +391,7 @@ fn step(number: usize, object: Map<String, Value>) -> Result<Step, CliError> {
             return Err(CliError::Recipe(format!("line {number}: `as` is a step's name, not {}", kind(other))));
         }
     };
-    Ok(Step { line: number, command, params, name })
+    Ok(Step::Command { line: number, command, params, name })
 }
 
 /// What a JSON value is, for a sentence that says what was written instead.
@@ -422,7 +533,7 @@ mod tests {
         let mut session = session_of(scene.into_document()).expect("a session");
         open_product(&mut session, Some(product)).expect("the fixture holds its product");
         let steps = parse(&recipe(product)).expect("the recipe parses");
-        let batch: Vec<BatchStep> = steps.iter().map(Step::batch).collect();
+        let batch: Vec<BatchStep> = steps.iter().filter_map(Step::batch).collect();
         let report = session.batch(&batch, BatchOptions::ALL_OR_NOTHING);
         assert_eq!(report.effect(), engine::BatchEffect::Landed, "the whole recipe is one batch");
         assert_eq!(report.steps().len(), 3);
@@ -709,7 +820,7 @@ mod tests {
         let id = Id::new(1).expect("an id");
         let steps = parse(&format!("\n  \n{}\n", rename_line(id))).expect("one step");
         assert_eq!(steps.len(), 1);
-        assert_eq!(steps.first().map(|step| step.line), Some(3), "the step keeps the line it came from");
+        assert_eq!(steps.first().map(Step::line), Some(3), "the step keeps the line it came from");
         assert!(parse("").expect("an empty recipe parses").is_empty(), "an empty recipe holds no step");
     }
 
@@ -717,5 +828,108 @@ mod tests {
     fn a_run_without_a_recipe_names_the_missing_flag() {
         let error = crate::cli::parse(&words(&["run", "scene.z3l"])).expect_err("`--commands` is required");
         assert!(error.to_string().contains("--commands"), "{error}");
+    }
+
+    #[test]
+    fn a_material_line_writes_the_scenes_own_record_and_keeps_it_across_another_recipe() {
+        let directory = scratch_dir("cli-recipe-material");
+        let (path, _root, product) = saved(&directory);
+        let recipe_path = directory.join("look.jsonl");
+        let material = serde_json::json!({
+            "id": 1,
+            "name": "Scene oak",
+            "base": { "colour": [0.5, 0.4, 0.3], "roughness": 0.35 }
+        });
+        std::fs::write(
+            &recipe_path,
+            format!("{}\n{}\n", panel_line(product, "Side"), serde_json::json!({"material": material})),
+        )
+        .expect("the recipe is written");
+        let out = directory.join("look.z3l");
+        let args = RunArgs {
+            scene: path.clone(),
+            commands: recipe_path.clone(),
+            out: Some(out.clone()),
+            product: None,
+            dry_run: false,
+            check_geometry: false,
+        };
+        let lines = perform(&args).expect("the recipe runs");
+        assert!(
+            lines.iter().any(|line| line.starts_with("2: material 1 (`Scene oak`) overrides")),
+            "the material line is echoed by its line number: {lines:?}"
+        );
+        let written = SceneFile::read(&out).expect("the scene reads");
+        let records = materials::records_from_value(written.materials().expect("the section is written"))
+            .expect("the records read back");
+        let record = records.get(materials::MaterialId::new(1).expect("an id")).expect("the record");
+        assert_eq!(record.name(), "Scene oak");
+        assert_eq!(record.base().map(materials::Base::roughness), Some(0.35));
+
+        // A second recipe over the written scene keeps the section it did not touch.
+        let rename_path = directory.join("rename.jsonl");
+        let panel = written
+            .document()
+            .node_entries()
+            .into_iter()
+            .find(|entry| entry.parent == product)
+            .map(|entry| entry.id)
+            .expect("the created panel");
+        std::fs::write(&rename_path, format!("{}\n", rename_line(panel))).expect("the recipe writes");
+        let again = RunArgs {
+            scene: out.clone(),
+            commands: rename_path,
+            out: None,
+            product: None,
+            dry_run: false,
+            check_geometry: false,
+        };
+        perform(&again).expect("the rename runs");
+        let rewritten = SceneFile::read(&out).expect("the scene reads");
+        assert_eq!(rewritten.materials(), written.materials(), "a recipe that names no material keeps the section");
+    }
+
+    #[test]
+    fn a_material_line_is_dry_run_and_validated_like_a_command() {
+        let directory = scratch_dir("cli-recipe-material-refusal");
+        let (path, _root, _product) = saved(&directory);
+        let before = std::fs::read(&path).expect("the scene reads");
+        let recipe_path = directory.join("look.jsonl");
+        let good = serde_json::json!({
+            "material": { "id": 1, "name": "Scene oak", "base": { "colour": [0.5, 0.4, 0.3], "roughness": 0.35 } }
+        });
+        std::fs::write(&recipe_path, format!("{}\n", good)).expect("the recipe is written");
+        let args = RunArgs {
+            scene: path.clone(),
+            commands: recipe_path.clone(),
+            out: None,
+            product: None,
+            dry_run: true,
+            check_geometry: false,
+        };
+        let lines = perform(&args).expect("the dry run runs");
+        assert!(lines.iter().any(|line| line.contains("would override")), "{lines:?}");
+        assert_eq!(std::fs::read(&path).expect("the scene still reads"), before, "nothing was written");
+
+        for (line, expected) in [
+            (
+                serde_json::json!({"material": {"id": 1, "name": "Oak", "shininess": 4}}).to_string(),
+                "the material record is refused",
+            ),
+            (
+                serde_json::json!({"material": {"id": 1, "name": "Oak", "base": {"colour": [0.5, 0.4, 0.3], "roughness": 2.0}}}).to_string(),
+                "base roughness",
+            ),
+            (
+                serde_json::json!({"material": {"id": 1, "name": "Oak"}, "command": "node.rename"}).to_string(),
+                "names only `material`",
+            ),
+        ] {
+            std::fs::write(&recipe_path, format!("{line}\n")).expect("the recipe writes");
+            let error = perform(&args).expect_err("the record is refused");
+            let message = error.to_string();
+            assert!(message.starts_with("line 1:"), "{message}");
+            assert!(message.contains(expected), "`{expected}` is missing from: {message}");
+        }
     }
 }

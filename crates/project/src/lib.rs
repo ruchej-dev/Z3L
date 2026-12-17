@@ -216,12 +216,13 @@ pub enum SceneFileError {
     Cancelled,
 }
 
-/// A loaded scene: the document, the factory's numbers and any top-level sections this build does
-/// not understand.
+/// A loaded scene: the document, the factory's numbers, the scene's own material records and any
+/// top-level sections this build does not understand.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneFile {
     document: Project,
     settings: SceneSettings,
+    materials: Option<Value>,
     extra: BTreeMap<String, Value>,
 }
 
@@ -237,6 +238,13 @@ struct Envelope {
     /// The factory's numbers, absent in a file written before they existed.
     #[serde(default)]
     settings: SceneSettings,
+    /// The scene's own render-material records, absent when the scene wears the workshop's library.
+    ///
+    /// The section is additive and preserved by a build that does not know it, so the framing
+    /// version does not move (U194). Its records are validated where a frame or a command reads
+    /// them, because the envelope holds them as data and not as a renderer's type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    materials: Option<Value>,
     #[serde(flatten)]
     extra: BTreeMap<String, Value>,
 }
@@ -248,6 +256,8 @@ struct EnvelopeRef<'a> {
     format_version: u32,
     document: &'a Project,
     settings: &'a SceneSettings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    materials: &'a Option<Value>,
     #[serde(flatten)]
     extra: &'a BTreeMap<String, Value>,
 }
@@ -258,12 +268,18 @@ impl SceneFile {
     /// The scene starts with this build's factory numbers, which is what a new piece of furniture
     /// is built with; [`SceneFile::with_settings`] is how a reopened scene keeps its own.
     pub fn new(document: Project) -> Self {
-        Self { document, settings: SceneSettings::default(), extra: BTreeMap::new() }
+        Self { document, settings: SceneSettings::default(), materials: None, extra: BTreeMap::new() }
     }
 
     /// Carries the factory's numbers a scene was built with, so a save gives them back.
     pub fn with_settings(mut self, settings: SceneSettings) -> Self {
         self.settings = settings;
+        self
+    }
+
+    /// Carries the scene's own render-material records, so a save gives them back (U194).
+    pub fn with_materials(mut self, materials: Value) -> Self {
+        self.materials = Some(materials);
         self
     }
 
@@ -322,7 +338,7 @@ impl SceneFile {
             });
         }
         let document = assets::resolve(envelope.document, container)?;
-        Ok(Self { document, settings: envelope.settings, extra: envelope.extra })
+        Ok(Self { document, settings: envelope.settings, materials: envelope.materials, extra: envelope.extra })
     }
 
     /// Reads and parses a scene file from disk.
@@ -409,7 +425,12 @@ impl SceneFile {
     /// It is how a fixture or a tool writes the same envelope the editor writes: one format, one
     /// version, one set of preserved sections — empty here because this build authored all of it.
     pub const fn from_document(document: Project) -> Self {
-        Self { document, settings: SceneSettings { overlay_lap: DEFAULT_OVERLAY_LAP }, extra: BTreeMap::new() }
+        Self {
+            document,
+            settings: SceneSettings { overlay_lap: DEFAULT_OVERLAY_LAP },
+            materials: None,
+            extra: BTreeMap::new(),
+        }
     }
 
     /// The document carried by the file.
@@ -430,6 +451,14 @@ impl SceneFile {
         self.document
     }
 
+    /// The scene's own render-material records, when the scene carries any (U194).
+    ///
+    /// The value is the section as the file holds it: a list of records in the shape
+    /// `library.json` writes, which stand in front of the workshop library for this scene alone.
+    pub fn materials(&self) -> Option<&Value> {
+        self.materials.as_ref()
+    }
+
     /// Top-level sections this build does not understand, preserved for a newer build.
     pub const fn extra(&self) -> &BTreeMap<String, Value> {
         &self.extra
@@ -446,6 +475,7 @@ impl SceneFile {
             format_version: FORMAT_VERSION,
             document: &self.document,
             settings: &self.settings,
+            materials: &self.materials,
             extra: &self.extra,
         };
         let mut value = serde_json::to_value(&envelope)?;

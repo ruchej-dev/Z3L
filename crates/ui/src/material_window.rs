@@ -514,6 +514,7 @@ fn list(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, used: &Use,
                 let title = match info.kind() {
                     LibraryKind::Standard => Message::MaterialsLibraryStandard.text(lang).to_owned(),
                     LibraryKind::Workspace => Message::MaterialsLibraryWorkspace.text(lang).to_owned(),
+                    LibraryKind::Scene => Message::MaterialsLibraryScene.text(lang).to_owned(),
                     LibraryKind::External { path } => {
                         if ui
                             .small_button(Message::MaterialsDisconnect.text(lang))

@@ -269,6 +269,61 @@ fn unit_strength() -> f32 {
     1.0
 }
 
+/// Why one record of a scene's material section or a recipe line could not be read (U194).
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum RecordError {
+    /// The JSON is not one record in the shape `library.json` writes.
+    #[error("not a material record: {reason}")]
+    Shape {
+        /// What the reader refused.
+        reason: String,
+    },
+    /// The record, or the list of records, breaks a rule.
+    #[error(transparent)]
+    Material(#[from] MaterialError),
+}
+
+/// Reads one material record from the JSON shape `library.json` writes it in (U194).
+pub fn record_from_value(value: serde_json::Value) -> Result<Material, RecordError> {
+    let wire: MaterialWire =
+        serde_json::from_value(value).map_err(|error| RecordError::Shape { reason: error.to_string() })?;
+    wire.into_material().map_err(RecordError::Material)
+}
+
+/// Writes one material record as the JSON shape `library.json` writes it in (U194).
+///
+/// The value is read back from the text `library.json` would hold, so an `f32` channel keeps its
+/// shortest decimal form (`0.35`, never the widened `0.3499999940395355`) and a scene section reads
+/// like the file it overrides.
+pub fn record_to_value(record: &Material) -> Result<serde_json::Value, RecordError> {
+    let text =
+        serde_json::to_string(&record.to_wire()).map_err(|error| RecordError::Shape { reason: error.to_string() })?;
+    serde_json::from_str(&text).map_err(|error| RecordError::Shape { reason: error.to_string() })
+}
+
+/// Reads a scene's own material records from the JSON array its `materials` section carries (U194).
+///
+/// The records are validated as one library: an id or a name two records claim is refused here.
+pub fn records_from_value(value: &serde_json::Value) -> Result<Library, RecordError> {
+    let Some(values) = value.as_array() else {
+        return Err(RecordError::Shape { reason: "a scene's `materials` section is a list of records".to_owned() });
+    };
+    let mut records = Vec::with_capacity(values.len());
+    for value in values {
+        records.push(record_from_value(value.clone())?);
+    }
+    Library::new(records).map_err(RecordError::Material)
+}
+
+/// Writes `library` as the JSON array a scene's `materials` section carries (U194).
+pub fn records_to_value(library: &Library) -> Result<serde_json::Value, RecordError> {
+    let mut values = Vec::with_capacity(library.len());
+    for record in library.records() {
+        values.push(record_to_value(record)?);
+    }
+    Ok(serde_json::Value::Array(values))
+}
+
 /// Parses one library file's text, checking its schema version and validating every record.
 pub(crate) fn parse_library_text(text: &str, path: &Path) -> Result<Library, LoadError> {
     let wire: LibraryWire = serde_json::from_str(text)
@@ -587,5 +642,25 @@ mod tests {
         let bad = r#"{ "version": 5, "materials": [ { "id": 1, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3], "decor": { "picture": "textures/oak.png", "width_um": 600000, "height_um": 600000, "direction": { "angle": 360000 } } } } ] }"#;
         let error = serde_json::from_str::<LibraryWire>(bad).expect_err("a full turn is refused");
         assert!(error.to_string().contains("360000"), "{error}");
+    }
+
+    #[test]
+    fn one_record_round_trips_through_the_scene_and_recipe_shape() {
+        let record = full();
+        let value = record_to_value(&record).expect("the record as a value");
+        let read = record_from_value(value.clone()).expect("the record reads back");
+        assert_eq!(read, record);
+        assert!(value.to_string().contains("\"roughness\":0.7"), "the f32 keeps its shortest decimal: {value}");
+        let list = serde_json::Value::Array(vec![value]);
+        let library = records_from_value(&list).expect("a one-record list");
+        assert_eq!(library.get(id(3)), Some(&record));
+        assert_eq!(records_to_value(&library).expect("written back"), list);
+        let unknown = serde_json::json!({ "id": 1, "name": "Oak", "shininess": 4 });
+        let error = record_from_value(unknown).expect_err("an unknown channel is refused");
+        assert!(error.to_string().contains("shininess"), "{error}");
+        let bad =
+            serde_json::json!({ "id": 1, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3], "roughness": 2.0 } });
+        let error = record_from_value(bad).expect_err("a roughness past one is refused");
+        assert!(error.to_string().contains("base roughness") && error.to_string().contains("2"), "{error}");
     }
 }

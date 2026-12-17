@@ -102,6 +102,17 @@ impl Library {
         Ok(Composition { base: base_group, coat })
     }
 
+    /// The library with `material` replacing the record of the same id, or added beside the rest (U194).
+    ///
+    /// The whole library is validated again, so a rename that collides with another record's name is
+    /// refused with that name before anything is written.
+    pub fn with_record(&self, material: Material) -> Result<Self, MaterialError> {
+        let mut records: Vec<Material> =
+            self.records().filter(|record| record.id() != material.id()).cloned().collect();
+        records.push(material);
+        Self::new(records)
+    }
+
     /// The id a record this library has never held takes: the largest one plus one, or the first.
     ///
     /// Ids are never reused (a catalogue record points at one, and a scene stores the number a part

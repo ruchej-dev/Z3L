@@ -120,6 +120,29 @@ pub enum SaveError {
         /// The reason the operating system gave.
         reason: String,
     },
+    /// The file could not be read before a backup of it was written.
+    #[error("cannot read {path}: {reason}")]
+    Read {
+        /// The file that could not be read.
+        path: PathBuf,
+        /// The reason the operating system gave.
+        reason: String,
+    },
+    /// Every backup name beside the library is taken.
+    #[error("{path} already has the most backups this build writes beside it; tidy them before editing")]
+    BackupFull {
+        /// The library file whose backups are all taken.
+        path: PathBuf,
+    },
+}
+
+/// What an edit of the workshop library did: the file written and the old bytes kept beside it (U194).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Edited {
+    /// The library file rewritten.
+    pub library: PathBuf,
+    /// The sibling the old file's bytes were kept in, or `None` when there was no file before.
+    pub backup: Option<PathBuf>,
 }
 
 /// What an explicit upgrade of a workshop material library did (ADR 0306).
@@ -210,6 +233,19 @@ pub(crate) fn free_backup_path(library: &Path, found: u32) -> Option<PathBuf> {
         } else {
             format!("{LIBRARY_FILE}.v{found}.{copy}.bak")
         };
+        let candidate = library.with_file_name(name);
+        if !candidate.exists() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// The sibling an edit of the library keeps the previous bytes in: `library.json.bak`, then
+/// `library.json.2.bak` and so on, so an earlier backup is never overwritten (U194).
+pub(crate) fn free_edit_backup_path(library: &Path) -> Option<PathBuf> {
+    for copy in 1..=MAX_BACKUP_COPIES {
+        let name = if copy == 1 { format!("{LIBRARY_FILE}.bak") } else { format!("{LIBRARY_FILE}.{copy}.bak") };
         let candidate = library.with_file_name(name);
         if !candidate.exists() {
             return Some(candidate);
@@ -520,6 +556,32 @@ impl Store {
             .map_err(|error| SaveError::Write { path: path.clone(), reason: error.to_string() })?;
         text.push('\n');
         write_atomically(&path, text.as_bytes())
+    }
+
+    /// Writes the library over the workshop's own file after keeping the old bytes beside it (U194).
+    ///
+    /// The old file is copied byte for byte into the first free sibling `library.json.bak`,
+    /// `library.json.2.bak`, … before the new library is written atomically, so a shop can always
+    /// go back to the file the edit found. A folder with no library file yet writes the new one and
+    /// keeps no backup, because there is nothing to keep.
+    pub fn write_keeping_backup(&self, library: &Library) -> Result<Edited, SaveError> {
+        let path = self.library_path();
+        let old = match fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(SaveError::Read { path, reason: error.to_string() }),
+        };
+        let backup = match old {
+            Some(bytes) => {
+                let backup =
+                    free_edit_backup_path(&path).ok_or_else(|| SaveError::BackupFull { path: path.clone() })?;
+                write_atomically(&backup, &bytes)?;
+                Some(backup)
+            }
+            None => None,
+        };
+        self.write(library)?;
+        Ok(Edited { library: path, backup })
     }
 
     /// The stamp of the file and of every picture its records name, without reading any of them.
@@ -1081,5 +1143,47 @@ mod tests {
         assert_eq!(upgraded.backup, store.root().join("library.json.v2.2.bak"));
         assert_eq!(fs::read_to_string(&first).expect("the earlier backup"), "an earlier backup");
         assert_eq!(fs::read_to_string(&upgraded.backup).expect("the new backup"), SCHEMA_TWO);
+    }
+
+    #[test]
+    fn an_edit_keeps_a_byte_for_byte_backup_and_a_second_edit_round_trips() {
+        let store = scratch("edit-backup");
+        write_png(&store.textures().join("oak.png"), &[[10, 20, 30, 255]]);
+        write_png(&store.textures().join("oak-normal.png"), &[[128, 128, 255, 255]]);
+        let library = Library::new([full()]).expect("one record");
+        store.write(&library).expect("the first write");
+        let original = fs::read(store.library_path()).expect("the file reads");
+        let record = library.get(id(1)).expect("the record");
+
+        let edited = crate::MaterialEdit { roughness: Some(0.35), ..crate::MaterialEdit::default() }
+            .apply(record)
+            .expect("the edit applies");
+        let next = library.with_record(edited).expect("the library validates");
+        let first = store.write_keeping_backup(&next).expect("the edit writes");
+        assert_eq!(first.backup, Some(store.root().join("library.json.bak")));
+        assert_eq!(
+            fs::read(first.backup.as_ref().expect("a backup")).expect("the backup reads"),
+            original,
+            "the old file is kept byte for byte"
+        );
+        let after_first = fs::read(store.library_path()).expect("the file reads");
+        assert_eq!(
+            store.read().expect("the library reads").get(id(1)).and_then(Material::base).map(Base::roughness),
+            Some(0.35)
+        );
+
+        // A second edit back to the original roughness restores the original bytes, and its own
+        // backup holds the state between the two edits.
+        let back = crate::MaterialEdit { roughness: Some(0.7), ..crate::MaterialEdit::default() }
+            .apply(next.get(id(1)).expect("the record"))
+            .expect("the edit applies");
+        let second = store.write_keeping_backup(&next.with_record(back).expect("validates")).expect("writes");
+        assert_eq!(second.backup, Some(store.root().join("library.json.2.bak")));
+        assert_eq!(fs::read(second.backup.as_ref().expect("a backup")).expect("the backup reads"), after_first);
+        assert_eq!(
+            fs::read(store.library_path()).expect("the file reads"),
+            original,
+            "the round trip is byte for byte"
+        );
     }
 }

@@ -126,11 +126,13 @@ pub enum MaterialLibrary {
     Workspace,
     /// A connected external library folder.
     External,
+    /// The scene's own material records, which stand in front of the libraries for that scene alone.
+    Scene,
 }
 
 impl MaterialLibrary {
     /// Every library origin, in the order a refusal and a help text list them.
-    pub const ALL: [Self; 3] = [Self::Standard, Self::Workspace, Self::External];
+    pub const ALL: [Self; 4] = [Self::Standard, Self::Workspace, Self::External, Self::Scene];
 
     /// The word a report prints and a filter takes.
     pub const fn word(self) -> &'static str {
@@ -138,6 +140,7 @@ impl MaterialLibrary {
             Self::Standard => "standard",
             Self::Workspace => "workspace",
             Self::External => "external",
+            Self::Scene => "scene",
         }
     }
 

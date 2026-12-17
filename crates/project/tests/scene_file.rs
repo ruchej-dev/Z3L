@@ -118,6 +118,27 @@ fn a_scene_without_the_settings_answers_the_builds_factory_numbers() {
 }
 
 #[test]
+fn a_scene_carries_its_own_material_records_and_an_absent_section_stays_absent() {
+    // U194: a scene may carry records that stand in front of the workshop library for that scene
+    // alone. The section is additive, so a scene without one writes no section and the golden stays
+    // the golden.
+    let bare = SceneFile::parse(GOLDEN).expect("the golden loads");
+    assert!(bare.materials().is_none(), "the golden names no scene-local material");
+    assert_eq!(bare.to_bytes().expect("serializes"), GOLDEN, "no section is invented on save");
+
+    let records = serde_json::json!([{ "id": 1, "name": "Scene oak", "base": { "colour": [0.5, 0.4, 0.3] } }]);
+    let scene = SceneFile::new(bare.document().clone())
+        .with_settings(bare.settings())
+        .with_materials(records.clone())
+        .with_extra(bare.extra().clone());
+    let bytes = scene.to_bytes().expect("a scene serializes");
+    let again = SceneFile::parse(&bytes).expect("the scene reads back");
+    assert_eq!(again.materials(), Some(&records), "the records ride back");
+    assert_eq!(again.to_bytes().expect("a scene serializes"), bytes, "a save gives the same bytes");
+    assert!(!again.extra().contains_key("materials"), "the named section is not also an unknown one");
+}
+
+#[test]
 fn a_settings_section_this_build_cannot_read_is_a_sentence() {
     // The section is denied unknown fields, so a misspelling is not silently ignored: a scene whose
     // lap nobody can read would build parts with one number and say they carry another.
