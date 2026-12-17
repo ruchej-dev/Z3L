@@ -86,20 +86,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **U192** Render crops and a batch/sweep mode make look iteration fast: crop a region and render a contact sheet of variants
-  Why: During the kitchen session every look test rendered a whole 800x600 image from a
-   hand-written Python loop, and end-face details were inspected by cropping the final PNG with
-   PIL. There is no CLI crop/region render or batch sweep.
-  Shape: Add `z3l render --crop x,y,w,h` and `--region <node>` (camera rays restricted to the
-   rectangle/framed node, same tracer and exposure) and a `render-batch`/sweep mode from a
-   manifest or repeated `--sweep key=v1,v2` for size/samples/studio/exposure/camera, writing
-   numbered PNGs plus a contact sheet and JSON metadata. Keep errors per variant clear,
-   stop/report nonzero if any variant fails geometry, and cap the job count by the same bounds
-   as images.
-  Done: Tests: crop/region produces the expected size and matches the full render over that
-   sub-rectangle; a two-variant sweep writes two PNGs, a contact sheet and JSON; bad variant
-   parameter refused by name; no document writes; cargo xtask ci is green.
-  `files: app/src/cli/render.rs,crates/final/src/lib.rs,crates/final/src/job.rs,crates/final/src/image.rs,app/src/cli.rs`
 - `[ ]` **U194** The workshop render-material library can be edited and previewed headlessly with a backup, and a scene recipe can carry an override
   Why: During the kitchen look tests, changing finish/roughness/coat/fibre settings required
    the material window or hand-editing `~/.config/z3l/library.json`; the satin finish was tried
@@ -135,6 +121,21 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/plan.rs,crates/import/src/k3,crates/model/src/naming.rs,app/src/document.rs`
 
 ## Done
+
+- `[x]` **U192** Render crops and a batch/sweep mode make look iteration fast: crop a region and render a contact sheet of variants
+  Why: During the kitchen session every look test rendered a whole 800x600 image from a
+   hand-written Python loop, and end-face details were inspected by cropping the final PNG with
+   PIL. There is no CLI crop/region render or batch sweep.
+  Shape: Add `z3l render --crop x,y,w,h` and `--region <node>` (camera rays restricted to the
+   rectangle/framed node, same tracer and exposure) and a `render-batch`/sweep mode from a
+   manifest or repeated `--sweep key=v1,v2` for size/samples/studio/exposure/camera, writing
+   numbered PNGs plus a contact sheet and JSON metadata. Keep errors per variant clear,
+   stop/report nonzero if any variant fails geometry, and cap the job count by the same bounds
+   as images.
+  Done: Tests: crop/region produces the expected size and matches the full render over that
+   sub-rectangle; a two-variant sweep writes two PNGs, a contact sheet and JSON; bad variant
+   parameter refused by name; no document writes; cargo xtask ci is green.
+  `files: app/src/cli/render.rs,crates/final/src/lib.rs,crates/final/src/job.rs,crates/final/src/image.rs,app/src/cli.rs` — `02cdef8`
 
 - `[x]` **U193** Command help carries unit-explicit examples, and a dry-run catches placement-versus-length unit mistakes before a black camera
   Why: During the kitchen session `node.placement.set` took millimetres while
