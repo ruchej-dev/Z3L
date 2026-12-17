@@ -49,6 +49,19 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Now
 
 ## Bugs
+- `[ ]` **X161** a selected panel's edges take the selection ink and a screen-space outline, so a pick is visible
+  Why: Owner report, 2026-12-17: selecting a panel shows almost nothing — its form edges keep
+   the black ink and the screen-space selection outline paints line chains only, so only a
+   faint 35% orange tint marks the panel.
+  Shape: A picked drawable carries an explicit edge ink in the frame (the selection cyan, the
+   boolean base its rose) that the renderer builds its edge buffer in, and the shell keeps the
+   picked drawables' form edges of the uploaded frame and paints them with the same
+   screen-space stroke the picked chains already use (dark underlay, then the bright ink).
+  Done: Headless tests: picking a drawable sets its edge ink to the selection ink while an
+   unpicked frame is unchanged, the base keeps its own ink, and the projected world edges land
+   where the grid projects them; an offscreen picture of a picked panel was rendered and looked
+   at; cargo xtask ci is green.
+  `files: crates/scene/src/lib.rs,crates/render/src/lib.rs,app/src/document.rs`
 
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
@@ -105,6 +118,20 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/plan.rs,crates/import/src/k3,crates/model/src/naming.rs,app/src/document.rs`
 
 ## Done
+
+- `[x]` **U195** the viewport anti-aliases its faces and lines with 4x multisampling
+  Why: Hilo3D's raster antialiases its geometry; our viewport draws every frame at sample_count
+   1, so a panel's silhouette and its ink lines step on every diagonal and shimmer while the
+   camera orbits.
+  Shape: A 4x multisampled colour and depth attachment for the scene pass while the
+   single-sample colour texture stays the resolve target egui samples; every scene pipeline
+   (opaque, translucent, source, line, edge, hidden edge, floor plate) declares the shared
+   multisample state, and the shadow map and ground mask keep their own 1x targets; a read-back
+   GPU test draws a slanted panel and asserts intermediate pixels on its edge.
+  Done: An ignored GPU test reads back a slanted panel and finds blended pixels along the edge
+   and its ink line; every ignored render test still reads its pixels as before; cargo xtask ci
+   is green.
+  `files: crates/render/src/lib.rs,crates/render/src/pipelines.rs` — `133e5ba`
 
 - `[x]` **X160** material coat and decor settings reach the render and the preview alike
   Why: Owner report, 2026-12-17: a material's coat edited in the material window shows in its
