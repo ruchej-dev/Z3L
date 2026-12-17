@@ -12,4 +12,7 @@ and permissively ours; replace a file or add a material by editing this folder's
 The set covers metals, glass (clear, frosted, mirror, brown and yellow tinted, a few RAL tints),
 wood (pine, oak, ash, mahogany), plastics, laminate flooring, wall paints and a small RAL paint
 set, wallpaper, a matte ceiling finish, and two coat-only lacquer finishes. Every base material
-carries a procedural roughness variation; the decors are the albedo patterns.
+carries a procedural roughness variation; the decors are the albedo patterns. Each record names
+its folder (`group`), so the material window lists the set under Metal, Glass, Wood, Plastic,
+Laminate, Paint, Wallpaper and Lacquer; a workshop edits a standard record as a workspace override
+under the same id and Reset removes the override.

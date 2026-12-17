@@ -340,11 +340,20 @@ A material's decor record names which axis of its picture the board's fibre runs
 anisotropic picture — along the surface's length, along its width or at an angle in `0°..360°` —
 which a panel's own direction overrides and clearing returns to (ADR 0307, ADR 0314, U183, U185).
 
+A record may also name a folder in its optional `group` field; the material window groups each
+library into collapsible folders and searches by name, id or folder, and an ungrouped record is
+listed under *No folder*. The standard library files its records under Metal, Glass, Wood, Plastic,
+Laminate, Paint, Wallpaper and Lacquer. A standard record is edited as a workspace override under
+the standard id: the merged catalog shows the override, the list marks it with `*` and keeps it in
+the standard library, `Catalog::standard_record` keeps the embedded default, and Reset returns the
+embedded record by removing the override; a workspace record in the reserved standard id range that
+names no embedded record is refused, and an external folder stays read-only (ADR 0317, U197).
+
 `z3l materials` and the `render_materials` read question list the merged library: each record's
-global id, name, library origin (`standard`, `workspace` or `external`), read-only flag, base
-channels and compact decor and roughness summaries. Optional filters select one library origin, a
-name substring without case or one global id; a library that cannot be read is reported as the
-sentence naming its file, never an empty list (U178).
+global id, name, group when it has one, library origin (`standard`, `workspace` or `external`),
+read-only flag, base channels and compact decor and roughness summaries. Optional filters select one
+library origin, a name substring without case or one global id; a library that cannot be read is
+reported as the sentence naming its file, never an empty list (U178).
 
 `z3l materials set <id>` edits one record of the workshop's own library from the line: roughness,
 colour, metallic, ior, specular, bump, coat weight and gloss (`--coat`, `--finish`), coat ior and
@@ -352,8 +361,8 @@ tint, the decor's fibre axis and the name, each validated by the same ranges the
 uses. `--dry-run` validates and prints the record it would write; a write keeps the old
 `library.json` byte for byte in the first free sibling `library.json.bak`, `library.json.2.bak` and
 so on before the atomic write, and prints the record read back from disk. The embedded standard set
-and a connected external folder are read-only and are refused with the library or the file they
-belong to. `z3l materials preview <id> --out <path>` traces one record to a PNG with the material
+stays read-only, while a standard record is written as a workspace override under its standard id
+(ADR 0317). `z3l materials preview <id> --out <path>` traces one record to a PNG with the material
 window's own preview scene (U194).
 
 A scene may carry its own material records in its envelope's `materials` section, written by a
@@ -363,7 +372,8 @@ workshop's file is never touched by a scene override (U194).
 
 A workshop `library.json` declaring another schema is refused with its file and both schema numbers;
 when it declares an older schema the current reader still accepts (schema 2 → 3 added one optional
-field, schema 4 the optional decor direction and schema 5 the decor fibre axis), the refusal also
+field, schema 4 the optional decor direction, schema 5 the decor fibre axis and schema 6 the optional
+folder), the refusal also
 names the backup sibling an explicit upgrade would keep the old bytes as
 (`library.json.v<schema>.bak`). `z3l materials --upgrade` and the material window's *Upgrade library*
 button rewrite the file explicitly: the old schema is validated through the current reader, the old

@@ -54,15 +54,15 @@ mod wire;
 
 pub use catalog::{
     Catalog, Connection, FIRST_EXTERNAL_BASE, LIBRARIES_FILE, LIBRARIES_VERSION, LIBRARY_STRIDE, LibraryInfo,
-    LibraryKind, MAX_CONNECTIONS, PictureSource, STANDARD_NAME, next_connection_base,
+    LibraryKind, MAX_CONNECTIONS, PictureSource, STANDARD_BASE, STANDARD_NAME, is_standard_id, next_connection_base,
 };
 pub use edit::{EditError, MaterialEdit};
 pub use id::MaterialId;
 pub use library::{Composition, Library};
 pub use material::{
     Base, Coat, ComposeError, Decor, DecorDirection, DecorProjection, FibreAxis, MAX_ABSORPTION, MAX_DECOR_SIZE,
-    MAX_EMISSION_STRENGTH, MAX_IOR, MAX_NAME_CHARS, MAX_NORMAL_STRENGTH, MAX_PICTURE_CHARS, Material, MaterialError,
-    NormalMap, Turns,
+    MAX_EMISSION_STRENGTH, MAX_GROUP_CHARS, MAX_IOR, MAX_NAME_CHARS, MAX_NORMAL_STRENGTH, MAX_PICTURE_CHARS, Material,
+    MaterialError, NormalMap, Turns,
 };
 pub use picture::{MAX_PICTURE_SIDE, Picture, PictureError};
 pub use roughness::{MAX_NOISE_SCALE, MIN_NOISE_SCALE, RoughnessNoise, RoughnessPattern};

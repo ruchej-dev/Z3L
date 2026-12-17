@@ -1291,6 +1291,45 @@ messages! {
     ],
     MaterialName = ["Name", "Название"],
     MaterialId = ["material {}", "материал {}"],
+    MaterialGroup = ["Folder", "Папка"],
+    MaterialGroupHint = [
+        "The folder this record is grouped under in the list",
+        "Папка, в которой запись сгруппирована в списке"
+    ],
+    MaterialUngrouped = ["No folder", "Без папки"],
+    MaterialSave = ["Save", "Сохранить"],
+    MaterialSaveHint = [
+        "Write this record into the workspace library",
+        "Записать эту запись в библиотеку рабочей области"
+    ],
+    MaterialReset = ["Reset", "Сбросить"],
+    MaterialResetDiscardHint = [
+        "Discard the changes and return to the saved record",
+        "Отбросить изменения и вернуться к сохранённой записи"
+    ],
+    MaterialResetStandardHint = [
+        "Return the standard record from the library",
+        "Вернуть стандартную запись из библиотеки"
+    ],
+    MaterialUnsaved = [
+        "Save or reset this record before choosing another.",
+        "Сохраните или сбросьте запись, прежде чем выбрать другую."
+    ],
+    MaterialModified = [
+        "Modified standard record; Reset restores the original",
+        "Изменённая стандартная запись; «Сбросить» вернёт исходную"
+    ],
+    MaterialFoldLibraryHint = ["Fold or unfold the library", "Свернуть или развернуть библиотеку"],
+    MaterialFoldFolderHint = ["Fold or unfold the folder", "Свернуть или развернуть папку"],
+    MaterialPreviewResetView = ["Reset view", "Сбросить вид"],
+    MaterialPreviewResetViewHint = [
+        "Return the 3D preview to its starting view",
+        "Вернуть объёмный предпросмотр в исходное положение"
+    ],
+    MaterialPreviewControls = [
+        "Drag to orbit, scroll to zoom",
+        "Потяните, чтобы повернуть, колесо — приблизить"
+    ],
     MaterialBase = ["Base", "Основа"],
     MaterialCoat = ["Coat", "Покрытие"],
     MaterialColour = ["Colour", "Цвет"],

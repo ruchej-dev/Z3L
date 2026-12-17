@@ -17,6 +17,9 @@ use crate::roughness::{RoughnessNoise, RoughnessPattern};
 /// The longest name a record may carry, in characters: a card prints it on one line.
 pub const MAX_NAME_CHARS: usize = 120;
 
+/// The longest folder a record may name, in characters.
+pub const MAX_GROUP_CHARS: usize = 60;
+
 /// The longest relative path a decor may name, in characters.
 pub const MAX_PICTURE_CHARS: usize = 240;
 
@@ -72,6 +75,12 @@ pub enum MaterialError {
     NameTooLong {
         /// The name that was given.
         name: String,
+    },
+    /// A folder name past [`MAX_GROUP_CHARS`].
+    #[error("the folder `{group}` is longer than {MAX_GROUP_CHARS} characters")]
+    GroupTooLong {
+        /// The folder that was given.
+        group: String,
     },
     /// A record is neither a base nor a coat: it describes no surface at all.
     #[error("a material has neither a base (the board) nor a coat (the finish)")]
@@ -782,6 +791,7 @@ impl Coat {
 pub struct Material {
     id: MaterialId,
     name: String,
+    group: Option<String>,
     base: Option<Base>,
     coat: Option<Coat>,
 }
@@ -809,7 +819,7 @@ impl Material {
         if base.is_none() && coat.is_none() {
             return Err(MaterialError::NoSurface);
         }
-        Ok(Self { id, name, base, coat })
+        Ok(Self { id, name, group: None, base, coat })
     }
 
     /// The base alone, under `name`: a board, a paint, a metal or a patina.
@@ -832,6 +842,26 @@ impl Material {
     /// The name a person reads.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The folder this record is listed under, or `None` when it has none.
+    pub fn group(&self) -> Option<&str> {
+        self.group.as_deref()
+    }
+
+    /// The same record filed under `group`; an empty or blank name clears the folder.
+    pub fn with_group(mut self, group: impl Into<String>) -> Result<Self, MaterialError> {
+        let group = group.into();
+        let trimmed = group.trim();
+        if trimmed.is_empty() {
+            self.group = None;
+            return Ok(self);
+        }
+        if trimmed.chars().count() > MAX_GROUP_CHARS {
+            return Err(MaterialError::GroupTooLong { group });
+        }
+        self.group = Some(trimmed.to_owned());
+        Ok(self)
     }
 
     /// What the part is made of, or `None` for a finish that is only a coat.

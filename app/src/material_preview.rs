@@ -28,14 +28,14 @@ const HEIGHT: u32 = 250;
 /// The samples per pixel the preview takes: enough for a readable shape with the denoiser.
 const SAMPLES: u32 = 12;
 
-/// One preview in flight: its token, the material it traces and the worker's answer channel.
-type PreviewJob = (u64, Material, JoinHandle<Result<egui::ColorImage, String>>);
+/// One preview in flight: its token, the material and view it traces and the worker's answer channel.
+type PreviewJob = (u64, Material, ui::material_window::PreviewView, JoinHandle<Result<egui::ColorImage, String>>);
 
-/// One finished preview, keyed by the draft it was traced from.
+/// One finished preview, keyed by the draft and view it was traced from.
 pub(crate) struct Preview {
     next_token: u64,
     job: Option<PreviewJob>,
-    shown: Option<(u64, Material, egui::ColorImage)>,
+    shown: Option<(u64, Material, ui::material_window::PreviewView, egui::ColorImage)>,
 }
 
 impl Preview {
@@ -46,16 +46,16 @@ impl Preview {
 
     /// Takes the worker's answer when it is ready; returns whether a new picture arrived.
     pub(crate) fn poll(&mut self) -> bool {
-        let ready = self.job.as_ref().is_some_and(|(_, _, thread)| thread.is_finished());
+        let ready = self.job.as_ref().is_some_and(|(_, _, _, thread)| thread.is_finished());
         if !ready {
             return false;
         }
-        let Some((token, material, thread)) = self.job.take() else {
+        let Some((token, material, view, thread)) = self.job.take() else {
             return false;
         };
         match thread.join() {
             Ok(Ok(image)) => {
-                self.shown = Some((token, material, image));
+                self.shown = Some((token, material, view, image));
                 true
             }
             Ok(Err(error)) => {
@@ -71,7 +71,7 @@ impl Preview {
 
     /// The picture the window draws, with the token that makes the UI upload it once.
     pub(crate) fn shown(&self) -> Option<(u64, &egui::ColorImage)> {
-        self.shown.as_ref().map(|(token, _, image)| (*token, image))
+        self.shown.as_ref().map(|(token, _, _, image)| (*token, image))
     }
 
     /// Asks for a preview of `material`, unless that material is already traced or in flight.
@@ -81,6 +81,7 @@ impl Preview {
         render_state: Option<&egui_wgpu::RenderState>,
         material: Option<&Material>,
         catalog: Option<&Arc<Catalog>>,
+        view: ui::material_window::PreviewView,
     ) {
         let Some(material) = material else {
             return;
@@ -91,7 +92,7 @@ impl Preview {
         if self.job.is_some() {
             return;
         }
-        if self.shown.as_ref().is_some_and(|(_, shown, _)| shown == material) {
+        if self.shown.as_ref().is_some_and(|(_, shown, shown_view, _)| shown == material && *shown_view == view) {
             return;
         }
         let token = self.next_token;
@@ -103,25 +104,77 @@ impl Preview {
         let catalog = catalog.cloned();
         let repaint = ctx.clone();
         let spawned = std::thread::Builder::new().name("z3l-material-preview".to_owned()).spawn(move || {
-            let result = render(&device, &queue, &tracing, catalog.as_deref());
+            let result = render(&device, &queue, &tracing, catalog.as_deref(), view);
             repaint.request_repaint();
             result
         });
         match spawned {
-            Ok(thread) => self.job = Some((token, held, thread)),
+            Ok(thread) => self.job = Some((token, held, view, thread)),
             Err(error) => log::warn!("the material preview thread could not be started: {error}"),
         }
     }
 }
 
-/// Traces one preview picture of `material` on the device.
+/// A small square average of a picture for the material list chips, so the chip shows the decor
+/// and not only the base colour.
+pub(crate) fn thumbnail(image: &egui::ColorImage, side: usize) -> egui::ColorImage {
+    let side = side.max(1);
+    let [width, height] = image.size;
+    if width == 0 || height == 0 || width > 4096 || height > 4096 {
+        return image.clone();
+    }
+    let mut rgba = Vec::with_capacity(side * side * 4);
+    for ty in 0..side {
+        let y0 = ty * height / side;
+        let y1 = (((ty + 1) * height / side).max(y0 + 1)).min(height);
+        for tx in 0..side {
+            let x0 = tx * width / side;
+            let x1 = (((tx + 1) * width / side).max(x0 + 1)).min(width);
+            let mut sum = [0u64; 4];
+            let mut count = 0u64;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let pixel = image.pixels[y * width + x];
+                    sum[0] += u64::from(pixel.r());
+                    sum[1] += u64::from(pixel.g());
+                    sum[2] += u64::from(pixel.b());
+                    sum[3] += u64::from(pixel.a());
+                    count += 1;
+                }
+            }
+            let count = count.max(1);
+            for channel in sum {
+                rgba.push((channel / count).min(255) as u8);
+            }
+        }
+    }
+    egui::ColorImage::from_rgba_unmultiplied([side, side], &rgba)
+}
+
+/// One preview trace: the draft, the catalog its pictures resolve through, the camera view and the
+/// output size and samples.
+pub(crate) struct PreviewTrace<'a> {
+    pub(crate) material: &'a Material,
+    pub(crate) catalog: Option<&'a Catalog>,
+    pub(crate) view: ui::material_window::PreviewView,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) samples: u32,
+}
+
+/// Traces one preview picture of `material` on the device, from `view`.
 fn render(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     material: &Material,
     catalog: Option<&Catalog>,
+    view: ui::material_window::PreviewView,
 ) -> Result<egui::ColorImage, String> {
-    render_with(device, queue, material, catalog, WIDTH, HEIGHT, SAMPLES)
+    render_with_view(
+        device,
+        queue,
+        PreviewTrace { material, catalog, view, width: WIDTH, height: HEIGHT, samples: SAMPLES },
+    )
 }
 
 /// The same trace at an explicit size and sample count, so a test needs a tiny picture, and so
@@ -135,9 +188,22 @@ pub(crate) fn render_with(
     height: u32,
     samples: u32,
 ) -> Result<egui::ColorImage, String> {
-    let frame = scene_of(material, catalog)?;
-    let camera = preview_camera()?;
-    let request = Request::new(width, height, samples).map_err(|error| error.to_string())?;
+    render_with_view(
+        device,
+        queue,
+        PreviewTrace { material, catalog, view: ui::material_window::PreviewView::default(), width, height, samples },
+    )
+}
+
+/// The same trace from an explicit camera view, which the material window's orbit and zoom move.
+pub(crate) fn render_with_view(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    trace: PreviewTrace<'_>,
+) -> Result<egui::ColorImage, String> {
+    let frame = scene_of(trace.material, trace.catalog)?;
+    let camera = preview_camera(trace.view)?;
+    let request = Request::new(trace.width, trace.height, trace.samples).map_err(|error| error.to_string())?;
     let settings = RenderSettings::default_for(request)
         .and_then(|settings| settings.with_environment(0.22))
         .map_err(|error| error.to_string())?;
@@ -155,7 +221,7 @@ pub(crate) fn render_with(
     )
     .map_err(|error| error.to_string())?;
     let rgba = image.to_rgba8(settings.exposure());
-    Ok(egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], &rgba))
+    Ok(egui::ColorImage::from_rgba_unmultiplied([trace.width as usize, trace.height as usize], &rgba))
 }
 
 /// The little scene a preview draws: a material plane behind a sphere and a cube on a grey floor.
@@ -262,10 +328,27 @@ fn scene_of(material: &Material, catalog: Option<&Catalog>) -> Result<SceneFrame
     Ok(frame)
 }
 
-/// The preview camera: a three-quarter view that sees the floor, the sphere and two cube faces.
-fn preview_camera() -> Result<Camera, String> {
+/// The preview camera: a three-quarter view that sees the floor, the sphere and two cube faces,
+/// orbited and zoomed by the window's view offsets.
+fn preview_camera(view: ui::material_window::PreviewView) -> Result<Camera, String> {
     let target = DVec3::new(0.0, 0.0, 190.0);
-    let eye = DVec3::new(720.0, -1250.0, 680.0);
+    let base_eye = DVec3::new(720.0, -1250.0, 680.0);
+    let offset = base_eye - target;
+    let distance = offset.length();
+    if distance <= 0.0 {
+        return Err("the preview camera has no forward axis".to_owned());
+    }
+    let base_azimuth = offset.y.atan2(offset.x);
+    let base_elevation = (offset.z / distance).clamp(-1.0, 1.0).asin();
+    let azimuth = base_azimuth + f64::from(view.yaw);
+    let elevation = (base_elevation + f64::from(view.pitch)).clamp(-1.35, 1.35);
+    let distance = distance * f64::from(view.distance).max(0.05);
+    let eye = target
+        + DVec3::new(
+            distance * elevation.cos() * azimuth.cos(),
+            distance * elevation.cos() * azimuth.sin(),
+            distance * elevation.sin(),
+        );
     let forward = (target - eye).try_normalize().ok_or_else(|| "the preview camera has no forward axis".to_owned())?;
     let right =
         forward.cross(DVec3::Z).try_normalize().ok_or_else(|| "the preview camera has no right axis".to_owned())?;
@@ -398,6 +481,28 @@ mod tests {
         let decor = frame.drawables().iter().find_map(|drawable| drawable.decor.as_ref()).expect("a faced shape");
         assert_eq!(decor.fibre(), scene::FibreAxis::Height);
         assert_eq!(decor.direction(), Some(scene::DecorDirection::AlongWidth));
+    }
+
+    #[test]
+    fn the_preview_camera_orbits_zooms_and_returns_to_its_start() {
+        let start = preview_camera(ui::material_window::PreviewView::default()).expect("the starting camera");
+        let mut view = ui::material_window::PreviewView::default();
+        view.orbit(egui::vec2(80.0, 20.0));
+        let orbited = preview_camera(view).expect("the orbited camera");
+        assert_ne!(orbited.eye(), start.eye(), "a drag moves the camera around the scene");
+        assert!((orbited.eye() - start.eye()).length() > 1.0, "an orbit is a visible move, not a rounding change");
+        view.zoom(200.0);
+        let zoomed = preview_camera(view).expect("the zoomed camera");
+        let target = DVec3::new(0.0, 0.0, 190.0);
+        assert!(
+            (zoomed.eye() - target).length() < (start.eye() - target).length(),
+            "scrolling up brings the camera nearer"
+        );
+        assert_eq!(
+            preview_camera(ui::material_window::PreviewView::default()).expect("reset").eye(),
+            start.eye(),
+            "Reset view returns to the starting camera"
+        );
     }
 
     #[test]

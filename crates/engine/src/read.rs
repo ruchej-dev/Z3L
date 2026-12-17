@@ -475,7 +475,7 @@ fn render_materials(session: &Session, filter: &RenderMaterialFilter) -> Value {
             {
                 return None;
             }
-            Some(render_material_row(material, info, origin))
+            Some(render_material_row(material, info, origin, catalog.is_editable(id)))
         })
         .collect();
     json!({"materials": rows})
@@ -499,14 +499,18 @@ fn render_material_row(
     material: &materials::Material,
     info: &materials::LibraryInfo,
     origin: MaterialLibrary,
+    editable: bool,
 ) -> Value {
     let mut row = json!({
         "id": material.id().get(),
         "name": material.name(),
         "library": origin.word(),
         "library_name": info.name(),
-        "read_only": !info.editable(),
+        "read_only": !editable,
     });
+    if let Some(group) = material.group() {
+        insert(&mut row, "group", json!(group));
+    }
     if let Some(base) = material.base() {
         insert(
             &mut row,
@@ -1542,7 +1546,7 @@ mod tests {
         assert_eq!(gold["name"], "Gold");
         assert_eq!(gold["library"], "standard");
         assert_eq!(gold["library_name"], "Standard");
-        assert_eq!(gold["read_only"], true);
+        assert_eq!(gold["read_only"], false, "a standard record is editable as a workspace override");
         assert_eq!(gold["base"]["metallic"], 1.0);
         assert_eq!(gold["base"]["roughness"], 0.16);
         assert_eq!(gold["roughness_noise"]["pattern"], "brushed");

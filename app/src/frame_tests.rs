@@ -10824,6 +10824,18 @@ fn drawn_point(harness: &Harness, label: &str) -> egui::Pos2 {
         .unwrap_or_else(|| panic!("the frame never drew `{label}`"))
 }
 
+/// The point of a label inside the material window: the window is drawn after the chrome, so the
+/// last matching text is its own when a header label shares the word.
+fn material_point(harness: &Harness, label: &str) -> egui::Pos2 {
+    harness
+        .drawn_rects
+        .iter()
+        .rev()
+        .find(|(_, text)| text == label)
+        .map(|(rect, _)| rect.center())
+        .unwrap_or_else(|| panic!("the frame never drew `{label}` in the material window"))
+}
+
 /// Writes one opaque texel as a PNG, so a chosen picture is a file the library reads.
 fn write_scan(path: &std::path::Path, texel: [u8; 4]) {
     let file = std::fs::File::create(path).expect("a fresh file");
@@ -10894,9 +10906,12 @@ fn the_render_place_opens_the_material_window_and_a_new_record_lands_in_the_libr
     harness.settle();
     harness.click(drawn_point(&harness, Message::MaterialNew.text(Lang::En)), egui::PointerButton::Primary);
     harness.settle();
+    assert!(store.read().expect("the library reads").is_empty(), "New makes a draft, not a file");
+    harness.click(material_point(&harness, Message::MaterialSave.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
 
     let library = store.read().expect("the file this build wrote");
-    assert_eq!(library.len(), 1, "the record is in the workshop's library");
+    assert_eq!(library.len(), 1, "Save writes the record into the workshop's library");
     let record = library.records().next().expect("the record");
     assert_eq!(record.name(), "Material 1");
     assert!(record.base().is_some(), "a new record is a board, not a hole");
@@ -11059,6 +11074,9 @@ fn a_picture_chosen_for_a_record_lands_in_the_textures_folder_and_is_named_relat
     write_scan(&scan, [0x6d, 0x4b, 0x2a, 0xff]);
     harness.app.take_material_picture(scan);
     harness.settle();
+    assert!(store.read().expect("the library reads").is_empty(), "a chosen picture is a draft until Save");
+    harness.click(material_point(&harness, Message::MaterialSave.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
 
     let library = store.read().expect("the file this build wrote");
     let record = library.records().next().expect("the record");
@@ -11079,14 +11097,55 @@ fn a_standard_record_is_copied_into_the_workspace_from_the_window() {
     harness.app.material_window.open();
     harness.settle();
     assert!(harness.drew("Gold"), "the window opens on the first standard record");
-    assert!(harness.drew(Message::MaterialsReadOnly.text(Lang::En)), "and says the library is read-only");
-    harness.click(drawn_point(&harness, Message::MaterialsDuplicate.text(Lang::En)), egui::PointerButton::Primary);
+    assert!(harness.drew(Message::MaterialSave.text(Lang::En)), "the standard record is editable in a workspace");
+    assert!(!harness.drew(Message::MaterialsReadOnly.text(Lang::En)), "and is not called read-only there");
+    harness.click(material_point(&harness, Message::MaterialsDuplicate.text(Lang::En)), egui::PointerButton::Primary);
     harness.settle();
     let library = store.read().expect("the workspace library writes");
     let copy = library.records().next().expect("the copy is in the workspace");
     assert_eq!(copy.name(), "Gold copy");
     assert!(copy.base().and_then(materials::Base::roughness_noise).is_some(), "the copy keeps the noise");
     assert!(copy.id().get() < 1_000_000, "the copy takes a workspace id, never the reserved standard range");
+}
+
+#[test]
+fn a_standard_record_saves_as_a_workspace_override_and_reset_restores_the_embedded_one() {
+    let mut harness = Harness::new("frame-materials-standard-override");
+    let store = material_store(&harness);
+    let id = materials::MaterialId::new(1_000_001).expect("the first standard id");
+    let original = harness
+        .app
+        .tabs
+        .active()
+        .session
+        .materials()
+        .standard_record(id)
+        .cloned()
+        .expect("the standard set holds Gold");
+    harness.app.material_window.open();
+    harness.settle();
+    assert_eq!(harness.app.material_window.editing(), Some(id), "the window opens on Gold");
+
+    let scan = harness.path.parent().expect("the workspace folder").join("gold.png");
+    write_scan(&scan, [0xd4, 0xb0, 0x60, 0xff]);
+    harness.app.take_material_picture(scan);
+    harness.settle();
+    harness.click(material_point(&harness, Message::MaterialSave.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+
+    let catalog = harness.app.tabs.active().session.materials().clone();
+    assert!(catalog.overridden(id), "Save writes a workspace override under the standard id");
+    assert!(catalog.get(id).and_then(|record| record.base()).and_then(materials::Base::decor).is_some());
+    assert_eq!(catalog.standard_record(id), Some(&original), "the embedded default is kept for Reset");
+    assert!(store.read().expect("the workshop library reads").get(id).is_some(), "the override is in library.json");
+    assert_eq!(store.read().expect("the workshop library reads").len(), 1, "and no copy took a workspace id");
+
+    harness.click(material_point(&harness, Message::MaterialReset.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    let catalog = harness.app.tabs.active().session.materials().clone();
+    assert!(!catalog.overridden(id), "Reset removes the override");
+    assert_eq!(catalog.get(id), Some(&original), "and the embedded Gold returns");
+    assert!(store.read().expect("the workshop library reads").is_empty(), "the workspace file loses the override");
 }
 
 #[test]

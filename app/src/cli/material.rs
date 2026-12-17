@@ -3,9 +3,9 @@
 //!
 //! A look is tuned one channel at a time and a script must be able to do what the material window
 //! does: change a record's roughness, coat or fibre axis, keep the file it replaced beside the new
-//! one byte for byte, and trace the record to a PNG without opening a window. Nothing here reaches a
-//! library that is not the workshop's own: the embedded standard set and a connected external folder
-//! are read-only, and a refusal names the file or the library it belongs to.
+//! one byte for byte, and trace the record to a PNG without opening a window. A standard record is
+//! edited by saving a workspace override under the standard id, while a connected external folder
+//! stays read-only and a refusal names the file or the library it belongs to.
 //!
 //! The same module reads the scene's own material records from the envelope's `materials` section: a
 //! recipe writes them and a render stands them in front of the workshop library in memory, so a look
@@ -45,13 +45,7 @@ pub(crate) fn set_with(store: Option<&Store>, args: &MaterialSetArgs) -> Result<
         )));
     };
     match catalog.source_of(id).map(materials::LibraryInfo::kind) {
-        Some(materials::LibraryKind::Workspace) => {}
-        Some(materials::LibraryKind::Standard) => {
-            return Err(CliError::Material(format!(
-                "{id} (`{}`) belongs to the embedded standard library, which is read-only; nothing was written",
-                record.name()
-            )));
-        }
+        Some(materials::LibraryKind::Workspace | materials::LibraryKind::Standard) => {}
         Some(materials::LibraryKind::External { path }) => {
             let file = Store::at(path).library_path();
             return Err(CliError::Material(format!(
@@ -282,7 +276,7 @@ mod tests {
     }
 
     #[test]
-    fn a_standard_or_external_record_is_refused_by_name_and_never_written() {
+    fn a_standard_record_is_overridden_in_the_workspace_and_an_external_one_is_refused() {
         let store = workspace("cli-materials-readonly");
         let standard = Catalog::open(Some(&store)).expect("the catalog opens");
         let standard_id = standard
@@ -296,8 +290,16 @@ mod tests {
             edit: MaterialEdit { roughness: Some(0.4), ..MaterialEdit::default() },
             dry_run: false,
         };
-        let error = set_with(Some(&store), &args).expect_err("the standard set is read-only").to_string();
-        assert!(error.contains("standard") && error.contains("read-only"), "{error}");
+        let report = set_with(Some(&store), &args).expect("the standard record saves as an override");
+        assert!(report.contains("base.roughness"), "{report}");
+        let reopened = Catalog::open(Some(&store)).expect("the catalog opens");
+        assert!(reopened.overridden(standard_id), "the workspace now overrides the standard record");
+        assert_eq!(reopened.get(standard_id).and_then(Material::base).map(Base::roughness), Some(0.4));
+        assert_eq!(
+            reopened.standard_record(standard_id).and_then(Material::base).map(Base::roughness),
+            standard.get(standard_id).and_then(Material::base).map(Base::roughness),
+            "the embedded default is still there to reset to"
+        );
 
         // A connected external library is refused naming its own file, and its bytes stay as they are.
         let external = Store::at(testkit::scratch_dir("cli-materials-external"));
@@ -320,7 +322,7 @@ mod tests {
             "the refusal names the external file: {error}"
         );
         assert_eq!(std::fs::read(external.library_path()).expect("the external file reads"), external_before);
-        assert_eq!(std::fs::read(store.library_path()).expect("the workshop file reads"), before);
+        assert_ne!(std::fs::read(store.library_path()).expect("the workshop file reads"), before);
     }
 
     #[test]

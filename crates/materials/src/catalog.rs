@@ -39,6 +39,14 @@ pub const LIBRARY_STRIDE: u32 = 1_000_000;
 /// The first id base offered to an external connection.
 pub const FIRST_EXTERNAL_BASE: u32 = 2_000_000;
 
+/// The first id the embedded standard library owns; the workspace keeps `1..` under it.
+pub const STANDARD_BASE: u32 = 1_000_000;
+
+/// Whether `id` lies in the reserved standard-library id range.
+pub const fn is_standard_id(id: MaterialId) -> bool {
+    id.get() >= STANDARD_BASE && id.get() < FIRST_EXTERNAL_BASE
+}
+
 /// The most external libraries one workspace may connect.
 pub const MAX_CONNECTIONS: usize = 64;
 
@@ -314,12 +322,30 @@ impl Catalog {
                 MaterialId::new(value).unwrap_or(local)
             };
             if let Some((other, _)) = self.lookup.get(&global) {
-                let other_name =
-                    self.sources.get(*other).map_or("another library".to_owned(), |source| source.info.name.clone());
-                return Err(LoadError::Collision { library: info.name.clone(), other: other_name, id: global });
+                let other_kind = self.sources.get(*other).map(|source| &source.info.kind);
+                // A workspace record under a standard id is an override of that record: the merged
+                // library keeps the workspace copy, the list keeps it in the standard library, and
+                // Reset removes the override to bring the embedded record back.
+                let override_standard =
+                    info.kind == LibraryKind::Workspace && matches!(other_kind, Some(LibraryKind::Standard));
+                if !override_standard {
+                    let other_name = self
+                        .sources
+                        .get(*other)
+                        .map_or("another library".to_owned(), |source| source.info.name.clone());
+                    return Err(LoadError::Collision { library: info.name.clone(), other: other_name, id: global });
+                }
+            } else {
+                if info.kind == LibraryKind::Workspace && is_standard_id(global) {
+                    return Err(LoadError::Collision {
+                        library: info.name.clone(),
+                        other: "the reserved standard id range".to_owned(),
+                        id: global,
+                    });
+                }
+                self.lookup.insert(global, (index, local));
             }
             records.insert(global, record.renumbered(global));
-            self.lookup.insert(global, (index, local));
         }
         self.sources.push(Source { info, library, store });
         // Rebuild the merged library from every record, its order by global id.
@@ -404,10 +430,15 @@ impl Catalog {
             .sources
             .iter()
             .find(|source| source.info.kind == LibraryKind::Workspace)
-            .and_then(|workspace| workspace.library.records().map(|record| record.id().get()).max())
+            .and_then(|workspace| {
+                workspace.library.records().map(|record| record.id().get()).filter(|id| *id < STANDARD_BASE).max()
+            })
             .unwrap_or(0);
         for _ in 0..=self.sources.len().saturating_add(1) {
             value = value.checked_add(1)?;
+            if value >= STANDARD_BASE {
+                return None;
+            }
             let candidate = MaterialId::new(value)?;
             if !self.lookup.contains_key(&candidate) {
                 return Some(candidate);
@@ -432,16 +463,56 @@ impl Catalog {
 
     /// Whether `id` belongs to the workspace and may be edited there.
     ///
-    /// An id no library holds yet is editable when the catalog has a workspace: that is the number a
-    /// new record takes and the number a deleted record leaves behind, which the window offers to
-    /// fill again (ADR 0251).
+    /// A workspace record is editable; a standard record is editable in a workspace because saving
+    /// it writes an override under the standard id and Reset removes that override. An external
+    /// library's record stays read-only. An id no library holds yet is editable when the catalog has
+    /// a workspace: that is the number a new record takes and the number a deleted record leaves
+    /// behind, which the window offers to fill again (ADR 0251).
     pub fn is_editable(&self, id: MaterialId) -> bool {
         match self.lookup.get(&id) {
-            Some((index, _)) => {
-                self.sources.get(*index).is_some_and(|source| source.info.kind == LibraryKind::Workspace)
-            }
+            Some((index, _)) => self.sources.get(*index).is_some_and(|source| {
+                source.info.kind == LibraryKind::Workspace
+                    || (source.info.kind == LibraryKind::Standard && self.has_workspace())
+            }),
             None => true,
         }
+    }
+
+    /// Whether the catalog has a workspace source that can hold an override or a new record.
+    fn has_workspace(&self) -> bool {
+        self.sources.iter().any(|source| source.info.kind == LibraryKind::Workspace)
+    }
+
+    /// The workspace store, when the catalog has a folder-backed workspace library.
+    fn workspace_store(&self) -> Option<&Store> {
+        self.sources.iter().find_map(|source| match &source.info.kind {
+            LibraryKind::Workspace => match &source.store {
+                SourceStore::Folder(store) => Some(store),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
+    /// Whether `id` is a standard record replaced by a workspace override.
+    pub fn overridden(&self, id: MaterialId) -> bool {
+        let Some(info) = self.source_of(id) else {
+            return false;
+        };
+        info.kind == LibraryKind::Standard && self.workspace_library().is_some_and(|library| library.get(id).is_some())
+    }
+
+    /// The embedded standard record `id` names, before any workspace override.
+    pub fn standard_record(&self, id: MaterialId) -> Option<&Material> {
+        self.sources
+            .iter()
+            .find(|source| source.info.kind == LibraryKind::Standard)
+            .and_then(|source| source.library.get(id))
+    }
+
+    /// Whether `id` is a record of the embedded standard library.
+    pub fn is_standard(&self, id: MaterialId) -> bool {
+        self.source_of(id).is_some_and(|info| info.kind == LibraryKind::Standard)
     }
 
     /// Every library the catalog holds, in the order the window lists them.
@@ -484,6 +555,12 @@ impl Catalog {
             return Ok(None);
         };
         let name = decor.picture();
+        if self.is_standard(material.id())
+            && let Some(store) = self.workspace_store()
+            && store.root().join(name).is_file()
+        {
+            return store.picture(material);
+        }
         match self.source_store(material.id()) {
             Some((SourceStore::Embedded, _)) => standard::picture(material, name),
             Some((SourceStore::Folder(store), _)) => store.picture(material),
@@ -497,6 +574,12 @@ impl Catalog {
             return Ok(None);
         };
         let name = normal.picture();
+        if self.is_standard(material.id())
+            && let Some(store) = self.workspace_store()
+            && store.root().join(name).is_file()
+        {
+            return store.normal_picture(material);
+        }
         match self.source_store(material.id()) {
             Some((SourceStore::Embedded, _)) => standard::normal_picture(material, name),
             Some((SourceStore::Folder(store), _)) => store.normal_picture(material),
@@ -713,8 +796,9 @@ mod tests {
             Some("External oak"),
             "an external library is offset by its base"
         );
-        assert!(catalog.get(id(1_000_001)).is_some_and(|record| !catalog.is_editable(record.id())));
+        assert!(catalog.get(id(1_000_001)).is_some_and(|record| catalog.is_editable(record.id())));
         assert!(catalog.is_editable(id(1)));
+        assert!(!Catalog::standard().expect("the standard set alone").is_editable(id(1_000_001)));
         assert_eq!(
             catalog
                 .picture(catalog.get(id(FIRST_EXTERNAL_BASE + 1)).expect("the record"))
@@ -723,6 +807,69 @@ mod tests {
                 .texel(0, 0),
             Some([10, 20, 30, 255])
         );
+    }
+
+    #[test]
+    fn a_workspace_override_replaces_a_standard_record_and_removing_it_restores_the_embedded_one() {
+        let workspace = Store::at(testkit::scratch_dir("catalog-standard-override"));
+        let standard = standard::library().expect("the embedded standard library");
+        let oak = standard
+            .records()
+            .find(|record| record.base().and_then(Base::decor).is_some())
+            .cloned()
+            .expect("a standard record with a decor");
+        let record_id = oak.id();
+        let base = oak.base().expect("a base").clone().with_roughness(0.1).expect("a roughness");
+        let override_record = Material::new(record_id, oak.name(), Some(base), oak.coat().copied())
+            .expect("the override")
+            .with_group("Wood")
+            .expect("group");
+        workspace.write(&Library::new([override_record.clone()]).expect("one record")).expect("write the override");
+
+        let catalog = Catalog::open(Some(&workspace)).expect("the override opens");
+        assert!(catalog.overridden(record_id), "the workspace holds an override of a standard id");
+        assert_eq!(catalog.get(record_id), Some(&override_record), "the merged record is the override");
+        assert_eq!(catalog.standard_record(record_id), Some(&oak), "the embedded record stays available for Reset");
+        assert!(catalog.is_editable(record_id), "a standard record can be edited in a workspace");
+        assert_eq!(
+            catalog
+                .picture(catalog.get(record_id).expect("the override"))
+                .expect("the picture resolves")
+                .expect("a decor")
+                .width(),
+            standard::picture(&oak, oak.base().and_then(Base::decor).expect("decor").picture())
+                .expect("the embedded picture")
+                .expect("a decor")
+                .width(),
+            "an override that keeps the embedded decor reads the embedded picture"
+        );
+        let standard_index = catalog
+            .sources()
+            .find(|info| matches!(info.kind(), LibraryKind::Standard))
+            .expect("the standard source")
+            .index();
+        assert!(
+            catalog.records_of(standard_index).any(|record| record.id() == record_id),
+            "the overridden record stays listed in the standard library"
+        );
+        assert_eq!(
+            catalog.next_id(),
+            Some(id(1)),
+            "an override never pushes the next workspace id into the standard range"
+        );
+
+        workspace.write(&Library::default()).expect("remove the override");
+        let reset = Catalog::open(Some(&workspace)).expect("the catalog opens again");
+        assert!(!reset.overridden(record_id), "no override is left");
+        assert_eq!(reset.get(record_id), Some(&oak), "the embedded record returns");
+    }
+
+    #[test]
+    fn a_workspace_record_under_an_unknown_standard_id_is_refused() {
+        let workspace = Store::at(testkit::scratch_dir("catalog-standard-unknown"));
+        workspace.write(&Library::new([board(1_000_999, "Not standard")]).expect("one record")).expect("write");
+        let error = Catalog::open(Some(&workspace)).expect_err("an unknown reserved id is a collision");
+        assert!(error.to_string().contains("1000999"), "{error}");
     }
 
     #[test]

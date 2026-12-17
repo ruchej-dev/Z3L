@@ -69,6 +69,11 @@ pub(crate) fn library() -> Result<Library, LoadError> {
     Ok(library)
 }
 
+/// Whether the embedded library carries the named picture, so a workspace override may keep it.
+pub(crate) fn has_picture(name: &str) -> bool {
+    TEXTURES.iter().any(|(known, _)| *known == name)
+}
+
 /// The decor picture `name` of a record of the embedded library.
 pub(crate) fn picture(material: &Material, name: &str) -> Result<Option<Picture>, LoadError> {
     decode(material.id(), name)

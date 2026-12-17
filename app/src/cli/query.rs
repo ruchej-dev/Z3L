@@ -1036,7 +1036,7 @@ mod tests {
         assert!(rows.iter().any(|row| row["id"] == 1_000_001
             && row["name"] == "Gold"
             && row["library"] == "standard"
-            && row["read_only"] == true));
+            && row["read_only"] == false));
         assert_eq!(rows.iter().find(|row| row["id"] == 1).expect("the record")["decor"]["picture"], "textures/oak.png");
 
         // Filters: name without case, library, id, and the short list mode.

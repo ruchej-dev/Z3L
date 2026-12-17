@@ -525,6 +525,9 @@ impl Store {
         picture_names.sort();
         picture_names.dedup();
         for (material, name) in picture_names {
+            if crate::catalog::is_standard_id(material) && crate::standard::has_picture(&name) {
+                continue;
+            }
             let picture = self.root.join(&name);
             match fs::metadata(&picture) {
                 Ok(metadata) if metadata.is_file() => {}
@@ -859,7 +862,7 @@ mod tests {
         let store = scratch("duplicate");
         let error = refusal(
             &store,
-            r#"{ "version": 5, "materials": [
+            r#"{ "version": 6, "materials": [
                  { "id": 4, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3] } },
                  { "id": 4, "name": "Beech", "base": { "colour": [0.5, 0.4, 0.3] } } ] }"#,
         );
@@ -873,12 +876,12 @@ mod tests {
         let store = scratch("records");
         let nameless = refusal(
             &store,
-            r#"{ "version": 5, "materials": [ { "id": 2, "name": "  ", "base": { "colour": [0.5, 0.4, 0.3] } } ] }"#,
+            r#"{ "version": 6, "materials": [ { "id": 2, "name": "  ", "base": { "colour": [0.5, 0.4, 0.3] } } ] }"#,
         );
         assert!(nameless.to_string().contains("no name"), "{nameless}");
         let coverless = refusal(
             &store,
-            r#"{ "version": 5, "materials": [ { "id": 3, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3],
+            r#"{ "version": 6, "materials": [ { "id": 3, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3],
                  "decor": { "picture": "textures/oak.png", "width_um": 0, "height_um": 600000 } } } ] }"#,
         );
         assert!(coverless.to_string().contains("more than nothing"), "{coverless}");
@@ -889,7 +892,7 @@ mod tests {
         let store = scratch("missing-picture");
         let error = refusal(
             &store,
-            r#"{ "version": 5, "materials": [ { "id": 6, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3],
+            r#"{ "version": 6, "materials": [ { "id": 6, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3],
                  "decor": { "picture": "textures/oak.png", "width_um": 600000, "height_um": 600000 } } } ] }"#,
         );
         let text = error.to_string();

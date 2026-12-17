@@ -24,7 +24,7 @@ use crate::roughness::RoughnessPattern;
 use crate::store::LoadError;
 
 /// The schema of `library.json` this build writes and reads.
-pub const LIBRARY_VERSION: u32 = 5;
+pub const LIBRARY_VERSION: u32 = 6;
 
 /// The roughness a record that names none is: the tracer's matte, not a number invented here.
 const MATTE_ROUGHNESS: f32 = 1.0;
@@ -51,6 +51,9 @@ pub(crate) struct MaterialWire {
     pub(crate) id: MaterialId,
     /// The name a person reads.
     pub(crate) name: String,
+    /// The folder the record is listed under, when it names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) group: Option<String>,
     /// What the part is made of, or nothing for a finish that is only a coat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) base: Option<BaseWire>,
@@ -345,11 +348,12 @@ pub(crate) fn parse_library_text(text: &str, path: &Path) -> Result<Library, Loa
 
 /// The older schemas an explicit upgrade can convert into this one without a migration (ADR 0306).
 ///
-/// Schema 3 added one optional field (`roughness_noise`), schema 4 added an optional decor direction
-/// and schema 5 added the decor fibre axis, each defaulting when absent, so the current reader
-/// accepts a schema-2 layout field for field (ADR 0306, ADR 0314). Schema 1 renamed `covers_um` to
-/// `width_um` and is not readable by this build, so it is refused rather than guessed.
-pub(crate) const UPGRADABLE: &[u32] = &[2, 3, 4];
+/// Schema 3 added one optional field (`roughness_noise`), schema 4 added an optional decor direction,
+/// schema 5 added the decor fibre axis and schema 6 added an optional group, each defaulting when
+/// absent, so the current reader accepts a schema-2 layout field for field (ADR 0306, ADR 0314).
+/// Schema 1 renamed `covers_um` to `width_um` and is not readable by this build, so it is refused
+/// rather than guessed.
+pub(crate) const UPGRADABLE: &[u32] = &[2, 3, 4, 5];
 
 /// Whether `version` is an older schema this build can convert into the one it reads.
 pub(crate) fn upgradable(version: u32) -> bool {
@@ -408,7 +412,11 @@ impl MaterialWire {
     pub(crate) fn into_material(self) -> Result<Material, MaterialError> {
         let base = self.base.map(BaseWire::into_base).transpose()?;
         let coat = self.coat.map(CoatWire::into_coat).transpose()?;
-        Material::new(self.id, self.name, base, coat)
+        let material = Material::new(self.id, self.name, base, coat)?;
+        match self.group {
+            Some(group) => material.with_group(group),
+            None => Ok(material),
+        }
     }
 }
 
@@ -418,6 +426,7 @@ impl Material {
         MaterialWire {
             id: self.id(),
             name: self.name().to_owned(),
+            group: self.group().map(str::to_owned),
             base: self.base().map(BaseWire::of),
             coat: self.coat().map(CoatWire::of),
         }
@@ -550,7 +559,10 @@ mod tests {
             .with_roughness_noise(crate::RoughnessPattern::Brushed, 0.15, Length::from_millimetres(8).expect("a scale"))
             .expect("a roughness noise");
         let coat = Coat::new(0.75, 70.0, 1.62).expect("a coat").with_tint([0.9, 0.8, 0.7]).expect("a tint");
-        Material::new(id(3), "Oak, 70 % lacquer", Some(base), Some(coat)).expect("a record")
+        Material::new(id(3), "Oak, 70 % lacquer", Some(base), Some(coat))
+            .expect("a record")
+            .with_group("Wood")
+            .expect("a folder")
     }
 
     #[test]
@@ -567,6 +579,7 @@ mod tests {
         assert!(text.contains("\"fibre\":\"height\""), "{text}");
         assert!(text.contains("\"pattern\":\"brushed\""), "{text}");
         assert!(text.contains("\"scale_um\":8000"), "{text}");
+        assert!(text.contains("\"group\":\"Wood\""), "{text}");
     }
 
     #[test]
@@ -574,6 +587,7 @@ mod tests {
         let material = MaterialWire::into_material(MaterialWire {
             id: id(1),
             name: "White".to_owned(),
+            group: None,
             base: Some(BaseWire {
                 colour: [0.9, 0.9, 0.9],
                 decor: None,
@@ -598,7 +612,7 @@ mod tests {
         let base = material.base().expect("a base");
         assert_eq!((base.roughness(), base.metallic(), base.ior()), (1.0, 0.0, 1.5));
         let text =
-            r#"{ "version": 5, "materials": [ { "id": 1, "name": "White", "base": { "colour": [0.9, 0.9, 0.9] } } ] }"#;
+            r#"{ "version": 6, "materials": [ { "id": 1, "name": "White", "base": { "colour": [0.9, 0.9, 0.9] } } ] }"#;
         let wire: LibraryWire = serde_json::from_str(text).expect("the omitted channels are the defaults");
         let library = wire.into_library(Path::new("library.json")).expect("a library");
         assert_eq!(library.get(id(1)).and_then(Material::base).map(Base::roughness), Some(1.0));
@@ -606,24 +620,24 @@ mod tests {
 
     #[test]
     fn a_missing_fibre_is_width_and_an_unknown_axis_is_refused_by_the_file() {
-        let old = r#"{ "version": 5, "materials": [ { "id": 1, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3], "decor": { "picture": "textures/oak.png", "width_um": 600000, "height_um": 600000 } } } ] }"#;
+        let old = r#"{ "version": 6, "materials": [ { "id": 1, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3], "decor": { "picture": "textures/oak.png", "width_um": 600000, "height_um": 600000 } } } ] }"#;
         let wire: LibraryWire = serde_json::from_str(old).expect("a decor without a fibre parses");
         let library = wire.into_library(Path::new("library.json")).expect("a library");
         let decor = library.get(id(1)).and_then(Material::base).and_then(Base::decor).expect("a decor");
         assert_eq!(decor.fibre(), FibreAxis::Width, "a file written before the field has its fibre along U");
-        let bad = r#"{ "version": 5, "materials": [ { "id": 1, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3], "decor": { "picture": "textures/oak.png", "width_um": 600000, "height_um": 600000, "fibre": "diagonal" } } } ] }"#;
+        let bad = r#"{ "version": 6, "materials": [ { "id": 1, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3], "decor": { "picture": "textures/oak.png", "width_um": 600000, "height_um": 600000, "fibre": "diagonal" } } } ] }"#;
         assert!(serde_json::from_str::<LibraryWire>(bad).is_err(), "an unknown fibre axis is refused");
     }
 
     #[test]
     fn an_unknown_key_and_a_past_turn_are_refused() {
-        let unknown = r#"{ "version": 5, "materials": [ { "id": 1, "name": "Oak", "shininess": 4 } ] }"#;
+        let unknown = r#"{ "version": 6, "materials": [ { "id": 1, "name": "Oak", "shininess": 4 } ] }"#;
         assert!(serde_json::from_str::<LibraryWire>(unknown).is_err(), "an unknown channel is a mistake");
-        let turns = r#"{ "version": 5, "materials": [ { "id": 1, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3], "decor": { "picture": "textures/oak.png", "width_um": 600000, "height_um": 600000, "turns": 7 } } } ] }"#;
+        let turns = r#"{ "version": 6, "materials": [ { "id": 1, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3], "decor": { "picture": "textures/oak.png", "width_um": 600000, "height_um": 600000, "turns": 7 } } } ] }"#;
         let wire: LibraryWire = serde_json::from_str(turns).expect("the file parses");
         let refusal = wire.into_library(Path::new("library.json")).expect_err("seven quarter turns");
         assert!(refusal.to_string().contains("material 1") && refusal.to_string().contains("7"), "{refusal}");
-        let zero = r#"{ "version": 5, "materials": [ { "id": 0, "name": "Oak" } ] }"#;
+        let zero = r#"{ "version": 6, "materials": [ { "id": 0, "name": "Oak" } ] }"#;
         assert!(serde_json::from_str::<LibraryWire>(zero).is_err(), "zero names no material");
     }
     #[test]
@@ -639,7 +653,7 @@ mod tests {
         assert_eq!(read.into_material().expect("a record"), record);
         let back = record.base().and_then(Base::decor).expect("a decor");
         assert_eq!(back.direction(), Some(DecorDirection::Angle(units::Degrees::from_millidegrees(45_000))));
-        let bad = r#"{ "version": 5, "materials": [ { "id": 1, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3], "decor": { "picture": "textures/oak.png", "width_um": 600000, "height_um": 600000, "direction": { "angle": 360000 } } } } ] }"#;
+        let bad = r#"{ "version": 6, "materials": [ { "id": 1, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3], "decor": { "picture": "textures/oak.png", "width_um": 600000, "height_um": 600000, "direction": { "angle": 360000 } } } } ] }"#;
         let error = serde_json::from_str::<LibraryWire>(bad).expect_err("a full turn is refused");
         assert!(error.to_string().contains("360000"), "{error}");
     }

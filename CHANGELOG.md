@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- Materials are safer to tune: the material window's Save writes the draft, Reset discards it or restores a modified standard material to its built-in value, a standard record can be edited in place as a workspace override, the library list folds into collapsible libraries and type folders (Metal, Wood, Glass and so on), a record's folder is editable, a decor record shows its picture as a chip that follows the draft, and the 3D preview orbits by dragging, zooms with the wheel and resets its view (U197, ADR 0317).
+
 - The workshop's render-material library can be edited and previewed without a window: `z3l materials set <id>` changes a record's roughness, colour, coat weight and gloss (`--coat`, `--finish`), coat ior and tint, fibre axis or name with the same range checks as the material window, prints the record it wrote back, and keeps the old `library.json` byte for byte as `library.json.bak` before the atomic write; `--dry-run` writes nothing, the standard set and an external library are refused by name as read-only, and `z3l materials preview <id> --out <path>` traces the record to a PNG with the window's preview scene. A recipe line `{"material": {…}}` stores a scene-local material record in the scene file, which a render and a viewport use in front of the workshop library without changing it (U194).
 
 - A render can be cropped to a rectangle of the full frame (`z3l render --crop x,y,w,h`) or to the screen rectangle framing a node (`--region <node>`), with the same rays, tracer and exposure as the full render; `z3l render-batch` sweeps size, samples, studio, exposure and camera from repeated `--sweep key=v1,v2` flags or a JSON manifest, reading the scene once and writing numbered PNGs, a contact sheet and JSON metadata, with a bad parameter refused by name and a geometry failure naming the variant (U192).
@@ -208,6 +210,7 @@ already says what happened; history before this file is `git log --oneline`.
   name opens; confirming writes one undo entry and Escape cancels without a write (U147).
 
 ### Changed
+- A material record can name a folder, and the material library schema is now 6: a workshop `library.json` from schema 5 no longer opens until it is upgraded through `z3l materials --upgrade` or the material window's *Upgrade library* button, which keeps the old file as `library.json.v5.bak` (U197, ADR 0317).
 
 - The selection outline's width and colour are workspace settings in Settings › Viewport › Selection, with a reset, and a fresh workspace draws the outline thinner at 1.5 pt instead of 2.25 pt (U196).
 

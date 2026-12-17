@@ -8,9 +8,11 @@
 //! copied (`AGENTS.md` §4.6).
 //!
 //! The window is a view of one library and a draft of one record. It writes no file and mutates no
-//! document: a settled edit becomes one [`Act`] the shell performs — the atomic write of
-//! `library.json` through the library's own store, and the snapshot every open tab then derives its
-//! frame from (`app/src/materials_watch.rs`). The numbers are the crate's own: `Scrub` offers the
+//! document: pressing Save or Reset returns one [`Act`] the shell performs — the atomic write of
+//! `library.json` through the library's own store (keeping the previous file as a backup), and the
+//! snapshot every open tab then derives its frame from (`app/src/materials_watch.rs`). A standard
+//! record is edited as a workspace override under the standard id, and Reset removes that override
+//! to bring the embedded record back. The numbers are the crate's own: `Scrub` offers the
 //! ranges `materials` validates, so the page cannot build a record the crate refuses except by the
 //! one rule a pair of switches states — a record with neither a base nor a coat is no surface at all.
 
@@ -51,9 +53,6 @@ const SWATCH: egui::Vec2 = egui::vec2(360.0, 250.0);
 /// How many millimetres of board the fallback swatch shows, so a decor's coverage has a scale.
 const SWATCH_MM: f32 = 300.0;
 
-/// How long a settled edit waits before it is written, in seconds.
-pub const COMMIT_SECONDS: f64 = 0.4;
-
 /// The smallest tile side a decor may name, in millimetres.
 pub const MIN_COVERS_MM: u32 = 1;
 
@@ -84,6 +83,8 @@ pub enum Act {
     Disconnect(PathBuf),
     /// Copy a read-only record into the workspace as a new record.
     Duplicate(MaterialId),
+    /// Remove the workspace override of a standard record, restoring the embedded record.
+    ResetStandard(MaterialId),
     /// Rewrite the workshop's own library file in the current schema after backing up the old
     /// bytes (ADR 0306).
     UpgradeLibrary,
@@ -109,6 +110,51 @@ pub struct PreviewRender<'a> {
     pub token: u64,
     /// The traced picture, row-major RGBA8.
     pub image: &'a egui::ColorImage,
+}
+
+/// The 3D preview's camera offsets: orbit angles in radians and a zoom multiplier.
+///
+/// This is view state beside the window's draft, never document data: zero angles and a distance of
+/// one are the starting three-quarter view, Reset view sets it back, and nothing here is written.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PreviewView {
+    /// Orbit around the vertical axis, in radians.
+    pub yaw: f32,
+    /// Orbit above the horizon, in radians.
+    pub pitch: f32,
+    /// Distance multiplier over the starting view.
+    pub distance: f32,
+}
+
+impl Default for PreviewView {
+    fn default() -> Self {
+        Self { yaw: 0.0, pitch: 0.0, distance: 1.0 }
+    }
+}
+
+impl PreviewView {
+    /// The largest pitch a person may orbit to, keeping the camera above the floor.
+    const MAX_PITCH: f32 = 1.1;
+    /// The nearest and farthest distance multiplier.
+    const MIN_DISTANCE: f32 = 0.45;
+    const MAX_DISTANCE: f32 = 2.6;
+
+    /// Whether the view is still the starting one.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Orbits by a pointer drag in points.
+    pub fn orbit(&mut self, delta: egui::Vec2) {
+        self.yaw = (self.yaw - delta.x * 0.012).clamp(-std::f32::consts::TAU, std::f32::consts::TAU);
+        self.pitch = (self.pitch + delta.y * 0.012).clamp(-Self::MAX_PITCH, Self::MAX_PITCH);
+    }
+
+    /// Zooms by a wheel delta: up brings the camera nearer.
+    pub fn zoom(&mut self, scroll: f32) {
+        let factor = (-scroll * 0.0015).exp();
+        self.distance = (self.distance * factor).clamp(Self::MIN_DISTANCE, Self::MAX_DISTANCE);
+    }
 }
 
 /// What the open documents say about the library: who names each record, and which ids they name
@@ -142,14 +188,16 @@ pub struct MaterialWindow {
     upgrade: Option<String>,
     /// Whether the fields hold an edit that has not been written yet.
     dirty: bool,
-    /// When the fields were last touched, on the frame's clock.
-    touched: Option<f64>,
-    /// Whether the next act is written at once, without waiting for the pause (a switch, a picture).
-    commit_now: bool,
     /// The pictures uploaded for the fallback swatch, keyed by the record and the path.
     textures: HashMap<(u32, String), TextureHandle>,
     /// The texture of the last 3D preview the shell handed over.
     render_texture: Option<(u64, TextureHandle)>,
+    /// The small decor pictures the shell decoded for the list chips, keyed by record and path.
+    thumbnails: HashMap<(u32, String), egui::ColorImage>,
+    /// The uploaded chip textures, keyed the same way.
+    thumbnail_textures: HashMap<(u32, String), TextureHandle>,
+    /// The 3D preview's camera view state.
+    view: PreviewView,
     /// The text the library list is narrowed by.
     filter: String,
 }
@@ -222,6 +270,7 @@ impl MaterialWindow {
         {
             editing.fresh = false;
         }
+        self.dirty = false;
     }
 
     /// The picture the shell copied into the library's folder, named as the record carries it.
@@ -232,7 +281,6 @@ impl MaterialWindow {
         editing.picture = path.into();
         editing.decor = true;
         self.dirty = true;
-        self.commit_now = true;
     }
 
     /// The normal map picture the shell copied into the library's folder.
@@ -242,7 +290,6 @@ impl MaterialWindow {
         };
         editing.normal_picture = path.into();
         self.dirty = true;
-        self.commit_now = true;
     }
 
     /// Selects a record in the window, after a copy or a new file landed.
@@ -250,7 +297,6 @@ impl MaterialWindow {
         self.editing = Some(Editing::of(record, true));
         self.notice = None;
         self.dirty = false;
-        self.commit_now = false;
     }
 
     /// Removes a record deleted elsewhere, so the fields stop showing it.
@@ -258,7 +304,6 @@ impl MaterialWindow {
         if self.editing.as_ref().is_some_and(|editing| editing.id == material) {
             self.editing = None;
             self.dirty = false;
-            self.commit_now = false;
         }
     }
 
@@ -267,31 +312,37 @@ impl MaterialWindow {
         self.editing.as_ref().map(|editing| editing.id)
     }
 
+    /// Whether the fields hold edits that have not been saved yet, for a shell test.
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    /// The 3D preview's current view, so the shell traces the same camera the window draws.
+    pub fn preview_view(&self) -> PreviewView {
+        self.view
+    }
+
+    /// Offers one small decor picture for the list chip, uploaded lazily when drawn.
+    pub fn thumbnail(&mut self, material: MaterialId, path: &str, image: egui::ColorImage) {
+        self.thumbnails.entry((material.get(), path.to_owned())).or_insert(image);
+    }
+
+    /// The uploaded chip texture for a record and picture path, if the shell offered one.
+    fn thumbnail_texture(&mut self, ctx: &Context, material: MaterialId, path: &str) -> Option<TextureHandle> {
+        let key = (material.get(), path.to_owned());
+        if let Some(texture) = self.thumbnail_textures.get(&key) {
+            return Some(texture.clone());
+        }
+        let image = self.thumbnails.get(&key)?;
+        let texture =
+            ctx.load_texture(format!("material-chip-{}-{}", key.0, path), image.clone(), egui::TextureOptions::LINEAR);
+        self.thumbnail_textures.insert(key, texture.clone());
+        Some(texture)
+    }
+
     /// The draft record the fields currently describe, for the shell's 3D preview and for tests.
     pub fn draft(&self) -> Option<Material> {
         self.editing.as_ref().and_then(|editing| editing.record().ok())
-    }
-
-    /// The act the settled draft is worth, if it is due.
-    fn settle(&mut self, now: f64, force: bool) -> Option<Act> {
-        if !self.dirty {
-            return None;
-        }
-        if !force && now - self.touched.unwrap_or(now) < COMMIT_SECONDS {
-            return None;
-        }
-        let editing = self.editing.as_ref()?;
-        self.dirty = false;
-        if !editing.editable {
-            return None;
-        }
-        match editing.record() {
-            Ok(material) => Some(Act::Set(Box::new(material))),
-            Err(refusal) => {
-                self.notice = Some(refusal.to_string());
-                None
-            }
-        }
     }
 
     /// The texture the fallback swatch draws, uploading the picture the first time it is shown.
@@ -331,9 +382,8 @@ impl MaterialWindow {
     /// The changes the fields made this frame, applied to the window once the record is put back.
     fn absorbed(&mut self, flags: Flags) {
         self.dirty |= flags.dirty;
-        self.commit_now |= flags.commit_now;
-        if let Some(touched) = flags.touched {
-            self.touched = Some(self.touched.map_or(touched, |known| known.max(touched)));
+        if flags.dirty {
+            self.notice = None;
         }
     }
 }
@@ -343,23 +393,17 @@ impl MaterialWindow {
 struct Flags {
     /// A number or a name moved.
     dirty: bool,
-    /// The act is written at once: a switch or a picture, never a drag.
-    commit_now: bool,
-    /// When the last change happened, on the frame's clock.
-    touched: Option<f64>,
 }
 
 impl Flags {
     /// A typed or dragged value moved.
-    fn typed(&mut self, ui: &Ui) {
+    fn typed(&mut self, _ui: &Ui) {
         self.dirty = true;
-        self.touched = Some(ui.input(|input| input.time));
     }
 
-    /// A switch was pressed: one act, written now.
+    /// A switch was pressed: the same draft, saved by the button.
     fn switched(&mut self, ui: &Ui) {
         self.typed(ui);
-        self.commit_now = true;
     }
 }
 
@@ -407,14 +451,6 @@ pub fn show(
         window.render_texture = None;
         return None;
     }
-    let now = ctx.input(|input| input.time);
-    let force = std::mem::take(&mut window.commit_now);
-    let act = act.or_else(|| window.settle(now, force));
-    if window.dirty {
-        let waited = now - window.touched.unwrap_or(now);
-        let left = (COMMIT_SECONDS - waited).max(0.0);
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
-    }
     act
 }
 
@@ -447,13 +483,16 @@ fn list(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, used: &Use,
                 Some(id) => {
                     window.editing = Some(Editing::new(id, lang));
                     window.dirty = true;
-                    window.commit_now = true;
                     window.notice = None;
                 }
                 None => window.refused(Message::MaterialNoFreeId.text(lang)),
             }
         }
-        let can_delete = window.editing.as_ref().is_some_and(|editing| editing.editable);
+        let can_delete = window.editing.as_ref().is_some_and(|editing| {
+            editing.editable
+                && (editing.fresh
+                    || library.source_of(editing.id).is_some_and(|info| info.kind() == &LibraryKind::Workspace))
+        });
         let delete = ui.add_enabled(can_delete, egui::Button::new(Message::MaterialDelete.text(lang)));
         let delete_hint = if can_delete { Message::MaterialDeleteHint } else { Message::RefusalMaterialReadOnly };
         let delete = crate::icons::hinted(delete, delete_hint.text(lang), can_delete);
@@ -462,7 +501,6 @@ fn list(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, used: &Use,
         {
             *act = Some(Act::Remove(editing.id));
             window.dirty = false;
-            window.commit_now = false;
         }
     });
     let connect = ui
@@ -478,14 +516,7 @@ fn list(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, used: &Use,
             .desired_width(f32::INFINITY),
     );
     let needle = window.filter.trim().to_lowercase();
-    let matching = library
-        .records()
-        .filter(|record| {
-            needle.is_empty()
-                || record.name().to_lowercase().contains(&needle)
-                || record.id().get().to_string().contains(&needle)
-        })
-        .count();
+    let matching = library.records().filter(|record| matches_record(record, &needle)).count();
     ui.label(
         RichText::new(Message::MaterialPickerCount.with(lang, [matching.to_string()]))
             .small()
@@ -505,53 +536,137 @@ fn list(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, used: &Use,
             if button.on_hover_text(Message::MaterialMissingCreate.text(lang)).clicked() {
                 window.editing = Some(Editing::new(missing, lang));
                 window.dirty = true;
-                window.commit_now = true;
                 window.notice = None;
             }
         }
         for info in library.sources() {
-            ui.horizontal(|ui| {
+            let records: Vec<&Material> =
+                library.records_of(info.index()).filter(|record| matches_record(record, &needle)).collect();
+            if !needle.is_empty() && records.is_empty() {
+                continue;
+            }
+            let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
+                ui.ctx(),
+                ui.make_persistent_id(("material-library", info.index())),
+                true,
+            );
+            if !needle.is_empty() {
+                state.set_open(true);
+            }
+            let mut toggle_library = false;
+            let header = state.show_header(ui, |ui| {
                 let title = match info.kind() {
                     LibraryKind::Standard => Message::MaterialsLibraryStandard.text(lang).to_owned(),
                     LibraryKind::Workspace => Message::MaterialsLibraryWorkspace.text(lang).to_owned(),
                     LibraryKind::Scene => Message::MaterialsLibraryScene.text(lang).to_owned(),
-                    LibraryKind::External { path } => {
-                        if ui
-                            .small_button(Message::MaterialsDisconnect.text(lang))
-                            .on_hover_text(path.display().to_string())
-                            .clicked()
-                        {
-                            *act = Some(Act::Disconnect(path.clone()));
-                        }
-                        info.name().to_owned()
-                    }
+                    LibraryKind::External { .. } => info.name().to_owned(),
                 };
-                ui.label(RichText::new(title).strong().small().color(theme::text_dim(ui)));
-            });
-            for record in library.records_of(info.index()) {
-                if !needle.is_empty()
-                    && !record.name().to_lowercase().contains(&needle)
-                    && !record.id().get().to_string().contains(&needle)
-                {
-                    continue;
+                let label = ui.add(
+                    egui::Button::new(
+                        RichText::new(format!("{title} ({})", records.len()))
+                            .strong()
+                            .small()
+                            .color(theme::text_dim(ui)),
+                    )
+                    .frame(false),
+                );
+                if label.on_hover_text(Message::MaterialFoldLibraryHint.text(lang)).clicked() {
+                    toggle_library = true;
                 }
-                row(ui, window, library, record, used, act);
+                if let LibraryKind::External { path } = info.kind()
+                    && ui
+                        .small_button(Message::MaterialsDisconnect.text(lang))
+                        .on_hover_text(path.display().to_string())
+                        .clicked()
+                {
+                    *act = Some(Act::Disconnect(path.clone()));
+                }
+            });
+            let mut header = header;
+            if toggle_library {
+                header.toggle();
             }
+            header.body(|ui| {
+                let mut groups: Vec<(String, Vec<&Material>)> = Vec::new();
+                for record in records {
+                    let group = record.group().unwrap_or("").to_owned();
+                    if let Some((_, rows)) = groups.iter_mut().find(|(name, _)| *name == group) {
+                        rows.push(record);
+                    } else {
+                        groups.push((group, vec![record]));
+                    }
+                }
+                for (group, rows) in groups {
+                    let mut folder = egui::collapsing_header::CollapsingState::load_with_default_open(
+                        ui.ctx(),
+                        ui.make_persistent_id(("material-folder", info.index(), group.as_str())),
+                        true,
+                    );
+                    if !needle.is_empty() {
+                        folder.set_open(true);
+                    }
+                    let folder_name =
+                        if group.is_empty() { Message::MaterialUngrouped.text(lang).to_owned() } else { group.clone() };
+                    let mut toggle_folder = false;
+                    let header = folder.show_header(ui, |ui| {
+                        let label = ui.add(
+                            egui::Button::new(
+                                RichText::new(format!("{folder_name} ({})", rows.len()))
+                                    .small()
+                                    .color(theme::text_dim(ui)),
+                            )
+                            .frame(false),
+                        );
+                        if label.on_hover_text(Message::MaterialFoldFolderHint.text(lang)).clicked() {
+                            toggle_folder = true;
+                        }
+                    });
+                    let mut header = header;
+                    if toggle_folder {
+                        header.toggle();
+                    }
+                    header.body(|ui| {
+                        for record in rows {
+                            row(ui, window, library, record, used);
+                        }
+                    });
+                }
+            });
         }
     });
 }
 
-/// One record of the list: its colour, its name, its number and the nodes that name it.
-fn row(
-    ui: &mut Ui,
-    window: &mut MaterialWindow,
-    library: &Catalog,
-    record: &Material,
-    used: &Use,
-    act: &mut Option<Act>,
-) {
+/// Whether a record matches the list's search text: its name, its number or its folder.
+fn matches_record(record: &Material, needle: &str) -> bool {
+    needle.is_empty()
+        || record.name().to_lowercase().contains(needle)
+        || record.id().get().to_string().contains(needle)
+        || record.group().is_some_and(|group| group.to_lowercase().contains(needle))
+}
+
+/// One record of the list: its colour or decor chip, its name, its number and the nodes that name it.
+fn row(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, record: &Material, used: &Use) {
     let lang = crate::language(ui.ctx());
     let selected = window.editing.as_ref().is_some_and(|editing| editing.id == record.id());
+    // The chip follows the draft while this record is open, so a changed colour, decor or picture
+    // shows in the list before the record is saved.
+    let (colour, picture) = if selected
+        && let Some(editing) = window.editing.as_ref()
+        && editing.id == record.id()
+    {
+        let picture =
+            (editing.base && editing.decor && !editing.picture.trim().is_empty()).then(|| editing.picture.clone());
+        let colour = if editing.base { editing.colour } else { record.base().map_or([0.6, 0.6, 0.6], Base::colour) };
+        (colour, picture)
+    } else {
+        let base = record.base();
+        let picture = base.and_then(Base::decor).map(|decor| decor.picture().to_owned());
+        (base.map_or([0.6, 0.6, 0.6], Base::colour), picture)
+    };
+    let chip_texture = picture
+        .as_deref()
+        .filter(|path| !path.trim().is_empty())
+        .and_then(|path| window.thumbnail_texture(ui.ctx(), record.id(), path));
     let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
     let painter = ui.painter_at(rect);
     if selected {
@@ -561,7 +676,11 @@ fn row(
         painter.rect_filled(rect, theme::RADIUS, theme::control_hover(ui));
     }
     let chip = Rect::from_min_size(rect.min + egui::vec2(3.0, 4.0), egui::vec2(12.0, 12.0));
-    painter.rect_filled(chip, 2, record_ink(ui, record));
+    if let Some(texture) = chip_texture {
+        painter.image(texture.id(), chip, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), ink(colour));
+    } else {
+        painter.rect_filled(chip, 2, ink(colour));
+    }
     painter.rect_stroke(chip, 2, Stroke::new(1.0, theme::line(ui)), StrokeKind::Inside);
     painter.text(
         pos2(chip.right() + 6.0, rect.center().y),
@@ -570,25 +689,35 @@ fn row(
         FontId::proportional(12.0),
         theme::text(ui),
     );
+    let modified = library.overridden(record.id());
+    let number = if modified {
+        format!("{} *", Message::MaterialId.with(lang, [record.id().get()]))
+    } else {
+        Message::MaterialId.with(lang, [record.id().get()])
+    };
     painter.text(
         pos2(rect.right() - 4.0, rect.center().y),
         Align2::RIGHT_CENTER,
-        Message::MaterialId.with(lang, [record.id().get()]),
+        number,
         FontId::proportional(10.5),
-        theme::text_dim(ui),
+        if modified { theme::accent(ui) } else { theme::text_dim(ui) },
     );
-    let hint: String = match used.of(record.id()) {
+    let mut hint: String = match used.of(record.id()) {
         [] => Message::MaterialNamedByNone.text(lang).to_owned(),
         names => Message::MaterialNamedBy.with(lang, [names.join(", ")]),
     };
-    if response.on_hover_text(hint).clicked() {
-        if let Some(settled) = window.settle(ui.input(|input| input.time), true) {
-            *act = Some(settled);
+    if modified {
+        hint.push_str(" · ");
+        hint.push_str(Message::MaterialModified.text(lang));
+    }
+    if response.on_hover_text(hint).clicked() && !selected {
+        if window.dirty {
+            window.notice = Some(Message::MaterialUnsaved.text(lang).to_owned());
+        } else {
+            window.editing = Some(Editing::of(record, library.is_editable(record.id())));
+            window.notice = None;
+            window.dirty = false;
         }
-        window.editing = Some(Editing::of(record, library.is_editable(record.id())));
-        window.notice = None;
-        window.dirty = false;
-        window.commit_now = false;
     }
 }
 
@@ -623,13 +752,67 @@ fn editor(
             flags.typed(ui);
         }
     });
+    ui.horizontal(|ui| {
+        ui.label(Message::MaterialGroup.text(lang)).on_hover_text(Message::MaterialGroupHint.text(lang));
+        let group =
+            ui.add_enabled(editing.editable, egui::TextEdit::singleline(&mut editing.group).desired_width(220.0));
+        if group.changed() {
+            flags.typed(ui);
+        }
+    });
     ui.label(RichText::new(Message::MaterialId.with(lang, [editing.id.get()])).small().color(theme::text_dim(ui)));
     ui.add_space(theme::STEP);
-    preview_caption(ui, lang);
-    swatch(ui, &editing, render_texture.as_ref(), texture.as_ref());
+    preview_caption(ui, lang, window);
+    swatch(ui, window, &editing, render_texture.as_ref(), texture.as_ref());
     if !used.of(editing.id).is_empty() {
         let names = used.of(editing.id).join(", ");
         ui.label(RichText::new(Message::MaterialNamedBy.with(lang, [names])).small().color(theme::text_dim(ui)));
+    }
+    let is_standard = library.is_standard(editing.id);
+    let overridden = library.overridden(editing.id);
+    let mut reset_to: Option<Editing> = None;
+    let mut discard_new = false;
+    ui.horizontal(|ui| {
+        let can_save = editing.editable && (window.dirty || flags.dirty);
+        let save = ui.add_enabled(can_save, egui::Button::new(Message::MaterialSave.text(lang)));
+        let save = crate::icons::hinted(save, Message::MaterialSaveHint.text(lang), can_save);
+        if save.clicked() {
+            match editing.record() {
+                Ok(material) => {
+                    *act = Some(Act::Set(Box::new(material)));
+                    window.notice = None;
+                }
+                Err(refusal) => window.notice = Some(refusal.to_string()),
+            }
+        }
+        let can_reset = (window.dirty || flags.dirty) || (is_standard && overridden) || editing.fresh;
+        let reset_hint = if is_standard && overridden {
+            Message::MaterialResetStandardHint
+        } else {
+            Message::MaterialResetDiscardHint
+        };
+        let reset = ui.add_enabled(can_reset, egui::Button::new(Message::MaterialReset.text(lang)));
+        let reset = crate::icons::hinted(reset, reset_hint.text(lang), can_reset);
+        if reset.clicked() {
+            if is_standard && overridden {
+                *act = Some(Act::ResetStandard(editing.id));
+            } else if editing.fresh {
+                discard_new = true;
+            } else if let Some(saved) = library.get(editing.id).cloned() {
+                reset_to = Some(Editing::of(&saved, editing.editable));
+                window.dirty = false;
+                window.notice = None;
+            }
+        }
+    });
+    if discard_new {
+        window.editing = None;
+        window.dirty = false;
+        window.notice = None;
+        return;
+    }
+    if let Some(fresh_editing) = reset_to {
+        editing = fresh_editing;
     }
     ui.add_space(theme::STEP);
     if !editing.editable {
@@ -639,6 +822,11 @@ fn editor(
                 *act = Some(Act::Duplicate(editing.id));
             }
         });
+    } else if !editing.fresh
+        && !library.source_of(editing.id).is_some_and(|info| info.kind() == &LibraryKind::Workspace)
+        && ui.button(Message::MaterialsDuplicate.text(lang)).clicked()
+    {
+        *act = Some(Act::Duplicate(editing.id));
     }
     ui.add_enabled_ui(editing.editable, |ui| {
         egui::ScrollArea::vertical().id_salt("material.fields").auto_shrink([false, false]).show(ui, |ui| {
@@ -917,10 +1105,18 @@ fn length_row(ui: &mut Ui, flags: &mut Flags, lang: Lang, name: Message, value: 
     ui.end_row();
 }
 
-/// The caption over the preview: what the 3D scene shows.
-fn preview_caption(ui: &mut Ui, lang: Lang) {
-    ui.label(RichText::new(Message::MaterialsPreview.text(lang)).small().color(theme::text_dim(ui)))
-        .on_hover_text(Message::MaterialsPreviewHint.text(lang));
+/// The caption over the preview and its Reset view button.
+fn preview_caption(ui: &mut Ui, lang: Lang, window: &mut MaterialWindow) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(Message::MaterialsPreview.text(lang)).small().color(theme::text_dim(ui)))
+            .on_hover_text(Message::MaterialsPreviewHint.text(lang));
+        let can_reset = !window.view.is_default();
+        let reset = ui.add_enabled(can_reset, egui::Button::new(Message::MaterialPreviewResetView.text(lang)));
+        let reset = crate::icons::hinted(reset, Message::MaterialPreviewResetViewHint.text(lang), can_reset);
+        if reset.clicked() {
+            window.view = PreviewView::default();
+        }
+    });
 }
 
 /// One number of the record: the one scrubbing field, with its unit outside the box.
@@ -933,8 +1129,28 @@ fn number(ui: &mut Ui, value: &mut f32, range: RangeInclusive<f32>, unit: &str) 
 }
 
 /// The preview: the shell's 3D trace when one is ready, else the flat swatch fallback.
-fn swatch(ui: &mut Ui, editing: &Editing, render: Option<&TextureHandle>, texture: Option<&TextureHandle>) {
-    let (rect, _) = ui.allocate_exact_size(SWATCH, Sense::hover());
+fn swatch(
+    ui: &mut Ui,
+    window: &mut MaterialWindow,
+    editing: &Editing,
+    render: Option<&TextureHandle>,
+    texture: Option<&TextureHandle>,
+) {
+    let lang = crate::language(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(SWATCH, Sense::click_and_drag());
+    if render.is_some() {
+        if response.dragged() {
+            window.view.orbit(response.drag_delta());
+        }
+        if response.hovered() {
+            let scroll = ui.input(|input| input.smooth_scroll_delta.y);
+            if scroll != 0.0 {
+                window.view.zoom(scroll);
+            }
+        }
+    }
+    let response = response.on_hover_text(Message::MaterialPreviewControls.text(lang));
+    let _ = response;
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, theme::RADIUS, theme::control(ui));
     let outline = Stroke::new(1.0, theme::line(ui));
@@ -983,11 +1199,6 @@ fn noise_pattern_name(pattern: RoughnessPattern, lang: Lang) -> &'static str {
     }
 }
 
-/// A record's colour as the ink the list's chip draws.
-fn record_ink(ui: &Ui, record: &Material) -> Color32 {
-    record.base().map_or_else(|| theme::control(ui), |base| ink(base.colour()))
-}
-
 /// A linear-RGB albedo as the eight-bit ink the chrome draws.
 fn ink(colour: [f32; 3]) -> Color32 {
     let channel = |value: f32| {
@@ -1013,6 +1224,7 @@ struct Editing {
     fresh: bool,
     editable: bool,
     name: String,
+    group: String,
     base: bool,
     colour: [f32; 3],
     roughness: f32,
@@ -1059,6 +1271,7 @@ impl Editing {
             fresh: true,
             editable: true,
             name: Message::MaterialDefaultName.with(lang, [id.get()]),
+            group: String::new(),
             base: true,
             colour: [0.6, 0.6, 0.6],
             roughness: 1.0,
@@ -1109,6 +1322,7 @@ impl Editing {
             fresh: false,
             editable,
             name: record.name().to_owned(),
+            group: record.group().unwrap_or_default().to_owned(),
             base: base.is_some(),
             colour: base.map_or([0.6, 0.6, 0.6], Base::colour),
             roughness: base.map_or(1.0, Base::roughness),
@@ -1201,7 +1415,8 @@ impl Editing {
         } else {
             None
         };
-        Material::new(self.id, self.name.clone(), base, coat)
+        let material = Material::new(self.id, self.name.clone(), base, coat)?;
+        material.with_group(self.group.clone())
     }
 }
 
@@ -1312,39 +1527,151 @@ mod tests {
     }
 
     #[test]
-    fn a_picture_the_person_chose_switches_the_decor_on_and_is_written_at_once() {
+    fn a_picture_the_person_chose_switches_the_decor_on_and_is_saved_by_the_button() {
         let mut window = MaterialWindow::new();
         window.open();
         window.editing = Some(editing());
         window.picture("textures/oak.png");
-        let record = record_of(window.settle(0.0, true).expect("an act at once"));
+        let record = window.draft().expect("a draft with a decor");
         let decor = record.base().and_then(Base::decor).expect("a decor");
         assert_eq!(decor.picture(), "textures/oak.png");
         assert_eq!(decor.covers(), Length::from_millimetres(600).expect("a length"));
-        assert!(window.settle(1.0, true).is_none(), "one picture, one act");
+        assert!(window.is_dirty(), "a chosen picture is a draft until Save");
+
+        let library = Catalog::from(Library::default());
+        let act = click_window_text(&egui::Context::default(), &mut window, &library, "Save");
+        let record = record_of(act.expect("Save returns the record"));
+        assert_eq!(record.base().and_then(Base::decor).map(Decor::picture), Some("textures/oak.png"));
+        window.filed(record.id());
+        assert!(!window.is_dirty(), "a filed record is no longer dirty");
     }
 
     #[test]
-    fn a_settled_edit_waits_for_the_pause_and_a_forced_one_does_not() {
+    fn a_typed_edit_stays_a_draft_until_the_save_button() {
         let mut window = MaterialWindow::new();
         window.open();
         window.editing = Some(editing());
         window.dirty = true;
-        window.touched = Some(10.0);
-        assert!(window.settle(10.1, false).is_none(), "a typed name is not written per keystroke");
-        assert!(window.settle(10.0 + COMMIT_SECONDS, false).is_some(), "and it is written when the hand stops");
-        window.dirty = true;
-        assert!(window.settle(0.0, true).is_some(), "a switch is one act, however recently it moved");
+        let library = Catalog::from(Library::default());
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1200.0, 900.0));
+        for _ in 0..2 {
+            let output = context.run_pass(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
+                assert!(
+                    show(ctx, &mut window, &library, &Use::default(), None).is_none(),
+                    "drawing the draft writes nothing on its own"
+                );
+            });
+            output.drop_without_applying_deltas();
+        }
+        assert!(window.is_dirty(), "the edit is still a draft with no timer to write it");
     }
 
     #[test]
-    fn a_record_removed_elsewhere_leaves_the_fields_with_nothing() {
+    fn a_reset_returns_the_fields_to_the_saved_record() {
         let mut window = MaterialWindow::new();
-        let oak = Material::of_base(id(4), "Oak", Base::matte([0.5, 0.4, 0.3]).expect("a board")).expect("a record");
-        window.editing = Some(Editing::of(&oak, true));
-        window.forget(id(4));
-        assert_eq!(window.editing(), None);
-        assert_eq!(window.settle(0.0, true), None, "a record that is gone has nothing to write");
+        let saved = material_with_group();
+        window.open();
+        window.editing = Some(Editing::of(&saved, true));
+        if let Some(editing) = window.editing.as_mut() {
+            editing.roughness = 0.25;
+            editing.group = "Metal".to_owned();
+        }
+        window.dirty = true;
+        let library = Catalog::from(Library::new([saved.clone()]).expect("one record"));
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        // Clicking Reset settles the fields without an act: the saved record is still the library's.
+        let act = click_window_text(&context, &mut window, &library, "Reset");
+        assert!(act.is_none(), "Reset of a workspace record discards the draft and writes nothing");
+        assert!(!window.is_dirty());
+        let draft = window.draft().expect("the saved record is back in the fields");
+        assert!((draft.base().expect("a base").roughness() - 0.8).abs() < 1e-6);
+        assert_eq!(draft.group(), Some("Wood"));
+    }
+
+    fn material_with_group() -> Material {
+        let base = Base::new([0.6, 0.45, 0.25], None, 0.8, 0.0, 1.5, 0.0, [0.0; 3]).expect("a board");
+        Material::of_base(id(1), "Oak", base).expect("a record").with_group("Wood").expect("a group")
+    }
+
+    /// The centre of a drawn text in the last frame, so a headless test presses a button by its label.
+    fn click_window_text(
+        context: &egui::Context,
+        window: &mut MaterialWindow,
+        library: &Catalog,
+        needle: &str,
+    ) -> Option<Act> {
+        crate::set_language(context, Lang::En);
+        context.all_styles_mut(|style| style.animation_time = 0.0);
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1200.0, 900.0));
+        let mut point = None;
+        for _ in 0..2 {
+            let output = context.run_pass(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
+                let _ = show(ctx, window, library, &Use::default(), None);
+            });
+            point = drawn_text_pos(&output.shapes, needle);
+            output.drop_without_applying_deltas();
+        }
+        let point = point.unwrap_or_else(|| panic!("the text `{needle}` was not drawn"));
+        let press = context.run_pass(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::PointerMoved(point),
+                    egui::Event::PointerButton {
+                        pos: point,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::default(),
+                    },
+                ],
+                ..Default::default()
+            },
+            |ctx| {
+                let _ = show(ctx, window, library, &Use::default(), None);
+            },
+        );
+        press.drop_without_applying_deltas();
+        let mut act = None;
+        let release = context.run_pass(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                }],
+                ..Default::default()
+            },
+            |ctx| {
+                act = show(ctx, window, library, &Use::default(), None);
+            },
+        );
+        release.drop_without_applying_deltas();
+        act
+    }
+
+    fn drawn_text_pos(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Option<egui::Pos2> {
+        for clipped in shapes {
+            if let Some(point) = shape_text_pos(&clipped.shape, needle) {
+                return Some(point);
+            }
+        }
+        None
+    }
+
+    fn shape_text_pos(shape: &egui::Shape, needle: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(text) if text.galley.text() == needle => {
+                let rect = text.galley.rect;
+                Some(text.pos + rect.center().to_vec2())
+            }
+            egui::Shape::Vec(inner) => inner.iter().find_map(|shape| shape_text_pos(shape, needle)),
+            _ => None,
+        }
     }
 
     #[test]
@@ -1491,22 +1818,107 @@ mod tests {
     }
 
     #[test]
-    fn a_standard_record_is_read_only_and_never_settles_an_edit() {
+    fn a_standard_record_is_read_only_without_a_workspace_and_its_group_is_drawn() {
         let catalog = Catalog::standard().expect("the built-in standard library");
         let gold = catalog.records().find(|record| record.name() == "Gold").expect("the standard set holds gold");
         let fields = Editing::of(gold, false);
-        assert!(!fields.editable, "a standard record is read-only");
+        assert!(!fields.editable, "a standard record alone is read-only");
+        assert_eq!(fields.group, "Metal", "the standard record carries its folder");
         assert!(fields.roughness_noise, "it carries the procedural roughness the set names");
-        let mut window = MaterialWindow::new();
-        window.open();
-        window.editing = Some(fields);
-        window.dirty = true;
-        assert!(window.settle(100.0, true).is_none(), "a read-only record writes no act");
         assert!(!catalog.is_editable(gold.id()), "the catalog says which library it belongs to");
         assert_eq!(
             catalog.sources().filter(|source| matches!(source.kind(), LibraryKind::Standard)).count(),
             1,
             "the standard library is one of the window's sources"
+        );
+    }
+
+    #[test]
+    fn preview_view_orbits_zooms_and_resets() {
+        let mut view = PreviewView::default();
+        assert!(view.is_default());
+        view.orbit(egui::vec2(60.0, 30.0));
+        assert!(!view.is_default());
+        assert!(view.yaw != 0.0 && view.pitch > 0.0);
+        let before = view.distance;
+        view.zoom(200.0);
+        assert!(view.distance < before, "scrolling up brings the preview nearer");
+        view.zoom(-400.0);
+        assert!(view.distance > before, "scrolling down moves it away");
+        assert_eq!(PreviewView::default().distance, 1.0);
+        assert!(PreviewView::default().is_default());
+    }
+
+    #[test]
+    fn the_list_groups_records_by_folder_and_folds_them() {
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        context.all_styles_mut(|style| style.animation_time = 0.0);
+        let oak = material_with_group();
+        let gold = Material::of_base(id(2), "Gold", Base::matte([1.0, 0.766, 0.336]).expect("a metal"))
+            .expect("a record")
+            .with_group("Metal")
+            .expect("a group");
+        let library = Catalog::from(Library::new([oak, gold]).expect("two records"));
+        let mut window = MaterialWindow::new();
+        window.open();
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1200.0, 900.0));
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let output = context.run_pass(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
+                let _ = show(ctx, &mut window, &library, &Use::default(), None);
+            });
+            texts = drawn_texts(&output.shapes);
+            output.drop_without_applying_deltas();
+        }
+        assert!(texts.iter().any(|text| text.contains("Wood")), "the Wood folder is drawn: {texts:?}");
+        assert!(texts.iter().any(|text| text.contains("Metal")), "the Metal folder is drawn: {texts:?}");
+        assert!(texts.iter().any(|text| text == "Oak") && texts.iter().any(|text| text == "Gold"));
+
+        assert!(click_window_text(&context, &mut window, &library, "Gold").is_none(), "picking a row writes nothing");
+        let header = texts.iter().find(|text| text.as_str() == "Wood (1)").cloned().expect("the Wood folder header");
+        let act = click_window_text(&context, &mut window, &library, &header);
+        assert!(act.is_none(), "folding a folder writes nothing");
+        for _ in 0..2 {
+            let output = context.run_pass(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
+                let _ = show(ctx, &mut window, &library, &Use::default(), None);
+            });
+            texts = drawn_texts(&output.shapes);
+            output.drop_without_applying_deltas();
+        }
+        assert!(!texts.iter().any(|text| text == "Oak"), "the folded Wood folder hides its record: {texts:?}");
+        assert!(texts.iter().any(|text| text == "Gold"), "the other folder stays open");
+    }
+
+    #[test]
+    fn a_decor_chip_uses_the_offered_picture_and_follows_the_draft_colour() {
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let base = Base::matte([1.0, 1.0, 1.0]).expect("a white board");
+        let decor = Decor::new("textures/oak.png", Length::from_millimetres(600).expect("a length"), Turns::ALONG)
+            .expect("a decor");
+        let base = base.with_decor(Some(decor));
+        let record =
+            Material::of_base(id(1), "EGGER H1277", base).expect("a record").with_group("Wood").expect("group");
+        let library = Catalog::from(Library::new([record.clone()]).expect("one record"));
+        let mut window = MaterialWindow::new();
+        window.open();
+        window.select(&record);
+        window.thumbnail(
+            record.id(),
+            "textures/oak.png",
+            egui::ColorImage::filled([2, 2], Color32::from_rgb(180, 130, 80)),
+        );
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1200.0, 900.0));
+        for _ in 0..2 {
+            let output = context.run_pass(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
+                let _ = show(ctx, &mut window, &library, &Use::default(), None);
+            });
+            output.drop_without_applying_deltas();
+        }
+        assert!(
+            window.thumbnail_textures.contains_key(&(record.id().get(), "textures/oak.png".to_owned())),
+            "the list uploaded the offered decor picture for its chip"
         );
     }
 

@@ -1,9 +1,10 @@
 {
-  "version": 5,
+  "version": 6,
   "materials": [
     {
       "id": 1000001,
       "name": "Gold",
+      "group": "Metal",
       "base": {
         "colour": [
           1.0,
@@ -30,6 +31,7 @@
     {
       "id": 1000002,
       "name": "Silver",
+      "group": "Metal",
       "base": {
         "colour": [
           0.972,
@@ -56,6 +58,7 @@
     {
       "id": 1000003,
       "name": "Aluminium",
+      "group": "Metal",
       "base": {
         "colour": [
           0.912,
@@ -82,6 +85,7 @@
     {
       "id": 1000004,
       "name": "Nickel",
+      "group": "Metal",
       "base": {
         "colour": [
           0.66,
@@ -108,6 +112,7 @@
     {
       "id": 1000005,
       "name": "Bronze",
+      "group": "Metal",
       "base": {
         "colour": [
           0.714,
@@ -134,6 +139,7 @@
     {
       "id": 1000006,
       "name": "Brass",
+      "group": "Metal",
       "base": {
         "colour": [
           0.888,
@@ -160,6 +166,7 @@
     {
       "id": 1000007,
       "name": "Black metal",
+      "group": "Metal",
       "base": {
         "colour": [
           0.075,
@@ -186,6 +193,7 @@
     {
       "id": 1000008,
       "name": "Glass clear",
+      "group": "Glass",
       "base": {
         "colour": [
           1.0,
@@ -212,6 +220,7 @@
     {
       "id": 1000009,
       "name": "Glass frosted",
+      "group": "Glass",
       "base": {
         "colour": [
           0.95,
@@ -238,6 +247,7 @@
     {
       "id": 1000010,
       "name": "Mirror",
+      "group": "Glass",
       "base": {
         "colour": [
           0.92,
@@ -264,6 +274,7 @@
     {
       "id": 1000011,
       "name": "Glass brown tinted",
+      "group": "Glass",
       "base": {
         "colour": [
           0.55,
@@ -290,6 +301,7 @@
     {
       "id": 1000012,
       "name": "Glass yellow tinted",
+      "group": "Glass",
       "base": {
         "colour": [
           0.75,
@@ -316,6 +328,7 @@
     {
       "id": 1000013,
       "name": "Glass RAL 3003 ruby",
+      "group": "Glass",
       "base": {
         "colour": [
           0.55,
@@ -342,6 +355,7 @@
     {
       "id": 1000014,
       "name": "Glass RAL 5005 signal blue",
+      "group": "Glass",
       "base": {
         "colour": [
           0.06,
@@ -368,6 +382,7 @@
     {
       "id": 1000015,
       "name": "Glass RAL 6001 emerald green",
+      "group": "Glass",
       "base": {
         "colour": [
           0.06,
@@ -394,6 +409,7 @@
     {
       "id": 1000016,
       "name": "Glass RAL 1023 traffic yellow",
+      "group": "Glass",
       "base": {
         "colour": [
           0.75,
@@ -420,6 +436,7 @@
     {
       "id": 1000017,
       "name": "Pine",
+      "group": "Wood",
       "base": {
         "colour": [
           1.0,
@@ -454,6 +471,7 @@
     {
       "id": 1000018,
       "name": "Oak",
+      "group": "Wood",
       "base": {
         "colour": [
           1.0,
@@ -488,6 +506,7 @@
     {
       "id": 1000019,
       "name": "Ash",
+      "group": "Wood",
       "base": {
         "colour": [
           1.0,
@@ -522,6 +541,7 @@
     {
       "id": 1000020,
       "name": "Mahogany",
+      "group": "Wood",
       "base": {
         "colour": [
           1.0,
@@ -556,6 +576,7 @@
     {
       "id": 1000021,
       "name": "Plastic white",
+      "group": "Plastic",
       "base": {
         "colour": [
           0.807,
@@ -582,6 +603,7 @@
     {
       "id": 1000022,
       "name": "Plastic black",
+      "group": "Plastic",
       "base": {
         "colour": [
           0.0103,
@@ -608,6 +630,7 @@
     {
       "id": 1000023,
       "name": "Plastic grey",
+      "group": "Plastic",
       "base": {
         "colour": [
           0.1946,
@@ -634,6 +657,7 @@
     {
       "id": 1000024,
       "name": "Plastic beige",
+      "group": "Plastic",
       "base": {
         "colour": [
           0.6867,
@@ -660,6 +684,7 @@
     {
       "id": 1000025,
       "name": "Plastic blue",
+      "group": "Plastic",
       "base": {
         "colour": [
           0.0242,
@@ -686,6 +711,7 @@
     {
       "id": 1000026,
       "name": "Plastic red",
+      "group": "Plastic",
       "base": {
         "colour": [
           0.4342,
@@ -712,6 +738,7 @@
     {
       "id": 1000027,
       "name": "Plastic green",
+      "group": "Plastic",
       "base": {
         "colour": [
           0.0284,
@@ -738,6 +765,7 @@
     {
       "id": 1000028,
       "name": "Laminate oak",
+      "group": "Laminate",
       "base": {
         "colour": [
           1.0,
@@ -772,6 +800,7 @@
     {
       "id": 1000029,
       "name": "Laminate walnut",
+      "group": "Laminate",
       "base": {
         "colour": [
           1.0,
@@ -806,6 +835,7 @@
     {
       "id": 1000030,
       "name": "Laminate grey oak",
+      "group": "Laminate",
       "base": {
         "colour": [
           1.0,
@@ -840,6 +870,7 @@
     {
       "id": 1000031,
       "name": "Laminate white",
+      "group": "Laminate",
       "base": {
         "colour": [
           1.0,
@@ -874,6 +905,7 @@
     {
       "id": 1000032,
       "name": "Laminate beech",
+      "group": "Laminate",
       "base": {
         "colour": [
           1.0,
@@ -908,6 +940,7 @@
     {
       "id": 1000033,
       "name": "Paint white matte",
+      "group": "Paint",
       "base": {
         "colour": [
           0.8879,
@@ -934,6 +967,7 @@
     {
       "id": 1000034,
       "name": "Paint warm white",
+      "group": "Paint",
       "base": {
         "colour": [
           0.9131,
@@ -960,6 +994,7 @@
     {
       "id": 1000035,
       "name": "Paint light grey",
+      "group": "Paint",
       "base": {
         "colour": [
           0.5841,
@@ -986,6 +1021,7 @@
     {
       "id": 1000036,
       "name": "Paint beige",
+      "group": "Paint",
       "base": {
         "colour": [
           0.6867,
@@ -1012,6 +1048,7 @@
     {
       "id": 1000037,
       "name": "Paint sage green",
+      "group": "Paint",
       "base": {
         "colour": [
           0.3968,
@@ -1038,6 +1075,7 @@
     {
       "id": 1000038,
       "name": "Paint dusty blue",
+      "group": "Paint",
       "base": {
         "colour": [
           0.2747,
@@ -1064,6 +1102,7 @@
     {
       "id": 1000039,
       "name": "Paint terracotta",
+      "group": "Paint",
       "base": {
         "colour": [
           0.5395,
@@ -1090,6 +1129,7 @@
     {
       "id": 1000040,
       "name": "Paint charcoal",
+      "group": "Paint",
       "base": {
         "colour": [
           0.0452,
@@ -1116,6 +1156,7 @@
     {
       "id": 1000041,
       "name": "RAL 9003 signal white",
+      "group": "Paint",
       "base": {
         "colour": [
           0.9047,
@@ -1142,6 +1183,7 @@
     {
       "id": 1000042,
       "name": "RAL 7035 light grey",
+      "group": "Paint",
       "base": {
         "colour": [
           0.5972,
@@ -1168,6 +1210,7 @@
     {
       "id": 1000043,
       "name": "RAL 1023 traffic yellow",
+      "group": "Paint",
       "base": {
         "colour": [
           0.9301,
@@ -1194,6 +1237,7 @@
     {
       "id": 1000044,
       "name": "RAL 3001 signal red",
+      "group": "Paint",
       "base": {
         "colour": [
           0.3278,
@@ -1220,6 +1264,7 @@
     {
       "id": 1000045,
       "name": "RAL 5002 ultramarine blue",
+      "group": "Paint",
       "base": {
         "colour": [
           0.013,
@@ -1246,6 +1291,7 @@
     {
       "id": 1000046,
       "name": "RAL 6001 emerald green",
+      "group": "Paint",
       "base": {
         "colour": [
           0.0242,
@@ -1272,6 +1318,7 @@
     {
       "id": 1000047,
       "name": "RAL 8017 chocolate brown",
+      "group": "Paint",
       "base": {
         "colour": [
           0.0578,
@@ -1298,6 +1345,7 @@
     {
       "id": 1000048,
       "name": "RAL 9005 jet black",
+      "group": "Paint",
       "base": {
         "colour": [
           0.0044,
@@ -1324,6 +1372,7 @@
     {
       "id": 1000049,
       "name": "Wallpaper beige stripes",
+      "group": "Wallpaper",
       "base": {
         "colour": [
           1.0,
@@ -1358,6 +1407,7 @@
     {
       "id": 1000050,
       "name": "Wallpaper golden ornament",
+      "group": "Wallpaper",
       "base": {
         "colour": [
           1.0,
@@ -1392,6 +1442,7 @@
     {
       "id": 1000051,
       "name": "Wallpaper blue floral",
+      "group": "Wallpaper",
       "base": {
         "colour": [
           1.0,
@@ -1426,6 +1477,7 @@
     {
       "id": 1000052,
       "name": "Ceiling white matte",
+      "group": "Paint",
       "base": {
         "colour": [
           0.8879,
@@ -1452,6 +1504,7 @@
     {
       "id": 1000053,
       "name": "Lacquer gloss 90",
+      "group": "Lacquer",
       "coat": {
         "weight": 1.0,
         "gloss": 90.0,
@@ -1461,6 +1514,7 @@
     {
       "id": 1000054,
       "name": "Lacquer satin 40",
+      "group": "Lacquer",
       "coat": {
         "weight": 1.0,
         "gloss": 40.0,

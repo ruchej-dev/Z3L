@@ -90,6 +90,7 @@ mod view_layout;
 mod void_gizmo;
 mod work_cursor;
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -406,6 +407,8 @@ struct App {
     material_use_key: Vec<(u64, u64)>,
     /// The decor picture of the record the window edits, decoded once per record and path.
     material_preview: Option<(materials::MaterialId, String, egui::ColorImage)>,
+    /// The small decor pictures the material list chips draw, decoded once per record and path.
+    material_thumbnails: HashMap<(u32, String), egui::ColorImage>,
     /// The 3D preview worker and its newest picture.
     material_preview_3d: material_preview::Preview,
     /// Whether the picture picker in flight is asking for a normal map rather than a decor.
@@ -608,6 +611,7 @@ impl App {
             material_use: ui::material_window::Use::default(),
             material_use_key: Vec::new(),
             material_preview: None,
+            material_thumbnails: HashMap::new(),
             material_preview_3d: material_preview::Preview::new(),
             pick_normal: false,
         })
@@ -661,6 +665,7 @@ impl App {
         self.material_preview_3d.poll();
         let library = self.tabs.active().session.materials_shared();
         self.refresh_material_use(&library);
+        self.refresh_material_thumbnails(&library);
         self.refresh_material_preview(&library);
         let render = self.material_preview_3d.shown();
         let preview = match (self.material_preview.as_ref(), render) {
@@ -688,11 +693,44 @@ impl App {
             Some(ui::material_window::Act::ConnectLibrary) => self.ask_for_library(ctx),
             Some(ui::material_window::Act::Disconnect(path)) => self.disconnect_library(&path),
             Some(ui::material_window::Act::Duplicate(material)) => self.duplicate_material(material),
+            Some(ui::material_window::Act::ResetStandard(material)) => self.reset_standard_material(material),
             Some(ui::material_window::Act::UpgradeLibrary) => self.upgrade_library(ctx),
             None => {}
         }
         let draft = self.material_window.draft();
-        self.material_preview_3d.request(ctx, self.render_state.as_ref(), draft.as_ref(), Some(&library));
+        self.material_preview_3d.request(
+            ctx,
+            self.render_state.as_ref(),
+            draft.as_ref(),
+            Some(&library),
+            self.material_window.preview_view(),
+        );
+    }
+
+    /// Decodes one small picture per decor record so the list chip shows the material, not its
+    /// base colour alone.
+    fn refresh_material_thumbnails(&mut self, library: &materials::Catalog) {
+        for record in library.records() {
+            let Some(decor) = record.base().and_then(materials::Base::decor) else {
+                continue;
+            };
+            let path = decor.picture().to_owned();
+            let key = (record.id().get(), path.clone());
+            if self.material_thumbnails.contains_key(&key) {
+                continue;
+            }
+            match library.picture(record) {
+                Ok(Some(decoded)) => {
+                    let size = [decoded.width() as usize, decoded.height() as usize];
+                    let full = egui::ColorImage::from_rgba_unmultiplied(size, decoded.rgba8());
+                    let small = material_preview::thumbnail(&full, 24);
+                    self.material_window.thumbnail(record.id(), &path, small.clone());
+                    self.material_thumbnails.insert(key, small);
+                }
+                Ok(None) => {}
+                Err(refusal) => log::warn!("the decor of material {} could not be read: {refusal}", record.id()),
+            }
+        }
     }
 
     /// Rebuilds what the documents say about the library, when a revision or a snapshot moved.
@@ -733,7 +771,8 @@ impl App {
             self.material_preview = None;
             return;
         };
-        let Some(record) = library.get(editing) else {
+        let draft = self.material_window.draft();
+        let Some(record) = draft.as_ref().or_else(|| library.get(editing)) else {
             self.material_preview = None;
             return;
         };
@@ -750,6 +789,12 @@ impl App {
             Ok(Some(decoded)) => {
                 let size = [decoded.width() as usize, decoded.height() as usize];
                 let image = egui::ColorImage::from_rgba_unmultiplied(size, decoded.rgba8());
+                let key = (editing.get(), picture.clone());
+                if !self.material_thumbnails.contains_key(&key) {
+                    let small = material_preview::thumbnail(&image, 24);
+                    self.material_window.thumbnail(editing, &picture, small.clone());
+                    self.material_thumbnails.insert(key, small);
+                }
                 self.material_preview = Some((editing, picture, image));
             }
             Ok(None) => {}
@@ -772,6 +817,25 @@ impl App {
         records.push(material.clone());
         if self.write_materials(records).is_some() {
             self.material_window.filed(material.id());
+        }
+    }
+
+    /// Removes the workspace override of a standard record and selects the embedded default again.
+    ///
+    /// The file keeps its backup through the store's own write; a refusal leaves the override and
+    /// the draft as they were and reports the sentence in the window.
+    fn reset_standard_material(&mut self, material: materials::MaterialId) {
+        let library = self.tabs.active().session.materials_shared();
+        if !library.overridden(material) {
+            return;
+        }
+        let records = self.workspace_records_except(material);
+        if self.write_materials(records).is_some() {
+            let library = self.tabs.active().session.materials_shared();
+            if let Some(record) = library.get(material).cloned() {
+                self.material_window.select(&record);
+                self.material_preview = None;
+            }
         }
     }
 
@@ -819,7 +883,7 @@ impl App {
             self.material_window.refused(text::Message::MaterialsNoFolder.text(lang));
             return None;
         };
-        if let Err(refusal) = store.write(&library) {
+        if let Err(refusal) = store.write_keeping_backup(&library) {
             self.material_window.refused(refusal.to_string());
             return None;
         }
