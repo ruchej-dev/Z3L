@@ -105,8 +105,9 @@ the state machine, the preview, the typed number, the cancel, the one undo entry
 budget and the cursor. Scene work has its own procedures: read
 `.pi/skills/render-photo-staging/SKILL.md` before staging or iterating a photographic render,
 `.pi/skills/headless-recipe-workflow/SKILL.md` before editing a scene through `z3l run` or any
-headless recipe, and `.pi/skills/visual-render-check/SKILL.md` before judging a render, a viewport
-picture or a suspected image defect. Naming another program
+headless recipe, `.pi/skills/panel-geometry-feature/SKILL.md` before adding or changing a
+kernel-backed panel feature, and `.pi/skills/visual-render-check/SKILL.md` before judging a render,
+a viewport picture or a suspected image defect. Naming another program
 — Blender included — states a quality bar, never a specification: decompose the borrowed behaviour
 into the button, the modifier, the feedback, the cancel and the awkward case, decide them in our
 words, and record an ADR when the decision is not reversible. A UI change is verified silently by
