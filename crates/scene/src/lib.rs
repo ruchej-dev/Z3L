@@ -673,6 +673,13 @@ pub struct Drawable {
     pub local_bounds: Option<Aabb>,
     /// How the viewport draws the faces: lit like a body, or as a source.
     pub faces: FaceShading,
+    /// The ink this drawable's edge pass is built in, or `None` for the frame's own edge ink.
+    ///
+    /// A picked drawable takes the selection ink (and the armed boolean's target its base ink), so
+    /// its form lines read as picked even on a board whose face colour sits close to the tint
+    /// (X161). The shell repeats the same edges as a screen-space outline, because a line emerges
+    /// one pixel wide from the line pass.
+    pub edge_color: Option<[f32; 4]>,
 }
 
 impl Drawable {
@@ -712,6 +719,7 @@ impl Drawable {
             decor_direction: None,
             local_bounds,
             faces: FaceShading::Lit,
+            edge_color: None,
         }
     }
 
@@ -800,6 +808,15 @@ impl Drawable {
     /// Attaches the full triangulation edge list derived from `mesh`.
     pub fn with_all_edges(mut self, all_edges: Arc<[u32]>) -> Self {
         self.all_edges = Some(all_edges);
+        self
+    }
+
+    /// Draws this drawable's edges in `color` instead of the frame's own edge ink.
+    ///
+    /// The colour is gamma-space, like the frame's ink it replaces; a frame whose picks are applied
+    /// by [`SceneFrame::apply_picks`] sets it to the selection ink or the boolean base ink.
+    pub fn with_edge_color(mut self, color: [f32; 4]) -> Self {
+        self.edge_color = Some(color);
         self
     }
 }
@@ -1333,6 +1350,9 @@ impl SceneFrame {
     }
 
     /// Applies the picks to this frame in place, for the shell that already holds a working copy.
+    ///
+    /// A picked body is tinted and its form edges take the selection ink; the base of an armed
+    /// boolean takes the base ink on both, whether or not it is still selected (X99, X161).
     pub fn apply_picks(&mut self, selected: &[Id], base: Option<Id>) {
         if selected.is_empty() && base.is_none() {
             return;
@@ -1341,8 +1361,10 @@ impl SceneFrame {
         for drawable in &mut self.drawables {
             if Some(drawable.id) == base {
                 tint(&mut drawable.color, boolean_base, SELECTION_MIX);
+                drawable.edge_color = Some(boolean_base);
             } else if selected.contains(&drawable.id) {
                 tint(&mut drawable.color, SELECTION_TINT, SELECTION_MIX);
+                drawable.edge_color = Some(SELECTION_LINE_COLOR);
             }
         }
         for polyline in &mut self.polylines {
@@ -3110,6 +3132,29 @@ mod tests {
         assert_eq!(frame.with_selection_highlight(&[]), frame);
         let missing = Id::new(99).expect("id");
         assert_eq!(frame.with_selection_highlight(&[missing]), frame);
+    }
+
+    #[test]
+    fn a_picked_drawable_carries_the_selection_ink_on_its_edges() {
+        // X161: the tint alone was almost invisible on a board; the form edges now take an explicit
+        // ink, the selection cyan, and the armed boolean's base its own rose.
+        let selected = Id::new(2).expect("id");
+        let other = Id::new(3).expect("id");
+        let mut frame = SceneFrame::default();
+        frame.push(Drawable::new(selected, quad_mesh(), DMat4::IDENTITY, [0.5, 0.5, 0.5, 1.0]));
+        frame.push(Drawable::new(other, quad_mesh(), DMat4::IDENTITY, [0.5, 0.5, 0.5, 1.0]));
+        assert_eq!(frame.drawables[0].edge_color, None, "an unpicked frame keeps the frame's own ink");
+
+        let highlighted = frame.with_selection_highlight(&[selected]);
+        assert_eq!(highlighted.drawables[0].edge_color, Some(SELECTION_LINE_COLOR));
+        assert_eq!(highlighted.drawables[1].edge_color, None, "an unpicked neighbour is untouched");
+        assert_eq!(frame.drawables[0].edge_color, None, "the base frame keeps no ink of its own");
+
+        let base_ink = frame.boolean_base;
+        let armed = frame.with_picks(&[selected], Some(other));
+        assert_eq!(armed.drawables[0].edge_color, Some(SELECTION_LINE_COLOR));
+        assert_eq!(armed.drawables[1].edge_color, Some(base_ink));
+        assert_ne!(Some(base_ink), Some(SELECTION_LINE_COLOR), "the base reads apart from the operand");
     }
 
     /// One drawable whose extent is exactly the box the test names.

@@ -660,6 +660,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- A selected panel's form edges light up in the selection colour and are drawn over its surface, so picking a panel is visible instead of a near-invisible tint (X161).
+
 - A material's coat edited in the material window now reaches the render like the preview: a base
   record that carries its own coat keeps it when a node names that record alone, and the preview and
   the window keep a record's decor fibre axis and default direction through an edit (X160).

@@ -582,6 +582,59 @@ fn the_box_tool_gesture_is_painted_offscreen() {
     println!("the box tool is in {}", path.display());
 }
 
+/// Draws a picked panel in both theme variants: its form edges in the selection ink and the
+/// screen-space outline over the shaded board (X161).
+///
+/// The rectangles cannot answer whether a pick reads: the face tint alone was almost invisible on a
+/// board, so the picture is what says the edges now show.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/selection-highlight-{dark,light}.png"]
+fn a_picked_panel_is_painted_offscreen_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let catalogue = catalog::default_catalogue().expect("the starter catalogue");
+    for variant in VARIANTS {
+        let ctx = egui::Context::default();
+        let workspace = testkit::scratch_dir("ui-shots").join("selection-workspace.json");
+        let session = engine::Session::with_directory(testkit::sample_project(), catalogue.clone());
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let panel = model::Id::new(2).expect("the sample panel");
+        app.tabs.active_mut().editor.select_nodes(vec![panel]);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        assert_eq!(app.tabs.active().highlighted_edges().len(), 1, "the picked panel's edges are kept for the outline");
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the picked panel paints");
+        let name = match variant {
+            ThemeChoice::Light => "selection-highlight-light.png",
+            ThemeChoice::Dark | ThemeChoice::System => "selection-highlight-dark.png",
+        };
+        let path = directory.join(name);
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        let cyan = picture.near(ui::theme::selection_ink());
+        assert!(cyan > 100, "the picked panel's outline reaches the picture: {cyan} pixels");
+        println!("the selection highlight is in {}", path.display());
+    }
+}
+
 /// The size of the contour overlay's own shot, in points.
 const OVERLAY_SHOT: egui::Vec2 = egui::vec2(520.0, 360.0);
 

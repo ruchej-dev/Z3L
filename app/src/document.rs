@@ -30,7 +30,7 @@ use engine::{
     CATALOGUE_INSERT_ID, CatalogueInsert, MeshVertexMove, MeshVerticesMove, NodeDeleteMany, NodePlacement,
     NodePlacementSetMany, OnMissingModel, Session,
 };
-use geom::{DQuat, DVec3};
+use geom::{DMat4, DQuat, DVec3, MeshData};
 use kernel_truck::TruckKernel;
 use mesh::{EvaluationCache, object_mesh};
 use model::{ClassCode, CornerMove, Geometry, Id, NodeQuery, Placement, Project, Revision, StructuralKind};
@@ -481,6 +481,23 @@ struct PanelPlan<'a> {
 }
 
 /// One open scene and everything derived from it.
+/// The form edges of one picked drawable, kept from the frame the renderer uploaded.
+///
+/// The renderer draws these edges as one-pixel lines in the drawable's own ink; the shell repeats
+/// them as a screen-space outline, because a `LineList` cannot be widened (X161). The edges stay in
+/// the mesh's own space with the world transform the frame applied, so a drag preview and its
+/// outline agree, exactly as [`Document::selected_chains`] does for a path.
+pub(crate) struct SelectedEdges {
+    /// The mesh the edge indices name.
+    pub(crate) mesh: Arc<MeshData>,
+    /// Boundary and crease edges of `mesh`, two vertex indices per edge.
+    pub(crate) edges: Arc<[u32]>,
+    /// The rigid local-to-world transform the frame gave the drawable.
+    pub(crate) world_transform: DMat4,
+    /// The ink the frame gave the edges: selection cyan, or an armed boolean's base ink.
+    pub(crate) color: [f32; 4],
+}
+
 pub(crate) struct Document {
     pub(crate) session: Session,
     pub(crate) editor: Editor,
@@ -660,6 +677,8 @@ pub(crate) struct Document {
     /// The selected line chains of the frame last uploaded, already carrying any drag preview, so
     /// the screen-space outline follows a moved path without a frame of lag.
     selected_chains: Vec<Polyline>,
+    /// The picked drawables' form edges of the frame last uploaded, for the same reason.
+    selected_edges: Vec<SelectedEdges>,
     /// The world box of every container from the last rebuild. Which of them are open is read from
     /// the editor when the brackets are painted, so opening a level evaluates no node (U89).
     level_bounds: Vec<LevelBounds>,
@@ -972,6 +991,7 @@ impl Document {
             highlighted: Vec::new(),
             highlighted_base: None,
             selected_chains: Vec::new(),
+            selected_edges: Vec::new(),
             uploaded_preview: None,
             level_bounds,
             brackets: Vec::new(),
@@ -2433,6 +2453,12 @@ impl Document {
         &self.selected_chains
     }
 
+    /// The picked drawables' edges of the frame the last upload built, each with its ink.
+    #[cfg(test)]
+    pub(crate) fn highlighted_edges(&self) -> &[SelectedEdges] {
+        &self.selected_edges
+    }
+
     /// The rubber band the last frame drew, or `None` while no drag is live (U103).
     #[cfg(test)]
     pub(crate) fn rubber_band(&self) -> Option<ui::SelectionBand> {
@@ -2998,6 +3024,25 @@ impl Document {
             .filter(|chain| base == Some(chain.id) || geometry.contains(&chain.id))
             .cloned()
             .collect();
+        // The drawables the picks marked carry the ink of their role in the frame, so the same
+        // marker names them and the edge list the renderer built its lines from — including the
+        // full triangulation while the diagnostic style is on.
+        self.selected_edges.clear();
+        for drawable in frame.drawables() {
+            let Some(color) = drawable.edge_color else {
+                continue;
+            };
+            let list = if frame.all_edges { drawable.all_edges.as_ref() } else { drawable.edges.as_ref() };
+            let Some(edges) = list else {
+                continue;
+            };
+            self.selected_edges.push(SelectedEdges {
+                mesh: Arc::clone(&drawable.mesh),
+                edges: Arc::clone(edges),
+                world_transform: drawable.world_transform,
+                color,
+            });
+        }
         let started = Instant::now();
         if let Some(target) = self.target.as_mut() {
             target.upload(&frame)?;
@@ -6997,13 +7042,23 @@ impl Document {
     /// the ink the frame gave the chain, which is the base ink on an armed boolean's target and the
     /// selection ink on every operand (X99).
     fn paint_selection_outline(&self, ui: &mut egui::Ui, rect: egui::Rect) {
-        if self.selected_chains.is_empty() {
+        if self.selected_chains.is_empty() && self.selected_edges.is_empty() {
             return;
         }
         let painter = ui.painter().with_clip_rect(rect);
         for chain in &self.selected_chains {
             let ink = theme::scene_ink(chain.color.unwrap_or(scene::SELECTION_LINE_COLOR));
             for points in selection_outline(self.scene.camera, rect, std::slice::from_ref(chain)) {
+                painter.add(egui::Shape::line(
+                    points.clone(),
+                    egui::Stroke::new(SELECTION_UNDERLAY_WIDTH, SELECTION_UNDERLAY),
+                ));
+                painter.add(egui::Shape::line(points, egui::Stroke::new(SELECTION_OUTLINE_WIDTH, ink)));
+            }
+        }
+        for selected in &self.selected_edges {
+            let ink = theme::scene_ink(selected.color);
+            for points in selection_edges_outline(self.scene.camera, rect, std::slice::from_ref(selected)) {
                 painter.add(egui::Shape::line(
                     points.clone(),
                     egui::Stroke::new(SELECTION_UNDERLAY_WIDTH, SELECTION_UNDERLAY),
@@ -7840,6 +7895,39 @@ fn selection_outline(camera: Camera, viewport: egui::Rect, chains: &[Polyline]) 
     outlines
 }
 
+/// Projects the picked drawables' form edges into viewport-space polylines, two points per edge.
+///
+/// An edge with an endpoint behind the camera is dropped, the way [`selection_outline`] cuts a
+/// chain; an index the mesh does not hold or a non-finite point is skipped rather than trusted.
+/// The function reads only the mesh, the edge list and the transform the upload carried, so a test
+/// can call it without a GPU and the overlay lands where the renderer's own edge pass does.
+fn selection_edges_outline(camera: Camera, viewport: egui::Rect, selected: &[SelectedEdges]) -> Vec<Vec<egui::Pos2>> {
+    let mut outlines = Vec::new();
+    for picked in selected {
+        let world = |index: u32| -> Option<DVec3> {
+            let position = picked.mesh.positions.get(usize::try_from(index).ok()?)?;
+            let point = picked.world_transform.transform_point3(DVec3::new(
+                f64::from(position[0]),
+                f64::from(position[1]),
+                f64::from(position[2]),
+            ));
+            point.is_finite().then_some(point)
+        };
+        for edge in picked.edges.as_chunks::<2>().0 {
+            let (Some(a), Some(b)) = (world(edge[0]), world(edge[1])) else {
+                continue;
+            };
+            let (Some(start), Some(end)) =
+                (gizmo_math::screen_point(camera, viewport, a), gizmo_math::screen_point(camera, viewport, b))
+            else {
+                continue;
+            };
+            outlines.push(vec![start, end]);
+        }
+    }
+    outlines
+}
+
 /// A copy of the frame with one object's dragged vertices at their previewed positions.
 ///
 /// The mesh is cloned, the selected vertices are offset and the clone is tessellated for this frame
@@ -8566,6 +8654,47 @@ mod tests {
         assert_eq!(outlines.len(), 2, "the segment through the viewer is dropped");
         assert_eq!(outlines[0].len(), 2);
         assert_eq!(outlines[1].len(), 2);
+    }
+
+    fn selected_square(transform: DMat4) -> SelectedEdges {
+        SelectedEdges {
+            mesh: Arc::new(MeshData {
+                positions: vec![[-50.0, -50.0, 0.0], [50.0, -50.0, 0.0], [50.0, 50.0, 0.0], [-50.0, 50.0, 0.0]],
+                normals: vec![[0.0, 0.0, 1.0]; 4],
+                indices: vec![0, 1, 2, 0, 2, 3],
+            }),
+            edges: Arc::from(vec![0, 1, 1, 2, 2, 3, 3, 0]),
+            world_transform: transform,
+            color: scene::SELECTION_LINE_COLOR,
+        }
+    }
+
+    #[test]
+    fn selection_edges_project_every_form_edge_at_the_drawable_s_place() {
+        // X161: the screen-space outline of a picked panel is its own form edges projected where
+        // the uploaded frame put it, so it lands on the lines the renderer draws.
+        let camera = Camera::default();
+        let viewport = outline_viewport();
+        let still = selected_square(DMat4::IDENTITY);
+        let outlines = selection_edges_outline(camera, viewport, std::slice::from_ref(&still));
+        assert_eq!(outlines.len(), 4, "a square has four form edges");
+        assert!(outlines.iter().all(|edge| edge.len() == 2 && edge.iter().all(|p| viewport.contains(*p))));
+
+        let moved = selected_square(DMat4::from_translation(DVec3::new(0.0, 40.0, 0.0)));
+        let moved_outlines = selection_edges_outline(camera, viewport, std::slice::from_ref(&moved));
+        assert_ne!(moved_outlines, outlines, "the outline reads the drawable's world transform");
+
+        // An edge with an endpoint behind the camera is dropped, not drawn through the viewer; an
+        // edge that names a vertex the mesh does not hold is skipped, never a panic.
+        let behind = camera.eye() - camera.forward() * 100.0;
+        let mut hidden = selected_square(DMat4::IDENTITY);
+        hidden.mesh = Arc::new(MeshData {
+            positions: vec![[-50.0, -50.0, 0.0], [behind.x as f32, behind.y as f32, behind.z as f32]],
+            normals: vec![[0.0, 0.0, 1.0]; 2],
+            indices: vec![],
+        });
+        hidden.edges = Arc::from(vec![0, 1, 0, 99]);
+        assert!(selection_edges_outline(camera, viewport, &[hidden]).is_empty());
     }
     /// A drag that started somewhere else and then met a lock is refused at the commit, with the
     /// node named, so no dispatch path can move a locked node.

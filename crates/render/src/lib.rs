@@ -827,6 +827,12 @@ impl ViewportRenderer {
         );
         let mut drawables = Vec::with_capacity(frame.drawables().len());
         for (index, drawable) in frame.drawables().iter().enumerate() {
+            // A picked drawable names the ink its lines are built in (the selection cyan, or an
+            // armed boolean's base); the rest keep the frame's own edge ink and display strength.
+            let edge_ink = match drawable.edge_color {
+                Some(color) => sanitize_ink(color),
+                None => ink,
+            };
             // One device picture per decor, however many panels are cut from it: the id is the
             // record's, and two drawables of one board bind one texture.
             let decor = match drawable.decor.as_ref() {
@@ -854,13 +860,13 @@ impl ViewportRenderer {
             let list = if frame.all_edges { drawable.all_edges.as_ref() } else { drawable.edges.as_ref() };
             let edges = match list {
                 Some(list) => {
-                    let key = EdgeKey::new(&drawable.mesh, list, drawable.world_transform, ink);
+                    let key = EdgeKey::new(&drawable.mesh, list, drawable.world_transform, edge_ink);
                     // The key owns the two `Arc`s the builders read, so the closure never holds a
                     // borrow of the cache it is passed to.
                     let mesh = Arc::clone(key.mesh());
                     let list = Arc::clone(key.edges());
                     Some(self.edge_slots.slot(key, || {
-                        let vertices = edge_vertices(index, &mesh, &list, drawable.world_transform, ink)?;
+                        let vertices = edge_vertices(index, &mesh, &list, drawable.world_transform, edge_ink)?;
                         GpuEdges::new(device, "Z3L drawable edges", vertices)
                     })?)
                 }
@@ -1371,7 +1377,9 @@ mod tests {
     };
     use geom::{DMat4, DVec2, MeshData};
     use model::Id;
-    use scene::{Decor, Drawable, Grid, Polyline, ProductEnvelope, ProductEnvelopeState, SceneColors};
+    use scene::{
+        Decor, Drawable, Grid, Polyline, ProductEnvelope, ProductEnvelopeState, SELECTION_LINE_COLOR, SceneColors,
+    };
 
     #[test]
     fn the_light_exposure_in_the_shader_is_the_scenes_own() {
@@ -2290,6 +2298,28 @@ mod tests {
         assert_eq!(renderer.edge_slots.len(), 1);
     }
 
+    #[test]
+    fn the_edge_ink_is_part_of_the_edge_buffer_key() {
+        // X161: a picked drawable's edges are rebuilt in the selection ink, while the same mesh in
+        // the frame's own ink keeps its buffer across uploads.
+        let Some((device, queue)) = noop_device() else {
+            println!("this build has no noop backend to upload geometry with");
+            return;
+        };
+        let id = Id::new(1).expect("id");
+        let mesh = Arc::new(triangle());
+        let edges: Arc<[u32]> = Arc::from(vec![0, 1, 1, 2]);
+        let mut frame = SceneFrame::default();
+        frame.push(Drawable::new(id, Arc::clone(&mesh), DMat4::IDENTITY, [1.0; 4]).with_edges(Arc::clone(&edges)));
+        let mut renderer = ViewportRenderer::new(&device, 320, 240);
+        renderer.upload(&device, &queue, &frame).expect("the frame uploads");
+        let plain = Arc::clone(renderer.drawables[0].edges.as_ref().expect("the lines"));
+        frame.drawables[0].edge_color = Some(SELECTION_LINE_COLOR);
+        renderer.upload(&device, &queue, &frame).expect("the picked frame uploads");
+        let picked = Arc::clone(renderer.drawables[0].edges.as_ref().expect("the lines"));
+        assert!(!Arc::ptr_eq(&plain, &picked), "a different ink builds its own line buffer");
+    }
+
     /// Copies the renderer's colour target back, which is what the preview will do (J10).
     fn read_pixels(renderer: &ViewportRenderer, device: &wgpu::Device, queue: &wgpu::Queue) -> Vec<u8> {
         renderer.read_color(device, queue).expect("the picture can be read back")
@@ -2419,6 +2449,52 @@ mod tests {
             }
         }
         assert!(blended > 50, "the turned edge is a run of blended pixels, not a staircase: {blended}");
+    }
+
+    #[test]
+    #[ignore = "needs a GPU adapter; reads a picked drawable's edge pass back"]
+    fn a_picked_drawable_draws_its_edges_in_the_selection_ink() {
+        let Some((device, queue)) = gpu_device() else {
+            println!("this machine has no GPU adapter to draw the selection ink with");
+            return;
+        };
+        let id = Id::new(1).expect("id");
+        let side = 600.0;
+        let mesh = Arc::new(board(side));
+        let edges: Arc<[u32]> = Arc::from(vec![0, 1, 1, 2, 2, 3, 3, 0]);
+        let camera = Camera::default().looked_from(DVec3::new(0.0, 0.0, 2000.0), DVec3::X, DVec3::Y, -DVec3::Z);
+        let frame = |ink: Option<[f32; 4]>| {
+            let mut frame = SceneFrame {
+                camera,
+                shading: ShadingStyle::Wireframe,
+                grid: Grid { visible: false, ..Grid::default() },
+                floor_opacity: 0.0,
+                ..SceneFrame::default()
+            };
+            let mut drawable = Drawable::new(id, Arc::clone(&mesh), centred(side), [0.5, 0.5, 0.5, 1.0])
+                .with_edges(Arc::clone(&edges));
+            if let Some(color) = ink {
+                drawable = drawable.with_edge_color(color);
+            }
+            frame.push(drawable);
+            frame
+        };
+        let mut renderer = ViewportRenderer::new(&device, 200, 200);
+        let mut cyan_pixels = |frame: &SceneFrame| {
+            renderer.upload(&device, &queue, frame).expect("the frame uploads");
+            renderer.render(&device, &queue, frame);
+            let pixels = read_pixels(&renderer, &device, &queue);
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|pixel| pixel[2] > 80 && pixel[1] > 60 && i32::from(pixel[1]) - i32::from(pixel[0]) > 25)
+                .count()
+        };
+        let unpicked = cyan_pixels(&frame(None));
+        let picked = cyan_pixels(&frame(Some(SELECTION_LINE_COLOR)));
+        assert_eq!(unpicked, 0, "an unpicked board's black ink is no cyan");
+        assert!(picked > 20, "the picked board's edges draw in the selection ink: {picked} pixels");
     }
 
     /// A square board `side` millimetres across, facing `+Z`, with its zero corner at the minimum.

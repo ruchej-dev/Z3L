@@ -8063,6 +8063,35 @@ fn chain_inks(harness: &Harness) -> Vec<(Id, Option<[f32; 4]>)> {
 }
 
 #[test]
+fn a_picked_panel_carries_the_selection_ink_on_its_edges() {
+    // X161: selecting a panel showed almost nothing — the tint alone, its edges kept the frame's
+    // black ink and the screen-space outline knew line chains only. The uploaded frame now marks the
+    // picked drawable's edges with the selection ink and the shell keeps its form edges for the
+    // outline, so the picture says what is picked.
+    let (session, shelf) = a_shelf_at(1234, 456, 789);
+    let mut harness = Harness::with_session("frame-panel-pick", session);
+    harness.settle();
+
+    harness.app.tabs.active_mut().editor.select_nodes(vec![shelf]);
+    harness.settle();
+    let edges = harness.app.tabs.active().highlighted_edges();
+    assert_eq!(edges.len(), 1, "the picked panel's form edges are kept for the outline");
+    assert_eq!(edges[0].color, scene::SELECTION_LINE_COLOR, "and take the selection ink");
+    assert!(!edges[0].edges.is_empty(), "the panel has form edges to draw");
+    let placed = edges[0].world_transform.transform_point3(geom::DVec3::ZERO);
+    let matrix = harness.app.tabs.active().session.project().world_matrix(shelf).expect("the shelf's transform");
+    assert_eq!(
+        [placed.x, placed.y, placed.z],
+        [matrix[0][3], matrix[1][3], matrix[2][3]],
+        "the outline reads the transform the uploaded frame gave the drawable"
+    );
+
+    harness.app.tabs.active_mut().editor.select_nodes(Vec::new());
+    harness.settle();
+    assert!(harness.app.tabs.active().highlighted_edges().is_empty(), "clearing the pick drops the outline");
+}
+
+#[test]
 fn an_armed_boolean_marks_its_base_ring_and_drops_the_mark_with_the_mode() {
     // X99: the base is the frame the result is born in. A plain click on the tool replaces the
     // selection, so the base used to lose its highlight while it was still an operand, and two
