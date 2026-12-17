@@ -12,8 +12,9 @@ use geom::DVec3;
 use model::{
     ClassCode, Contour, ContourSegment, CutoutDepth, CutoutShape, EdgeRef, Extent, FaceSide, FastenSpan, Fill,
     GrooveSpan, Id, ItemId, Level, Machining, MachiningParams, Measure, Mount, Nesting, Node, Opening, Panel,
-    PanelGeometry, PanelNominalSize, Placement, Project, PropertyValue, SYSTEM_CLASS, SYSTEM_COMPONENT,
-    SYSTEM_PROTOTYPE_ID, SYSTEM_PROTOTYPE_PARAMETERS, SYSTEM_PROTOTYPE_VERSION, Supply,
+    PanelGeometry, PanelNominalSize, Placement, Project, PropertyValue, SYSTEM_CLASS, SYSTEM_COMPARTMENT,
+    SYSTEM_COMPONENT, SYSTEM_MANUAL, SYSTEM_PROTOTYPE_ID, SYSTEM_PROTOTYPE_KIND, SYSTEM_PROTOTYPE_PARAMETERS,
+    SYSTEM_PROTOTYPE_VERSION, Supply,
 };
 use serde_json::{Value, json};
 use text::{Lang, Message};
@@ -1064,8 +1065,17 @@ fn note_properties(context: &mut Context, properties: Option<&model::Properties>
 
 /// Whether a property key belongs to the document rather than to the user.
 fn is_system_key(key: &str) -> bool {
-    [SYSTEM_CLASS, SYSTEM_COMPONENT, SYSTEM_PROTOTYPE_ID, SYSTEM_PROTOTYPE_VERSION, SYSTEM_PROTOTYPE_PARAMETERS]
-        .contains(&key)
+    [
+        SYSTEM_CLASS,
+        SYSTEM_COMPONENT,
+        SYSTEM_COMPARTMENT,
+        SYSTEM_MANUAL,
+        SYSTEM_PROTOTYPE_ID,
+        SYSTEM_PROTOTYPE_KIND,
+        SYSTEM_PROTOTYPE_VERSION,
+        SYSTEM_PROTOTYPE_PARAMETERS,
+    ]
+    .contains(&key)
 }
 
 /// One row of the property table.

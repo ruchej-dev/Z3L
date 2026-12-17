@@ -488,6 +488,24 @@ impl Project {
         self.properties(id).is_some_and(Properties::cutaway)
     }
 
+    /// Whether the node is marked as a compartment — a section of a case (Q1).
+    pub fn is_compartment(&self, id: Id) -> bool {
+        self.properties(id).is_some_and(Properties::compartment)
+    }
+
+    /// Whether the node is frozen by hand, so the parent's rebuild skips it (Q1).
+    pub fn is_manual(&self, id: Id) -> bool {
+        self.properties(id).is_some_and(Properties::manual)
+    }
+
+    /// The kind of prototype that built the node, from the reserved `prototype.kind` key (Q1).
+    ///
+    /// The kind lives on the node, so it reads while the prototype library holding the recipe is
+    /// missing; `None` when the key is absent.
+    pub fn prototype_kind(&self, id: Id) -> Option<PrototypeKind> {
+        self.properties(id).and_then(Properties::prototype_kind)
+    }
+
     /// Whether the frame leaves the node out because the camera at `eye` stands on its outer side
     /// (U175).
     ///
@@ -1377,6 +1395,45 @@ mod tests {
         let loaded: Project = serde_json::from_str(&text).expect("the saved scene loads back");
         assert!(loaded.properties(wall).is_some_and(Properties::cutaway), "the flag survives the scene file");
         assert!(loaded.panel(wall).is_some_and(Panel::cutaway), "and the panel's own accessor reads it");
+    }
+
+    #[test]
+    fn reserved_prototype_properties_round_trip_without_a_prototype_library() {
+        let mut project = sample_project();
+        let drawer = Id::new(3).expect("drawer");
+        assert!(!project.is_compartment(drawer) && !project.is_manual(drawer), "absent flags are false");
+        assert_eq!(project.prototype_kind(drawer), None, "an absent kind is none");
+
+        project
+            .set_properties(&[
+                PropertyChange { node: drawer, key: SYSTEM_COMPARTMENT.to_owned(), value: PropertyValue::bool(true) },
+                PropertyChange {
+                    node: drawer,
+                    key: SYSTEM_PROTOTYPE_KIND.to_owned(),
+                    value: PropertyValue::text(PrototypeKind::Case.key()),
+                },
+                PropertyChange { node: drawer, key: SYSTEM_MANUAL.to_owned(), value: PropertyValue::bool(true) },
+            ])
+            .expect("the three reserved keys");
+        assert!(project.is_compartment(drawer) && project.is_manual(drawer));
+        assert_eq!(project.prototype_kind(drawer), Some(PrototypeKind::Case));
+
+        // The scene file holds all three facts: loading it reads no prototype library and needs
+        // none, so a missing library changes nothing in the load (Q1).
+        let text = serde_json::to_string(&project).expect("serialize the project");
+        let loaded: Project = serde_json::from_str(&text).expect("the scene opens without its prototype library");
+        assert!(loaded.is_compartment(drawer) && loaded.is_manual(drawer));
+        assert_eq!(loaded.prototype_kind(drawer), Some(PrototypeKind::Case));
+        // A wrong type is refused on the write path and on the load path alike.
+        let wrong = project.set_property(drawer, SYSTEM_PROTOTYPE_KIND, PropertyValue::integer(2));
+        let error = wrong.expect_err("a bare integer is not a prototype kind");
+        assert!(error.to_string().contains("prototype.kind"), "the refusal names the key: {error}");
+        let wrong = project.set_property(drawer, SYSTEM_COMPARTMENT, PropertyValue::text("yes"));
+        let error = wrong.expect_err("a text compartment flag is refused");
+        assert!(error.to_string().contains("must be a boolean"), "the refusal names the type: {error}");
+        let stored = serde_json::json!({ SYSTEM_PROTOTYPE_KIND: PropertyValue::text("drawer") });
+        let loaded = serde_json::from_value::<Properties>(stored);
+        assert!(loaded.is_err(), "a kind outside the three words fails the load");
     }
 
     #[test]
