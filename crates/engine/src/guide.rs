@@ -438,9 +438,9 @@ fn niches() -> Value {
 fn placements() -> Value {
     json!({
         "shape": {"translation": "[x, y, z]", "rotation": "[x, y, z, w]"},
-        "example": {"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0]},
+        "example": {"translation": [2100.0, 4600.0, 1600.0], "rotation": [0.0, 0.0, 0.0, 1.0]},
         "translation": "millimetres from the parent's origin",
-        "rotation": "a unit quaternion; the identity is [0, 0, 0, 1]",
+        "rotation": "a unit quaternion [x, y, z, w], never degrees; the identity is [0, 0, 0, 1]",
         "rule": "a placement is this object, never a bare array or a map of named parts",
     })
 }
@@ -581,6 +581,13 @@ fn units() -> Value {
                   in degrees is that number printed",
         "rotation": "a unit quaternion [x, y, z, w] in a placement; Euler angles are a presentation \
                      and are never stored",
+        "trap": "`node.placement.set` takes `placement.translation` in millimetres while \
+                 `camera.aim.set`, `light.aim.set`, `light.params.set` `size` and every `Length` \
+                 field take micrometres: 2.3 m is 2300 in a placement and 2300000 in a Length \
+                 field, 1000× apart. `Degrees` fields are millidegrees (44000 is 44°). Run \
+                 `z3l command <id> --example` (or `z3l commands --examples`) for a worked minimal \
+                 parameter object, and `z3l run --dry-run` to echo every parsed parameter with its \
+                 unit and refuse a value past the scene's 1 km physical bound",
         "rule": "the published parameter schema says which shape a field has, and every field that \
                  carries a length, an angle or a placement is annotated with the `unit` its type is \
                  in; an answer that carries a measurement names the unit in the key (`size_um`, \
@@ -689,8 +696,14 @@ mod tests {
         let placements = &guide()["placements"];
         assert_eq!(placements["shape"]["translation"], "[x, y, z]");
         assert_eq!(placements["shape"]["rotation"], "[x, y, z, w]");
+        assert_eq!(placements["example"]["translation"], json!([2100.0, 4600.0, 1600.0]));
         assert_eq!(placements["example"]["rotation"], json!([0.0, 0.0, 0.0, 1.0]));
         assert_eq!(placements["rule"], "a placement is this object, never a bare array or a map of named parts");
+        let units = &guide()["units"];
+        let trap = units["trap"].as_str().expect("the unit trap is stated");
+        assert!(trap.contains("2300") && trap.contains("2300000"), "{trap}");
+        assert!(trap.contains("millimetres") && trap.contains("micrometres"), "{trap}");
+        assert!(trap.contains("--example") && trap.contains("--dry-run"), "{trap}");
     }
 
     #[test]

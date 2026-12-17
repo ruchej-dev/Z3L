@@ -31,6 +31,7 @@ mod no_contact;
 pub mod node_cmds;
 pub mod object_cmds;
 pub mod panel_cmds;
+mod param_echo;
 pub mod parts;
 mod preview;
 pub mod product_cmds;
@@ -50,7 +51,7 @@ pub use catalogue_cmds::{
 pub use class_rules::{
     ClassRefusal, CreationRefusal, Dimension, NodeRules, allow_creation, is_furniture, operation_of,
 };
-pub use commands::{CommandError, CommandOutcome, CommandRegistry, CommandSpec, Creation};
+pub use commands::{CommandError, CommandExample, CommandOutcome, CommandRegistry, CommandSpec, Creation};
 pub use connection_cmds::{
     CONNECTION_CREATE_ID, CONNECTION_CREATE_LABEL, CONNECTION_FASTENER_SET_ID, CONNECTION_FASTENER_SET_LABEL,
     CONNECTION_JOIN_ID, CONNECTION_JOIN_LABEL, CONNECTION_JOINTS_SET_ID, CONNECTION_JOINTS_SET_LABEL,
@@ -97,6 +98,7 @@ pub use panel_cmds::{
     PanelRingBandingSet, PanelThicknessSet, PanelTrimSet,
 };
 pub use panel_cmds::{TRIM_SET_ID, TRIM_SET_LABEL};
+pub use param_echo::{ParamEcho, ParamLine, echo_params};
 pub use parts::{
     InstanceResolve, InstanceState, MAX_PART_BUDGET, MAX_PART_DEPTH, NoParts, PartCache, PartRead, PartSource, Resolve,
     resolve,

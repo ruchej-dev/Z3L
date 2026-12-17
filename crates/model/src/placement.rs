@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use units::{Degrees, Length};
 
+use crate::contour::MAX_CONTOUR_COORDINATE;
+
 /// Intrinsic XYZ Euler angles in degrees, the inspector's view of a placement rotation.
 ///
 /// The document stores a unit quaternion; Euler angles are derived on read and never serialized.
@@ -43,11 +45,20 @@ fn wrap_degrees(degrees: Degrees) -> Degrees {
     Degrees::from_millidegrees(if wrapped > 180_000 { wrapped - 360_000 } else { wrapped })
 }
 
+/// The largest magnitude a placement translation may have, in millimetres.
+///
+/// The bound is the document scene's 1 km coordinate ceiling ([`MAX_CONTOUR_COORDINATE`] in
+/// micrometres). A placement past it names a point no bounds box can hold and is usually a length
+/// written in micrometres into a translation that is in millimetres (2 300 mm becomes 2 300 000).
+pub const MAX_PLACEMENT_COORDINATE_MM: f64 = 1_000_000.0;
+
 /// A rigid placement relative to a parent frame.
 ///
-/// Placement is translation plus rotation, never scale or shear. Rotations are stored as a unit
-/// quaternion; construction and deserialization reject a zero or non-unit quaternion instead of
-/// silently normalising it. The serialized rotation is `[x, y, z, w]`.
+/// Placement is translation plus rotation, never scale or shear. The translation is in
+/// **millimetres** and may not leave the scene's physical bound of 1 km on any axis. Rotations are
+/// stored as a unit quaternion `[x, y, z, w]`, never degrees; Euler angles are only a derived
+/// presentation. Construction and deserialization reject a zero or non-unit quaternion instead of
+/// silently normalising it.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(try_from = "PlacementWire", into = "PlacementWire")]
 pub struct Placement {
@@ -59,11 +70,31 @@ impl Placement {
     /// The identity placement: no translation and no rotation.
     pub const IDENTITY: Self = Self { translation: DVec3::ZERO, rotation: DQuat::IDENTITY };
 
-    /// Creates a placement after checking that every component is finite and the rotation is unit.
-    pub fn new(translation: DVec3, rotation: DQuat) -> Result<Self, PlacementError> {
+    /// Checks a translation against the scene's physical coordinate bound on each axis.
+    ///
+    /// Returns the unit-naming refusal when a coordinate is past [`MAX_PLACEMENT_COORDINATE_MM`],
+    /// so a command and the command line's echo report one sentence.
+    pub fn check_translation(translation: DVec3) -> Result<(), PlacementError> {
         if !translation.is_finite() {
             return Err(PlacementError::NonFiniteTranslation);
         }
+        for (axis, value) in [("x", translation.x), ("y", translation.y), ("z", translation.z)] {
+            if value.abs() > MAX_PLACEMENT_COORDINATE_MM {
+                return Err(PlacementError::TranslationOutOfRange {
+                    axis,
+                    value_mm: value,
+                    max_mm: MAX_PLACEMENT_COORDINATE_MM,
+                    max_micrometres: MAX_CONTOUR_COORDINATE.micrometres(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Creates a placement after checking that every component is finite and in the scene bound,
+    /// and the rotation is unit.
+    pub fn new(translation: DVec3, rotation: DQuat) -> Result<Self, PlacementError> {
+        Self::check_translation(translation)?;
         if !rotation.is_finite() {
             return Err(PlacementError::NonFiniteRotation);
         }
@@ -270,6 +301,22 @@ pub enum PlacementError {
         /// The length of the rejected quaternion.
         length: f64,
     },
+    /// The translation lies past the scene's physical coordinate bound.
+    #[error(
+        "placement translation on the {axis} axis is {value_mm} mm, outside the {max_mm} mm \
+         ({max_micrometres} µm) physical bound: a Placement translation is in millimetres, while a \
+         Length field is in micrometres — divide by 1000 if this number was written in micrometres"
+    )]
+    TranslationOutOfRange {
+        /// The axis whose coordinate is past the bound.
+        axis: &'static str,
+        /// The rejected coordinate, in millimetres.
+        value_mm: f64,
+        /// The bound, in millimetres.
+        max_mm: f64,
+        /// The same bound, in micrometres.
+        max_micrometres: i64,
+    },
     /// An aim's eye and target are the same point, so there is no direction to aim along.
     #[error("the eye and the target point are the same point, so there is no aim")]
     CoincidentTarget,
@@ -415,9 +462,30 @@ mod tests {
 
     #[test]
     fn translation_lengths_reject_values_outside_the_editable_range() {
-        let huge = Placement::new(DVec3::new(1e300, 0.0, 0.0), DQuat::IDENTITY).expect("finite placement");
-        assert!(huge.translation_lengths().is_none());
+        assert!(lengths_from_millimetres(DVec3::new(1e300, 0.0, 0.0)).is_none());
         assert!(Placement::IDENTITY.translation_lengths().is_some());
+    }
+
+    #[test]
+    fn a_translation_past_the_scene_bound_is_refused_with_both_units_named() {
+        // U193: a micrometre value written into millimetres is 1000× past the scene's 1 km bound.
+        let error = Placement::new(DVec3::new(2_300_000.0, 0.0, 0.0), DQuat::IDENTITY)
+            .expect_err("2 300 000 mm is past the physical bound");
+        let text = error.to_string();
+        assert!(text.contains("2300000"), "{text}");
+        assert!(text.contains("millimetres"), "{text}");
+        assert!(text.contains("micrometres"), "{text}");
+        assert!(matches!(error, PlacementError::TranslationOutOfRange { axis: "x", .. }), "{error:?}");
+        assert!(
+            Placement::new(DVec3::new(MAX_PLACEMENT_COORDINATE_MM, -MAX_PLACEMENT_COORDINATE_MM, 0.0), DQuat::IDENTITY)
+                .is_ok(),
+            "the bound itself is accepted"
+        );
+        assert_eq!(
+            MAX_PLACEMENT_COORDINATE_MM,
+            MAX_CONTOUR_COORDINATE.micrometres() as f64 / 1_000.0,
+            "the placement bound is the scene's coordinate ceiling"
+        );
     }
 
     #[test]

@@ -109,7 +109,7 @@ pub use panel_features::{
     ThicknessShift, TrimError,
 };
 pub use panel_type::PanelType;
-pub use placement::{EulerAngles, PivotLocal, Placement, PlacementError};
+pub use placement::{EulerAngles, MAX_PLACEMENT_COORDINATE_MM, PivotLocal, Placement, PlacementError};
 pub use primitive::{
     Cone, DEFAULT_BANDS, DEFAULT_SEGMENTS, MAX_BANDS, MAX_PRIMITIVE_SIZE, MAX_SEGMENTS, MIN_BANDS, MIN_PRIMITIVE_SIZE,
     MIN_SEGMENTS, Primitive, PrimitiveError, PrimitiveKind, PrimitiveShape, Sphere,

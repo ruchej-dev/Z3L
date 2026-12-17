@@ -1795,7 +1795,9 @@ mod tests {
         // hole in the wrong place is worse than a part that says why (O39).
         let hinge = ItemId::new(2, 7).expect("an item");
         let catalogue = catalogue_with(&[(hinge, "parts/hinge.z3l")]);
-        let far = Placement::new(DVec3::new(1.0e308, 0.0, 0.0), DQuat::IDENTITY).expect("a frame past the sum");
+        // Each frame is inside the scene's 1 km physical bound (U193), and their sum is past it:
+        // composition is what cannot place the model's line, not either frame alone.
+        let far = Placement::new(DVec3::new(900_000.0, 0.0, 0.0), DQuat::IDENTITY).expect("a frame near the bound");
         let document = part_with_line(far, None, Some(Bore::through(millimetres(7)).expect("a bore")));
         let source =
             MapSource::default().with(hinge, PartRead::Document { document: Box::new(document), hash: hash() });

@@ -4,7 +4,7 @@ use catalog::Catalogue;
 use geom::Contact;
 use model::{FillRefusal, Id, ItemId, Level, MachiningId, Project, ProjectError, Resting};
 use schemars::JsonSchema;
-use serde_json::Value;
+use serde_json::{Value, json};
 use text::Message;
 use thiserror::Error;
 
@@ -174,6 +174,14 @@ impl CommandSpec {
     /// (`additionalProperties: false`, because every parameter struct denies unknown fields).
     pub fn params_schema(self) -> Value {
         (self.schema)()
+    }
+
+    /// Echoes one parameter object with the units its schema names, and the unit problems found.
+    ///
+    /// The schema is the source of the unit, so a new command cannot forget the echo: a field's
+    /// `unit` annotation is what the dry run prints and what the physical-bound refusal reads.
+    pub fn param_echo(self, params: &Value) -> crate::param_echo::ParamEcho {
+        crate::param_echo::echo_params(&self, params)
     }
 
     /// Declares what the command creates, so a discovery surface can say which level it builds.
@@ -403,6 +411,80 @@ static COMMANDS: &[CommandSpec] = &[
     catalogue_cmds::INSTANCE_DRILL_SET,
 ];
 
+/// A worked minimal example of one command's parameters, with the units its fields carry.
+///
+/// The example is the one a person copies into a recipe after `z3l command <id> --example`: its
+/// ids are the sample scene's (panel 2, camera 5, light 6), its fields are the required ones and
+/// its `units` map names every physical field from the schema's own annotation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommandExample {
+    /// The stable command id.
+    pub id: &'static str,
+    /// A minimal parameters object that parses and dispatches on the sample scene.
+    pub params: Value,
+    /// The unit name by parameter path, from the schema's `unit` annotations.
+    pub units: serde_json::Map<String, Value>,
+    /// One sentence naming the command's unit rule.
+    pub says: &'static str,
+}
+
+/// The curated examples for the commands a unit trap is easiest to fall into.
+///
+/// The sample ids are the starter scene's: panel 2 (and 4 inside the group 3), camera 5 and
+/// light 6. Each object includes only the required parameters, so it is the minimal request the
+/// command accepts.
+fn worked_example(id: &str) -> Option<(Value, &'static str)> {
+    match id {
+        "node.placement.set" => Some((
+            json!({
+                "node": 2,
+                "placement": {
+                    "translation": [100.0, 0.0, 500.0],
+                    "rotation": [0.0, 0.0, 0.0, 1.0]
+                }
+            }),
+            "`placement.translation` is in millimetres (100 is 0.1 m, 500 is 500 mm) and \
+             `placement.rotation` is a unit quaternion [x, y, z, w], not degrees; every `Length` \
+             field elsewhere — a panel's nominal size, an aim target, a profile radius — is in \
+             micrometres, 1000× a millimetre number. Id 2 is the sample shelf.",
+        )),
+        "camera.aim.set" => Some((
+            json!({
+                "camera": 5,
+                "target": [0, 0, 500000]
+            }),
+            "`target` is a world point in micrometres (500000 is 500 mm = 0.5 m), while a \
+             placement's translation is in millimetres; the camera keeps its position and only its \
+             rotation is aimed at the point. Id 5 is the sample scene's camera.",
+        )),
+        "light.params.set" => Some((
+            json!({
+                "light": 6,
+                "kind": "area",
+                "color": [1.0, 0.98, 0.95],
+                "intensity": 40.0,
+                "size": {"width": 1_200_000, "height": 1_400_000}
+            }),
+            "`size.width` and `size.height` are micrometres (1200000 is 1200 mm), while a \
+             placement translation is millimetres; `color` is linear RGB inside 0.0..=1.0, and \
+             `intensity` is watts for an area or point light or a sun's multiplier. Id 6 is the \
+             sample scene's light.",
+        )),
+        "panel.edge_profile.set" => Some((
+            json!({
+                "panel": 2,
+                "target": {"kind": "edge", "source": {"kind": "rect", "edge": 1}},
+                "profile": {"kind": "roundover", "top_radius": 3000, "bottom_radius": 0}
+            }),
+            "`profile.top_radius`, `profile.bottom_radius`, `offset` and `length` are micrometres \
+             (3000 is 3 mm), while a placement translation is in millimetres; `target` names an \
+             outline edge by its id or a ring segment, never a coordinate. Id 2 is the sample \
+             shelf and edge 1 is its first straight outline edge.",
+        )),
+        _ => None,
+    }
+}
+
 /// A lookup table for the compiled command specs.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CommandRegistry;
@@ -421,6 +503,19 @@ impl CommandRegistry {
     /// Finds a command by its stable id.
     pub fn get(&self, id: &str) -> Option<&'static CommandSpec> {
         COMMANDS.iter().find(|spec| spec.id == id)
+    }
+
+    /// The worked example of `id`, when the command has one.
+    pub fn example(&self, id: &str) -> Option<CommandExample> {
+        let spec = self.get(id)?;
+        let (params, says) = worked_example(id)?;
+        let units = (*spec).param_echo(&params).units();
+        Some(CommandExample { id: spec.id(), params, units, says })
+    }
+
+    /// Every worked example in registry order.
+    pub fn examples(&self) -> Vec<CommandExample> {
+        self.specs().iter().filter_map(|spec| self.example(spec.id())).collect()
     }
 }
 
@@ -606,6 +701,56 @@ fn part_name(project: &Project, id: Id) -> String {
 mod tests {
     use super::*;
     use text::Lang;
+
+    #[test]
+    fn the_unit_trap_examples_parse_and_dispatch_on_the_sample_scene() {
+        // U193: the four commands whose units the kitchen session confused carry a minimal
+        // request that parses and dispatches on the sample scene (panels 2 and 4, camera 5 and
+        // light 6). The examples name their units, so a caller copying one sees both scales.
+        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let root = session.project().root().id();
+        session
+            .dispatch(
+                "camera.create",
+                &json!({
+                    "parent": root,
+                    "name": "Camera",
+                    "placement": {"translation": [0.0, -2300.0, 1600.0], "rotation": [0.0, 0.0, 0.0, 1.0]},
+                    "projection": {"kind": "perspective", "fov_y": 50000}
+                }),
+            )
+            .expect("the sample camera is created");
+        session
+            .dispatch(
+                "light.create",
+                &json!({
+                    "parent": root,
+                    "name": "Window",
+                    "placement": {"translation": [0.0, -2000.0, 2000.0], "rotation": [0.0, 0.0, 0.0, 1.0]},
+                    "kind": "area",
+                    "color": [1.0, 1.0, 1.0],
+                    "intensity": 40.0,
+                    "size": {"width": 1200000, "height": 1400000}
+                }),
+            )
+            .expect("the sample light is created");
+        assert!(session.project().camera(model::Id::new(5).expect("an id")).is_some());
+        assert!(session.project().light(model::Id::new(6).expect("an id")).is_some());
+
+        let registry = CommandRegistry::new();
+        assert_eq!(registry.examples().len(), 4, "the four unit-trap examples");
+        for id in ["panel.edge_profile.set", "node.placement.set", "camera.aim.set", "light.params.set"] {
+            let example = registry.example(id).expect("a curated example exists");
+            assert!(example.params.is_object(), "{id}: the example is a parameter object");
+            assert!(!example.units.is_empty(), "{id}: the example names its units");
+            assert!(
+                example.says.contains("micrometres") && example.says.contains("millimetres"),
+                "{id}: the sentence names both units: {}",
+                example.says
+            );
+            session.dispatch(id, &example.params).unwrap_or_else(|error| panic!("{id} example refused: {error}"));
+        }
+    }
 
     #[test]
     fn only_a_command_that_reads_the_instances_declares_it() {

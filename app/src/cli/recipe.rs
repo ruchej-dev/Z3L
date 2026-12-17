@@ -21,7 +21,7 @@
 
 use std::path::Path;
 
-use engine::{BatchOptions, BatchReport, BatchStep, Session, StepOutcome};
+use engine::{BatchOptions, BatchReport, BatchStep, CommandError, CommandRegistry, ParamEcho, Session, StepOutcome};
 use project::SceneFile;
 use serde_json::{Map, Value};
 
@@ -69,12 +69,13 @@ pub fn perform(args: &RunArgs) -> Result<Vec<String>, CliError> {
         }
         return Ok(vec![format!("{}: the recipe holds no step, so nothing was written", args.commands.display())]);
     }
+    let echoes = preflight(&steps)?;
     let batch: Vec<BatchStep> = steps.iter().map(Step::batch).collect();
     let report = session.batch(&batch, BatchOptions::ALL_OR_NOTHING.dry_run(args.dry_run));
     if let Some((number, error)) = report.refusal() {
         return Err(dispatch_error(&steps, number, error));
     }
-    let mut lines = performed(&steps, &report);
+    let mut lines = performed(&steps, &report, &echoes, args.dry_run);
     let revision = session.project().revision().get();
     if args.check_geometry {
         // A dry run planned the batch on a copy; apply it in memory (nothing is written to disk) so
@@ -151,25 +152,60 @@ pub(super) fn open_product(session: &mut Session, product: Option<model::Id>) ->
     }
 }
 
+/// Echoes every step's parsed parameters with the units their schema names, and refuses a value
+/// past the scene's physical bound before the batch runs.
+///
+/// A unit refusal is a dispatch refusal, so it carries the line number and the command's own
+/// sentence; an unknown command is refused by the same preflight instead of a batch report.
+fn preflight(steps: &[Step]) -> Result<Vec<ParamEcho>, CliError> {
+    let registry = CommandRegistry::new();
+    let mut echoes = Vec::with_capacity(steps.len());
+    for step in steps {
+        let spec = registry.get(&step.command).ok_or_else(|| CliError::Dispatch {
+            line: step.line,
+            command: step.command.clone(),
+            error: CommandError::UnknownCommand { id: step.command.clone() },
+        })?;
+        let echo = spec.param_echo(&step.params);
+        if !echo.refusals.is_empty() {
+            return Err(CliError::Dispatch {
+                line: step.line,
+                command: step.command.clone(),
+                error: CommandError::InvalidParams { command: spec.id(), message: echo.refusals.join("; ") },
+            });
+        }
+        echoes.push(echo);
+    }
+    Ok(echoes)
+}
+
 /// The lines a run prints before its own last line: one per step that ran, numbered by the recipe's
 /// own lines so the output of a recipe with blank lines still points at the file.
 ///
-/// A refused step is not printed: the refusal becomes the error the run fails with.
-fn performed(steps: &[Step], report: &BatchReport) -> Vec<String> {
-    report
-        .steps()
-        .iter()
-        .zip(steps)
-        .filter_map(|(step, source)| {
-            let StepOutcome::Ran(outcome) = step.outcome() else {
-                return None;
-            };
-            Some(match outcome.created_id() {
-                Some(id) => format!("{}: {} created {id}", source.line, step.command()),
-                None => format!("{}: {} ok", source.line, step.command()),
-            })
-        })
-        .collect()
+/// A dry run prints the unit echo before each step's outcome line: one line per parameter with the
+/// unit its schema names, and a warning line when an aim point looks like millimetres written into
+/// a micrometre field. A refused step is not printed: the refusal becomes the error the run fails
+/// with.
+fn performed(steps: &[Step], report: &BatchReport, echoes: &[ParamEcho], dry_run: bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (index, (step, source)) in report.steps().iter().zip(steps).enumerate() {
+        if dry_run && let Some(echo) = echoes.get(index) {
+            for line in &echo.lines {
+                lines.push(format!("{}: {} {}", source.line, source.command, line.text));
+            }
+            for warning in &echo.warnings {
+                lines.push(format!("{}: {} warning: {}", source.line, source.command, warning));
+            }
+        }
+        let StepOutcome::Ran(outcome) = step.outcome() else {
+            continue;
+        };
+        lines.push(match outcome.created_id() {
+            Some(id) => format!("{}: {} created {id}", source.line, step.command()),
+            None => format!("{}: {} ok", source.line, step.command()),
+        });
+    }
+    lines
 }
 
 /// The error a refused batch fails the run with: the recipe line, the command and its own sentence.
@@ -545,6 +581,108 @@ mod tests {
         );
         let saved = std::fs::read(&path).expect("the scene still reads");
         assert!(!saved.windows(4).any(|window| window == b"$ref"), "a saved scene holds ids, not references");
+    }
+
+    #[test]
+    fn a_dry_run_echoes_units_and_warns_about_a_misplaced_aim_point() {
+        let directory = scratch_dir("cli-recipe-echo");
+        let path = directory.join("scene.z3l");
+        SceneFile::new(sample_project()).write(&path).expect("the sample scene is saved");
+        let before = std::fs::read(&path).expect("the scene reads");
+        let recipe_path = directory.join("camera.jsonl");
+        let text = format!(
+            "{}\n{}\n",
+            r#"{"command":"camera.create","params":{"parent":1,"name":"Camera","placement":{"translation":[0,-2300,1600],"rotation":[0,0,0,1]},"projection":{"kind":"perspective","fov_y":50000}}}"#,
+            r#"{"command":"camera.aim.set","params":{"camera":5,"target":[2300,4300,1550]}}"#
+        );
+        std::fs::write(&recipe_path, text).expect("the recipe is written");
+        let args = RunArgs {
+            scene: path.clone(),
+            commands: recipe_path,
+            out: None,
+            product: None,
+            dry_run: true,
+            check_geometry: false,
+        };
+        let lines = perform(&args).expect("the dry run plans the recipe");
+        assert!(
+            lines.iter().any(
+                |line| line.starts_with("1: camera.create placement.translation = [0,-2300,1600] mm (millimetres;")
+            ),
+            "the placement translation names millimetres: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|line| line.starts_with("1: camera.create projection.fov_y = 50000 millidegrees (50°)")),
+            "the field of view names millidegrees: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|line| line
+                .starts_with("2: camera.aim.set target = [2300,4300,1550] µm (micrometres; 2.3, 4.3, 1.55 mm)")),
+            "the aim target names micrometres and its millimetre reading: {lines:?}"
+        );
+        let warning = lines
+            .iter()
+            .find(|line| line.starts_with("2: camera.aim.set warning:"))
+            .expect("the misplaced aim point is reported");
+        assert!(
+            warning.contains("1000×") && warning.contains("millimetres") && warning.contains("micrometres"),
+            "{warning}"
+        );
+        assert!(lines.last().is_some_and(|line| line.starts_with("dry run: 2 steps")), "{lines:?}");
+        assert_eq!(std::fs::read(&path).expect("the scene still reads"), before, "a dry run writes nothing");
+    }
+
+    #[test]
+    fn a_dry_run_refuses_a_value_past_the_scene_bound_with_both_unit_names() {
+        let directory = scratch_dir("cli-recipe-bound");
+        let path = directory.join("scene.z3l");
+        SceneFile::new(sample_project()).write(&path).expect("the sample scene is saved");
+        let before = std::fs::read(&path).expect("the scene reads");
+        let recipe_path = directory.join("place.jsonl");
+        std::fs::write(
+            &recipe_path,
+            r#"{"command":"node.placement.set","params":{"node":2,"placement":{"translation":[2300000,4300000,1550000],"rotation":[0,0,0,1]}}}"#,
+        )
+        .expect("the recipe is written");
+        let args = RunArgs {
+            scene: path.clone(),
+            commands: recipe_path,
+            out: None,
+            product: None,
+            dry_run: true,
+            check_geometry: false,
+        };
+        let error = perform(&args).expect_err("a translation past 1 km is refused");
+        let text = error.to_string();
+        assert!(text.contains("line 1 `node.placement.set`"), "{text}");
+        assert!(text.contains("2300000") && text.contains("millimetres") && text.contains("micrometres"), "{text}");
+        assert_eq!(std::fs::read(&path).expect("the scene still reads"), before, "nothing was written");
+    }
+
+    #[test]
+    fn a_dry_run_refuses_a_light_face_written_in_millimetres() {
+        let directory = scratch_dir("cli-recipe-light-unit");
+        let path = directory.join("scene.z3l");
+        SceneFile::new(sample_project()).write(&path).expect("the sample scene is saved");
+        let recipe_path = directory.join("light.jsonl");
+        std::fs::write(
+            &recipe_path,
+            r#"{"command":"light.params.set","params":{"light":6,"kind":"area","color":[1,1,1],"intensity":40,"size":{"width":1200,"height":1400}}}"#,
+        )
+        .expect("the recipe is written");
+        let args = RunArgs {
+            scene: path,
+            commands: recipe_path,
+            out: None,
+            product: None,
+            dry_run: true,
+            check_geometry: false,
+        };
+        let error = perform(&args).expect_err("a 1.2 mm face is refused");
+        let text = error.to_string();
+        assert!(text.contains("line 1 `light.params.set`"), "{text}");
+        assert!(text.contains("1200") && text.contains("10000"), "{text}");
+        assert!(text.contains("micrometres") && text.contains("millimetres"), "{text}");
     }
 
     #[test]

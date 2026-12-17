@@ -65,7 +65,8 @@ usage: z3l                 open the editor
                     [--only <node>] [--hide <node>]...
        z3l viewport <scene.z3l> --out <path> [--size <w>x<h>]
        z3l guide           print the domain guide a caller reads before it builds
-       z3l commands [--json]
+       z3l commands [--json] [--examples]
+       z3l command <id> [--example]
        z3l run <scene.z3l> --commands <recipe.jsonl> [--out <scene>] [--product <node>] [--dry-run]
                     [--no-check]
        z3l validate <scene.z3l> [--json]    (also: z3l eval <scene.z3l>)
@@ -126,6 +127,12 @@ A caller reads it before it composes anything; the same value travels in the too
 commands lists what this build can dispatch: one id, its label and what it creates.
   --json             print one JSON array instead of one line per command; each row carries the
                      JSON Schema of the parameters the command takes
+  --examples         print one JSON array of the worked examples: a minimal parameter object, the
+                     unit names of its physical fields and a sentence naming the unit rule
+
+command prints one command's row, or with `--example` its worked minimal parameter object with
+unit names and a sentence — the shape a recipe can copy, with ids from the sample scene.
+  --example          print the curated example instead of the command's schema row
 
 run dispatches a recipe -- one JSON object per line, `{\"command\": <id>, \"params\": {...}}` --
 into one session. The whole file is one undo entry's worth of work: the scene is read once, the
@@ -252,6 +259,15 @@ pub enum Command {
     Commands {
         /// Print one JSON array instead of one line per command.
         json: bool,
+        /// Print the curated worked examples instead of the command list (U193).
+        examples: bool,
+    },
+    /// Print one command's row or its worked example (U193).
+    One {
+        /// The stable command id.
+        id: String,
+        /// Whether to print the worked example instead of the schema row.
+        example: bool,
     },
     /// Dispatch a recipe into one session and save the result once.
     Run(RunArgs),
@@ -507,6 +523,8 @@ pub enum CliError {
     Mcp(String),
     /// A geometry check refused, naming the nodes that could not build (U190).
     Geometry(String),
+    /// A command report cannot be serialized (U193).
+    Report(String),
 }
 
 impl std::fmt::Display for CliError {
@@ -523,6 +541,7 @@ impl std::fmt::Display for CliError {
             Self::Viewport(message) => formatter.write_str(message),
             Self::Mcp(message) => formatter.write_str(message),
             Self::Geometry(message) => formatter.write_str(message),
+            Self::Report(message) => formatter.write_str(message),
         }
     }
 }
@@ -541,6 +560,7 @@ pub fn parse(args: &[String]) -> Result<Command, CliError> {
         Some("export") => export_args(&args[1..]),
         Some("guide") => guide_args(&args[1..]),
         Some("commands") => commands_args(&args[1..]),
+        Some("command") => command_args(&args[1..]),
         Some("run") => run_args(&args[1..]),
         Some("mcp") => mcp_args(&args[1..]),
         Some("query") => query_args(&args[1..]),
@@ -783,19 +803,44 @@ fn guide_args(args: &[String]) -> Result<Command, CliError> {
     }
 }
 
-/// Reads the words after `commands`: nothing, or `--json`.
+/// Reads the words after `commands`: nothing, `--json` or `--examples`.
 fn commands_args(args: &[String]) -> Result<Command, CliError> {
     let mut json = false;
+    let mut examples = false;
     for word in args {
         match word.as_str() {
             "-h" | "--help" => return Ok(Command::Help(USAGE)),
             "--json" => json = true,
+            "--examples" => examples = true,
             other => {
                 return Err(CliError::Usage(format!("`{other}` is not an option of `commands`; run `z3l --help`")));
             }
         }
     }
-    Ok(Command::Commands { json })
+    Ok(Command::Commands { json, examples })
+}
+
+/// Reads the words after `command`: one command id, and whether its worked example is asked for.
+fn command_args(args: &[String]) -> Result<Command, CliError> {
+    let mut example = false;
+    let mut id: Option<String> = None;
+    for word in args {
+        match word.as_str() {
+            "-h" | "--help" => return Ok(Command::Help(USAGE)),
+            "--example" => example = true,
+            other if other.starts_with('-') => {
+                return Err(CliError::Usage(format!("`{other}` is not an option of `command`; run `z3l --help`")));
+            }
+            other => {
+                if id.is_some() {
+                    return Err(CliError::Usage(format!("`command` reads one command id, so `{other}` has no place")));
+                }
+                id = Some(other.to_owned());
+            }
+        }
+    }
+    let id = id.ok_or_else(|| CliError::Usage("command needs an id: `z3l command <id> --example`".to_owned()))?;
+    Ok(Command::One { id, example })
 }
 
 /// Reads the words after `run`: one scene, one recipe, an optional output and the dry-run flag.
@@ -1213,7 +1258,11 @@ pub fn run(command: &Command) -> Option<i32> {
             Err(error) => fail(&error, EXIT_FAILED),
         }),
         Command::Guide => Some(print_stdout(&(guide::report() + "\n"))),
-        Command::Commands { json } => Some(print_stdout(&(commands::report(*json) + "\n"))),
+        Command::Commands { json, examples } => Some(print_stdout(&(commands::report(*json, *examples) + "\n"))),
+        Command::One { id, example } => Some(match commands::one(id, *example) {
+            Ok(report) => print_stdout(&(report + "\n")),
+            Err(error) => fail(&error, EXIT_FAILED),
+        }),
         Command::Run(args) => Some(match recipe::perform(args) {
             Ok(lines) => print_stdout(&(lines.join("\n") + "\n")),
             Err(error) => fail(&error, EXIT_FAILED),
@@ -1585,8 +1634,31 @@ mod tests {
 
     #[test]
     fn the_headless_commands_read_their_own_flags() {
-        assert_eq!(parse(&words(&["commands"])).expect("no flag"), Command::Commands { json: false });
-        assert_eq!(parse(&words(&["commands", "--json"])).expect("`--json`"), Command::Commands { json: true });
+        assert_eq!(parse(&words(&["commands"])).expect("no flag"), Command::Commands { json: false, examples: false });
+        assert_eq!(
+            parse(&words(&["commands", "--json"])).expect("`--json`"),
+            Command::Commands { json: true, examples: false }
+        );
+        assert_eq!(
+            parse(&words(&["commands", "--examples"])).expect("`--examples`"),
+            Command::Commands { json: false, examples: true }
+        );
+        assert_eq!(
+            parse(&words(&["command", "node.placement.set", "--example"])).expect("one command's example"),
+            Command::One { id: "node.placement.set".to_owned(), example: true }
+        );
+        assert_eq!(
+            parse(&words(&["command", "node.placement.set"])).expect("one command's schema"),
+            Command::One { id: "node.placement.set".to_owned(), example: false }
+        );
+        for (line, expected) in [
+            (vec!["command"], "command needs an id"),
+            (vec!["command", "a", "b"], "reads one command id"),
+            (vec!["command", "a", "--bogus"], "not an option of `command`"),
+        ] {
+            let error = parse(&words(&line)).expect_err("a broken command line is refused");
+            assert!(error.to_string().contains(expected), "`{expected}` is missing from: {error}");
+        }
         let error = parse(&words(&["commands", "--yaml"])).expect_err("there is no such flag");
         assert!(error.to_string().contains("--yaml"), "{error}");
 

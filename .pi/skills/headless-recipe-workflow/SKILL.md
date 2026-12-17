@@ -82,6 +82,11 @@ nominal size, a contour point, an aim target and a lens length are **micrometres
 placed with micrometres lands kilometres away and renders black. `references/command-units.md`
 has the fuller table and a recipe skeleton.
 
+For a concrete shape, `target/debug/z3l command <id> --example` prints a minimal parameter object
+with its unit names and a sentence (`z3l commands --examples` prints every example). `z3l run
+--dry-run` echoes each parsed parameter with its unit before each step and refuses a value past the
+scene's 1 km physical bound with a sentence naming both millimetres and micrometres.
+
 ## 4. Dry-run, then write a new output
 
 1. `--dry-run` dispatches every line, checks every parameter and the resulting geometry, and

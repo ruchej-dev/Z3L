@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- Command help now carries unit-explicit examples: `z3l command <id> --example` prints a minimal parameter object with the units its fields carry named and a sentence, `z3l commands --examples` prints every example, and `z3l run --dry-run` echoes each parsed parameter with its unit and refuses a placement or length past the scene's 1 km bound with a sentence naming both millimetres and micrometres (U193).
+
 - A panel's and an object's card edits where the node places its material's picture: the tile width in millimetres, the offset on the node's own X and Y, a quarter turn and a clear row returning to the material record's numbers, beside the render material slot and only when the record names a picture (Y17, ADR 0252).
 
 - `z3l query` is script-friendly: `node --id <n> --full` prints one node's placement, world matrix, outline segments with local and world coordinates, banding, bevels, profiles, machining and materials; `nodes` gains `--jsonl`, `--fields`, `--in-bounds x0,y0,z0,x1,y1,z1`, `--near x,y,z,r` and `--under <node>` alongside `--compact`; and `z3l scene info <scene>` and `z3l scene diff <a> <b>` print scene summaries and node-by-node changes, while the existing JSON answers keep their shape (U191).

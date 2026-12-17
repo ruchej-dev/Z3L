@@ -2,8 +2,11 @@
 
 Read the exact schema before writing a recipe:
 `target/debug/z3l commands --json` prints one JSON array with every command id and its JSON Schema;
-every physical field carries a `unit` annotation. `target/debug/z3l guide` prints the domain's
-unit rule and the aiming convention.
+every physical field carries a `unit` annotation. `target/debug/z3l command <id> --example` prints a
+curated minimal parameter object with the unit names and a sentence, and `z3l commands --examples`
+prints them all. `target/debug/z3l guide` prints the domain's unit rule and the aiming convention.
+`z3l run --dry-run` echoes each parsed parameter with its unit and refuses a value past the scene's
+1 km physical bound naming both millimetres and micrometres.
 
 ## The one rule
 

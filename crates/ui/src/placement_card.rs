@@ -620,13 +620,17 @@ mod tests {
     }
 
     #[test]
-    fn a_hostile_translation_has_no_draft() {
-        let huge: Placement = serde_json::from_value(serde_json::json!({
+    fn a_hostile_translation_is_refused_before_a_draft() {
+        // U193: the placement itself refuses a translation past the 1 km scene bound, naming both
+        // millimetres and micrometres, so no card can prefill a hostile number.
+        let refused: Result<Placement, _> = serde_json::from_value(serde_json::json!({
             "translation": [1e300, 0.0, 0.0],
             "rotation": [0.0, 0.0, 0.0, 1.0]
-        }))
-        .expect("finite placement");
+        }));
+        let error = refused.expect_err("a 1e300 mm translation is past the physical bound");
+        let text = error.to_string();
+        assert!(text.contains("millimetres") && text.contains("micrometres"), "{text}");
         let node = Id::new(2).expect("id");
-        assert!(Draft::new(node, huge).is_none());
+        assert!(Draft::new(node, Placement::IDENTITY).is_some(), "a valid placement still makes a draft");
     }
 }
