@@ -77,6 +77,14 @@ pub(crate) const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm
 /// comparison sampler reads it as `texture_depth_2d`, and the map is 16 MB.
 pub(crate) const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
+/// The sample count of the scene target: every face, edge, line and plate the viewport draws.
+///
+/// Four is the count every backend gives the colour and depth-stencil formats the target uses, and
+/// it is what turns a panel's slanted edge and its ink line into blended pixels instead of a
+/// staircase. The shadow map and the ground mask stay single-sampled: they are world-space buffers
+/// the shader reads, not a picture on the screen.
+pub(crate) const SCENE_SAMPLES: u32 = 4;
+
 /// The most views one frame may split into; the camera uniform holds one slot per view.
 pub const MAX_VIEWS: usize = 4;
 
@@ -225,6 +233,9 @@ struct CameraUniform {
 struct RenderTargets {
     color_texture: wgpu::Texture,
     color_view: wgpu::TextureView,
+    /// The multisampled colour the scene passes draw into, resolved into [`Self::color_view`].
+    _msaa_color_texture: wgpu::Texture,
+    msaa_color_view: wgpu::TextureView,
     _depth_texture: wgpu::Texture,
     depth_view: wgpu::TextureView,
 }
@@ -247,19 +258,39 @@ impl RenderTargets {
                 | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
+        // The scene draws into this one and resolves into `color`, which is the plain texture egui
+        // samples and a read-back copies: a multisampled texture cannot be sampled or copied.
+        let msaa_color = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Z3L viewport multisampled colour"),
+            size,
+            mip_level_count: 1,
+            sample_count: SCENE_SAMPLES,
+            dimension: wgpu::TextureDimension::D2,
+            format: COLOR_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
         let depth = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Z3L viewport depth"),
             size,
             mip_level_count: 1,
-            sample_count: 1,
+            sample_count: SCENE_SAMPLES,
             dimension: wgpu::TextureDimension::D2,
             format: DEPTH_FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
         let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
+        let msaa_color_view = msaa_color.create_view(&wgpu::TextureViewDescriptor::default());
         let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
-        Self { color_texture: color, color_view, _depth_texture: depth, depth_view }
+        Self {
+            color_texture: color,
+            color_view,
+            _msaa_color_texture: msaa_color,
+            msaa_color_view,
+            _depth_texture: depth,
+            depth_view,
+        }
     }
 }
 
@@ -1009,9 +1040,9 @@ impl ViewportRenderer {
         // edge leaves the background there instead of the previous frame's image.
         {
             let color_attachment = Some(wgpu::RenderPassColorAttachment {
-                view: &self.targets.color_view,
+                view: &self.targets.msaa_color_view,
                 depth_slice: None,
-                resolve_target: None,
+                resolve_target: Some(&self.targets.color_view),
                 ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store },
             });
             let depth_attachment = wgpu::RenderPassDepthStencilAttachment {
@@ -1039,9 +1070,9 @@ impl ViewportRenderer {
             let passes = view.passes();
             let (x, y, width, height) = region.scissor(self.size[0], self.size[1]);
             let color_attachment = Some(wgpu::RenderPassColorAttachment {
-                view: &self.targets.color_view,
+                view: &self.targets.msaa_color_view,
                 depth_slice: None,
-                resolve_target: None,
+                resolve_target: Some(&self.targets.color_view),
                 ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
             });
             let depth_attachment = wgpu::RenderPassDepthStencilAttachment {
@@ -1335,7 +1366,9 @@ mod tests {
     use crate::geometry::{EDGE_INK, MAX_GRID_DIVISIONS, MAX_VERTICES, edge_ink};
     use crate::geometry::{floor_indices, floor_vertices};
     use crate::ground::{GroundKey, penumbra_texels};
-    use crate::pipelines::{FACE_DEPTH_BIAS, MAX_STENCIL_OWNERS, STENCIL_MASK, face_depth_state, floor_depth_state};
+    use crate::pipelines::{
+        FACE_DEPTH_BIAS, MAX_STENCIL_OWNERS, STENCIL_MASK, face_depth_state, floor_depth_state, scene_multisample,
+    };
     use geom::{DMat4, DVec2, MeshData};
     use model::Id;
     use scene::{Decor, Drawable, Grid, Polyline, ProductEnvelope, ProductEnvelopeState, SceneColors};
@@ -2010,6 +2043,16 @@ mod tests {
     }
 
     #[test]
+    fn the_scene_target_is_multisampled_and_the_offline_masks_are_not() {
+        // Every tariff of the scene pass draws into one multisampled attachment, so one count is
+        // shared by the face, line and plate pipelines; the shadow map and the ground mask render
+        // into single-sample textures of their own.
+        assert_eq!(crate::SCENE_SAMPLES, 4);
+        assert_eq!(scene_multisample().count, crate::SCENE_SAMPLES);
+        assert_eq!(wgpu::MultisampleState::default().count, 1);
+    }
+
+    #[test]
     fn a_translucent_face_pass_writes_no_depth() {
         let ghost = face_depth_state(ShadingStyle::Translucent);
         assert_eq!(ghost.depth_write_enabled, Some(false), "a ghost must not occlude the next object");
@@ -2301,13 +2344,81 @@ mod tests {
         renderer.upload(&device, &queue, &frame).expect("the frame uploads");
         renderer.render(&device, &queue, &frame);
         let pixels = read_pixels(&renderer, &device, &queue);
-        let ink = crate::geometry::edge_ink(frame.edge_strength);
+        // The scene target is multisampled, so a slanted line is a run of blended pixels instead of
+        // exact ink: a pixel counts as drawn when it differs from the clear colour it stands on.
+        let background = frame.background.map(|channel| (channel * 255.0).round() as i32);
+        let drawn = |pixels: &[u8]| {
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|pixel| {
+                    pixel.iter().enumerate().any(|(channel, value)| (i32::from(*value) - background[channel]).abs() > 1)
+                })
+                .count()
+        };
         let half = pixels.len() / 2;
-        let upper = pixels_of(&pixels[..half], ink);
-        let lower = pixels_of(&pixels[half..], ink);
+        let upper = drawn(&pixels[..half]);
+        let lower = drawn(&pixels[half..]);
         assert_eq!(renderer.edge_slots.len(), 2, "each drawable owns one edge buffer");
         assert!(upper > 20, "the upper drawable's own line buffer is drawn, {upper} pixels");
         assert!(lower > 20, "and the lower drawable's is drawn too, from its own buffer: {lower} pixels");
+    }
+
+    #[test]
+    #[ignore = "needs a GPU adapter; reads a slanted panel back and counts its blended edge pixels"]
+    fn a_slanted_panel_edge_is_blended_pixels_and_not_a_staircase() {
+        let Some((device, queue)) = gpu_device() else {
+            println!("this machine has no GPU adapter to read a slanted panel back with");
+            return;
+        };
+        let side = 600.0;
+        let id = Id::new(1).expect("id");
+        let mesh = Arc::new(board(side));
+        // A board turned inside its own plane, so all four of its silhouette edges cross the pixel
+        // grid at a slant: without multisampling every edge pixel is either background or face, and
+        // with it the boundary carries the blends of the samples it covers.
+        let camera = Camera::default().looked_from(DVec3::new(0.0, 0.0, 2000.0), DVec3::X, DVec3::Y, -DVec3::Z);
+        let mut frame = SceneFrame {
+            camera,
+            shading: ShadingStyle::Shaded,
+            grid: Grid { visible: false, ..Grid::default() },
+            floor_opacity: 0.0,
+            ..SceneFrame::default()
+        };
+        frame.lighting.key_direction = DVec3::new(0.0, 0.0, 1.0);
+        frame.lighting.key_color = [1.0, 1.0, 1.0];
+        frame.lighting.ambient = 0.0;
+        let centre = DVec3::new(side * 0.5, side * 0.5, 0.0);
+        let rotation = DMat4::from_rotation_z(0.45);
+        let turn = DMat4::from_translation(-rotation.transform_point3(centre)) * rotation;
+        frame.push(Drawable::new(id, Arc::clone(&mesh), turn, [0.5, 0.5, 0.5, 1.0]));
+        let region = ViewRegion { x: 0, y: 0, width: 200, height: 200 };
+        let view = ViewSpec {
+            camera,
+            region,
+            shading: ShadingStyle::Shaded,
+            shadows: ContactShadows { visible: false, ..ContactShadows::default() },
+            decor_grid: None,
+        };
+        let mut renderer = ViewportRenderer::new(&device, 200, 200);
+        renderer.upload(&device, &queue, &frame).expect("the frame uploads");
+        renderer.render_views(&device, &queue, &frame, &frame.lighting, &[view]);
+        let pixels = read_pixels(&renderer, &device, &queue);
+        let red = |x: usize, y: usize| pixels[(y * 200 + x) * 4];
+        let background = red(0, 0);
+        let face = red(100, 100);
+        assert!(face > background + 50, "the panel covers the middle: {face} over {background}");
+        let mut blended = 0usize;
+        for y in 0..200 {
+            for x in 0..200 {
+                let value = red(x, y);
+                if value > background + 8 && value < face - 8 {
+                    blended += 1;
+                }
+            }
+        }
+        assert!(blended > 50, "the turned edge is a run of blended pixels, not a staircase: {blended}");
     }
 
     /// A square board `side` millimetres across, facing `+Z`, with its zero corner at the minimum.

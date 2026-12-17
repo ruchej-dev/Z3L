@@ -209,6 +209,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The viewport anti-aliases its panels and lines with 4× multisampling, so a slanted panel edge and its outline read as smooth pixels instead of a staircase (U195).
+
 - Scene files written at schema 49 no longer open: a camera now carries its `size` in pixels, and
   the format is schema 50 (U167, ADR 0304).
 
