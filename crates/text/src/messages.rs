@@ -560,6 +560,17 @@ messages! {
     MaterialPickerNoBoards = ["The catalogue holds no board for a panel.", "В каталоге нет плиты для панели."],
     MaterialPickerPreview = ["Preview", "Предпросмотр"],
     SectionSurface = ["Surface", "Поверхность"],
+    SectionDecorMapping = ["Picture placement", "Раскладка рисунка"],
+    DecorFromRecord = ["The material record's numbers", "Числа из записи материала"],
+    DecorQuarterTurn = ["Quarter turn", "Поворот на 90°"],
+    DecorQuarterTurnHint = [
+        "Adds a quarter turn to the picture the material record places",
+        "Добавляет 90° к повороту рисунка из записи материала"
+    ],
+    DecorClearHint = [
+        "Return to the material record's tile, offset and turn",
+        "Вернуть ширину плитки, смещение и поворот из записи материала"
+    ],
     PanelTextureDirection = ["Texture direction", "Направление текстуры"],
     PanelDirectionDefault = ["Default", "По умолчанию"],
     PanelDirectionAlongLength = ["Along length", "Вдоль длины"],
