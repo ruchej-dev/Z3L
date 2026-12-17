@@ -65,24 +65,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    refused with the material named; the document carries the card reference, not the card.
   `files: crates/ui/src/settings.rs,app/src/settings_store.rs,crates/catalog`
 
-- `[ ]` **Y17** the card edits a node's decor mapping beside the slot its material sits in
-  Why: Y15 landed the field, the command and the frame's composition, and nothing draws a field
-  for them: the capability is an `Api` row and the `[ui]` debt entry says why. Its place is
-  beside the render material slot, and that slot is U129's, so this entry waits for it — a
-  mapping row above which no material row stands is a field a person can move with nothing
-  visible to move it against.
-  Shape: One section on the panel card and one on the object card, below the material row U129
-  adds: a scale (a length of board per picture width), the two offsets in the node's own
-  axes and a quarter-turn switch, all in one edit scope so a drag of any of them is one undo
-  entry; the record's numbers stand as the quiet value while no mapping is set, a clear row
-  returns to them, and the section draws nothing when the node's record names no picture.
-  The row moves from `Api` to `Card` in the inventory, and the debt entry leaves in the same
-  change.
-  Done: Tests: the card dispatches `node.decor.set` with the typed numbers and one undo entry per
-  settled edit; a node with no mapping shows the record's numbers and the clear row clears the
-  field; a node whose record names no picture draws no section; `cargo xtask ui-rules`,
-  `cargo xtask plan` and `cargo xtask ci` are green, and the `[ui]` debt entry is gone.
-  `files: crates/ui/src/panel_card.rs,crates/ui/src/object_card.rs,crates/ui/src`
 - `[ ]` **Q3** a drawer and a door are prototypes their hardware dictates, and a workshop authors its own
   Why: The owner, 2026-11-30: a drawer's construction is dictated by its runner, and a door's
    by its hinge. Shipping drawer variants as code is dead weight the day that runner leaves the
@@ -169,6 +151,25 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/plan.rs,crates/import/src/k3,crates/model/src/naming.rs,app/src/document.rs`
 
 ## Done
+
+- `[x]` **Y17** the card edits a node's decor mapping beside the slot its material sits in
+  Why: Y15 landed the field, the command and the frame's composition, and nothing draws a field
+  for them: the capability is an `Api` row and the `[ui]` debt entry says why. Its place is
+  beside the render material slot, and that slot is U129's, so this entry waits for it — a
+  mapping row above which no material row stands is a field a person can move with nothing
+  visible to move it against.
+  Shape: One section on the panel card and one on the object card, below the material row U129
+  adds: a scale (a length of board per picture width), the two offsets in the node's own
+  axes and a quarter-turn switch, all in one edit scope so a drag of any of them is one undo
+  entry; the record's numbers stand as the quiet value while no mapping is set, a clear row
+  returns to them, and the section draws nothing when the node's record names no picture.
+  The row moves from `Api` to `Card` in the inventory, and the debt entry leaves in the same
+  change.
+  Done: Tests: the card dispatches `node.decor.set` with the typed numbers and one undo entry per
+  settled edit; a node with no mapping shows the record's numbers and the clear row clears the
+  field; a node whose record names no picture draws no section; `cargo xtask ui-rules`,
+  `cargo xtask plan` and `cargo xtask ci` are green, and the `[ui]` debt entry is gone.
+  `files: crates/ui/src/panel_card.rs,crates/ui/src/object_card.rs,crates/ui/src` — `2a7ff44`
 
 - `[x]` **Q2** the prototype mechanism is recorded as a decision, and the four open questions are the owner's
   Why: Sections 15 to 18 settle the three kinds, the section frame, the plane skeleton, the
