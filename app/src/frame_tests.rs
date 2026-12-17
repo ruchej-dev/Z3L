@@ -8922,6 +8922,68 @@ fn the_panel_says_how_long_the_agent_has_worked_and_what_it_is_doing() {
 }
 
 #[test]
+fn the_settings_view_page_scrolls_to_the_selection_group_and_offers_its_controls() {
+    // U196: the View page outgrew the modal, so its right column scrolls; the Selection group's
+    // width, colour and reset are reachable there and reading them writes no document.
+    let mut harness = Harness::new("frame-settings-selection");
+    harness.settle();
+    let revision = harness.revision();
+    harness.app.settings_open = true;
+    harness.app.settings_section = ui::settings::SettingsSection::Viewport;
+    harness.settle();
+    let title = harness.text_rect("Settings");
+    assert!(title.top() >= 0.0 && title.bottom() <= screen().bottom(), "the modal header is on screen: {title:?}");
+
+    let wheel = |points: f32| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, points),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    let page = egui::pos2(760.0, 480.0);
+    for _ in 0..4 {
+        harness.run(vec![egui::Event::PointerMoved(page), wheel(-240.0)]);
+        harness.settle();
+    }
+    for text in ["Selection", "Outline width", "Selection colour", "Reset selection"] {
+        assert!(harness.drew(text), "the scrolled View page draws `{text}`");
+        let rect = harness.text_rect(text);
+        assert!(screen().contains_rect(rect), "`{text}` is on screen after scrolling: {rect:?}");
+    }
+    assert!(harness.drew("1.5"), "the default outline width is shown in its field");
+    assert_eq!(harness.revision(), revision, "reading the Selection group writes no document");
+}
+
+#[test]
+fn the_workspace_selection_colour_reaches_every_open_tabs_picked_edges() {
+    // U196: a selection colour chosen in the workspace is drawn by both the renderer and the shell
+    // over every open tab, so a change reaches each document and its picked edges take the ink.
+    let (session, shelf) = a_shelf_at(1234, 456, 789);
+    let mut harness = Harness::with_session("frame-selection-settings", session);
+    harness.settle();
+    harness.app.tabs.active_mut().editor.select_nodes(vec![shelf]);
+    harness.settle();
+    assert_eq!(
+        harness.app.tabs.active().highlighted_edges()[0].color,
+        scene::SELECTION_LINE_COLOR,
+        "the default cyan is the frame's selection ink"
+    );
+
+    let before = harness.app.settings.clone();
+    harness.app.settings.selection = ui::settings::SelectionSettings { width_points: 3.0, color: Some([255, 32, 48]) };
+    let ctx = harness.ctx.clone();
+    harness.app.apply_settings(&before, &ctx);
+    harness.settle();
+    assert_eq!(
+        harness.app.tabs.active().highlighted_edges()[0].color,
+        [1.0, 32.0 / 255.0, 48.0 / 255.0, 1.0],
+        "the chosen colour reaches the picked panel's edges"
+    );
+    assert_eq!(harness.app.tabs.active().highlighted_chains().len(), 0, "the shelf is a body and carries no chain");
+}
+
+#[test]
 fn the_workspace_settings_reach_every_open_tab() {
     // The backend is the tab's, so a settings change is applied to every tab and not only to the one
     // in front: a scene that comes forward is already able to send (J24).
@@ -9147,6 +9209,18 @@ fn a_remembered_address_is_one_click_away_from_the_settings_page() {
     harness.app.settings_open = true;
     harness.app.settings_section = ui::settings::SettingsSection::Assistant;
     harness.settle();
+    // The settings page scrolls inside the modal, and the remembered list stands at its bottom.
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -400.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    for _ in 0..6 {
+        harness.run(vec![egui::Event::PointerMoved(egui::pos2(760.0, 420.0)), wheel.clone()]);
+        harness.settle();
+    }
     let point = harness
         .drawn_rects
         .iter()

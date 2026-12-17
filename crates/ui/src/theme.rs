@@ -702,10 +702,16 @@ pub fn helper(ui: &egui::Ui) -> Color32 {
 /// band and its result are one thing. The fill is that ink at [`BAND_FILL_ALPHA`], so a board under
 /// the band keeps its own colour instead of being painted over.
 ///
-/// The pair is a function of the scene's constant, not of the palette, because the selected
-/// furniture is drawn by the renderer, and a band in a themed ink would not match it (ADR 0111).
+/// The pair is a function of the selection ink rather than of the palette, because the selected
+/// furniture is drawn by the renderer, and a band in a themed ink would not match it (ADR 0111):
+/// [`selection_band`] is the default cyan, and [`selection_band_ink`] is the workspace's own colour
+/// once U196 lets the maker choose it.
 pub fn selection_band() -> (Color32, Color32) {
-    let ink = selection_ink();
+    selection_band_ink(selection_ink())
+}
+
+/// The rubber band's outline and fill for the selection `ink`, whatever the workspace chose.
+pub fn selection_band_ink(ink: Color32) -> (Color32, Color32) {
     (ink, Color32::from_rgba_unmultiplied(ink.r(), ink.g(), ink.b(), BAND_FILL_ALPHA))
 }
 

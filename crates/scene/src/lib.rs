@@ -1127,6 +1127,13 @@ pub struct SceneFrame {
     /// The ink of the base an armed boolean is born in, in gamma space (see
     /// [`SceneColors::boolean_base`]).
     pub boolean_base: [f32; 4],
+    /// The ink a picked shape takes, in gamma space; [`SELECTION_LINE_COLOR`] unless the workspace
+    /// chose its own (U196).
+    ///
+    /// The pick pass tints a body and paints its edges and chains in this ink, and the shell repeats
+    /// the outline and the rubber band in it, so one value says what is picked in the renderer and
+    /// in the chrome at once. Workspace presentation, never document data.
+    pub selection_color: [f32; 4],
     /// Shaded meshes in world space.
     pub drawables: Vec<Drawable>,
     /// Unlit line chains in world space.
@@ -1154,6 +1161,7 @@ impl Default for SceneFrame {
             product_envelope_inactive: colors.product_envelope_inactive,
             helper: colors.helper,
             boolean_base: colors.boolean_base,
+            selection_color: SELECTION_LINE_COLOR,
             drawables: Vec::new(),
             polylines: Vec::new(),
             product_envelopes: Vec::new(),
@@ -1358,20 +1366,21 @@ impl SceneFrame {
             return;
         }
         let boolean_base = self.boolean_base;
+        let selection = safe_selection(self.selection_color);
         for drawable in &mut self.drawables {
             if Some(drawable.id) == base {
                 tint(&mut drawable.color, boolean_base, SELECTION_MIX);
                 drawable.edge_color = Some(boolean_base);
             } else if selected.contains(&drawable.id) {
-                tint(&mut drawable.color, SELECTION_TINT, SELECTION_MIX);
-                drawable.edge_color = Some(SELECTION_LINE_COLOR);
+                tint(&mut drawable.color, selection, SELECTION_MIX);
+                drawable.edge_color = Some(selection);
             }
         }
         for polyline in &mut self.polylines {
             if Some(polyline.id) == base {
                 polyline.color = Some(boolean_base);
             } else if selected.contains(&polyline.id) {
-                polyline.color = Some(SELECTION_LINE_COLOR);
+                polyline.color = Some(selection);
             }
         }
     }
@@ -1463,12 +1472,21 @@ impl SceneFrame {
     }
 }
 
-/// Linear RGB colour mixed into the selected drawable.
-const SELECTION_TINT: [f32; 4] = [1.0, 0.55, 0.15, 1.0];
-
-/// Fraction of a [tint](SELECTION_TINT) or a [base ink](SceneColors::boolean_base) mixed into the
-/// base colour of a body.
+/// Fraction of the [selection ink](SceneFrame::selection_color) or a
+/// [base ink](SceneColors::boolean_base) mixed into the base colour of a body.
 const SELECTION_MIX: f64 = 0.35;
+
+/// The selection ink a frame hands to the pick pass: clamped to the unit interval, opaque, or the
+/// default when a hand-built frame carries a non-finite colour.
+fn safe_selection(ink: [f32; 4]) -> [f32; 4] {
+    if ink.iter().all(|channel| channel.is_finite()) {
+        let mut ink = ink.map(|channel| channel.clamp(0.0, 1.0));
+        ink[3] = 1.0;
+        ink
+    } else {
+        SELECTION_LINE_COLOR
+    }
+}
 
 /// Mixes the RGB of `tint` into an RGB colour, leaving the alpha channel untouched.
 fn tint(color: &mut [f32; 4], tint: [f32; 4], mix: f64) {
@@ -3155,6 +3173,36 @@ mod tests {
         assert_eq!(armed.drawables[0].edge_color, Some(SELECTION_LINE_COLOR));
         assert_eq!(armed.drawables[1].edge_color, Some(base_ink));
         assert_ne!(Some(base_ink), Some(SELECTION_LINE_COLOR), "the base reads apart from the operand");
+    }
+
+    #[test]
+    fn the_frames_selection_colour_paints_the_picked_edges_and_chains() {
+        // U196: the workspace's chosen colour reaches the picked edges, the picked chains and the
+        // face tint, so the renderer and the shell cannot disagree about what is picked.
+        let selected = Id::new(2).expect("id");
+        let custom = [0.9, 0.2, 0.3, 1.0];
+        let mut frame = SceneFrame { selection_color: custom, ..SceneFrame::default() };
+        frame.push(Drawable::new(selected, quad_mesh(), DMat4::IDENTITY, [0.5, 0.5, 0.5, 1.0]));
+        frame.push_polyline(Polyline::new(
+            selected,
+            Arc::from(vec![DVec3::ZERO, DVec3::X * 10.0]),
+            DMat4::IDENTITY,
+            [1.0; 4],
+        ));
+
+        let highlighted = frame.with_selection_highlight(&[selected]);
+        assert_eq!(highlighted.drawables[0].edge_color, Some(custom));
+        assert_eq!(highlighted.polylines()[0].color, Some(custom));
+        assert_ne!(highlighted.drawables[0].color, frame.drawables[0].color, "the tint follows the ink");
+
+        // The base keeps its own ink whatever the selection colour is, and a hostile colour falls
+        // back to the default instead of tinting a board with NaN.
+        let armed = frame.with_picks(&[selected], Some(selected));
+        assert_eq!(armed.drawables[0].edge_color, Some(frame.boolean_base));
+        let mut broken = frame.clone();
+        broken.selection_color = [f32::NAN, 0.2, 0.3, 1.0];
+        let fallback = broken.with_selection_highlight(&[selected]);
+        assert_eq!(fallback.drawables[0].edge_color, Some(SELECTION_LINE_COLOR));
     }
 
     /// One drawable whose extent is exactly the box the test names.

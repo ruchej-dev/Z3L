@@ -38,7 +38,7 @@ use render::{ViewSpec, ViewportRenderer};
 use scene::decor::Decors;
 use scene::{Camera, Lighting, Polyline, Projection, SceneColors, SceneFrame};
 use text::Lang;
-use ui::settings::{Settings, ViewportSettings};
+use ui::settings::{SelectionSettings, Settings, ViewportSettings};
 use ui::{
     ContourGrip, DistanceFields, Distances, DrawDraft, Editor, FieldPlacement, GripValue, MeshElement, Message,
     Orientation, PaletteContext, Pick, Side, ToolAction, ToolOutcome, ToolParam, ToolView, TransformMode,
@@ -154,14 +154,10 @@ const MESH_VERTEX_RADIUS: f32 = 4.0;
 /// Translucent fill of a selected face.
 const MESH_FACE_FILL: egui::Color32 = egui::Color32::from_rgba_premultiplied(70, 41, 11, 70);
 
-/// Width of the bright stroke that repeats a selected line chain over the viewport image.
-const SELECTION_OUTLINE_WIDTH: f32 = 2.25;
-
-/// Width of the dark underlay below [`SELECTION_OUTLINE_WIDTH`], which keeps the stroke readable
-/// over a light panel.
-const SELECTION_UNDERLAY_WIDTH: f32 = 3.5;
-
 /// Dark underlay of the selected-chain stroke, premultiplied so the panel still shows through.
+///
+/// The stroke above it and the rim around it are the workspace's selection settings: its width in
+/// points and how far the rim reaches past the stroke (`ui::settings::SelectionSettings`, U196).
 const SELECTION_UNDERLAY: egui::Color32 = egui::Color32::from_rgba_premultiplied(10, 16, 19, 220);
 
 /// How far the line of a snapped drag reaches past the moved box, in millimetres.
@@ -679,6 +675,8 @@ pub(crate) struct Document {
     selected_chains: Vec<Polyline>,
     /// The picked drawables' form edges of the frame last uploaded, for the same reason.
     selected_edges: Vec<SelectedEdges>,
+    /// The workspace's selection ink and outline width the current frame and outline draw with (U196).
+    selection: SelectionSettings,
     /// The world box of every container from the last rebuild. Which of them are open is read from
     /// the editor when the brackets are painted, so opening a level evaluates no node (U89).
     level_bounds: Vec<LevelBounds>,
@@ -992,6 +990,7 @@ impl Document {
             highlighted_base: None,
             selected_chains: Vec::new(),
             selected_edges: Vec::new(),
+            selection: settings.selection.clone(),
             uploaded_preview: None,
             level_bounds,
             brackets: Vec::new(),
@@ -2603,6 +2602,15 @@ impl Document {
         self.weld = weld;
     }
 
+    /// Installs the workspace's selection ink and outline width: the frame is re-uploaded so a
+    /// picked shape's edges and tint take the new ink at once (U196).
+    pub(crate) fn set_selection(&mut self, selection: SelectionSettings) {
+        self.selection = selection;
+        if let Err(error) = self.upload_scene() {
+            self.last_error = Some(error);
+        }
+    }
+
     /// Removes nodes in one `node.delete.many`, so the whole batch is one undo entry.
     ///
     /// The refusal lands in the status bar like every other failure, and a valid batch leaves the
@@ -3003,6 +3011,7 @@ impl Document {
         // scene once and applies the picks and the drag preview in place, rather than cloning it once
         // per effect on every pointer move (K22).
         let mut frame = self.scene.clone();
+        frame.selection_color = self.selection.ink();
         frame.apply_picks(&geometry, base);
         match self.preview() {
             Some(Preview::Translation { drawables, delta }) => frame.apply_world_translation(drawables, delta),
@@ -6583,7 +6592,7 @@ impl Document {
         // The rubber band is work-area paint: it lies over the image and the gizmos and under the
         // work cursor's own layer, and it is clipped to the view it was drawn in (ADR 0123).
         if let Some(band) = self.band {
-            band.paint(ui, rect);
+            band.paint(ui, rect, theme::scene_ink(self.selection.ink()));
         }
         // The widget belongs to the view under the pointer, so clicking an axis snaps that view and
         // the readout names the camera it draws with.
@@ -7046,24 +7055,20 @@ impl Document {
             return;
         }
         let painter = ui.painter().with_clip_rect(rect);
+        let width = self.selection.width();
+        let underlay = self.selection.underlay_width();
         for chain in &self.selected_chains {
-            let ink = theme::scene_ink(chain.color.unwrap_or(scene::SELECTION_LINE_COLOR));
+            let ink = theme::scene_ink(chain.color.unwrap_or_else(|| self.selection.ink()));
             for points in selection_outline(self.scene.camera, rect, std::slice::from_ref(chain)) {
-                painter.add(egui::Shape::line(
-                    points.clone(),
-                    egui::Stroke::new(SELECTION_UNDERLAY_WIDTH, SELECTION_UNDERLAY),
-                ));
-                painter.add(egui::Shape::line(points, egui::Stroke::new(SELECTION_OUTLINE_WIDTH, ink)));
+                painter.add(egui::Shape::line(points.clone(), egui::Stroke::new(underlay, SELECTION_UNDERLAY)));
+                painter.add(egui::Shape::line(points, egui::Stroke::new(width, ink)));
             }
         }
         for selected in &self.selected_edges {
             let ink = theme::scene_ink(selected.color);
             for points in selection_edges_outline(self.scene.camera, rect, std::slice::from_ref(selected)) {
-                painter.add(egui::Shape::line(
-                    points.clone(),
-                    egui::Stroke::new(SELECTION_UNDERLAY_WIDTH, SELECTION_UNDERLAY),
-                ));
-                painter.add(egui::Shape::line(points, egui::Stroke::new(SELECTION_OUTLINE_WIDTH, ink)));
+                painter.add(egui::Shape::line(points.clone(), egui::Stroke::new(underlay, SELECTION_UNDERLAY)));
+                painter.add(egui::Shape::line(points, egui::Stroke::new(width, ink)));
             }
         }
     }

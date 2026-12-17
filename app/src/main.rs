@@ -2133,6 +2133,14 @@ impl App {
                 document.set_weld(weld);
             }
         }
+        // The selection ink and outline width are drawn over every tab's picked shapes, so a change
+        // reaches each of them at once and re-uploads the frame whose edges carry the old ink (U196).
+        if self.settings.selection != before.selection {
+            let selection = self.settings.selection.clone();
+            for (_, document) in self.tabs.iter_mut() {
+                document.set_selection(selection.clone());
+            }
+        }
     }
 
     /// Writes the snap choice a tab switched into the workspace settings, and into every other tab.

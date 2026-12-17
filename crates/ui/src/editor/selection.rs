@@ -82,12 +82,12 @@ impl SelectionBand {
     /// card and menu masks it (ADR 0123). A window draws a solid outline and a crossing band a
     /// dashed one, both in the selection ink, so which rule the release will apply is visible before
     /// it acts.
-    pub fn paint(self, ui: &egui::Ui, viewport: Rect) {
+    pub fn paint(self, ui: &egui::Ui, viewport: Rect, ink: egui::Color32) {
         let rect = self.rect().intersect(viewport);
         if !rect.is_positive() {
             return;
         }
-        let (ink, fill) = theme::selection_band();
+        let (ink, fill) = theme::selection_band_ink(ink);
         let painter = ui.painter().with_clip_rect(viewport);
         painter.rect_filled(rect, 0.0, fill);
         let outline = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()];

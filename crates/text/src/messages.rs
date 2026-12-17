@@ -355,6 +355,22 @@ messages! {
         "Restores the floor grid, outline, ground shadow and floor opacity to 60 / 70 / 40 / 100.",
         "Возвращает силу сетки пола, контуров, тени и непрозрачность пола: 60 / 70 / 40 / 100."
     ],
+    SelectionHeading = ["Selection", "Выделение"],
+    SelectionWidth = ["Outline width", "Толщина обводки"],
+    SelectionWidthHint = [
+        "How thick the outline drawn over a picked object is, in points; the pick itself does not change.",
+        "Толщина обводки выбранного объекта в пунктах; сам выбор от неё не зависит."
+    ],
+    SelectionColor = ["Selection colour", "Цвет выделения"],
+    SelectionColorHint = [
+        "The colour a picked object's outline, edges and tint take; a fresh workspace draws it in cyan.",
+        "Цвет обводки, рёбер и тонировки выбранного объекта; новая рабочая область рисует его голубым."
+    ],
+    ResetSelection = ["Reset selection", "Сбросить выделение"],
+    ResetSelectionHint = [
+        "Restores the default outline width and the default cyan; the rest of the viewport stays.",
+        "Возвращает толщину обводки и голубой цвет по умолчанию; остальные настройки вида не меняются."
+    ],
     SectionAdditional = ["Additional", "Дополнительно"],
     WorkPlane = ["Work plane · {}", "Рабочая плоскость · {}"],
     PerspectiveViewHint = [

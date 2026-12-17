@@ -599,12 +599,20 @@ fn a_picked_panel_is_painted_offscreen_in_both_themes() {
     };
     let directory = testkit::ui_shots_dir().expect("the shots directory is created");
     let catalogue = catalog::default_catalogue().expect("the starter catalogue");
-    for variant in VARIANTS {
+    // The default ink and width in both themes, and one workspace-chosen colour and width, so the
+    // picture says the settings reach the outline and the tint alike (U196).
+    let custom = ui::settings::SelectionSettings { width_points: 3.0, color: Some([255, 64, 48]) };
+    for (name, variant, selection) in [
+        ("dark", ThemeChoice::Dark, ui::settings::SelectionSettings::default()),
+        ("light", ThemeChoice::Light, ui::settings::SelectionSettings::default()),
+        ("custom", ThemeChoice::Dark, custom),
+    ] {
         let ctx = egui::Context::default();
-        let workspace = testkit::scratch_dir("ui-shots").join("selection-workspace.json");
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("selection-workspace-{name}.json"));
         let session = engine::Session::with_directory(testkit::sample_project(), catalogue.clone());
         let mut settings = Settings::default();
         settings.appearance.theme = variant;
+        settings.selection = selection.clone();
         let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
             .expect("the application builds");
         ctx.all_styles_mut(|style| style.animation_time = 0.0);
@@ -620,17 +628,14 @@ fn a_picked_panel_is_painted_offscreen_in_both_themes() {
             (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
         ];
         let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the picked panel paints");
-        let name = match variant {
-            ThemeChoice::Light => "selection-highlight-light.png",
-            ThemeChoice::Dark | ThemeChoice::System => "selection-highlight-dark.png",
-        };
-        let path = directory.join(name);
+        let path = directory.join(format!("selection-highlight-{name}.png"));
         testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
         app.tabs.active_mut().release_target();
         let picture = Picture { width: size[0], height: size[1], rgba };
         assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
-        let cyan = picture.near(ui::theme::selection_ink());
-        assert!(cyan > 100, "the picked panel's outline reaches the picture: {cyan} pixels");
+        let ink = ui::theme::scene_ink(selection.ink());
+        let painted = picture.near(ink);
+        assert!(painted > 100, "the picked panel's outline reaches the picture in {name}: {painted} pixels");
         println!("the selection highlight is in {}", path.display());
     }
 }
@@ -2303,6 +2308,24 @@ fn the_settings_window_draws_the_floor_opacity_beside_the_three_strengths() {
         app.settings_open = true;
         app.settings_section = ui::settings::SettingsSection::Viewport;
         let _ = settle(&mut app, &ctx, &render_state, screen);
+        // The right column scrolls inside the modal: the picture is taken at its bottom, where the
+        // *Display* strengths, the floor opacity and the *Selection* group live (U109, U196).
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -400.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        };
+        for _ in 0..6 {
+            let _ = run_frame(
+                &mut app,
+                &ctx,
+                &render_state,
+                screen,
+                vec![egui::Event::PointerMoved(egui::pos2(760.0, 420.0)), wheel.clone()],
+            );
+        }
         let jobs = run_frame(&mut app, &ctx, &render_state, screen, Vec::new());
         let pixels_per_point = ctx.pixels_per_point();
         let size = [

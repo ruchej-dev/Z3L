@@ -209,6 +209,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The selection outline's width and colour are workspace settings in Settings › Viewport › Selection, with a reset, and a fresh workspace draws the outline thinner at 1.5 pt instead of 2.25 pt (U196).
+
 - The viewport anti-aliases its panels and lines with 4× multisampling, so a slanted panel edge and its outline read as smooth pixels instead of a staircase (U195).
 
 - Scene files written at schema 49 no longer open: a camera now carries its `size` in pixels, and
