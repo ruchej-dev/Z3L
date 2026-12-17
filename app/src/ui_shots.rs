@@ -1118,13 +1118,14 @@ fn the_fastener_card_is_painted_offscreen_in_both_themes() {
         settings.appearance.theme = variant;
         let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
             .expect("the application builds");
+        ctx.enable_accesskit();
         ctx.all_styles_mut(|style| style.animation_time = 0.0);
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
         let _ = settle(&mut app, &ctx, &render_state, screen);
         app.tabs.active_mut().editor.select_nodes(vec![panel]);
         let _ = settle(&mut app, &ctx, &render_state, screen);
 
-        // Open the folded Fasteners section and then the line's card, through the real frame.
+        // Open the Fasteners family in the inspector strip and then the line's card, through the real frame.
         let find = |app: &mut App, ctx: &egui::Context, text: &str| {
             let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
                 app.frame(ui);
@@ -1136,7 +1137,15 @@ fn the_fastener_card_is_painted_offscreen_in_both_themes() {
                 .map(|(rect, _)| rect.center())
                 .unwrap_or_else(|| panic!("the frame drew no `{text}`"))
         };
-        let header = find(&mut app, &ctx, text::Message::SectionFasteners.text(text::Lang::En));
+        let header = app_control(
+            &mut app,
+            &ctx,
+            &render_state,
+            screen,
+            egui::accesskit::Role::Button,
+            text::Message::SectionFasteners.text(text::Lang::En),
+        )
+        .expect("the inspector strip publishes the Fasteners tab");
         let click = |app: &mut App, ctx: &egui::Context, render_state: &egui_wgpu::RenderState, at: egui::Pos2| {
             let button = |pressed| egui::Event::PointerButton {
                 pos: at,
@@ -2047,6 +2056,7 @@ fn the_panel_cards_two_material_positions_are_painted_offscreen() {
             }
             let mut editor = ui::Editor::new();
             editor.select_node(Some(panel));
+            editor.set_panel_category(ui::PanelCategory::Material);
             let ctx = egui::Context::default();
             ui::theme::install_with(&ctx, preference, ThemePreset::GraphiteCopper, None);
             ui::set_language(&ctx, ui::Lang::En);
@@ -2556,7 +2566,7 @@ fn the_corner_parameter_card_is_painted_offscreen_in_both_themes() {
         // The Shape section starts folded (U143), so its header is the first press; the corner's
         // button is the second, and it opens the card the picture is about.
         for (role, label) in [
-            (egui::accesskit::Role::DisclosureTriangle, ui::Message::SectionShape.text(ui::Lang::En)),
+            (egui::accesskit::Role::Button, ui::Message::SectionShape.text(ui::Lang::En)),
             (egui::accesskit::Role::Button, "Corner 1"),
         ] {
             let at = app_control(&mut app, &ctx, &render_state, screen, role, label)

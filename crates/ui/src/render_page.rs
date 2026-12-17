@@ -831,22 +831,27 @@ fn picture_toolbar(
             }
             theme::divider_of_height(ui, TOOLBAR_HEIGHT - theme::STEP * 2.0);
             let has_picture = picture.is_some() && base.is_some();
-            let fit = ui
-                .add_enabled(
-                    has_picture,
-                    egui::Button::new(Message::RenderPreviewFit.text(lang)).min_size(egui::vec2(0.0, TOOLBAR_HEIGHT)),
-                )
-                .on_hover_text(Message::RenderPreviewFitHint.text(lang));
+            let fit = ui.add_enabled(
+                has_picture,
+                egui::Button::new(Message::RenderPreviewFit.text(lang)).min_size(egui::vec2(0.0, TOOLBAR_HEIGHT)),
+            );
+            let fit = if has_picture {
+                fit.on_hover_text(Message::RenderPreviewFitHint.text(lang))
+            } else {
+                fit.on_disabled_hover_text(Message::RefusalRenderNoPicture.text(lang))
+            };
             if fit.clicked() {
                 view.fit();
             }
-            let actual = ui
-                .add_enabled(
-                    has_picture,
-                    egui::Button::new(Message::RenderPreviewActual.text(lang))
-                        .min_size(egui::vec2(0.0, TOOLBAR_HEIGHT)),
-                )
-                .on_hover_text(Message::RenderPreviewActualHint.text(lang));
+            let actual = ui.add_enabled(
+                has_picture,
+                egui::Button::new(Message::RenderPreviewActual.text(lang)).min_size(egui::vec2(0.0, TOOLBAR_HEIGHT)),
+            );
+            let actual = if has_picture {
+                actual.on_hover_text(Message::RenderPreviewActualHint.text(lang))
+            } else {
+                actual.on_disabled_hover_text(Message::RefusalRenderNoPicture.text(lang))
+            };
             if actual.clicked()
                 && let (Some(base), Some(picture)) = (base, picture)
             {
@@ -1229,9 +1234,13 @@ fn frame_card(
     };
     let camera_button =
         egui::Button::new(RichText::new(camera_label.clone()).color(theme::text(ui))).min_size(egui::vec2(width, 24.0));
-    let camera_button =
-        ui.add_enabled(camera_enabled, camera_button).on_hover_text(Message::RenderCameraSizeHint.text(lang));
-    if camera_button.clicked()
+    let camera = ui.add_enabled(camera_enabled, camera_button);
+    let camera = if camera_enabled {
+        camera.on_hover_text(Message::RenderCameraSizeHint.text(lang))
+    } else {
+        camera.on_disabled_hover_text(Message::RenderCameraSizeHint.text(lang))
+    };
+    if camera.clicked()
         && let Some(size) = camera_size
     {
         *action = Some(Action::UseCameraSize(size));
@@ -1321,7 +1330,9 @@ fn light_card(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
 fn save_card(ui: &mut Ui, has_image: bool, saved: Option<&Saved>, action: &mut Option<Action>, lang: text::Lang) {
     let width = ui.available_width().max(0.0);
     let button = egui::Button::new(Message::RenderSaveAs.text(lang)).min_size(egui::vec2(width, 24.0));
-    if ui.add_enabled(has_image, button).clicked() {
+    let button = ui.add_enabled(has_image, button);
+    let button = if has_image { button } else { button.on_disabled_hover_text(Message::RenderSaveNothing.text(lang)) };
+    if button.clicked() {
         *action = Some(Action::Save);
     }
     if !has_image {
@@ -1378,7 +1389,10 @@ fn run_row(ui: &mut Ui, settings: &Settings, stage: &Stage, action: &mut Option<
             .fill(theme::accent_fill(ui))
             .stroke(egui::Stroke::new(1.0, theme::accent(ui)))
             .min_size(egui::vec2(width, 32.0));
-    if ui.add_enabled(why.is_none(), button).clicked() {
+    let enabled = why.is_none();
+    let response = ui.add_enabled(enabled, button);
+    let response = if let Some(why) = why { response.on_disabled_hover_text(why.text(lang)) } else { response };
+    if response.clicked() {
         *action = Some(Action::Render);
     }
     if let Some(why) = why {

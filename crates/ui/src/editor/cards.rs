@@ -27,7 +27,7 @@ use crate::container_card::ContainerAction;
 use crate::contour_edit::{ContourEdit, ContourTarget};
 use crate::node_actions::{FillPick, NodeAction};
 use crate::object_card::ObjectAction;
-use crate::panel_card::PanelAction;
+use crate::panel_card::{PanelAction, PanelCategory};
 use crate::scene_tree;
 use crate::theme;
 use crate::tool_card::{ToolOutcome, ToolView};
@@ -121,6 +121,32 @@ impl Editor {
         true
     }
 
+    /// Whether the primary selection is a panel whose card has the vertical category strip.
+    pub fn panel_card_selected(&self, session: &Session) -> bool {
+        self.selection.primary().is_some_and(|id| session.project().panel(id).is_some())
+    }
+
+    /// Draws the vertical category strip for the selected panel in the current `Ui`.
+    ///
+    /// The caller puts the inspector's scrolling body beside the strip, so the strip stays put
+    /// while the active family's rows scroll.
+    pub fn show_panel_categories(&mut self, ui: &mut Ui, session: &Session) -> bool {
+        let Some(primary) = self.selection.primary() else {
+            return false;
+        };
+        if session.project().panel(primary).is_none() {
+            return false;
+        }
+        let has_diagnostics = !session.panel_diagnostics(primary).is_empty();
+        self.card.show_category_strip(ui, has_diagnostics);
+        true
+    }
+
+    /// Switches the panel card to one family (`PanelCategory`); the strip writes it by its buttons.
+    pub fn set_panel_category(&mut self, category: crate::PanelCategory) {
+        self.card.set_category(category);
+    }
+
     /// Draws the inspector card for the primary selection, with the armed tool's parameters above it.
     ///
     /// A running tool that asks for a number draws the same rows as its card at the pointer (ADR
@@ -167,78 +193,105 @@ impl Editor {
         // The name is the card's first row for every kind, above the transform (U144).
         self.name_field.show(ui, session, primary);
         ui.separator();
-        if session.project().parent_of(primary).is_some() {
-            let carried = live.filter(|(node, _)| *node == primary).map(|(_, at)| at);
-            self.placement_card.show(ui, session, primary, carried);
-            self.pivot_card.show(ui, session, primary);
-        }
         if session.project().panel(primary).is_some() {
-            let contour_target = self.contour_edit.as_ref().map(ContourEdit::target);
-            let single_selection = self.selection.ids().len() == 1;
-            let action = self.card.show(ui, session, Some(primary), contour_target, single_selection, panel);
-            match action {
-                PanelAction::None => {}
-                PanelAction::SelectJoint(joint) => self.pick_joint(joint),
-                PanelAction::StartContour => {
-                    self.start_contour_edit(session.project(), ContourTarget::Panel(primary));
-                }
-                PanelAction::StartCutoutContour { panel, machining } => {
-                    self.start_contour_edit(session.project(), ContourTarget::Cutout { panel, machining });
-                }
+            // While a move or turn is in flight the card shows the coordinates the hand is
+            // changing, so the live readout stays in front of the person carrying the piece.
+            if live.is_some() {
+                self.card.set_category(PanelCategory::Placement);
             }
-        } else if session.project().object(primary).is_some() {
-            let single_selection = self.selection.ids().len() == 1;
-            let contour_editing = self.contour_edit.as_ref().is_some_and(|edit| edit.target().id() == primary);
-            let action =
-                self.object_card.show(ui, session, primary, self.mesh_edit.as_ref(), contour_editing, single_selection);
-            match action {
-                ObjectAction::None => {}
-                ObjectAction::Toggle => {
-                    if self.mesh_edit.is_some() {
-                        self.end_mesh_edit();
-                    } else {
-                        self.start_mesh_edit(session.project());
+            match self.card.category() {
+                PanelCategory::Placement => {
+                    if session.project().parent_of(primary).is_some() {
+                        let carried = live.filter(|(node, _)| *node == primary).map(|(_, at)| at);
+                        self.placement_card.show(ui, session, primary, carried);
+                        self.pivot_card.show(ui, session, primary);
                     }
                 }
-                ObjectAction::Element(element) => self.set_mesh_element(element),
-                ObjectAction::StartContour => {
-                    let target = if session.project().object_path(primary).is_ok() {
-                        ContourTarget::Path(primary)
-                    } else {
-                        ContourTarget::Object(primary)
-                    };
-                    self.start_contour_edit(session.project(), target);
+                PanelCategory::Properties => self.properties_card.show_open(ui, session, primary),
+                _ => {
+                    let contour_target = self.contour_edit.as_ref().map(ContourEdit::target);
+                    // A selected joint has no node ids; the host board's card still edits one record.
+                    let single_selection = self.selection.ids().len() == 1 || self.selection.joint().is_some();
+                    let action = self.card.show(ui, session, Some(primary), contour_target, single_selection, panel);
+                    match action {
+                        PanelAction::None => {}
+                        PanelAction::SelectJoint(joint) => self.pick_joint(joint),
+                        PanelAction::StartContour => {
+                            self.start_contour_edit(session.project(), ContourTarget::Panel(primary));
+                        }
+                        PanelAction::StartCutoutContour { panel, machining } => {
+                            self.start_contour_edit(session.project(), ContourTarget::Cutout { panel, machining });
+                        }
+                    }
                 }
-            }
-        } else if session.project().drilling(primary).is_some() {
-            // A drilling segment is its two bores and the holes they make: the card edits the numbers
-            // through one command and lists what the axis crosses (K10, ADR 0272).
-            self.drilling_card.show(ui, session, primary);
-        } else if session.project().instance(primary).is_some() {
-            // An instance owns nothing its record owns: its card shows the model's lines and the
-            // placement's own switch, and edits neither the record nor the model (O39).
-            self.instance_card.show(ui, session, primary);
-        } else if session.project().camera(primary).is_some() {
-            if let Some(request) = self.camera_card.show(ui, session, primary, self.view_camera) {
-                self.view_camera_request = Some(request);
-            }
-        } else if session.project().light(primary).is_some() {
-            self.light_card.show(ui, session, primary);
-        } else if session.project().is_container(primary) {
-            // The arm that receives the next creation is this container's own view state, so the
-            // card is where it is read and where it is cleared: no second surface names it (U115).
-            let armed = self.creation_parent == Some(primary);
-            match self.container_card.show(ui, session, primary, armed) {
-                ContainerAction::AddChild => {
-                    self.arm_creation(session.project(), primary);
-                }
-                ContainerAction::ClearChild => self.clear_creation_parent(),
-                ContainerAction::None => {}
             }
         } else {
-            ui.label(Message::SelectNodeInTree.text(crate::language(ui.ctx())));
+            if session.project().parent_of(primary).is_some() {
+                let carried = live.filter(|(node, _)| *node == primary).map(|(_, at)| at);
+                self.placement_card.show(ui, session, primary, carried);
+                self.pivot_card.show(ui, session, primary);
+            }
+            if session.project().object(primary).is_some() {
+                let single_selection = self.selection.ids().len() == 1;
+                let contour_editing = self.contour_edit.as_ref().is_some_and(|edit| edit.target().id() == primary);
+                let action = self.object_card.show(
+                    ui,
+                    session,
+                    primary,
+                    self.mesh_edit.as_ref(),
+                    contour_editing,
+                    single_selection,
+                );
+                match action {
+                    ObjectAction::None => {}
+                    ObjectAction::Toggle => {
+                        if self.mesh_edit.is_some() {
+                            self.end_mesh_edit();
+                        } else {
+                            self.start_mesh_edit(session.project());
+                        }
+                    }
+                    ObjectAction::Element(element) => self.set_mesh_element(element),
+                    ObjectAction::StartContour => {
+                        let target = if session.project().object_path(primary).is_ok() {
+                            ContourTarget::Path(primary)
+                        } else {
+                            ContourTarget::Object(primary)
+                        };
+                        self.start_contour_edit(session.project(), target);
+                    }
+                }
+            } else if session.project().drilling(primary).is_some() {
+                // A drilling segment is its two bores and the holes they make: the card edits the
+                // numbers through one command and lists what the axis crosses (K10, ADR 0272).
+                self.drilling_card.show(ui, session, primary);
+            } else if session.project().instance(primary).is_some() {
+                // An instance owns nothing its record owns: its card shows the model's lines and the
+                // placement's own switch, and edits neither the record nor the model (O39).
+                self.instance_card.show(ui, session, primary);
+            } else if session.project().camera(primary).is_some() {
+                if let Some(request) = self.camera_card.show(ui, session, primary, self.view_camera) {
+                    self.view_camera_request = Some(request);
+                }
+            } else if session.project().light(primary).is_some() {
+                self.light_card.show(ui, session, primary);
+            } else if session.project().is_container(primary) {
+                // The arm that receives the next creation is this container's own view state, so
+                // the card is where it is read and where it is cleared: no second surface names it
+                // (U115).
+                let armed = self.creation_parent == Some(primary);
+                match self.container_card.show(ui, session, primary, armed) {
+                    ContainerAction::AddChild => {
+                        self.arm_creation(session.project(), primary);
+                    }
+                    ContainerAction::ClearChild => self.clear_creation_parent(),
+                    ContainerAction::None => {}
+                }
+            } else {
+                ui.label(Message::SelectNodeInTree.text(crate::language(ui.ctx())));
+            }
+            self.properties_card.show(ui, session, primary);
         }
-        self.properties_card.show(ui, session, primary);
         outcome
     }
 
@@ -445,11 +498,23 @@ mod tests {
         let ctx = egui::Context::default();
         theme::install(&ctx);
         crate::set_language(&ctx, crate::Lang::En);
-        let output = crate::section::opening::card(&ctx, card_screen(), |ui| {
-            let _ = editor.show_card(ui, session, None, None, card_screen());
-        });
-        let texts = drawn_text(&output.shapes);
-        output.drop_without_applying_deltas();
+        if session.project().panel(id).is_none() {
+            let output = crate::section::opening::card(&ctx, card_screen(), |ui| {
+                let _ = editor.show_card(ui, session, None, None, card_screen());
+            });
+            let texts = drawn_text(&output.shapes);
+            output.drop_without_applying_deltas();
+            return texts;
+        }
+        let mut texts = Vec::new();
+        for category in crate::panel_card::PanelCategory::ALL {
+            editor.set_panel_category(category);
+            let output = crate::section::opening::card(&ctx, card_screen(), |ui| {
+                let _ = editor.show_card(ui, session, None, None, card_screen());
+            });
+            texts.extend(drawn_text(&output.shapes));
+            output.drop_without_applying_deltas();
+        }
         texts
     }
 
@@ -489,11 +554,8 @@ mod tests {
         theme::install(&ctx);
         crate::set_language(&ctx, crate::Lang::En);
         let mut edges = std::collections::BTreeSet::new();
-        // The sections start folded (U143), so every body is opened before its fields are measured.
-        let output = crate::section::opening::card(&ctx, card_screen(), |ui| {
-            ui.set_width(300.0);
-            let _ = editor.show_card(ui, &mut session, None, None, card_screen());
-        });
+        // Every family is measured with its bodies opened, so the transform, size, trims, bows and
+        // bevels all answer the one field column.
         use egui::epaint::Shape;
         fn walk(shape: &Shape, out: &mut Vec<(f32, f32, f32)>) {
             match shape {
@@ -506,16 +568,27 @@ mod tests {
                 _ => {}
             }
         }
-        let mut rects = Vec::new();
-        for clipped in &output.shapes {
-            walk(&clipped.shape, &mut rects);
-        }
-        for (left, width, height) in rects {
-            if (width - crate::scrub::FIELD_WIDTH).abs() < 0.6 && (height - crate::scrub::FIELD_HEIGHT).abs() < 0.6 {
-                edges.insert((left * 10.0) as i64);
+        for category in crate::PanelCategory::ALL
+            .into_iter()
+            .filter(|category| !matches!(category, crate::PanelCategory::Placement | crate::PanelCategory::Properties))
+        {
+            editor.set_panel_category(category);
+            let output = crate::section::opening::card(&ctx, card_screen(), |ui| {
+                ui.set_width(300.0);
+                let _ = editor.show_card(ui, &mut session, None, None, card_screen());
+            });
+            let mut rects = Vec::new();
+            for clipped in &output.shapes {
+                walk(&clipped.shape, &mut rects);
             }
+            for (left, width, height) in rects {
+                if (width - crate::scrub::FIELD_WIDTH).abs() < 0.6 && (height - crate::scrub::FIELD_HEIGHT).abs() < 0.6
+                {
+                    edges.insert((left * 10.0) as i64);
+                }
+            }
+            output.drop_without_applying_deltas();
         }
-        output.drop_without_applying_deltas();
         assert_eq!(edges.len(), 1, "the number fields draw on one column, not a ladder: {edges:?}");
     }
 
@@ -530,14 +603,17 @@ mod tests {
         crate::set_language(&ctx, crate::Lang::En);
         for id in [panel, cube, product] {
             editor.selection.replace(id);
-            let mut width = 0.0;
-            let output = crate::section::opening::card(&ctx, card_screen(), |ui| {
-                ui.set_width(300.0);
-                let _ = editor.show_card(ui, &mut session, None, None, card_screen());
-                width = ui.min_rect().width();
-            });
-            output.drop_without_applying_deltas();
-            assert!(width <= 300.5, "the card of {id:?} draws {width} pt wide");
+            for category in crate::PanelCategory::ALL {
+                editor.set_panel_category(category);
+                let mut width = 0.0;
+                let output = crate::section::opening::card(&ctx, card_screen(), |ui| {
+                    ui.set_width(300.0);
+                    let _ = editor.show_card(ui, &mut session, None, None, card_screen());
+                    width = ui.min_rect().width();
+                });
+                output.drop_without_applying_deltas();
+                assert!(width <= 300.5, "the card of {id:?} in {category:?} draws {width} pt wide");
+            }
         }
     }
 
@@ -669,7 +745,7 @@ mod tests {
         let mut editor = Editor::new();
 
         let panel_card = inspector_texts(&mut editor, &mut session, panel);
-        assert!(drew(&panel_card, "Dimensions"), "a panel is measured by its dimensions: {panel_card:?}");
+        assert!(drew(&panel_card, "Length"), "a panel is measured by its length: {panel_card:?}");
         assert!(drew(&panel_card, "Material"), "and by its material: {panel_card:?}");
         assert!(!drew(&panel_card, "Edit mesh"), "a panel has no mesh mode: {panel_card:?}");
         assert!(!drew(&panel_card, "Collapse to mesh"), "and nothing to bake: {panel_card:?}");
@@ -770,15 +846,20 @@ mod tests {
         );
 
         let mut editor = Editor::new();
+        // The panel card works in families: the size family opens at once and the other families
+        // keep their bodies off the screen until the strip switches to them.
+        let closed = folded_inspector_texts(&mut editor, &mut session, panel);
+        assert!(drew(&closed, "Length"), "the primary family opens at once: {closed:?}");
+        assert!(!drew(&closed, Message::AddBanding.text(crate::Lang::En)), "a closed family draws no body: {closed:?}");
+        assert!(!drew(&closed, "Outline"), "the shape family waits on the strip: {closed:?}");
+        editor.set_panel_category(crate::PanelCategory::Properties);
+        let props = folded_inspector_texts(&mut editor, &mut session, panel);
+        assert!(
+            drew(&props, Message::PropertyKindClass.text(crate::Lang::En)),
+            "the Properties family opens its own body: {props:?}"
+        );
+        editor.set_panel_category(crate::PanelCategory::Dimensions);
         let cases = [
-            (panel, "Dimensions", "Length"),
-            (panel, "Material", "Plain 18 mm board"),
-            (panel, "Surface", Message::PanelTextureDirection.text(crate::Lang::En)),
-            (panel, "Banding", Message::AddBanding.text(crate::Lang::En)),
-            (panel, "Shape", Message::SectionOutline.text(crate::Lang::En)),
-            (panel, "Machining", Message::AddOperation.text(crate::Lang::En)),
-            (panel, "Diagnostics", Message::NoIssues.text(crate::Lang::En)),
-            (panel, "Properties", Message::PropertyKindClass.text(crate::Lang::En)),
             (product, "Container", "Children"),
             (product, "Create inside", Message::TreeAddChild.text(crate::Lang::En)),
             (camera, "Projection", Message::FieldOfView.text(crate::Lang::En)),
@@ -797,8 +878,12 @@ mod tests {
         }
 
         // The transform is the block that never folds: a node's coordinates are the live readout of
-        // a piece in hand, so they are drawn before any header is pressed.
+        // a piece in hand, so they are drawn before any header is pressed. A panel keeps it on its
+        // own Placement family instead of repeating it under every other family.
         for id in [panel, cube, product, camera, light, drill] {
+            if id == panel {
+                editor.set_panel_category(crate::PanelCategory::Placement);
+            }
             let closed = folded_inspector_texts(&mut editor, &mut session, id);
             assert!(drew(&closed, "Location"), "{id:?}: the transform starts open: {closed:?}");
             assert!(drew(&closed, "Rotation"), "{id:?}: and carries both rows: {closed:?}");

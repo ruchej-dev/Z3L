@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 use egui::{RichText, TextEdit, Ui};
 use engine::node_cmds::{NODE_PROPERTY_CLEAR_ID, NODE_PROPERTY_SET_ID};
 use engine::{EditScope, NodePropertyClear, NodePropertySet, Session};
-use model::{ClassCode, Id, PropertyValue, SYSTEM_CLASS, SYSTEM_MATERIAL_NAME, registry};
+use model::{ClassCode, Id, Properties, PropertyValue, SYSTEM_CLASS, SYSTEM_MATERIAL_NAME, registry};
 use text::{Lang, Message};
 use units::{Degrees, Length};
 
@@ -129,9 +129,26 @@ impl CardEdits {
     }
 }
 
+/// One node's properties as the card body reads them for a single frame.
+struct Body<'a> {
+    node: Id,
+    properties: &'a Properties,
+    is_component: bool,
+    fresh: EditScope,
+}
+
 impl PropertiesCard {
-    /// Draws the properties of one node and dispatches the accepted edits.
+    /// Draws the properties of one node as a folded section and dispatches accepted edits.
     pub(crate) fn show(&mut self, ui: &mut Ui, session: &mut Session, node: Id) {
+        self.show_with(ui, session, node, false);
+    }
+
+    /// Draws the properties of one node on its own family tab, with the section already open.
+    pub(crate) fn show_open(&mut self, ui: &mut Ui, session: &mut Session, node: Id) {
+        self.show_with(ui, session, node, true);
+    }
+
+    fn show_with(&mut self, ui: &mut Ui, session: &mut Session, node: Id, default_open: bool) {
         if node == session.project().root().id() {
             return;
         }
@@ -150,80 +167,20 @@ impl PropertiesCard {
         let fresh = session.edit_scope();
         let mut changes = CardEdits::default();
 
-        ui.separator();
-        let lang = crate::language(ui.ctx());
-        let folded = section(ui, "properties", Message::PropertiesTitle.text(lang), false, |ui| {
-            ui.horizontal(|ui| {
-                let status = if is_component { Message::ContainerRoleComponent } else { Message::ContainerRoleGroup };
-                ui.label(RichText::new(status.text(lang)).strong());
-            });
-
-            let current = session.project().class(node).unwrap_or(ClassCode::UNCLASSIFIED);
-            let caption = class_caption(current, lang);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(Message::PropertyKindClass.text(lang)).strong());
-                let response = ui.add(
-                    egui::Button::new(RichText::new(caption.clone()))
-                        .truncate()
-                        .min_size(egui::vec2(ui.available_width(), 22.0)),
-                );
-                let hint = if current.is_unclassified() {
-                    Message::ClassPickerHint.text(lang).to_owned()
-                } else {
-                    caption.clone()
-                };
-                let response = response.on_hover_text(hint);
-                if response.clicked() {
-                    self.class_picker.start();
-                }
-                if let Some(chosen) = self.class_picker.show(ui, &response, current, registry()) {
-                    changes.edits.push(Edit::Set {
-                        key: SYSTEM_CLASS.to_owned(),
-                        value: PropertyValue::class(chosen),
-                        scope: None,
-                    });
-                }
-            });
-
-            for (key, value) in properties.iter() {
-                // The class has its own row above; the board's typed name is the material section's
-                // field, not a free-form property a person edits here (D8).
-                if key == SYSTEM_CLASS || key == SYSTEM_MATERIAL_NAME {
-                    continue;
-                }
-                edit_row(ui, key, value, &mut self.drafts, fresh, &mut changes);
-            }
-
+        // On its own family tab the body has no collapsible header: the tab already names it. As an
+        // accordion section under another card it keeps the disclosure header and a rule above it.
+        let folded = if default_open {
+            self.body(ui, session, Body { node, properties: &properties, is_component, fresh }, &mut changes);
+            true
+        } else {
             ui.separator();
-            // Two rows, because the key, the kind and the button do not fit the inspector's column
-            // together, and a row that overflows it scrolls the whole card sideways (U136).
-            ui.horizontal(|ui| {
-                let width = (ui.available_width() - 120.0).max(90.0);
-                ui.add(
-                    TextEdit::singleline(&mut self.new_key).hint_text(Message::KeyHint.text(lang)).desired_width(width),
-                );
-                egui::ComboBox::from_id_salt("properties.new_kind")
-                    // Its menu holds longer words than the field shows; the box keeps the column.
-                    .width(90.0)
-                    .selected_text(
-                        NEW_KIND_NAMES.get(self.new_kind).copied().unwrap_or(Message::PropertyKindText).text(lang),
-                    )
-                    .show_ui(ui, |ui| {
-                        for (index, name) in NEW_KIND_NAMES.iter().enumerate() {
-                            ui.selectable_value(&mut self.new_kind, index, name.text(lang));
-                        }
-                    });
-            });
-            let can_add = valid_new_key(&self.new_key) && !properties.contains_key(self.new_key.trim());
-            if ui.add_enabled(can_add, egui::Button::new(Message::Add.text(lang))).clicked() {
-                let key = self.new_key.trim().to_owned();
-                changes.edits.push(Edit::Set { key: key.clone(), value: new_value(self.new_kind), scope: None });
-                self.drafts.text.remove(&key);
-                self.drafts.numbers.remove(&key);
-                self.new_key.clear();
-            }
-        });
-        if folded.is_none() {
+            let lang = crate::language(ui.ctx());
+            section(ui, "properties", Message::PropertiesTitle.text(lang), false, |ui| {
+                self.body(ui, session, Body { node, properties: &properties, is_component, fresh }, &mut changes);
+            })
+            .is_some()
+        };
+        if !folded {
             self.class_picker.close();
         }
 
@@ -243,6 +200,80 @@ impl PropertiesCard {
         }
         if let Some(error) = &self.error {
             ui.colored_label(theme::danger(ui), error);
+        }
+    }
+
+    fn body(&mut self, ui: &mut Ui, session: &mut Session, body: Body<'_>, changes: &mut CardEdits) {
+        let Body { node, properties, is_component, fresh } = body;
+        let lang = crate::language(ui.ctx());
+        if session.project().is_container(node) {
+            let status = if is_component { Message::ContainerRoleComponent } else { Message::ContainerRoleGroup };
+            ui.label(RichText::new(status.text(lang)).strong());
+        }
+
+        let current = session.project().class(node).unwrap_or(ClassCode::UNCLASSIFIED);
+        let caption = class_caption(current, lang);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(Message::PropertyKindClass.text(lang)).strong());
+            let response = ui.add(
+                egui::Button::new(RichText::new(caption.clone()))
+                    .truncate()
+                    .min_size(egui::vec2(ui.available_width(), crate::scrub::FIELD_HEIGHT)),
+            );
+            let hint = if current.is_unclassified() {
+                Message::ClassPickerHint.text(lang).to_owned()
+            } else {
+                caption.clone()
+            };
+            let response = response.on_hover_text(hint);
+            if response.clicked() {
+                self.class_picker.start();
+            }
+            if let Some(chosen) = self.class_picker.show(ui, &response, current, registry()) {
+                changes.edits.push(Edit::Set {
+                    key: SYSTEM_CLASS.to_owned(),
+                    value: PropertyValue::class(chosen),
+                    scope: None,
+                });
+            }
+        });
+
+        for (key, value) in properties.iter() {
+            // The class has its own row above; the board's typed name is the material section's
+            // field, not a free-form property a person edits here (D8).
+            if key == SYSTEM_CLASS || key == SYSTEM_MATERIAL_NAME {
+                continue;
+            }
+            edit_row(ui, key, value, &mut self.drafts, fresh, changes);
+        }
+
+        ui.separator();
+        // Two rows, because the key, the kind and the button do not fit the inspector's column
+        // together, and a row that overflows it scrolls the whole card sideways (U136).
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 120.0).max(90.0);
+            ui.add(TextEdit::singleline(&mut self.new_key).hint_text(Message::KeyHint.text(lang)).desired_width(width));
+            egui::ComboBox::from_id_salt("properties.new_kind")
+                // Its menu holds longer words than the field shows; the box keeps the column.
+                .width(90.0)
+                .selected_text(
+                    NEW_KIND_NAMES.get(self.new_kind).copied().unwrap_or(Message::PropertyKindText).text(lang),
+                )
+                .show_ui(ui, |ui| {
+                    for (index, name) in NEW_KIND_NAMES.iter().enumerate() {
+                        ui.selectable_value(&mut self.new_kind, index, name.text(lang));
+                    }
+                });
+        });
+        let can_add = valid_new_key(&self.new_key) && !properties.contains_key(self.new_key.trim());
+        let add = ui.add_enabled(can_add, egui::Button::new(Message::Add.text(lang)));
+        let add = crate::icons::hinted(add, Message::RefusalPropertyKey.text(lang), can_add);
+        if add.clicked() {
+            let key = self.new_key.trim().to_owned();
+            changes.edits.push(Edit::Set { key: key.clone(), value: new_value(self.new_kind), scope: None });
+            self.drafts.text.remove(&key);
+            self.drafts.numbers.remove(&key);
+            self.new_key.clear();
         }
     }
 }
@@ -295,7 +326,7 @@ fn edit_row(
     changes: &mut CardEdits,
 ) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(key).strong());
+        ui.add(egui::Label::new(RichText::new(key).strong()).truncate()).on_hover_text(key);
         match value {
             PropertyValue::Bool { value } => {
                 let mut checked = *value;
@@ -373,7 +404,8 @@ fn edit_row(
             }
             PropertyValue::Text { value } => {
                 let draft = drafts.text.entry(key.to_owned()).or_insert_with(|| value.clone());
-                let response = ui.add(TextEdit::singleline(draft).desired_width(180.0));
+                let width = (ui.available_width() - 32.0).max(60.0);
+                let response = ui.add(TextEdit::singleline(draft).desired_width(width));
                 if committed(&response) && draft.as_str() != value.as_str() {
                     let text = draft.clone();
                     drafts.text.remove(key);
@@ -386,7 +418,8 @@ fn edit_row(
             }
             PropertyValue::Class { value } => {
                 let draft = drafts.text.entry(key.to_owned()).or_insert_with(|| value.to_string());
-                let response = ui.add(TextEdit::singleline(draft).hint_text("GG.TT.VV").desired_width(100.0));
+                let width = (ui.available_width() - 32.0).max(60.0);
+                let response = ui.add(TextEdit::singleline(draft).hint_text("GG.TT.VV").desired_width(width));
                 if committed(&response) {
                     match draft.parse::<ClassCode>() {
                         Ok(class) => {
@@ -417,7 +450,11 @@ fn edit_row(
                 ui.label(RichText::new(value.to_string()).weak());
             }
         }
-        if ui.small_button("✕").on_hover_text(Message::CmdClearProperty.text(crate::language(ui.ctx()))).clicked() {
+        if ui
+            .add(egui::Button::new("✕").min_size(egui::vec2(24.0, 24.0)))
+            .on_hover_text(Message::CmdClearProperty.text(crate::language(ui.ctx())))
+            .clicked()
+        {
             changes.edits.push(Edit::Clear { key: key.to_owned() });
         }
     });

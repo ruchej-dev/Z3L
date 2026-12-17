@@ -61,7 +61,11 @@ is a `plan/debt.md` entry in the same change.
    and symbol, a measured number, a test). One FAIL blocks unless accepted in debt.
 3. **Worst case, every state.** Longest real value, narrowest panel, both themes, 100 % and 200 %
    scale, every mode, both opacity ends, disabled and error states. A state or mode switch changes
-   controls in place — same rows, same order — so no edge moves when it flips.
+   controls in place — same rows, same order — so no edge moves when it flips. Scroll every long
+   panel body to its bottom and read every row in both languages: a wrapped label shows its whole
+   sentence, a row label names the maker's end or object instead of a bare storage number, and a
+   record with more than one or two numbers opens the shared operation card instead of repeating
+   its fields for every edge.
 4. **Context menus.** Enumerate the entries for every subject kind the change touches and compare
    with the admitted set: an expected entry present, a refused or non-applicable entry absent, the
    destructive row last, each disabled row carrying its reason. Assert this in a test, not only by

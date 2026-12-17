@@ -511,7 +511,7 @@ pub const ROWS: &[Row] = &[
     Row {
         id: "node.name.auto",
         label: Message::CmdNameByGeometry,
-        places: &[Place::ContextMenu],
+        places: &[Place::ContextMenu, Place::Palette],
         applies: Applies::Context(ActsOn::Node),
         icon: None,
     },
@@ -520,7 +520,7 @@ pub const ROWS: &[Row] = &[
     Row {
         id: "panel.build.set",
         label: Message::CmdSetPanelBuild,
-        places: &[Place::ContextMenu],
+        places: &[Place::ContextMenu, Place::Palette],
         applies: Applies::Context(ActsOn::Panel),
         icon: None,
     },
@@ -1423,12 +1423,12 @@ mod tests {
 
     #[test]
     fn the_palette_runs_exactly_the_commands_it_builds_parameters_for() {
-        // The fourteen ids `Palette::params_for` answers for — thirteen with parameters and the two
-        // that refuse by naming the surface that owns the value (rename and the material slot). The
-        // table is the record of that set, so a builder that grows or shrinks has to change the
-        // column with it (U94).
+        // The sixteen ids `Palette::params_for` answers for — with parameters or with a sentence
+        // naming the surface that owns the value (rename and the material slot). The table is the
+        // record of that set, so a builder that grows or shrinks has to change the column with it
+        // (U94).
         let answered = in_place(Place::Palette).count();
-        assert_eq!(answered, 14, "the palette row count moved");
+        assert_eq!(answered, 16, "the palette row count moved");
         for row in in_place(Place::Palette) {
             assert!(!row.has(Place::Api), "`{}` is not reachable from the palette", row.id);
         }

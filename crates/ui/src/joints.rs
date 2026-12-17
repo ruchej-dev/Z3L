@@ -171,6 +171,11 @@ pub(crate) fn show(
             rule_picker(ui, lang, row, actions);
             let response =
                 ui.add_enabled(row.may_patch, egui::Checkbox::new(&mut patch, Message::JointPatchField.text(lang)));
+            let response = if row.may_patch {
+                response
+            } else {
+                response.on_disabled_hover_text(Message::RefusalJointPatch.text(lang))
+            };
             if response.changed() && patch != row.patch {
                 actions.push(JointAction::Patch { connection: row.connection, patch });
             }

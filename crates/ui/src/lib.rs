@@ -95,6 +95,7 @@ pub use measure::{Measure, MeasureClick, MeasureStage};
 pub use mesh_edit::{MeshEdit, MeshElement};
 pub use node_actions::{MenuSource, NodeAction, Subject, ViewportMenu};
 pub use palette::{Palette, PaletteContext, PaletteKey};
+pub use panel_card::{CATEGORY_STRIP_WIDTH, PanelCategory};
 pub use panel_points::{PanelPoints, PointsDraft, PointsDraftError, PointsFigure};
 pub use point_fields::{CURSOR_CLEARANCE, FieldAction, FieldEdit, FieldLabel, FieldParam, FieldRow, FieldSet};
 pub use scene_tree::Pick;

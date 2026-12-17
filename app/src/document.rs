@@ -2228,12 +2228,55 @@ impl Document {
             Some((node, at))
         });
         self.sync_view_camera_card();
+        // A piece in hand reads its coordinates: while the carry follows the pointer, the panel
+        // family shows Placement so the live numbers stay in front of the person moving it.
+        if self.translate_gizmo.is_following() && self.editor.panel_card_selected(&self.session) {
+            self.editor.set_panel_category(ui::PanelCategory::Placement);
+        }
         let reported = self.editor.show_card(ui, &mut self.session, tool.as_mut(), live, panel);
         if let Some(request) = self.editor.take_view_camera_request() {
             self.apply_view_camera_request(request);
             ui.ctx().request_repaint();
         }
         self.apply_tool_outcome(ui.ctx(), reported);
+    }
+
+    /// Draws the inspector panel: the panel card's vertical family strip stays at the left while the
+    /// scrolling body takes the rest, and any other card keeps the full scrolling column.
+    pub(crate) fn show_inspector(&mut self, ui: &mut egui::Ui, panel: egui::Rect) {
+        if self.editor.panel_card_selected(&self.session) {
+            let full = ui.available_rect_before_wrap();
+            let strip_width = ui::CATEGORY_STRIP_WIDTH;
+            let gap = ui.spacing().item_spacing.x;
+            let divider = 1.0 + gap * 2.0;
+            let content_left = full.left() + strip_width + divider;
+            let content =
+                egui::Rect::from_min_max(egui::pos2(content_left, full.top()), egui::pos2(full.right(), full.bottom()));
+            // The strip is drawn in its own fixed-width column; the body gets the remaining column
+            // of exactly one width and scrolls only downward inside it.
+            let strip = egui::Rect::from_min_size(full.min, egui::vec2(strip_width, full.height()));
+            let mut strip_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt("panel_card_strip")
+                    .max_rect(strip)
+                    .layout(egui::Layout::top_down(egui::Align::Center)),
+            );
+            strip_ui.set_clip_rect(strip.intersect(strip_ui.clip_rect()));
+            self.editor.show_panel_categories(&mut strip_ui, &self.session);
+            let line_x = full.left() + strip_width + gap;
+            ui.painter().vline(line_x, full.y_range(), egui::Stroke::new(1.0, ui::theme::line(ui)));
+            let mut content_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt("panel_card_body")
+                    .max_rect(content)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            );
+            content_ui.set_clip_rect(content.intersect(content_ui.clip_rect()));
+            crate::side_panels::scroll_body(&mut content_ui, |ui| self.show_card(ui, panel));
+            ui.advance_cursor_after_rect(full);
+        } else {
+            crate::side_panels::scroll_body(ui, |ui| self.show_card(ui, panel));
+        }
     }
 
     /// Draws the parameter card an inspector button opened, and writes its one command on confirm.
@@ -8093,6 +8136,7 @@ mod tests {
             tool: None,
             operation: None,
             picker: None,
+            product: None,
         };
         let mut cluster = ViewCluster::default();
         assert!(cluster.widget_visible(), "the corner widget is on until the switch turns it off");

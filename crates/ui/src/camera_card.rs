@@ -439,7 +439,11 @@ impl CameraCard {
                 }
                 let mut pinned = looking && view.pinned;
                 let pin = ui.add_enabled(looking, egui::Checkbox::new(&mut pinned, Message::ViewCameraPin.text(lang)));
-                let pin = pin.on_hover_text(Message::ViewCameraPinHint.text(lang));
+                let pin = crate::icons::hinted(
+                    pin,
+                    if looking { Message::ViewCameraPinHint } else { Message::RefusalCameraNotLooking }.text(lang),
+                    looking,
+                );
                 if pin.changed() && looking {
                     requested = Some(ViewCameraRequest::LookFrom { camera: camera_id, pinned });
                 }

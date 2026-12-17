@@ -26,7 +26,7 @@
 //! searched, or the numeric defaults move.
 
 use egui::collapsing_header::CollapsingState;
-use egui::{Button, Key, Modal, RichText, ScrollArea, TextEdit, Ui};
+use egui::{Button, Key, RichText, ScrollArea, TextEdit, Ui};
 use model::{ClassCode, CornerFeatureKind, Envelope, EnvelopeError, Footprint, RectCorner};
 use text::Message;
 use units::Length;
@@ -38,7 +38,7 @@ use crate::theme;
 const WIDTH: f32 = 380.0;
 
 /// The height one class row takes, in points.
-const ROW_HEIGHT: f32 = 22.0;
+const ROW_HEIGHT: f32 = 24.0;
 
 /// The width the label column of the card's number block at least takes, in points.
 ///
@@ -176,6 +176,7 @@ pub struct ProductCard {
     corners: [CornerDraft; 4],
     class: ClassCode,
     query: String,
+    rect: Option<egui::Rect>,
 }
 
 impl Default for ProductCard {
@@ -188,6 +189,7 @@ impl Default for ProductCard {
             corners: [CornerDraft::Square; 4],
             class: ClassCode::GENERAL_PRODUCT,
             query: String::new(),
+            rect: None,
         }
     }
 }
@@ -202,6 +204,7 @@ impl ProductCard {
     pub fn start(&mut self) {
         self.open = true;
         self.query.clear();
+        self.rect = None;
     }
 
     /// Whether the card is up, so the window can keep the keys for it.
@@ -212,6 +215,12 @@ impl ProductCard {
     /// Closes the card without creating anything.
     pub fn close(&mut self) {
         self.open = false;
+        self.rect = None;
+    }
+
+    /// The rectangle the card covered last frame, for `Chrome::covers`.
+    pub fn rect(&self) -> Option<egui::Rect> {
+        self.rect
     }
 
     /// The envelope the fields describe, or the refusal that says why they do not describe one.
@@ -260,160 +269,186 @@ impl ProductCard {
             return None;
         }
         if ctx.input(|input| input.key_pressed(Key::Escape)) {
-            self.open = false;
-            return None;
+            if !self.query.trim().is_empty() {
+                self.query.clear();
+            } else {
+                self.open = false;
+                self.rect = None;
+                return None;
+            }
         }
         let lang = crate::language(ctx);
         let mut chosen = None;
-        Modal::new(egui::Id::unique("product-frame-card")).show(ctx, |ui| {
-            ui.set_width(WIDTH);
-            ui.heading(Message::ProductCardTitle.text(lang));
-            ui.separator();
+        let drawn = egui::Area::new(egui::Id::unique("product-frame-card"))
+            .order(egui::Order::Middle)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .fixed_pos(ctx.content_rect().center())
+            .constrain_to(ctx.content_rect())
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(theme::surface(ui))
+                    .stroke(egui::Stroke::new(1.0, theme::line(ui)))
+                    .corner_radius(egui::CornerRadius::same(theme::RADIUS))
+                    .inner_margin(egui::Margin::same(theme::STEP as i8 * 2))
+                    .show(ui, |ui| {
+                        ui.set_width(WIDTH);
+                        ui.heading(Message::ProductCardTitle.text(lang));
+                        ui.separator();
 
-            // Three sides in whole millimetres: the field rounds a drag and a typed value alike to
-            // the step the document stores, so a frame is never half a millimetre out. A grid sizes
-            // the label column once, so the three boxes start on one x and a number is read down a
-            // column instead of being hunted past a longer word.
-            egui::Grid::new("product-frame-card.sides")
-                .num_columns(2)
-                .min_col_width(LABEL_WIDTH)
-                .spacing([8.0, 6.0])
-                .show(ui, |ui| {
-                    for (label, value) in [
-                        (Message::Width, &mut self.width),
-                        (Message::Depth, &mut self.depth),
-                        (Message::Height, &mut self.height),
-                    ] {
-                        ui.label(label.text(lang));
-                        // The field and its unit are one horizontal: the shared box draws the unit
-                        // beside itself, and a grid cell cannot take that space.
-                        ui.horizontal(|ui| {
-                            crate::scrub::Scrub::new(value)
-                                .speed(0.5)
-                                .range(1.0..=max_side_mm())
-                                .decimals(0)
-                                .unit("mm")
-                                .show(ui);
-                        });
-                        ui.end_row();
-                    }
-                });
+                        // Three sides in whole millimetres: the field rounds a drag and a typed value alike to
+                        // the step the document stores, so a frame is never half a millimetre out. A grid sizes
+                        // the label column once, so the three boxes start on one x and a number is read down a
+                        // column instead of being hunted past a longer word.
+                        egui::Grid::new("product-frame-card.sides")
+                            .num_columns(2)
+                            .min_col_width(LABEL_WIDTH)
+                            .spacing([8.0, 6.0])
+                            .show(ui, |ui| {
+                                for (label, value) in [
+                                    (Message::Width, &mut self.width),
+                                    (Message::Depth, &mut self.depth),
+                                    (Message::Height, &mut self.height),
+                                ] {
+                                    ui.label(label.text(lang));
+                                    // The field and its unit are one horizontal: the shared box draws the unit
+                                    // beside itself, and a grid cell cannot take that space.
+                                    ui.horizontal(|ui| {
+                                        crate::scrub::Scrub::new(value)
+                                            .speed(0.5)
+                                            .range(1.0..=max_side_mm())
+                                            .decimals(0)
+                                            .unit("mm")
+                                            .show(ui);
+                                    });
+                                    ui.end_row();
+                                }
+                            });
 
-            ui.separator();
-            // The footprint: four corner rows, and the type is each row's first decision. A square
-            // corner asks for nothing, so the card stays three numbers until a maker cuts something.
-            ui.label(Message::SectionFootprint.text(lang));
-            egui::Grid::new("product-frame-card.corners")
-                .num_columns(2)
-                .min_col_width(LABEL_WIDTH)
-                .spacing([8.0, 6.0])
-                .show(ui, |ui| {
-                    for (index, corner) in RectCorner::ALL.into_iter().enumerate() {
-                        let Some(current) = self.corners.get(index).copied() else {
-                            continue;
-                        };
-                        let mut draft = current;
-                        ui.label(Message::CornerWith.with(lang, [corner.label()]));
-                        ui.horizontal(|ui| {
-                            for option in CornerType::ALL {
-                                let chosen = draft.kind() == option;
-                                if ui.selectable_label(chosen, option.label().text(lang)).clicked() && !chosen {
-                                    draft = option.default_draft();
+                        ui.separator();
+                        // The footprint: four corner rows, and the type is each row's first decision. A square
+                        // corner asks for nothing, so the card stays three numbers until a maker cuts something.
+                        ui.label(Message::SectionFootprint.text(lang));
+                        egui::Grid::new("product-frame-card.corners")
+                            .num_columns(2)
+                            .min_col_width(LABEL_WIDTH)
+                            .spacing([8.0, 6.0])
+                            .show(ui, |ui| {
+                                for (index, corner) in RectCorner::ALL.into_iter().enumerate() {
+                                    let Some(current) = self.corners.get(index).copied() else {
+                                        continue;
+                                    };
+                                    let mut draft = current;
+                                    ui.label(Message::CornerWith.with(lang, [corner.label()]));
+                                    ui.horizontal(|ui| {
+                                        for option in CornerType::ALL {
+                                            let chosen = draft.kind() == option;
+                                            if ui.selectable_label(chosen, option.label().text(lang)).clicked()
+                                                && !chosen
+                                            {
+                                                draft = option.default_draft();
+                                            }
+                                        }
+                                        match draft {
+                                            CornerDraft::Square => {}
+                                            CornerDraft::Radius { mut radius } => {
+                                                crate::scrub::Scrub::new(&mut radius)
+                                                    .speed(0.5)
+                                                    .range(0.1..=max_side_mm())
+                                                    .decimals(0)
+                                                    .unit("mm")
+                                                    .show(ui);
+                                                draft = CornerDraft::Radius { radius };
+                                            }
+                                            CornerDraft::Chamfer { mut incoming, mut outgoing } => {
+                                                ui.label(Message::Inward.text(lang));
+                                                crate::scrub::Scrub::new(&mut incoming)
+                                                    .speed(0.5)
+                                                    .range(0.1..=max_side_mm())
+                                                    .decimals(0)
+                                                    .unit("mm")
+                                                    .show(ui);
+                                                ui.label(Message::Outward.text(lang));
+                                                crate::scrub::Scrub::new(&mut outgoing)
+                                                    .speed(0.5)
+                                                    .range(0.1..=max_side_mm())
+                                                    .decimals(0)
+                                                    .unit("mm")
+                                                    .show(ui);
+                                                draft = CornerDraft::Chamfer { incoming, outgoing };
+                                            }
+                                        }
+                                    });
+                                    if draft != current
+                                        && let Some(slot) = self.corners.get_mut(index)
+                                    {
+                                        *slot = draft;
+                                    }
+                                    ui.end_row();
                                 }
-                            }
-                            match draft {
-                                CornerDraft::Square => {}
-                                CornerDraft::Radius { mut radius } => {
-                                    crate::scrub::Scrub::new(&mut radius)
-                                        .speed(0.5)
-                                        .range(0.1..=max_side_mm())
-                                        .decimals(0)
-                                        .unit("mm")
-                                        .show(ui);
-                                    draft = CornerDraft::Radius { radius };
-                                }
-                                CornerDraft::Chamfer { mut incoming, mut outgoing } => {
-                                    ui.label(Message::Inward.text(lang));
-                                    crate::scrub::Scrub::new(&mut incoming)
-                                        .speed(0.5)
-                                        .range(0.1..=max_side_mm())
-                                        .decimals(0)
-                                        .unit("mm")
-                                        .show(ui);
-                                    ui.label(Message::Outward.text(lang));
-                                    crate::scrub::Scrub::new(&mut outgoing)
-                                        .speed(0.5)
-                                        .range(0.1..=max_side_mm())
-                                        .decimals(0)
-                                        .unit("mm")
-                                        .show(ui);
-                                    draft = CornerDraft::Chamfer { incoming, outgoing };
-                                }
-                            }
-                        });
-                        if draft != current
-                            && let Some(slot) = self.corners.get_mut(index)
+                            });
+                        // A cut that leaves no straight edge is the panel's own refusal, said here while the
+                        // numbers are still being chosen instead of only after a create that never ran.
+                        if self.has_cut()
+                            && let Err(error) = self.envelope()
                         {
-                            *slot = draft;
+                            ui.label(RichText::new(error.to_string()).color(theme::danger(ui)));
                         }
-                        ui.end_row();
-                    }
-                });
-            // A cut that leaves no straight edge is the panel's own refusal, said here while the
-            // numbers are still being chosen instead of only after a create that never ran.
-            if self.has_cut()
-                && let Err(error) = self.envelope()
-            {
-                ui.label(RichText::new(error.to_string()).color(theme::danger(ui)));
-            }
 
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.label(Message::PropertyKindClass.text(lang));
-                // The chosen class is named beside the tree, so the placeholder it defaults to is
-                // visible even while the tree is folded away from its row.
-                let current = self.class.label().map(|label| label.text(lang)).unwrap_or_default();
-                ui.label(RichText::new(current).strong());
-            });
-            // Where the piece stands is the class's rule, not a question (ADR 0097): the card says it
-            // and offers no field. A class without the trait draws no row at all, because a guess here
-            // would be a second source of truth beside the registry.
-            if let Some(position) = self.class.traits().and_then(|traits| traits.mount()) {
-                ui.label(RichText::new(position.label().text(lang)).color(theme::text_dim(ui)));
-            }
-            ui.add(
-                TextEdit::singleline(&mut self.query)
-                    .hint_text(Message::ClassPickerSearch.text(lang))
-                    .desired_width(f32::INFINITY),
-            );
-            let rows = crate::class_picker::product_rows(&self.query, lang);
-            let force_open = !self.query.trim().is_empty();
-            ui.spacing_mut().item_spacing.y = 2.0;
-            ScrollArea::vertical().max_height(MAX_LIST_HEIGHT).show(ui, |ui| {
-                if rows.is_empty() {
-                    ui.label(RichText::new(Message::ClassPickerNoMatch.text(lang)).color(theme::text_dim(ui)));
-                    return;
-                }
-                for family in &rows {
-                    self.show_family(ui, family, force_open);
-                }
-            });
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            ui.label(Message::PropertyKindClass.text(lang));
+                            // The chosen class is named beside the tree, so the placeholder it defaults to is
+                            // visible even while the tree is folded away from its row.
+                            let current = self.class.label().map(|label| label.text(lang)).unwrap_or_default();
+                            ui.label(RichText::new(current).strong());
+                        });
+                        // Where the piece stands is the class's rule, not a question (ADR 0097): the card says it
+                        // and offers no field. A class without the trait draws no row at all, because a guess here
+                        // would be a second source of truth beside the registry.
+                        if let Some(position) = self.class.traits().and_then(|traits| traits.mount()) {
+                            ui.label(RichText::new(position.label().text(lang)).color(theme::text_dim(ui)));
+                        }
+                        ui.add(
+                            TextEdit::singleline(&mut self.query)
+                                .hint_text(Message::ClassPickerSearch.text(lang))
+                                .desired_width(f32::INFINITY),
+                        );
+                        let rows = crate::class_picker::product_rows(&self.query, lang);
+                        let force_open = !self.query.trim().is_empty();
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ScrollArea::vertical().max_height(MAX_LIST_HEIGHT).show(ui, |ui| {
+                            if rows.is_empty() {
+                                ui.label(
+                                    RichText::new(Message::ClassPickerNoMatch.text(lang)).color(theme::text_dim(ui)),
+                                );
+                                return;
+                            }
+                            for family in &rows {
+                                self.show_family(ui, family, force_open);
+                            }
+                        });
 
-            ui.separator();
-            ui.horizontal(|ui| {
-                let cancel = ui.button(Message::Cancel.text(lang));
-                if cancel.clicked() {
-                    self.open = false;
-                }
-                let create = ui.add_enabled(self.draft().is_some(), Button::new(Message::GroupCreate.text(lang)));
-                let entered = ui.ctx().input(|input| input.key_pressed(Key::Enter)) && !ui.ctx().text_edit_focused();
-                if (create.clicked() || entered) && self.draft().is_some() {
-                    chosen = self.draft();
-                }
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            let cancel = ui.button(Message::Cancel.text(lang));
+                            if cancel.clicked() {
+                                self.open = false;
+                            }
+                            let ready = self.draft().is_some();
+                            let create = ui.add_enabled(ready, Button::new(Message::GroupCreate.text(lang)));
+                            let create = crate::icons::hinted(create, Message::RefusalProductFrame.text(lang), ready);
+                            let entered =
+                                ui.ctx().input(|input| input.key_pressed(Key::Enter)) && !ui.ctx().text_edit_focused();
+                            if (create.clicked() || entered) && self.draft().is_some() {
+                                chosen = self.draft();
+                            }
+                        });
+                    });
             });
-        });
-        if chosen.is_some() {
+        self.rect = Some(drawn.response.rect);
+        if chosen.is_some() || !self.open {
             self.open = false;
+            self.rect = None;
         }
         chosen
     }
@@ -481,6 +516,13 @@ impl ProductCard {
         let visuals = ui.style().interact_selectable(&response, selected);
         if selected || hovered {
             ui.painter().rect_filled(rect, egui::CornerRadius::same(theme::RADIUS), visuals.weak_bg_fill);
+        }
+        if selected {
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(rect.min, egui::vec2(2.0, rect.height())),
+                1,
+                theme::accent(ui),
+            );
         }
         let padding = ui.spacing().button_padding.x;
         let galley = egui::WidgetText::from(RichText::new(label)).into_galley(

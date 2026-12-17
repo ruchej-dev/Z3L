@@ -1534,6 +1534,7 @@ fn the_card_of_a_selected_joint_is_the_host_boards_card() {
     let (mut session, joint, _shelf) = jointed_session();
     let mut editor = Editor::new();
     editor.pick_joint(joint);
+    editor.set_panel_category(crate::PanelCategory::Fasteners);
     let ctx = egui::Context::default();
     crate::theme::install(&ctx);
     crate::set_language(&ctx, crate::Lang::En);

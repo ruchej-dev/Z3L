@@ -49,7 +49,7 @@ const RADIUS: f32 = 38.0;
 const DOT_RADIUS: f32 = 8.5;
 
 /// Side of the square click target around a ball, in points.
-const HIT_SIZE: f32 = 22.0;
+const HIT_SIZE: f32 = 24.0;
 
 /// Radius of the roll ring, in points.
 const RING_RADIUS: f32 = 52.0;
@@ -70,10 +70,10 @@ const NODE_HIT: f32 = 9.0;
 const HANDLE_RADIUS: f32 = 5.0;
 
 /// Side of the home button in the cube's top-right corner, in points.
-const HOME_SIZE: f32 = 22.0;
+const HOME_SIZE: f32 = 24.0;
 
 /// Side of the projection button under the cube, in points.
-const BUTTON_SIZE: f32 = 22.0;
+const BUTTON_SIZE: f32 = 24.0;
 
 /// Point size of the projection glyph, in points.
 const BUTTON_ICON_POINT_SIZE: f32 = 20.0;
@@ -507,6 +507,7 @@ mod tests {
             tool: None,
             operation: None,
             picker: None,
+            product: None,
         }
     }
 
@@ -528,6 +529,7 @@ mod tests {
             tool: None,
             operation: None,
             picker: None,
+            product: None,
         }
     }
 

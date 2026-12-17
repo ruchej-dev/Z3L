@@ -23,7 +23,7 @@ use crate::theme;
 const WIDTH: f32 = 300.0;
 
 /// The height of one class row, in points.
-const ROW_HEIGHT: f32 = 22.0;
+const ROW_HEIGHT: f32 = 24.0;
 
 /// How far one tree level indents its row, in points.
 const INDENT: f32 = 12.0;
@@ -163,6 +163,13 @@ fn class_row(ui: &mut Ui, depth: u8, text: &str, code: ClassCode, current: Class
                 .truncate()
                 .min_size(Vec2::new(width, ROW_HEIGHT)),
         );
+        if code == current {
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(response.rect.min, egui::vec2(2.0, response.rect.height())),
+                1,
+                theme::accent(ui),
+            );
+        }
         if *scroll && code == current {
             response.scroll_to_me(Some(Align::Center));
             *scroll = false;

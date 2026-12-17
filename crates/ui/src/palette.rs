@@ -9,14 +9,14 @@
 use egui::{Align, Context, Id, Key, Layout, Modifiers, RichText, Sense, TextEdit, Ui, Vec2};
 use engine::node_cmds::{
     NODE_COMPONENT_CONVERT_TO_GROUP_ID, NODE_DELETE_ID, NODE_DELETE_MANY_ID, NODE_DUPLICATE_ID, NODE_GROUP_ID,
-    NODE_MATERIAL_SET_ID, NODE_PIVOT_CENTER_ID, NODE_RENAME_ID, NODE_UNGROUP_ID,
+    NODE_MATERIAL_SET_ID, NODE_NAME_AUTO_ID, NODE_PIVOT_CENTER_ID, NODE_RENAME_ID, NODE_UNGROUP_ID,
 };
-use engine::panel_cmds::CREATE_ID as PANEL_CREATE_ID;
+use engine::panel_cmds::{BUILD_SET_ID as PANEL_BUILD_SET_ID, CREATE_ID as PANEL_CREATE_ID};
 use engine::scene_cmds::{CAMERA_CREATE_ID, LIGHT_CREATE_ID, SCENE_ACTIVE_CAMERA_SET_ID};
 use engine::{
     AssemblyCreate, CameraCreate, CommandOutcome, CommandRegistry, CommandSpec, LightCreate,
-    NodeComponentConvertToGroup, NodeDelete, NodeDeleteMany, NodeDuplicate, NodeGroup, NodePivotCenter, NodeUngroup,
-    PanelCreate, SceneActiveCameraSet, Session,
+    NodeComponentConvertToGroup, NodeDelete, NodeDeleteMany, NodeDuplicate, NodeGroup, NodeNameAuto, NodePivotCenter,
+    NodeUngroup, PanelCreate, SceneActiveCameraSet, Session,
 };
 use model::{CameraProjection, Id as NodeId, LightKind, LightSize, Placement};
 use serde_json::Value;
@@ -29,7 +29,7 @@ use crate::{icons, inventory, theme};
 pub const MAX_HISTORY: usize = 8;
 
 /// The height of one command row, in points.
-const ROW_HEIGHT: f32 = 22.0;
+const ROW_HEIGHT: f32 = 24.0;
 
 /// The selection and creation target the parameter builders read.
 ///
@@ -188,7 +188,8 @@ impl Palette {
         let query = self.query.trim().to_ascii_lowercase();
         let mut ranked = Vec::new();
         for spec in CommandRegistry::new().specs() {
-            if inventory::row(spec.id()).is_some_and(|row| !row.on_a_surface()) {
+            let Some(row) = inventory::row(spec.id()) else { continue };
+            if !row.has(crate::inventory::Place::Palette) {
                 continue;
             }
             let Some(rank) = rank(*spec, &query, &self.history, self.lang) else {
@@ -207,7 +208,13 @@ impl Palette {
     pub fn handle(&mut self, key: PaletteKey, session: &Session, context: &PaletteContext) -> Option<String> {
         match key {
             PaletteKey::Escape => {
-                self.close();
+                if !self.query.trim().is_empty() {
+                    self.query.clear();
+                    self.highlight = 0;
+                    self.notice = None;
+                } else {
+                    self.close();
+                }
                 None
             }
             PaletteKey::Up => {
@@ -273,11 +280,19 @@ impl Palette {
         if !self.open {
             return None;
         }
-        if ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::K))
-            || ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
-        {
+        if ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::K)) {
             self.close();
             return None;
+        }
+        if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
+            if !self.query.trim().is_empty() {
+                self.query.clear();
+                self.highlight = 0;
+                self.notice = None;
+            } else {
+                self.close();
+                return None;
+            }
         }
         if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::ArrowUp)) {
             self.handle(PaletteKey::Up, session, context);
@@ -333,6 +348,11 @@ impl Palette {
                             .min_size(egui::vec2(ui.available_width(), ROW_HEIGHT));
                         let response = ui.add(button);
                         if selected {
+                            ui.painter().rect_filled(
+                                egui::Rect::from_min_size(response.rect.min, egui::vec2(2.0, response.rect.height())),
+                                1,
+                                theme::accent(ui),
+                            );
                             response.scroll_to_me(Some(Align::Center));
                         }
                         if response.clicked() {
@@ -461,6 +481,21 @@ fn params_for(id: &str, session: &Session, context: &PaletteContext, lang: Lang)
         NODE_COMPONENT_CONVERT_TO_GROUP_ID => {
             let node = context.primary(lang)?;
             json(&NodeComponentConvertToGroup { node })
+        }
+        NODE_NAME_AUTO_ID => {
+            let node = context.primary(lang)?;
+            json(&NodeNameAuto { nodes: vec![node], ..NodeNameAuto::default() })
+        }
+        PANEL_BUILD_SET_ID => {
+            let panel = context.primary(lang)?;
+            if session.project().panel(panel).is_none() {
+                return Err(Message::PaletteNeedsSelection.text(lang).to_owned());
+            }
+            let mode = match inventory::live_words("panel.build.set", session.project(), panel) {
+                Some(Message::FillMethodFit) => model::FillMode::Fit,
+                _ => model::FillMode::Shape,
+            };
+            json(&engine::panel_cmds::PanelBuildSet { panel, mode })
         }
         NODE_PIVOT_CENTER_ID => {
             let node = context.primary(lang)?;
@@ -596,17 +631,31 @@ mod tests {
         let (session, context, _) = fixture();
         let mut palette = Palette::new();
         palette.open();
-        palette.set_query("Resize");
+        palette.set_query("Rename");
 
         let entries = palette.entries(&session, &context);
-        let resize = entries.iter().find(|entry| entry.id() == "panel.resize").expect("panel.resize is listed");
-        assert!(!resize.is_ready());
-        assert!(resize.reason().is_some(), "a disabled entry names the missing value");
+        let rename = entries.iter().find(|entry| entry.id() == "node.rename").expect("node.rename is listed");
+        assert!(!rename.is_ready());
+        assert!(rename.reason().is_some(), "a disabled entry names the missing value");
 
         let revision = session.project().revision();
         assert!(palette.handle(PaletteKey::Enter, &session, &context).is_none(), "nothing is dispatched");
         assert_eq!(session.project().revision(), revision);
-        assert_eq!(palette.notice(), resize.reason());
+        assert_eq!(palette.notice(), rename.reason());
+    }
+
+    #[test]
+    fn the_palette_lists_only_commands_its_place_declares() {
+        let (session, context, _) = fixture();
+        let palette = Palette::new();
+        for entry in palette.entries(&session, &context) {
+            let row = crate::inventory::row(entry.id()).expect("an entry has a row");
+            assert!(
+                row.has(crate::inventory::Place::Palette),
+                "`{}` is listed in the palette without a Palette place",
+                entry.id()
+            );
+        }
     }
 
     #[test]
@@ -735,7 +784,7 @@ mod tests {
     fn the_entry_list_has_a_reason_for_every_unbuilt_family() {
         let (session, context, _) = fixture();
         let mut palette = Palette::new();
-        palette.set_query("resize");
+        palette.set_query("rename");
         let entries = palette.entries(&session, &context);
         assert!(entries.iter().all(|entry| entry.reason().is_some()));
     }

@@ -43,7 +43,7 @@ pub const MIN_WIDTH: f32 = 720.0;
 const LIST_WIDTH: f32 = 210.0;
 
 /// One row of the list, in points.
-const ROW_HEIGHT: f32 = 20.0;
+const ROW_HEIGHT: f32 = 24.0;
 
 /// The preview's size in points, where the draft material is seen on its 3D scene.
 const SWATCH: egui::Vec2 = egui::vec2(360.0, 250.0);
@@ -150,6 +150,8 @@ pub struct MaterialWindow {
     textures: HashMap<(u32, String), TextureHandle>,
     /// The texture of the last 3D preview the shell handed over.
     render_texture: Option<(u64, TextureHandle)>,
+    /// The text the library list is narrowed by.
+    filter: String,
 }
 
 impl MaterialWindow {
@@ -164,13 +166,25 @@ impl MaterialWindow {
     }
 
     /// Opens the window, keeping the record it was last left on.
-    pub const fn open(&mut self) {
+    pub fn open(&mut self) {
         self.open = true;
+        self.filter.clear();
     }
 
     /// Closes the window.
-    pub const fn close(&mut self) {
+    pub fn close(&mut self) {
         self.open = false;
+        self.filter.clear();
+    }
+
+    /// Whether the library search field holds text.
+    pub fn has_filter(&self) -> bool {
+        !self.filter.trim().is_empty()
+    }
+
+    /// Clears the library search without closing the window.
+    pub fn clear_filter(&mut self) {
+        self.filter.clear();
     }
 
     /// The sentence the shell shows under the fields: a write that refused, or a library that did.
@@ -441,7 +455,9 @@ fn list(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, used: &Use,
         }
         let can_delete = window.editing.as_ref().is_some_and(|editing| editing.editable);
         let delete = ui.add_enabled(can_delete, egui::Button::new(Message::MaterialDelete.text(lang)));
-        if delete.on_hover_text(Message::MaterialDeleteHint.text(lang)).clicked()
+        let delete_hint = if can_delete { Message::MaterialDeleteHint } else { Message::RefusalMaterialReadOnly };
+        let delete = crate::icons::hinted(delete, delete_hint.text(lang), can_delete);
+        if delete.clicked()
             && let Some(editing) = window.editing.take()
         {
             *act = Some(Act::Remove(editing.id));
@@ -456,6 +472,25 @@ fn list(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, used: &Use,
         *act = Some(Act::ConnectLibrary);
     }
     ui.add_space(theme::STEP);
+    ui.add(
+        egui::TextEdit::singleline(&mut window.filter)
+            .hint_text(Message::MaterialSearch.text(lang))
+            .desired_width(f32::INFINITY),
+    );
+    let needle = window.filter.trim().to_lowercase();
+    let matching = library
+        .records()
+        .filter(|record| {
+            needle.is_empty()
+                || record.name().to_lowercase().contains(&needle)
+                || record.id().get().to_string().contains(&needle)
+        })
+        .count();
+    ui.label(
+        RichText::new(Message::MaterialPickerCount.with(lang, [matching.to_string()]))
+            .small()
+            .color(theme::text_dim(ui)),
+    );
     if library.is_empty() {
         ui.label(RichText::new(Message::MaterialsEmpty.text(lang)).color(theme::text_dim(ui)));
     }
@@ -493,6 +528,12 @@ fn list(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, used: &Use,
                 ui.label(RichText::new(title).strong().small().color(theme::text_dim(ui)));
             });
             for record in library.records_of(info.index()) {
+                if !needle.is_empty()
+                    && !record.name().to_lowercase().contains(&needle)
+                    && !record.id().get().to_string().contains(&needle)
+                {
+                    continue;
+                }
                 row(ui, window, library, record, used, act);
             }
         }
@@ -514,6 +555,7 @@ fn row(
     let painter = ui.painter_at(rect);
     if selected {
         painter.rect_filled(rect, theme::RADIUS, theme::accent_fill(ui));
+        painter.rect_filled(Rect::from_min_size(rect.min, egui::vec2(2.0, rect.height())), 1, theme::accent(ui));
     } else if response.hovered() {
         painter.rect_filled(rect, theme::RADIUS, theme::control_hover(ui));
     }
@@ -573,10 +615,10 @@ fn editor(
     let mut flags = Flags::default();
     ui.horizontal(|ui| {
         ui.label(Message::MaterialName.text(lang));
-        if ui
-            .add_enabled(editing.editable, egui::TextEdit::singleline(&mut editing.name).desired_width(220.0))
-            .changed()
-        {
+        let name = ui.add_enabled(editing.editable, egui::TextEdit::singleline(&mut editing.name).desired_width(220.0));
+        let name =
+            if editing.editable { name } else { name.on_disabled_hover_text(Message::MaterialsReadOnly.text(lang)) };
+        if name.changed() {
             flags.typed(ui);
         }
     });
@@ -754,7 +796,10 @@ fn editor(
                     if ui.checkbox(&mut editing.decor, Message::MaterialDecor.text(lang)).changed() {
                         flags.switched(ui);
                     }
-                    if ui.add_enabled(editing.decor, egui::Button::new(Message::MaterialPicture.text(lang))).clicked() {
+                    let picture = ui.add_enabled(editing.decor, egui::Button::new(Message::MaterialPicture.text(lang)));
+                    let picture =
+                        crate::icons::hinted(picture, Message::RefusalMaterialDecorOff.text(lang), editing.decor);
+                    if picture.clicked() {
                         *act = Some(Act::Pick(editing.id));
                     }
                     if editing.decor && editing.picture.trim().is_empty() {

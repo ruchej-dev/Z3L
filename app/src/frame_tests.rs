@@ -11337,9 +11337,10 @@ fn a_fastener_line_is_one_row_and_its_parameter_card_writes_one_undo_entry() {
     for text in ["End Rear", "Dowel 8 x 30"] {
         assert!(harness.drew(text), "the fastener row draws `{text}`: {:?}", harness.drawn);
     }
-    for gone in ["Inset", "Length", "Measured from", "Add a fastener line"] {
-        assert!(!harness.drew(gone), "the row is not the inline editor and has no add menu: `{gone}`");
+    for gone in ["Inset", "Length", "Measured from"] {
+        assert!(!harness.drew(gone), "the row is not the inline editor: `{gone}`");
     }
+    assert!(harness.drew(Message::AddFastenerLine.text(Lang::En)), "the family names its add button");
     let line_points =
         harness.faces.iter().filter(|(role, name, _)| *role == egui::accesskit::Role::Button && name == "−").count();
     assert_eq!(line_points, 1, "one delete button for the one line");
@@ -11448,11 +11449,9 @@ fn the_panel_material_is_chosen_in_a_browser_window_that_owns_the_pointer() {
     assert!(harness.app.tabs.active().material_picker_is_open(), "the material button opens the browser");
     let picker = chrome.picker.expect("the open browser is chrome");
     assert!(chrome.covers(picker.center()), "the browser is chrome over the scene");
-    for word in [
-        Message::MaterialPickerTitle.text(Lang::En),
-        Message::MaterialPickerAll.text(Lang::En),
-        "Oak veneered chipboard",
-    ] {
+    let title = Message::MaterialPickerFor.with(Lang::En, ["Loose shelf"]);
+    assert!(harness.drew(&title), "the browser names the panel it chooses for: {:?}", harness.drawn);
+    for word in [Message::MaterialPickerAll.text(Lang::En), "Oak veneered chipboard"] {
         assert!(harness.drew(word), "the browser draws `{word}`: {:?}", harness.drawn);
     }
 
@@ -11515,7 +11514,8 @@ fn the_corner_parameter_card_floats_over_the_scene_as_chrome() {
     let shape = harness.face(Message::SectionShape.text(Lang::En)).expect("the inspector draws the Shape header");
     harness.click(shape, egui::PointerButton::Primary);
     harness.settle();
-    let corner = harness.control(egui::accesskit::Role::Button, "1").expect("the outline row draws its corner button");
+    let corner =
+        harness.control(egui::accesskit::Role::Button, "Corner 1").expect("the outline row draws its corner button");
     harness.click(corner, egui::PointerButton::Primary);
     let chrome = harness.settle();
     assert!(harness.app.tabs.active().operation_card_is_open(), "the press opens the parameter card");

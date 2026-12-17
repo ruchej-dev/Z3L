@@ -67,6 +67,17 @@ pub(crate) struct FastenerOpen {
     pub(crate) anchor: egui::Rect,
 }
 
+/// A compact row action at the 24 pt target floor, with a hint that still answers when disabled.
+fn row_button(ui: &mut Ui, label: &str, enabled: bool, hint: Message, lang: Lang) -> bool {
+    let response = ui.add_enabled(enabled, egui::Button::new(label).min_size(egui::vec2(24.0, 24.0)));
+    let response = if enabled {
+        response.on_hover_text(hint.text(lang))
+    } else {
+        response.on_disabled_hover_text(hint.text(lang))
+    };
+    response.clicked()
+}
+
 /// Persistent view state of the machining section.
 ///
 /// The set holds the cut operations whose body is open. It is card state: the document never stores
@@ -271,37 +282,39 @@ impl MachiningSection {
         };
         let kind = PanelType::of_panel(context.panel, context.project.class(context.panel_id));
         let messages = bound_messages(context.diagnostics, id, lang);
+        // The end and its row controls share the first line; the record button takes the full width
+        // below it, so a long catalogue name truncates instead of pushing the actions off the card.
         ui.horizontal(|ui| {
             ui.label(anchor_label(record.anchor(), kind, lang));
-            let named = fasten::record_name(context.catalogue, fastening.fastener(), lang);
-            let button = ui.button(RichText::new(named));
-            if button.clicked() {
-                self.fastener_open =
-                    Some(FastenerOpen { panel: context.panel_id, machining: Some(id), anchor: button.rect });
-            }
             if !messages.is_empty() {
                 ui.colored_label(theme::warn(ui), "⚠").on_hover_text(messages.join("\n"));
             }
-            if ui
-                .add_enabled(earlier.is_some(), egui::Button::new("↑").small())
-                .on_hover_text(Message::MoveEarlier.text(lang))
-                .clicked()
-                && let Some(index) = earlier
-            {
-                actions.push(MachiningAction::Move { panel: context.panel_id, machining: id, index });
-            }
-            if ui
-                .add_enabled(later.is_some(), egui::Button::new("↓").small())
-                .on_hover_text(Message::MoveLater.text(lang))
-                .clicked()
-                && let Some(index) = later
-            {
-                actions.push(MachiningAction::Move { panel: context.panel_id, machining: id, index });
-            }
-            if ui.small_button("−").on_hover_text(Message::RemoveOperation.text(lang)).clicked() {
-                actions.push(MachiningAction::Remove { panel: context.panel_id, machining: id });
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if row_button(ui, "−", true, Message::RemoveOperation, lang) {
+                    actions.push(MachiningAction::Remove { panel: context.panel_id, machining: id });
+                }
+                if row_button(ui, "↓", later.is_some(), Message::MoveLater, lang)
+                    && let Some(index) = later
+                {
+                    actions.push(MachiningAction::Move { panel: context.panel_id, machining: id, index });
+                }
+                if row_button(ui, "↑", earlier.is_some(), Message::MoveEarlier, lang)
+                    && let Some(index) = earlier
+                {
+                    actions.push(MachiningAction::Move { panel: context.panel_id, machining: id, index });
+                }
+            });
         });
+        let named = fasten::record_name(context.catalogue, fastening.fastener(), lang);
+        let width = ui.available_width().max(120.0);
+        let button =
+            ui.add(egui::Button::new(RichText::new(named.clone())).truncate().min_size(egui::vec2(width, 24.0)));
+        let button = button.on_hover_text(named);
+        if button.clicked() {
+            self.fastener_open =
+                Some(FastenerOpen { panel: context.panel_id, machining: Some(id), anchor: button.rect });
+        }
+        ui.add_space(theme::STEP);
     }
 
     /// Draws one operation row: chrome, then the body its kind contributes.
@@ -323,37 +336,26 @@ impl MachiningSection {
         let mut open = self.open.contains(&id);
 
         ui.horizontal(|ui| {
-            if ui
-                .small_button(if open { "▾" } else { "▸" })
-                .on_hover_text(Message::ShowHideOperation.text(crate::language(ui.ctx())))
-                .clicked()
-            {
+            let lang = crate::language(ui.ctx());
+            if row_button(ui, if open { "▾" } else { "▸" }, true, Message::ShowHideOperation, lang) {
                 open = !open;
             }
             let kind = PanelType::of_panel(context.panel, context.project.class(context.panel_id));
-            let lang = crate::language(ui.ctx());
             ui.label(RichText::new(operation_title(record, kind, lang)).strong());
             if !messages.is_empty() {
                 ui.colored_label(theme::warn(ui), "⚠").on_hover_text(messages.join("\n"));
             }
-            if ui
-                .add_enabled(earlier.is_some(), egui::Button::new("↑").small())
-                .on_hover_text(Message::MoveEarlier.text(crate::language(ui.ctx())))
-                .clicked()
+            if row_button(ui, "↑", earlier.is_some(), Message::MoveEarlier, lang)
                 && let Some(index) = earlier
             {
                 actions.push(MachiningAction::Move { panel: context.panel_id, machining: id, index });
             }
-            if ui
-                .add_enabled(later.is_some(), egui::Button::new("↓").small())
-                .on_hover_text(Message::MoveLater.text(crate::language(ui.ctx())))
-                .clicked()
+            if row_button(ui, "↓", later.is_some(), Message::MoveLater, lang)
                 && let Some(index) = later
             {
                 actions.push(MachiningAction::Move { panel: context.panel_id, machining: id, index });
             }
-            if ui.small_button("−").on_hover_text(Message::RemoveOperation.text(crate::language(ui.ctx()))).clicked()
-            {
+            if row_button(ui, "−", true, Message::RemoveOperation, lang) {
                 actions.push(MachiningAction::Remove { panel: context.panel_id, machining: id });
             }
         });

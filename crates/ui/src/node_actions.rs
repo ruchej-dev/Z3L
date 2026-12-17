@@ -288,15 +288,17 @@ pub fn entries(subject: Subject, source: &MenuSource<'_>) -> Vec<Entry> {
             mark: Mark::None,
         });
     }
-    entries.push(Entry {
-        id: None,
-        label: Message::TreeShowAll,
-        action: NodeAction::ShowAll,
-        enabled: true,
-        reason: Some(Message::TreeShowAllHint),
-        section: false,
-        mark: Mark::None,
-    });
+    if node.is_none() {
+        entries.push(Entry {
+            id: None,
+            label: Message::TreeShowAll,
+            action: NodeAction::ShowAll,
+            enabled: true,
+            reason: Some(Message::TreeShowAllHint),
+            section: false,
+            mark: Mark::None,
+        });
+    }
 
     // The window's four gestures, beside the view entries because they write no document either:
     // the mode is view state, so a node's row menu is where a maker reaches it without leaving the
@@ -312,20 +314,6 @@ pub fn entries(subject: Subject, source: &MenuSource<'_>) -> Vec<Entry> {
                 reason: Some(mode.hint_words()),
                 section: index == 0,
                 mark: Mark::None,
-            });
-        }
-        // The axes the free handles follow: one fact with two values, the window's own, so the rows
-        // tick the frame it holds and never a node's (U152). They stand in a section of their own
-        // because they are a second decision and not a sixth gesture.
-        for (index, orientation) in Orientation::ALL.into_iter().enumerate() {
-            entries.push(Entry {
-                id: None,
-                label: orientation.words(),
-                action: NodeAction::Orientation(orientation),
-                enabled: true,
-                reason: Some(orientation.hint_words()),
-                section: index == 0,
-                mark: Mark::Chosen(source.orientation == orientation),
             });
         }
     }
@@ -869,14 +857,11 @@ mod tests {
                 Message::TreeHide,
                 Message::TreeLock,
                 Message::TreeIsolate,
-                Message::TreeShowAll,
                 Message::Select,
                 Message::Move,
                 Message::Object,
                 Message::Rotate,
                 Message::ObjectRotate,
-                Message::AxesGlobal,
-                Message::AxesLocal,
                 Message::CmdNameByGeometry,
                 Message::CmdDuplicate,
                 Message::FindInTree,
@@ -887,34 +872,22 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_offers_the_two_frames_and_ticks_the_one_the_window_holds() {
-        // U152: the frame is one fact with two values, so the menu is a radio pair and never a blind
-        // toggle — a person who opens it must see which axes the handles follow.
+    fn a_node_menu_offers_no_global_view_entries() {
+        // The global axes switch and *Show all* are window view state and live on the view cluster
+        // and empty space; an object's menu carries the actions of that object.
         let project = sample_project();
         let flags = ViewFlags::default();
-        for chosen in Orientation::ALL {
-            let source = MenuSource {
-                project: &project,
-                flags: &flags,
-                selection: &[id(2)],
-                active_product: None,
-                fill: None,
-                orientation: chosen,
-            };
-            let rows: Vec<Entry> = entries(Subject::Node(id(2)), &source)
-                .into_iter()
-                .filter(|entry| matches!(entry.action, NodeAction::Orientation(_)))
-                .collect();
-            assert_eq!(rows.len(), 2, "one row per value");
-            for row in &rows {
-                let NodeAction::Orientation(value) = row.action else { continue };
-                assert_eq!(row.label, value.words(), "the row prints the value it chooses");
-                assert_eq!(row.mark, Mark::Chosen(value == chosen), "the window's frame is ticked");
-                assert!(row.enabled, "a view switch is never refused");
-                assert!(row.id.is_none(), "and it names no command");
-            }
-            assert!(rows[0].section && !rows[1].section, "the pair opens one section");
-        }
+        let source = MenuSource {
+            project: &project,
+            flags: &flags,
+            selection: &[id(2)],
+            active_product: None,
+            fill: None,
+            orientation: Orientation::Global,
+        };
+        let rows = entries(Subject::Node(id(2)), &source);
+        assert!(rows.iter().all(|entry| !matches!(entry.action, NodeAction::Orientation(_))));
+        assert!(rows.iter().all(|entry| entry.action != NodeAction::ShowAll));
     }
 
     #[test]
@@ -928,14 +901,11 @@ mod tests {
                 Message::TreeHide,
                 Message::TreeLock,
                 Message::TreeIsolate,
-                Message::TreeShowAll,
                 Message::Select,
                 Message::Move,
                 Message::Object,
                 Message::Rotate,
                 Message::ObjectRotate,
-                Message::AxesGlobal,
-                Message::AxesLocal,
                 Message::TreeAddChild,
                 Message::CmdInsertRecord,
                 Message::CmdNameByGeometry,
@@ -966,14 +936,11 @@ mod tests {
                 Message::TreeHide,
                 Message::TreeLock,
                 Message::TreeIsolate,
-                Message::TreeShowAll,
                 Message::Select,
                 Message::Move,
                 Message::Object,
                 Message::Rotate,
                 Message::ObjectRotate,
-                Message::AxesGlobal,
-                Message::AxesLocal,
                 Message::CmdNameByGeometry,
                 Message::CmdDuplicate,
                 Message::FindInTree,

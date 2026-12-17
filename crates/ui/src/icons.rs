@@ -47,7 +47,7 @@ const CARET_HALF_WIDTH: f32 = 2.5;
 /// [air](crate::theme::RIBBON_CELL_WIDTH) a cell without a list has and the two faces touch with no
 /// gap between them. It is well past the 10 x 10 a pointer needs to hit a control without aiming
 /// (U74, X36).
-pub const RIBBON_CARET_WIDTH: f32 = 10.0;
+pub const RIBBON_CARET_WIDTH: f32 = 24.0;
 
 /// The semantic family of an icon: the role its ink carries and the meaning it speaks for.
 ///
@@ -543,7 +543,7 @@ pub const LOGO_ASPECT: f32 = 3.0;
 /// cell reads as a dead square; `on_disabled_hover_text` is the one that answers the pointer over a
 /// control that cannot be clicked. A tool always explains itself, and the hint is also its
 /// accessible name, so the answer is the same either way (X45).
-fn hinted(response: Response, hint: &str, enabled: bool) -> Response {
+pub(crate) fn hinted(response: Response, hint: &str, enabled: bool) -> Response {
     if hint.is_empty() {
         response
     } else if enabled {
@@ -1711,7 +1711,7 @@ mod tests {
         assert_eq!(main.size(), Vec2::new(crate::theme::RIBBON_CELL_WIDTH, height), "the main face is one cell");
         assert_eq!(caret.size(), Vec2::new(RIBBON_CARET_WIDTH, height), "the caret is added beside it");
         assert!((main.right() - caret.left()).abs() < 0.01, "the faces meet with no gap");
-        assert!(caret.width() >= 10.0 && caret.height() >= 10.0, "the caret is a target a hand can reach");
+        assert!(caret.width() >= 24.0 && caret.height() >= 24.0, "the caret is a target a hand can reach");
     }
 
     #[test]

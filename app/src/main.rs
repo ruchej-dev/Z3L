@@ -119,7 +119,7 @@ use crate::settings_store::{SettingsStore, StandardsStore};
 use crate::shortcuts::{take_assistant_key, take_shortcuts};
 use crate::side_panels::{
     ANIMATION_SECONDS, Chrome, PanelEvent, PanelHead, PanelRects, PanelSide, PanelSlot, Panels, STRIP_WIDTH, panel_top,
-    scroll_body, scroll_wide_body, show as show_panel,
+    scroll_wide_body, show as show_panel,
 };
 use crate::strip::strip_rect;
 use crate::tabs::{CloseOutcome, TabId, Tabs};
@@ -1952,7 +1952,7 @@ impl App {
     ///
     /// The panel owns no heading and no tools of its own: the header row names it and folds it, and
     /// the body is only the tree. Grouping survives in the row context menu. The body scrolls through
-    /// the same [`scroll_body`] the inspector uses, so both panels keep one inset and one route (X39).
+    /// the same [`crate::side_panels::scroll_body`] the inspector uses, so both panels keep one inset and one route (X39).
     fn scene_tree(&mut self, ctx: &egui::Context, rect: egui::Rect) {
         let Self { shell, tabs, settings, .. } = self;
         let head = PanelHead { title: text::Message::PanelScene, icon: icons::scene::ASSEMBLY };
@@ -1977,7 +1977,7 @@ impl App {
         // The inspector's rows (the name field and its button, the property rows) are wider than a
         // panel, so the body scrolls sideways instead of widening the panel (U73).
         match show_panel(ctx, slot, settings.appearance.panel_opacity, |ui| {
-            scroll_body(ui, |ui| tabs.active_mut().show_card(ui, rect));
+            tabs.active_mut().show_inspector(ui, rect);
         }) {
             PanelEvent::Fold => shell.panels.inspector.expanded = false,
             PanelEvent::Restore => shell.panels.inspector.expanded = true,
@@ -2428,6 +2428,7 @@ impl App {
             tool: self.tabs.active().tool_card_rect(),
             operation: self.tabs.active().operation_card_rect(),
             picker: self.tabs.active().material_picker_rect(),
+            product: self.product_card.rect(),
         };
         self.workspace(ui, &chrome);
         if let Some(rect) = rects.left {
@@ -2713,7 +2714,11 @@ impl App {
         if self.material_window.is_open()
             && ui.ctx().input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
-            self.material_window.close();
+            if self.material_window.has_filter() {
+                self.material_window.clear_filter();
+            } else {
+                self.material_window.close();
+            }
         }
         self.material_window_frame(ui.ctx());
         self.assistant(ui.ctx());

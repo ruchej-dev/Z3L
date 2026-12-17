@@ -754,7 +754,7 @@ pub(crate) fn preset_icon(view: OpeningView) -> icons::Icon {
 /// A popover row is not a text button: the preset and split lists are where a named view is a glyph
 /// the user learns, so the row draws the icon and keeps the name beside it as the label (U118).
 fn glyph_row(ui: &mut egui::Ui, icon: icons::Icon, label: &str, on: bool) -> bool {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let visuals = ui.style().interact_selectable(&response, on);
         let painter = ui.painter().with_clip_rect(rect);

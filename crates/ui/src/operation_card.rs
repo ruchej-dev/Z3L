@@ -110,6 +110,7 @@ impl OperationCard {
         // is being typed, and the card is what the press closes when it is not.
         let escaped =
             !ctx.text_edit_focused() && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
+        let entered = !ctx.text_edit_focused() && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
         let title = title.into();
         let mut pressed = Outcome::None;
         let drawn = egui::Area::new(egui::Id::unique("operation_card"))
@@ -163,6 +164,10 @@ impl OperationCard {
         }
         if pressed == Outcome::Cancelled {
             self.close();
+            return Outcome::Cancelled;
+        }
+        if entered && pressed == Outcome::None {
+            pressed = Outcome::Confirmed;
         }
         pressed
     }

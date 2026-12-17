@@ -641,17 +641,24 @@ impl Chat {
                             .clicked()
                             .then_some(ChatAction::Stop)
                     } else {
-                        ui.add_enabled(ready, egui::Button::new(Message::AssistantSend.text(lang)))
-                            .clicked()
-                            .then_some(ChatAction::Send)
+                        let send = ui.add_enabled(ready, egui::Button::new(Message::AssistantSend.text(lang)));
+                        let send = if ready {
+                            send
+                        } else {
+                            send.on_disabled_hover_text(Message::RefusalAssistantEmpty.text(lang))
+                        };
+                        send.clicked().then_some(ChatAction::Send)
                     };
                     // The copy sits beside Send, not on a row of its own: a second row would be
                     // height the transcript cannot have, and a short label leaves the field wide in
                     // both languages.
-                    let copy = ui.add_enabled(
-                        !self.conversation.is_empty(),
-                        egui::Button::new(Message::AssistantCopy.text(lang)),
-                    );
+                    let has_copy = !self.conversation.is_empty();
+                    let copy = ui.add_enabled(has_copy, egui::Button::new(Message::AssistantCopy.text(lang)));
+                    let copy = if has_copy {
+                        copy
+                    } else {
+                        copy.on_disabled_hover_text(Message::RefusalAssistantNoCopy.text(lang))
+                    };
                     if copy.clicked() {
                         let text = self.transcript_text(lang);
                         ui.ctx().copy_text(text);

@@ -601,8 +601,12 @@ messages! {
     SectionBowedEdges = ["End bows", "Прогибы торцов"],
     SectionBevels = ["End bevels", "Скосы торцов"],
     SectionProfiles = ["End profiles", "Профили торцов"],
-    ProfileTopRadius = ["Top rT", "Верх rT"],
-    ProfileBottomRadius = ["Bottom rB", "Низ rB"],
+    ProfileTopRadius = ["Top radius", "Верхний радиус"],
+    ProfileBottomRadius = ["Bottom radius", "Нижний радиус"],
+    ProfileNone = ["None", "Нет"],
+    ProfileWith = ["Profile · {}", "Профиль · {}"],
+    ProfileCutout = ["Cutout {}", "Вырез {}"],
+    ProfileRadiiSummary = ["Top {} mm · bottom {} mm", "Верх {} мм · низ {} мм"],
     ProfileShift = ["Shift", "Сдвиг"],
     ProfileOffset = ["Offset", "Смещение"],
     ProfileLength = ["Length", "Длина"],
@@ -662,6 +666,7 @@ messages! {
     EdgeTop = ["Top", "Верхняя"],
     EdgeLeft = ["Left", "Левая"],
     EdgeGeneric = ["Edge", "Кромка"],
+    EdgeWith = ["Edge {}", "Кромка {}"],
     DiagPanelMaterialMissing = [
         "Panel material {} is missing from the catalogue.",
         "Материал панели {} отсутствует в каталоге."
@@ -2483,6 +2488,45 @@ messages! {
     PanelTrimNotARectangle = [
         "Only a rectangular panel has four ends to trim.",
         "Подрезать торцы можно только у прямоугольной панели."
+    ],
+    RefusalPropertyKey = [
+        "Type a single-word key that is not already used.",
+        "Введите ключ одним словом, которого ещё нет."
+    ],
+    RefusalMaterialDecorOff = ["Turn on Decor first.", "Сначала включите декор."],
+    RefusalMaterialReadOnly = [
+        "Only a workshop record can be deleted.",
+        "Удалить можно только запись мастерской."
+    ],
+    RefusalAssistantEmpty = ["Type a message first.", "Сначала введите сообщение."],
+    RefusalAssistantNoCopy = ["Nothing to copy yet.", "Пока нечего копировать."],
+    RefusalAssistantEndpoint = [
+        "Enter the endpoint address first.",
+        "Сначала введите адрес точки подключения."
+    ],
+    RefusalCameraNotLooking = [
+        "Look from this camera before pinning it.",
+        "Сначала посмотрите из этой камеры."
+    ],
+    RefusalBandingMissing = [
+        "The banding material is not in the catalogue.",
+        "Материал кромки отсутствует в каталоге."
+    ],
+    RefusalProductFrame = [
+        "Fix the frame dimensions before creating.",
+        "Исправьте размеры каркаса перед созданием."
+    ],
+    RefusalRenderNoPicture = ["Render a picture first.", "Сначала постройте изображение."],
+    MaterialPickerFor = ["Choose material for {}", "Выбрать материал для {}"],
+    MaterialPickerCount = ["{} materials", "{} материалов"],
+    MaterialSearch = ["Search materials", "Поиск материалов"],
+    PanelMultiSelect = ["Select one part to edit it.", "Выберите одну деталь, чтобы её редактировать."],
+    ShortcutsNoMatch = ["No shortcut matches.", "Подходящих клавиш нет."],
+    ShortcutsCount = ["{} shortcuts", "{} клавиш"],
+    ShortcutsSearch = ["Search shortcuts", "Поиск клавиш"],
+    RefusalJointPatch = [
+        "Only a straight run shares a contact patch.",
+        "Пятно контакта есть только у прямого участка."
     ],
 }
 

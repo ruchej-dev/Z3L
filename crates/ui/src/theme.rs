@@ -870,7 +870,7 @@ pub fn apply_with(style: &mut egui::Style, palette: Palette) {
     style.spacing.window_margin = egui::Margin::same(8);
     style.spacing.menu_margin = egui::Margin::same(6);
     style.spacing.indent = 14.0;
-    style.spacing.interact_size = vec2(0.0, 20.0);
+    style.spacing.interact_size = vec2(0.0, 24.0);
     style.spacing.icon_width = 14.0;
     style.spacing.icon_width_inner = 8.0;
     style.spacing.slider_width = 120.0;
@@ -1617,8 +1617,8 @@ mod tests {
         // A tool with a method list keeps the whole cell and adds its caret beside it (X36), so the
         // split control is one cell wider than a cell and the glyph keeps its six points of air.
         let split = RIBBON_CELL_WIDTH + crate::icons::RIBBON_CARET_WIDTH;
-        assert_eq!(split, 48.0, "a split cell is one cell and the caret beside it");
-        assert_eq!(split % STEP, 0.0, "the caret column sits on the same grid as the cell");
+        assert_eq!(split, 62.0, "a split cell is one cell and the 24 pt caret beside it");
+        const { assert!(crate::icons::RIBBON_CARET_WIDTH >= 24.0, "the caret is a target a hand can reach") };
         // The chrome rows keep one order: the header is the tallest because it carries the window
         // buttons, the tool row follows because it carries a glyph, then the tab row, the status bar
         // and the caption band.

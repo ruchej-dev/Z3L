@@ -367,6 +367,9 @@ pub(crate) fn show(
     view: TreeView,
 ) -> Vec<NodeAction> {
     let project = session.project();
+    if !filter.is_empty() && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        *filter = Filter::default();
+    }
     if let Some(target) = view.reveal {
         open_path(ui, project, target);
     }
@@ -906,6 +909,10 @@ fn row(ui: &mut Ui, key: RowKey, label: RichText, role: Role, flags: &mut ViewFl
     // label that stops before two floating captions.
     if role.picked || hovered {
         ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS), visuals.weak_bg_fill);
+    }
+    if role.picked {
+        let bar = egui::Rect::from_min_size(rect.min, egui::vec2(2.0, rect.height()));
+        ui.painter().rect_filled(bar, 1, theme::accent(ui));
     }
     // The base of an armed boolean keeps its ink at rest, under the pointer and while it is also
     // picked: it is a role of the operation, not a state of the pointer (X99).

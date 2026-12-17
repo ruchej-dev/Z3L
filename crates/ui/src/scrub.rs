@@ -1,6 +1,6 @@
 //! A numeric field: a number the user scrubs with a horizontal drag or types in.
 //!
-//! The field is one **76 × 22** box with the number right-aligned in tabular figures, plus the unit
+//! The field is one **76 × 24** box with the number right-aligned in tabular figures, plus the unit
 //! as a dim caption *outside* the box. The unit never enters the editable text: a number the user
 //! selects and replaces cannot drag `mm` or `°` along with it, and a pasted number is a number.
 //!
@@ -40,7 +40,7 @@ use crate::theme;
 pub(crate) const FIELD_WIDTH: f32 = 76.0;
 
 /// The height every inspector field draws at.
-pub(crate) const FIELD_HEIGHT: f32 = 22.0;
+pub(crate) const FIELD_HEIGHT: f32 = 24.0;
 
 /// The width a plate in the scene draws its field at.
 ///
@@ -532,9 +532,9 @@ fn paint_fill(ui: &Ui, rect: egui::Rect, focused: bool) {
 /// Paints the box's outline, red while the typed text was refused.
 fn paint_border(ui: &Ui, rect: egui::Rect, focused: bool, invalid: bool) {
     let stroke = if invalid {
-        Stroke::new(1.0, theme::danger(ui))
+        Stroke::new(2.0, theme::danger(ui))
     } else if focused {
-        ui.visuals().selection.stroke
+        Stroke::new(2.0, ui.visuals().selection.stroke.color)
     } else {
         ui.visuals().widgets.inactive.bg_stroke
     };
@@ -1243,7 +1243,7 @@ mod tests {
         });
         output.drop_without_applying_deltas();
         assert_eq!(size, Some(vec2(FIELD_WIDTH, FIELD_HEIGHT)));
-        assert_eq!((FIELD_WIDTH, FIELD_HEIGHT), (76.0, 22.0));
+        assert_eq!((FIELD_WIDTH, FIELD_HEIGHT), (76.0, 24.0));
     }
 
     #[test]

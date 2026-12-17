@@ -37,7 +37,7 @@ const MAX_HEIGHT: f32 = 520.0;
 /// The shortest the window shrinks to, in points.
 const MIN_HEIGHT: f32 = 280.0;
 /// The height of one record row, in points.
-const ROW_HEIGHT: f32 = 22.0;
+const ROW_HEIGHT: f32 = 24.0;
 /// The frame's inner margin, in points.
 const MARGIN: f32 = 12.0;
 
@@ -55,6 +55,7 @@ pub(crate) struct MaterialPicker {
     dirty: bool,
     rows: Vec<BoardView>,
     rect: Option<Rect>,
+    target: Option<String>,
 }
 
 impl MaterialPicker {
@@ -70,6 +71,12 @@ impl MaterialPicker {
         self.dirty = true;
         self.rows.clear();
         self.rect = None;
+        self.target = None;
+    }
+
+    /// Sets the panel name the title names while the picker is open.
+    pub(crate) fn set_target(&mut self, target: Option<String>) {
+        self.target = target;
     }
 
     /// Closes the picker without choosing anything.
@@ -82,6 +89,7 @@ impl MaterialPicker {
         self.family = None;
         self.preview = None;
         self.dirty = false;
+        self.target = None;
     }
 
     /// Whether the picker is up.
@@ -110,8 +118,16 @@ impl MaterialPicker {
             return None;
         }
         if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
-            self.close();
-            return None;
+            if !self.query.trim().is_empty() || self.family.is_some() {
+                self.query.clear();
+                self.family = None;
+                self.preview = None;
+                self.dirty = true;
+                self.focus_pending = true;
+            } else {
+                self.close();
+                return None;
+            }
         }
         let lang = crate::language(ctx);
         let families = families(catalogue, lang);
@@ -154,7 +170,11 @@ impl MaterialPicker {
                     ui.set_width(inner_width);
                     ui.set_min_height(inner_height);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(Message::MaterialPickerTitle.text(lang)).strong());
+                        let title = match self.target.as_deref() {
+                            Some(name) if !name.trim().is_empty() => Message::MaterialPickerFor.with(lang, [name]),
+                            _ => Message::MaterialPickerTitle.text(lang).to_owned(),
+                        };
+                        ui.label(RichText::new(title).strong());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if crate::icons::icon_button(ui, crate::icons::actions::DISMISS, Message::Close.text(lang))
                                 .clicked()
@@ -221,13 +241,25 @@ impl MaterialPicker {
                                     preview = None;
                                     rebuild = true;
                                 }
+                                let entered = search.has_focus()
+                                    && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
                                 if rebuild {
                                     rows = visible_boards(catalogue, family, &query);
                                     if preview.is_some_and(|id| !rows.iter().any(|board| board.id == id)) {
                                         preview = None;
                                     }
                                 }
+                                ui.label(
+                                    RichText::new(Message::MaterialPickerCount.with(lang, [rows.len().to_string()]))
+                                        .small()
+                                        .color(theme::text_dim(ui)),
+                                );
                                 ui.separator();
+                                if entered && !rows.is_empty() {
+                                    chosen = preview
+                                        .filter(|id| rows.iter().any(|board| board.id == *id))
+                                        .or_else(|| rows.first().map(|board| board.id));
+                                }
                                 if rows.is_empty() {
                                     ui.label(
                                         RichText::new(Message::MaterialPickerNoMatch.text(lang))
@@ -248,6 +280,13 @@ impl MaterialPicker {
                                                     .truncate()
                                                     .min_size(Vec2::new(ui.available_width(), ROW_HEIGHT)),
                                             );
+                                            if selected {
+                                                let bar = Rect::from_min_size(
+                                                    response.rect.min,
+                                                    Vec2::new(2.0, response.rect.height()),
+                                                );
+                                                ui.painter().rect_filled(bar, 1, theme::accent(ui));
+                                            }
                                             if response.hovered() {
                                                 preview = Some(board.id);
                                             }

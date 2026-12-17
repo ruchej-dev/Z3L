@@ -226,10 +226,12 @@ pub const DEFAULT_PANEL_OPACITY: u32 = 92;
 
 /// The narrowest an unfolded side panel may be drawn, in points.
 ///
-/// Below this the card's label column and its field stop meeting and the header's title crowds its
-/// fold glyph; a workspace that wants less panel folds it to the strip instead. The list and the card
-/// keep the panel's width and scroll inside it either way (U157).
-pub const MIN_PANEL_WIDTH: u32 = 200;
+/// The inspector keeps its vertical category strip (28 pt) and separator beside the content column:
+/// at 260 pt the body gives the card 202 pt, enough for the 96 pt label column, the 76 pt field and
+/// its unit. Below this the fields would clip; a workspace that wants less panel folds it to the
+/// strip instead. The list and the card keep the panel's width and scroll inside it either way
+/// (U157).
+pub const MIN_PANEL_WIDTH: u32 = 260;
 
 /// The widest an unfolded side panel may be drawn, in points.
 ///
@@ -1489,7 +1491,8 @@ fn assistant_ui(
             .changed();
         let askable = settings.assistant.endpoint_problem().is_none() && !settings.assistant.endpoint.trim().is_empty();
         let button = ui.add_enabled(askable, egui::Button::new(Message::AssistantModelsList.text(lang)));
-        let button = button.on_hover_text(Message::AssistantModelsListHint.text(lang));
+        let hint = if askable { Message::AssistantModelsListHint } else { Message::RefusalAssistantEndpoint };
+        let button = crate::icons::hinted(button, hint.text(lang), askable);
         if button.clicked() {
             listed = true;
         }
@@ -1893,15 +1896,42 @@ fn viewport_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
 fn shortcuts_ui(ui: &mut Ui, lang: Lang) -> bool {
     ui.heading(Message::SectionShortcuts.text(lang));
     ui.label(egui::RichText::new(Message::ShortcutsHint.text(lang)).small().color(theme::text_dim(ui)));
-    egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-        egui::Grid::new("settings_shortcuts").num_columns(2).striped(true).show(ui, |ui| {
-            for (key, action) in shortcut_table(lang) {
-                ui.label(egui::RichText::new(key).strong());
-                ui.label(action);
-                ui.end_row();
-            }
+    let id = ui.make_persistent_id("settings_shortcuts_search");
+    let mut query = ui.data(|data| data.get_temp::<String>(id)).unwrap_or_default();
+    if !query.trim().is_empty() && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        query.clear();
+    }
+    ui.add(
+        egui::TextEdit::singleline(&mut query)
+            .hint_text(Message::ShortcutsSearch.text(lang))
+            .desired_width(f32::INFINITY),
+    );
+    ui.data_mut(|data| data.insert_temp(id, query.clone()));
+    let needle = query.trim().to_lowercase();
+    let rows: Vec<(String, String)> = shortcut_table(lang)
+        .into_iter()
+        .filter(|(key, action)| {
+            needle.is_empty() || key.to_lowercase().contains(&needle) || action.to_lowercase().contains(&needle)
+        })
+        .collect();
+    ui.label(
+        egui::RichText::new(Message::ShortcutsCount.with(lang, [rows.len().to_string()]))
+            .small()
+            .color(theme::text_dim(ui)),
+    );
+    if rows.is_empty() {
+        ui.label(egui::RichText::new(Message::ShortcutsNoMatch.text(lang)).color(theme::text_dim(ui)));
+    } else {
+        egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+            egui::Grid::new("settings_shortcuts").num_columns(2).striped(true).show(ui, |ui| {
+                for (key, action) in rows {
+                    ui.label(egui::RichText::new(key).strong());
+                    ui.label(action);
+                    ui.end_row();
+                }
+            });
         });
-    });
+    }
     false
 }
 
@@ -2021,7 +2051,7 @@ mod tests {
                 )]),
             },
             panels: PanelsSettings {
-                width: 240,
+                width: crate::settings::MIN_PANEL_WIDTH,
                 scene: PanelState { visible: false, expanded: true },
                 inspector: PanelState { visible: true, expanded: false },
             },
@@ -2495,11 +2525,11 @@ mod tests {
         // window can draw is clamped to the pair the edges of a 640 pt window still fit.
         let mut settings = Settings::default();
         assert_eq!(settings.panels.width, DEFAULT_PANEL_WIDTH, "a fresh workspace opens at the card's width");
-        settings.panels.width = 240;
+        settings.panels.width = MIN_PANEL_WIDTH;
         let json = settings.to_json().expect("serialise");
         let read = Settings::from_json(&json).expect("parse");
         assert_eq!(read, settings, "the workspace file keeps the one width");
-        assert_eq!(read.panels.width, 240);
+        assert_eq!(read.panels.width, MIN_PANEL_WIDTH);
 
         let wide = Settings::from_json(r#"{"version":1,"panels":{"width":5000}}"#).expect("parse");
         assert_eq!(wide.panels.width, MAX_PANEL_WIDTH, "a hand-edited width stops at the widest the pair may be");
