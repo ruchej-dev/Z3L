@@ -100,22 +100,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    sub-rectangle; a two-variant sweep writes two PNGs, a contact sheet and JSON; bad variant
    parameter refused by name; no document writes; cargo xtask ci is green.
   `files: app/src/cli/render.rs,crates/final/src/lib.rs,crates/final/src/job.rs,crates/final/src/image.rs,app/src/cli.rs`
-- `[ ]` **U193** Command help carries unit-explicit examples, and a dry-run catches placement-versus-length unit mistakes before a black camera
-  Why: During the kitchen session `node.placement.set` took millimetres while
-   `camera.aim.set`/`light.aim.set` targets and `Length` fields took micrometres; placing a
-   camera at (2300,4300,1550) as micrometres produced a black frame, and light sizes were off
-   by 1000. The schemas say the units but the trap is easy in JSON recipes.
-  Shape: Add `z3l command <id> --example` (and `z3l commands --examples`) printing a valid
-   minimal parameters object with unit names and a sentence, plus a `--dry-run` echo of each
-   parsed parameter expanded with units; where a command accepts degrees or millimetres vs
-   micrometres, report it in the echo and reject a value outside the physical bound with both
-   names. Consider normalising Placement to millimetres or clearly suffixing every field;
-   preserve compatibility and document the rule in the guide.
-  Done: Tests: examples for node.placement.set, camera.aim.set, light.params.set and
-   panel.edge_profile.set parse and dispatch on the sample scene; a misplaced-by-1000
-   camera/light value is reported by dry-run/echo with a unit sentence; existing command
-   schemas unchanged where possible; cargo xtask ci is green.
-  `files: state-contract/src/cli/read.rs,app/src/cli.rs,app/src/cli/recipe.rs,crates/engine/src/commands.rs,crates/engine/src/guide.rs,crates/model/src/placement.rs`
 - `[ ]` **U194** The workshop render-material library can be edited and previewed headlessly with a backup, and a scene recipe can carry an override
   Why: During the kitchen look tests, changing finish/roughness/coat/fibre settings required
    the material window or hand-editing `~/.config/z3l/library.json`; the satin finish was tried
@@ -151,6 +135,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/plan.rs,crates/import/src/k3,crates/model/src/naming.rs,app/src/document.rs`
 
 ## Done
+
+- `[x]` **U193** Command help carries unit-explicit examples, and a dry-run catches placement-versus-length unit mistakes before a black camera
+  Why: During the kitchen session `node.placement.set` took millimetres while
+   `camera.aim.set`/`light.aim.set` targets and `Length` fields took micrometres; placing a
+   camera at (2300,4300,1550) as micrometres produced a black frame, and light sizes were off
+   by 1000. The schemas say the units but the trap is easy in JSON recipes.
+  Shape: Add `z3l command <id> --example` (and `z3l commands --examples`) printing a valid
+   minimal parameters object with unit names and a sentence, plus a `--dry-run` echo of each
+   parsed parameter expanded with units; where a command accepts degrees or millimetres vs
+   micrometres, report it in the echo and reject a value outside the physical bound with both
+   names. Consider normalising Placement to millimetres or clearly suffixing every field;
+   preserve compatibility and document the rule in the guide.
+  Done: Tests: examples for node.placement.set, camera.aim.set, light.params.set and
+   panel.edge_profile.set parse and dispatch on the sample scene; a misplaced-by-1000
+   camera/light value is reported by dry-run/echo with a unit sentence; existing command
+   schemas unchanged where possible; cargo xtask ci is green.
+  `files: app/src/cli.rs,app/src/cli/commands.rs,app/src/cli/recipe.rs,crates/engine/src/commands.rs,crates/engine/src/guide.rs,crates/engine/src/param_echo.rs,crates/engine/src/lib.rs,crates/model/src/placement.rs,crates/model/src/lib.rs,crates/engine/src/parts.rs,crates/ui/src/placement_card.rs` — `d347197`
 
 - `[x]` **Y17** the card edits a node's decor mapping beside the slot its material sits in
   Why: Y15 landed the field, the command and the frame's composition, and nothing draws a field

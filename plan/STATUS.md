@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=1fe1899 updated=2026-12-17
+STATE: milestone=M7 phase=T task=- state=idle base=d347197 updated=2026-12-17
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -54,8 +54,7 @@ merge (P34, ADR 0285).
 
 ## Next
 
-Nothing is scheduled: U192 is the next application task: render crops and a batch/sweep mode for
-look iteration.
+Nothing is scheduled: 5 open tasks wait in `## Next`.
 
 ## Index
 
