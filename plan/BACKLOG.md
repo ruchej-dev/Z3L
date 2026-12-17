@@ -49,6 +49,29 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Now
 
 ## Bugs
+- `[ ]` **X163** Material window: the schema-5 upgrade blocks the start, the standard-material list does not scroll, and the layout is poor
+  Why: Owner report, 2026-12-18: after U197 the material window is still unusable in practice.
+   Starting with the owner's existing ~/.config/z3l/library.json (schema 5) shows the raw
+   sentence 'declares schema 5; this build reads 6. Upgrade it explicitly...' instead of a
+   clear in-window migration; the standard material list cannot be scrolled at all, so most of
+   the 54 standard records are unreachable; and the layout of the window is poor. The U197
+   pre-flight audit covered the new controls but missed these existing-list/layout failures and
+   the owner-facing upgrade experience.
+  Shape: Fix the material window after a fresh pre-flight ui-design audit written before the
+   first edit: (1) the schema-5 library is met by a clear upgrade flow in the window or start,
+   not a raw refusal sentence stranded in the status bar; keep the explicit-upgrade rule of ADR
+   0306 unless the owner decides otherwise; (2) the library/folder list is one properly bounded
+   scroll area that reaches every standard, workspace and external record and remembers its
+   position, while the editor fields have their own independent scroll; (3) rework the window
+   layout with measured widths and heights: preview, Save/Reset and fields fit the minimum
+   width and height, long names and folders do not overlap, and the hierarchy of libraries,
+   folders and records is readable; add headless tests for scrolling to the last standard
+   record, selecting it, the upgrade offer visibility, and the fit at minimum size.
+  Done: Tests: all standard records can be scrolled into view and selected in a headless egui
+   frame; the schema-5 workspace shows a clear upgrade action and loads schema 6 after it; the
+   window fits its minimum size with the longest record name and folder; both pre-flight and
+   post-flight ui-design audits are in the task note; cargo xtask ci is green.
+  `files: crates/ui/src/material_window.rs,crates/materials/src/wire.rs,crates/materials/src/store.rs,app/src/main.rs,crates/text/src/messages.rs`
 
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
