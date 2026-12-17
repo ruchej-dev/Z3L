@@ -173,6 +173,10 @@ struct Uniform {
     // x: the lens radius in millimetres; y: the distance it focuses at; z: one when this view has a
     // lens at all, which an orthographic view never does (Y5).
     lens: vec4<f32>,
+    // xy: the cropped window's top-left corner in the full frame; zw: its width and height.
+    window: vec4<f32>,
+    // xy: the full frame's width and height in pixels; zw unused.
+    frame: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> camera: Uniform;
@@ -1640,8 +1644,12 @@ fn area_light(
 fn camera_ray(sample_position: vec2<f32>, lens_sample: vec2<f32>) -> Ray {
     let width = camera.view.z;
     let height = camera.view.w;
-    let x = clamp(sample_position.x / width * 2.0 - 1.0, -16.0, 16.0);
-    let y = clamp(1.0 - sample_position.y / height * 2.0, -16.0, 16.0);
+    // The sample is in the cropped window's own pixels; the camera's normalised coordinates are the
+    // full frame's, so a cropped ray is the ray the full render takes at that pixel.
+    let full_x = camera.window.x + sample_position.x / width * camera.window.z;
+    let full_y = camera.window.y + sample_position.y / height * camera.window.w;
+    let x = clamp(full_x / camera.frame.x * 2.0 - 1.0, -16.0, 16.0);
+    let y = clamp(1.0 - full_y / camera.frame.y * 2.0, -16.0, 16.0);
     let half_height = camera.view.x;
     let aspect = camera.view.y;
     if (camera.eye.w > 0.5) {
@@ -1754,7 +1762,20 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let sample = camera.counts.z;
-    let pixel_seed = hash(pixel * 0x9e3779b9u ^ (sample + 1u) * 0x85ebca6bu);
+    // The sampler's seed is the pixel's place in the full frame, not in the cropped window, so a
+    // cropped render takes the same samples as the full render at the same pixels.
+    let full_col = u32(clamp(
+        floor(camera.window.x + (f32(id.x) + 0.5) / camera.view.z * camera.window.z),
+        0.0,
+        camera.frame.x - 1.0,
+    ));
+    let full_row = u32(clamp(
+        floor(camera.window.y + (f32(camera.strip.x + id.y) + 0.5) / camera.view.w * camera.window.w),
+        0.0,
+        camera.frame.y - 1.0,
+    ));
+    let full_pixel = full_row * u32(camera.frame.x) + full_col;
+    let pixel_seed = hash(full_pixel * 0x9e3779b9u ^ (sample + 1u) * 0x85ebca6bu);
     let jitter = sample_pair(0u, sample, pixel_seed) - vec2<f32>(0.5);
     // The lens of one sample is the sampler's second pair, which is the eye's own: the pixel's jitter
     // and the point on the lens are the two draws a person notices first, so they keep the

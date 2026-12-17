@@ -108,6 +108,37 @@ impl Image {
         self.radiance.get(index).copied()
     }
 
+    /// The rectangle `(x, y)` of `width` by `height` pixels, copied out as another image.
+    ///
+    /// A crop is a picture of the same light, not a new estimate: the radiance is copied unchanged,
+    /// so the finished image can be cropped after the filter has run without touching a pixel.
+    pub fn crop(&self, x: u32, y: u32, width: u32, height: u32) -> Result<Self, FinalError> {
+        let right = x.checked_add(width);
+        let bottom = y.checked_add(height);
+        if width == 0
+            || height == 0
+            || right.is_none_or(|right| right > self.width)
+            || bottom.is_none_or(|bottom| bottom > self.height)
+        {
+            return Err(FinalError::CropOutsideImage {
+                x,
+                y,
+                width,
+                height,
+                image_width: self.width,
+                image_height: self.height,
+            });
+        }
+        let mut radiance = Vec::with_capacity((width as usize).saturating_mul(height as usize));
+        for row in y..y + height {
+            for column in x..x + width {
+                let index = (row as usize).saturating_mul(self.width as usize).saturating_add(column as usize);
+                radiance.push(self.radiance.get(index).copied().unwrap_or([0.0; 3]));
+            }
+        }
+        Ok(Self { width, height, radiance })
+    }
+
     /// Every pixel as eight-bit RGBA, row-major from the top.
     ///
     /// Alpha is opaque: a final image is a picture, and a transparent catalogue page is a later
@@ -235,6 +266,143 @@ fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     writer.write_all(bytes)?;
     writer.flush()?;
     writer.get_ref().sync_all()
+}
+
+/// Writes display-ready RGBA pixels to `path` as one PNG, through the same atomic rename as `save`.
+pub fn save_rgba8(width: u32, height: u32, pixels: &[u8], path: &Path) -> Result<(), FinalError> {
+    let bytes = encode_rgba8(width, height, pixels)?;
+    write_atomic(path, &bytes)
+}
+
+/// One variant on a contact sheet: its rendered image and the exposure it is shown at.
+#[derive(Clone, Copy)]
+pub struct ContactCell<'a> {
+    /// The rendered picture in linear radiance.
+    pub image: &'a Image,
+    /// The exposure stops applied before the filmic curve.
+    pub exposure: f32,
+}
+
+/// The background colour of one empty part of a contact-sheet cell, as eight-bit RGBA.
+const CONTACT_BACKGROUND: [u8; 4] = [24, 24, 28, 255];
+
+/// One contact-sheet cell of `cell_width` by `cell_height` pixels: `image` fitted inside it, centred,
+/// and tone-mapped at `exposure`.
+///
+/// The fit preserves the picture's aspect ratio and never stretches it; a picture whose shape leaves
+/// a strip of the cell empty shows the dark sheet behind it. The scaling is nearest-neighbour on
+/// purpose: a contact sheet is an index of variants, not a second render, and the full image is
+/// beside it.
+pub fn fit_cell(image: &Image, exposure: f32, cell_width: u32, cell_height: u32) -> Result<Vec<u8>, FinalError> {
+    if cell_width == 0 || cell_height == 0 || image.width == 0 || image.height == 0 {
+        return Err(FinalError::ImageSize { width: cell_width, height: cell_height });
+    }
+    let cell_pixels = (cell_width as usize)
+        .checked_mul(cell_height as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or(FinalError::ImageSize { width: cell_width, height: cell_height })?;
+    let mut cell = CONTACT_BACKGROUND.repeat((cell_width as usize).saturating_mul(cell_height as usize));
+    let source = image.to_rgba8(exposure);
+    // A small margin keeps a board's edge from touching the cell's own border.
+    let margin = if cell_width > 8 && cell_height > 8 { 4u32 } else { 0 };
+    let available_width = cell_width.saturating_sub(margin.saturating_mul(2)).max(1);
+    let available_height = cell_height.saturating_sub(margin.saturating_mul(2)).max(1);
+    let scale = (f64::from(available_width) / f64::from(image.width))
+        .min(f64::from(available_height) / f64::from(image.height));
+    let draw_width = ((f64::from(image.width) * scale).floor() as u32).clamp(1, available_width);
+    let draw_height = ((f64::from(image.height) * scale).floor() as u32).clamp(1, available_height);
+    let left = margin + (available_width - draw_width) / 2;
+    let top = margin + (available_height - draw_height) / 2;
+    for dy in 0..draw_height {
+        let sy = ((u64::from(dy) * u64::from(image.height)) / u64::from(draw_height)) as u32;
+        for dx in 0..draw_width {
+            let sx = ((u64::from(dx) * u64::from(image.width)) / u64::from(draw_width)) as u32;
+            let source_index =
+                (sy as usize).saturating_mul(image.width as usize).saturating_add(sx as usize).saturating_mul(4);
+            let target_index = ((top + dy) as usize)
+                .saturating_mul(cell_width as usize)
+                .saturating_add((left + dx) as usize)
+                .saturating_mul(4);
+            if let (Some(source_pixel), Some(target_pixel)) =
+                (source.get(source_index..source_index + 4), cell.get_mut(target_index..target_index + 4))
+            {
+                target_pixel.copy_from_slice(source_pixel);
+            }
+        }
+    }
+    if cell.len() != cell_pixels {
+        return Err(FinalError::ImageSize { width: cell_width, height: cell_height });
+    }
+    Ok(cell)
+}
+
+/// Composes already-fitted RGBA cells into one grid, row-major, `columns` cells wide.
+///
+/// Every cell must hold exactly `cell_width * cell_height * 4` bytes. The sheet has no extra border
+/// of its own: the grid is exactly the cells' own size.
+pub fn compose_cells(
+    cells: &[Vec<u8>],
+    columns: u32,
+    cell_width: u32,
+    cell_height: u32,
+) -> Result<(u32, u32, Vec<u8>), FinalError> {
+    if cells.is_empty() || columns == 0 || cell_width == 0 || cell_height == 0 {
+        return Err(FinalError::Image {
+            reason: "a contact sheet needs at least one cell, a column and a positive cell size".to_owned(),
+        });
+    }
+    let cell_bytes = (cell_width as usize)
+        .checked_mul(cell_height as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or(FinalError::ImageSize { width: cell_width, height: cell_height })?;
+    if cells.iter().any(|cell| cell.len() != cell_bytes) {
+        return Err(FinalError::Image {
+            reason: format!("a contact-sheet cell is not {cell_width} by {cell_height} pixels"),
+        });
+    }
+    let rows = (cells.len() as u32).div_ceil(columns);
+    let width = columns.checked_mul(cell_width).ok_or(FinalError::ImageSize { width: columns, height: rows })?;
+    let height = rows.checked_mul(cell_height).ok_or(FinalError::ImageSize { width, height: rows })?;
+    let sheet_bytes = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or(FinalError::ImageSize { width, height })?;
+    if u64::from(width) * u64::from(height) > crate::MAX_PIXELS {
+        return Err(FinalError::TooManyPixels { pixels: u64::from(width) * u64::from(height), max: crate::MAX_PIXELS });
+    }
+    let mut sheet = vec![0u8; sheet_bytes];
+    for (index, cell) in cells.iter().enumerate() {
+        let column = index as u32 % columns;
+        let row = index as u32 / columns;
+        for y in 0..cell_height {
+            let source = (y as usize).saturating_mul(cell_width as usize).saturating_mul(4);
+            let target = ((row * cell_height + y) as usize)
+                .saturating_mul(width as usize)
+                .saturating_add((column * cell_width) as usize)
+                .saturating_mul(4);
+            let length = (cell_width as usize).saturating_mul(4);
+            if let (Some(from), Some(to)) = (cell.get(source..source + length), sheet.get_mut(target..target + length))
+            {
+                to.copy_from_slice(from);
+            }
+        }
+    }
+    Ok((width, height, sheet))
+}
+
+/// Composes `cells` into a contact sheet of `columns` cells, each `cell_width` by `cell_height`
+/// pixels, tone-mapping each picture at its own exposure.
+pub fn contact_sheet(
+    cells: &[ContactCell<'_>],
+    columns: u32,
+    cell_width: u32,
+    cell_height: u32,
+) -> Result<(u32, u32, Vec<u8>), FinalError> {
+    let mut fitted = Vec::with_capacity(cells.len());
+    for cell in cells {
+        fitted.push(fit_cell(cell.image, cell.exposure, cell_width, cell_height)?);
+    }
+    compose_cells(&fitted, columns, cell_width, cell_height)
 }
 
 #[cfg(test)]
@@ -407,5 +575,37 @@ mod tests {
             .filter(|name| name.ends_with(".part"))
             .collect();
         assert!(leftovers.is_empty(), "a failed write left {leftovers:?}");
+    }
+
+    #[test]
+    fn a_crop_copies_the_radiance_and_refuses_a_rectangle_outside() {
+        let picture = image();
+        let cropped = picture.crop(1, 0, 1, 2).expect("the right column crops");
+        assert_eq!((cropped.width(), cropped.height()), (1, 2));
+        assert_eq!(cropped.radiance_at(0, 0), Some([0.18, 0.18, 0.18]));
+        assert_eq!(cropped.radiance_at(0, 1), Some([40.0, 4.0, 0.4]));
+        let outside = picture.crop(1, 0, 2, 2).expect_err("the crop leaves the image");
+        assert!(matches!(outside, FinalError::CropOutsideImage { .. }), "{outside}");
+    }
+
+    #[test]
+    fn a_contact_sheet_is_a_grid_of_toned_cells_and_refuses_a_bad_shape() {
+        let picture = image();
+        let sheet = contact_sheet(
+            &[ContactCell { image: &picture, exposure: 1.0 }, ContactCell { image: &picture, exposure: 4.0 }],
+            2,
+            8,
+            8,
+        )
+        .expect("a two-cell sheet");
+        assert_eq!((sheet.0, sheet.1), (16, 8));
+        assert_eq!(sheet.2.len(), 16 * 8 * 4);
+        assert_ne!(sheet.2, vec![0; 16 * 8 * 4], "the cells carry pixels");
+        // The same picture at a brighter exposure is a brighter cell.
+        let dim = fit_cell(&picture, 1.0, 8, 8).expect("one cell");
+        let bright = fit_cell(&picture, 4.0, 8, 8).expect("one cell");
+        assert_ne!(dim, bright, "the cell's own exposure is applied");
+        assert!(compose_cells(&[], 2, 8, 8).is_err(), "an empty sheet is refused");
+        assert!(compose_cells(&[vec![0; 4]], 2, 8, 8).is_err(), "a short cell is refused");
     }
 }

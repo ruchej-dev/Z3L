@@ -250,6 +250,10 @@ pub(crate) struct Uniform {
     /// `x` the lens radius in millimetres, `y` the distance the lens focuses at, `z` one when the view
     /// is a perspective one that can have a lens, `w` unused (Y5).
     pub(crate) lens: [f32; 4],
+    /// `xy` the cropped window's top-left corner in the full frame, `zw` its width and height.
+    pub(crate) window: [f32; 4],
+    /// `xy` the full frame's width and height in pixels, `zw` unused.
+    pub(crate) frame: [f32; 4],
 }
 
 /// What one checkpoint's average pass is told: the band it reads and the picture it fills.
@@ -371,9 +375,12 @@ pub(crate) fn uniform(
     if !finite(eye) || !finite(right) || !finite(up) || !finite(forward) {
         return Err(refuse("the camera's basis is not finite"));
     }
-    let Some(aspect) = crate::view::aspect(request.width(), request.height()) else {
-        return Err(FinalError::ImageSize { width: request.width(), height: request.height() });
+    let full_width = request.frame_width();
+    let full_height = request.frame_height();
+    let Some(aspect) = crate::view::aspect(full_width, full_height) else {
+        return Err(FinalError::ImageSize { width: full_width, height: full_height });
     };
+    let window = request.window();
     let (orthographic, half_height) = match camera.projection() {
         Projection::Perspective { fov_y } => {
             if !fov_y.is_finite() || fov_y <= 0.0 {
@@ -491,6 +498,8 @@ pub(crate) fn uniform(
             },
             0.0,
         ],
+        window: [window.x as f32, window.y as f32, window.width as f32, window.height as f32],
+        frame: [full_width as f32, full_height as f32, 0.0, 0.0],
     })
 }
 

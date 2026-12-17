@@ -80,7 +80,7 @@ const MIN_CHECKPOINTS: u32 = 8;
 /// accumulators of the whole image are held for the run — they are read out of the neighbouring
 /// band's buffer.
 fn pad_rows() -> u32 {
-    2 << (crate::denoise::LEVELS.saturating_sub(1))
+    crate::denoise_pad_rows()
 }
 
 /// How a run's snapshots are sized: the block one snapshot pixel averages and the picture it makes.

@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A render can be cropped to a rectangle of the full frame (`z3l render --crop x,y,w,h`) or to the screen rectangle framing a node (`--region <node>`), with the same rays, tracer and exposure as the full render; `z3l render-batch` sweeps size, samples, studio, exposure and camera from repeated `--sweep key=v1,v2` flags or a JSON manifest, reading the scene once and writing numbered PNGs, a contact sheet and JSON metadata, with a bad parameter refused by name and a geometry failure naming the variant (U192).
+
 - Command help now carries unit-explicit examples: `z3l command <id> --example` prints a minimal parameter object with the units its fields carry named and a sentence, `z3l commands --examples` prints every example, and `z3l run --dry-run` echoes each parsed parameter with its unit and refuses a placement or length past the scene's 1 km bound with a sentence naming both millimetres and micrometres (U193).
 
 - A panel's and an object's card edits where the node places its material's picture: the tile width in millimetres, the offset on the node's own X and Y, a quarter turn and a clear row returning to the material record's numbers, beside the render material slot and only when the record names a picture (Y17, ADR 0252).

@@ -62,7 +62,11 @@ usage: z3l                 open the editor
                     [--price-max-age <days>]
        z3l render <scene.z3l> --out <path> [--size <w>x<h>] [--samples <n>] [--exposure <stops>]
                     [--studio <percent>] [--camera scene|fit] [--no-denoise]
-                    [--only <node>] [--hide <node>]...
+                    [--only <node>] [--hide <node>]... [--crop x,y,w,h | --region <node>]
+       z3l render-batch <scene.z3l> --out <dir> [--sweep <key>=<v1>,<v2>...]... [--manifest <json>]
+                    [--size <w>x<h>] [--samples <n>] [--exposure <stops>] [--studio <percent>]
+                    [--camera scene|fit] [--no-denoise] [--only <node>] [--hide <node>]...
+                    [--crop x,y,w,h | --region <node>]
        z3l viewport <scene.z3l> --out <path> [--size <w>x<h>]
        z3l guide           print the domain guide a caller reads before it builds
        z3l commands [--json] [--examples]
@@ -108,7 +112,28 @@ render draws the final image of a saved scene and writes it as a PNG, with no wi
                      and a board's own texture stays as sharp as the sample count allows
   --only <node>      draw only this node and its descendants, framed on its world bounds
   --hide <node>      omit this node and its descendants; may be repeated
+  --crop x,y,w,h     trace only this rectangle of the full frame and write it as the image: the
+                     rectangle is in pixels of --size from its top-left corner, and its width and
+                     height are the output's, so the picture matches the full render's pixels there
+  --region <node>    trace only the screen rectangle that frames this node's world bounds under the
+                     chosen camera, with the full frame at --size; the output is that rectangle
   The document is read and never written.
+
+render-batch renders several variants of one scene into numbered PNGs, a contact sheet and a JSON
+metadata file, with the scene read once and the frame evaluated once:
+  --out <dir>        the output folder: variant-001.png, variant-002.png, ...,
+                     contact-sheet.png and metadata.json
+  --sweep <key>=<v1>,<v2>,...
+                     repeat for each swept key; the variants are the cartesian product of the
+                     lists. Keys: size (w x h), samples, studio, exposure, camera (scene|fit).
+                     A bad key or value is refused by name before any image is traced.
+  --manifest <json>  a JSON manifest: either an array of variant override objects, or an object
+                     with optional `base`, `sweeps` and `variants` fields; an override names any
+                     of size, samples, studio, exposure, camera, no_denoise, only, hide, crop or
+                     region, and an unknown parameter is refused by name
+  The other flags are the same as `render` and set the base every variant starts from.
+  At most 64 variants are accepted; a geometry failure in any variant stops the batch with a
+  nonzero exit and a sentence naming the variant.
 
 viewport draws what the viewport shows of a saved scene and writes it as a PNG, with no window:
   --out <path>       where the PNG goes
@@ -251,6 +276,8 @@ pub enum Command {
     Export(ExportArgs),
     /// Draw the final image of a saved scene and exit.
     Render(RenderArgs),
+    /// Draw a swept batch of images, a contact sheet and metadata and exit.
+    RenderBatch(RenderBatchArgs),
     /// Draw the viewport picture of a saved scene and write it as one PNG (U180).
     Viewport(ViewportArgs),
     /// Print the domain guide a caller reads before it builds and exit.
@@ -438,6 +465,67 @@ pub struct RenderArgs {
     pub only: Option<Id>,
     /// Omit these nodes and their descendants (U179).
     pub hide: Vec<Id>,
+    /// Trace only this rectangle of the full frame (U192).
+    pub crop: Option<CropRect>,
+    /// Trace only the rectangle framing this node's world bounds (U192).
+    pub region: Option<Id>,
+}
+
+/// A rectangle of a full render frame, in pixels from its top-left corner (U192).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CropRect {
+    /// The first column.
+    pub x: u32,
+    /// The first row.
+    pub y: u32,
+    /// The width, which is also the output image's width.
+    pub width: u32,
+    /// The height, which is also the output image's height.
+    pub height: u32,
+}
+
+/// One swept key and its list of values, in the order the line wrote them (U192).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SweepSpec {
+    /// The key: size, samples, studio, exposure or camera.
+    pub key: String,
+    /// The values, each parsed by the key's own rule.
+    pub values: Vec<String>,
+}
+
+/// One `render-batch` request, already read from the line (U192).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RenderBatchArgs {
+    /// The saved scene to read.
+    pub scene: PathBuf,
+    /// The output folder.
+    pub out: PathBuf,
+    /// An optional JSON manifest of base values, sweeps or explicit variants.
+    pub manifest: Option<PathBuf>,
+    /// The repeated `--sweep key=v1,v2` lists.
+    pub sweeps: Vec<SweepSpec>,
+    /// The image width in pixels for the base variant.
+    pub width: u32,
+    /// The image height in pixels for the base variant.
+    pub height: u32,
+    /// The samples taken per pixel for the base variant.
+    pub samples: u32,
+    /// The exposure stops for the base variant.
+    pub exposure: f32,
+    /// The studio behind the scene for the base variant, in percent.
+    pub studio: f32,
+    /// Which camera the base variant is drawn from.
+    pub camera: CameraChoice,
+    /// Whether the base variant is left unfiltered.
+    pub no_denoise: bool,
+    /// Show only this node and its descendants for every variant.
+    pub only: Option<Id>,
+    /// Omit these nodes and their descendants for every variant.
+    pub hide: Vec<Id>,
+    /// Trace only this rectangle of the full frame for every variant.
+    pub crop: Option<CropRect>,
+    /// Trace only the rectangle framing this node for every variant.
+    pub region: Option<Id>,
 }
 
 /// One `viewport` request, already read from the line.
@@ -569,6 +657,7 @@ pub fn parse(args: &[String]) -> Result<Command, CliError> {
         Some("validate" | "eval") => validate_args(&args[1..]),
         Some("inspect") => inspect_args(&args[1..]),
         Some("render") => render_args(&args[1..]),
+        Some("render-batch") => render_batch_args(&args[1..]),
         Some("viewport") => viewport_args(&args[1..]),
         Some("catalogue") => catalogue_args(&args[1..]),
         Some(other) if other.starts_with("-psn_") => Ok(Command::Window),
@@ -651,6 +740,8 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
     let mut no_denoise = false;
     let mut only = None;
     let mut hide = Vec::new();
+    let mut crop = None;
+    let mut region = None;
     let mut words = args.iter();
     while let Some(word) = words.next() {
         match word.as_str() {
@@ -664,6 +755,8 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
             "--no-denoise" => no_denoise = true,
             "--only" => only = Some(node_id(value(&mut words, "--only")?)?),
             "--hide" => hide.push(node_id(value(&mut words, "--hide")?)?),
+            "--crop" => crop = Some(render::parse_crop(value(&mut words, "--crop")?)?),
+            "--region" => region = Some(node_id(value(&mut words, "--region")?)?),
             other if other.starts_with('-') => {
                 return Err(CliError::Usage(format!("`{other}` is not a render option; run `z3l render --help`")));
             }
@@ -676,6 +769,9 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
     let scene = scene
         .ok_or_else(|| CliError::Usage("render needs a scene: `z3l render <scene.z3l> --out <path>`".to_owned()))?;
     let out = out.ok_or_else(|| CliError::Usage("render needs `--out <path>` to know where to write".to_owned()))?;
+    if crop.is_some() && region.is_some() {
+        return Err(CliError::Usage("`--crop` and `--region` both name the frame; name one".to_owned()));
+    }
     Ok(Command::Render(RenderArgs {
         scene,
         out,
@@ -688,7 +784,110 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
         no_denoise,
         only,
         hide,
+        crop,
+        region,
     }))
+}
+
+/// Reads the words after `render-batch`: a scene, an output folder, sweeps and the same base flags
+/// a single render takes (U192).
+fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
+    let mut scene: Option<PathBuf> = None;
+    let mut out: Option<PathBuf> = None;
+    let mut manifest = None;
+    let mut sweeps: Vec<SweepSpec> = Vec::new();
+    let (mut width, mut height) = render::DEFAULT_SIZE;
+    let mut samples = render::DEFAULT_SAMPLES;
+    let mut exposure = 1.0f32;
+    let mut studio = 30.0f32;
+    let mut camera = CameraChoice::Scene;
+    let mut no_denoise = false;
+    let mut only = None;
+    let mut hide = Vec::new();
+    let mut crop = None;
+    let mut region = None;
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "-h" | "--help" => return Ok(Command::Help(USAGE)),
+            "--out" => out = Some(PathBuf::from(value(&mut words, "--out")?)),
+            "--manifest" => manifest = Some(PathBuf::from(value(&mut words, "--manifest")?)),
+            "--sweep" => {
+                let spec = sweep_spec(value(&mut words, "--sweep")?)?;
+                if sweeps.iter().any(|known| known.key == spec.key) {
+                    return Err(CliError::Usage(format!("`--sweep {}` is named twice; name it once", spec.key)));
+                }
+                sweeps.push(spec);
+            }
+            "--size" => (width, height) = render::parse_size(value(&mut words, "--size")?)?,
+            "--samples" => samples = count(value(&mut words, "--samples")?, "--samples")?,
+            "--exposure" => exposure = stops(value(&mut words, "--exposure")?)?,
+            "--studio" => studio = percent(value(&mut words, "--studio")?)?,
+            "--camera" => camera = CameraChoice::parse(value(&mut words, "--camera")?)?,
+            "--no-denoise" => no_denoise = true,
+            "--only" => only = Some(node_id(value(&mut words, "--only")?)?),
+            "--hide" => hide.push(node_id(value(&mut words, "--hide")?)?),
+            "--crop" => crop = Some(render::parse_crop(value(&mut words, "--crop")?)?),
+            "--region" => region = Some(node_id(value(&mut words, "--region")?)?),
+            other if other.starts_with('-') => {
+                return Err(CliError::Usage(format!(
+                    "`{other}` is not a render-batch option; run `z3l render-batch --help`"
+                )));
+            }
+            other if scene.is_some() => {
+                return Err(CliError::Usage(format!("render-batch reads one scene, so `{other}` has no place")));
+            }
+            other => scene = Some(PathBuf::from(other)),
+        }
+    }
+    let scene = scene.ok_or_else(|| {
+        CliError::Usage("render-batch needs a scene: `z3l render-batch <scene.z3l> --out <dir>`".to_owned())
+    })?;
+    let out = out.ok_or_else(|| CliError::Usage("render-batch needs `--out <dir>`".to_owned()))?;
+    if crop.is_some() && region.is_some() {
+        return Err(CliError::Usage("`--crop` and `--region` both name the frame; name one".to_owned()));
+    }
+    if manifest.is_none() && sweeps.is_empty() {
+        return Err(CliError::Usage(
+            "render-batch needs at least one `--sweep key=v1,v2` or a `--manifest` that names variants".to_owned(),
+        ));
+    }
+    Ok(Command::RenderBatch(RenderBatchArgs {
+        scene,
+        out,
+        manifest,
+        sweeps,
+        width,
+        height,
+        samples,
+        exposure,
+        studio,
+        camera,
+        no_denoise,
+        only,
+        hide,
+        crop,
+        region,
+    }))
+}
+
+/// Reads one `--sweep key=v1,v2` argument, checking the key and every value by name.
+fn sweep_spec(text: &str) -> Result<SweepSpec, CliError> {
+    let Some((key, values)) = text.split_once('=') else {
+        return Err(CliError::Usage(format!("`{text}` is not a sweep; write `key=v1,v2`")));
+    };
+    let key = key.trim();
+    if !render::SWEEP_KEYS.contains(&key) {
+        return Err(CliError::Usage(format!("sweep key `{key}` is not one of {}", render::SWEEP_KEYS.join(", "))));
+    }
+    let values: Vec<String> = values.split(',').map(|value| value.trim().to_owned()).collect();
+    if values.is_empty() || values.iter().any(String::is_empty) {
+        return Err(CliError::Usage(format!("`{text}` names no value; write `{key}=v1,v2`")));
+    }
+    for value in &values {
+        render::check_sweep_value(key, value)?;
+    }
+    Ok(SweepSpec { key: key.to_owned(), values })
 }
 
 /// Reads the words after `viewport`: one scene, `--out` and an optional picture size.
@@ -1283,6 +1482,10 @@ pub fn run(command: &Command) -> Option<i32> {
             Ok(lines) => print_stdout(&(lines.join("\n") + "\n")),
             Err(error) => fail(&error, EXIT_FAILED),
         }),
+        Command::RenderBatch(args) => Some(match render::perform_batch(args) {
+            Ok(lines) => print_stdout(&(lines.join("\n") + "\n")),
+            Err(error) => fail(&error, EXIT_FAILED),
+        }),
         Command::Viewport(args) => Some(match viewport::perform(args) {
             Ok(lines) => print_stdout(&(lines.join("\n") + "\n")),
             Err(error) => fail(&error, EXIT_FAILED),
@@ -1590,6 +1793,11 @@ mod tests {
             "materials [--library",
             "--only",
             "--hide",
+            "--crop",
+            "--region",
+            "--sweep",
+            "--manifest",
+            "render-batch",
             "tree|nodes|node|box|bounds|parts|diagnostics|niche|materials|render_materials",
             "scene info",
             "scene diff",
@@ -1837,6 +2045,8 @@ mod tests {
                 no_denoise: false,
                 only: None,
                 hide: Vec::new(),
+                crop: None,
+                region: None,
             })
         );
         let named = parse(&words(&[
@@ -1871,6 +2081,8 @@ mod tests {
                 no_denoise: true,
                 only: None,
                 hide: Vec::new(),
+                crop: None,
+                region: None,
             })
         );
         let narrowed =
@@ -1890,8 +2102,81 @@ mod tests {
                 no_denoise: false,
                 only: Some(Id::new(5).expect("an id")),
                 hide: vec![Id::new(7).expect("an id"), Id::new(8).expect("an id")],
+                crop: None,
+                region: None,
             })
         );
+    }
+
+    #[test]
+    fn a_render_reads_crop_and_region_and_render_batch_reads_sweeps_and_manifest() {
+        let cropped = parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--crop", "10,20,300,200"]))
+            .expect("a crop parses");
+        let Command::Render(args) = cropped else { panic!("the line names a render") };
+        assert_eq!(args.crop, Some(CropRect { x: 10, y: 20, width: 300, height: 200 }));
+        assert_eq!(args.region, None);
+        let regioned =
+            parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--region", "5"])).expect("a region parses");
+        let Command::Render(args) = regioned else { panic!("the line names a render") };
+        assert_eq!(args.region, Some(Id::new(5).expect("an id")));
+        assert_eq!(args.crop, None);
+        let both =
+            parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--crop", "1,2,30,40", "--region", "5"]))
+                .expect_err("crop and region name one frame");
+        assert!(both.to_string().contains("--crop") && both.to_string().contains("--region"), "{both}");
+
+        let batch = parse(&words(&[
+            "render-batch",
+            "scene.z3l",
+            "--out",
+            "shots",
+            "--samples",
+            "4",
+            "--sweep",
+            "samples=1,2",
+            "--sweep",
+            "camera=scene,fit",
+        ]))
+        .expect("a batch parses");
+        let Command::RenderBatch(args) = batch else { panic!("the line names a batch") };
+        assert_eq!(args.out, PathBuf::from("shots"));
+        assert_eq!(args.samples, 4, "the base flag still sets the default");
+        assert_eq!(args.sweeps.len(), 2);
+        assert_eq!(args.sweeps[0].key, "samples");
+        assert_eq!(args.sweeps[0].values, vec!["1".to_owned(), "2".to_owned()]);
+        assert_eq!(args.sweeps[1].values, vec!["scene".to_owned(), "fit".to_owned()]);
+        let manifest = parse(&words(&[
+            "render-batch",
+            "scene.z3l",
+            "--out",
+            "shots",
+            "--manifest",
+            "batch.json",
+            "--sweep",
+            "studio=10,30",
+        ]))
+        .expect("a manifest batch parses");
+        let Command::RenderBatch(args) = manifest else { panic!("the line names a batch") };
+        assert_eq!(args.manifest, Some(PathBuf::from("batch.json")));
+        assert_eq!(args.sweeps.len(), 1);
+
+        for (line, expected) in [
+            (vec!["render", "scene.z3l", "--out", "plate.png", "--crop", "1,2,3"], "x,y,w,h"),
+            (vec!["render", "scene.z3l", "--out", "plate.png", "--region", "zero"], "not a node id"),
+            (vec!["render-batch", "scene.z3l", "--out", "shots"], "at least one `--sweep"),
+            (vec!["render-batch", "scene.z3l", "--out", "shots", "--sweep", "blur=1,2"], "blur"),
+            (vec!["render-batch", "scene.z3l", "--out", "shots", "--sweep", "samples=many"], "samples=many"),
+            (
+                vec!["render-batch", "scene.z3l", "--out", "shots", "--sweep", "samples=1,2", "--sweep", "samples=4"],
+                "named twice",
+            ),
+            (vec!["render-batch", "scene.z3l", "--out", "shots", "--sweep", "size=320x240,wide"], "wide"),
+            (vec!["render-batch", "scene.z3l", "--out", "shots", "--sweep", "exposure=0,1"], "exposure=0"),
+            (vec!["render-batch", "scene.z3l", "--out", "shots", "--sweep", "camera=sideways"], "sideways"),
+        ] {
+            let error = parse(&words(&line)).expect_err("the line is refused by name");
+            assert!(error.to_string().contains(expected), "`{expected}` is missing from: {error}");
+        }
     }
 
     #[test]

@@ -55,7 +55,7 @@ pub mod view;
 pub use bvh::Bvh;
 pub use denoise::{Frame, Guide, Sample};
 pub use gpu::{Accumulation, Progress, Snapshot, Snapshots, Tracer, Watch};
-pub use image::{Image, encode_rgba8, save};
+pub use image::{ContactCell, Image, compose_cells, contact_sheet, encode_rgba8, fit_cell, save, save_rgba8};
 pub use job::{Input, RENDER_FINAL_ID, Settings, run};
 pub use ray::{Hit, Ray, Triangle};
 pub use soup::{Face, MAX_TRIANGLES, faces_of};
@@ -88,7 +88,47 @@ pub const MIN_SAMPLES: u32 = 1;
 /// enough for a print and short enough that its progress and its cancel still mean something.
 pub const MAX_SAMPLES: u32 = 4096;
 
-/// What a final render was asked for: an image size and a sample count.
+/// How many pixels beyond a cropped window the denoise filter reads.
+///
+/// A crop rendered with the filter on traces this many pixels of margin around the requested
+/// rectangle and crops the finished image back, so its pixels are the full render's own pixels and
+/// the filter sees the neighbours it would see in the full frame. Zero when the filter is off.
+pub fn denoise_pad_rows() -> u32 {
+    2 << (denoise::LEVELS.saturating_sub(1))
+}
+
+/// A rectangle of a full camera frame, in pixels from its top-left corner.
+///
+/// The rectangle is the window a render traces: `--crop x,y,w,h` names one by hand and `--region`
+/// derives one from a node's projected bounds. Its width and height are also the output image's
+/// size, so one pixel of the window is one pixel of the picture and a crop matches the full render
+/// over that sub-rectangle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Window {
+    /// The first column in the full frame.
+    pub x: u32,
+    /// The first row in the full frame.
+    pub y: u32,
+    /// The width of the window, which is the output image's width.
+    pub width: u32,
+    /// The height of the window, which is the output image's height.
+    pub height: u32,
+}
+
+impl Window {
+    /// The whole of a `width` by `height` frame.
+    pub fn whole(width: u32, height: u32) -> Self {
+        Self { x: 0, y: 0, width, height }
+    }
+
+    /// Whether this window lies inside a `frame_width` by `frame_height` frame.
+    pub fn fits(self, frame_width: u32, frame_height: u32) -> bool {
+        self.x.checked_add(self.width).is_some_and(|right| right <= frame_width)
+            && self.y.checked_add(self.height).is_some_and(|bottom| bottom <= frame_height)
+    }
+}
+
+/// What a final render was asked for: an image size, a sample count and the camera window.
 ///
 /// Every field is inside the range the crate can allocate, because the only constructor checks them;
 /// the tracer therefore never validates a size again and never allocates what a request asked for
@@ -98,6 +138,9 @@ pub struct Request {
     width: u32,
     height: u32,
     samples: u32,
+    frame_width: u32,
+    frame_height: u32,
+    window: Window,
 }
 
 impl Request {
@@ -106,25 +149,52 @@ impl Request {
     /// The sentence names the field and the limit, so a refusal can be shown as it is: a session that
     /// asked for a 40000-pixel side reads which bound it crossed, not "invalid parameters".
     pub fn new(width: u32, height: u32, samples: u32) -> Result<Self, FinalError> {
-        for side in [width, height] {
-            if side < MIN_SIDE {
-                return Err(FinalError::SideTooSmall { side, min: MIN_SIDE });
-            }
-            if side > MAX_SIDE {
-                return Err(FinalError::SideTooLarge { side, max: MAX_SIDE });
-            }
+        validate_size(width, height, samples)?;
+        Ok(Self {
+            width,
+            height,
+            samples,
+            frame_width: width,
+            frame_height: height,
+            window: Window::whole(width, height),
+        })
+    }
+
+    /// A request that traces `window` of a `frame_width` by `frame_height` camera frame.
+    ///
+    /// The output image has the window's size and one pixel of it is one pixel of the full frame;
+    /// the camera keeps the full frame's aspect ratio, so a cropped ray is the same ray the full
+    /// render takes at that pixel. The full frame and the window are both held to the same bounds
+    /// as any image, and the window must lie inside the frame.
+    pub fn windowed(frame_width: u32, frame_height: u32, window: Window, samples: u32) -> Result<Self, FinalError> {
+        validate_size(frame_width, frame_height, samples)?;
+        validate_size(window.width, window.height, samples)?;
+        if !window.fits(frame_width, frame_height) {
+            return Err(FinalError::WindowOutsideFrame {
+                x: window.x,
+                y: window.y,
+                width: window.width,
+                height: window.height,
+                frame_width,
+                frame_height,
+            });
         }
-        let pixels = u64::from(width) * u64::from(height);
-        if pixels > MAX_PIXELS {
-            return Err(FinalError::TooManyPixels { pixels, max: MAX_PIXELS });
-        }
-        if samples < MIN_SAMPLES {
-            return Err(FinalError::TooFewSamples { samples, min: MIN_SAMPLES });
-        }
-        if samples > MAX_SAMPLES {
-            return Err(FinalError::TooManySamples { samples, max: MAX_SAMPLES });
-        }
-        Ok(Self { width, height, samples })
+        Ok(Self { width: window.width, height: window.height, samples, frame_width, frame_height, window })
+    }
+
+    /// The full frame's width in pixels, which is the output width when no window is cropped.
+    pub fn frame_width(self) -> u32 {
+        self.frame_width
+    }
+
+    /// The full frame's height in pixels, which is the output height when no window is cropped.
+    pub fn frame_height(self) -> u32 {
+        self.frame_height
+    }
+
+    /// The rectangle of the full frame this request traces.
+    pub fn window(self) -> Window {
+        self.window
     }
 
     /// The image width in pixels.
@@ -146,6 +216,29 @@ impl Request {
     pub fn pixels(self) -> u64 {
         u64::from(self.width) * u64::from(self.height)
     }
+}
+
+/// Checks the side, pixel and sample bounds of one image.
+fn validate_size(width: u32, height: u32, samples: u32) -> Result<(), FinalError> {
+    for side in [width, height] {
+        if side < MIN_SIDE {
+            return Err(FinalError::SideTooSmall { side, min: MIN_SIDE });
+        }
+        if side > MAX_SIDE {
+            return Err(FinalError::SideTooLarge { side, max: MAX_SIDE });
+        }
+    }
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels > MAX_PIXELS {
+        return Err(FinalError::TooManyPixels { pixels, max: MAX_PIXELS });
+    }
+    if samples < MIN_SAMPLES {
+        return Err(FinalError::TooFewSamples { samples, min: MIN_SAMPLES });
+    }
+    if samples > MAX_SAMPLES {
+        return Err(FinalError::TooManySamples { samples, max: MAX_SAMPLES });
+    }
+    Ok(())
 }
 
 /// What the final render refuses.
@@ -194,6 +287,38 @@ pub enum FinalError {
         samples: u32,
         /// The most samples the crate accepts.
         max: u32,
+    },
+    /// A crop rectangle that does not lie inside the image it crops.
+    #[error("a {image_width} by {image_height} image has no {width} by {height} crop at {x},{y}")]
+    CropOutsideImage {
+        /// The crop's first column.
+        x: u32,
+        /// The crop's first row.
+        y: u32,
+        /// The crop's width.
+        width: u32,
+        /// The crop's height.
+        height: u32,
+        /// The source image's width.
+        image_width: u32,
+        /// The source image's height.
+        image_height: u32,
+    },
+    /// A camera window that does not lie inside the full frame.
+    #[error("a final render window of {width} by {height} at {x},{y} leaves the {frame_width} by {frame_height} frame")]
+    WindowOutsideFrame {
+        /// The window's first column.
+        x: u32,
+        /// The window's first row.
+        y: u32,
+        /// The window's width.
+        width: u32,
+        /// The window's height.
+        height: u32,
+        /// The full frame's width.
+        frame_width: u32,
+        /// The full frame's height.
+        frame_height: u32,
     },
     /// A frame with more triangles than one render accepts.
     #[error("a final render holds at most {max} triangles, and this frame has {count}")]
