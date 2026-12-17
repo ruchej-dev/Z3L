@@ -49,6 +49,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Now
 
 ## Bugs
+- `[ ]` **X162** an open product frame is transparent for picking and picked only by its edges, without its contents
+  Why: Owner report, 2026-12-18: clicking through an open product frame selects everything
+   inside. SceneFrame::pick falls back to the envelope volume for every state, so a click in
+   the empty space of the open piece returns the product and the shell highlights every part
+   below it; an open frame must be transparent for picking except for its edges, and picking
+   the frame itself must select it without its contents. A closed frame keeps picking as one
+   object with its parts.
+  Shape: An Open envelope leaves the volume pick and is hit only by its drawn lines (the base
+   and top outlines plus the corner verticals) within the line pick radius, the way a chain is;
+   closed envelopes keep the volume pick; band_hits skips the open envelope so a band over the
+   empty space takes only the parts; a picked open product is highlighted by its envelope in
+   the selection ink and not by expanding its descendants into the highlight list.
+  Done: Scene tests: an open frame is not hit inside its empty volume, it is hit on an outline
+   or corner line, a closed frame is still hit by volume inside, a band over the open frame
+   skips the envelope shape; the shell highlights only the envelope for an open product and the
+   parts for a closed one; an offscreen shot shows the picked open frame's dashed outline in
+   the selection ink; cargo xtask ci is green.
+  `files: crates/scene/src/lib.rs,crates/scene/src/ray.rs,crates/scene/src/band.rs,app/src/document.rs,docs/domain/products.md`
 
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
@@ -105,6 +123,22 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/plan.rs,crates/import/src/k3,crates/model/src/naming.rs,app/src/document.rs`
 
 ## Done
+
+- `[x]` **U196** the selection colour and outline width are workspace settings with a thinner default
+  Why: Owner report, 2026-12-18: the selection outline of a picked panel is too thick (2.25 pt)
+   and neither its width nor its colour can be changed. The stroke is a constant in
+   app/src/document.rs and the ink is the constant scene::SELECTION_LINE_COLOR, so every
+   workspace gets one thickness and one cyan.
+  Shape: A SelectionSettings section in the workspace settings (width in points with a default
+   of 1.5, and an optional RGB colour with the default cyan left as None); the Viewport page of
+   the Settings window draws a Selection group with the shared scrub for the width, the shared
+   colour well for the ink and a reset button; the frame carries the chosen ink so apply_picks
+   paints edges, chains and the face tint in it, the shell paints the outline and the rubber
+   band at the chosen width in it, and a change re-uploads the scene.
+  Done: Settings JSON round-trips the new section and sanitize clamps the width; the settled
+   shell paints a picked panel's outline at the chosen width and colour and the band follows;
+   an offscreen shot shows a custom thin red selection in both themes; cargo xtask ci is green.
+  `files: crates/ui/src/settings.rs,crates/scene/src/lib.rs,app/src/document.rs,app/src/main.rs,crates/text/src/messages.rs` — `433fc5f`
 
 - `[x]` **X161** a selected panel's edges take the selection ink and a screen-space outline, so a pick is visible
   Why: Owner report, 2026-12-17: selecting a panel shows almost nothing — its form edges keep
