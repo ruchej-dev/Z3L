@@ -74,16 +74,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   Done: cargo xtask docs lists the record, section 18 keeps the seed list, and
    plan/questions.md carries the four questions.
   `files: docs/domain/prototypes.md,docs/decisions/README.md`
-- `[ ]` **Q1** a node can say it is a compartment, what kind of prototype built it, and that it is frozen by hand
-  Why: The prototype work needs three facts the document cannot store today: which container is
-   a section, which prototype and card produced a node, so a command works while the library is
-   missing, and which released node the parent must no longer rewrite.
-  Shape: Three reserved node properties validated by type: compartment (a flag), prototype.kind
-   (case, fitout or assembly) and manual (a flag). A wrong type is readable error; a scene
-   opens without the library.
-  Done: A test round-trips a node carrying all three keys, a wrong type is a readable error,
-   and a missing prototype library changes nothing in the load.
-  `files: crates/model/src/properties.rs,crates/model/src/project/query.rs`
 - `[ ]` **Y17** the card edits a node's decor mapping beside the slot its material sits in
   Why: Y15 landed the field, the command and the frame's composition, and nothing draws a field
   for them: the capability is an `Api` row and the `[ui]` debt entry says why. Its place is
@@ -188,6 +178,17 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/plan.rs,crates/import/src/k3,crates/model/src/naming.rs,app/src/document.rs`
 
 ## Done
+
+- `[x]` **Q1** a node can say it is a compartment, what kind of prototype built it, and that it is frozen by hand
+  Why: The prototype work needs three facts the document cannot store today: which container is
+   a section, which prototype and card produced a node, so a command works while the library is
+   missing, and which released node the parent must no longer rewrite.
+  Shape: Three reserved node properties validated by type: compartment (a flag), prototype.kind
+   (case, fitout or assembly) and manual (a flag). A wrong type is readable error; a scene
+   opens without the library.
+  Done: A test round-trips a node carrying all three keys, a wrong type is a readable error,
+   and a missing prototype library changes nothing in the load.
+  `files: crates/model/src/properties.rs,crates/model/src/project/query.rs` — `948e303`
 
 - `[x]` **J33** Update visual-render-check and scene-clean-materialize: geometry failures, silent --only, units, false K3 names and texture direction
   Why: The existing skills did not warn that `z3l render` can exit zero while a panel is
