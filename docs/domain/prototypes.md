@@ -1,12 +1,9 @@
 # Prototypes
 
-Status: **discussion draft — not accepted, nothing implemented, no task filed.** This file records
-the design conversation of 2026-11-17 so the owner can approve or reject the mechanism as a whole.
-Where it says *proposed*, only the discussion said it; where it says *measured*, the code or a run
-showed it. The record of a decision comes after the owner answers §11, and then the relevant parts of
-this file move into an ADR (the next free number) and the specification below is trimmed to what was
-accepted. Rounds three to five record the owner's confirmations (§15–§17) and the interface word
-«Узел»; §18 lists the task seeds and the conditions that block filing them.
+Status: accepted in [ADR 0315](../decisions/0315-a-prototype-is-data-not-a-script.md); this file is
+the specification of the prototype mechanism. Sections 15–17 record the owner's confirmations of
+2026-11-17 and the interface word «Узел»; §11 names the four decisions still open (also in
+`plan/questions.md`) and §18 keeps the task seeds.
 
 Related decisions: [0028](../decisions/0028-the-assistant-is-a-client-of-the-command-registry.md),
 [0031](../decisions/0031-external-resources-keep-their-own-system-of-record.md),
@@ -27,7 +24,7 @@ Related decisions: [0028](../decisions/0028-the-assistant-is-a-client-of-the-com
 A furniture maker must be able to add a prototype, choose a type, get a piece with default sizes,
 open its card, change the numbers and see the piece rebuild — and author new prototypes without
 programming. k3 does this with a Python script per prototype; the owner rejected the script. This
-draft proposes what replaces it: **a prototype is data in three layers** — a construction, a
+specification defines what replaces it: **a prototype is data in three layers** — a construction, a
 parameter card and a small rule vocabulary — expanded into commands by the engine.
 
 ## 1. What a prototype is
@@ -261,43 +258,19 @@ stated in one place (an ADR or `docs/domain/`), with a test where the code can h
 
 ## 11. Open decisions for the owner
 
-1. **The authoring surface** — by example plus rules and tables (proposed), with the graph as an
-   optional view; or the graph as the primary editor.
-2. **Hand edits inside an instance** — a part may be detached from its prototype (proposed), refused
-   at rebuild, or overwritten with a report. Silent loss is not an option (`AGENTS.md` §4.4).
-3. **Part identity** — a prototype's parts carry stable role names (`side.left`, `shelf.row`,
-   `door.1`) and the rebuild matches by role; the matching rule and its failure behaviour are the
-   hardest piece and must be decided before the card.
-4. **Where the standards and the library live** — the open question in `plan/questions.md`, and
-   whether the class registry becomes a loaded resource (`furntypes.md` §9).
-5. **The word "script"** — ADR 0034 and `PROJECT.md` say product templates are user scripts, while
-   `AGENTS.md` §2 forbids a scripting runtime. The proposal is to amend the wording to "prototype",
-   meaning data in this file's shape. A real language would be a constitutional change with its own
-   ADR.
-6. **Absolute placements in a prototype** — proposed: forbidden; a prototype addresses anchors and
-   voids, never coordinates, so an instance can be moved and the prototype cannot contradict the
-   product frame.
-7. **The formula surface** — which functions beyond `+ − × ÷`, min/max, floor/ceil, and whether any
-   text entry is offered at all.
-8. **What the assistant may propose** — a standard value, a prototype version, both as a diff (proposed),
-   and who approves.
-9. **The word for the stored space** — «секция» / compartment while «ниша» keeps meaning the
-   measured void, or a rename of the void tool so one word carries the stored thing (§14.1).
-   **Confirmed: «секция» (§15).**
-10. **What a compartment stores** — a container with the identity placement and product-frame
-   children (proposed), or a frame written by the rebuild command so the children are
-   compartment-local (§14.3). **Confirmed: the section has a frame and its children are relative to
-   it (§15).**
-11. **The split rule** — the threshold's home (a standard, a prototype parameter, or both), the
-   naming of the children, and what happens to hand-placed parts when a branch disappears (§14.5).
-   **Partly resolved: an instance holds no hand-placed parts (§15); the threshold and the naming of
-   children remain.**
-12. **The case variants as data or code** — the slot and plane vocabulary is code; whether the
-   variants themselves ship as a `case` prototype in the library or stay built in (§14.6).
-   **Confirmed: built-in and user prototypes share one data format (§15).**
-13. **The load-bearing bottom and the plinth** — whether they are one slot or two, since the second
-   decides which plane the sides span (§14.6). **Confirmed: two slots, as the k3 card had them
-   (§15).**
+The owner answered the round's decisions in §15–§17, and ADR
+[0315](../decisions/0315-a-prototype-is-data-not-a-script.md) records what was settled. Four
+decisions are still open and sit in `plan/questions.md`:
+
+1. **Where the workshop standards and the prototype library live** — beside the workspace settings
+   as versioned JSON read on load, or behind a resource system.
+2. **The formula surface** — which functions beyond `+ − × ÷`, min/max and floor/ceil a derived
+   value may use (conditions and table lookups or not), and whether any text entry is offered at
+   all.
+3. **The split rule** — the threshold's home (a workshop standard, a prototype parameter, or both),
+   and whether the children are named `left`/`right` or `1..n`.
+4. **Whether a fit-out's minimum width may steer the split** — a check on the split only, or an
+   input to it.
 
 ## 12. A first implementation, in order (not tasks)
 
@@ -440,8 +413,8 @@ includes compartments, the plane skeleton and the variant slots.
 
 ## 15. Decisions confirmed by the owner (2026-11-17, third round)
 
-The owner answered §11 and corrected the model. The five answers below are decisions; the mechanism
-as a whole is still a draft.
+The owner answered §11 and corrected the model. The five answers below are decisions recorded in
+ADR [0315](../decisions/0315-a-prototype-is-data-not-a-script.md).
 
 1. **The word is «секция».** The niche keeps meaning the measured void (§14.1).
 2. **A section has a frame, and its children are relative to it.** A child placement is expressed in
@@ -476,8 +449,9 @@ as a whole is still a draft.
    planes from a row and not from a number in code; the *type* itself waits for the plane skeleton.
 
 Consequences settled later: dissolve keeps the section containers and takes a depth (§16); the card
-is one form with a selector that jumps to a section (§16). Still open: the split's threshold and
-child naming, and whether a fit-out's minimum width may steer the split.
+is one form with a selector that jumps to a section (§16). Still open (§11): the split's threshold
+and child naming, whether a fit-out's minimum width may steer the split, the formula surface and the
+standards' home.
 
 ## 16. Decisions confirmed by the owner (2026-11-17, fourth round)
 
@@ -592,12 +566,12 @@ what will stay alive before pressing the button. A context entry *Dissolve this 
 
 ## 18. Task seeds and what blocks filing (handoff)
 
-Written so a later session can file the work without reading the conversation again. The mechanism is
-**not yet accepted**: §11 still holds four open decisions — where the workshop standards live, the
-formula surface, the split's threshold and the naming of its children, and whether a fit-out's
-minimum width may steer the split. No task has been filed: the plan is a single-writer surface
-(`AGENTS.md` §1.4) and another session held it (`state=doing`), and the gate requires an ADR to cite,
-a declared id prefix, `files:` hints that exist and no duplicate id.
+Written so a later session can file the work without reading the conversation again. The mechanism
+is accepted in [ADR 0315](../decisions/0315-a-prototype-is-data-not-a-script.md); §11 still holds
+four open decisions — where the workshop standards live, the formula surface, the split's threshold
+and the naming of its children, and whether a fit-out's minimum width may steer the split — and they
+are in `plan/questions.md`. The seeds are filed under the `Q` phase: S6 (the reserved keys
+`compartment`, `prototype.kind` and `manual`) landed as Q1, and Q2 records the decision.
 
 ### 18.1 What readiness means
 
@@ -613,13 +587,15 @@ A task can be filed when all five hold:
 ### 18.2 Ready, blocked, or waiting for code
 
 - **Ready now** (no open decision): the convention glossary and the `Side` type; the headless command
-  channel (`commands --json`, `run --commands`, `query`); the reserved keys `compartment`, `prototype.kind` and `manual`.
+  channel (`commands --json`, `run --commands`, `query`); the reserved keys `compartment`,
+  `prototype.kind` and `manual` (landed as Q1).
 - **Blocked by a decision**: the workshop standards file (its home is in `plan/questions.md`), the
   prototype format (the formula surface), and the split (threshold, child naming, minimum width).
 - **Waiting for code**: drawer and door units wait for M8 — runners, hinges and their machining. A
   panels-only prototype (case, shelves, rod) can ship before it.
-- **Waiting for the record**: a task that cites the prototype ADR waits for the ADR, and the ADR
-  waits for §11.
+- **Waiting for the record**: the record is ADR
+  [0315](../decisions/0315-a-prototype-is-data-not-a-script.md); a seed whose shape depends on an open
+  decision (§11) waits for the owner's answer in `plan/questions.md`.
 
 ### 18.3 The seeds
 
@@ -647,11 +623,9 @@ A task can be filed when all five hold:
 
 1. `cargo xtask status`; wait for `state=idle` or take the task the state names.
 2. Read this file, §0–§18.
-3. Write the ADR (S1) and fold §15–§17 into the specification; move the four open decisions into
-   `plan/questions.md` through `cargo xtask file`.
-4. Decide the phase for these ids: the legend has no letter for prototypes. Either a new letter
-   (`cargo xtask task phase`, e.g. `Q` — prototypes and recipes) or a new milestone M11 in
-   `PROJECT.md` with its tasks under `M`. This is the owner's decision, and the tool refuses an
-   undeclared prefix.
-5. File S2–S6 first: they depend on no open decision and keep the work moving while §11 is answered.
-   S7 and everything above it waits for the formula surface and the standards' home.
+3. The ADR (S1) is [ADR 0315](../decisions/0315-a-prototype-is-data-not-a-script.md); §15–§17 are
+   folded into this specification and the four open decisions are in `plan/questions.md`.
+4. The phase is `Q` — prototypes and recipes; S6 landed as Q1 and the rest of the seeds are filed
+   there as their decision clears.
+5. S2–S6 were filed first, since they depend on no open decision; S7 and above wait for the
+   formula surface and the standards' home.
