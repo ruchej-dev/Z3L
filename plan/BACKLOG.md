@@ -65,15 +65,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    refused with the material named; the document carries the card reference, not the card.
   `files: crates/ui/src/settings.rs,app/src/settings_store.rs,crates/catalog`
 
-- `[ ]` **Q2** the prototype mechanism is recorded as a decision, and the four open questions are the owner's
-  Why: Sections 15 to 18 settle the three kinds, the section frame, the plane skeleton, the
-   dissolve targets and the card, and no task may cite a decision that does not exist. Four
-   questions are still open, so the record waits for the owner's answers.
-  Shape: An ADR from sections 15 to 18, the draft trimmed to what was accepted, and the four
-   open questions in plan/questions.md.
-  Done: cargo xtask docs lists the record, section 18 keeps the seed list, and
-   plan/questions.md carries the four questions.
-  `files: docs/domain/prototypes.md,docs/decisions/README.md`
 - `[ ]` **Y17** the card edits a node's decor mapping beside the slot its material sits in
   Why: Y15 landed the field, the command and the frame's composition, and nothing draws a field
   for them: the capability is an `Api` row and the `[ui]` debt entry says why. Its place is
@@ -178,6 +169,16 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/plan.rs,crates/import/src/k3,crates/model/src/naming.rs,app/src/document.rs`
 
 ## Done
+
+- `[x]` **Q2** the prototype mechanism is recorded as a decision, and the four open questions are the owner's
+  Why: Sections 15 to 18 settle the three kinds, the section frame, the plane skeleton, the
+   dissolve targets and the card, and no task may cite a decision that does not exist. Four
+   questions are still open, so the record waits for the owner's answers.
+  Shape: An ADR from sections 15 to 18, the draft trimmed to what was accepted, and the four
+   open questions in plan/questions.md.
+  Done: cargo xtask docs lists the record, section 18 keeps the seed list, and
+   plan/questions.md carries the four questions.
+  `files: docs/domain/prototypes.md,docs/decisions/README.md` — `a5397ce`
 
 - `[x]` **Q1** a node can say it is a compartment, what kind of prototype built it, and that it is frozen by hand
   Why: The prototype work needs three facts the document cannot store today: which container is
