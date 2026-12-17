@@ -29,6 +29,7 @@ pub(crate) mod container;
 pub(crate) mod element;
 pub mod end_treatment;
 pub(crate) mod face;
+mod name;
 pub(crate) mod plan;
 pub(crate) mod pool;
 pub(crate) mod scene;
@@ -585,14 +586,22 @@ mod tests {
         assert_eq!(plan.skipped().bands, 0, "every strip names the edge it covers");
         // A board keeps the name the element list states beside its blank, and the class the board's
         // own position code gives it. The list is in the shop's stored order rather than the scene's,
-        // so a name is proved here and a size is proved from the board's own blank.
+        // so a name is proved here and a size is proved from the board's own blank. I8: the 2116 by
+        // 1896 by 4 back sheet is called `Цоколь`, a narrow plinth strip, so the geometry names it
+        // and the file's word is kept as `source.name`.
+        assert_eq!(plan.corrected_names(), 1, "one wardrobe name contradicts its geometry");
         let mut names: Vec<&str> = panels.iter().filter_map(|node| node.name.as_deref()).collect();
         names.sort_unstable();
         assert_eq!(names.len(), 34, "every board but the one the list leaves unnamed");
-        for wanted in ["Цоколь", "Стенка накладная", "Полка жесткая", "Стойка правая", "Стойка левая", "Крышка"]
+        for wanted in ["Стенка накладная", "Полка жесткая", "Стойка правая", "Стойка левая", "Крышка"]
         {
             assert!(names.contains(&wanted), "the list names a {wanted}");
         }
+        let sheet = panels
+            .iter()
+            .find(|node| node.source_name() == Some("Цоколь"))
+            .expect("the back sheet keeps its source word as the alias");
+        assert_eq!(sheet.name.as_deref(), Some("Panel 2116 × 1896 × 4 mm"), "the geometry names the sheet");
         let overlay = panels
             .iter()
             .find(|node| {
@@ -675,6 +684,23 @@ mod tests {
             project.elements().iter().all(|element| element.size.is_none()),
             "a ragged size column claims no size to name or show"
         );
+        // I8: the file names many nodes falsely, and its first-level groups carry no name of their
+        // own, so the geometry names them: the worktops called `Карниз` and `Цоколь` become panels
+        // with the file's words kept as aliases, and no root is called `81_1` any more.
+        assert_eq!(plan.corrected_names(), 10, "the kitchen names the geometry alone can correct");
+        for name in ["Карниз", "Цоколь", "Задняя стенка", "Стол открытый угловой"]
+        {
+            assert!(
+                panels.iter().any(|panel| panel.source_name() == Some(name)
+                    && panel.name.as_deref().is_some_and(|derived| derived.starts_with("Panel "))),
+                "the geometry renames the false `{name}` and keeps it as the alias"
+            );
+        }
+        for root in plan.nodes().iter().filter(|node| node.parent.is_none()) {
+            let resolved = root.resolved_name("81_1");
+            assert!(resolved.starts_with("Group · "), "a first-level group summarizes its contents: {resolved}");
+            assert_ne!(resolved, "81_1", "no root wears the file's own name");
+        }
     }
 
     #[test]

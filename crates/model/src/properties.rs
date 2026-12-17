@@ -70,6 +70,14 @@ pub const SYSTEM_CUTAWAY: &str = "cutaway";
 /// file's own words are data, and the import never rewrites them).
 pub const K3_ELEMENTS: &str = "k3.elements";
 
+/// The name the source file gave a node whose geometry contradicted it, or which had no usable
+/// name of its own (I8).
+///
+/// It is recorded as text beside the geometry-derived name the node took, so the shop's own word
+/// is kept in the node card and the scene data while the node's identity says what the geometry
+/// is. The import writes it once and a person may edit or clear it.
+pub const SOURCE_NAME: &str = "source.name";
+
 /// The kind of prototype that built a node (`docs/domain/prototypes.md` §17.1).
 ///
 /// Stored in the reserved [`SYSTEM_PROTOTYPE_KIND`] key as one stable word, so the document names
@@ -433,6 +441,13 @@ pub(crate) fn validate_property_value(key: &str, value: &PropertyValue) -> Resul
                 message: "must be the file's element list as text".to_owned(),
             }),
         },
+        SOURCE_NAME => match value {
+            PropertyValue::Text { .. } => Ok(()),
+            _ => Err(PropertyError::Invalid {
+                key: key.to_owned(),
+                message: "must be the source's own name as text".to_owned(),
+            }),
+        },
         _ => Ok(()),
     }
 }
@@ -535,7 +550,7 @@ mod tests {
         assert!(flags.cutaway());
         flags.insert(SYSTEM_CUTAWAY, PropertyValue::bool(false)).expect("a cleared flag");
         assert!(!flags.cutaway());
-        // The import's own key is the one reserved key whose value *is* text.
+        // The import's two keys and a source alias are text, and nothing else.
         assert!(
             Properties::new().insert(K3_ELEMENTS, PropertyValue::text("Полка;264;270;16")).is_ok(),
             "the file's element list is kept as text"
@@ -543,6 +558,14 @@ mod tests {
         assert!(
             Properties::new().insert(K3_ELEMENTS, PropertyValue::integer(1)).is_err(),
             "and an integer is not the list"
+        );
+        assert!(
+            Properties::new().insert(SOURCE_NAME, PropertyValue::text("81_1")).is_ok(),
+            "the source's own name is kept as text"
+        );
+        assert!(
+            Properties::new().insert(SOURCE_NAME, PropertyValue::integer(1)).is_err(),
+            "and an integer is not a source name"
         );
         let mut properties = Properties::new();
         properties.insert(SYSTEM_COMPONENT, PropertyValue::bool(false)).expect("component flag");

@@ -254,6 +254,71 @@ pub fn container(container: &Container) -> String {
     }
 }
 
+/// Whether a name the source states reads as a machine tag rather than a name (I8).
+///
+/// A tag has no letter at all (`81_1`, `214`), or it is one of the placeholders an older import
+/// wrote (`Part 12`, `Group 3`, `Imported model`). A word the shop wrote — a part, a supplier, a
+/// brand, a size with a letter in it — is never machine-like and is left to the caller's geometry
+/// check.
+pub fn machine_like(name: &str) -> bool {
+    let text = name.trim();
+    if text.is_empty() {
+        return true;
+    }
+    if !text.chars().any(char::is_alphabetic) {
+        return true;
+    }
+    let numbered = |prefix: &str| {
+        text.strip_prefix(prefix)
+            .map(str::trim)
+            .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|character| character.is_ascii_digit()))
+    };
+    numbered("Part ") || numbered("Group ") || text == "Imported model"
+}
+
+/// The word spelling of one count of something, e.g. `1 panel` or `5 panels`.
+fn count_of(count: usize, one: &str, many: &str) -> Option<String> {
+    (count > 0).then(|| format!("{count} {}", if count == 1 { one } else { many }))
+}
+
+/// The counts of what a container holds, written as geometry words, or `None` when it is empty.
+fn contents(panels: usize, parts: usize, drillings: usize, guides: usize) -> Option<String> {
+    let mut words: Vec<String> = Vec::new();
+    for (count, one, many) in [
+        (panels, "panel", "panels"),
+        (parts, "part", "parts"),
+        (drillings, "drilling", "drillings"),
+        (guides, "guide", "guides"),
+    ] {
+        if let Some(text) = count_of(count, one, many) {
+            words.push(text);
+        }
+    }
+    (!words.is_empty()).then(|| words.join(", "))
+}
+
+/// The name a group takes from the geometry below it, when the source named it nothing usable (I8).
+///
+/// It summarizes what the group holds instead of copying the file's own name: `Group · 1 panel`,
+/// `Group · 12 panels, 90 parts`. An empty group is just `Group`.
+pub fn group(panels: usize, parts: usize, drillings: usize, guides: usize) -> String {
+    match contents(panels, parts, drillings, guides) {
+        Some(words) => format!("Group · {words}"),
+        None => "Group".to_owned(),
+    }
+}
+
+/// The name a product takes from the geometry below it, when its source name contradicts it (I8).
+///
+/// The word is `Product`, as [`container`] names a product, followed by the same counts [`group`]
+/// prints.
+pub fn product(panels: usize, parts: usize, drillings: usize, guides: usize) -> String {
+    match contents(panels, parts, drillings, guides) {
+        Some(words) => format!("Product · {words}"),
+        None => "Product".to_owned(),
+    }
+}
+
 /// The name `id` takes from what its geometry is, for the name-by-geometry command (U182).
 ///
 /// A panel is its nominal size and thickness, an object the shape its payload states with its
@@ -304,6 +369,22 @@ mod tests {
         assert_eq!(panel(size, mm(18)), "Panel 600 × 400 × 18 mm");
         assert_eq!(extruded(mm(600), mm(400), mm(18)), "Profile 600 × 400 × 18 mm");
         assert_eq!(guide([0.0; 3], [300.0, 400.0, 0.0]), "Profile 500 mm");
+    }
+
+    #[test]
+    fn a_machine_tag_is_not_a_name_and_a_group_summarizes_what_it_holds() {
+        for tag in ["81_1", "214", "Part 12", "Group 3", "Imported model", "  "] {
+            assert!(machine_like(tag), "`{tag}` is a machine tag");
+        }
+        for name in ["Полка", "фсГл", "Стол открытый угловой", "Hettich Rastex 15", "Изделие № 1"]
+        {
+            assert!(!machine_like(name), "`{name}` is a name");
+        }
+        assert_eq!(group(1, 0, 0, 0), "Group · 1 panel");
+        assert_eq!(group(12, 90, 2, 3), "Group · 12 panels, 90 parts, 2 drillings, 3 guides");
+        assert_eq!(group(0, 0, 0, 0), "Group");
+        assert_eq!(product(2, 1, 0, 0), "Product · 2 panels, 1 part");
+        assert_eq!(product(0, 0, 0, 0), "Product");
     }
 
     #[test]

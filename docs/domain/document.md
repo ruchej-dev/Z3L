@@ -87,14 +87,18 @@ A node that an import leaves unnamed takes a readable name from what its geometr
 appliance. `node.name.auto` applies the same naming to existing nodes by an explicit list, a name
 pattern (a substring, or a glob where `*` stands for any run) or the import's placeholders (`Part N`,
 `Group N`, `Imported model`), in one revision and one undo entry; a criterion that matches nothing
-is refused (U182).
+is refused (U182). A K3 stored name that is empty, machine-like or contradicted by the geometry is
+replaced by the geometry's name and the source string is recorded beside it in `source.name`; an
+unnamed first-level group summarizes what geometry it holds, and the import report counts the
+corrections (I8, `docs/domain/k3-file.md`).
 
 Every node carries a property bag: an ordered map from a dotted key to a typed value (`Bool`,
 `Integer`, `Length`, `Angle`, `Text`, `Choice`, `Reference`, `Class` or `Structured` JSON). Name,
 placement, pivot_local, panel size and material stay typed fields and are not duplicated in the bag.
 `component`, `class`, `prototype.id`, `prototype.version`, `prototype.parameters`, `cutaway`,
-`compartment`, `prototype.kind` and `manual` are reserved system keys; user properties live in
-their own namespaces. `cutaway` is a saved boolean flag on a
+`compartment`, `prototype.kind`, `manual`, `k3.elements` and `source.name` are reserved system keys;
+user properties live in their own namespaces. `source.name` is the text a K3 import records when the
+file's own name contradicted the geometry and the node took a geometry-derived name instead (I8). `cutaway` is a saved boolean flag on a
 wall panel, object or room group (U175): when true the frame leaves the node and its subtree out
 while the document's active authored camera stands on its outer side — the node's local `+Z`,
 beyond its own box — so a reopened scene keeps its cutaway while the session's hidden flag stays
