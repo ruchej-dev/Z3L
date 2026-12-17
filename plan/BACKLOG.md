@@ -106,6 +106,26 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **X160** material coat and decor settings reach the render and the preview alike
+  Why: Owner report, 2026-12-17: a material's coat edited in the material window shows in its
+   preview but not in the render. Measured: Library::compose(base, None) returns no coat even
+   when the base record carries one (O18 kept it out), while material_preview::scene_of reads
+   record.coat() directly, so a combined base+coat record — the record the window and materials
+   set --coat write — draws its coat in the preview and Coat::NONE in every frame. The same
+   audit found the preview drops the decor's fibre axis and default direction, and the window's
+   Editing drops a record's decor direction on any edit.
+  Shape: A base record's own coat is the coat of a base named alone, and a named finish still
+   supplies the coat over it; scene_build, engine resolution and diagnostics then agree with
+   the preview. The preview builds its decor with the record's fibre axis and default
+   direction, as scene_build already does. The window's Editing carries decor.direction()
+   through a round trip so an edit never erases it. Docs in nomenclature §7 say the same rule.
+  Done: Tests in materials and app: a combined record composed as a base alone yields its own
+   coat while a bare base still yields none, and a named finish overrides or supplies the coat;
+   a scene frame built from a combined record carries that coat (the regression test that fails
+   today); the preview scene's decor carries the record's fibre and direction; the window
+   round-trips a record with a decor direction; cargo xtask ci is green.
+  `files: crates/materials/src/library.rs,crates/ui/src/material_window.rs,app/src/material_preview.rs,app/src/scene_build.rs,docs/domain/nomenclature.md` — `fdf792a`
+
 - `[x]` **U194** The workshop render-material library can be edited and previewed headlessly with a backup, and a scene recipe can carry an override
   Why: During the kitchen look tests, changing finish/roughness/coat/fibre settings required
    the material window or hand-editing `~/.config/z3l/library.json`; the satin finish was tried
