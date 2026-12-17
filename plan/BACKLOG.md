@@ -186,23 +186,41 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    report counts corrected names; re-importing the kitchen shows readable identities; cargo
    xtask ci is green.
   `files: crates/import/src/plan.rs,crates/import/src/k3,crates/model/src/naming.rs,app/src/document.rs`
-- `[ ]` **J30** Add the agent skill render-photo-staging for lighting, camera, exposure and look iteration on a scene
-  Why: The kitchen session's photo-real result came from staging, light ratios, exposure/studio
-   balance, lens choice and contact-sheet comparison, not from the tracer; visual-render-check
-   diagnoses defects but no skill teaches how to set up and iterate a photographic scene and
-   finish a picture.
-  Shape: Write `.pi/skills/render-photo-staging/SKILL.md` (frontmatter, under 200 lines) plus
-   references for lighting rigs, camera/lens/framing, exposure/studio, material/finish look and
-   contact-sheet iteration: start from a scene copy, inspect the scene, stage practical lights
-   and window/sun, choose camera and lens, render small variants with a batch/crop command when
-   U192 exists or the existing render flags, judge noise/denoise at high samples, and save
-   scene + PNG with the exact settings. Name the existing commands and lifecycle; link
-   visual-render-check for diagnosis and call the skill in AGENTS router.
-  Done: The skill frontmatter passes `cargo xtask skills`; every path/command named exists; the
-   router in AGENTS names it; a dry walkthrough on the kitchen copy reproduces the final
-   camera, light, exposure and output path.
-  `files: .pi/skills,AGENTS.md`
-- `[ ]` **J31** Add the agent skill headless-recipe-workflow for safe and fast z3l run recipes, units and verification
+
+## Done
+
+- `[x]` **J33** Update visual-render-check and scene-clean-materialize: geometry failures, silent --only, units, false K3 names and texture direction
+  Why: The existing skills did not warn that `z3l render` can exit zero while a panel is
+   missing, that `--only` can hide the failure, that errors need stdout+stderr, that K3 names
+   can be false, or that `node.placement.set` uses millimetres while aims/Lengths use
+   micrometres; the kitchen audit found all of these the hard way.
+  Shape: Revise both SKILL.md files (under 200 lines): visual-render-check adds
+   exit-code/stdout/stderr checks, fail-loud validation before trusting a PNG, crop/high-sample
+   checks and never using `--only` as the sole verification; scene-clean-materialize adds
+   units, geometry-vs-name lookup, K3 false-name check, texture direction/fibre axis and K3 end
+   treatment notes and links to the new photo/recipe/geometry skills as appropriate. Keep all
+   path and command references valid.
+  Done: Both skills pass `cargo xtask skills`; the router and links are consistent; tests/docs
+   gates remain green.
+  `files: .pi/skills/visual-render-check/SKILL.md,.pi/skills/scene-clean-materialize/SKILL.md,AGENTS.md` — `5d6ce76`
+
+- `[x]` **J32** Add the agent skill panel-geometry-feature for kernel-backed panel features, area checks and cache/undo/UI wiring
+  Why: N38 showed the cost of not knowing the kernel envelope up front: concave spandrel
+   profiles, adjacent/contour rings and overlapping cuts failed only at render time; dozens of
+   failed compile/render cycles were spent before the safe convex-cutter envelope was measured.
+   No skill collects the panel-feature pipeline and the kernel's boolean limits.
+  Shape: Write `.pi/skills/panel-geometry-feature/SKILL.md` (under 200 lines) with the feature
+   pipeline (`model` record/validation → project command/undo → param/cutter plan → mesh cache
+   inputs → engine command/validation → UI card → docs/ADR/tests) and a kernel section: test a
+   real `TruckKernel` body and volume early, prefer convex/overshot tools, avoid coplanar faces
+   and overlapping adjacent cuts, expect contour/ring limits, and validate loaded files.
+   Include the one-compile-before-propagation rule, normal-width tests and decor/cache checks;
+   reference design-operation/place-capability/ui-design.
+  Done: The skill passes `cargo xtask skills`, every named path/command exists, the router
+   names it, and the checklist covers the failures measured in N38.
+  `files: .pi/skills,AGENTS.md` — `2fec093`
+
+- `[x]` **J31** Add the agent skill headless-recipe-workflow for safe and fast z3l run recipes, units and verification
   Why: The kitchen session spent many turns on temporary scripts and unit mistakes: recipes
    must use `$ref`, per-command units differ (Placement millimetres vs Length micrometres),
    dry-run checks parameters but not geometry, and stdout/stderr both carry errors. No skill
@@ -217,38 +235,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   Done: The skill passes `cargo xtask skills`; paths and commands exist; the router names it;
    its units checklist matches the actual command schemas and a test recipe on the kitchen copy
    validates.
-  `files: .pi/skills,AGENTS.md`
-- `[ ]` **J32** Add the agent skill panel-geometry-feature for kernel-backed panel features, area checks and cache/undo/UI wiring
-  Why: N38 showed the cost of not knowing the kernel envelope up front: concave spandrel
-   profiles, adjacent/contour rings and overlapping cuts failed only at render time; dozens of
-   failed compile/render cycles were spent before the safe convex-cutter envelope was measured.
-   No skill collects the panel-feature pipeline and the kernel's boolean limits.
-  Shape: Write `.pi/skills/panel-geometry-feature/SKILL.md` (under 200 lines) with the feature
-   pipeline (`model` record/validation → project command/undo → param/cutter plan → mesh cache
-   inputs → engine command/validation → UI card → docs/ADR/tests) and a kernel section: test a
-   real `TruckKernel` body and volume early, prefer convex/overshot tools, avoid coplanar faces
-   and overlapping adjacent cuts, expect contour/ring limits, and validate loaded files.
-   Include the one-compile-before-propagation rule, normal-width tests and decor/cache checks;
-   reference design-operation/place-capability/ui-design.
-  Done: The skill passes `cargo xtask skills`, every named path/command exists, the router
-   names it, and the checklist covers the failures measured in N38.
-  `files: .pi/skills,AGENTS.md`
-- `[ ]` **J33** Update visual-render-check and scene-clean-materialize: geometry failures, silent --only, units, false K3 names and texture direction
-  Why: The existing skills did not warn that `z3l render` can exit zero while a panel is
-   missing, that `--only` can hide the failure, that errors need stdout+stderr, that K3 names
-   can be false, or that `node.placement.set` uses millimetres while aims/Lengths use
-   micrometres; the kitchen audit found all of these the hard way.
-  Shape: Revise both SKILL.md files (under 200 lines): visual-render-check adds
-   exit-code/stdout/stderr checks, fail-loud validation before trusting a PNG, crop/high-sample
-   checks and never using `--only` as the sole verification; scene-clean-materialize adds
-   units, geometry-vs-name lookup, K3 false-name check, texture direction/fibre axis and K3 end
-   treatment notes and links to the new photo/recipe/geometry skills as appropriate. Keep all
-   path and command references valid.
-  Done: Both skills pass `cargo xtask skills`; the router and links are consistent; tests/docs
-   gates remain green.
-  `files: .pi/skills/visual-render-check/SKILL.md,.pi/skills/scene-clean-materialize/SKILL.md,AGENTS.md`
+  `files: .pi/skills,AGENTS.md` — `73d8e9b`
 
-## Done
+- `[x]` **J30** Add the agent skill render-photo-staging for lighting, camera, exposure and look iteration on a scene
+  Why: The kitchen session's photo-real result came from staging, light ratios, exposure/studio
+   balance, lens choice and contact-sheet comparison, not from the tracer; visual-render-check
+   diagnoses defects but no skill teaches how to set up and iterate a photographic scene and
+   finish a picture.
+  Shape: Write `.pi/skills/render-photo-staging/SKILL.md` (frontmatter, under 200 lines) plus
+   references for lighting rigs, camera/lens/framing, exposure/studio, material/finish look and
+   contact-sheet iteration: start from a scene copy, inspect the scene, stage practical lights
+   and window/sun, choose camera and lens, render small variants with a batch/crop command when
+   U192 exists or the existing render flags, judge noise/denoise at high samples, and save
+   scene + PNG with the exact settings. Name the existing commands and lifecycle; link
+   visual-render-check for diagnosis and call the skill in AGENTS router.
+  Done: The skill frontmatter passes `cargo xtask skills`; every path/command named exists; the
+   router in AGENTS names it; a dry walkthrough on the kitchen copy reproduces the final
+   camera, light, exposure and output path.
+  `files: .pi/skills,AGENTS.md` — `1beee3c`
 
 - `[x]` **U191** Scene queries are script-friendly: one node in full, JSONL and field selection, bounds/group filters and scene info/diff
   Why: During the kitchen audit I had to extract scene.json with a temporary Python script,
