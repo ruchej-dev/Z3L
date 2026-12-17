@@ -106,6 +106,28 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **U197** Material window: Save and Reset, editable standard records, collapsible type folders, decor chips and preview orbit/zoom/reset
+  Why: Owner report, 2026-12-18: editing EGGER H1277 ST9 Light Oak auto-saved after 0.4 s with
+   no way back; the standard library is read-only; the library list is a flat run of records;
+   the small chip of a decor record is white and never follows the draft; the 3D preview
+   picture is static. The owner asked for Save and Reset, editable standard records with reset
+   to the standard value, collapsible libraries with type folders (metal, wood, ...), a
+   decor-aware chip, and orbit/zoom/reset on the 3D preview.
+  Shape: Material records gain an optional group (schema 6, explicit upgrade from 2..5) and the
+   standard library files each record into Metal, Glass, Wood, Plastic, Laminate, Paint,
+   Wallpaper, Ceiling and Lacquer; the window groups each library into collapsible folders and
+   each library folds too. Editing is explicit: Save writes the draft, Reset discards it; a
+   standard record is editable by saving a workspace override under the standard id, Reset
+   removes the override and returns the embedded record, and the list marks a modified standard
+   record and draws its chip from the decor picture (and the draft while it is open). The
+   preview carries view state (orbit drag, wheel zoom, Reset view) and re-traces when the view
+   settles; the shell caches small decor thumbnails for the list.
+  Done: Tests: standard override round-trips through Catalog and resets to the embedded record;
+   Save/Reset window acts in a headless egui frame; folder groups fold and filter; a decor
+   record's chip uses its picture and follows the open draft; the preview camera orbits, zooms
+   and resets; cargo xtask ci is green.
+  `files: crates/materials/src/material.rs,crates/materials/src/wire.rs,crates/materials/src/catalog.rs,crates/materials/src/standard.rs,crates/materials/assets/standard/library.json,crates/ui/src/material_window.rs,crates/text/src/messages.rs,app/src/main.rs,app/src/material_preview.rs` — `39fd8b3`
+
 - `[x]` **X162** an open product frame is transparent for picking and picked only by its edges, without its contents
   Why: Owner report, 2026-12-18: clicking through an open product frame selects everything
    inside. SceneFrame::pick falls back to the envelope volume for every state, so a click in
