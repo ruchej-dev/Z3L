@@ -86,22 +86,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **U194** The workshop render-material library can be edited and previewed headlessly with a backup, and a scene recipe can carry an override
-  Why: During the kitchen look tests, changing finish/roughness/coat/fibre settings required
-   the material window or hand-editing `~/.config/z3l/library.json`; the satin finish was tried
-   blindly across all wood panels and washed the wood. There is no headless `materials
-   set/preview` or scene-local material override.
-  Shape: Add `z3l materials set <id> --roughness ... --coat ... --finish ... --fibre-axis ...`
-   with validation, dry-run, atomic backup of library.json and a clear readback, and `z3l
-   materials preview <id> --out ...` using the material preview tracer; optionally add a
-   `node.material.override` or recipe-local material record so a look can be reproduced without
-   editing the workshop library. Never write an external/read-only library; name the file in
-   errors.
-  Done: Tests: a scratch workspace library changes one field, keeps a byte-for-byte backup and
-   a second apply round-trips; an external/read-only or out-of-range value is refused by name;
-   preview PNG is produced; recipe override reaches the frame without changing the workshop
-   file; cargo xtask ci is green.
-  `files: app/src/cli.rs,crates/materials/src/store.rs,crates/materials/src/material.rs,crates/ui/src/material_window.rs,app/src/material_preview.rs,crates/materials/src/library.rs`
 - `[ ]` **I8** K3 import does not treat a false stored name as the node's identity: it names from geometry and keeps the source name as a recorded alias
   Why: Owner, 2026-12-16: K3 itself had a bug where stored names were false and the kitchen may
    contain such names (groups called `81_1`, a countertop whose card looked like a generic
@@ -121,6 +105,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/plan.rs,crates/import/src/k3,crates/model/src/naming.rs,app/src/document.rs`
 
 ## Done
+
+- `[x]` **U194** The workshop render-material library can be edited and previewed headlessly with a backup, and a scene recipe can carry an override
+  Why: During the kitchen look tests, changing finish/roughness/coat/fibre settings required
+   the material window or hand-editing `~/.config/z3l/library.json`; the satin finish was tried
+   blindly across all wood panels and washed the wood. There is no headless `materials
+   set/preview` or scene-local material override.
+  Shape: Add `z3l materials set <id> --roughness ... --coat ... --finish ... --fibre-axis ...`
+   with validation, dry-run, atomic backup of library.json and a clear readback, and `z3l
+   materials preview <id> --out ...` using the material preview tracer; optionally add a
+   `node.material.override` or recipe-local material record so a look can be reproduced without
+   editing the workshop library. Never write an external/read-only library; name the file in
+   errors.
+  Done: Tests: a scratch workspace library changes one field, keeps a byte-for-byte backup and
+   a second apply round-trips; an external/read-only or out-of-range value is refused by name;
+   preview PNG is produced; recipe override reaches the frame without changing the workshop
+   file; cargo xtask ci is green.
+  `files: app/src/cli.rs,crates/materials/src/store.rs,crates/materials/src/material.rs,crates/ui/src/material_window.rs,app/src/material_preview.rs,crates/materials/src/library.rs` — `3df6f64`
 
 - `[x]` **U192** Render crops and a batch/sweep mode make look iteration fast: crop a region and render a contact sheet of variants
   Why: During the kitchen session every look test rendered a whole 800x600 image from a
