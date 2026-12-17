@@ -38,6 +38,21 @@ pub const SYSTEM_PROTOTYPE_ID: &str = "prototype.id";
 pub const SYSTEM_PROTOTYPE_VERSION: &str = "prototype.version";
 /// The nested prototype parameter record, as a script wrote it.
 pub const SYSTEM_PROTOTYPE_PARAMETERS: &str = "prototype.parameters";
+/// Whether a container is a compartment — a section of a case (Q1).
+///
+/// A boolean, absent or false for an ordinary container. The prototype work needs the fact stored
+/// on the document so a tree badge and a command read a section as a section.
+pub const SYSTEM_COMPARTMENT: &str = "compartment";
+/// The kind of prototype that built a node: `case`, `fitout` or `assembly` (Q1).
+///
+/// One stable word as text, stored on the instance so a command, a tree badge and a card group read
+/// what built the node while the prototype library holding the recipe is missing.
+pub const SYSTEM_PROTOTYPE_KIND: &str = "prototype.kind";
+/// Whether a node is frozen by hand, so the parent's rebuild skips it (Q1).
+///
+/// A boolean, absent or false for an ordinary node: when true the parent must no longer rewrite
+/// the released node, and a mismatch is a diagnostic rather than a silent edit.
+pub const SYSTEM_MANUAL: &str = "manual";
 /// A wall's saved cutaway flag (U175).
 ///
 /// A boolean, absent or false for an ordinary node: when true the frame leaves the node and its
@@ -54,6 +69,45 @@ pub const SYSTEM_CUTAWAY: &str = "cutaway";
 /// with the import is what makes a scene traceable back to the file it came from (K11, ADR 0096: a
 /// file's own words are data, and the import never rewrites them).
 pub const K3_ELEMENTS: &str = "k3.elements";
+
+/// The kind of prototype that built a node (`docs/domain/prototypes.md` §17.1).
+///
+/// Stored in the reserved [`SYSTEM_PROTOTYPE_KIND`] key as one stable word, so the document names
+/// the role of the instance without the prototype library that holds its recipe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PrototypeKind {
+    /// Builds the case, its named planes, its sections and its front layout.
+    Case,
+    /// Fills one section: shelves, a rod, a row of drawers, a basket.
+    Fitout,
+    /// A reusable sub-assembly: a drawer, a door, a basket, a set of legs.
+    Assembly,
+}
+
+impl PrototypeKind {
+    /// Every kind, in the documented order.
+    pub const ALL: [Self; 3] = [Self::Case, Self::Fitout, Self::Assembly];
+
+    /// The stable key stored in the `prototype.kind` property.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Case => "case",
+            Self::Fitout => "fitout",
+            Self::Assembly => "assembly",
+        }
+    }
+
+    /// Parses the stable key; `None` for any other text.
+    pub fn parse(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.key() == key)
+    }
+}
+
+impl std::fmt::Display for PrototypeKind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.key())
+    }
+}
 
 /// A typed property value attached to a node.
 ///
@@ -264,6 +318,29 @@ impl Properties {
         matches!(self.0.get(SYSTEM_CUTAWAY), Some(PropertyValue::Bool { value: true }))
     }
 
+    /// Whether the container is marked as a compartment — a section of a case (Q1).
+    ///
+    /// It reads the reserved [`SYSTEM_COMPARTMENT`] boolean; an absent flag is `false`.
+    pub fn compartment(&self) -> bool {
+        matches!(self.0.get(SYSTEM_COMPARTMENT), Some(PropertyValue::Bool { value: true }))
+    }
+
+    /// Whether the node is frozen by hand (Q1).
+    ///
+    /// It reads the reserved [`SYSTEM_MANUAL`] boolean; an absent flag is `false`.
+    pub fn manual(&self) -> bool {
+        matches!(self.0.get(SYSTEM_MANUAL), Some(PropertyValue::Bool { value: true }))
+    }
+
+    /// The kind of prototype that built the node, read from the reserved [`SYSTEM_PROTOTYPE_KIND`]
+    /// key (Q1); `None` when the key is absent.
+    pub fn prototype_kind(&self) -> Option<PrototypeKind> {
+        match self.0.get(SYSTEM_PROTOTYPE_KIND) {
+            Some(PropertyValue::Text { value }) => PrototypeKind::parse(value),
+            _ => None,
+        }
+    }
+
     /// The stored entries in key order.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &PropertyValue)> {
         self.0.iter().map(|(key, value)| (key.as_str(), value))
@@ -307,9 +384,16 @@ pub enum PropertyError {
 /// Validates a property value against the reserved system keys.
 pub(crate) fn validate_property_value(key: &str, value: &PropertyValue) -> Result<(), PropertyError> {
     match key {
-        SYSTEM_COMPONENT | SYSTEM_CUTAWAY => match value {
+        SYSTEM_COMPONENT | SYSTEM_CUTAWAY | SYSTEM_COMPARTMENT | SYSTEM_MANUAL => match value {
             PropertyValue::Bool { .. } => Ok(()),
             _ => Err(PropertyError::Invalid { key: key.to_owned(), message: "must be a boolean".to_owned() }),
+        },
+        SYSTEM_PROTOTYPE_KIND => match value {
+            PropertyValue::Text { value } if PrototypeKind::parse(value).is_some() => Ok(()),
+            _ => Err(PropertyError::Invalid {
+                key: key.to_owned(),
+                message: "must be one of case, fitout or assembly".to_owned(),
+            }),
         },
         SYSTEM_CLASS => match value {
             PropertyValue::Class { .. } => Ok(()),
@@ -416,13 +500,35 @@ mod tests {
         for key in [
             SYSTEM_COMPONENT,
             SYSTEM_CUTAWAY,
+            SYSTEM_COMPARTMENT,
+            SYSTEM_MANUAL,
             SYSTEM_CLASS,
             SYSTEM_PROTOTYPE_ID,
+            SYSTEM_PROTOTYPE_KIND,
             SYSTEM_PROTOTYPE_VERSION,
             SYSTEM_PROTOTYPE_PARAMETERS,
         ] {
             assert!(Properties::new().insert(key, PropertyValue::text("wrong")).is_err(), "{key} accepted text");
         }
+        // `prototype.kind` is the second reserved key whose value is text, and only three words fit.
+        for kind in PrototypeKind::ALL {
+            let mut properties = Properties::new();
+            properties.insert(SYSTEM_PROTOTYPE_KIND, PropertyValue::text(kind.key())).expect("a prototype kind");
+            assert_eq!(properties.prototype_kind(), Some(kind));
+        }
+        assert!(
+            Properties::new().insert(SYSTEM_PROTOTYPE_KIND, PropertyValue::text("drawer")).is_err(),
+            "a word outside the three kinds is refused"
+        );
+        let wrong = Properties::new().insert(SYSTEM_PROTOTYPE_KIND, PropertyValue::integer(1)).expect_err("an integer");
+        assert!(wrong.to_string().contains("prototype.kind"), "the refusal names the key: {wrong}");
+        let wrong = Properties::new().insert(SYSTEM_MANUAL, PropertyValue::text("yes")).expect_err("text");
+        assert!(wrong.to_string().contains("must be a boolean"), "the refusal names the kind: {wrong}");
+        let mut flags = Properties::new();
+        assert!(!flags.compartment() && !flags.manual(), "absent flags are false");
+        flags.insert(SYSTEM_COMPARTMENT, PropertyValue::bool(true)).expect("a compartment flag");
+        flags.insert(SYSTEM_MANUAL, PropertyValue::bool(true)).expect("a manual flag");
+        assert!(flags.compartment() && flags.manual());
         let mut flags = Properties::new();
         assert!(!flags.cutaway(), "an absent cutaway flag is false");
         flags.insert(SYSTEM_CUTAWAY, PropertyValue::bool(true)).expect("a cutaway flag");
