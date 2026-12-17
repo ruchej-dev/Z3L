@@ -662,6 +662,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- An open product frame is transparent for picking: a click in its empty space selects nothing, only its drawn edges pick the frame — and picking it then shows the frame alone, without highlighting the parts inside; a closed frame still picks as one object with everything inside it (X162, ADR 0316).
+
 - A selected panel's form edges light up in the selection colour and are drawn over its surface, so picking a panel is visible instead of a near-invisible tint (X161).
 
 - A material's coat edited in the material window now reaches the render like the preview: a base

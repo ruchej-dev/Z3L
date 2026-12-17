@@ -23,7 +23,7 @@
 
 use geom::{DVec2, DVec3};
 
-use crate::{Camera, FaceShading, SceneFrame};
+use crate::{Camera, FaceShading, ProductEnvelopeState, SceneFrame};
 
 /// One view's rectangle in normalized device coordinates: the band a selection drag drew.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -115,6 +115,12 @@ impl SceneFrame {
             push(&mut hits, polyline.id, &shape, band);
         }
         for envelope in &self.product_envelopes {
+            // An open frame is transparent for picking (X162, ADR 0316): a band over its empty space
+            // takes the parts inside it, never the frame itself. A closed piece is one object and
+            // its box is still a shape a band can take whole.
+            if envelope.state == ProductEnvelopeState::Open {
+                continue;
+            }
             let shape = silhouette(camera, aspect, envelope_corners(envelope).into_iter());
             push(&mut hits, envelope.id, &shape, band);
         }
@@ -457,6 +463,31 @@ mod tests {
             vec![(id(6), BandCoverage::Inside)],
             "the envelope is covered as a box"
         );
+    }
+
+    #[test]
+    fn an_open_envelope_is_transparent_for_a_band_too() {
+        // X162: the frame is transparent for picking, so a band over the open piece takes the parts
+        // inside and never the frame; a closed piece stays a shape the band can take whole.
+        let camera = Camera::default();
+        let open = ProductEnvelope::rectangular(
+            id(8),
+            DVec3::new(400.0, 300.0, 500.0),
+            DMat4::IDENTITY,
+            ProductEnvelopeState::Open,
+        );
+        let corners: Vec<DVec2> =
+            envelope_corners(&open).into_iter().filter_map(|corner| camera.project_ndc(corner, ASPECT)).collect();
+        let around_box = around(&corners, 0.01);
+        let mut frame = SceneFrame::default();
+        frame.push_product_envelope(open);
+        let panel = square(9, DVec3::new(100.0, 100.0, 0.0), 100.0);
+        let panel_outline = outline(camera, &panel);
+        frame.push(panel);
+        let hits = frame.band_hits(camera, ASPECT, around_box);
+        assert!(!hits.iter().any(|(shape, _)| *shape == id(8)), "the open envelope is not a shape: {hits:?}");
+        assert!(hits.iter().any(|(shape, _)| *shape == id(9)), "the part inside is still a shape: {hits:?}");
+        assert!(frame.band_hits(camera, ASPECT, around(&panel_outline, 0.01)).iter().any(|(shape, _)| *shape == id(9)));
     }
 
     #[test]

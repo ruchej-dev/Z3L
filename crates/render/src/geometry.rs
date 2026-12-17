@@ -273,11 +273,14 @@ fn push_product_envelope_vertices(
     inactive: [f32; 4],
     vertices: &mut Vec<MeshVertex>,
 ) -> Result<(), RenderError> {
-    let color = match envelope.state {
+    let state_color = match envelope.state {
         ProductEnvelopeState::Open => active,
         ProductEnvelopeState::ClosedEmpty => inactive,
         ProductEnvelopeState::ClosedWithParts => return Ok(()),
     };
+    // A pick marks the envelope's own lines with the selection ink (X162); an unmarked frame keeps
+    // the active or inactive ink its state names.
+    let color = envelope.color.unwrap_or(state_color);
     let Some((min, max)) = envelope.local_bounds() else {
         return Err(RenderError::InvalidProductEnvelope { index });
     };

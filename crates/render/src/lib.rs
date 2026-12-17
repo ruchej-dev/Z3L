@@ -1607,13 +1607,24 @@ mod tests {
         let active = SceneColors::DARK.product_envelope_active;
         let inactive = SceneColors::DARK.product_envelope_inactive;
         let open = product_envelope(1, DVec3::new(600.0, 400.0, 700.0), ProductEnvelopeState::Open);
-        let vertices = product_envelope_vertices(&[open], active, inactive).expect("a valid envelope");
+        let vertices =
+            product_envelope_vertices(std::slice::from_ref(&open), active, inactive).expect("a valid envelope");
 
         // Twelve edges, each at most one dash cycle per 1/24 of the longest side.
         assert_eq!(vertices.len() % 2, 0, "a line list is drawn in pairs");
         assert!(vertices.len() > 12, "twelve edges need more than one dash each");
         assert!(vertices.len() <= 12 * 2 * 26, "the dash cycle bounds the vertex count: {}", vertices.len());
         assert!(vertices.iter().all(|vertex| vertex.color == active), "an open product draws in the active ink");
+
+        // A picked envelope takes the ink the frame gave it instead of its state's ink (X162).
+        let chosen = [0.9, 0.2, 0.3, 1.0];
+        let mut picked = open;
+        picked.color = Some(chosen);
+        let picked_vertices = product_envelope_vertices(&[picked], active, inactive).expect("a valid envelope");
+        assert!(
+            picked_vertices.iter().all(|vertex| vertex.color == chosen),
+            "the picked envelope draws in its own ink"
+        );
 
         // The first edge runs along X from the zero corner; the first dash is painted and the next
         // one starts after a gap, so the edge is visibly not a solid line.
@@ -1655,6 +1666,7 @@ mod tests {
             height: 100.0,
             world_transform: DMat4::IDENTITY,
             state: ProductEnvelopeState::Open,
+            color: None,
         };
         let vertices = product_envelope_vertices(&[envelope], active, inactive).expect("a valid envelope");
         assert!(vertices.len().is_multiple_of(2), "a line list is drawn in pairs");

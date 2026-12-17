@@ -1288,6 +1288,7 @@ impl<'a> Evaluation<'a> {
             height,
             world_transform: transform,
             state,
+            color: None,
         });
         Ok(bounds)
     }

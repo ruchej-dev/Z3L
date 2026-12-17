@@ -34,7 +34,7 @@ use std::sync::Arc;
 use geom::{Aabb, DMat4, DQuat, DVec2, DVec3, DVec4, MeshData};
 use model::Id;
 
-use crate::ray::{ray_hit_drawable, ray_hit_polyline, ray_hit_product_envelope};
+use crate::ray::{ray_hit_drawable, ray_hit_polyline, ray_hit_product_envelope, ray_hit_product_envelope_edges};
 
 pub mod band;
 pub mod camera;
@@ -985,11 +985,12 @@ impl ProductEnvelopeState {
 ///
 /// The document stores the footprint and the height in the product's own frame (ADR 0097, ADR 0159),
 /// so the scene carries the footprint as a **base outline** in local millimetres plus the rigid
-/// local-to-world transform: the renderer dashes the two rings and a vertical at each corner, and
-/// picking casts the ray into the product frame and tests the outline's prism. The outline is the
-/// shape the frame really reserves — a rectangle, a rectangle with a cut corner or a drawn ring —
-/// and `x`/`y` are only its bounds. The envelope is picked even when its lines are hidden, which is
-/// how a closed product with parts stays reachable (ADR 0100).
+/// local-to-world transform: the renderer dashes the two rings and a vertical at each corner. The
+/// outline is the shape the frame really reserves — a rectangle, a rectangle with a cut corner or a
+/// drawn ring — and `x`/`y` are only its bounds. A closed product is picked by its whole prism and
+/// is picked even when its lines are hidden, which is how it stays reachable with parts inside
+/// (ADR 0100); an open frame is transparent for picking and only its drawn edges answer (X162,
+/// ADR 0316).
 ///
 /// The points are the outline's own polyline in its travel order and are closed implicitly; a caller
 /// that has a contour samples it and says which of the samples are corners.
@@ -1010,6 +1011,11 @@ pub struct ProductEnvelope {
     pub world_transform: DMat4,
     /// Open, closed and empty, or closed with parts.
     pub state: ProductEnvelopeState,
+    /// The ink a pick gave the envelope's dashes, or `None` for the state's own ink.
+    ///
+    /// An open frame picked by its edges takes the selection ink on its lines and is shown alone,
+    /// without its parts (X162); after the pick is cleared the frame is back to its state's ink.
+    pub color: Option<[f32; 4]>,
 }
 
 impl ProductEnvelope {
@@ -1020,7 +1026,15 @@ impl ProductEnvelope {
     pub fn rectangular(id: Id, size: DVec3, world_transform: DMat4, state: ProductEnvelopeState) -> Self {
         let outline =
             [DVec2::new(0.0, 0.0), DVec2::new(size.x, 0.0), DVec2::new(size.x, size.y), DVec2::new(0.0, size.y)];
-        Self { id, outline: Arc::from(outline), corners: Arc::from(outline), height: size.z, world_transform, state }
+        Self {
+            id,
+            outline: Arc::from(outline),
+            corners: Arc::from(outline),
+            height: size.z,
+            world_transform,
+            state,
+            color: None,
+        }
     }
 
     /// The volume of the reserved space in cubic millimetres, or `None` when it is not usable.
@@ -1237,12 +1251,17 @@ impl SceneFrame {
     /// non-positive or non-finite one accepts only an exact crossing. A path wins a tie with a
     /// solid it lies on, so a contour drawn on a face stays selectable.
     ///
-    /// A product envelope is picked by its whole box, not only by its lines: a click on empty space
-    /// inside the piece selects the piece. It loses to every solid and every line chain, so a click
-    /// through the box still reaches the panel behind it, and the tightest box wins when several
-    /// envelopes contain the point, which is how a product standing in the void of another stays
-    /// reachable (ADR 0100). Two equally tight boxes tie to the nearer one; a closed product with
-    /// parts draws no lines but is still picked by its interior.
+    /// A product envelope is picked by its state (X162, ADR 0316). A **closed** product is one
+    /// object: its whole reserved space is the target, so a click on empty space inside the piece
+    /// selects the piece together with its parts. An **open** frame is transparent for picking: its
+    /// empty space is empty space, and only its drawn edges — the two outline rings and the corner
+    /// verticals — answer, the way a line chain does; picking it selects the frame alone. Both lose
+    /// to every solid and every line chain, so a click through the box still reaches the panel
+    /// behind it. When several closed envelopes contain the point the tightest box wins, which is
+    /// how a product standing in the void of another stays reachable (ADR 0100); two equally tight
+    /// boxes tie to the nearer one, and an open frame's edge loses to a closed box that starts
+    /// nearer along the ray. A closed product with parts draws no lines but is still picked by its
+    /// interior.
     ///
     /// Malformed vertices, indices, transforms and envelopes are skipped. Picking returns a document
     /// id, never a mesh index or a pointer: the caller can select it or send it to a command.
@@ -1250,25 +1269,50 @@ impl SceneFrame {
         if let Some(id) = self.pick_surface(ray, viewport_height) {
             return Some(id);
         }
-        // Only an unoccluded click reaches an envelope, and then the innermost product wins: the
-        // smallest box containing the point is the piece the maker is pointing at. Two equally
-        // tight boxes tie to the nearer one, so the answer never depends on tree order.
-        let mut innermost: Option<(f64, f64, Id)> = None;
+        // Only an unoccluded click reaches an envelope. A closed one answers by its volume, the
+        // innermost product winning, and an open one answers by its edges alone — the innermost-box
+        // and tie rules stay exactly as ADR 0100 wrote them for a closed piece.
+        let mut closed: Option<(f64, f64, Id)> = None;
+        let mut open_edge: Option<(f64, Id)> = None;
         for envelope in &self.product_envelopes {
-            let Some(volume) = envelope.volume() else {
-                continue;
-            };
-            let Some(entry) = ray_hit_product_envelope(ray, envelope) else {
-                continue;
-            };
-            let nearer = innermost.is_none_or(|(best_volume, best_entry, _)| {
-                volume < best_volume || (volume == best_volume && entry < best_entry)
-            });
-            if nearer {
-                innermost = Some((volume, entry, envelope.id));
+            match envelope.state {
+                ProductEnvelopeState::Open => {
+                    let Some(along) = ray_hit_product_envelope_edges(ray, envelope, self.camera, viewport_height)
+                    else {
+                        continue;
+                    };
+                    if open_edge.is_none_or(|(best, _)| along < best) {
+                        open_edge = Some((along, envelope.id));
+                    }
+                }
+                ProductEnvelopeState::ClosedEmpty | ProductEnvelopeState::ClosedWithParts => {
+                    let Some(volume) = envelope.volume() else {
+                        continue;
+                    };
+                    let Some(entry) = ray_hit_product_envelope(ray, envelope) else {
+                        continue;
+                    };
+                    let nearer = closed.is_none_or(|(best_volume, best_entry, _)| {
+                        volume < best_volume || (volume == best_volume && entry < best_entry)
+                    });
+                    if nearer {
+                        closed = Some((volume, entry, envelope.id));
+                    }
+                }
             }
         }
-        innermost.map(|(_, _, id)| id)
+        match (closed, open_edge) {
+            (Some((_, entry, closed_id)), Some((along, open_id))) => {
+                if along < entry {
+                    Some(open_id)
+                } else {
+                    Some(closed_id)
+                }
+            }
+            (_, Some((_, open_id))) => Some(open_id),
+            (Some((_, _, closed_id)), None) => Some(closed_id),
+            (None, None) => None,
+        }
     }
 
     /// The document id of the nearest drawable or line chain hit by `ray`, product envelopes aside.
@@ -1381,6 +1425,28 @@ impl SceneFrame {
                 polyline.color = Some(boolean_base);
             } else if selected.contains(&polyline.id) {
                 polyline.color = Some(selection);
+            }
+        }
+        for envelope in &mut self.product_envelopes {
+            if selected.contains(&envelope.id) {
+                envelope.color = Some(selection);
+            }
+        }
+    }
+
+    /// Marks the product envelopes of the nodes in `selected` with the frame's selection ink.
+    ///
+    /// The shell applies picks to the geometry ids under a selected container, while an envelope's
+    /// id is the product node's own — so a picked frame, which is a node and not a body, takes its
+    /// ink through this call (X162). The base of an armed boolean never paints an envelope.
+    pub fn apply_envelope_picks(&mut self, selected: &[Id]) {
+        if selected.is_empty() {
+            return;
+        }
+        let selection = safe_selection(self.selection_color);
+        for envelope in &mut self.product_envelopes {
+            if selected.contains(&envelope.id) {
+                envelope.color = Some(selection);
             }
         }
     }
@@ -2846,25 +2912,58 @@ mod tests {
     }
 
     #[test]
-    fn a_product_envelope_is_picked_by_its_whole_box() {
+    fn a_closed_product_envelope_is_picked_by_its_whole_box() {
+        // X162 amended ADR 0100: a closed piece is still one object picked by its whole reserved box.
         let id = Id::new(11).expect("id");
         let mut frame = SceneFrame::default();
         frame.push_product_envelope(envelope(
             11,
             DVec3::new(100.0, 100.0, 100.0),
             DVec3::ZERO,
-            ProductEnvelopeState::Open,
+            ProductEnvelopeState::ClosedEmpty,
         ));
 
         for point in [DVec3::new(50.0, 50.0, 50.0), DVec3::new(1.0, 1.0, 99.0), DVec3::new(50.0, 50.0, 200.0)] {
             let ray = Ray::new(point + DVec3::Z * 1000.0, -DVec3::Z).expect("ray");
-            assert_eq!(frame.pick(ray, 600.0), Some(id), "a click on empty space inside the piece");
+            assert_eq!(frame.pick(ray, 600.0), Some(id), "a click on empty space inside the closed piece");
         }
 
         let outside = Ray::new(DVec3::new(150.0, 50.0, 1000.0), -DVec3::Z).expect("ray");
         assert_eq!(frame.pick(outside, 600.0), None);
         let beside = Ray::new(DVec3::new(50.0, 50.0, 1000.0), -DVec3::X).expect("ray");
         assert_eq!(frame.pick(beside, 600.0), None, "a ray may miss the box entirely");
+    }
+
+    #[test]
+    fn an_open_frame_is_transparent_for_picking_and_answers_only_on_its_edges() {
+        // X162: an open frame's interior is empty space; only its drawn lines select the frame.
+        let id = Id::new(15).expect("id");
+        let mut frame = SceneFrame::default();
+        frame.push_product_envelope(envelope(
+            15,
+            DVec3::new(100.0, 100.0, 100.0),
+            DVec3::ZERO,
+            ProductEnvelopeState::Open,
+        ));
+
+        for point in [DVec3::new(50.0, 50.0, 50.0), DVec3::new(20.0, 20.0, 80.0), DVec3::new(50.0, 50.0, 200.0)] {
+            let ray = Ray::new(point + DVec3::Z * 1000.0, -DVec3::Z).expect("ray");
+            assert_eq!(frame.pick(ray, 600.0), None, "the open frame's interior is transparent: {point:?}");
+        }
+        // The base ring, the top ring and a corner vertical each select the frame.
+        for point in [
+            DVec3::new(0.0, 50.0, 0.0),
+            DVec3::new(50.0, 0.0, 0.0),
+            DVec3::new(100.0, 50.0, 100.0),
+            DVec3::new(0.0, 100.0, 100.0),
+        ] {
+            let ray = Ray::new(point + DVec3::Z * 1000.0, -DVec3::Z).expect("ray");
+            assert_eq!(frame.pick(ray, 600.0), Some(id), "an outline edge of the open frame picks it: {point:?}");
+        }
+        let corner = Ray::new(DVec3::new(-1000.0, 0.0, 50.0), DVec3::X).expect("ray");
+        assert_eq!(frame.pick(corner, 600.0), Some(id), "a corner vertical of the open frame picks it too");
+        let miss = Ray::new(DVec3::new(150.0, 50.0, 1000.0), -DVec3::Z).expect("ray");
+        assert_eq!(frame.pick(miss, 600.0), None);
     }
 
     /// A footprint whose outline leaves one corner of its bounding box empty: the shape of a corner
@@ -2884,7 +2983,8 @@ mod tests {
             corners: Arc::from(outline),
             height: 100.0,
             world_transform: DMat4::IDENTITY,
-            state: ProductEnvelopeState::Open,
+            state: ProductEnvelopeState::ClosedEmpty,
+            color: None,
         }
     }
 
@@ -2914,7 +3014,7 @@ mod tests {
         let outer = Id::new(72).expect("id");
         let mut frame = SceneFrame::default();
         frame.push_product_envelope(cut_corner_envelope(71));
-        frame.push_product_envelope(envelope(72, DVec3::splat(1000.0), DVec3::ZERO, ProductEnvelopeState::Open));
+        frame.push_product_envelope(envelope(72, DVec3::splat(1000.0), DVec3::ZERO, ProductEnvelopeState::ClosedEmpty));
         let ray = Ray::new(DVec3::new(20.0, 20.0, 2000.0), -DVec3::Z).expect("ray");
         assert_eq!(frame.pick(ray, 600.0), Some(cut));
         assert_ne!(outer, cut);
@@ -2929,14 +3029,35 @@ mod tests {
             12,
             DVec3::new(100.0, 100.0, 100.0),
             DVec3::ZERO,
-            ProductEnvelopeState::Open,
+            ProductEnvelopeState::ClosedWithParts,
         ));
         frame.push(Drawable::new(panel, quad_mesh(), DMat4::IDENTITY, [1.0; 4]));
 
         let on_panel = Ray::new(DVec3::new(0.5, 0.5, 1000.0), -DVec3::Z).expect("ray");
         assert_eq!(frame.pick(on_panel, 600.0), Some(panel), "a panel under the cursor is the panel");
         let empty = Ray::new(DVec3::new(50.0, 50.0, 1000.0), -DVec3::Z).expect("ray");
-        assert_eq!(frame.pick(empty, 600.0), Some(product), "the frame is picked only where no solid is");
+        assert_eq!(frame.pick(empty, 600.0), Some(product), "a closed frame is picked only where no solid is");
+    }
+
+    #[test]
+    fn an_open_frame_around_a_panel_is_clicked_through_to_the_panel_and_never_the_frame() {
+        let product = Id::new(16).expect("id");
+        let panel = Id::new(17).expect("id");
+        let mut frame = SceneFrame::default();
+        frame.push_product_envelope(envelope(
+            16,
+            DVec3::new(100.0, 100.0, 100.0),
+            DVec3::ZERO,
+            ProductEnvelopeState::Open,
+        ));
+        frame.push(Drawable::new(panel, quad_mesh(), DMat4::IDENTITY, [1.0; 4]));
+
+        let on_panel = Ray::new(DVec3::new(0.5, 0.5, 1000.0), -DVec3::Z).expect("ray");
+        assert_eq!(frame.pick(on_panel, 600.0), Some(panel), "the part wins under the cursor");
+        let empty = Ray::new(DVec3::new(50.0, 50.0, 1000.0), -DVec3::Z).expect("ray");
+        assert_eq!(frame.pick(empty, 600.0), None, "the empty space of an open frame selects nothing");
+        let edge = Ray::new(DVec3::new(0.0, 50.0, 1000.0), -DVec3::Z).expect("ray");
+        assert_eq!(frame.pick(edge, 600.0), Some(product), "the frame's own edge still picks the frame");
     }
 
     #[test]
@@ -2964,12 +3085,12 @@ mod tests {
         let near = Id::new(51).expect("id");
         let far = Id::new(52).expect("id");
         let mut frame = SceneFrame::default();
-        frame.push_product_envelope(envelope(51, DVec3::splat(100.0), DVec3::ZERO, ProductEnvelopeState::Open));
+        frame.push_product_envelope(envelope(51, DVec3::splat(100.0), DVec3::ZERO, ProductEnvelopeState::ClosedEmpty));
         frame.push_product_envelope(envelope(
             52,
             DVec3::splat(100.0),
             DVec3::new(0.0, 0.0, -500.0),
-            ProductEnvelopeState::Open,
+            ProductEnvelopeState::ClosedEmpty,
         ));
         let ray = Ray::new(DVec3::new(50.0, 50.0, 1000.0), -DVec3::Z).expect("ray");
         assert_eq!(frame.pick(ray, 600.0), Some(near), "the nearer box is the one the click points at");
@@ -2991,7 +3112,7 @@ mod tests {
         assert_eq!(frame.pick(hidden, 600.0), Some(id), "a closed piece with parts is still selected");
 
         let mut frame = SceneFrame::default();
-        let mut turned = envelope(31, DVec3::splat(100.0), DVec3::ZERO, ProductEnvelopeState::Open);
+        let mut turned = envelope(31, DVec3::splat(100.0), DVec3::ZERO, ProductEnvelopeState::ClosedEmpty);
         turned.world_transform = DMat4::from_quat(DQuat::from_rotation_z(FRAC_PI_2 / 2.0));
         frame.push_product_envelope(turned);
         let inside = Ray::new(DVec3::new(50.0, 50.0, 1000.0), -DVec3::Z).expect("ray");
@@ -3003,14 +3124,14 @@ mod tests {
     #[test]
     fn a_malformed_envelope_is_skipped_instead_of_panicking() {
         let mut frame = SceneFrame::default();
-        frame.push_product_envelope(envelope(41, DVec3::ZERO, DVec3::ZERO, ProductEnvelopeState::Open));
+        frame.push_product_envelope(envelope(41, DVec3::ZERO, DVec3::ZERO, ProductEnvelopeState::ClosedEmpty));
         frame.push_product_envelope(envelope(
             42,
             DVec3::new(f64::NAN, 100.0, 100.0),
             DVec3::ZERO,
-            ProductEnvelopeState::Open,
+            ProductEnvelopeState::ClosedEmpty,
         ));
-        let mut no_inverse = envelope(43, DVec3::splat(100.0), DVec3::ZERO, ProductEnvelopeState::Open);
+        let mut no_inverse = envelope(43, DVec3::splat(100.0), DVec3::ZERO, ProductEnvelopeState::ClosedEmpty);
         no_inverse.world_transform = DMat4::from_scale(DVec3::ZERO);
         frame.push_product_envelope(no_inverse);
         let ray = Ray::new(DVec3::new(50.0, 50.0, 1000.0), -DVec3::Z).expect("ray");
@@ -3190,9 +3311,18 @@ mod tests {
             [1.0; 4],
         ));
 
+        frame.push_product_envelope(ProductEnvelope::rectangular(
+            selected,
+            DVec3::splat(10.0),
+            DMat4::IDENTITY,
+            ProductEnvelopeState::ClosedEmpty,
+        ));
+
         let highlighted = frame.with_selection_highlight(&[selected]);
         assert_eq!(highlighted.drawables[0].edge_color, Some(custom));
         assert_eq!(highlighted.polylines()[0].color, Some(custom));
+        assert_eq!(highlighted.product_envelopes()[0].color, Some(custom), "a picked frame's dashes take the ink");
+        assert_eq!(frame.product_envelopes()[0].color, None, "the base frame keeps no ink of its own");
         assert_ne!(highlighted.drawables[0].color, frame.drawables[0].color, "the tint follows the ink");
 
         // The base keeps its own ink whatever the selection colour is, and a hostile colour falls

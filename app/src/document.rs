@@ -30,7 +30,7 @@ use engine::{
     CATALOGUE_INSERT_ID, CatalogueInsert, MeshVertexMove, MeshVerticesMove, NodeDeleteMany, NodePlacement,
     NodePlacementSetMany, OnMissingModel, Session,
 };
-use geom::{DMat4, DQuat, DVec3, MeshData};
+use geom::{DMat4, DQuat, DVec2, DVec3, MeshData};
 use kernel_truck::TruckKernel;
 use mesh::{EvaluationCache, object_mesh};
 use model::{ClassCode, CornerMove, Geometry, Id, NodeQuery, Placement, Project, Revision, StructuralKind};
@@ -494,6 +494,39 @@ pub(crate) struct SelectedEdges {
     pub(crate) color: [f32; 4],
 }
 
+/// The lines of one picked product envelope, kept from the frame the renderer uploaded.
+///
+/// The renderer dashes the same lines in one pixel; the shell repeats them as the screen-space
+/// selection outline, so an open frame picked by its edges reads as selected though its parts are
+/// not (X162).
+pub(crate) struct SelectedEnvelope {
+    /// Local-space lines: the base ring and the top ring, closed, then one vertical per corner.
+    pub(crate) lines: Vec<Vec<DVec3>>,
+    /// The rigid local-to-world transform the uploaded frame gave the product.
+    pub(crate) world_transform: DMat4,
+    /// The ink the pick gave the envelope's lines.
+    pub(crate) color: [f32; 4],
+}
+
+/// Builds the local lines of an envelope the way the renderer dashes them.
+fn envelope_lines(outline: &[DVec2], corners: &[DVec2], height: f64) -> Vec<Vec<DVec3>> {
+    if outline.len() < 2 || !height.is_finite() || height <= 0.0 {
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
+    for z in [0.0, height] {
+        let mut ring: Vec<DVec3> = outline.iter().map(|point| DVec3::new(point.x, point.y, z)).collect();
+        if let Some(first) = outline.first() {
+            ring.push(DVec3::new(first.x, first.y, z));
+        }
+        lines.push(ring);
+    }
+    for corner in corners {
+        lines.push(vec![DVec3::new(corner.x, corner.y, 0.0), DVec3::new(corner.x, corner.y, height)]);
+    }
+    lines
+}
+
 pub(crate) struct Document {
     pub(crate) session: Session,
     pub(crate) editor: Editor,
@@ -675,6 +708,8 @@ pub(crate) struct Document {
     selected_chains: Vec<Polyline>,
     /// The picked drawables' form edges of the frame last uploaded, for the same reason.
     selected_edges: Vec<SelectedEdges>,
+    /// The picked product envelopes of the frame last uploaded, for the screen-space outline.
+    selected_envelopes: Vec<SelectedEnvelope>,
     /// The workspace's selection ink and outline width the current frame and outline draw with (U196).
     selection: SelectionSettings,
     /// The world box of every container from the last rebuild. Which of them are open is read from
@@ -990,6 +1025,7 @@ impl Document {
             highlighted_base: None,
             selected_chains: Vec::new(),
             selected_edges: Vec::new(),
+            selected_envelopes: Vec::new(),
             selection: settings.selection.clone(),
             uploaded_preview: None,
             level_bounds,
@@ -2458,6 +2494,12 @@ impl Document {
         &self.selected_edges
     }
 
+    /// The picked product envelopes of the frame the last upload built, each with its ink.
+    #[cfg(test)]
+    pub(crate) fn highlighted_envelopes(&self) -> &[SelectedEnvelope] {
+        &self.selected_envelopes
+    }
+
     /// The rubber band the last frame drew, or `None` while no drag is live (U103).
     #[cfg(test)]
     pub(crate) fn rubber_band(&self) -> Option<ui::SelectionBand> {
@@ -3000,8 +3042,15 @@ impl Document {
 
     pub(crate) fn upload_scene(&mut self) -> Result<(), String> {
         let selection = self.editor.selected_nodes();
+        let open_product = self.session.active_product();
         let mut geometry = Vec::new();
         for node in self.session.project().top_most_nodes(selection) {
+            // An open frame is picked by its edges and reads as selected alone: its parts are picked
+            // and highlighted in their own right, never tinted along with the frame (X162). A closed
+            // product still selects everything below it as one object.
+            if open_product == Some(node) {
+                continue;
+            }
             geometry.extend(self.session.project().geometry_ids_under(node).unwrap_or_default());
         }
         // The base is marked whether or not it is still selected: a click on the tool replaces the
@@ -3013,6 +3062,9 @@ impl Document {
         let mut frame = self.scene.clone();
         frame.selection_color = self.selection.ink();
         frame.apply_picks(&geometry, base);
+        // The picked frames are product nodes, not bodies: their ids are the selection's, not the
+        // geometry's expanded under a container (X162).
+        frame.apply_envelope_picks(selection);
         match self.preview() {
             Some(Preview::Translation { drawables, delta }) => frame.apply_world_translation(drawables, delta),
             Some(Preview::Rotation { drawables, pivot, rotation }) => {
@@ -3051,6 +3103,22 @@ impl Document {
                 world_transform: drawable.world_transform,
                 color,
             });
+        }
+        // A picked envelope whose lines the frame draws takes the screen-space outline too, so an
+        // open frame picked by its edges reads as selected without any part of it being tinted.
+        self.selected_envelopes.clear();
+        for envelope in frame.product_envelopes() {
+            let Some(color) = envelope.color else {
+                continue;
+            };
+            if !envelope.state.draws() {
+                continue;
+            }
+            let lines = envelope_lines(&envelope.outline, &envelope.corners, envelope.height);
+            if lines.is_empty() {
+                continue;
+            }
+            self.selected_envelopes.push(SelectedEnvelope { lines, world_transform: envelope.world_transform, color });
         }
         let started = Instant::now();
         if let Some(target) = self.target.as_mut() {
@@ -7051,7 +7119,7 @@ impl Document {
     /// the ink the frame gave the chain, which is the base ink on an armed boolean's target and the
     /// selection ink on every operand (X99).
     fn paint_selection_outline(&self, ui: &mut egui::Ui, rect: egui::Rect) {
-        if self.selected_chains.is_empty() && self.selected_edges.is_empty() {
+        if self.selected_chains.is_empty() && self.selected_edges.is_empty() && self.selected_envelopes.is_empty() {
             return;
         }
         let painter = ui.painter().with_clip_rect(rect);
@@ -7069,6 +7137,15 @@ impl Document {
             for points in selection_edges_outline(self.scene.camera, rect, std::slice::from_ref(selected)) {
                 painter.add(egui::Shape::line(points.clone(), egui::Stroke::new(underlay, SELECTION_UNDERLAY)));
                 painter.add(egui::Shape::line(points, egui::Stroke::new(width, ink)));
+            }
+        }
+        for envelope in &self.selected_envelopes {
+            let ink = theme::scene_ink(envelope.color);
+            for line in &envelope.lines {
+                for points in project_polyline(self.scene.camera, rect, line, envelope.world_transform) {
+                    painter.add(egui::Shape::line(points.clone(), egui::Stroke::new(underlay, SELECTION_UNDERLAY)));
+                    painter.add(egui::Shape::line(points, egui::Stroke::new(width, ink)));
+                }
             }
         }
     }
@@ -7877,25 +7954,34 @@ fn is_under_any(project: &Project, mut node: Id, ancestors: &[Id]) -> bool {
 /// through the viewer; a chain with fewer than two projected points contributes nothing. The
 /// function reads only the stored points and world transforms, so a test can call it without a GPU.
 fn selection_outline(camera: Camera, viewport: egui::Rect, chains: &[Polyline]) -> Vec<Vec<egui::Pos2>> {
+    chains.iter().flat_map(|chain| project_polyline(camera, viewport, &chain.points, chain.world_transform)).collect()
+}
+
+/// Projects one world-space polyline into viewport-space runs, cut where a point falls behind the
+/// camera, so an overlay never draws a segment through the viewer.
+fn project_polyline(
+    camera: Camera,
+    viewport: egui::Rect,
+    points: &[DVec3],
+    world_transform: DMat4,
+) -> Vec<Vec<egui::Pos2>> {
     let mut outlines = Vec::new();
-    for chain in chains {
-        let mut current = Vec::with_capacity(chain.points.len());
-        for point in chain.points.iter() {
-            let world = chain.world_transform.transform_point3(*point);
-            match gizmo_math::screen_point(camera, viewport, world) {
-                Some(position) => current.push(position),
-                None => {
-                    if current.len() >= 2 {
-                        outlines.push(std::mem::take(&mut current));
-                    } else {
-                        current.clear();
-                    }
+    let mut current = Vec::with_capacity(points.len());
+    for point in points {
+        let world = world_transform.transform_point3(*point);
+        match gizmo_math::screen_point(camera, viewport, world) {
+            Some(position) => current.push(position),
+            None => {
+                if current.len() >= 2 {
+                    outlines.push(std::mem::take(&mut current));
+                } else {
+                    current.clear();
                 }
             }
         }
-        if current.len() >= 2 {
-            outlines.push(current);
-        }
+    }
+    if current.len() >= 2 {
+        outlines.push(current);
     }
     outlines
 }

@@ -3079,6 +3079,18 @@ fn collect_panels<'a>(children: &'a [model::Node], panels: &mut Vec<&'a model::P
 
 /// A product of 600 x 560 x 720 mm holding one 500 x 400 mm side panel, and both ids.
 /// The middle of a piece's world box, in the points the viewport draws it at.
+/// The screen point on one top edge of a node's world box, where an open frame's own line is.
+///
+/// X162: an open frame is transparent for picking, so a test that takes it by the body of the box
+/// must click one of its drawn edges instead of its middle.
+fn frame_edge_point(harness: &Harness, node: Id) -> egui::Pos2 {
+    let document = harness.app.tabs.active();
+    let (low, high) = document.session.project().world_box(node).expect("the node has a box");
+    let point = geom::DVec3::new((low.x + high.x) * 0.5, low.y, high.z);
+    let rect = document.scene_rect().expect("a settled frame gives the scene a rectangle");
+    gizmo_math::screen_point(document.camera(), rect, point).expect("the frame's edge is on screen")
+}
+
 fn piece_middle(harness: &Harness, node: Id) -> egui::Pos2 {
     let project = harness.app.tabs.active().session.project();
     let (low, high) = project.world_box(node).expect("the piece has a box");
@@ -7785,7 +7797,7 @@ fn a_frames_brackets_travel_with_the_piece_in_hand() {
     harness.settle();
     assert_eq!(harness.app.tabs.active().brackets.len(), 8, "the open frame brackets its authored box");
 
-    let body = piece_middle(&harness, frame);
+    let body = frame_edge_point(&harness, frame);
     harness.click(body, egui::PointerButton::Primary);
     harness.hover(body + egui::vec2(90.0, -60.0));
     let delta = harness.app.tabs.active().carried_delta();
@@ -7838,7 +7850,7 @@ fn a_carried_frames_old_grip_is_no_target() {
     let high = harness.app.tabs.active().session.project().world_box(frame).expect("the frame has a box").1;
     let grip = gizmo_math::screen_point(harness.camera(), harness.scene(), high).expect("the top grip is on screen");
     let sides = frame_sides(&harness, frame);
-    let body = piece_middle(&harness, frame);
+    let body = frame_edge_point(&harness, frame);
     harness.click(body, egui::PointerButton::Primary);
     assert!(harness.app.tabs.active().holding_piece(), "the click took the frame");
     harness.hover(body + egui::vec2(70.0, -40.0));
@@ -8953,6 +8965,78 @@ fn the_settings_view_page_scrolls_to_the_selection_group_and_offers_its_controls
     }
     assert!(harness.drew("1.5"), "the default outline width is shown in its field");
     assert_eq!(harness.revision(), revision, "reading the Selection group writes no document");
+}
+
+#[test]
+fn an_open_frame_is_picked_by_its_edges_alone_and_selects_no_parts() {
+    // X162: the open frame is transparent for picking — its empty space selects nothing and the
+    // parts inside are picked on their own — while its own drawn edges pick the frame, and the frame
+    // reads as selected by its outline without any part highlighted with it.
+    let (project, product, panel) = product_with_a_side_panel();
+    let mut session = engine::Session::with_directory(project, testkit::sample_catalog());
+    assert!(session.open_product(product), "the fixture product opens");
+    let mut harness = Harness::with_session("frame-open-frame-edges", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+
+    let at = |harness: &Harness, point: geom::DVec3| {
+        let document = harness.app.tabs.active();
+        let rect = document.scene_rect().expect("a settled frame gives the scene a rectangle");
+        let screen = gizmo_math::screen_point(document.camera(), rect, point).expect("the point is on screen");
+        assert!(rect.contains(screen), "the point lands in the scene: {point:?} at {screen:?} in {rect:?}");
+        screen
+    };
+    // The product was opened before the shell built; nothing is selected when a click starts.
+    harness.app.tabs.active_mut().editor.select_nodes(Vec::new());
+    harness.settle();
+    assert!(harness.selected().is_empty(), "the fixture starts with no selection");
+    let inside = at(&harness, geom::DVec3::new(300.0, 280.0, 360.0));
+    harness.click(inside, egui::PointerButton::Primary);
+    assert!(
+        harness.selected().is_empty(),
+        "a click on the empty space inside an open frame selects nothing: {:?}",
+        harness.selected()
+    );
+
+    let edge = at(&harness, geom::DVec3::new(300.0, 0.0, 720.0));
+    harness.click(edge, egui::PointerButton::Primary);
+    assert_eq!(harness.selected(), vec![product], "a click on the frame's own edge picks the frame");
+    assert!(
+        harness.app.tabs.active().highlighted_edges().is_empty(),
+        "no part inside is highlighted with the open frame"
+    );
+    let envelopes = harness.app.tabs.active().highlighted_envelopes();
+    assert_eq!(envelopes.len(), 1, "the frame's own envelope carries the selection outline");
+    assert_eq!(envelopes[0].color, scene::SELECTION_LINE_COLOR);
+    assert!(!envelopes[0].lines.is_empty(), "the envelope has its rings and verticals to outline");
+    let _ = panel;
+}
+
+#[test]
+fn a_closed_frame_selects_everything_inside_it() {
+    // X162 kept ADR 0100's closed rule: the whole box picks the piece and every part below it is
+    // highlighted with it.
+    let (project, product, _panel) = product_with_a_side_panel();
+    let session = engine::Session::with_directory(project, testkit::sample_catalog());
+    let mut harness = Harness::with_session("frame-closed-frame", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    let inside = {
+        let document = harness.app.tabs.active();
+        let rect = document.scene_rect().expect("a settled frame gives the scene a rectangle");
+        gizmo_math::screen_point(document.camera(), rect, geom::DVec3::new(300.0, 280.0, 600.0))
+            .expect("the empty top of the box is on screen")
+    };
+    harness.click(inside, egui::PointerButton::Primary);
+    assert_eq!(harness.selected(), vec![product], "a closed frame picks as one object");
+    assert_eq!(harness.app.tabs.active().highlighted_edges().len(), 1, "its part is highlighted with the closed frame");
+    assert_eq!(harness.app.tabs.active().highlighted_edges()[0].color, scene::SELECTION_LINE_COLOR);
+    assert!(
+        harness.app.tabs.active().highlighted_envelopes().is_empty(),
+        "a closed frame with parts draws no envelope lines to outline"
+    );
 }
 
 #[test]

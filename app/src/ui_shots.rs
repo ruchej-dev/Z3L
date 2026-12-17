@@ -2775,3 +2775,58 @@ fn a_saved_scene_is_drawn_offscreen() {
     testkit::write_png(&out, size[0], size[1], &rgba).expect("the picture is written");
     println!("{}", out.display());
 }
+
+/// Draws a picked open product frame: its envelope in the selection ink and the screen-space
+/// outline, with the panel inside left unhighlighted (X162).
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/open-frame-pick.png"]
+fn a_picked_open_frame_is_painted_offscreen_with_its_outline_alone() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let mm = testkit::millimetres;
+    let root = model::Container::new(model::Id::new(1).expect("id"), "Root", model::Placement::IDENTITY, Vec::new());
+    let mut project = model::Project::new(root).expect("a project");
+    let envelope = model::Envelope::new(mm(600), mm(560), mm(720)).expect("a box");
+    let product = project
+        .add_product(
+            project.root().id(),
+            "Cabinet",
+            model::ClassCode::GENERAL_PRODUCT,
+            envelope,
+            model::Placement::IDENTITY,
+        )
+        .expect("a product");
+    let size = model::PanelNominalSize::new(mm(500), mm(400)).expect("a panel size");
+    project.add_panel(product, "Side", size, None, mm(18), model::Placement::IDENTITY).expect("a panel");
+    let mut session = engine::Session::with_directory(project, testkit::sample_catalog());
+    assert!(session.open_product(product), "the fixture product opens");
+    let ctx = egui::Context::default();
+    let workspace = testkit::scratch_dir("ui-shots").join("open-frame-pick.json");
+    let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, Settings::default(), session)
+        .expect("the application builds");
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+    let _ = settle(&mut app, &ctx, &render_state, screen);
+    app.tabs.active_mut().editor.select_nodes(vec![product]);
+    let jobs = settle(&mut app, &ctx, &render_state, screen);
+    assert!(app.tabs.active().highlighted_edges().is_empty(), "no part is highlighted with the open frame");
+    assert_eq!(app.tabs.active().highlighted_envelopes().len(), 1, "the frame's envelope carries the outline");
+    let pixels_per_point = ctx.pixels_per_point();
+    let size =
+        [(WINDOW.x * pixels_per_point).round().max(1.0) as u32, (WINDOW.y * pixels_per_point).round().max(1.0) as u32];
+    let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the picked frame paints");
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let path = directory.join("open-frame-pick.png");
+    testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+    app.tabs.active_mut().release_target();
+    let picture = Picture { width: size[0], height: size[1], rgba };
+    assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+    let painted = picture.near(ui::theme::selection_ink());
+    assert!(painted > 100, "the picked frame's outline reaches the picture: {painted} pixels");
+    println!("the picked open frame is in {}", path.display());
+}
