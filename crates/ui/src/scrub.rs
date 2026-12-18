@@ -414,6 +414,7 @@ impl<'a, N: Numeric> Scrub<'a, N> {
                 // Enter is the gesture's commit as well as the text's: the Escape above abandoned
                 // the edit, so a field that took Enter reports its number as final.
                 submit = enter;
+                let finish = enter || lost;
                 let text = typed.borrow().text.clone();
                 match parse(&text).and_then(|parsed| clamped(parsed, &range).ok_or(Message::NumberInvalid)) {
                     Ok(parsed) => {
@@ -421,7 +422,12 @@ impl<'a, N: Numeric> Scrub<'a, N> {
                         state.pending = false;
                         state.error = None;
                         state.value = parsed;
-                        state.text = number_text(parsed, decimals);
+                        // Keep the text the person is still typing: rewriting `1.` to `1` on the
+                        // debounce makes the decimal point vanish and turns the next digit into a
+                        // whole number (U206). Normalise only once the edit ends.
+                        if finish {
+                            state.text = number_text(parsed, decimals);
+                        }
                         commit = parsed != old;
                         if commit {
                             *value = N::from_f64(parsed);
@@ -429,7 +435,7 @@ impl<'a, N: Numeric> Scrub<'a, N> {
                     }
                     Err(message) => {
                         let mut state = typed.borrow_mut();
-                        state.pending = !lost;
+                        state.pending = false;
                         state.error = Some(message);
                         report = Some(message);
                         if lost {
@@ -749,7 +755,9 @@ fn numeric_text(text: &str) -> String {
     for character in text.chars() {
         match character {
             '0'..='9' | '.' | '+' | '-' | '*' | '/' | '(' | ')' | 'e' | 'E' => out.push(character),
-            ',' => out.push('.'),
+            // The comma is the decimal point on many keyboards, and the Russian layout puts the
+            // decimal point and comma on the `ю` and `б` keys (U206).
+            ',' | 'б' | 'Б' | 'ю' | 'Ю' => out.push('.'),
             _ => {}
         }
     }
@@ -1347,6 +1355,47 @@ mod tests {
         assert_eq!(numeric_text("4-0"), "4-0", "a minus is an operator now");
         assert_eq!(numeric_text("(12+8)*2"), "(12+8)*2");
         assert_eq!(numeric_text("mm"), "");
+    }
+
+    #[test]
+    fn a_typed_decimal_survives_the_debounce_and_the_russian_layout_keys() {
+        let rect = Rect::from_min_size(pos2(300.0, 280.0), vec2(100.0, 20.0));
+        let ctx = egui::Context::default();
+        let mut value = 1.0f64;
+        let mut shown = String::new();
+        let centre = rect.center();
+        let frames = [
+            (0.0, moved(centre)),
+            (0.0, vec![button(centre, true)]),
+            (0.0, vec![button(centre, false)]),
+            (0.0, vec![]),
+            (0.0, vec![Event::Text("1".to_owned())]),
+            (0.0, vec![Event::Text(".".to_owned())]),
+            // A pause past the debounce must not normalise `1.` back to `1`.
+            (0.30, vec![]),
+            (0.30, vec![Event::Text("5".to_owned())]),
+            (0.60, vec![]),
+            (0.60, vec![key(Key::Enter)]),
+        ];
+        for (time, events) in frames {
+            let output = ctx.run_ui(input_at(time, events), |ui| {
+                let mut outcome = None;
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                    outcome = Some(Scrub::new(&mut value).range(1.0..=4.0).decimals(2).show(ui));
+                });
+                if let Some(outcome) = outcome {
+                    shown = ui
+                        .data(|data| data.get_temp::<Typed>(outcome.response.id))
+                        .map(|typed| typed.text)
+                        .unwrap_or_default();
+                }
+            });
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(value, 1.5, "the decimal point stays in the field and the next digit joins it");
+        assert_eq!(shown, "1.5");
+        assert_eq!(numeric_text("1ю5"), "1.5", "the Russian layout dot key writes a dot");
+        assert_eq!(numeric_text("1б5"), "1.5", "the Russian layout comma key writes a dot");
     }
 
     #[test]
