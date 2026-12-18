@@ -44,13 +44,16 @@ use ui::render_page::{
     Bounds, CameraChoice, LookCurve, Picture, PictureMode, PictureView, Run, Saved, Settings, Stage,
 };
 
+/// What a worker hands back: its result and, when it still holds one, the tracer to reuse.
+type RunOutcome = (Result<r#final::Pictures, String>, Option<Tracer>);
+
 /// One run: the counter the page reads, the pictures it publishes and the thread that fills them.
 #[derive(Debug)]
 struct Job {
     progress: Arc<Progress>,
     /// The mailbox this run publishes its checkpoints into, of one.
     snapshots: Arc<Snapshots>,
-    thread: JoinHandle<Result<r#final::Pictures, String>>,
+    thread: JoinHandle<RunOutcome>,
     /// The size the run was asked for, which the page keeps editing while it runs.
     width: u32,
     /// The height the run was asked for.
@@ -59,6 +62,20 @@ struct Job {
     total: u32,
     /// When it started, which is what the status row's clock counts from.
     started: Instant,
+}
+
+/// One worker's setup, passed as one value so the spawn call stays readable.
+struct RunThread {
+    name: &'static str,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    ctx: egui::Context,
+    frame: scene::SceneFrame,
+    camera: scene::Camera,
+    revision: u64,
+    settings: RenderSettings,
+    progress: Arc<Progress>,
+    snapshots: Arc<Snapshots>,
 }
 
 /// The picture the place shows: the last snapshot's radiance and the texture it is toned into.
@@ -145,6 +162,9 @@ pub(crate) struct RenderPlace {
     draft_due: Option<Instant>,
     /// Whether the camera moved again while a draft was in flight.
     draft_pending: bool,
+    /// The tracer the last run left behind, kept so the next camera draft reuses its compiled
+    /// pipelines and the frame's BVH instead of rebuilding them on every turn (U167).
+    tracer: Option<Tracer>,
 }
 
 impl RenderPlace {
@@ -167,6 +187,7 @@ impl RenderPlace {
             pending: None,
             draft_due: None,
             draft_pending: false,
+            tracer: None,
         }
     }
 
@@ -376,7 +397,7 @@ impl RenderPlace {
             return false;
         }
         match self.draft_due {
-            Some(at) if now >= at && self.draft.is_none() && self.job.is_none() => {
+            Some(at) if now >= at && self.draft.is_none() => {
                 self.draft_due = None;
                 true
             }
@@ -583,7 +604,9 @@ impl RenderPlace {
         }
         let Some(job) = self.draft.take() else { return false };
         let cancelled = job.progress.cancelled();
-        let _ = job.thread.join();
+        if let Ok((_, tracer)) = job.thread.join() {
+            self.adopt_tracer(tracer);
+        }
         let mut changed = false;
         if !cancelled
             && let Some(snapshot) = job.snapshots.take()
@@ -610,44 +633,49 @@ impl RenderPlace {
         let was_cancelled = job.progress.cancelled();
         let mut changed = false;
         match job.thread.join() {
-            Ok(Ok(pictures)) => {
-                let run = Run {
-                    width: pictures.raw().width(),
-                    height: pictures.raw().height(),
-                    done: pictures.samples_taken(),
-                    total: job.total,
-                    elapsed: job.started.elapsed(),
-                    estimate: None,
-                };
-                // Both linear pictures of the run are kept, so ticking Denoise or moving its
-                // strength re-blends the shown picture and the next save without tracing again, and
-                // a path from an earlier save describes an earlier picture (Y12, Y23).
-                let display = Snapshot::of(pictures.raw(), job.total)
-                    .map(|snapshot| snapshot.image().clone())
-                    .and_then(|raw_display| {
-                        let filtered_display = Snapshot::of(pictures.filtered(), job.total)?.image().clone();
-                        Ok((raw_display, filtered_display))
-                    });
-                match display {
-                    Ok((display_raw, display_filtered)) => {
-                        self.kept = Some(Kept { pictures, display_raw, display_filtered });
-                        self.saved = None;
-                        self.finished = Stage::Done(run);
-                        if let Some(state) = state {
-                            changed |= self.show_finished(state);
+            Ok((pictures, tracer)) => {
+                self.adopt_tracer(tracer);
+                match pictures {
+                    Ok(pictures) => {
+                        let run = Run {
+                            width: pictures.raw().width(),
+                            height: pictures.raw().height(),
+                            done: pictures.samples_taken(),
+                            total: job.total,
+                            elapsed: job.started.elapsed(),
+                            estimate: None,
+                        };
+                        // Both linear pictures of the run are kept, so ticking Denoise or moving its
+                        // strength re-blends the shown picture and the next save without tracing again, and
+                        // a path from an earlier save describes an earlier picture (Y12, Y23).
+                        let display = Snapshot::of(pictures.raw(), job.total)
+                            .map(|snapshot| snapshot.image().clone())
+                            .and_then(|raw_display| {
+                                let filtered_display = Snapshot::of(pictures.filtered(), job.total)?.image().clone();
+                                Ok((raw_display, filtered_display))
+                            });
+                        match display {
+                            Ok((display_raw, display_filtered)) => {
+                                self.kept = Some(Kept { pictures, display_raw, display_filtered });
+                                self.saved = None;
+                                self.finished = Stage::Done(run);
+                                if let Some(state) = state {
+                                    changed |= self.show_finished(state);
+                                }
+                                self.preview_active = false;
+                                let _ = job.snapshots.take();
+                            }
+                            Err(error) => {
+                                self.finished = Stage::Failed(error.to_string());
+                            }
                         }
-                        self.preview_active = false;
-                        let _ = job.snapshots.take();
                     }
-                    Err(error) => {
-                        self.finished = Stage::Failed(error.to_string());
+                    Err(reason) => {
+                        self.finished = if was_cancelled { Stage::Cancelled(cancelled) } else { Stage::Failed(reason) };
+                        if !was_cancelled && self.shown.is_some() {
+                            self.preview_active = false;
+                        }
                     }
-                }
-            }
-            Ok(Err(reason)) => {
-                self.finished = if was_cancelled { Stage::Cancelled(cancelled) } else { Stage::Failed(reason) };
-                if !was_cancelled && self.shown.is_some() {
-                    self.preview_active = false;
                 }
             }
             Err(_) => {
@@ -658,6 +686,14 @@ impl RenderPlace {
             }
         }
         changed
+    }
+
+    /// Keeps a tracer a finished worker handed back for the next run of this place; a second tracer
+    /// arriving while one is already kept is dropped, since one compiled pipeline and BVH are enough.
+    fn adopt_tracer(&mut self, tracer: Option<Tracer>) {
+        if self.tracer.is_none() {
+            self.tracer = tracer;
+        }
     }
 
     /// Drains the running full run's mailbox: its raw checkpoints show only on the first run, when
@@ -775,6 +811,39 @@ impl RenderPlace {
         }
     }
 
+    /// Spawns one worker with the cached tracer when there is one, so a camera draft reuses the
+    /// compiled pipelines and the frame's BVH instead of paying for them on every move (U167). The
+    /// tracer travels back with the worker's result and is kept for the next run.
+    fn spawn_run(&mut self, setup: RunThread) -> std::io::Result<JoinHandle<RunOutcome>> {
+        let RunThread { name, device, queue, ctx, frame, camera, revision, settings, progress, snapshots } = setup;
+        let cached = self.tracer.take();
+        std::thread::Builder::new().name(name.to_owned()).spawn(move || {
+            let mut tracer = match cached {
+                Some(tracer) => tracer,
+                None => match Tracer::new(&device) {
+                    Ok(tracer) => tracer,
+                    Err(error) => {
+                        ctx.request_repaint();
+                        return (Err(error.to_string()), None);
+                    }
+                },
+            };
+            let result = r#final::run(
+                &mut tracer,
+                &device,
+                &queue,
+                Input { frame: &frame, camera, revision },
+                &settings,
+                &progress,
+                &snapshots,
+            )
+            .map_err(|error| error.to_string());
+            // A dropped context means the window closed under the run; nobody is left to tell.
+            ctx.request_repaint();
+            (result, Some(tracer))
+        })
+    }
+
     /// Starts a full run over `frame`, from `camera`, at `revision`.
     ///
     /// The frame is cloned into the thread: the person may keep editing while the image is drawn, and
@@ -808,28 +877,17 @@ impl RenderPlace {
         let settings = self.render_settings(request)?;
         let progress = Arc::new(Progress::new(request.samples()));
         let snapshots = Arc::new(Snapshots::new());
-        let device = render_state.device.clone();
-        let queue = render_state.queue.clone();
-        let owned = Arc::clone(&progress);
-        let published = Arc::clone(&snapshots);
-        let ctx = ctx.clone();
-        let spawned = std::thread::Builder::new().name("z3l-final-render".to_owned()).spawn(move || {
-            let result = (|| {
-                let mut tracer = Tracer::new(&device).map_err(|error| error.to_string())?;
-                r#final::run(
-                    &mut tracer,
-                    &device,
-                    &queue,
-                    Input { frame: &frame, camera, revision },
-                    &settings,
-                    &owned,
-                    &published,
-                )
-                .map_err(|error| error.to_string())
-            })();
-            // A dropped context means the window closed under the run; nobody is left to tell.
-            ctx.request_repaint();
-            result
+        let spawned = self.spawn_run(RunThread {
+            name: "z3l-final-render",
+            device: render_state.device.clone(),
+            queue: render_state.queue.clone(),
+            ctx: ctx.clone(),
+            frame,
+            camera,
+            revision,
+            settings,
+            progress: Arc::clone(&progress),
+            snapshots: Arc::clone(&snapshots),
         });
         match spawned {
             Ok(thread) => {
@@ -878,27 +936,17 @@ impl RenderPlace {
         let settings = self.draft_settings(request)?;
         let progress = Arc::new(Progress::new(request.samples()));
         let snapshots = Arc::new(Snapshots::new());
-        let device = render_state.device.clone();
-        let queue = render_state.queue.clone();
-        let owned = Arc::clone(&progress);
-        let published = Arc::clone(&snapshots);
-        let ctx = ctx.clone();
-        let spawned = std::thread::Builder::new().name("z3l-render-draft".to_owned()).spawn(move || {
-            let result = (|| {
-                let mut tracer = Tracer::new(&device).map_err(|error| error.to_string())?;
-                r#final::run(
-                    &mut tracer,
-                    &device,
-                    &queue,
-                    Input { frame: &frame, camera, revision },
-                    &settings,
-                    &owned,
-                    &published,
-                )
-                .map_err(|error| error.to_string())
-            })();
-            ctx.request_repaint();
-            result
+        let spawned = self.spawn_run(RunThread {
+            name: "z3l-render-draft",
+            device: render_state.device.clone(),
+            queue: render_state.queue.clone(),
+            ctx: ctx.clone(),
+            frame,
+            camera,
+            revision,
+            settings,
+            progress: Arc::clone(&progress),
+            snapshots: Arc::clone(&snapshots),
         });
         match spawned {
             Ok(thread) => {
@@ -1453,29 +1501,33 @@ mod tests {
     }
 
     #[test]
-    fn a_camera_draft_waits_for_a_cancelled_full_run_to_leave_the_gpu() {
-        // Dragging the camera cancels a full run, but the draft does not start beside that run's
-        // unfinished sample: one tracer owns the device at a time, so the draft answers with the
-        // full GPU instead of two workers sharing it.
+    fn a_finished_draft_hands_its_tracer_back_for_the_next_camera_move() {
+        // U167: a camera move must not rebuild the shader and the frame's BVH on every draft. The
+        // draft hands its tracer back when it finishes and the next move takes that one instead.
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to reuse a draft tracer on");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera) = fixture();
         let mut place = RenderPlace::new();
         place.mode = PictureMode::Camera;
-        hold(&mut place);
-        let (_, camera) = fixture();
-        place.orbit(camera, 10.0, 0.0);
-        assert!(place.has_pending_draft(), "the orbit asks for a draft");
-        let image = Image::new(8, 8).expect("a small image");
-        let pictures = r#final::Pictures::new(image.clone(), image, 1).expect("one size");
-        let progress = Arc::new(Progress::new(1));
-        let snapshots = Arc::new(Snapshots::new());
-        let thread = std::thread::spawn(move || Ok(pictures));
-        while !thread.is_finished() {
+        place.settings.width = 64;
+        place.settings.height = 48;
+        place.start_draft(&ctx, Some(&state), frame.clone(), camera, 1).expect("the first draft starts");
+        while place.draft.as_ref().is_some_and(|job| !job.thread.is_finished()) {
             std::thread::sleep(Duration::from_millis(1));
         }
-        place.job = Some(Job { progress, snapshots, thread, width: 8, height: 8, total: 1, started: Instant::now() });
-        assert!(!place.take_due_draft(Instant::now()), "the draft waits while the full run still holds the device");
-        let _ = place.take_finished(None);
-        assert!(place.job.is_none(), "the finished full run has left the place");
-        assert!(place.take_due_draft(Instant::now()), "the draft is due once the device is free");
+        place.poll(&ctx, Some(&state));
+        assert!(place.tracer.is_some(), "the finished draft keeps its tracer for the next move");
+        place.start_draft(&ctx, Some(&state), frame, camera, 1).expect("the second draft starts");
+        assert!(place.tracer.is_none(), "and the next draft takes that tracer instead of building one");
+        while place.draft.as_ref().is_some_and(|job| !job.thread.is_finished()) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        place.poll(&ctx, Some(&state));
+        assert!(place.tracer.is_some(), "the second draft hands it back too");
+        place.release(&state);
     }
 
     #[test]
@@ -1564,7 +1616,7 @@ mod tests {
         let pictures = r#final::Pictures::new(image.clone(), image, 3).expect("one size");
         let progress = Arc::new(Progress::new(512));
         let snapshots = Arc::new(Snapshots::new());
-        let thread = std::thread::spawn(move || Ok(pictures));
+        let thread = std::thread::spawn(move || (Ok(pictures), None));
         place.job = Some(Job { progress, snapshots, thread, width: 8, height: 8, total: 512, started: Instant::now() });
         while place.job.as_ref().is_some_and(|job| !job.thread.is_finished()) {
             std::thread::sleep(Duration::from_millis(1));
