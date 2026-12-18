@@ -89,6 +89,21 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **U207** material preview pictures are sharp and emboss is visible
+  Why: Owner report, 2026-12-19: the material window's channel pictures are upscaled 24 px
+   chips, and ticking Emboss does not visibly change the 3D preview because the flat board
+   fills the frame with a 240 mm tile downsampled to about 50 px under frontal light.
+  Shape: Keep a 512 px picture preview beside the 24 px list chip and draw it in the
+   Base/Decor/Normal/map-slot tiles; frame the flat preview board closer at about 520 x 390 mm
+   with a scaled camera that still fits every shape and model; make the dark studio key raking
+   so relief and grain read; add tests for the preview picture upload and visible emboss
+   difference.
+  Done: Tests prove the preview tile receives the larger picture rather than the chip, all
+   preview shapes fit the closer camera, an embossed flat board differs visibly from a plain
+   one in the preview trace, the UI toggle puts Emboss on the draft and shows its relief
+   preview, and cargo xtask ci is clean.
+  `files: crates/ui/src/material_window.rs,app/src/main.rs,app/src/material_preview.rs,crates/text/src/messages.rs` — `34cab4b`
+
 - `[x]` **U206** material window audit fixes
   Why: Owner audit of the material window (2026-12-19): fractional fields lose the decimal
    point, a texture picked from the library folder records a missing -2.png copy, the 3D
