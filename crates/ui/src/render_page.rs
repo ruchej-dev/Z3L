@@ -1472,6 +1472,7 @@ fn light_card(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
                 response.on_disabled_hover_text(Message::RenderNeuralOff.text(lang));
             }
         });
+        ui.label(RichText::new(Message::RenderNeuralNext.text(lang)).small().color(theme::text_dim(ui)));
         ui.end_row();
         ui.label(Message::RenderDenoiseStrength.text(lang));
         ui.horizontal(|ui| {
@@ -2410,8 +2411,11 @@ mod tests {
         assert!(!page.settings.neural, "the learned filter opens off");
         let label = Message::RenderNeural.text(text::Lang::En);
         let reason = Message::RenderNeuralOff.text(text::Lang::En);
+        let next = Message::RenderNeuralNext.text(text::Lang::En);
         let (_, output) = page.frame(Vec::new());
         let at = text_center_where(&output, |text| text == label).expect("the learned switch is drawn");
+        let next_at = text_center(&output, next).expect("the next-render note is drawn in the switch's row");
+        assert!((next_at.y - at.y).abs() < 2.0, "the note stays on the switch's own row");
         let press = |pos, pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
@@ -2428,6 +2432,8 @@ mod tests {
         page.settings.neural = false;
         let (_, output) = page.frame(Vec::new());
         let at = text_center_where(&output, |text| text == label).expect("the learned row stays while off");
+        assert!(text_center(&output, next).is_some(), "and the next-render note stays with it");
+        assert!(text_center(&output, next).is_some(), "and the next-render note stays with it");
         let _ = page.frame(vec![egui::Event::PointerMoved(at)]);
         let _ = page.frame(vec![press(at, true)]);
         let _ = page.frame(vec![press(at, false)]);

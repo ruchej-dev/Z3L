@@ -376,7 +376,7 @@ impl RenderPlace {
             return false;
         }
         match self.draft_due {
-            Some(at) if now >= at && self.draft.is_none() => {
+            Some(at) if now >= at && self.draft.is_none() && self.job.is_none() => {
                 self.draft_due = None;
                 true
             }
@@ -458,16 +458,32 @@ impl RenderPlace {
         grade.with_aberration(s.aberration).unwrap_or(grade)
     }
 
-    /// The render's own settings for `request`: exposure, studio, and the Denoise switch and
-    /// strength the page shows now.
-    fn render_settings(&self, request: r#final::Request) -> Result<RenderSettings, String> {
+    /// The render settings every run shares: exposure, studio, and the Denoise switch and strength
+    /// the page shows now, with no learned pass or time budget.
+    fn base_settings(&self, request: r#final::Request) -> Result<RenderSettings, String> {
         RenderSettings::new(request, self.settings.exposure)
             .and_then(|settings| settings.with_environment(self.settings.studio / 100.0))
             .and_then(|settings| settings.with_denoise_strength(self.noise_look().strength))
             .map(|settings| if self.settings.denoise { settings } else { settings.without_denoise() })
-            .map(|settings| if self.settings.neural { settings.with_neural_denoise() } else { settings })
-            .and_then(|settings| settings.with_time_budget(self.settings.budget_seconds as f32))
             .map_err(|error| error.to_string())
+    }
+
+    /// The render's own settings for `request`: exposure, studio, the Denoise switch and strength,
+    /// the learned pass and the time budget the page shows now.
+    fn render_settings(&self, request: r#final::Request) -> Result<RenderSettings, String> {
+        self.base_settings(request)
+            .map(|settings| if self.settings.neural { settings.with_neural_denoise() } else { settings })
+            .and_then(|settings| {
+                settings.with_time_budget(self.settings.budget_seconds as f32).map_err(|error| error.to_string())
+            })
+    }
+
+    /// The settings a camera draft preview runs with: the page's exposure, studio and wavelet
+    /// Denoise, never the learned pass or the time budget. A draft is turned while the person moves
+    /// the camera, so it stays the few hundred milliseconds it is for and never pays for the
+    /// expensive final-render passes the page keeps for the plate (Y20, Y21).
+    fn draft_settings(&self, request: r#final::Request) -> Result<RenderSettings, String> {
+        self.base_settings(request)?.with_time_budget(0.0).map_err(|error| error.to_string())
     }
 
     /// The full-resolution picture the look asks for, blended from the kept pair (Y23).
@@ -859,7 +875,7 @@ impl RenderPlace {
         };
         let (width, height) = draft_size(self.settings.width, self.settings.height);
         let request = r#final::Request::new(width, height, DRAFT_SAMPLES).map_err(|error| error.to_string())?;
-        let settings = self.render_settings(request)?;
+        let settings = self.draft_settings(request)?;
         let progress = Arc::new(Progress::new(request.samples()));
         let snapshots = Arc::new(Snapshots::new());
         let device = render_state.device.clone();
@@ -1404,6 +1420,62 @@ mod tests {
                 || !place.render_settings(request).expect("the settings build").denoises(),
             "the filter off still asks for the raw samples"
         );
+    }
+
+    #[test]
+    fn a_camera_draft_keeps_the_page_look_but_never_runs_the_learned_pass_or_budget() {
+        // The draft preview is the camera's quick look while the pointer moves: exposure, studio and
+        // the wavelet Denoise follow the page, but the learned pass and the time budget are final
+        // render work and never slow a draft (Y20, Y21).
+        let mut place = RenderPlace::new();
+        let request = r#final::Request::new(480, 270, 8).expect("a draft request");
+        place.settings.exposure = 2.0;
+        place.settings.studio = 40.0;
+        place.settings.denoise_strength = 60.0;
+        place.settings.neural = true;
+        place.settings.budget_seconds = 30;
+        let full = place.render_settings(request).expect("the full settings build");
+        assert!(full.neural_denoise(), "the full render honours the learned switch");
+        assert_eq!(full.time_budget(), 30.0, "and the time budget");
+        let draft = place.draft_settings(request).expect("the draft settings build");
+        assert_eq!(draft.exposure(), 2.0, "the draft keeps the exposure");
+        assert_eq!(draft.environment(), [0.4; 3], "and the studio");
+        assert!(draft.denoises(), "and the wavelet filter");
+        assert_eq!(draft.denoise_strength(), 0.6, "at the page's strength");
+        assert!(!draft.neural_denoise(), "a draft never pays for the learned pass");
+        assert_eq!(draft.time_budget(), 0.0, "nor for the split direct/indirect budget path");
+        // The same hold with Denoise off keeps the raw samples in both.
+        place.settings.denoise = false;
+        let draft = place.draft_settings(request).expect("the draft settings build");
+        assert!(!draft.denoises());
+        assert!(!draft.neural_denoise());
+        assert_eq!(draft.time_budget(), 0.0);
+    }
+
+    #[test]
+    fn a_camera_draft_waits_for_a_cancelled_full_run_to_leave_the_gpu() {
+        // Dragging the camera cancels a full run, but the draft does not start beside that run's
+        // unfinished sample: one tracer owns the device at a time, so the draft answers with the
+        // full GPU instead of two workers sharing it.
+        let mut place = RenderPlace::new();
+        place.mode = PictureMode::Camera;
+        hold(&mut place);
+        let (_, camera) = fixture();
+        place.orbit(camera, 10.0, 0.0);
+        assert!(place.has_pending_draft(), "the orbit asks for a draft");
+        let image = Image::new(8, 8).expect("a small image");
+        let pictures = r#final::Pictures::new(image.clone(), image, 1).expect("one size");
+        let progress = Arc::new(Progress::new(1));
+        let snapshots = Arc::new(Snapshots::new());
+        let thread = std::thread::spawn(move || Ok(pictures));
+        while !thread.is_finished() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        place.job = Some(Job { progress, snapshots, thread, width: 8, height: 8, total: 1, started: Instant::now() });
+        assert!(!place.take_due_draft(Instant::now()), "the draft waits while the full run still holds the device");
+        let _ = place.take_finished(None);
+        assert!(place.job.is_none(), "the finished full run has left the place");
+        assert!(place.take_due_draft(Instant::now()), "the draft is due once the device is free");
     }
 
     #[test]
