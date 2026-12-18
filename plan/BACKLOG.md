@@ -86,28 +86,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **Y18** Light material: emission-only type and renderer controls
-  Why: The owner clarified on 2026-12-18 that lamps are separate scene light objects/entities,
-   never a material; Light is an emission-only material type, created as Light and never
-   switched from Surface, with only rendered controls. The current renderer has emission
-   channels inside Base and no separate Light asset type, no temperature-to-RGB, emission mask
-   sampling, directionality/spread, near-source anti-hot-spot fade or two-sided emission. The
-   Light scope and units are recorded in ADR 0319/0323; lamps stay scene light nodes (ADR
-   0036).
-  Shape: Add an emission-only Light material asset kind with its own schema/validation: colour
-   or temperature mode (converted to linear RGB), scalar intensity, emission mask texture
-   (white emits, black hides, multiplied emission; add independent opacity/Compensate EV only
-   if needed), directionality (angular spread), near fade start/end (local attenuation near the
-   source; inverse-square outside stays fixed), and two-sided emission. Make the tracer sample
-   emission surfaces as light sources with these controls; keep scene lamps as separate
-   LightNode objects, never material variants. Tests must show each control changes the
-   rendered radiance and that a closed sphere with outward normals emits in all directions with
-   single-sided mode.
-  Done: Tests: Light and Surface are distinct asset types; temperature mode maps Kelvin to
-   expected RGB; mask texture scales emission; directionality changes angular distribution;
-   near fade removes close-range overexposure while preserving far inverse-square; two-sided
-   emission lights both sides; preview and final tracer agree; cargo xtask ci is green.
-  `files: crates/materials/src,crates/final/src,crates/scene/src,app/src/material_preview.rs`
 - `[ ]` **Y19** Procedural emboss: generated height, normal and roughness from EGGER-like presets
   Why: Furniture boards need visible relief without supplier normal maps: the owner supplied
    public examples of ST10, ST28, ST29, ST38 and ST36 and asked for a generator that captures
@@ -224,6 +202,29 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: .pi/skills/material-authoring/SKILL.md,crates/mcp/src/tools.rs,crates/mcp/src/server.rs,app/src/cli/material.rs,crates/materials/src,app/src/main.rs`
 
 ## Done
+
+- `[x]` **Y18** Light material: emission-only type and renderer controls
+  Why: The owner clarified on 2026-12-18 that lamps are separate scene light objects/entities,
+   never a material; Light is an emission-only material type, created as Light and never
+   switched from Surface, with only rendered controls. The current renderer has emission
+   channels inside Base and no separate Light asset type, no temperature-to-RGB, emission mask
+   sampling, directionality/spread, near-source anti-hot-spot fade or two-sided emission. The
+   Light scope and units are recorded in ADR 0319/0323; lamps stay scene light nodes (ADR
+   0036).
+  Shape: Add an emission-only Light material asset kind with its own schema/validation: colour
+   or temperature mode (converted to linear RGB), scalar intensity, emission mask texture
+   (white emits, black hides, multiplied emission; add independent opacity/Compensate EV only
+   if needed), directionality (angular spread), near fade start/end (local attenuation near the
+   source; inverse-square outside stays fixed), and two-sided emission. Make the tracer sample
+   emission surfaces as light sources with these controls; keep scene lamps as separate
+   LightNode objects, never material variants. Tests must show each control changes the
+   rendered radiance and that a closed sphere with outward normals emits in all directions with
+   single-sided mode.
+  Done: Tests: Light and Surface are distinct asset types; temperature mode maps Kelvin to
+   expected RGB; mask texture scales emission; directionality changes angular distribution;
+   near fade removes close-range overexposure while preserving far inverse-square; two-sided
+   emission lights both sides; preview and final tracer agree; cargo xtask ci is green.
+  `files: crates/materials/src,crates/final/src,crates/scene/src,app/src/material_preview.rs` — `660c50b`
 
 - `[x]` **I8** K3 import does not treat a false stored name as the node's identity: it names from geometry and keeps the source name as a recorded alias
   Why: Owner, 2026-12-16: K3 itself had a bug where stored names were false and the kitchen may
