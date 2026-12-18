@@ -415,6 +415,8 @@ struct App {
     pick_texture_replace: Option<String>,
     /// The small decor pictures the material list chips draw, decoded once per record and path.
     material_thumbnails: HashMap<(u32, String), egui::ColorImage>,
+    /// The small texture pictures the Textures tab gallery draws, decoded once per source and path.
+    texture_thumbnails: HashMap<(usize, String), egui::ColorImage>,
     /// The 3D preview worker and its newest picture.
     material_preview_3d: material_preview::Preview,
     /// Whether the picture picker in flight is asking for a normal map rather than a decor.
@@ -638,6 +640,7 @@ impl App {
             texture_preview_token: 0,
             pick_texture_replace: None,
             material_thumbnails: HashMap::new(),
+            texture_thumbnails: HashMap::new(),
             material_preview_3d: material_preview::Preview::new(),
             pick_normal: false,
             pick_texture: false,
@@ -698,6 +701,7 @@ impl App {
         let library = self.tabs.active().session.materials_shared();
         self.refresh_material_use(&library);
         self.refresh_material_thumbnails(&library);
+        self.refresh_texture_thumbnails(&library);
         self.refresh_material_preview(&library);
         self.refresh_texture_preview(&library);
         let render = self.material_preview_3d.shown();
@@ -804,21 +808,35 @@ impl App {
     /// Decodes one small picture per decor record so the list chip shows the material, not its
     /// base colour alone.
     fn refresh_material_thumbnails(&mut self, library: &materials::Catalog) {
+        enum Wanted {
+            Decor,
+            Normal,
+            Mask,
+        }
         for record in library.records() {
-            // The decor picture of a Surface and the emission mask picture of a Light (U201).
-            let mut wanted: Vec<(String, bool)> = Vec::new();
-            if let Some(decor) = record.base().and_then(materials::Base::decor) {
-                wanted.push((decor.picture().to_owned(), false));
+            // The decor and normal-map pictures of a Surface and the emission mask of a Light.
+            let mut wanted: Vec<(String, Wanted)> = Vec::new();
+            if let Some(base) = record.base() {
+                if let Some(decor) = base.decor() {
+                    wanted.push((decor.picture().to_owned(), Wanted::Decor));
+                }
+                if let Some(normal) = base.normal_map() {
+                    wanted.push((normal.picture().to_owned(), Wanted::Normal));
+                }
             }
             if let Some(mask) = record.light_block().and_then(materials::Light::mask) {
-                wanted.push((mask.to_owned(), true));
+                wanted.push((mask.to_owned(), Wanted::Mask));
             }
-            for (path, mask) in wanted {
+            for (path, kind) in wanted {
                 let key = (record.id().get(), path.clone());
                 if self.material_thumbnails.contains_key(&key) {
                     continue;
                 }
-                let decoded = if mask { library.mask_picture(record) } else { library.picture(record) };
+                let decoded = match kind {
+                    Wanted::Decor => library.picture(record),
+                    Wanted::Normal => library.normal_picture(record),
+                    Wanted::Mask => library.mask_picture(record),
+                };
                 match decoded {
                     Ok(Some(decoded)) => {
                         let size = [decoded.width() as usize, decoded.height() as usize];
@@ -830,6 +848,28 @@ impl App {
                     Ok(None) => {}
                     Err(refusal) => log::warn!("the picture of material {} could not be read: {refusal}", record.id()),
                 }
+            }
+        }
+    }
+
+    /// Decodes one small picture per texture asset so every card of the Textures tab shows the
+    /// picture itself, not its name alone (U204).
+    fn refresh_texture_thumbnails(&mut self, library: &materials::Catalog) {
+        for asset in library.texture_assets() {
+            let key = (asset.source(), asset.path().to_owned());
+            if self.texture_thumbnails.contains_key(&key) {
+                continue;
+            }
+            match library.texture_picture(asset.source(), asset.path()) {
+                Ok(Some(picture)) => {
+                    let size = [picture.width() as usize, picture.height() as usize];
+                    let full = egui::ColorImage::from_rgba_unmultiplied(size, picture.rgba8());
+                    let small = material_preview::thumbnail_fit(&full, ui::material_window::TEXTURE_THUMBNAIL_SIDE);
+                    self.material_window.texture_thumbnail(asset.source(), asset.path(), small.clone());
+                    self.texture_thumbnails.insert(key, small);
+                }
+                Ok(None) => {}
+                Err(refusal) => log::warn!("the texture {} could not be read: {refusal}", asset.path()),
             }
         }
     }
@@ -1011,8 +1051,10 @@ impl App {
             document.set_materials(Arc::clone(&catalog));
         }
         // A library revision may have replaced a picture or moved a path: decode the selected
-        // texture again on the next frame (U202).
+        // texture and the gallery thumbnails again on the next frame (U202, U204).
         self.texture_preview = None;
+        self.texture_thumbnails.clear();
+        self.material_window.clear_texture_thumbnails();
         Some(catalog)
     }
 

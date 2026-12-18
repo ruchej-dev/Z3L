@@ -230,6 +230,9 @@ already says what happened; history before this file is `git log --oneline`.
   name opens; confirming writes one undo entry and Escape cancels without a write (U147).
 
 ### Changed
+
+- The render materials window is wider and calmer to scan: a 1216×752 golden-ratio layout with a 248 pt library tree and 320 pt preview, compact icon actions with tooltips and accessible names, two-column setting cards, aligned units and truncated labels, and a Textures tab built as a thumbnail card grid whose right inspector shows the selected picture, its facts and the materials that name it (U204).
+
 - A K3 import no longer keeps a false stored name as a node's identity: where the file's name is machine-like (a group called `81_1`) or contradicts the geometry (a 4 mm back sheet called `Цоколь`, a 38 mm worktop called `Карниз`), the node takes a geometry-derived name — a panel with its millimetres, a group summarizing the panels and parts below it — while the source's own word stays beside it as the `source.name` property, a truthful name is unchanged, and the import report counts the corrections (I8).
 
 - A material record can name a folder, and the material library schema is now 6: a workshop `library.json` from schema 5 no longer opens until it is upgraded through `z3l materials --upgrade` or the material window's *Upgrade library* button, which keeps the old file as `library.json.v5.bak` (U197, ADR 0317).
@@ -686,6 +689,8 @@ already says what happened; history before this file is `git log --oneline`.
   record's numbers stay (O2, ADR 0259).
 
 ### Fixed
+
+- The Textures tab now draws every texture picture as a card thumbnail and as the selected preview instead of showing names alone (U204).
 
 - The material window's tree names stay readable: each record shows its compact `#number` beside a truncated name instead of the long localized id, and the record header keeps clear space between the Surface/Light badge and its id (U198).
 

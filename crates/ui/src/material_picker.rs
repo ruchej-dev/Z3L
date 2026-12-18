@@ -250,9 +250,13 @@ impl MaterialPicker {
                                     }
                                 }
                                 ui.label(
-                                    RichText::new(Message::MaterialPickerCount.with(lang, [rows.len().to_string()]))
-                                        .small()
-                                        .color(theme::text_dim(ui)),
+                                    RichText::new(if rows.len() == 1 {
+                                        Message::MaterialPickerCountOne.with(lang, ["1".to_owned()])
+                                    } else {
+                                        Message::MaterialPickerCount.with(lang, [rows.len().to_string()])
+                                    })
+                                    .small()
+                                    .color(theme::text_dim(ui)),
                                 );
                                 ui.separator();
                                 if entered && !rows.is_empty() {

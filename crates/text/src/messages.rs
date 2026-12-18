@@ -1262,6 +1262,7 @@ messages! {
     MaterialsCreateFolder = ["Create folder", "Создать папку"],
     MaterialsFolderExists = ["The folder `{}` already exists.", "Папка `{}` уже существует."],
     MaterialsFolderCount = ["{} materials", "Материалов: {}"],
+    MaterialsFolderCountOne = ["{} material", "Материалов: {}"],
     MaterialsFolderEmpty = ["This folder holds no material yet.", "В этой папке пока нет материалов."],
     MaterialsFolderContents = ["Its materials and folders are listed in the centre.", "Материалы и папки показаны в центре."],
     MaterialsRenameNode = ["Rename…", "Переименовать…"],
@@ -1349,9 +1350,10 @@ messages! {
     ],
     MaterialPreviewModelUser = ["Your model: {}", "Ваша модель: {}"],
     MaterialsTexturesHeading = ["Texture assets", "Текстуры библиотеки"],
+    MaterialsTexturePreview = ["Texture preview", "Предпросмотр текстуры"],
     MaterialsTextureSelect = [
-        "Select a texture in the list to see its picture and the materials that name it.",
-        "Выберите текстуру в списке, чтобы увидеть её картинку и использующие её материалы."
+        "Select a texture to see its picture and the materials that name it.",
+        "Выберите текстуру, чтобы увидеть её картинку и использующие её материалы."
     ],
     MaterialsTextureLibrary = ["Library: {}", "Библиотека: {}"],
     MaterialsTextureUnused = [
@@ -1381,8 +1383,10 @@ messages! {
     MaterialsStatusNone = ["—", "—"],
     MaterialsTexturesEmpty = ["The library holds no texture yet.", "В библиотеке пока нет ни одной текстуры."],
     MaterialsTexturesCount = ["{} textures", "Текстур: {}"],
+    MaterialsTexturesCountOne = ["{} texture", "Текстур: {}"],
     MaterialsTextureSize = ["{} × {}", "{} × {}"],
     MaterialsTextureUsedBy = ["Used by {} materials", "Используют материалов: {}"],
+    MaterialsTextureUsedByOne = ["Used by {} material", "Используют материалов: {}"],
     MaterialSlotChoose = ["Choose a picture", "Выбрать картинку"],
     MaterialSlotReplace = ["Choose another picture", "Выбрать другую картинку"],
     MaterialSlotRemove = ["Remove the picture", "Убрать картинку"],
@@ -1546,6 +1550,7 @@ messages! {
     MaterialRoughness = ["Roughness", "Шероховатость"],
     MaterialRoughnessNoise = ["Roughness variation", "Разброс шероховатости"],
     MaterialRoughnessPattern = ["Roughness pattern", "Рисунок шероховатости"],
+    MaterialNoiseStrength = ["Strength", "Сила"],
     MaterialNoiseScale = ["Roughness scale", "Масштаб шероховатости"],
     MaterialNoiseFine = ["Fine", "Мелкий"],
     MaterialNoiseBrushed = ["Brushed", "Шлифованный"],
@@ -1555,7 +1560,12 @@ messages! {
     MaterialMetallic = ["Metallic", "Металличность"],
     MaterialIor = ["IOR", "Показатель преломления"],
     MaterialTransmission = ["Transmission", "Пропускание"],
-    MaterialAbsorption = ["Absorption, 1/mm", "Поглощение, 1/мм"],
+    MaterialAbsorption = ["Absorption", "Поглощение"],
+    MaterialAbsorptionUnit = ["1/mm", "1/мм"],
+    MaterialAbsorptionHint = [
+        "Absorption acts on transmitted light; raise Transmission above zero to edit it.",
+        "Поглощение действует на проходящий свет; увеличьте «Пропускание» выше нуля, чтобы изменить его."
+    ],
     MaterialSpecular = ["Specular", "Блики"],
     MaterialSpecularHint = [
         "Reflection strength of the opaque base, 0 for a matte board and 1 for its full IOR Fresnel",
@@ -1638,8 +1648,8 @@ messages! {
     MaterialOffsetX = ["Offset X", "Смещение X"],
     MaterialOffsetY = ["Offset Y", "Смещение Y"],
     MaterialProjection = ["Projection", "Проекция"],
-    MaterialProjectionPlanar = ["Planar (XY)", "Плоская (XY)"],
-    MaterialProjectionBox = ["Box (all faces)", "Куб (все стороны)"],
+    MaterialProjectionPlanar = ["Planar", "Плоская"],
+    MaterialProjectionBox = ["Box", "Куб"],
     MaterialTileHint = [
         "Physical size of one picture tile on the board, in millimetres",
         "Физический размер одной картинки на доске, в миллиметрах"
@@ -1652,15 +1662,15 @@ messages! {
     ],
     MaterialTurn = ["{}°", "{}°"],
     MaterialFibre = ["Fibre axis", "Ось волокна"],
-    MaterialFibreWidth = ["Along picture width", "Вдоль ширины рисунка"],
-    MaterialFibreHeight = ["Along picture height", "Вдоль высоты рисунка"],
+    MaterialFibreWidth = ["Width", "Ширина"],
+    MaterialFibreHeight = ["Height", "Высота"],
     MaterialFibreHint = [
         "Which axis of the picture the board's grain runs along",
         "По какой оси рисунка идёт волокно доски"
     ],
     MaterialWeight = ["Weight", "Вес"],
     MaterialGloss = ["Gloss", "Глянец"],
-    MaterialCoatIor = ["Coat IOR", "Показатель преломления покрытия"],
+    MaterialCoatIor = ["Coat IOR", "IOR покрытия"],
     MaterialCoatTint = ["Coat tint", "Оттенок покрытия"],
     MaterialsPreview = ["3D preview", "Объёмный предпросмотр"],
     MaterialsPreviewHint = [
@@ -2853,6 +2863,7 @@ messages! {
     RefusalRenderNoPicture = ["Render a picture first.", "Сначала постройте изображение."],
     MaterialPickerFor = ["Choose material for {}", "Выбрать материал для {}"],
     MaterialPickerCount = ["{} materials", "{} материалов"],
+    MaterialPickerCountOne = ["{} material", "{} материал"],
     MaterialSearch = ["Search materials", "Поиск материалов"],
     PanelMultiSelect = ["Select one part to edit it.", "Выберите одну деталь, чтобы её редактировать."],
     ShortcutsNoMatch = ["No shortcut matches.", "Подходящих клавиш нет."],

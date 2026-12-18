@@ -2554,6 +2554,13 @@ fn the_material_window_is_painted_offscreen() {
     };
     let directory = testkit::ui_shots_dir().expect("the shots directory is created");
     let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    // The picture is the settled window, not a frame of its fade-in (an `Area` fades over the
+    // style's time, which the shot's rapid frames never reach).
+    ctx.all_styles_mut(|style| {
+        style.animation_time = 0.0;
+        style.scroll_animation = egui::style::ScrollAnimation::none();
+    });
     let workspace = testkit::scratch_dir("ui-shots/material").join("workspace.json");
     let store = materials::Store::at(workspace.parent().expect("a folder").to_path_buf());
     // A scan of the sample board, four tones, so the swatch's tiles and their turn are visible.
@@ -2574,18 +2581,22 @@ fn the_material_window_is_painted_offscreen() {
     ];
     let library = materials::Library::new(records).expect("two records");
     store.write(&library).expect("the library file");
+    let catalog = materials::Catalog::open(Some(&store)).expect("the catalog reads the workspace");
     let mut project = testkit::sample_project();
     let panel = model::Id::new(2).expect("the fixture's panel");
     project
         .set_node_material(panel, Some(model::Appearance::base_only(model::MaterialRef::new(1).expect("a material"))))
         .expect("the panel wears the board");
-    let session = engine::Session::new(project).with_materials(library);
+    let session = engine::Session::new(project.clone()).with_materials(catalog.clone());
+    let session_light = engine::Session::new(project).with_materials(catalog);
+    let workspace_light = workspace.clone();
     let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, Settings::default(), session)
         .expect("the shell builds");
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
     let _ = settle(&mut app, &ctx, &render_state, screen);
     app.tabs.active_mut().render_open = true;
     app.material_window.open();
+    let _ = settle(&mut app, &ctx, &render_state, screen);
     let jobs = settle(&mut app, &ctx, &render_state, screen);
     let pixels_per_point = ctx.pixels_per_point();
     let size =
@@ -2597,6 +2608,84 @@ fn the_material_window_is_painted_offscreen() {
     let picture = Picture { width: size[0], height: size[1], rgba };
     assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
     println!("the material window is in {}", path.display());
+
+    // The Textures tab: every texture card draws its own picture (U204).
+    let textures = app_control(
+        &mut app,
+        &ctx,
+        &render_state,
+        screen,
+        egui::accesskit::Role::Button,
+        ui::Message::MaterialsTabTextures.text(ui::Lang::En),
+    )
+    .expect("the window publishes the Textures tab");
+    for events in [
+        vec![egui::Event::PointerMoved(textures)],
+        vec![pointer(textures, true)],
+        vec![pointer(textures, false)],
+        Vec::new(),
+    ] {
+        app_frame(&mut app, &ctx, &render_state, screen, events).drop_without_applying_deltas();
+    }
+    let jobs = settle(&mut app, &ctx, &render_state, screen);
+    let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the texture frame paints");
+    let path = directory.join("material-textures.png");
+    testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+    let picture = Picture { width: size[0], height: size[1], rgba };
+    assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+    println!("the textures tab is in {}", path.display());
+
+    // The same two tabs in the light theme, so the colour tokens are checked by eye too.
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|style| {
+        style.animation_time = 0.0;
+        style.scroll_animation = egui::style::ScrollAnimation::none();
+    });
+    let shot = Shot {
+        preset: ThemePreset::GraphiteCopper,
+        variant: ThemeChoice::Light,
+        opacity: DEFAULT_PANEL_OPACITY,
+        folded: false,
+        scale: 100,
+    };
+    let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace_light, shot.settings(), session_light)
+        .expect("the light shell builds");
+    app.tabs.active_mut().render_open = true;
+    app.material_window.open();
+    let _ = settle(&mut app, &ctx, &render_state, screen);
+    let jobs = settle(&mut app, &ctx, &render_state, screen);
+    let pixels_per_point = ctx.pixels_per_point();
+    let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the light frame paints");
+    let path = directory.join("material-window-light.png");
+    testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+    let picture = Picture { width: size[0], height: size[1], rgba };
+    assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+    println!("the light material window is in {}", path.display());
+    let textures = app_control(
+        &mut app,
+        &ctx,
+        &render_state,
+        screen,
+        egui::accesskit::Role::Button,
+        ui::Message::MaterialsTabTextures.text(ui::Lang::En),
+    )
+    .expect("the light window publishes the Textures tab");
+    for events in [
+        vec![egui::Event::PointerMoved(textures)],
+        vec![pointer(textures, true)],
+        vec![pointer(textures, false)],
+        Vec::new(),
+    ] {
+        app_frame(&mut app, &ctx, &render_state, screen, events).drop_without_applying_deltas();
+    }
+    let jobs = settle(&mut app, &ctx, &render_state, screen);
+    let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the light texture frame paints");
+    let path = directory.join("material-textures-light.png");
+    testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+    let picture = Picture { width: size[0], height: size[1], rgba };
+    assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+    println!("the light textures tab is in {}", path.display());
 }
 
 /// Draws the corner parameter card over the scene, in both themes.

@@ -198,13 +198,36 @@ pub(crate) fn thumbnail(image: &egui::ColorImage, side: usize) -> egui::ColorIma
     if width == 0 || height == 0 || width > 4096 || height > 4096 {
         return image.clone();
     }
-    let mut rgba = Vec::with_capacity(side * side * 4);
-    for ty in 0..side {
-        let y0 = ty * height / side;
-        let y1 = (((ty + 1) * height / side).max(y0 + 1)).min(height);
-        for tx in 0..side {
-            let x0 = tx * width / side;
-            let x1 = (((tx + 1) * width / side).max(x0 + 1)).min(width);
+    resize_average(image, side, side)
+}
+
+/// A small average of a picture that keeps its aspect ratio inside `max_side`, so a portrait board
+/// scan is not squashed into a square card thumbnail (U204).
+pub(crate) fn thumbnail_fit(image: &egui::ColorImage, max_side: usize) -> egui::ColorImage {
+    let max_side = max_side.max(1);
+    let [width, height] = image.size;
+    if width == 0 || height == 0 || (width <= max_side && height <= max_side) {
+        return image.clone();
+    }
+    let scale = max_side as f64 / f64::from(width.max(height) as u32);
+    let target_w = (f64::from(width as u32) * scale).round().max(1.0) as usize;
+    let target_h = (f64::from(height as u32) * scale).round().max(1.0) as usize;
+    resize_average(image, target_w.min(max_side), target_h.min(max_side))
+}
+
+/// A box-filtered copy of `image` at `target_w` × `target_h`.
+fn resize_average(image: &egui::ColorImage, target_w: usize, target_h: usize) -> egui::ColorImage {
+    let [width, height] = image.size;
+    if width == 0 || height == 0 || target_w == 0 || target_h == 0 {
+        return image.clone();
+    }
+    let mut rgba = Vec::with_capacity(target_w.saturating_mul(target_h).saturating_mul(4));
+    for ty in 0..target_h {
+        let y0 = ty * height / target_h;
+        let y1 = (((ty + 1) * height / target_h).max(y0 + 1)).min(height);
+        for tx in 0..target_w {
+            let x0 = tx * width / target_w;
+            let x1 = (((tx + 1) * width / target_w).max(x0 + 1)).min(width);
             let mut sum = [0u64; 4];
             let mut count = 0u64;
             for y in y0..y1 {
@@ -223,7 +246,7 @@ pub(crate) fn thumbnail(image: &egui::ColorImage, side: usize) -> egui::ColorIma
             }
         }
     }
-    egui::ColorImage::from_rgba_unmultiplied([side, side], &rgba)
+    egui::ColorImage::from_rgba_unmultiplied([target_w, target_h], &rgba)
 }
 
 /// One preview trace: the draft, the catalog its pictures resolve through and the view state it

@@ -10,22 +10,39 @@ own records (ADR 0217, 0255), while this library holds what the tracer shades wi
 
 ## 1. Window layout
 
+Implemented in U204 at 1216 × 752 (the golden ratio, inside the 1280 × 840 default window), minimum
+1000 × 620: a 248 pt library tree, dominant centre and 320 pt right preview/inspector, with 8 pt
+gaps on multiples of `theme::STEP`.
+
 - **Left**: library tree — embedded standard library, workspace library, connected external
   libraries; nested folders and materials. A click selects a node and never collapses the tree;
   the chevron alone folds it. A selected folder shows its contents in the middle; a material
-  shows its settings and preview. Library actions: connect/disconnect, save library as, rename,
-  and a separate folder action scoped to the selected node.
-- **Middle**: settings of the selected asset, dominant width. Surface and Light assets have
-  different cards. Every visible control maps to a value the renderer reads; unsupported V-Ray
-  parameters are not shown until implemented.
-- **Right**: live preview — shape/model selector, environment selector, reset camera, and a
-  compact usage/status panel.
+  shows its settings and preview. A compact action row holds New folder (folder-add icon), Rename
+  (rename icon), Save library as (save-as icon) and Library actions (more icon popup:
+  connect/disconnect, export/import archive) with tooltips and accessible names; the row stays
+  inside the tree width in both languages.
+- **Middle**: settings of the selected asset in framed cards. Surface splits into Base, Coat and
+  Roughness variation on the left and Decor and Normal map on the right, with Emboss full width
+  below both columns; Light keeps Emission beside Mask. Rows use a fixed label column that
+  truncates into a tooltip rather than widening the window, and three-channel colour rows use
+  narrower fields so the card stays inside its column. Every visible control maps to a value the
+  renderer reads; unsupported V-Ray parameters are not shown until implemented.
+- **Right**: live preview — shape/model selector, environment selector, reset camera, and
+  Live/Paused, Render once, preview resolution and pin view state; on the Textures tab the same
+  column becomes the selected texture's inspector (picture, library, used-by count, links to
+  naming materials and icon actions).
 - **Creation**: one asset-creation menu (Surface / Light / Texture, contextual to the tab),
   separate from folder creation. A type is chosen when the asset is created and cannot be switched
   in the inspector. A detail help button `?` carries explanations that would otherwise be inline
   prose.
+- **Textures tab**: the centre is a bounded thumbnail card grid whose cards show the real decoded
+  picture, name/folder, library and used-by count; selection opens the inspector on the right. The
+  shell decodes one thumbnail per asset (`materials::Catalog::texture_picture`) and hands it to
+  the window; the window never reads files.
 - All compact map slots use a small thumbnail, an ellipsis pick button and a trash icon for
-  removal; no text buttons "Replace"/"Remove".
+  removal; texture actions (rename/move, replace, duplicate, delete) are icon buttons with
+  tooltips and accessible names, and delete stays disabled with its reason while the asset is
+  named; no text buttons "Replace"/"Remove".
 
 ## 2. Parameters audited against V-Ray documentation
 
