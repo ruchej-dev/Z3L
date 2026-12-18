@@ -152,6 +152,14 @@ pub(crate) struct GpuPixel {
     pub(crate) albedo: [f32; 4],
     /// `xyz` the shading normal that faced the ray, or the ray's own direction where it met nothing.
     pub(crate) normal: [f32; 4],
+    /// `xyz` the sum of the samples' direct light, `w` how many samples (Y21).
+    pub(crate) direct: [f32; 4],
+    /// `xyz` the sum of the squares of that direct light, `w` unused.
+    pub(crate) direct_squares: [f32; 4],
+    /// `xyz` the sum of the samples' diffuse indirect light, `w` how many samples (Y21).
+    pub(crate) indirect: [f32; 4],
+    /// `xyz` the sum of the squares of that indirect light, `w` unused.
+    pub(crate) indirect_squares: [f32; 4],
 }
 
 impl GpuPixel {
@@ -161,6 +169,36 @@ impl GpuPixel {
             albedo: [self.albedo[0], self.albedo[1], self.albedo[2]],
             normal: [self.normal[0], self.normal[1], self.normal[2]],
             distance: self.albedo[3],
+        }
+    }
+
+    /// The pixel's direct-light part as the filter reads it: mean, variance and count.
+    pub(crate) fn direct_sample(&self) -> crate::denoise::Sample {
+        let count = self.sum[3];
+        let divisor = if count > 0.0 { count } else { 1.0 };
+        crate::denoise::Sample {
+            mean: [self.direct[0] / divisor, self.direct[1] / divisor, self.direct[2] / divisor],
+            variance: crate::denoise::variance_of_mean(
+                [self.direct[0], self.direct[1], self.direct[2]],
+                [self.direct_squares[0], self.direct_squares[1], self.direct_squares[2]],
+                count,
+            ),
+            count: u32::try_from(count.max(0.0) as u64).unwrap_or(u32::MAX),
+        }
+    }
+
+    /// The pixel's diffuse indirect part as the filter reads it: mean, variance and count.
+    pub(crate) fn indirect_sample(&self) -> crate::denoise::Sample {
+        let count = self.sum[3];
+        let divisor = if count > 0.0 { count } else { 1.0 };
+        crate::denoise::Sample {
+            mean: [self.indirect[0] / divisor, self.indirect[1] / divisor, self.indirect[2] / divisor],
+            variance: crate::denoise::variance_of_mean(
+                [self.indirect[0], self.indirect[1], self.indirect[2]],
+                [self.indirect_squares[0], self.indirect_squares[1], self.indirect_squares[2]],
+                count,
+            ),
+            count: u32::try_from(count.max(0.0) as u64).unwrap_or(u32::MAX),
         }
     }
 

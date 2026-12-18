@@ -19,6 +19,8 @@
 //!
 //! Changes when: what one render takes as input, or what it hands back, changes.
 
+use std::time::Duration;
+
 use geom::DVec3;
 use scene::{Camera, SceneFrame};
 
@@ -47,6 +49,8 @@ pub struct Settings {
     environment: f32,
     denoise: bool,
     denoise_strength: f32,
+    neural: bool,
+    time_budget: f32,
 }
 
 impl Settings {
@@ -60,7 +64,15 @@ impl Settings {
         if !exposure.is_finite() || exposure <= 0.0 {
             return Err(FinalError::Exposure { exposure });
         }
-        Ok(Self { request, exposure, environment: 0.0, denoise: true, denoise_strength: 1.0 })
+        Ok(Self {
+            request,
+            exposure,
+            environment: 0.0,
+            denoise: true,
+            denoise_strength: 1.0,
+            neural: false,
+            time_budget: 0.0,
+        })
     }
 
     /// The same render with the noise left in: the samples' own average and no filter over it.
@@ -77,6 +89,40 @@ impl Settings {
     /// Whether the finished image is filtered.
     pub fn denoises(&self) -> bool {
         self.denoise
+    }
+
+    /// The same render with the learned pass refining the filtered picture (Y20).
+    ///
+    /// The learned pass takes the à-trous filter's picture and the guide and variance the tracer
+    /// already kept and returns a refined linear picture; the à-trous filter stays as the fallback
+    /// when this is off, which is the default. No effect while [`Settings::without_denoise`] holds.
+    pub fn with_neural_denoise(mut self) -> Self {
+        self.neural = true;
+        self
+    }
+
+    /// Whether the learned pass refines the filtered picture.
+    pub fn neural_denoise(&self) -> bool {
+        self.neural
+    }
+
+    /// The same render with a time budget in seconds (Y21): zero is no limit.
+    ///
+    /// A run with a positive budget spends samples until the budget is gone and finishes on the
+    /// samples it took, reporting that count; the direct and diffuse indirect light are then
+    /// filtered apart (`Watch::budget`). A number that is not finite or outside zero to
+    /// [`crate::MAX_TIME_BUDGET_SECONDS`] is refused here by name.
+    pub fn with_time_budget(mut self, seconds: f32) -> Result<Self, FinalError> {
+        if !seconds.is_finite() || !(0.0..=crate::MAX_TIME_BUDGET_SECONDS).contains(&seconds) {
+            return Err(FinalError::TimeBudget { seconds, max: crate::MAX_TIME_BUDGET_SECONDS });
+        }
+        self.time_budget = seconds;
+        Ok(self)
+    }
+
+    /// The time budget in seconds; zero is no limit.
+    pub fn time_budget(&self) -> f32 {
+        self.time_budget
     }
 
     /// The same render with a share of the filter's picture between zero and one (Y23).
@@ -173,19 +219,29 @@ pub fn run(
     // frame's own value on the copy the tracer reads and never into the frame a viewport shares.
     let mut lighting = frame.lighting.clone();
     lighting.environment = settings.environment();
-    let accumulation = tracer.render(device, queue, camera, &lighting, request, Watch { progress, snapshots })?;
+    let neural = settings.neural && settings.denoise;
+    let budget = if settings.time_budget > 0.0 { Some(Duration::from_secs_f32(settings.time_budget)) } else { None };
+    let accumulation = tracer.render(
+        device,
+        queue,
+        camera,
+        &lighting,
+        request,
+        Watch { progress, snapshots, neural, keep_frames: false, budget },
+    )?;
     if progress.cancelled() {
         return Err(FinalError::Cancelled { samples: progress.done(), total: progress.total() });
     }
     // Both linear pictures of the one accumulation travel back: the shell keeps them so ticking
     // Denoise or moving its strength re-blends the kept picture without tracing a sample again (Y23).
+    let taken = accumulation.samples_taken();
     let raw = accumulation.raw_image()?;
     let filtered = accumulation.into_image()?;
-    let pictures = Pictures::new(raw, filtered)?;
+    let pictures = Pictures::new(raw, filtered, taken)?;
     let image = pictures.finished(settings)?;
     // The finished picture is published as the run's last checkpoint: a surface that keeps the
     // newest snapshot keeps the image the caller is handed, not a picture beside it (Y6).
-    snapshots.publish(Snapshot::of(&image, request.samples())?);
+    snapshots.publish(Snapshot::of(&image, taken)?);
     Ok(pictures)
 }
 
@@ -199,11 +255,12 @@ pub fn run(
 pub struct Pictures {
     raw: Image,
     filtered: Image,
+    samples_taken: u32,
 }
 
 impl Pictures {
-    /// One render's pair of pictures, refused when their sizes differ.
-    pub fn new(raw: Image, filtered: Image) -> Result<Self, FinalError> {
+    /// One render's pair of pictures and the samples it actually took, refused when their sizes differ.
+    pub fn new(raw: Image, filtered: Image, samples_taken: u32) -> Result<Self, FinalError> {
         if (raw.width(), raw.height()) != (filtered.width(), filtered.height()) {
             return Err(FinalError::MismatchedPictures {
                 width: raw.width(),
@@ -212,7 +269,12 @@ impl Pictures {
                 other_height: filtered.height(),
             });
         }
-        Ok(Self { raw, filtered })
+        Ok(Self { raw, filtered, samples_taken })
+    }
+
+    /// How many samples the run took: the request's count, or fewer when the time budget ended it.
+    pub fn samples_taken(&self) -> u32 {
+        self.samples_taken
     }
 
     /// The samples as they averaged, before any filter touched them.
@@ -300,7 +362,7 @@ mod tests {
         }
         let raw = Image::from_linear(1, 1, &[[0.2, 0.2, 0.2]]).expect("a raw picture");
         let filtered = Image::from_linear(1, 1, &[[0.6, 0.6, 0.6]]).expect("a filtered picture");
-        let pictures = Pictures::new(raw.clone(), filtered.clone()).expect("one size");
+        let pictures = Pictures::new(raw.clone(), filtered.clone(), 4).expect("one size");
         let off = Settings::default_for(request)
             .expect("a setting")
             .with_denoise_strength(0.5)
@@ -316,6 +378,33 @@ mod tests {
         assert!(blended.iter().all(|channel| (channel - 0.4).abs() < 1.0e-6), "{blended:?}");
         let whole = Settings::default_for(request).expect("a setting");
         assert_eq!(pictures.finished(&whole).expect("the filtered picture"), filtered, "the default is the filter");
+    }
+
+    #[test]
+    fn the_learned_pass_is_an_option_that_starts_off() {
+        let request = Request::new(64, 64, 1).expect("a small request");
+        let defaults = Settings::default_for(request).expect("a setting");
+        assert!(!defaults.neural_denoise(), "a render starts on the wavelet filter alone (Y20)");
+        assert!(defaults.clone().with_neural_denoise().neural_denoise(), "the option turns the learned pass on");
+        assert!(!defaults.without_denoise().neural_denoise(), "the filter off is the samples alone");
+    }
+
+    #[test]
+    fn a_time_budget_is_zero_or_a_bounded_number_of_seconds() {
+        let request = Request::new(64, 64, 1).expect("a small request");
+        let defaults = Settings::default_for(request).expect("a setting");
+        assert_eq!(defaults.time_budget(), 0.0, "a render starts with no time limit");
+        let timed = defaults.clone().with_time_budget(12.5).expect("a budget");
+        assert_eq!(timed.time_budget(), 12.5);
+        assert_eq!(
+            defaults.clone().with_time_budget(crate::MAX_TIME_BUDGET_SECONDS).expect("the cap").time_budget(),
+            crate::MAX_TIME_BUDGET_SECONDS
+        );
+        for hostile in [-1.0, f32::NAN, f32::INFINITY, crate::MAX_TIME_BUDGET_SECONDS + 1.0] {
+            let error = defaults.clone().with_time_budget(hostile).expect_err("a hostile budget is refused");
+            assert!(matches!(error, FinalError::TimeBudget { .. }), "{hostile} was accepted");
+            assert!(error.to_string().contains("budget"), "the sentence names the field: {error}");
+        }
     }
 
     #[test]

@@ -88,6 +88,58 @@ const SOFT_STUDIO_PERCENT: f32 = 30.0;
 const NO_STUDIO_PERCENT: f32 = 0.0;
 const DAYLIGHT_STUDIO_PERCENT: f32 = 60.0;
 
+/// The filmic curve the Look card chooses (Y22).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LookCurve {
+    /// Today's ACES fit.
+    #[default]
+    Filmic,
+    /// The AgX-like curve.
+    Agx,
+}
+
+impl LookCurve {
+    /// Both curves, in the selector's order.
+    pub const ALL: [Self; 2] = [Self::Filmic, Self::Agx];
+
+    /// The message that names the curve.
+    pub fn label(self) -> Message {
+        match self {
+            Self::Filmic => Message::RenderLookCurveFilmic,
+            Self::Agx => Message::RenderLookCurveAgx,
+        }
+    }
+}
+
+/// The bounds of the Look card's numbers (Y22); the final crate refuses the same ends by name.
+pub const MIN_TEMPERATURE: f32 = 2_000.0;
+/// The largest white-balance temperature, in kelvin.
+pub const MAX_TEMPERATURE: f32 = 12_000.0;
+/// The neutral white-balance temperature, in kelvin.
+pub const NEUTRAL_TEMPERATURE: f32 = 6_500.0;
+/// The largest green-magenta tint either way, in percent.
+pub const MAX_TINT: f32 = 100.0;
+/// The largest glare threshold, in linear radiance.
+pub const MAX_GLARE_THRESHOLD: f32 = 16.0;
+/// The smallest glare radius, in pixels.
+pub const MIN_GLARE_RADIUS: f32 = 1.0;
+/// The largest glare radius, in pixels.
+pub const MAX_GLARE_RADIUS: f32 = 64.0;
+/// The largest glare strength, in percent.
+pub const MAX_GLARE_PERCENT: f32 = 100.0;
+/// The smallest contrast trim, in percent.
+pub const MIN_CONTRAST_PERCENT: f32 = 50.0;
+/// The largest contrast trim, in percent.
+pub const MAX_CONTRAST_PERCENT: f32 = 150.0;
+/// The largest saturation trim, in percent.
+pub const MAX_SATURATION_PERCENT: f32 = 200.0;
+/// The largest vignette, in percent.
+pub const MAX_VIGNETTE_PERCENT: f32 = 100.0;
+/// The largest chromatic aberration, in percent.
+pub const MAX_ABERRATION_PERCENT: f32 = 100.0;
+/// The longest render time budget the Frame card offers, in seconds (Y21); zero is no limit.
+pub const MAX_TIME_BUDGET_SECONDS: u32 = 3600;
+
 /// The longest side a window-following draft takes, so a very large display still renders in seconds
 /// and the picture is shown one pixel per pixel rather than stretched (`fitted` never enlarges it).
 const AUTO_DRAFT_LONG_SIDE: u32 = 2560;
@@ -268,10 +320,36 @@ pub struct Settings {
     /// How much of the filter's picture is blended into the samples, in percent: zero is the
     /// samples as they are, 100 is the filter's own picture (Y23). Ignored while `denoise` is off.
     pub denoise_strength: f32,
+    /// Whether the learned pass refines the filtered picture (Y20); off by default, ignored while
+    /// `denoise` is off.
+    pub neural: bool,
+    /// The time budget of a run in seconds (Y21): zero is no limit, the run spends samples until
+    /// the budget is gone and finishes on the samples it has.
+    pub budget_seconds: u32,
     /// Whether the draft's size follows the picture's room on the display instead of standing at a
     /// fixed number. A draft that matches the window is shown one pixel per pixel and can never be a
     /// small picture stretched across a large screen; editing a size or choosing Print turns it off.
     pub auto_size: bool,
+    /// The filmic curve the finished picture ends in (Y22).
+    pub look_curve: LookCurve,
+    /// White balance, in kelvin.
+    pub temperature: f32,
+    /// Green-magenta tint, in percent.
+    pub tint: f32,
+    /// Glare strength, in percent.
+    pub glare: f32,
+    /// Glare threshold in linear radiance.
+    pub glare_threshold: f32,
+    /// Glare reach in pixels.
+    pub glare_radius: f32,
+    /// Contrast trim, in percent.
+    pub contrast: f32,
+    /// Saturation trim, in percent.
+    pub saturation: f32,
+    /// Vignette, in percent.
+    pub vignette: f32,
+    /// Chromatic aberration, in percent.
+    pub aberration: f32,
 }
 
 impl Settings {
@@ -286,8 +364,32 @@ impl Settings {
             studio: SOFT_STUDIO_PERCENT,
             denoise: true,
             denoise_strength: 100.0,
+            neural: false,
+            budget_seconds: 0,
             auto_size: true,
+            look_curve: LookCurve::Filmic,
+            temperature: NEUTRAL_TEMPERATURE,
+            tint: 0.0,
+            glare: 0.0,
+            glare_threshold: 1.0,
+            glare_radius: 16.0,
+            contrast: 100.0,
+            saturation: 100.0,
+            vignette: 0.0,
+            aberration: 0.0,
         }
+    }
+
+    /// Whether every look number is neutral, which is today's picture unchanged (Y22).
+    pub fn look_is_neutral(&self) -> bool {
+        self.look_curve == LookCurve::Filmic
+            && self.temperature == NEUTRAL_TEMPERATURE
+            && self.tint == 0.0
+            && self.glare == 0.0
+            && self.contrast == 100.0
+            && self.saturation == 100.0
+            && self.vignette == 0.0
+            && self.aberration == 0.0
     }
 
     /// Sets the numbers of `preset`, keeping the exposure, the studio and the denoise switch.
@@ -326,6 +428,16 @@ impl Settings {
             self.denoise_strength = 100.0;
         }
         self.denoise_strength = self.denoise_strength.clamp(0.0, 100.0);
+        self.temperature = finite_or(self.temperature, NEUTRAL_TEMPERATURE).clamp(MIN_TEMPERATURE, MAX_TEMPERATURE);
+        self.tint = finite_or(self.tint, 0.0).clamp(-MAX_TINT, MAX_TINT);
+        self.glare = finite_or(self.glare, 0.0).clamp(0.0, MAX_GLARE_PERCENT);
+        self.glare_threshold = finite_or(self.glare_threshold, 1.0).clamp(0.0, MAX_GLARE_THRESHOLD);
+        self.glare_radius = finite_or(self.glare_radius, 16.0).clamp(MIN_GLARE_RADIUS, MAX_GLARE_RADIUS);
+        self.contrast = finite_or(self.contrast, 100.0).clamp(MIN_CONTRAST_PERCENT, MAX_CONTRAST_PERCENT);
+        self.saturation = finite_or(self.saturation, 100.0).clamp(0.0, MAX_SATURATION_PERCENT);
+        self.vignette = finite_or(self.vignette, 0.0).clamp(0.0, MAX_VIGNETTE_PERCENT);
+        self.aberration = finite_or(self.aberration, 0.0).clamp(0.0, MAX_ABERRATION_PERCENT);
+        self.budget_seconds = self.budget_seconds.min(MAX_TIME_BUDGET_SECONDS);
     }
 
     /// Why this render cannot start, if it cannot.
@@ -334,6 +446,11 @@ impl Settings {
         // writes it (Y12).
         if u64::from(self.width) * u64::from(self.height) == 0 { Some(Message::RenderNeedsSize) } else { None }
     }
+}
+
+/// A finite number or its fallback, for the page's clamp of a broken setting.
+fn finite_or(value: f32, fallback: f32) -> f32 {
+    if value.is_finite() { value } else { fallback }
 }
 
 /// The picture the place draws: the texture the shell put the last snapshot in, and its own size.
@@ -1191,9 +1308,10 @@ fn rail_content(ui: &mut Ui, rail: &mut Rail<'_>) {
             card(ui, Message::RenderCardFrame.text(lang), |ui| {
                 frame_card(ui, rail.settings, rail.bounds, rail.stage, rail.camera_size, rail.action, lang)
             });
-            card(ui, Message::RenderCardLight.text(lang), |ui| light_card(ui, rail.settings, lang));
             card(ui, Message::RenderSave.text(lang), |ui| save_card(ui, rail.has_image, rail.saved, rail.action, lang));
             card(ui, Message::MaterialsTitle.text(lang), |ui| materials_card(ui, rail.action, lang));
+            card(ui, Message::RenderCardLight.text(lang), |ui| light_card(ui, rail.settings, lang));
+            card(ui, Message::RenderCardLook.text(lang), |ui| look_card(ui, rail.settings, lang));
         },
     );
 }
@@ -1272,18 +1390,24 @@ fn frame_card(
     ui.add_space(theme::STEP);
     let typed_before = (settings.width, settings.height);
     egui::Grid::new("render.numbers").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(ui, |ui| {
-        let number = |ui: &mut Ui, name: Message, value: &mut u32, range: core::ops::RangeInclusive<u32>| {
-            ui.label(name.text(lang));
-            ui.horizontal(|ui| {
-                Scrub::new(value).decimals(0).speed(2.0).range(range).policy(CommitPolicy::Live).show(ui);
-            });
-            ui.end_row();
-        };
+        let number =
+            |ui: &mut Ui, name: Message, value: &mut u32, range: core::ops::RangeInclusive<u32>, unit: &str| {
+                ui.label(name.text(lang));
+                ui.horizontal(|ui| {
+                    let mut scrub = Scrub::new(value).decimals(0).speed(2.0).range(range).policy(CommitPolicy::Live);
+                    if !unit.is_empty() {
+                        scrub = scrub.unit(unit);
+                    }
+                    scrub.show(ui);
+                });
+                ui.end_row();
+            };
         let widest = bounds.widest(settings.height);
-        number(ui, Message::RenderWidth, &mut settings.width, bounds.min_side..=widest);
+        number(ui, Message::RenderWidth, &mut settings.width, bounds.min_side..=widest, "");
         let tallest = bounds.widest(settings.width);
-        number(ui, Message::RenderHeight, &mut settings.height, bounds.min_side..=tallest);
-        number(ui, Message::RenderSamples, &mut settings.samples, bounds.min_samples..=bounds.max_samples);
+        number(ui, Message::RenderHeight, &mut settings.height, bounds.min_side..=tallest, "");
+        number(ui, Message::RenderSamples, &mut settings.samples, bounds.min_samples..=bounds.max_samples, "");
+        number(ui, Message::RenderTimeBudget, &mut settings.budget_seconds, 0..=MAX_TIME_BUDGET_SECONDS, "s");
     });
     // A size a person typed is theirs: the draft stops following the window.
     if (settings.width, settings.height) != typed_before {
@@ -1336,6 +1460,19 @@ fn light_card(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
                 .on_hover_text(Message::RenderDenoiseHint.text(lang));
         });
         ui.end_row();
+        ui.horizontal(|ui| {
+            let enabled = settings.denoise;
+            let response = ui
+                .add_enabled_ui(enabled, |ui| {
+                    ui.checkbox(&mut settings.neural, Message::RenderNeural.text(lang))
+                        .on_hover_text(Message::RenderNeuralHint.text(lang))
+                })
+                .inner;
+            if !enabled {
+                response.on_disabled_hover_text(Message::RenderNeuralOff.text(lang));
+            }
+        });
+        ui.end_row();
         ui.label(Message::RenderDenoiseStrength.text(lang));
         ui.horizontal(|ui| {
             let enabled = settings.denoise;
@@ -1357,11 +1494,101 @@ fn light_card(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
         ui.end_row();
     });
     if !settings.denoise {
-        ui.add(
-            egui::Label::new(RichText::new(Message::RenderDenoiseOff.text(lang)).small().color(theme::text_dim(ui)))
-                .wrap_mode(egui::TextWrapMode::Wrap),
-        );
+        for message in [Message::RenderDenoiseOff, Message::RenderNeuralOff] {
+            ui.add(
+                egui::Label::new(RichText::new(message.text(lang)).small().color(theme::text_dim(ui)))
+                    .wrap_mode(egui::TextWrapMode::Wrap),
+            );
+        }
     }
+}
+
+/// The look card: the filmic curve, white balance, glare, contrast and the lens (Y22).
+///
+/// All defaults are neutral and reproduce today's picture; every number is a shared `Scrub` with its
+/// unit outside the box, and the curve is the page's own selector. The card lives in the rail beside
+/// Light because both edit the finished picture without a document edit.
+fn look_card(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
+    let width = ui.available_width().max(0.0);
+    egui::Grid::new("render.look").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(ui, |ui| {
+        ui.label(Message::RenderLookCurve.text(lang));
+        egui::ComboBox::from_id_salt("render.look.curve")
+            .width(72.0f32.min(width))
+            .selected_text(RichText::new(settings.look_curve.label().text(lang)).color(theme::text(ui)))
+            .show_ui(ui, |ui| {
+                for curve in LookCurve::ALL {
+                    let row = ui.add(
+                        egui::Button::new(RichText::new(curve.label().text(lang)).color(theme::text(ui)))
+                            .selected(settings.look_curve == curve)
+                            .min_size(egui::vec2(ui.available_width().max(0.0), 24.0)),
+                    );
+                    if row.clicked() {
+                        settings.look_curve = curve;
+                        ui.close();
+                    }
+                }
+            });
+        ui.end_row();
+        let number = |ui: &mut Ui,
+                      name: Message,
+                      value: &mut f32,
+                      decimals: usize,
+                      speed: f64,
+                      range: core::ops::RangeInclusive<f32>,
+                      unit: &str| {
+            ui.label(name.text(lang));
+            ui.horizontal(|ui| {
+                let mut scrub =
+                    Scrub::new(value).decimals(decimals).speed(speed).range(range).policy(CommitPolicy::Live);
+                if !unit.is_empty() {
+                    scrub = scrub.unit(unit);
+                }
+                scrub.show(ui);
+            });
+            ui.end_row();
+        };
+        number(
+            ui,
+            Message::RenderLookTemperature,
+            &mut settings.temperature,
+            0,
+            50.0,
+            MIN_TEMPERATURE..=MAX_TEMPERATURE,
+            "K",
+        );
+        number(ui, Message::RenderLookTint, &mut settings.tint, 0, 1.0, -MAX_TINT..=MAX_TINT, "%");
+        number(ui, Message::RenderLookGlare, &mut settings.glare, 0, 1.0, 0.0..=MAX_GLARE_PERCENT, "%");
+        number(
+            ui,
+            Message::RenderLookGlareThreshold,
+            &mut settings.glare_threshold,
+            1,
+            0.1,
+            0.0..=MAX_GLARE_THRESHOLD,
+            "×",
+        );
+        number(
+            ui,
+            Message::RenderLookGlareRadius,
+            &mut settings.glare_radius,
+            0,
+            0.5,
+            MIN_GLARE_RADIUS..=MAX_GLARE_RADIUS,
+            "px",
+        );
+        number(
+            ui,
+            Message::RenderLookContrast,
+            &mut settings.contrast,
+            0,
+            1.0,
+            MIN_CONTRAST_PERCENT..=MAX_CONTRAST_PERCENT,
+            "%",
+        );
+        number(ui, Message::RenderLookSaturation, &mut settings.saturation, 0, 1.0, 0.0..=MAX_SATURATION_PERCENT, "%");
+        number(ui, Message::RenderLookVignette, &mut settings.vignette, 0, 1.0, 0.0..=MAX_VIGNETTE_PERCENT, "%");
+        number(ui, Message::RenderLookAberration, &mut settings.aberration, 0, 1.0, 0.0..=MAX_ABERRATION_PERCENT, "%");
+    });
 }
 
 /// The save card: the button that writes the kept picture, and where the last save landed.
@@ -1499,9 +1726,36 @@ mod tests {
         found
     }
 
+    /// The display centre of the text `needle` closest in row to `y`, for a value that repeats.
+    fn text_center_near(output: &egui::FullOutput, needle: &str, y: f32) -> Option<egui::Pos2> {
+        fn walk(shape: &egui::Shape, needle: &str, y: f32, found: &mut Option<(f32, egui::Pos2)>) {
+            match shape {
+                egui::Shape::Text(text) if text.galley.job.text == needle => {
+                    let at = text.pos + text.galley.size() / 2.0;
+                    let distance = (at.y - y).abs();
+                    if found.is_none_or(|(best, _)| distance < best) {
+                        *found = Some((distance, at));
+                    }
+                }
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk(shape, needle, y, found);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut found = None;
+        for clipped in &output.shapes {
+            walk(&clipped.shape, needle, y, &mut found);
+        }
+        found.map(|(_, at)| at)
+    }
+
     /// One page driven frame by frame, so a test can press the buttons a person presses.
     struct PageRun {
         ctx: egui::Context,
+        screen: egui::Vec2,
         settings: Settings,
         stage: Stage,
         picture: Option<Picture>,
@@ -1524,6 +1778,7 @@ mod tests {
             }];
             Self {
                 ctx: egui::Context::default(),
+                screen: egui::vec2(1400.0, 900.0),
                 settings: Settings::draft(),
                 stage,
                 picture,
@@ -1540,7 +1795,7 @@ mod tests {
 
         /// Draws one frame with `events` and returns the action the page asked for and what it painted.
         fn frame(&mut self, events: Vec<egui::Event>) -> (Option<Action>, egui::FullOutput) {
-            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, self.screen);
             let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
             let mut action = None;
             let mut output = self.ctx.run_ui(input, |ui| {
@@ -1631,6 +1886,9 @@ mod tests {
             denoise: true,
             denoise_strength: f32::NAN,
             auto_size: false,
+            temperature: f32::NAN,
+            contrast: 999.0,
+            ..Settings::draft()
         };
         settings.clamp(bounds());
         assert_eq!(settings.width, 8192);
@@ -2026,8 +2284,8 @@ mod tests {
         let strength_label = Message::RenderDenoiseStrength.text(text::Lang::En);
         let reason = Message::RenderDenoiseOff.text(text::Lang::En);
         let (_, output) = page.frame(Vec::new());
-        assert!(text_center(&output, strength_label).is_some(), "the strength row is drawn");
-        let field = text_center(&output, "100").expect("the field starts at 100 percent");
+        let strength_at = text_center_where(&output, |text| text == strength_label).expect("the strength row is drawn");
+        let field = text_center_near(&output, "100", strength_at.y).expect("the field starts at 100 percent");
         assert_eq!(page.settings.denoise_strength, 100.0);
 
         // Click the field, type 40 and press Enter: the shared field commits the number.
@@ -2056,7 +2314,7 @@ mod tests {
 
         // A value past the end clamps to 100.
         let (_, output) = page.frame(Vec::new());
-        let field = text_center(&output, "40").expect("the field shows the typed number");
+        let field = text_center_where(&output, |text| text == "40").expect("the field shows the typed number");
         type_into(&mut page, field, "150");
         assert_eq!(page.settings.denoise_strength, 100.0, "a value past 100 clamps to 100");
 
@@ -2069,7 +2327,9 @@ mod tests {
         let _ = page.frame(vec![press(tick, false)]);
         assert!(!page.settings.denoise, "the tick turns Denoise off");
         let (_, output) = page.frame(Vec::new());
-        let field = text_center(&output, "100").expect("the strength row stays while off");
+        let strength_at =
+            text_center_where(&output, |text| text == strength_label).expect("the strength label stays while off");
+        let field = text_center_near(&output, "100", strength_at.y).expect("the strength row stays while off");
         assert!(text_center(&output, strength_label).is_some(), "and keeps its label");
         type_into(&mut page, field, "20");
         assert_eq!(page.settings.denoise_strength, 100.0, "a disabled field takes no number");
@@ -2087,6 +2347,172 @@ mod tests {
         settings.denoise_strength = 40.0;
         settings.apply(Preset::Print);
         assert_eq!(settings.denoise_strength, 40.0, "a preset keeps the strength");
+    }
+
+    #[test]
+    fn the_time_budget_field_is_beside_the_samples_and_clamps_its_range() {
+        // Y21: one Scrub row beside Samples in the Frame card, unit s outside, 0..=3600, default 0,
+        // typed into the shared field and clamped in Settings::clamp.
+        let mut page = PageRun::new(Stage::Idle, false);
+        page.screen = egui::vec2(1400.0, 1300.0);
+        assert_eq!(page.settings.budget_seconds, 0, "a draft opens with no time limit");
+        let label = Message::RenderTimeBudget.text(text::Lang::En);
+        let (_, output) = page.frame(Vec::new());
+        let at = text_center_where(&output, |text| text == label).expect("the time budget row is drawn");
+        let field = text_center_near(&output, "0", at.y).expect("the budget field starts at zero");
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let enter = || egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let type_into = |page: &mut PageRun, field: egui::Pos2, text: &str| {
+            let _ = page.frame(vec![egui::Event::PointerMoved(field)]);
+            let _ = page.frame(vec![press(field, true)]);
+            let _ = page.frame(vec![press(field, false)]);
+            let _ = page.frame(vec![egui::Event::Text(text.to_owned())]);
+            let _ = page.frame(vec![enter()]);
+        };
+        type_into(&mut page, field, "12");
+        assert_eq!(page.settings.budget_seconds, 12, "the typed seconds are the budget");
+        let (_, output) = page.frame(Vec::new());
+        let label_at = text_center_where(&output, |text| text == label).expect("the label stays");
+        let field = text_center_near(&output, "12", label_at.y).expect("the field shows the typed budget");
+        type_into(&mut page, field, "99999");
+        assert_eq!(
+            page.settings.budget_seconds, MAX_TIME_BUDGET_SECONDS,
+            "a value past the cap clamps to the page's bound"
+        );
+        let mut settings = Settings::draft();
+        settings.budget_seconds = u32::MAX;
+        settings.clamp(bounds());
+        assert_eq!(settings.budget_seconds, MAX_TIME_BUDGET_SECONDS);
+        assert_eq!(settings.budget_seconds, 3600, "the cap is one hour of tracing");
+        // A preset keeps the budget.
+        settings.budget_seconds = 30;
+        settings.apply(Preset::Print);
+        assert_eq!(settings.budget_seconds, 30, "a preset is not a time budget");
+    }
+
+    #[test]
+    fn the_learned_denoise_switch_is_one_row_of_the_light_card_and_takes_no_edit_while_off() {
+        // Y20: one checkbox row under Denoise, off by default, turned on by a press and disabled with
+        // a reason while Denoise is off; the rows and their order stay the same in both states.
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        page.screen = egui::vec2(1400.0, 1400.0);
+        assert!(!page.settings.neural, "the learned filter opens off");
+        let label = Message::RenderNeural.text(text::Lang::En);
+        let reason = Message::RenderNeuralOff.text(text::Lang::En);
+        let (_, output) = page.frame(Vec::new());
+        let at = text_center_where(&output, |text| text == label).expect("the learned switch is drawn");
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = page.frame(vec![egui::Event::PointerMoved(at)]);
+        let _ = page.frame(vec![press(at, true)]);
+        let _ = page.frame(vec![press(at, false)]);
+        assert!(page.settings.neural, "the switch turns the learned filter on");
+        // Turn Denoise off: the learned row stays in place, takes no press and says why.
+        page.settings.denoise = false;
+        assert_eq!(page.frame(Vec::new()).0, None);
+        page.settings.neural = false;
+        let (_, output) = page.frame(Vec::new());
+        let at = text_center_where(&output, |text| text == label).expect("the learned row stays while off");
+        let _ = page.frame(vec![egui::Event::PointerMoved(at)]);
+        let _ = page.frame(vec![press(at, true)]);
+        let _ = page.frame(vec![press(at, false)]);
+        assert!(!page.settings.neural, "a disabled learned switch takes no press");
+        let (_, output) = page.frame(Vec::new());
+        assert!(text_center(&output, reason).is_some(), "the disabled learned switch says why");
+        // A preset keeps the switch.
+        let mut settings = Settings::draft();
+        settings.neural = true;
+        settings.apply(Preset::Print);
+        assert!(settings.neural, "a preset keeps the learned filter");
+    }
+
+    #[test]
+    fn the_look_card_drives_the_curve_and_its_numbers() {
+        // Y22: one Look card with a curve selector and Scrub rows, neutral by default, bounded by
+        // the page and live in the page's own settings.
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        page.screen = egui::vec2(1400.0, 1300.0);
+        assert!(page.settings.look_is_neutral(), "the page opens on today's picture");
+        let (_, output) = page.frame(Vec::new());
+        let label = Message::RenderLookTemperature.text(text::Lang::En);
+        assert!(text_center(&output, label).is_some(), "the Temperature row is drawn");
+        let field = text_center(&output, "6500").expect("the temperature field starts at 6500 K");
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let enter = || egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let type_into = |page: &mut PageRun, field: egui::Pos2, text: &str| {
+            let _ = page.frame(vec![egui::Event::PointerMoved(field)]);
+            let _ = page.frame(vec![press(field, true)]);
+            let _ = page.frame(vec![press(field, false)]);
+            let _ = page.frame(vec![egui::Event::Text(text.to_owned())]);
+            let _ = page.frame(vec![enter()]);
+        };
+        type_into(&mut page, field, "9000");
+        assert_eq!(page.settings.temperature, 9000.0, "the typed temperature is the setting");
+        assert!(!page.settings.look_is_neutral(), "a moved look is not neutral");
+        // A value past the end clamps to the page's bound.
+        let (_, output) = page.frame(Vec::new());
+        let field = text_center(&output, "9000").expect("the field shows the typed number");
+        type_into(&mut page, field, "99999");
+        assert_eq!(page.settings.temperature, MAX_TEMPERATURE, "a past-range temperature clamps");
+        // The curve selector switches from the ACES fit to the AgX-like curve.
+        let (_, output) = page.frame(Vec::new());
+        let combo = text_center_where(&output, |text| text == "Filmic").expect("the curve selector is drawn");
+        let _ = page.frame(vec![egui::Event::PointerMoved(combo)]);
+        let _ = page.frame(vec![press(combo, true)]);
+        let _ = page.frame(vec![press(combo, false)]);
+        let (_, output) = page.frame(Vec::new());
+        let agx = text_center_where(&output, |text| text == "AgX").expect("AgX is offered");
+        let _ = page.frame(vec![egui::Event::PointerMoved(agx)]);
+        let _ = page.frame(vec![press(agx, true)]);
+        let _ = page.frame(vec![press(agx, false)]);
+        assert_eq!(page.settings.look_curve, LookCurve::Agx, "the curve selector sets the curve");
+        // Every look number clamps in Settings::clamp, and the defaults stay neutral.
+        let mut settings = Settings::draft();
+        settings.temperature = f32::NAN;
+        settings.tint = -900.0;
+        settings.glare = 900.0;
+        settings.glare_threshold = -1.0;
+        settings.glare_radius = 0.0;
+        settings.contrast = 1.0;
+        settings.saturation = 900.0;
+        settings.vignette = 900.0;
+        settings.aberration = 900.0;
+        settings.clamp(bounds());
+        assert_eq!(settings.temperature, NEUTRAL_TEMPERATURE, "a broken temperature falls back");
+        assert_eq!(settings.tint, -MAX_TINT);
+        assert_eq!(settings.glare, MAX_GLARE_PERCENT);
+        assert_eq!(settings.glare_threshold, 0.0);
+        assert_eq!(settings.glare_radius, MIN_GLARE_RADIUS);
+        assert_eq!(settings.contrast, MIN_CONTRAST_PERCENT);
+        assert_eq!(settings.saturation, MAX_SATURATION_PERCENT);
+        assert_eq!(settings.vignette, MAX_VIGNETTE_PERCENT);
+        assert_eq!(settings.aberration, MAX_ABERRATION_PERCENT);
     }
 
     #[test]

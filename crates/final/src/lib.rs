@@ -47,6 +47,8 @@ pub mod gpu;
 pub mod image;
 pub mod job;
 pub mod light;
+pub mod look;
+pub mod neural;
 pub mod ray;
 pub mod sampler;
 pub mod soup;
@@ -55,8 +57,17 @@ pub mod view;
 pub use bvh::Bvh;
 pub use denoise::{Frame, Guide, Sample};
 pub use gpu::{Accumulation, Progress, Snapshot, Snapshots, Tracer, Watch};
-pub use image::{ContactCell, Image, blend, compose_cells, contact_sheet, encode_rgba8, fit_cell, save, save_rgba8};
+pub use image::{
+    ContactCell, Image, blend, compose_cells, contact_sheet, encode_png, encode_png_with, encode_rgba8, fit_cell,
+    fit_cell_with, save, save_rgba8, save_with,
+};
 pub use job::{Input, Pictures, RENDER_FINAL_ID, Settings, run};
+
+/// The longest render time budget, in seconds: an hour of tracing is a print, and past it a request
+/// is a mistake rather than a slow plate.
+pub const MAX_TIME_BUDGET_SECONDS: f32 = 3600.0;
+pub use look::{Curve, Look};
+pub use neural::{NeuralPass, Weights};
 pub use ray::{Hit, Ray, Triangle};
 pub use soup::{Face, MAX_TRIANGLES, faces_of};
 
@@ -391,6 +402,46 @@ pub enum FinalError {
     DenoiseStrength {
         /// The value the request carried.
         strength: f32,
+    },
+    /// The learned denoise pass cannot run on this adapter.
+    #[error("the learned denoise pass cannot run on this adapter: {reason}")]
+    NeuralUnavailable {
+        /// What the adapter or the driver said.
+        reason: String,
+    },
+    /// A learned denoise tile past the limit the adapter can allocate.
+    #[error("a learned denoise tile holds at most {max} pixels, and {pixels} were asked for")]
+    NeuralTile {
+        /// The pixels the tile would hold.
+        pixels: u64,
+        /// The most the pass accepts or the adapter can bind.
+        max: u64,
+    },
+    /// A weight asset that cannot be read.
+    #[error("the learned denoise weights are unreadable: {reason}")]
+    NeuralWeights {
+        /// What is wrong with the asset.
+        reason: String,
+    },
+    /// A time budget outside its range or not a number.
+    #[error("a render time budget is 0 to {max} seconds, and {seconds} was asked for")]
+    TimeBudget {
+        /// The seconds the request carried.
+        seconds: f32,
+        /// The longest budget the crate accepts.
+        max: f32,
+    },
+    /// A look number outside its bound or not a number.
+    #[error("a look's {field} is between {min} and {max}, and {value} was asked for")]
+    Look {
+        /// The field the look carried.
+        field: &'static str,
+        /// The value the look carried.
+        value: f32,
+        /// The smallest value the field accepts.
+        min: f32,
+        /// The largest value the field accepts.
+        max: f32,
     },
     /// Two pictures a blend was asked to mix that are not the same size.
     #[error("a blend takes two pictures of one size, and {width} by {height} met {other_width} by {other_height}")]

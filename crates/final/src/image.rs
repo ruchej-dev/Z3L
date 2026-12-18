@@ -98,6 +98,11 @@ impl Image {
         self.height
     }
 
+    /// The linear radiance of every pixel, row-major from the top.
+    pub fn linear(&self) -> &[[f32; 3]] {
+        &self.radiance
+    }
+
     /// The linear radiance at one pixel, or `None` outside the image.
     pub fn radiance_at(&self, x: u32, y: u32) -> Option<[f32; 3]> {
         if x >= self.width || y >= self.height {
@@ -150,6 +155,11 @@ impl Image {
             bytes.extend_from_slice(&[red, green, blue, 255]);
         }
         bytes
+    }
+
+    /// Every pixel as eight-bit RGBA under a look (Y22): the neutral look is [`Image::to_rgba8`].
+    pub fn to_rgba8_with(&self, exposure: f32, look: &crate::look::Look) -> Vec<u8> {
+        look.to_rgba8(self, exposure)
     }
 }
 
@@ -209,7 +219,7 @@ pub fn tone_map(radiance: [f32; 3], exposure: f32) -> [f32; 3] {
 }
 
 /// The eight-bit value a display channel lands on, with a rounding step.
-fn to_byte(channel: f32) -> u8 {
+pub(crate) fn to_byte(channel: f32) -> u8 {
     let scaled = (channel.clamp(0.0, 1.0) * 255.0).round();
     if scaled.is_finite() { scaled as u8 } else { 0 }
 }
@@ -218,7 +228,7 @@ fn to_byte(channel: f32) -> u8 {
 ///
 /// The published constants; the fit is one multiply-add chain, which is why it is used instead of the
 /// full ACES RRT, and its error is below a percent over the usable range.
-fn aces(x: f32) -> f32 {
+pub(crate) fn aces(x: f32) -> f32 {
     const A: f32 = 2.51;
     const B: f32 = 0.03;
     const C: f32 = 2.43;
@@ -228,13 +238,19 @@ fn aces(x: f32) -> f32 {
 }
 
 /// The sRGB transfer function: linear light to the encoded value a file carries.
-fn srgb(linear: f32) -> f32 {
+pub(crate) fn srgb(linear: f32) -> f32 {
     if linear <= 0.003_130_8 { linear * 12.92 } else { 1.055 * linear.powf(1.0 / 2.4) - 0.055 }
 }
 
 /// The image as the bytes of one PNG: eight-bit RGBA, no interlacing, no metadata.
 pub fn encode_png(image: &Image, exposure: f32) -> Result<Vec<u8>, FinalError> {
     let pixels = image.to_rgba8(exposure);
+    encode_rgba8(image.width, image.height, &pixels)
+}
+
+/// The image as the bytes of one PNG under a look (Y22).
+pub fn encode_png_with(image: &Image, exposure: f32, look: &crate::look::Look) -> Result<Vec<u8>, FinalError> {
+    let pixels = image.to_rgba8_with(exposure, look);
     encode_rgba8(image.width, image.height, &pixels)
 }
 
@@ -269,6 +285,12 @@ pub fn encode_rgba8(width: u32, height: u32, pixels: &[u8]) -> Result<Vec<u8>, F
 /// writes and no second encoder appears beside it.
 pub fn save(image: &Image, exposure: f32, path: &Path) -> Result<(), FinalError> {
     let bytes = encode_png(image, exposure)?;
+    write_atomic(path, &bytes)
+}
+
+/// Writes `image` to `path` as one PNG at `exposure` under a look (Y22).
+pub fn save_with(image: &Image, exposure: f32, look: &crate::look::Look, path: &Path) -> Result<(), FinalError> {
+    let bytes = encode_png_with(image, exposure, look)?;
     write_atomic(path, &bytes)
 }
 
@@ -316,6 +338,8 @@ pub struct ContactCell<'a> {
     pub image: &'a Image,
     /// The exposure stops applied before the filmic curve.
     pub exposure: f32,
+    /// The look the cell is toned with (Y22).
+    pub look: crate::look::Look,
 }
 
 /// The background colour of one empty part of a contact-sheet cell, as eight-bit RGBA.
@@ -329,6 +353,17 @@ const CONTACT_BACKGROUND: [u8; 4] = [24, 24, 28, 255];
 /// purpose: a contact sheet is an index of variants, not a second render, and the full image is
 /// beside it.
 pub fn fit_cell(image: &Image, exposure: f32, cell_width: u32, cell_height: u32) -> Result<Vec<u8>, FinalError> {
+    fit_cell_with(image, exposure, &crate::look::Look::new(), cell_width, cell_height)
+}
+
+/// One contact-sheet cell under a look (Y22).
+pub fn fit_cell_with(
+    image: &Image,
+    exposure: f32,
+    look: &crate::look::Look,
+    cell_width: u32,
+    cell_height: u32,
+) -> Result<Vec<u8>, FinalError> {
     if cell_width == 0 || cell_height == 0 || image.width == 0 || image.height == 0 {
         return Err(FinalError::ImageSize { width: cell_width, height: cell_height });
     }
@@ -337,7 +372,7 @@ pub fn fit_cell(image: &Image, exposure: f32, cell_width: u32, cell_height: u32)
         .and_then(|pixels| pixels.checked_mul(4))
         .ok_or(FinalError::ImageSize { width: cell_width, height: cell_height })?;
     let mut cell = CONTACT_BACKGROUND.repeat((cell_width as usize).saturating_mul(cell_height as usize));
-    let source = image.to_rgba8(exposure);
+    let source = image.to_rgba8_with(exposure, look);
     // A small margin keeps a board's edge from touching the cell's own border.
     let margin = if cell_width > 8 && cell_height > 8 { 4u32 } else { 0 };
     let available_width = cell_width.saturating_sub(margin.saturating_mul(2)).max(1);
@@ -435,7 +470,7 @@ pub fn contact_sheet(
 ) -> Result<(u32, u32, Vec<u8>), FinalError> {
     let mut fitted = Vec::with_capacity(cells.len());
     for cell in cells {
-        fitted.push(fit_cell(cell.image, cell.exposure, cell_width, cell_height)?);
+        fitted.push(fit_cell_with(cell.image, cell.exposure, &cell.look, cell_width, cell_height)?);
     }
     compose_cells(&fitted, columns, cell_width, cell_height)
 }
@@ -647,7 +682,10 @@ mod tests {
     fn a_contact_sheet_is_a_grid_of_toned_cells_and_refuses_a_bad_shape() {
         let picture = image();
         let sheet = contact_sheet(
-            &[ContactCell { image: &picture, exposure: 1.0 }, ContactCell { image: &picture, exposure: 4.0 }],
+            &[
+                ContactCell { image: &picture, exposure: 1.0, look: crate::look::Look::new() },
+                ContactCell { image: &picture, exposure: 4.0, look: crate::look::Look::new() },
+            ],
             2,
             8,
             8,

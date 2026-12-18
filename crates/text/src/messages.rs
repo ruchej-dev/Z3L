@@ -1198,6 +1198,15 @@ messages! {
         "Turn Denoise on to set its strength",
         "Включите шумоподавление, чтобы задать силу"
     ],
+    RenderNeural = ["Learned denoise", "Нейрофильтр"],
+    RenderNeuralHint = [
+        "Refine the filtered picture with the learned network",
+        "Уточняет отфильтрованное изображение обученной сетью"
+    ],
+    RenderNeuralOff = [
+        "Turn Denoise on to use the learned filter",
+        "Включите шумоподавление, чтобы использовать обученный фильтр"
+    ],
     RenderPreviewFit = ["Fit", "Вписать"],
     RenderPreviewFitHint = ["Fit the whole picture in the room", "Вписать всё изображение в область"],
     RenderPreviewActual = ["1:1", "1:1"],
@@ -1224,8 +1233,22 @@ messages! {
     RenderWidth = ["Width", "Ширина"],
     RenderHeight = ["Height", "Высота"],
     RenderSamples = ["Samples", "Сэмплы"],
+    RenderTimeBudget = ["Time budget", "Бюджет времени"],
     RenderExposure = ["Exposure", "Экспозиция"],
     RenderStudio = ["Studio", "Студия"],
+    RenderCardLook = ["Look", "Тон"],
+    RenderLookCurve = ["Curve", "Кривая"],
+    RenderLookCurveFilmic = ["Filmic", "Плёночная"],
+    RenderLookCurveAgx = ["AgX", "AgX"],
+    RenderLookTemperature = ["Temperature", "Температура"],
+    RenderLookTint = ["Tint", "Оттенок"],
+    RenderLookGlare = ["Glare", "Свечение"],
+    RenderLookGlareThreshold = ["Glare threshold", "Порог свечения"],
+    RenderLookGlareRadius = ["Glare radius", "Радиус свечения"],
+    RenderLookContrast = ["Contrast", "Контраст"],
+    RenderLookSaturation = ["Saturation", "Насыщенность"],
+    RenderLookVignette = ["Vignette", "Виньетка"],
+    RenderLookAberration = ["Aberration", "Аберрация"],
     RenderSave = ["Save", "Сохранение"],
     RenderSaveAs = ["Save as…", "Сохранить как…"],
     RenderSaveNothing = ["Nothing to save until Render draws a picture.", "Сохранять нечего, пока «Рендерить» не построит изображение."],

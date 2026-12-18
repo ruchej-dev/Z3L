@@ -136,6 +136,14 @@ struct Pixel {
     albedo: vec4<f32>,
     // xyz: the shading normal that faced the ray, or the ray's own direction where it met nothing.
     normal: vec4<f32>,
+    // xyz: the sum of the direct light of each sample; w: how many samples (Y21).
+    direct: vec4<f32>,
+    // xyz: the sum of the squares of the direct light; w: unused.
+    direct_squares: vec4<f32>,
+    // xyz: the sum of the diffuse indirect light of each sample; w: how many samples (Y21).
+    indirect: vec4<f32>,
+    // xyz: the sum of the squares of the diffuse indirect light; w: unused.
+    indirect_squares: vec4<f32>,
 };
 
 struct Uniform {
@@ -2070,6 +2078,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 
     var throughput = vec3<f32>(1.0);
     var radiance = vec3<f32>(0.0);
+    // The same samples split into direct light and diffuse indirect light (Y21). `radiance` stays
+    // the single sum it always was, so a render with no time budget is the picture of before.
+    var direct_sum = vec3<f32>(0.0);
+    var indirect_sum = vec3<f32>(0.0);
+    var indirect_path = false;
     // The medium the ray travels in, as its extinction per millimetre: air outside a pane, the
     // material's own tint inside it.
     var extinction = vec3<f32>(0.0);
@@ -2092,13 +2105,17 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             // share the alias table gave it, so the two strategies share one path exactly.
             let light_pdf = area_share_of(index) * area_pdf(index, point, ray.origin);
             let weight = select(1.0, balance(previous_pdf, light_pdf), bounce > 0u);
-            radiance = radiance + throughput * camera.area_radiance[index].rgb * LIGHT_EXPOSURE * weight;
+            let term = throughput * camera.area_radiance[index].rgb * LIGHT_EXPOSURE * weight;
+            radiance = radiance + term;
+            if (indirect_path) { indirect_sum = indirect_sum + term; } else { direct_sum = direct_sum + term; }
             break;
         }
         if (hit.t <= 0.0) {
             // Nothing there: what the ray sees is the environment, which is the studio the workshop
             // does not build.
-            radiance = radiance + throughput * camera.environment.xyz;
+            let term = throughput * camera.environment.xyz;
+            radiance = radiance + term;
+            if (indirect_path) { indirect_sum = indirect_sum + term; } else { direct_sum = direct_sum + term; }
             break;
         }
         // Beer and Lambert: the beam lost this much on the way to the surface it just met.
@@ -2109,11 +2126,15 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         // The emitted light the path meets: the camera sees the emitter itself, untouched by the near
         // fade, and a scattered ray weighs its own sample against the emitting-face light strategy.
         if (bounce == 0u) {
-            radiance = radiance + throughput * emitted_radiance(face, position, -ray.direction, FAR_AWAY);
+            let term = throughput * emitted_radiance(face, position, -ray.direction, FAR_AWAY);
+            radiance = radiance + term;
+            if (indirect_path) { indirect_sum = indirect_sum + term; } else { direct_sum = direct_sum + term; }
         } else {
             let emission = emitted_radiance(face, position, -ray.direction, hit.t);
             let light_pdf = emitter_pdf(face, position, ray.origin);
-            radiance = radiance + throughput * emission * balance(previous_pdf, light_pdf);
+            let term = throughput * emission * balance(previous_pdf, light_pdf);
+            radiance = radiance + term;
+            if (indirect_path) { indirect_sum = indirect_sum + term; } else { direct_sum = direct_sum + term; }
         }
         let shading = shading_normal(face, position, hit.normal, material);
         let frame = frame_of(shading);
@@ -2132,7 +2153,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let emitter_seed = hash(bounce_seed ^ 0x9e3779b9u);
         let emitter_pick = sample_pair(0u, sample, emitter_seed);
         let emitter_corners = sample_pair(1u, sample, emitter_seed);
-        radiance = radiance + throughput * direct_light(
+        let direct = throughput * direct_light(
             material,
             frame,
             wo,
@@ -2144,9 +2165,16 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             emitter_corners,
             inside,
         );
+        radiance = radiance + direct;
+        if (indirect_path) { indirect_sum = indirect_sum + direct; } else { direct_sum = direct_sum + direct; }
         let scatter = sample_bsdf(material, wo, u, pick, inside);
         if (!scatter.valid) {
             break;
+        }
+        if (bounce == 0u) {
+            // A diffuse first bounce carries the indirect light; a mirror or a pane keeps its own
+            // reflection in the direct part, where the filter treats it like any other edge.
+            indirect_path = material.transmission <= 0.01 && material.metallic <= 0.01 && material.roughness >= 0.35;
         }
         previous_pdf = scatter.pdf;
         throughput = throughput * scatter.weight;
@@ -2176,4 +2204,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     radiance = clamp(radiance, vec3<f32>(0.0), vec3<f32>(MAX_SAMPLE_RADIANCE));
     pixels[pixel].sum = pixels[pixel].sum + vec4<f32>(radiance, 1.0);
     pixels[pixel].squares = pixels[pixel].squares + vec4<f32>(radiance * radiance, 0.0);
+    let direct_radiance = clamp(direct_sum, vec3<f32>(0.0), vec3<f32>(MAX_SAMPLE_RADIANCE));
+    let indirect_radiance = clamp(indirect_sum, vec3<f32>(0.0), vec3<f32>(MAX_SAMPLE_RADIANCE));
+    pixels[pixel].direct = pixels[pixel].direct + vec4<f32>(direct_radiance, 1.0);
+    pixels[pixel].direct_squares = pixels[pixel].direct_squares + vec4<f32>(direct_radiance * direct_radiance, 0.0);
+    pixels[pixel].indirect = pixels[pixel].indirect + vec4<f32>(indirect_radiance, 1.0);
+    pixels[pixel].indirect_squares =
+        pixels[pixel].indirect_squares + vec4<f32>(indirect_radiance * indirect_radiance, 0.0);
 }

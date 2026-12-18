@@ -38,9 +38,11 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use eframe::egui_wgpu;
 use eframe::wgpu;
-use r#final::{Image, Input, Progress, Settings as RenderSettings, Snapshot, Snapshots, Tracer};
+use r#final::{Curve, Image, Input, Look as Grade, Progress, Settings as RenderSettings, Snapshot, Snapshots, Tracer};
 
-use ui::render_page::{Bounds, CameraChoice, Picture, PictureMode, PictureView, Run, Saved, Settings, Stage};
+use ui::render_page::{
+    Bounds, CameraChoice, LookCurve, Picture, PictureMode, PictureView, Run, Saved, Settings, Stage,
+};
 
 /// One run: the counter the page reads, the pictures it publishes and the thread that fills them.
 #[derive(Debug)]
@@ -72,18 +74,20 @@ struct Shown {
     /// The exposure the texture was last toned with.
     exposure: f32,
     /// The Denoise look the picture was last blended with (Y23).
-    look: Look,
+    noise: NoiseLook,
+    /// The grade the texture was last toned with (Y22).
+    grade: Grade,
 }
 
 /// How the kept pair is blended into the shown picture (Y23): whether Denoise is ticked, and how
 /// much of the filter's picture it asks for, in zero to one.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Look {
+struct NoiseLook {
     denoise: bool,
     strength: f32,
 }
 
-impl Look {
+impl NoiseLook {
     /// The share of the filter's picture to mix in: zero while Denoise is off.
     fn blend(self) -> f32 {
         if self.denoise { self.strength } else { 0.0 }
@@ -430,10 +434,28 @@ impl RenderPlace {
     }
 
     /// The Denoise look the page's settings ask for, with the strength kept inside zero to one.
-    fn look(&self) -> Look {
+    fn noise_look(&self) -> NoiseLook {
         let strength = self.settings.denoise_strength;
         let strength = if strength.is_finite() { strength.clamp(0.0, 100.0) / 100.0 } else { 1.0 };
-        Look { denoise: self.settings.denoise, strength }
+        NoiseLook { denoise: self.settings.denoise, strength }
+    }
+
+    /// The grade the page's settings ask for, every number kept inside its bound (Y22).
+    fn grade(&self) -> Grade {
+        let s = &self.settings;
+        let mut grade = Grade::new().with_curve(match s.look_curve {
+            LookCurve::Filmic => Curve::Filmic,
+            LookCurve::Agx => Curve::Agx,
+        });
+        grade = grade.with_temperature(s.temperature).unwrap_or(grade);
+        grade = grade.with_tint(s.tint).unwrap_or(grade);
+        grade = grade.with_bloom(s.glare).unwrap_or(grade);
+        grade = grade.with_bloom_threshold(s.glare_threshold).unwrap_or(grade);
+        grade = grade.with_bloom_radius(s.glare_radius).unwrap_or(grade);
+        grade = grade.with_contrast(s.contrast).unwrap_or(grade);
+        grade = grade.with_saturation(s.saturation).unwrap_or(grade);
+        grade = grade.with_vignette(s.vignette).unwrap_or(grade);
+        grade.with_aberration(s.aberration).unwrap_or(grade)
     }
 
     /// The render's own settings for `request`: exposure, studio, and the Denoise switch and
@@ -441,15 +463,17 @@ impl RenderPlace {
     fn render_settings(&self, request: r#final::Request) -> Result<RenderSettings, String> {
         RenderSettings::new(request, self.settings.exposure)
             .and_then(|settings| settings.with_environment(self.settings.studio / 100.0))
-            .and_then(|settings| settings.with_denoise_strength(self.look().strength))
+            .and_then(|settings| settings.with_denoise_strength(self.noise_look().strength))
             .map(|settings| if self.settings.denoise { settings } else { settings.without_denoise() })
+            .map(|settings| if self.settings.neural { settings.with_neural_denoise() } else { settings })
+            .and_then(|settings| settings.with_time_budget(self.settings.budget_seconds as f32))
             .map_err(|error| error.to_string())
     }
 
     /// The full-resolution picture the look asks for, blended from the kept pair (Y23).
     fn finished_image(&self) -> Option<Result<Image, String>> {
         let kept = self.kept.as_ref()?;
-        Some(kept.pictures.blend(self.look().blend()).map_err(|error| error.to_string()))
+        Some(kept.pictures.blend(self.noise_look().blend()).map_err(|error| error.to_string()))
     }
 
     /// The picture the page draws: the draft preview while the camera is moving, else the last
@@ -482,12 +506,13 @@ impl RenderPlace {
     /// whether the place changed, which is what asks for a repaint.
     pub(crate) fn save(&mut self, path: std::path::PathBuf) -> bool {
         let exposure = self.settings.exposure;
+        let grade = self.grade();
         let Some(image) = self.finished_image() else {
             self.saved = Some(Saved::Refused("there is no finished picture to save yet".to_owned()));
             return true;
         };
         self.saved = Some(match image {
-            Ok(image) => match r#final::save(&image, exposure, &path) {
+            Ok(image) => match r#final::save_with(&image, exposure, &grade, &path) {
                 Ok(()) => Saved::Written(path),
                 Err(reason) => Saved::Refused(reason.to_string()),
             },
@@ -573,7 +598,7 @@ impl RenderPlace {
                 let run = Run {
                     width: pictures.raw().width(),
                     height: pictures.raw().height(),
-                    done: job.total,
+                    done: pictures.samples_taken(),
                     total: job.total,
                     elapsed: job.started.elapsed(),
                     estimate: None,
@@ -654,24 +679,25 @@ impl RenderPlace {
     /// Puts `snapshot` on the finished picture and returns whether the screen changed.
     fn show(&mut self, snapshot: &Snapshot, state: &egui_wgpu::RenderState) -> bool {
         let exposure = self.settings.exposure;
-        let look = self.look();
-        put_picture(&mut self.shown, snapshot.image(), state, exposure, look)
+        let noise = self.noise_look();
+        let grade = self.grade();
+        put_picture(&mut self.shown, snapshot.image(), state, exposure, noise, grade)
     }
 
     /// Puts the finished picture the current look asks for on the page, blended from the kept pair.
     fn show_finished(&mut self, state: &egui_wgpu::RenderState) -> bool {
-        let (exposure, look) = (self.settings.exposure, self.look());
+        let (exposure, noise, grade) = (self.settings.exposure, self.noise_look(), self.grade());
         let Some(kept) = self.kept.as_ref() else { return false };
-        let Ok(image) = r#final::blend(&kept.display_raw, &kept.display_filtered, look.blend()) else {
+        let Ok(image) = r#final::blend(&kept.display_raw, &kept.display_filtered, noise.blend()) else {
             return false;
         };
-        put_picture(&mut self.shown, &image, state, exposure, look)
+        put_picture(&mut self.shown, &image, state, exposure, noise, grade)
     }
 
     /// Puts `snapshot` on the draft preview and makes it the picture the page shows.
     fn show_preview(&mut self, snapshot: &Snapshot, state: &egui_wgpu::RenderState) -> bool {
-        let (exposure, look) = (self.settings.exposure, self.look());
-        let changed = put_picture(&mut self.preview, snapshot.image(), state, exposure, look);
+        let (exposure, noise, grade) = (self.settings.exposure, self.noise_look(), self.grade());
+        let changed = put_picture(&mut self.preview, snapshot.image(), state, exposure, noise, grade);
         if changed {
             self.preview_active = true;
         }
@@ -686,32 +712,38 @@ impl RenderPlace {
     /// picture the next Save writes (Y6, Y23).
     fn retone(&mut self, state: &egui_wgpu::RenderState) -> bool {
         let exposure = self.settings.exposure;
-        let look = self.look();
+        let noise = self.noise_look();
+        let grade = self.grade();
         let mut changed = false;
         if let Some(shown) = self.shown.as_mut() {
             let exposure_changed = (shown.exposure - exposure).abs() > f32::EPSILON;
-            let look_changed = shown.look != look;
-            if look_changed {
+            let noise_changed = shown.noise != noise;
+            let grade_changed = shown.grade != grade;
+            if noise_changed {
                 if let Some(kept) = self.kept.as_ref()
-                    && let Ok(image) = r#final::blend(&kept.display_raw, &kept.display_filtered, look.blend())
+                    && let Ok(image) = r#final::blend(&kept.display_raw, &kept.display_filtered, noise.blend())
                 {
                     shown.image = image;
-                    shown.look = look;
+                    shown.noise = noise;
                 } else if self.kept.is_none() {
-                    shown.look = look;
+                    shown.noise = noise;
                 }
             }
-            if exposure_changed || look_changed {
+            if grade_changed {
+                shown.grade = grade;
+            }
+            if exposure_changed || noise_changed || grade_changed {
                 shown.exposure = exposure;
-                write_picture(state, shown, exposure);
+                write_picture(state, shown);
                 changed = true;
             }
         }
         if let Some(shown) = self.preview.as_mut()
-            && (shown.exposure - exposure).abs() > f32::EPSILON
+            && ((shown.exposure - exposure).abs() > f32::EPSILON || shown.grade != grade)
         {
             shown.exposure = exposure;
-            write_picture(state, shown, exposure);
+            shown.grade = grade;
+            write_picture(state, shown);
             changed = true;
         }
         changed
@@ -960,7 +992,8 @@ fn put_picture(
     image: &Image,
     state: &egui_wgpu::RenderState,
     exposure: f32,
-    look: Look,
+    noise: NoiseLook,
+    grade: Grade,
 ) -> bool {
     let size = [image.width(), image.height()];
     if size[0] == 0 || size[1] == 0 {
@@ -973,22 +1006,23 @@ fn put_picture(
         let texture = picture_texture(state, size[0], size[1]);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let id = state.renderer.write().register_native_texture(&state.device, &view, wgpu::FilterMode::Linear);
-        *slot = Some(Shown { image: image.clone(), texture, id, size, exposure, look });
+        *slot = Some(Shown { image: image.clone(), texture, id, size, exposure, noise, grade });
     } else if let Some(shown) = slot.as_mut() {
         shown.image = image.clone();
         shown.exposure = exposure;
-        shown.look = look;
+        shown.noise = noise;
+        shown.grade = grade;
     }
     if let Some(shown) = slot.as_ref() {
-        write_picture(state, shown, exposure);
+        write_picture(state, shown);
     }
     true
 }
 
 /// Writes `shown`'s radiance into its texture, through the curve the file is written with.
-fn write_picture(state: &egui_wgpu::RenderState, shown: &Shown, exposure: f32) {
+fn write_picture(state: &egui_wgpu::RenderState, shown: &Shown) {
     let [width, height] = shown.size;
-    let pixels = shown.image.to_rgba8(exposure);
+    let pixels = shown.image.to_rgba8_with(shown.exposure, &shown.grade);
     state.queue.write_texture(
         wgpu::TexelCopyTextureInfo {
             texture: &shown.texture,
@@ -1079,7 +1113,7 @@ mod tests {
     fn hold(place: &mut RenderPlace) {
         let image = Image::new(8, 8).expect("a small image");
         place.kept = Some(Kept {
-            pictures: r#final::Pictures::new(image.clone(), image.clone()).expect("one size"),
+            pictures: r#final::Pictures::new(image.clone(), image.clone(), 1).expect("one size"),
             display_raw: image.clone(),
             display_filtered: image,
         });
@@ -1336,6 +1370,143 @@ mod tests {
         assert_ne!(place.shown.as_ref().expect("shown").image, shown_filtered, "the midpoint is its own picture");
         assert!(!place.poll(&ctx, Some(&state)), "an unchanged look is not a second tone");
         place.release(&state);
+    }
+
+    #[test]
+    fn the_time_budget_is_a_setting_of_the_next_run_and_starts_at_no_limit() {
+        // Y21: zero is no limit; a number of seconds reaches the tracer's render settings.
+        let mut place = RenderPlace::new();
+        assert_eq!(place.settings.budget_seconds, 0, "the place opens with no time limit");
+        let request = r#final::Request::new(64, 64, 1).expect("a small request");
+        assert_eq!(place.render_settings(request).expect("the settings build").time_budget(), 0.0);
+        place.settings.budget_seconds = 12;
+        assert_eq!(place.render_settings(request).expect("the settings build").time_budget(), 12.0);
+        place.settings.budget_seconds = 99_999;
+        place.settings.clamp(RenderPlace::bounds());
+        assert_eq!(place.settings.budget_seconds, ui::render_page::MAX_TIME_BUDGET_SECONDS);
+    }
+
+    #[test]
+    fn the_learned_denoise_switch_is_off_by_default_and_reaches_the_render_settings() {
+        // Y20: the learned pass is an option of the next run, off unless the page ticked it.
+        let mut place = RenderPlace::new();
+        assert!(!place.settings.neural, "the place opens with the learned filter off");
+        let request = r#final::Request::new(64, 64, 1).expect("a small request");
+        assert!(!place.render_settings(request).expect("the settings build").neural_denoise());
+        place.settings.neural = true;
+        assert!(
+            place.render_settings(request).expect("the settings build").neural_denoise(),
+            "the switch reaches the tracer's render settings"
+        );
+        place.settings.denoise = false;
+        assert!(
+            !place.render_settings(request).expect("the settings build").neural_denoise()
+                || !place.render_settings(request).expect("the settings build").denoises(),
+            "the filter off still asks for the raw samples"
+        );
+    }
+
+    #[test]
+    fn a_look_change_retones_the_kept_picture_without_another_run() {
+        // Y22: the kept linear snapshot is re-toned by the grade on the next poll; no sample is
+        // traced, the saved PNG and the shown picture agree, and the neutral default is today's.
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to re-tone a finished picture on");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera) = fixture();
+        let mut place = RenderPlace::new();
+        let directory = testkit::scratch_dir("render-place-grade");
+        place.settings.width = 48;
+        place.settings.height = 32;
+        place.settings.samples = 2;
+        place.start(&ctx, Some(&state), frame, camera, 1).expect("the run starts");
+        place.wait(&ctx, Some(&state));
+        assert!(!place.is_running());
+        let kept = place.kept.as_ref().expect("the run keeps the picture").pictures.filtered().clone();
+        let exposure = place.settings.exposure;
+        let neutral_path = directory.join("neutral.png");
+        assert!(place.save(neutral_path.clone()));
+        assert_eq!(
+            std::fs::read(&neutral_path).expect("the saved file"),
+            r#final::image::encode_png(&kept, exposure).expect("the neutral picture encodes"),
+            "the defaults reproduce today's picture byte for byte"
+        );
+        let before = place.shown.as_ref().expect("shown").image.clone();
+        place.settings.look_curve = LookCurve::Agx;
+        place.settings.saturation = 140.0;
+        place.settings.temperature = 8500.0;
+        assert!(place.poll(&ctx, Some(&state)), "the look re-toned the picture");
+        assert!(!place.is_running(), "a look change traces no sample");
+        assert!(matches!(place.stage(), Stage::Done(_)), "the finished run stays finished");
+        assert_eq!(place.shown.as_ref().expect("shown").image, before, "the linear radiance did not change");
+        let grade = place.grade();
+        assert_ne!(grade, Grade::new(), "the grade moved off neutral");
+        let graded_path = directory.join("graded.png");
+        assert!(place.save(graded_path.clone()));
+        let saved = std::fs::read(&graded_path).expect("the graded file");
+        assert_eq!(
+            saved,
+            r#final::image::encode_png_with(&kept, exposure, &grade).expect("the graded picture encodes"),
+            "the saved PNG is the kept picture toned with the look"
+        );
+        assert_ne!(saved, std::fs::read(&neutral_path).expect("the neutral file"));
+        // The displayed snapshot applies the same grade to the same picture the file is written of.
+        let shown = place.shown.as_ref().expect("shown");
+        assert_eq!(shown.grade, grade, "the shown texture carries the grade");
+        assert_eq!(
+            shown.image.to_rgba8_with(shown.exposure, &shown.grade),
+            kept.to_rgba8_with(exposure, &grade),
+            "the displayed pixels and the saved PNG agree at the same settings"
+        );
+        assert!(!place.poll(&ctx, Some(&state)), "an unchanged look is not a second tone");
+        place.release(&state);
+    }
+
+    #[test]
+    fn the_page_and_the_final_crate_agree_on_every_look_bound() {
+        use ui::render_page as page;
+        assert_eq!(page::MIN_TEMPERATURE, r#final::look::MIN_TEMPERATURE);
+        assert_eq!(page::MAX_TEMPERATURE, r#final::look::MAX_TEMPERATURE);
+        assert_eq!(page::NEUTRAL_TEMPERATURE, r#final::look::NEUTRAL_TEMPERATURE);
+        assert_eq!(page::MAX_TINT, r#final::look::MAX_TINT);
+        assert_eq!(page::MAX_GLARE_THRESHOLD, r#final::look::MAX_BLOOM_THRESHOLD);
+        assert_eq!(page::MIN_GLARE_RADIUS, r#final::look::MIN_BLOOM_RADIUS);
+        assert_eq!(page::MAX_GLARE_RADIUS, r#final::look::MAX_BLOOM_RADIUS);
+        assert_eq!(page::MAX_GLARE_PERCENT, r#final::look::MAX_BLOOM_PERCENT);
+        assert_eq!(page::MIN_CONTRAST_PERCENT, r#final::look::MIN_CONTRAST_PERCENT);
+        assert_eq!(page::MAX_CONTRAST_PERCENT, r#final::look::MAX_CONTRAST_PERCENT);
+        assert_eq!(page::MAX_SATURATION_PERCENT, r#final::look::MAX_SATURATION_PERCENT);
+        assert_eq!(page::MAX_VIGNETTE_PERCENT, r#final::look::MAX_VIGNETTE_PERCENT);
+        assert_eq!(page::MAX_ABERRATION_PERCENT, r#final::look::MAX_ABERRATION_PERCENT);
+        assert_eq!(page::MAX_TIME_BUDGET_SECONDS as f32, r#final::MAX_TIME_BUDGET_SECONDS);
+    }
+
+    #[test]
+    fn a_finished_run_reports_the_samples_it_took_even_when_the_budget_ends_it_early() {
+        // Y21: take_finished reads the pictures' sample count into the done reading, so a run a time
+        // budget ended early says how many samples it took instead of claiming its cap.
+        let mut place = RenderPlace::new();
+        let image = Image::new(8, 8).expect("a small image");
+        let pictures = r#final::Pictures::new(image.clone(), image, 3).expect("one size");
+        let progress = Arc::new(Progress::new(512));
+        let snapshots = Arc::new(Snapshots::new());
+        let thread = std::thread::spawn(move || Ok(pictures));
+        place.job = Some(Job { progress, snapshots, thread, width: 8, height: 8, total: 512, started: Instant::now() });
+        while place.job.as_ref().is_some_and(|job| !job.thread.is_finished()) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let _ = place.take_finished(None);
+        match place.stage() {
+            Stage::Done(run) => {
+                assert_eq!(run.done, 3, "the status row reports the samples actually taken");
+                assert_eq!(run.total, 512, "against the cap the request named");
+            }
+            other => panic!("the finish reported {other:?}"),
+        }
+        assert!(place.kept.is_some(), "the picture is kept for a save");
+        assert!(!place.is_running());
     }
 
     #[test]
