@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=d1d10f4 updated=2026-12-18
+STATE: milestone=M7 phase=T task=U204 state=doing base=d1d10f4 updated=2026-12-18
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -54,7 +54,8 @@ merge (P34, ADR 0285).
 
 ## Next
 
-Nothing is scheduled: 3 open tasks wait in `## Next`.
+U204 is next: the material window passes an interface audit: wider panes, the draft's layout and
+icons, and real texture thumbnails
 
 ## Index
 
