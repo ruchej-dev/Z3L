@@ -1299,18 +1299,21 @@ impl Document {
             let Some(node) = run.plan.nodes().get(index) else { break };
             let parent = node.parent.and_then(|parent| run.ids.get(parent).copied().flatten()).unwrap_or(root);
             let name = node.resolved_name(&fallback);
-            let created =
-                self.create_planned(scope, parent, name.clone(), node, banding).and_then(|id| match (id, node) {
-                    // A board's class is written by the command that creates its panel, so the file's
-                    // own pair of writes is one create and not a create followed by a property.
-                    (Some(id), import::plan::Planned { kind: import::plan::PlannedKind::Panel { .. }, .. }) => {
-                        Ok(Some(id))
-                    }
-                    (Some(id), import::plan::Planned { class: Some(class), .. }) => {
-                        self.import_class(scope, id, *class, &name).map(|()| Some(id))
-                    }
-                    (id, _) => Ok(id),
-                });
+            let created = self.create_planned(scope, parent, name.clone(), node, banding).and_then(|id| {
+                let Some(id) = id else { return Ok(None) };
+                // A board's class is written by the command that creates its panel, so the file's
+                // own pair of writes is one create and not a create followed by a property.
+                if let Some(class) = node.class
+                    && !matches!(node.kind, import::plan::PlannedKind::Panel { .. })
+                {
+                    self.import_class(scope, id, class, &name)?;
+                }
+                // The shop's own word stays beside a node whose geometry named it instead (I8).
+                if let Some(source) = node.source_name() {
+                    self.import_source_name(scope, id, source, &name)?;
+                }
+                Ok(Some(id))
+            });
             let id = match created {
                 Ok(id) => id,
                 Err(error) => {
@@ -1459,6 +1462,14 @@ impl Document {
                 "{}: {} placed parts kept the shell's own name: the element list proves no row that names them",
                 path.display(),
                 skipped.unnamed_parts
+            );
+        }
+        if plan.corrected_names() > 0 {
+            log::warn!(
+                "{}: {} source names were machine-like or contradicted the geometry, so the geometry named those nodes and the file's own name is kept as `{}`",
+                path.display(),
+                plan.corrected_names(),
+                model::SOURCE_NAME
             );
         }
         if skipped.boxed > 0 {
@@ -2156,6 +2167,26 @@ impl Document {
             node,
             key: model::SYSTEM_CLASS.to_owned(),
             value: model::PropertyValue::class(class),
+        };
+        let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+        self.dispatch_imported(scope, engine::node_cmds::NODE_PROPERTY_SET_ID, params, name)
+    }
+
+    /// Writes the file's own name beside a node that took a geometry-derived name (I8).
+    ///
+    /// The property is the recorded alias the node card and the scene data keep, so the shop's word
+    /// is not lost when it cannot be the identity: `source.name` is text beside the geometry name.
+    fn import_source_name(
+        &mut self,
+        scope: engine::EditScope,
+        node: model::Id,
+        source: &str,
+        name: &str,
+    ) -> Result<(), String> {
+        let params = engine::NodePropertySet {
+            node,
+            key: model::SOURCE_NAME.to_owned(),
+            value: model::PropertyValue::text(source),
         };
         let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
         self.dispatch_imported(scope, engine::node_cmds::NODE_PROPERTY_SET_ID, params, name)
@@ -9203,6 +9234,54 @@ mod import_tests {
     }
 
     #[test]
+    fn a_false_k3_name_lands_as_an_alias_beside_the_geometry_name() {
+        // I8: the cabinet fixture `misnamed.k3` carries a group called `81_1` and a shelf called
+        // `Стол`. The import names each from its geometry and records the file's own word as the
+        // `source.name` property, so the node card and the scene data keep it beside the identity.
+        const MISNAMED: &str = "../crates/import/tests/fixtures/k3/misnamed.k3";
+        let mut document = document();
+        document.import_project(std::path::Path::new(MISNAMED)).expect("the misnamed cabinet imports");
+        let project = document.session.project();
+        let alias = |id: model::Id, wanted: &str| {
+            project.properties(id).and_then(|properties| properties.get(model::SOURCE_NAME))
+                == Some(&model::PropertyValue::text(wanted))
+        };
+        let group = project
+            .node_entries()
+            .iter()
+            .filter_map(|entry| project.node(entry.id))
+            .find(|node| alias(node.id(), "81_1"))
+            .expect("the group keeps 81_1 beside its name");
+        assert_eq!(group.name(), "Group · 5 panels, 8 guides", "the group is named by what it holds");
+        let panel = panels(project)
+            .into_iter()
+            .find(|panel| alias(panel.id(), "Стол"))
+            .expect("the panel keeps Стол beside its name");
+        assert_eq!(panel.name(), "Panel 263.2 × 269.2 × 16 mm", "the panel is named by its geometry");
+        let truthful = panels(project)
+            .into_iter()
+            .find(|panel| panel.name() == "Стойка")
+            .expect("the trimmed upright name is unchanged");
+        assert!(
+            project.properties(truthful.id()).and_then(|properties| properties.get(model::SOURCE_NAME)).is_none(),
+            "a truthful name carries no alias"
+        );
+        // One undo takes the import back out, the aliases written inside its scope included.
+        document.session.undo().expect("undo the import");
+        assert!(
+            !document.session.project().node_entries().iter().any(|entry| {
+                document
+                    .session
+                    .project()
+                    .properties(entry.id)
+                    .and_then(|properties| properties.get(model::SOURCE_NAME))
+                    .is_some()
+            }),
+            "undo removes the aliases with the nodes"
+        );
+    }
+
+    #[test]
     fn an_import_selects_the_top_of_what_it_made_and_not_every_part() {
         // K18: a kitchen is thousands of nodes, and a selection of thousands makes every frame read
         // the whole document — the card, the gizmos, the ribbon and the tree each ask per member —
@@ -10004,6 +10083,7 @@ mod import_tests {
             offset: 0,
             parent: None,
             name: Some("Board".to_owned()),
+            source_name: None,
             class,
             placement: Placement::IDENTITY,
             kind: import::plan::PlannedKind::Panel {

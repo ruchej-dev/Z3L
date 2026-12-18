@@ -13,6 +13,7 @@ time, or treated as a format we write.
 | `1.k3` | `05867ff7e0e42d465b6ab4831c314bef5be2b707cb43d53aacb0123bd2d14ffa` | a room and seven products in it — eight roots, the room a node type this build keeps opaque, the products holding eighty-six boards between them |
 | `1-74.k3` | `c515244ffa72bfe3a81b4c9ace9351fe579c61c004f4fdc7cc8cd639ad4698e5` | a 7.4.1659 project of 1 November 2018 — one carcass object with an upright, a shelf and two confirmats, six blocks, two boards, its unit blocks tagged `00 01 00 00` where the 7.6 samples write `ff f2 ff 00` |
 | `80_7.k3` | `c259248315532077b793924eae01322daff1d161e9fb228ce81a22c280df6e54` | a wardrobe written by K3 8.0.1093.25324 — every string in UTF-16LE, 70 named chunks, 661 elements; the geometry pool is not read yet (K26) |
+| `misnamed.k3` | `ccdfbe02ab31a9b97e5283d95a83f713e95a55456ab098575761e34a2d80aa30` | `214.k3` with two element names changed in place: the group `Корпус прямой` reads `81_1` and the shelf `Полка` reads `Стол` — the fixture for geometry-derived names with the source word kept (I8) |
 
 The numbers a reader must reproduce from them are in `docs/domain/k3-file.md` › *What the
 fixtures hold*. A change that moves one of those numbers is a defect.

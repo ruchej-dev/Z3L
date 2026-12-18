@@ -128,7 +128,7 @@ pub use project::{
     SurfaceKind, fill_row, free_axis, round_free_coordinate, snap_axis, snap_grid,
 };
 pub use properties::{
-    K3_ELEMENTS, Properties, PropertyChange, PropertyError, PropertyValue, PrototypeKind, SYSTEM_CLASS,
+    K3_ELEMENTS, Properties, PropertyChange, PropertyError, PropertyValue, PrototypeKind, SOURCE_NAME, SYSTEM_CLASS,
     SYSTEM_COMPARTMENT, SYSTEM_COMPONENT, SYSTEM_CUTAWAY, SYSTEM_MANUAL, SYSTEM_MATERIAL_NAME, SYSTEM_PROTOTYPE_ID,
     SYSTEM_PROTOTYPE_KIND, SYSTEM_PROTOTYPE_PARAMETERS, SYSTEM_PROTOTYPE_VERSION,
 };

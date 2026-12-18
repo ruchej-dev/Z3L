@@ -41,7 +41,7 @@ use crate::k3::element::{self, Record};
 use crate::k3::scene::{Kind, Node, Unit};
 use crate::k3::{Part, Project, board, body, malformed, shape};
 use crate::plan::PlannedConnection;
-use crate::plan::{Plan, Planned, PlannedKind, Skipped};
+use crate::plan::{Contents, Plan, Planned, PlannedKind, Skipped};
 
 /// How far a group's size may be from an element's and still be that element, in millimetres.
 const SIZE_TOLERANCE: f64 = 0.5;
@@ -81,7 +81,8 @@ pub(crate) fn plan(project: &Project) -> Result<Plan, ImportError> {
     };
     builder.walk()?;
     let unnamed = bind_boards(&mut builder.nodes, &builder.boards, &records);
-    let nodes = builder.nodes;
+    let mut nodes = builder.nodes;
+    let corrected = check_source_names(&mut nodes);
     let mut skipped = *builder.skipped;
     skipped.unnamed = unnamed;
     // K29: a placed part the file's element columns do not prove a row for keeps the shell's own
@@ -99,7 +100,55 @@ pub(crate) fn plan(project: &Project) -> Result<Plan, ImportError> {
         project.scene().bandings.iter().map(|banding| banding.material).collect();
     let banding = (materials.len() == 1).then(|| materials.into_iter().next()).flatten();
     let connections = plan_connections(&nodes);
-    Ok(Plan::new(nodes, skipped, Vec::new(), Vec::new(), banding).with_connections(connections))
+    Ok(Plan::new(nodes, skipped, Vec::new(), Vec::new(), banding)
+        .with_connections(connections)
+        .with_corrected_names(corrected))
+}
+
+/// Replaces every stored name that cannot be its node's identity with the name its geometry gives
+/// it and keeps the stored string on the node as the alias (I8); names an unnamed first-level group
+/// from what it holds. Answers how many stored names were corrected.
+///
+/// A name is untrusted when it reads as a machine tag ([`model::naming::machine_like`]) or when
+/// [`super::name::contradicts`] finds it claims what the geometry refuses. A truthful name outside
+/// the claimed vocabulary stays exactly as the file wrote it.
+fn check_source_names(nodes: &mut [Planned]) -> usize {
+    // What each node holds, counted bottom-up. Parents always precede their children in the plan.
+    let mut contents = vec![Contents::default(); nodes.len()];
+    for (index, node) in nodes.iter().enumerate().rev() {
+        let own = Contents::of(node);
+        if let Some(slot) = contents.get_mut(index) {
+            slot.add(own);
+        }
+        let carried = contents.get(index).copied().unwrap_or_default();
+        if let Some(parent) = node.parent
+            && let Some(slot) = contents.get_mut(parent)
+        {
+            slot.add(carried);
+        }
+    }
+    let mut corrected = 0usize;
+    for (index, node) in nodes.iter_mut().enumerate() {
+        let counts = contents.get(index).copied().unwrap_or_default();
+        let source = node.name.clone().filter(|name| !name.trim().is_empty());
+        let contradicted = source
+            .as_deref()
+            .is_some_and(|name| model::naming::machine_like(name) || super::name::contradicts(name, node));
+        let replacement = match source.as_deref() {
+            Some(_) if contradicted => Some(node.geometry_name(&counts)),
+            None if node.parent.is_none() && matches!(node.kind, PlannedKind::Component) => {
+                Some(node.geometry_name(&counts))
+            }
+            _ => None,
+        };
+        let Some(derived) = replacement else { continue };
+        if let Some(old) = source {
+            node.source_name = Some(old);
+            corrected = corrected.saturating_add(1);
+        }
+        node.name = Some(derived);
+    }
+    corrected
 }
 
 /// The state one walk of the tree keeps: the bodies, the element names not yet used, and the nodes
@@ -180,6 +229,7 @@ impl Builder<'_> {
             offset: root.offset,
             parent: None,
             name: None,
+            source_name: None,
             class,
             placement,
             kind: PlannedKind::Product { envelope },
@@ -218,6 +268,7 @@ impl Builder<'_> {
                     offset: node.offset,
                     parent,
                     name,
+                    source_name: None,
                     class,
                     placement,
                     kind: PlannedKind::Component,
@@ -252,7 +303,15 @@ impl Builder<'_> {
                 let name = self.name_of_mesh(&mesh);
                 let (kind, placement) = part(mesh, reflected, placement)?;
                 self.count_primitive(&kind);
-                self.push(Planned { offset: node.offset, parent, name, class: None, placement, kind });
+                self.push(Planned {
+                    offset: node.offset,
+                    parent,
+                    name,
+                    source_name: None,
+                    class: None,
+                    placement,
+                    kind,
+                });
                 Ok(())
             }
             // A prototype the file states as parameters is the solid those parameters name: the mesh
@@ -269,7 +328,15 @@ impl Builder<'_> {
                 let name = self.name_of_mesh(&mesh);
                 let (kind, placement) = part(mesh, reflected, placement)?;
                 self.count_primitive(&kind);
-                self.push(Planned { offset: node.offset, parent, name, class: None, placement, kind });
+                self.push(Planned {
+                    offset: node.offset,
+                    parent,
+                    name,
+                    source_name: None,
+                    class: None,
+                    placement,
+                    kind,
+                });
                 Ok(())
             }
             Kind::Line { from, to, drilling } => {
@@ -288,6 +355,7 @@ impl Builder<'_> {
                     offset: node.offset,
                     parent,
                     name: None,
+                    source_name: None,
                     class: None,
                     placement: Placement::IDENTITY,
                     kind: PlannedKind::Guide { from, to },
@@ -339,6 +407,7 @@ impl Builder<'_> {
             offset: carcass.offset,
             parent,
             name,
+            source_name: None,
             class,
             placement,
             kind: PlannedKind::Product { envelope },
@@ -485,6 +554,7 @@ impl Builder<'_> {
             offset: node.offset,
             parent,
             name: None,
+            source_name: None,
             class,
             placement,
             kind: PlannedKind::Panel {
@@ -779,6 +849,7 @@ fn drilling_of(
         offset,
         parent,
         name: None,
+        source_name: None,
         class: None,
         placement,
         kind: PlannedKind::Drilling { spec, fastener, drill_mode: None },
@@ -1164,6 +1235,7 @@ mod tests {
     const SMALL_74: &[u8] = include_bytes!("../../tests/fixtures/k3/1-74.k3");
     const WARDROBE: &[u8] = include_bytes!("../../tests/fixtures/k3/80_7.k3");
     const HINGE: &[u8] = include_bytes!("../../tests/fixtures/k3/Накладная.k3");
+    const MISNAMED: &[u8] = include_bytes!("../../tests/fixtures/k3/misnamed.k3");
 
     fn plan_of(bytes: &[u8]) -> Plan {
         crate::k3::read(bytes).expect("a K3 project").plan().expect("a plan")
@@ -1578,6 +1650,7 @@ mod tests {
             offset,
             parent: None,
             name: None,
+            source_name: None,
             class: None,
             placement: model::Placement::IDENTITY,
             kind: PlannedKind::Panel {
@@ -1671,6 +1744,48 @@ mod tests {
         expect(Some((3_000, 3_000)), Some((14_000, 2_000)), 17_000);
         expect(None, Some((38_000, 5_000)), 38_000);
     }
+    #[test]
+    fn a_false_stored_name_is_replaced_by_geometry_and_kept_as_the_alias() {
+        // I8: `misnamed.k3` is the 214 cabinet with two element names changed in place: the group
+        // `Корпус прямой` is called `81_1` and the shelf `Полка` is called `Стол`. The group's
+        // machine-like name and the panel's product word both contradict the node's geometry, so
+        // each takes the geometry's name and keeps the file's word beside it; every truthful name
+        // of the cabinet is unchanged.
+        let plan = plan_of(MISNAMED);
+        assert_eq!(plan.corrected_names(), 2, "the group and the one panel are corrected");
+        let group = plan
+            .nodes()
+            .iter()
+            .find(|node| node.source_name() == Some("81_1"))
+            .expect("the group that was called 81_1");
+        assert!(matches!(group.kind, PlannedKind::Component), "a group is still a group");
+        assert_eq!(group.name.as_deref(), Some("Group · 5 panels, 8 guides"), "its role is what it holds");
+        let panel = plan
+            .nodes()
+            .iter()
+            .find(|node| node.source_name() == Some("Стол"))
+            .expect("the panel that was called Стол");
+        assert_eq!(panel.name.as_deref(), Some("Panel 263.2 × 269.2 × 16 mm"), "the panel's own size names it");
+        // A truthful name is untouched and carries no alias: the six other boards keep their words,
+        // and the cabinet's own product keeps its file-derived name.
+        let mut names: Vec<&str> = plan
+            .nodes()
+            .iter()
+            .filter(|node| matches!(node.kind, PlannedKind::Panel { .. }))
+            .filter_map(|node| node.name.as_deref())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            vec!["Panel 263.2 × 269.2 × 16 mm", "Дно", "Задняя стенка", "Крышка", "Стойка", "Стойка", "фсГл",],
+            "the truthful names stay and only the false one is replaced"
+        );
+        assert!(
+            plan.nodes().iter().filter(|node| node.source_name.is_some()).count() == 2,
+            "only the two replaced names carry a source alias"
+        );
+    }
+
     #[test]
     fn a_mesh_with_no_area_is_degenerate() {
         use model::Mesh;
