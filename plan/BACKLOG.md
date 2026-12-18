@@ -105,27 +105,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    Reset works; emboss controls change preview; both languages and minimum window size pass;
    cargo xtask ci is green.
   `files: crates/ui/src/material_window.rs,crates/materials/src,app/src/frame_tests.rs,crates/text/src/messages.rs`
-- `[ ]` **U203** Preview scenes: shapes, model presets, studio environments and camera reset
-  Why: The owner asked for render previews as a flat picture, cube, sphere and a model such as
-   a handle, support or carving; the owner confirmed on 2026-12-18 that preview models are
-   ordinary textured meshes prepared later, embedded in a program resource folder beside the
-   binary (our scene format or a render-ready mesh format that carries mesh/material/texture),
-   and that swatch extras (live/pause, render once, resolution, pin selected asset) are
-   probably needed. The current preview always draws a fixed plane/sphere/cube in one studio
-   with no shape/environment/model selection. ADR 0322 records the decision.
-  Shape: Extend the preview tracer and window view state: render one selected shape at a time
-   (flat panel, cube, sphere, model) with built-in preview models loaded from a program
-   resource folder (handle, support, carved overlay; ordinary textured meshes in our scene
-   format or a supported render-ready mesh format) and a user-provided model; three
-   environments (dark studio, studio room with softboxes/wall/floor, light studio); what V-Ray
-   calls swatch extras — live/pause preview, render once, preview resolution and pin the
-   selected asset — plus Reset camera. All controls are view state and never enter the
-   document; the same final tracer draws each variant; missing models/textures are readable
-   refusals; only preview models/texture resources are allowed, never supplier preview assets.
-  Done: Tests: each shape and environment produces a visibly different preview; model picker
-   uses built-in models and a user model with missing-file refusal; reset camera restores the
-   starting view; no document revision moves; cargo xtask ci is green.
-  `files: app/src/material_preview.rs,crates/ui/src/material_window.rs,app/src/frame_tests.rs`
 - `[ ]` **J34** Agent can create and edit render materials through commands, CLI/MCP and a skill
   Why: The owner requires the assistant to be able to do everything a person can with render
    materials: work with them and create them, with skills and commands for MCP. Today `z3l
@@ -157,6 +136,28 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: .pi/skills/material-authoring/SKILL.md,crates/mcp/src/tools.rs,crates/mcp/src/server.rs,app/src/cli/material.rs,crates/materials/src,app/src/main.rs`
 
 ## Done
+
+- `[x]` **U203** Preview scenes: shapes, model presets, studio environments and camera reset
+  Why: The owner asked for render previews as a flat picture, cube, sphere and a model such as
+   a handle, support or carving; the owner confirmed on 2026-12-18 that preview models are
+   ordinary textured meshes prepared later, embedded in a program resource folder beside the
+   binary (our scene format or a render-ready mesh format that carries mesh/material/texture),
+   and that swatch extras (live/pause, render once, resolution, pin selected asset) are
+   probably needed. The current preview always draws a fixed plane/sphere/cube in one studio
+   with no shape/environment/model selection. ADR 0322 records the decision.
+  Shape: Extend the preview tracer and window view state: render one selected shape at a time
+   (flat panel, cube, sphere, model) with built-in preview models loaded from a program
+   resource folder (handle, support, carved overlay; ordinary textured meshes in our scene
+   format or a supported render-ready mesh format) and a user-provided model; three
+   environments (dark studio, studio room with softboxes/wall/floor, light studio); what V-Ray
+   calls swatch extras — live/pause preview, render once, preview resolution and pin the
+   selected asset — plus Reset camera. All controls are view state and never enter the
+   document; the same final tracer draws each variant; missing models/textures are readable
+   refusals; only preview models/texture resources are allowed, never supplier preview assets.
+  Done: Tests: each shape and environment produces a visibly different preview; model picker
+   uses built-in models and a user model with missing-file refusal; reset camera restores the
+   starting view; no document revision moves; cargo xtask ci is green.
+  `files: app/src/material_preview.rs,crates/ui/src/material_window.rs,app/src/frame_tests.rs` — `ed3e9a2`
 
 - `[x]` **U202** Texture assets tab: folders, search, preview, replace and rename
   Why: The owner asked for a materials and textures window, with texture management separate
