@@ -171,6 +171,18 @@ pub enum MaterialError {
         /// The folder path that was given.
         folder: String,
     },
+    /// A folder a move or rename named does not exist.
+    #[error("the folder `{folder}` does not exist in the library")]
+    FolderMissing {
+        /// The folder path that was given.
+        folder: String,
+    },
+    /// A folder the destination already holds.
+    #[error("the folder `{folder}` already exists in the library")]
+    FolderExists {
+        /// The folder path that was given.
+        folder: String,
+    },
     /// A Light material without a base, or with a coat.
     #[error("a Light material is emission-only: it needs a base with emission and no coat")]
     LightShape,
@@ -420,6 +432,16 @@ impl Decor {
     /// The picture, as a path relative to the library's folder.
     pub fn picture(&self) -> &str {
         &self.picture
+    }
+
+    /// The same decor faced with another picture, keeping its size, offset, turn and orientation.
+    pub fn with_picture(&self, picture: impl Into<String>) -> Result<Self, MaterialError> {
+        let rebuilt = Self::mapped(picture, self.width, self.height, self.offset, self.turns, self.projection)?
+            .with_fibre(self.fibre);
+        Ok(match self.direction {
+            Some(direction) => rebuilt.with_direction(direction),
+            None => rebuilt,
+        })
     }
 
     /// How many millimetres of board one image width spans.
@@ -872,6 +894,29 @@ impl Material {
     /// The record's asset type, chosen at creation and never switched in an inspector.
     pub const fn kind(&self) -> MaterialKind {
         self.kind
+    }
+
+    /// The same record renamed; an empty or blank name is refused as for a new record.
+    pub fn with_name(mut self, name: impl Into<String>) -> Result<Self, MaterialError> {
+        let name = name.into();
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(MaterialError::NameEmpty);
+        }
+        if trimmed.chars().count() > MAX_NAME_CHARS {
+            return Err(MaterialError::NameTooLong { name });
+        }
+        self.name = trimmed.to_owned();
+        Ok(self)
+    }
+
+    /// The same record over another base, validating that a surface remains.
+    pub fn with_base(mut self, base: Option<Base>) -> Result<Self, MaterialError> {
+        if base.is_none() && self.coat.is_none() {
+            return Err(MaterialError::NoSurface);
+        }
+        self.base = base;
+        Ok(self)
     }
 
     /// The same record as `kind`; a Light record needs a base and carries no coat.

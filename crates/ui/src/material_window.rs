@@ -121,6 +121,42 @@ pub enum Act {
     ImportTexture,
     /// Dismiss the standing upgrade offer, keeping the standard set and writing nothing.
     KeepStandard,
+    /// Move or rename a folder path in the workspace library.
+    RenameFolder {
+        /// Source index in the catalog (must be the workspace library).
+        library: usize,
+        /// The old `/`-separated path.
+        from: String,
+        /// The new `/`-separated path from the library root.
+        to: String,
+    },
+    /// Rename a connected external library in `libraries.json`.
+    RenameLibrary {
+        /// The connected folder path.
+        path: PathBuf,
+        /// The new display name.
+        name: String,
+    },
+    /// Rename a workspace material record.
+    RenameMaterial {
+        /// The record to rename.
+        id: MaterialId,
+        /// The new name.
+        name: String,
+    },
+    /// Rename a picture under the workspace `textures/` folder, rewriting its records.
+    RenameTexture {
+        /// The old relative path (`textures/...`).
+        from: String,
+        /// The new bare file name.
+        name: String,
+    },
+    /// Write the workspace library as a self-contained folder package after a folder pick.
+    SaveLibraryAs,
+    /// Export the workspace library as one stored ZIP archive after a save pick.
+    ExportArchive,
+    /// Import and connect a library archive after a file pick.
+    ImportArchive,
 }
 
 /// One refused workshop library an explicit upgrade can convert (ADR 0306, ADR 0317).
@@ -386,6 +422,22 @@ pub struct MaterialWindow {
     extra_textures: Vec<String>,
     /// The texture asset selected on the Textures tab.
     texture_selected: Option<String>,
+    /// Whether the inline rename row is open and which node it was opened for.
+    rename_open: bool,
+    rename_target: Option<Node>,
+    /// The name or path being typed in that row.
+    rename_text: String,
+    /// Whether the reopen rename field should take keyboard focus on the next draw.
+    rename_focus: bool,
+    /// Whether the inline texture rename row is open on the Textures tab.
+    texture_rename_open: bool,
+    texture_rename_text: String,
+    /// Whether the texture rename field should take keyboard focus on the next draw.
+    texture_rename_focus: bool,
+    /// Whether the tree's secondary library-actions popup menu is open.
+    library_menu_open: bool,
+    /// Non-refusal feedback naming the target node a library operation landed on.
+    status: Option<String>,
 }
 
 impl MaterialWindow {
@@ -410,6 +462,10 @@ impl MaterialWindow {
         self.filter.clear();
         self.folder_naming = false;
         self.folder_name.clear();
+        self.rename_open = false;
+        self.rename_target = None;
+        self.rename_text.clear();
+        self.status = None;
         if let Some(editing) = self.editing.as_ref()
             && self.selection == Node::None
         {
@@ -424,6 +480,13 @@ impl MaterialWindow {
         self.folder_naming = false;
         self.folder_name.clear();
         self.create_open = false;
+        self.rename_open = false;
+        self.rename_target = None;
+        self.rename_text.clear();
+        self.texture_rename_open = false;
+        self.texture_rename_text.clear();
+        self.library_menu_open = false;
+        self.status = None;
     }
 
     /// Whether the library search field holds text.
@@ -439,11 +502,58 @@ impl MaterialWindow {
     /// The sentence the shell shows under the fields: a write that refused, or a library that did.
     pub fn refused(&mut self, sentence: impl Into<String>) {
         self.notice = Some(sentence.into());
+        self.status = None;
     }
 
     /// The sentence the window shows, for a shell test that reads what the person reads.
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
+    }
+
+    /// Reports a library operation that landed, naming the target node (view feedback, no document).
+    pub fn informed(&mut self, sentence: impl Into<String>) {
+        self.status = Some(sentence.into());
+        self.notice = None;
+    }
+
+    /// The last non-refusal sentence the tree action block drew, for a shell test.
+    pub fn status(&self) -> Option<&str> {
+        self.status.as_deref()
+    }
+
+    /// Moves the selection with a renamed folder and closes inline rows that named the old path.
+    pub fn folder_renamed(&mut self, index: usize, from: &str, to: &str) {
+        if let Node::Folder { library, path } = &mut self.selection
+            && *library == index
+        {
+            if path == from {
+                *path = to.to_owned();
+            } else if let Some(rest) = path.strip_prefix(&format!("{from}/")) {
+                *path = format!("{to}/{rest}");
+            }
+        }
+        self.rename_open = false;
+        self.rename_target = None;
+        self.rename_text.clear();
+    }
+
+    /// Updates the open draft's name after a material rename landed on the library.
+    pub fn material_renamed(&mut self, record: &Material) {
+        if let Some(editing) = self.editing.as_mut()
+            && editing.id == record.id()
+        {
+            editing.name = record.name().to_owned();
+        }
+        self.rename_open = false;
+        self.rename_target = None;
+        self.rename_text.clear();
+    }
+
+    /// Closes the texture rename row after a rename or a selection change.
+    pub fn texture_renamed(&mut self, path: &str) {
+        self.texture_selected = Some(path.to_owned());
+        self.texture_rename_open = false;
+        self.texture_rename_text.clear();
     }
 
     /// Offers the explicit upgrade of a refused workshop library, with the file, both schemas and
@@ -513,6 +623,9 @@ impl MaterialWindow {
         self.editing = Some(Editing::of(record, true));
         self.selection = Node::Material(record.id());
         self.notice = None;
+        self.status = None;
+        self.rename_open = false;
+        self.rename_target = None;
         self.dirty = false;
     }
 
@@ -619,6 +732,7 @@ impl MaterialWindow {
         self.dirty |= flags.dirty;
         if flags.dirty {
             self.notice = None;
+            self.status = None;
         }
     }
 }
@@ -902,6 +1016,57 @@ fn tree_pane(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, used: 
     });
 }
 
+/// What the tree's inline rename row acts on, resolved from the selected node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RenameTarget {
+    /// A folder path in the workspace library.
+    Folder { library: usize, from: String, initial: String, display: String },
+    /// A connected external library's display name.
+    Library { path: PathBuf, initial: String, display: String },
+    /// A workspace material record.
+    Material { id: MaterialId, initial: String, display: String },
+}
+
+/// Resolves the selected node into a rename target, or `None` when it is read-only here.
+fn rename_target_for(window: &MaterialWindow, library: &Catalog, lang: Lang) -> Option<RenameTarget> {
+    match &window.selection {
+        Node::Folder { library: index, path } => {
+            let info = info_at(library, *index)?;
+            if *info.kind() != LibraryKind::Workspace {
+                return None;
+            }
+            let source = library_name(info, lang);
+            Some(RenameTarget::Folder {
+                library: *index,
+                from: path.clone(),
+                initial: path.clone(),
+                display: format!("{source} / {}", path.replace('/', " / ")),
+            })
+        }
+        Node::Library(index) => {
+            let info = info_at(library, *index)?;
+            let LibraryKind::External { path } = info.kind() else {
+                return None;
+            };
+            let name = info.name().to_owned();
+            Some(RenameTarget::Library { path: path.clone(), initial: name.clone(), display: name })
+        }
+        Node::Material(id) => {
+            let info = library.source_of(*id)?;
+            if info.kind() != &LibraryKind::Workspace {
+                return None;
+            }
+            let record = library.get(*id)?;
+            Some(RenameTarget::Material {
+                id: *id,
+                initial: record.name().to_owned(),
+                display: format!("{} ({})", record.name(), Message::MaterialId.with(lang, [id.get()])),
+            })
+        }
+        Node::None => None,
+    }
+}
+
 /// The creation block above the tree: the target node, the Create asset menu and folder creation.
 fn creation_controls(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, lang: Lang, act: &mut Option<Act>) {
     let (target_index, target_path, target_display) = creation_target(window, library, lang);
@@ -1027,14 +1192,160 @@ fn creation_controls(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog
             });
         }
     }
-    let connect = ui
+    if window.tab == Tab::Materials {
+        let selected = window.selection.clone();
+        let candidate = rename_target_for(window, library, lang);
+        let unavailable = if window.dirty {
+            Message::MaterialUnsaved.text(lang).to_owned()
+        } else {
+            Message::MaterialsRenameUnavailable.text(lang).to_owned()
+        };
+        let can_rename = candidate.is_some() && !window.dirty;
+        let rename_button = ui.add_enabled(
+            can_rename,
+            egui::Button::new(format!("{}…", Message::MaterialsRenameNode.text(lang).trim_end_matches('…')))
+                .min_size(egui::vec2(ui.available_width().max(0.0), ROW_HEIGHT))
+                .truncate(),
+        );
+        if crate::icons::hinted(
+            rename_button,
+            if can_rename { Message::MaterialsRenameNodeHint.text(lang) } else { unavailable.as_str() },
+            can_rename,
+        )
+        .clicked()
+            && let Some(target) = candidate.clone()
+        {
+            window.rename_open = true;
+            window.rename_target = Some(selected.clone());
+            window.rename_focus = true;
+            window.rename_text = match &target {
+                RenameTarget::Folder { initial, .. }
+                | RenameTarget::Library { initial, .. }
+                | RenameTarget::Material { initial, .. } => initial.clone(),
+            };
+            window.folder_naming = false;
+            window.notice = None;
+        }
+        if window.rename_open && window.rename_target.as_ref() == Some(&selected) {
+            let display = match &candidate {
+                Some(RenameTarget::Folder { display, .. })
+                | Some(RenameTarget::Library { display, .. })
+                | Some(RenameTarget::Material { display, .. }) => Some(display.clone()),
+                None => None,
+            };
+            if let Some(display) = display {
+                let label = Message::MaterialsRenameIn.with(lang, [display.clone()]);
+                ui.add(egui::Label::new(RichText::new(label).small().color(theme::text_dim(ui))).truncate())
+                    .on_hover_text(display);
+                let rename_field = ui.add(
+                    egui::TextEdit::singleline(&mut window.rename_text)
+                        .hint_text(Message::MaterialsRenameField.text(lang))
+                        .desired_width(f32::INFINITY),
+                );
+                if window.rename_focus {
+                    rename_field.request_focus();
+                    window.rename_focus = false;
+                }
+                ui.horizontal(|ui| {
+                    let typed = window.rename_text.trim().to_owned();
+                    let confirm = ui
+                        .add_enabled(!typed.is_empty(), egui::Button::new(Message::MaterialsRenameConfirm.text(lang)));
+                    if confirm.clicked() {
+                        match &candidate {
+                            Some(RenameTarget::Folder { library: index, from, .. }) => {
+                                let to = if typed.contains('/') {
+                                    typed.trim_matches('/').to_owned()
+                                } else if let Some((parent, _)) = from.rsplit_once('/') {
+                                    format!("{parent}/{typed}")
+                                } else {
+                                    typed.clone()
+                                };
+                                *act = Some(Act::RenameFolder { library: *index, from: from.clone(), to });
+                                window.rename_open = false;
+                                window.rename_target = None;
+                                window.rename_text.clear();
+                            }
+                            Some(RenameTarget::Library { path, .. }) => {
+                                *act = Some(Act::RenameLibrary { path: path.clone(), name: typed.clone() });
+                                window.rename_open = false;
+                                window.rename_target = None;
+                                window.rename_text.clear();
+                            }
+                            Some(RenameTarget::Material { id, .. }) => {
+                                *act = Some(Act::RenameMaterial { id: *id, name: typed.clone() });
+                                window.rename_open = false;
+                                window.rename_target = None;
+                                window.rename_text.clear();
+                            }
+                            None => {}
+                        }
+                    }
+                    if ui.button(Message::Cancel.text(lang)).clicked() {
+                        window.rename_open = false;
+                        window.rename_target = None;
+                        window.rename_text.clear();
+                    }
+                });
+            }
+        }
+    }
+    let save_as = ui
         .add_sized(
             egui::vec2(ui.available_width().max(0.0), ROW_HEIGHT),
-            egui::Button::new(Message::MaterialsConnectLibrary.text(lang)).truncate(),
+            egui::Button::new(Message::MaterialsSaveLibraryAs.text(lang)).truncate(),
         )
-        .on_hover_text(Message::MaterialsConnectLibraryHint.text(lang));
-    if connect.clicked() {
-        *act = Some(Act::ConnectLibrary);
+        .on_hover_text(Message::MaterialsSaveLibraryAsHint.text(lang));
+    if save_as.clicked() {
+        *act = Some(Act::SaveLibraryAs);
+    }
+    let menu_anchor = ui.add_sized(
+        egui::vec2(ui.available_width().max(0.0), ROW_HEIGHT),
+        egui::Button::new(Message::MaterialsLibraryMenu.text(lang)).truncate(),
+    );
+    if menu_anchor.clicked() {
+        window.library_menu_open = !window.library_menu_open;
+    }
+    let mut menu_open = window.library_menu_open;
+    let mut menu_act: Option<Act> = None;
+    egui::Popup::from_response(&menu_anchor)
+        .id(Id::unique("material.library_menu"))
+        .open_bool(&mut menu_open)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .align(egui::RectAlign::BOTTOM_START)
+        .gap(2.0)
+        .show(|ui| {
+            for (label, hint, chosen) in [
+                (
+                    Message::MaterialsExportArchive.text(lang),
+                    Message::MaterialsExportArchiveHint.text(lang),
+                    Act::ExportArchive,
+                ),
+                (
+                    Message::MaterialsImportArchive.text(lang),
+                    Message::MaterialsImportArchiveHint.text(lang),
+                    Act::ImportArchive,
+                ),
+                (
+                    Message::MaterialsConnectLibrary.text(lang),
+                    Message::MaterialsConnectLibraryHint.text(lang),
+                    Act::ConnectLibrary,
+                ),
+            ] {
+                if ui.button(label).on_hover_text(hint).clicked() {
+                    menu_act = Some(chosen);
+                }
+            }
+        });
+    window.library_menu_open = menu_open && menu_act.is_none();
+    if let Some(chosen) = menu_act {
+        window.library_menu_open = false;
+        *act = Some(chosen);
+    }
+    if let Some(status) = window.status.clone() {
+        ui.add(egui::Label::new(RichText::new(status).small().color(theme::text_dim(ui))).wrap());
+    }
+    if let Some(notice) = window.notice.clone() {
+        ui.add(egui::Label::new(RichText::new(notice).small().color(theme::danger(ui))).wrap());
     }
 }
 
@@ -1054,6 +1365,10 @@ fn open_fresh(
     window.selection = Node::Material(id);
     window.dirty = true;
     window.notice = None;
+    window.status = None;
+    window.rename_open = false;
+    window.rename_target = None;
+    window.folder_naming = false;
 }
 
 /// Whether a record matches the tree's search text: its name, its number or its folder.
@@ -1271,6 +1586,10 @@ fn select_node(window: &mut MaterialWindow, node: Node, lang: Lang) {
     }
     window.selection = node;
     window.notice = None;
+    window.rename_open = false;
+    window.rename_target = None;
+    window.folder_naming = false;
+    window.texture_rename_open = false;
 }
 
 /// Opens a record in the draft, guarding an unsaved one and refusing a dirty switch with a sentence.
@@ -1286,6 +1605,9 @@ fn open_record(window: &mut MaterialWindow, library: &Catalog, record: &Material
     window.editing = Some(Editing::of(record, library.is_editable(id)));
     window.selection = Node::Material(id);
     window.notice = None;
+    window.rename_open = false;
+    window.rename_target = None;
+    window.folder_naming = false;
     window.dirty = false;
 }
 
@@ -1384,7 +1706,7 @@ fn record_row(
 fn centre_pane(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, used: &Use, act: &mut Option<Act>) {
     let lang = crate::language(ui.ctx());
     if window.tab == Tab::Textures {
-        textures_centre(ui, window, library, lang);
+        textures_centre(ui, window, library, act, lang);
         return;
     }
     if window.selection == Node::None {
@@ -1531,11 +1853,64 @@ fn contents_row(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, rec
 }
 
 /// The Textures tab's centre: a searchable bounded list of texture assets and their roles.
-fn textures_centre(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, lang: Lang) {
+fn textures_centre(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, act: &mut Option<Act>, lang: Lang) {
     let needle = window.filter.trim().to_lowercase();
     let textures = textures_of(library, window);
     let listed: Vec<&TextureInfo> = textures.iter().filter(|texture| matches_texture(texture, &needle)).collect();
     ui.label(RichText::new(Message::MaterialsTabTextures.text(lang)).strong());
+    if let Some(selected_path) = window.texture_selected.clone() {
+        let name = selected_path.rsplit('/').next().unwrap_or(selected_path.as_str()).to_owned();
+        let rename_button = ui.add_enabled(
+            !window.dirty && selected_path.starts_with("textures/"),
+            egui::Button::new(Message::MaterialsTextureRename.text(lang)),
+        );
+        let reason = if window.dirty {
+            Message::MaterialUnsaved.text(lang).to_owned()
+        } else {
+            Message::MaterialsTextureNoFile.text(lang).to_owned()
+        };
+        let can_rename = !window.dirty && selected_path.starts_with("textures/");
+        if crate::icons::hinted(
+            rename_button,
+            if can_rename { Message::MaterialsTextureRenameHint.text(lang) } else { reason.as_str() },
+            can_rename,
+        )
+        .clicked()
+        {
+            window.texture_rename_open = true;
+            window.texture_rename_focus = true;
+            window.texture_rename_text = name;
+            window.notice = None;
+        }
+        if window.texture_rename_open {
+            let label = Message::MaterialsTextureRenameIn.with(lang, [selected_path.clone()]);
+            ui.add(egui::Label::new(RichText::new(label).small().color(theme::text_dim(ui))).truncate())
+                .on_hover_text(selected_path.clone());
+            let texture_field = ui.add(
+                egui::TextEdit::singleline(&mut window.texture_rename_text)
+                    .hint_text(Message::MaterialsRenameField.text(lang))
+                    .desired_width(f32::INFINITY),
+            );
+            if window.texture_rename_focus {
+                texture_field.request_focus();
+                window.texture_rename_focus = false;
+            }
+            ui.horizontal(|ui| {
+                let typed = window.texture_rename_text.trim().to_owned();
+                let confirm =
+                    ui.add_enabled(!typed.is_empty(), egui::Button::new(Message::MaterialsRenameConfirm.text(lang)));
+                if confirm.clicked() {
+                    *act = Some(Act::RenameTexture { from: selected_path.clone(), name: typed });
+                    window.texture_rename_open = false;
+                    window.texture_rename_text.clear();
+                }
+                if ui.button(Message::Cancel.text(lang)).clicked() {
+                    window.texture_rename_open = false;
+                    window.texture_rename_text.clear();
+                }
+            });
+        }
+    }
     ui.label(
         RichText::new(Message::MaterialsTexturesCount.with(lang, [listed.len().to_string()]))
             .small()
@@ -1562,6 +1937,8 @@ fn textures_centre(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, 
                 .clicked()
             {
                 window.texture_selected = Some(texture.path.clone());
+                window.texture_rename_open = false;
+                window.texture_rename_text.clear();
             }
         }
     });
@@ -2132,10 +2509,6 @@ fn record_settings(
                         },
                     );
                 }
-            }
-            if let Some(notice) = window.notice.as_deref() {
-                ui.add_space(theme::STEP);
-                ui.label(RichText::new(notice).color(theme::danger(ui)));
             }
         });
     });

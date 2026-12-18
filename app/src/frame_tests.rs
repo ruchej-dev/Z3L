@@ -10888,6 +10888,277 @@ fn panel_colour(harness: &Harness, panel: Id) -> [f32; 4] {
         .expect("the panel is drawn")
 }
 
+/// Writes a small workspace library with a nested folder and a decor picture, then reloads it.
+fn library_with_nested_folder(harness: &mut Harness) -> materials::Store {
+    let store = material_store(harness);
+    std::fs::create_dir_all(store.textures()).expect("the textures folder");
+    write_scan(&store.textures().join("oak.png"), [0x6d, 0x4b, 0x2a, 0xff]);
+    let decor = materials::Decor::new(
+        "textures/oak.png",
+        units::Length::from_millimetres(600).expect("a length"),
+        materials::Turns::ALONG,
+    )
+    .expect("a decor");
+    let base = materials::Base::matte([0.62, 0.42, 0.22]).expect("a board").with_decor(Some(decor));
+    let oak = materials::Material::of_base(materials::MaterialId::new(1).expect("id"), "Oak", base)
+        .expect("a record")
+        .with_group("Wood/Veneer")
+        .expect("a folder");
+    let steel = board(2, "Steel", [0.7, 0.72, 0.74]);
+    let library = materials::Library::new([oak, steel])
+        .expect("two records")
+        .with_folder("Wood/Veneer/Unused")
+        .expect("an empty nested folder");
+    store.write(&library).expect("the workspace library writes");
+    harness.app.reload_materials();
+    store
+}
+
+/// Folds the standard library in the tree so the workspace library is in view.
+fn collapse_standard_library(harness: &mut Harness) {
+    let rect = harness
+        .drawn_rects
+        .iter()
+        .rev()
+        .find(|(_, text)| text.starts_with("Standard library ("))
+        .map(|(rect, _)| *rect)
+        .expect("the standard library header is drawn");
+    let chevron = egui::pos2(rect.left() - 10.0, rect.center().y);
+    harness.click(chevron, egui::PointerButton::Primary);
+    harness.settle();
+}
+
+/// Removes `chars` characters before the caret, then types `text` into the focused field.
+fn replace_focused_text(harness: &mut Harness, chars: usize, text: &str) {
+    for _ in 0..chars {
+        harness.press(egui::Key::Backspace, egui::Modifiers::NONE);
+    }
+    type_text(harness, text);
+    harness.settle();
+}
+
+#[test]
+fn the_tree_renames_a_nested_folder_and_writes_it_with_a_backup() {
+    let mut harness = Harness::new("frame-materials-rename-folder");
+    let store = library_with_nested_folder(&mut harness);
+    let revision = harness.revision();
+    harness.app.material_window.open();
+    harness.settle();
+    collapse_standard_library(&mut harness);
+    assert!(harness.drew("Veneer (1)"), "the nested folder is listed: {:?}", harness.drawn);
+    let veneer = material_point(&harness, "Veneer (1)");
+    harness.click(veneer, egui::PointerButton::Primary);
+    assert!(
+        harness.drew("Create in: Workspace library / Wood / Veneer"),
+        "selecting the folder scopes creation to it: {:?}",
+        harness.drawn
+    );
+    let rename = material_point(&harness, Message::MaterialsRenameNode.text(Lang::En));
+    harness.click(rename, egui::PointerButton::Primary);
+    harness.settle();
+    replace_focused_text(&mut harness, "Wood/Veneer".chars().count(), "Panels");
+    harness
+        .click(material_point(&harness, Message::MaterialsRenameConfirm.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+
+    let library = store.read().expect("the renamed library reads");
+    assert_eq!(
+        library.get(materials::MaterialId::new(1).expect("id")).and_then(materials::Material::group),
+        Some("Wood/Panels")
+    );
+    assert!(library.folders().iter().any(|folder| folder == "Wood/Panels/Unused"), "nested empty folders move too");
+    assert!(store.library_path().with_file_name("library.json.bak").is_file(), "the old library is kept");
+    assert_eq!(harness.revision(), revision, "renaming a folder moves no document");
+    assert!(harness.drew("Panels (1)"), "the tree lists the renamed folder: {:?}", harness.drawn);
+    let status = harness.app.material_window.status().expect("the window says where it landed");
+    assert!(status.contains("Wood/Panels"), "target feedback names the new path: {status}");
+    assert!(!store.root().join(".library.json.tmp").exists(), "no temporary file is left behind");
+}
+
+#[test]
+fn the_tree_renames_a_material_and_refuses_a_duplicate_name() {
+    let mut harness = Harness::new("frame-materials-rename-material");
+    let store = library_with_nested_folder(&mut harness);
+    harness.app.material_window.open();
+    harness.settle();
+    collapse_standard_library(&mut harness);
+    let oak = material_point(&harness, "Oak");
+    harness.click(oak, egui::PointerButton::Primary);
+    harness.settle();
+    harness.click(material_point(&harness, Message::MaterialsRenameNode.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    replace_focused_text(&mut harness, "Oak".chars().count(), "Golden Oak");
+    harness
+        .click(material_point(&harness, Message::MaterialsRenameConfirm.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    let library = store.read().expect("the renamed library reads");
+    assert_eq!(
+        library.get(materials::MaterialId::new(1).expect("id")).map(materials::Material::name),
+        Some("Golden Oak")
+    );
+    assert_eq!(
+        harness.app.material_window.draft().map(|record| record.name().to_owned()),
+        Some("Golden Oak".to_owned()),
+        "the open draft takes the renamed name"
+    );
+    let status = harness.app.material_window.status().expect("target feedback");
+    assert!(status.contains("Golden Oak"), "{status}");
+
+    // A duplicate name is refused with a sentence and the library is not written again.
+    let before = std::fs::read(store.library_path()).expect("the library file");
+    harness.click(material_point(&harness, Message::MaterialsRenameNode.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    replace_focused_text(&mut harness, "Golden Oak".chars().count(), "Steel");
+    harness
+        .click(material_point(&harness, Message::MaterialsRenameConfirm.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.drew("Steel"), "the refusal names the duplicate");
+    assert!(
+        harness.app.material_window.notice().is_some_and(|notice| notice.contains("Steel")),
+        "the sentence names the record: {:?}",
+        harness.app.material_window.notice()
+    );
+    assert_eq!(std::fs::read(store.library_path()).expect("the file is untouched"), before, "a refusal writes nothing");
+}
+
+#[test]
+fn an_external_library_is_renamed_from_the_tree_and_rewritten_in_its_manifest() {
+    let mut harness = Harness::new("frame-materials-rename-library");
+    let folder = harness.path.parent().expect("the workspace folder").join("Kitchen Set");
+    let external = materials::Store::at(&folder);
+    external
+        .write(&materials::Library::new([board(1, "External oak", [0.45, 0.30, 0.15])]).expect("one record"))
+        .expect("the external library");
+    harness.app.take_material_library(folder);
+    harness.settle();
+    harness.app.material_window.open();
+    harness.settle();
+    collapse_standard_library(&mut harness);
+    assert!(harness.drew("Kitchen Set (1)"), "the connected library is listed: {:?}", harness.drawn);
+    harness.click(material_point(&harness, "Kitchen Set (1)"), egui::PointerButton::Primary);
+    harness.settle();
+    harness.click(material_point(&harness, Message::MaterialsRenameNode.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    replace_focused_text(&mut harness, "Kitchen Set".chars().count(), "Oak set");
+    harness
+        .click(material_point(&harness, Message::MaterialsRenameConfirm.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    let connections = material_store(&harness).read_connections().expect("connections read");
+    assert_eq!(connections.len(), 1);
+    assert_eq!(connections[0].name(), "Oak set");
+    assert!(harness.drew("Oak set (1)"), "the tree shows the new name: {:?}", harness.drawn);
+    let status = harness.app.material_window.status().expect("target feedback");
+    assert!(status.contains("Oak set"), "{status}");
+}
+
+#[test]
+fn save_library_as_writes_a_package_from_the_window_and_refuses_a_conflicting_target() {
+    let mut harness = Harness::new("frame-materials-save-as");
+    let store = library_with_nested_folder(&mut harness);
+    harness.app.material_window.open();
+    harness.settle();
+    let out = testkit::scratch_dir("frame-materials-save-as-out").join("shared");
+    harness
+        .click(material_point(&harness, Message::MaterialsSaveLibraryAs.text(Lang::En)), egui::PointerButton::Primary);
+    assert!(harness.app.picker.answer(Some(out.clone())), "the folder picker is up");
+    harness.settle();
+    assert!(
+        out.join("library.json").is_file() && out.join("textures/oak.png").is_file(),
+        "the package is a folder with the same layout"
+    );
+    assert_eq!(
+        material_store(&harness).read().expect("the workspace library is not changed"),
+        store.read().expect("the workspace library"),
+        "save-as leaves the workspace library alone"
+    );
+    let status = harness.app.material_window.status().expect("target feedback names the package");
+    assert!(status.contains("shared"), "{status}");
+
+    let before = std::fs::read(out.join("library.json")).expect("the package manifest");
+    harness
+        .click(material_point(&harness, Message::MaterialsSaveLibraryAs.text(Lang::En)), egui::PointerButton::Primary);
+    assert!(harness.app.picker.answer(Some(out.clone())));
+    harness.settle();
+    assert!(
+        harness.app.material_window.notice().is_some_and(|notice| notice.contains("library.json")),
+        "a conflicting target is refused: {:?}",
+        harness.app.material_window.notice()
+    );
+    assert_eq!(std::fs::read(out.join("library.json")).expect("the package manifest"), before);
+}
+
+#[test]
+fn library_archive_export_and_import_use_the_menu_and_the_same_layout() {
+    let mut harness = Harness::new("frame-materials-archive");
+    let store = library_with_nested_folder(&mut harness);
+    let revision = harness.revision();
+    harness.app.material_window.open();
+    harness.settle();
+    let out_dir = testkit::scratch_dir("frame-materials-archive-out");
+    harness.click(material_point(&harness, Message::MaterialsLibraryMenu.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.drew(Message::MaterialsExportArchive.text(Lang::En)), "the menu lists export: {:?}", harness.drawn);
+    harness
+        .click(material_point(&harness, Message::MaterialsExportArchive.text(Lang::En)), egui::PointerButton::Primary);
+    let typed = out_dir.join("shop");
+    assert!(harness.app.picker.answer(Some(typed)), "the save picker is up");
+    harness.settle();
+    let archive = out_dir.join("shop.zip");
+    assert!(archive.is_file(), "the archive carries the .zip extension");
+    let status = harness.app.material_window.status().expect("target feedback");
+    assert!(status.contains("shop.zip"), "{status}");
+    assert_eq!(harness.revision(), revision, "exporting moves no document");
+
+    harness.click(material_point(&harness, Message::MaterialsLibraryMenu.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    harness
+        .click(material_point(&harness, Message::MaterialsImportArchive.text(Lang::En)), egui::PointerButton::Primary);
+    assert!(harness.app.picker.answer(Some(archive)), "the import picker is up");
+    harness.settle();
+    let connections = store.read_connections().expect("connections read");
+    assert_eq!(connections.len(), 1, "the imported archive is connected as an external library");
+    let catalog = harness.app.tabs.active().session.materials().clone();
+    assert!(
+        catalog.records().any(|record| record.name() == "Oak" && record.id().get() >= 2_000_000),
+        "the imported package's records reach the catalog read-only"
+    );
+    let status = harness.app.material_window.status().expect("target feedback");
+    assert!(status.contains("imported"), "{status}");
+    assert_eq!(harness.revision(), revision, "importing moves no document");
+}
+
+#[test]
+fn a_texture_is_renamed_from_the_textures_tab_and_records_follow() {
+    let mut harness = Harness::new("frame-materials-rename-texture");
+    let store = library_with_nested_folder(&mut harness);
+    harness.app.material_window.open();
+    harness.settle();
+    harness.click(material_point(&harness, Message::MaterialsTabTextures.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    harness.click(material_point(&harness, "oak.png"), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.drew(Message::MaterialsTextureRename.text(Lang::En)), "the texture action is drawn");
+    harness
+        .click(material_point(&harness, Message::MaterialsTextureRename.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    replace_focused_text(&mut harness, "oak.png".chars().count(), "oak-natural");
+    harness
+        .click(material_point(&harness, Message::MaterialsRenameConfirm.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(store.textures().join("oak-natural.png").is_file(), "the picture is renamed under textures/");
+    assert!(!store.textures().join("oak.png").exists(), "the old file is gone");
+    let library = store.read().expect("the library reads");
+    let record = library.get(materials::MaterialId::new(1).expect("id")).expect("the record");
+    assert_eq!(
+        record.base().and_then(materials::Base::decor).map(materials::Decor::picture),
+        Some("textures/oak-natural.png"),
+        "the record was rewritten to the new relative path"
+    );
+    assert!(store.library_path().with_file_name("library.json.bak").is_file(), "the old library is kept");
+    let status = harness.app.material_window.status().expect("target feedback");
+    assert!(status.contains("oak-natural.png"), "{status}");
+}
+
 #[test]
 fn the_material_window_keeps_the_size_it_opens_at() {
     // X164, the owner's report: the material window widened by itself on every mouse move until it

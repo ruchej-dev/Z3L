@@ -91,7 +91,7 @@ mod void_gizmo;
 mod work_cursor;
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eframe::egui;
@@ -724,6 +724,21 @@ impl App {
             Some(ui::material_window::Act::Duplicate(material)) => self.duplicate_material(material),
             Some(ui::material_window::Act::ResetStandard(material)) => self.reset_standard_material(material),
             Some(ui::material_window::Act::UpgradeLibrary) => self.upgrade_library(ctx),
+            Some(ui::material_window::Act::RenameFolder { library, from, to }) => {
+                self.rename_material_folder(library, &from, &to);
+            }
+            Some(ui::material_window::Act::RenameLibrary { path, name }) => {
+                self.rename_material_library(&path, &name);
+            }
+            Some(ui::material_window::Act::RenameMaterial { id, name }) => {
+                self.rename_material_record(id, &name);
+            }
+            Some(ui::material_window::Act::RenameTexture { from, name }) => {
+                self.rename_material_texture(&from, &name);
+            }
+            Some(ui::material_window::Act::SaveLibraryAs) => self.ask_save_material_package(ctx),
+            Some(ui::material_window::Act::ExportArchive) => self.ask_export_material_archive(ctx),
+            Some(ui::material_window::Act::ImportArchive) => self.ask_import_material_archive(ctx),
             None => {}
         }
         let draft = self.material_window.draft();
@@ -1019,31 +1034,40 @@ impl App {
 
     /// Connects the folder the picker answered as an external material library.
     pub(crate) fn take_material_library(&mut self, path: std::path::PathBuf) {
+        self.connect_material_library_folder(&path);
+    }
+
+    /// Connects one folder with `library.json` + `textures/` as an external read-only library.
+    ///
+    /// `libraries.json` gets a stable id base; the folder is validated as a whole library before
+    /// the manifest is written. Returns `true` when the connection was written and the catalog
+    /// reloaded, so a caller such as archive import can report success or clean a fresh folder.
+    fn connect_material_library_folder(&mut self, path: &Path) -> bool {
         let Some(workspace) = self.settings_store.materials() else {
             self.material_window
                 .refused(text::Message::MaterialsNoFolder.text(self.settings.appearance.language.lang()));
-            return;
+            return false;
         };
-        let external = materials::Store::at(&path);
+        let external = materials::Store::at(path);
         if !external.has_library_file() {
             self.material_window.refused(format!("{} has no library.json", path.display()));
-            return;
+            return false;
         }
         if let Err(refusal) = external.read() {
             self.material_window.refused(refusal.to_string());
-            return;
+            return false;
         }
         let mut connections = match workspace.read_connections() {
             Ok(connections) => connections,
             Err(refusal) => {
                 self.material_window.refused(refusal.to_string());
-                return;
+                return false;
             }
         };
-        let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         if connections.iter().any(|connection| connection.path() == canonical || connection.path() == path) {
             self.material_window.refused(format!("{} is already connected", path.display()));
-            return;
+            return false;
         }
         let name = path
             .file_name()
@@ -1054,18 +1078,256 @@ impl App {
         let Some(base) = materials::next_connection_base(&connections) else {
             self.material_window
                 .refused(text::Message::MaterialNoFreeId.text(self.settings.appearance.language.lang()));
-            return;
+            return false;
         };
         let Some(connection) = materials::Connection::new(name, canonical, base) else {
             self.material_window.refused(format!("{} cannot be connected", path.display()));
-            return;
+            return false;
         };
         connections.push(connection);
         if let Err(refusal) = workspace.write_connections(&connections) {
             self.material_window.refused(refusal.to_string());
-            return;
+            return false;
         }
         self.reload_materials();
+        true
+    }
+
+    /// Asks the system file manager for a folder to write the workspace library package into.
+    fn ask_save_material_package(&mut self, ctx: &egui::Context) {
+        let lang = ui::language(ctx);
+        let folder = self.settings_store.folder().map(Path::to_path_buf);
+        let order = file_picker::Order { mode: PickMode::MaterialPackageFolder, folder, name: None, lang };
+        if let Err(error) = self.picker.start(ctx, order) {
+            self.material_window.refused(error);
+        }
+    }
+
+    /// Asks the system file manager for a file path to export the library archive to.
+    fn ask_export_material_archive(&mut self, ctx: &egui::Context) {
+        let lang = ui::language(ctx);
+        let folder = self.settings_store.folder().map(Path::to_path_buf);
+        let name = Some("material-library.zip".to_owned());
+        let order = file_picker::Order { mode: PickMode::MaterialArchiveSave, folder, name, lang };
+        if let Err(error) = self.picker.start(ctx, order) {
+            self.material_window.refused(error);
+        }
+    }
+
+    /// Asks the system file manager for a library archive to extract and connect.
+    fn ask_import_material_archive(&mut self, ctx: &egui::Context) {
+        let lang = ui::language(ctx);
+        let folder = self.settings_store.folder().map(Path::to_path_buf);
+        let order = file_picker::Order { mode: PickMode::MaterialArchiveImport, folder, name: None, lang };
+        if let Err(error) = self.picker.start(ctx, order) {
+            self.material_window.refused(error);
+        }
+    }
+
+    /// Writes the workspace library as a self-contained folder package at `target`.
+    fn save_material_library_as(&mut self, target: PathBuf) {
+        let lang = self.settings.appearance.language.lang();
+        let Some(store) = self.settings_store.materials() else {
+            self.material_window.refused(text::Message::MaterialsNoFolder.text(lang));
+            return;
+        };
+        let catalog = self.tabs.active().session.materials_shared();
+        let Some(library) = catalog.workspace_library().cloned() else {
+            self.material_window.refused(text::Message::MaterialsNoFolder.text(lang));
+            return;
+        };
+        match store.save_package_as(&library, &target) {
+            Ok(packaged) => {
+                self.material_window
+                    .informed(text::Message::MaterialsPackageWritten.with(lang, [packaged.path.display().to_string()]));
+            }
+            Err(refusal) => self.material_window.refused(refusal.to_string()),
+        }
+    }
+
+    /// Packs the workspace library and its pictures into one stored ZIP archive at `target`.
+    fn export_material_archive(&mut self, target: PathBuf) {
+        let lang = self.settings.appearance.language.lang();
+        let Some(store) = self.settings_store.materials() else {
+            self.material_window.refused(text::Message::MaterialsNoFolder.text(lang));
+            return;
+        };
+        let catalog = self.tabs.active().session.materials_shared();
+        let Some(library) = catalog.workspace_library().cloned() else {
+            self.material_window.refused(text::Message::MaterialsNoFolder.text(lang));
+            return;
+        };
+        match store.export_archive(&library, &target) {
+            Ok(packaged) => {
+                self.material_window.informed(
+                    text::Message::MaterialsArchiveExported.with(lang, [packaged.path.display().to_string()]),
+                );
+            }
+            Err(refusal) => self.material_window.refused(refusal.to_string()),
+        }
+    }
+
+    /// Extracts a library archive under the workspace folder and connects it read-only.
+    fn import_material_archive(&mut self, archive: PathBuf) {
+        let lang = self.settings.appearance.language.lang();
+        let Some(workspace) = self.settings_store.materials() else {
+            self.material_window.refused(text::Message::MaterialsNoFolder.text(lang));
+            return;
+        };
+        let imported_root = workspace.root().join("imported");
+        let stem = archive.file_stem().and_then(|stem| stem.to_str()).unwrap_or("library");
+        let base_name: String = stem
+            .chars()
+            .map(|character| {
+                if character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | ' ') { character } else { '-' }
+            })
+            .collect::<String>()
+            .trim()
+            .to_owned();
+        let base_name = if base_name.is_empty() { "library".to_owned() } else { base_name };
+        let mut target = imported_root.join(&base_name);
+        let mut suffix: usize = 2;
+        while target.exists() && suffix < 10_000 {
+            target = imported_root.join(format!("{base_name}-{suffix}"));
+            suffix = suffix.saturating_add(1);
+        }
+        let (_, library) = match materials::Store::extract_archive(&archive, &target) {
+            Ok(extracted) => extracted,
+            Err(refusal) => {
+                self.material_window.refused(refusal.to_string());
+                return;
+            }
+        };
+        if self.connect_material_library_folder(&target) {
+            let _ = library;
+            self.material_window
+                .informed(text::Message::MaterialsArchiveImported.with(lang, [target.display().to_string()]));
+        } else {
+            let _ = std::fs::remove_dir_all(&target);
+        }
+    }
+
+    /// Renames or moves a folder path of the workspace library and writes it with a backup.
+    fn rename_material_folder(&mut self, library_index: usize, from: &str, to: &str) {
+        let lang = self.settings.appearance.language.lang();
+        let catalog = self.tabs.active().session.materials_shared();
+        let is_workspace = catalog
+            .sources()
+            .find(|info| info.index() == library_index)
+            .is_some_and(|info| *info.kind() == materials::LibraryKind::Workspace);
+        let Some(workspace) = catalog.workspace_library().cloned().filter(|_| is_workspace) else {
+            self.material_window.refused(text::Message::MaterialsRenameUnavailable.text(lang).to_owned());
+            return;
+        };
+        match workspace.rename_folder(from, to) {
+            Ok(renamed) => {
+                if self.write_library(renamed).is_some() {
+                    self.material_window.folder_renamed(library_index, from, to);
+                    self.material_window.informed(text::Message::MaterialsFolderRenamed.with(lang, [to.to_owned()]));
+                }
+            }
+            Err(refusal) => self.material_window.refused(refusal.to_string()),
+        }
+    }
+
+    /// Renames a connected external library's display name in `libraries.json`.
+    fn rename_material_library(&mut self, path: &Path, name: &str) {
+        let lang = self.settings.appearance.language.lang();
+        let Some(store) = self.settings_store.materials() else {
+            self.material_window.refused(text::Message::MaterialsNoFolder.text(lang));
+            return;
+        };
+        match store.rename_connection(path, name) {
+            Ok(_) => {
+                self.reload_materials();
+                self.material_window
+                    .informed(text::Message::MaterialsLibraryRenamed.with(lang, [name.trim().to_owned()]));
+            }
+            Err(refusal) => self.material_window.refused(refusal.to_string()),
+        }
+    }
+
+    /// Renames a workspace material record, refusing a duplicate name or a dirty draft.
+    fn rename_material_record(&mut self, id: materials::MaterialId, name: &str) {
+        let lang = self.settings.appearance.language.lang();
+        if self.material_window.is_dirty() {
+            self.material_window.refused(text::Message::MaterialUnsaved.text(lang).to_owned());
+            return;
+        }
+        let catalog = self.tabs.active().session.materials_shared();
+        let is_workspace = catalog.source_of(id).is_some_and(|info| *info.kind() == materials::LibraryKind::Workspace);
+        if !is_workspace {
+            self.material_window.refused(text::Message::MaterialsRenameUnavailable.text(lang).to_owned());
+            return;
+        }
+        let Some(record) = catalog.get(id).cloned() else {
+            return;
+        };
+        let Some(workspace) = catalog.workspace_library().cloned() else {
+            self.material_window.refused(text::Message::MaterialsRenameUnavailable.text(lang).to_owned());
+            return;
+        };
+        let renamed = match record.with_name(name) {
+            Ok(record) => record,
+            Err(refusal) => {
+                self.material_window.refused(refusal.to_string());
+                return;
+            }
+        };
+        let updated = match workspace.with_record(renamed) {
+            Ok(library) => library,
+            Err(refusal) => {
+                self.material_window.refused(refusal.to_string());
+                return;
+            }
+        };
+        if self.write_library(updated).is_some() {
+            let catalog = self.tabs.active().session.materials_shared();
+            if let Some(record) = catalog.get(id).cloned() {
+                self.material_window.material_renamed(&record);
+            }
+            self.material_window.informed(text::Message::MaterialsMaterialRenamed.with(lang, [name.trim().to_owned()]));
+        }
+    }
+
+    /// Renames or moves one workspace texture file and rewrites records that name it.
+    fn rename_material_texture(&mut self, from: &str, name: &str) {
+        let lang = self.settings.appearance.language.lang();
+        let Some(store) = self.settings_store.materials() else {
+            self.material_window.refused(text::Message::MaterialsNoFolder.text(lang));
+            return;
+        };
+        let relative = from.strip_prefix("textures/").unwrap_or("");
+        if relative.is_empty() || !store.textures().join(relative).is_file() {
+            self.material_window.refused(text::Message::MaterialsTextureNoFile.text(lang).to_owned());
+            return;
+        }
+        let catalog = self.tabs.active().session.materials_shared();
+        let shared_outside =
+            catalog.sources().filter(|info| *info.kind() != materials::LibraryKind::Workspace).any(|info| {
+                catalog.records_of(info.index()).any(|record| {
+                    record.base().is_some_and(|base| {
+                        base.decor().is_some_and(|decor| decor.picture() == from)
+                            || base.normal_map().is_some_and(|normal| normal.picture() == from)
+                    })
+                })
+            });
+        if shared_outside {
+            self.material_window.refused(text::Message::MaterialsTextureShared.text(lang).to_owned());
+            return;
+        }
+        let Some(workspace) = catalog.workspace_library().cloned() else {
+            self.material_window.refused(text::Message::MaterialsTextureNoFile.text(lang).to_owned());
+            return;
+        };
+        match store.rename_texture(&workspace, from, name) {
+            Ok((renamed_path, _, _)) => {
+                self.reload_materials();
+                self.material_window.texture_renamed(&renamed_path);
+                self.material_window.informed(text::Message::MaterialsTextureRenamed.with(lang, [renamed_path]));
+            }
+            Err(refusal) => self.material_window.refused(refusal.to_string()),
+        }
     }
 
     /// Removes one external connection from the workspace manifest.
@@ -1265,6 +1527,24 @@ impl App {
             }
             return;
         }
+        if order.mode == PickMode::MaterialPackageFolder {
+            if let Some(path) = answer {
+                self.save_material_library_as(path);
+            }
+            return;
+        }
+        if order.mode == PickMode::MaterialArchiveSave {
+            if let Some(path) = answer {
+                self.export_material_archive(file_picker::archive_file(path));
+            }
+            return;
+        }
+        if order.mode == PickMode::MaterialArchiveImport {
+            if let Some(path) = answer {
+                self.import_material_archive(path);
+            }
+            return;
+        }
         // The pick is the asking tab's (ADR 0081): its answer lands there even when another tab was
         // activated behind the file manager's own window.
         let Some(asking) = self.pick_tab.take() else {
@@ -1300,7 +1580,10 @@ impl App {
             | PickMode::Picture
             | PickMode::CatalogueModel
             | PickMode::CatalogueSet
-            | PickMode::MaterialLibrary => {
+            | PickMode::MaterialLibrary
+            | PickMode::MaterialPackageFolder
+            | PickMode::MaterialArchiveSave
+            | PickMode::MaterialArchiveImport => {
                 // Both are answered before this point: the price list belongs to the directory
                 // application, and an image to the render place or the viewport picture.
                 log::warn!("a pick that is not a scene reached the tab that asked for it");

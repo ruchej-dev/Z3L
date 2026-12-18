@@ -173,6 +173,87 @@ impl Library {
         library.with_folders(folders)
     }
 
+    /// The library with every record filed under `from` or a path beneath it moved to `to`.
+    ///
+    /// `to` is a full path from the library root (e.g. `Wood/Veneer`), validated like any folder
+    /// name; the destination must not already exist, must not be empty and must not lie inside the
+    /// folder being moved. The folder list follows: old paths are rewritten, destination parents
+    /// are listed, and a folder that held no record still moves. A record whose group is unaffected
+    /// is untouched. The source is never changed.
+    pub fn rename_folder(&self, from: &str, to: &str) -> Result<Self, MaterialError> {
+        let from = folder_path(from)?;
+        let to = folder_path(to)?;
+        if from == to {
+            return Ok(self.clone());
+        }
+        let source_known = self.folders.iter().any(|folder| folder == &from)
+            || self.records.values().any(|record| {
+                record.group().is_some_and(|group| {
+                    group == from || group.strip_prefix(&from).is_some_and(|rest| rest.starts_with('/'))
+                })
+            });
+        if !source_known {
+            return Err(MaterialError::FolderMissing { folder: from });
+        }
+        if to == from || to.strip_prefix(&format!("{from}/")).is_some() {
+            return Err(MaterialError::FolderName { folder: to });
+        }
+        if self.folders.iter().any(|folder| folder == &to)
+            || self.records.values().any(|record| record.group() == Some(to.as_str()))
+        {
+            return Err(MaterialError::FolderExists { folder: to });
+        }
+        let rewrite = |group: &str| -> Option<String> {
+            if group == from {
+                Some(to.clone())
+            } else {
+                group.strip_prefix(&format!("{from}/")).map(|rest| format!("{to}/{rest}"))
+            }
+        };
+        let mut records = Vec::new();
+        for record in self.records.values() {
+            let moved = match record.group().and_then(rewrite) {
+                Some(group) => record.clone().with_group(group)?,
+                None => record.clone(),
+            };
+            records.push(moved);
+        }
+        let mut library = Self::new(records)?;
+        // Folders keep an empty path in the tree too, rewritten by the same prefix rule.
+        library.folders = Vec::new();
+        for folder in &self.folders {
+            let destination = rewrite(folder).unwrap_or_else(|| folder.clone());
+            library = library.with_folder(&destination)?;
+        }
+        Ok(library)
+    }
+
+    /// The library with every record path `old` replaced by `new`; used when a texture moves.
+    pub fn retarget_picture(&self, old: &str, new: &str) -> Result<Self, MaterialError> {
+        let mut records = Vec::new();
+        for record in self.records.values() {
+            let mut record = record.clone();
+            if let Some(base) = record.base() {
+                let mut rebuilt = base.clone();
+                if let Some(decor) = base.decor()
+                    && decor.picture() == old
+                {
+                    rebuilt = rebuilt.with_decor(Some(decor.with_picture(new)?));
+                }
+                if let Some(normal) = base.normal_map()
+                    && normal.picture() == old
+                {
+                    rebuilt = rebuilt.with_normal_map(new, normal.strength())?;
+                }
+                if &rebuilt != base {
+                    record = record.with_base(Some(rebuilt))?;
+                }
+            }
+            records.push(record);
+        }
+        Self::new(records)?.with_folders(self.folders.clone())
+    }
+
     /// The library without the record `id`, keeping its folders.
     pub fn without_record(&self, id: MaterialId) -> Self {
         let mut copy = self.clone();

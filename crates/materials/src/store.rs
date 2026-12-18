@@ -728,7 +728,7 @@ fn stamp(path: &Path) -> Result<(u128, u64), LoadError> {
 }
 
 /// Writes `bytes` to a temporary sibling, flushes it and renames it over `target`.
-fn write_atomically(target: &Path, bytes: &[u8]) -> Result<(), SaveError> {
+pub(crate) fn write_atomically(target: &Path, bytes: &[u8]) -> Result<(), SaveError> {
     let parent = target.parent().ok_or_else(|| SaveError::Write {
         path: target.to_path_buf(),
         reason: "the library path has no folder".to_owned(),

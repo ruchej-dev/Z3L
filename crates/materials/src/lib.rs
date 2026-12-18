@@ -46,6 +46,7 @@ mod edit;
 mod id;
 mod library;
 mod material;
+mod package;
 mod picture;
 mod roughness;
 mod standard;
@@ -64,6 +65,7 @@ pub use material::{
     MAX_EMISSION_STRENGTH, MAX_GROUP_CHARS, MAX_IOR, MAX_NAME_CHARS, MAX_NORMAL_STRENGTH, MAX_PICTURE_CHARS, Material,
     MaterialError, MaterialKind, NormalMap, Turns,
 };
+pub use package::{ARCHIVE_EXTENSION, MAX_ARCHIVE_BYTES, MAX_ARCHIVE_ENTRIES, PackageError, Packaged};
 pub use picture::{MAX_PICTURE_SIDE, Picture, PictureError};
 pub use roughness::{MAX_NOISE_SCALE, MIN_NOISE_SCALE, RoughnessNoise, RoughnessPattern};
 pub use standard::{ROOM_CEILING, ROOM_FLOOR, ROOM_FRAME, ROOM_GLASS, ROOM_WALL};

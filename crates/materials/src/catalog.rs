@@ -84,6 +84,18 @@ impl Connection {
         &self.name
     }
 
+    /// The same connection under a new display name; an empty or over-long name is refused.
+    pub fn with_name(&self, name: impl Into<String>) -> Option<Self> {
+        let name = name.into();
+        let trimmed = name.trim();
+        if trimmed.is_empty() || trimmed.chars().count() > crate::material::MAX_GROUP_CHARS {
+            return None;
+        }
+        let mut copy = self.clone();
+        copy.name = trimmed.to_owned();
+        Some(copy)
+    }
+
     /// The folder holding `library.json` and `textures/`.
     pub fn path(&self) -> &Path {
         &self.path
@@ -153,6 +165,18 @@ impl LibraryInfo {
     /// The name a person reads.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The same connection under a new display name; an empty or over-long name is refused.
+    pub fn with_name(&self, name: impl Into<String>) -> Option<Self> {
+        let name = name.into();
+        let trimmed = name.trim();
+        if trimmed.is_empty() || trimmed.chars().count() > crate::material::MAX_GROUP_CHARS {
+            return None;
+        }
+        let mut copy = self.clone();
+        copy.name = trimmed.to_owned();
+        Some(copy)
     }
 
     /// Which kind of library this is.

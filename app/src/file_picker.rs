@@ -24,6 +24,9 @@ pub(crate) const PRICE_LIST_EXTENSION: &str = "csv";
 /// The extension a final render is written with.
 pub(crate) const IMAGE_EXTENSION: &str = "png";
 
+/// The extension a material library archive is saved with.
+pub(crate) const ARCHIVE_EXTENSION: &str = "zip";
+
 /// Which way the file manager is asked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PickMode {
@@ -49,6 +52,12 @@ pub(crate) enum PickMode {
     CatalogueSet,
     /// Choose an external render material library folder (library.json + textures/).
     MaterialLibrary,
+    /// Choose the folder a material library package (`library.json` + `textures/`) is written to.
+    MaterialPackageFolder,
+    /// Choose the file a material library archive (`.zip`) is written to.
+    MaterialArchiveSave,
+    /// Choose a material library archive (`.zip`) to extract and connect.
+    MaterialArchiveImport,
     /// Read a Basis-Mebelshchik document: a product, a fitting or a fragment, imported the same way.
     ///
     /// Its three extensions are one pick because the program writes its three document kinds in one
@@ -86,6 +95,9 @@ impl Order {
             PickMode::CatalogueModel => Message::CatalogueChooseModelFile,
             PickMode::CatalogueSet => Message::CatalogueSetTitle,
             PickMode::MaterialLibrary => Message::ChooseMaterialLibraryTitle,
+            PickMode::MaterialPackageFolder => Message::MaterialsPackageFolderTitle,
+            PickMode::MaterialArchiveSave => Message::MaterialsArchiveSaveTitle,
+            PickMode::MaterialArchiveImport => Message::MaterialsArchiveTitle,
             PickMode::Project => Message::ImportProjectTitle,
             PickMode::Basis => Message::ImportBasisTitle,
         }
@@ -100,8 +112,9 @@ impl Order {
             PickMode::Model => Message::ModelFiles,
             PickMode::Project => Message::ProjectFiles,
             PickMode::Basis => Message::BasisFiles,
-            PickMode::CatalogueSet => Message::CatalogueFolder,
+            PickMode::CatalogueSet | PickMode::MaterialPackageFolder => Message::CatalogueFolder,
             PickMode::MaterialLibrary => Message::MaterialLibraryFolder,
+            PickMode::MaterialArchiveSave | PickMode::MaterialArchiveImport => Message::MaterialsArchiveFiles,
             PickMode::Open | PickMode::Save | PickMode::CatalogueModel => Message::SceneFiles,
         }
         .text(self.lang)
@@ -118,7 +131,8 @@ impl Order {
             PickMode::Model => import::EXTENSIONS,
             PickMode::Project => import::k3::EXTENSIONS,
             PickMode::Basis => import::basis::EXTENSIONS,
-            PickMode::CatalogueSet | PickMode::MaterialLibrary => &[],
+            PickMode::CatalogueSet | PickMode::MaterialLibrary | PickMode::MaterialPackageFolder => &[],
+            PickMode::MaterialArchiveSave | PickMode::MaterialArchiveImport => &[ARCHIVE_EXTENSION],
             PickMode::Open | PickMode::Save | PickMode::CatalogueModel => &[EXTENSION],
         }
     }
@@ -142,6 +156,14 @@ pub(crate) fn scene_file(path: PathBuf) -> PathBuf {
     match path.extension() {
         Some(_) => path,
         None => path.with_extension(EXTENSION),
+    }
+}
+
+/// The path a material archive save writes to: the chosen one, carrying `.zip` when unnamed.
+pub(crate) fn archive_file(path: PathBuf) -> PathBuf {
+    match path.extension() {
+        Some(_) => path,
+        None => path.with_extension(ARCHIVE_EXTENSION),
     }
 }
 
@@ -265,7 +287,7 @@ impl Picker {
 #[cfg(not(test))]
 fn ask(order: &Order) -> Option<PathBuf> {
     let mut dialog = rfd::AsyncFileDialog::new().set_title(order.title());
-    if !matches!(order.mode, PickMode::CatalogueSet | PickMode::MaterialLibrary) {
+    if !matches!(order.mode, PickMode::CatalogueSet | PickMode::MaterialLibrary | PickMode::MaterialPackageFolder) {
         dialog = dialog.add_filter(order.filter(), order.extensions());
     }
     if let Some(folder) = &order.folder {
@@ -280,10 +302,15 @@ fn ask(order: &Order) -> Option<PathBuf> {
         | PickMode::Picture
         | PickMode::Model
         | PickMode::CatalogueModel
+        | PickMode::MaterialArchiveImport
         | PickMode::Project
         | PickMode::Basis => pollster::block_on(dialog.pick_file()),
-        PickMode::Save | PickMode::Image | PickMode::ViewportImage => pollster::block_on(dialog.save_file()),
-        PickMode::CatalogueSet | PickMode::MaterialLibrary => pollster::block_on(dialog.pick_folder()),
+        PickMode::Save | PickMode::Image | PickMode::ViewportImage | PickMode::MaterialArchiveSave => {
+            pollster::block_on(dialog.save_file())
+        }
+        PickMode::CatalogueSet | PickMode::MaterialLibrary | PickMode::MaterialPackageFolder => {
+            pollster::block_on(dialog.pick_folder())
+        }
     };
     picked.map(|handle| handle.path().to_owned())
 }
@@ -317,6 +344,24 @@ mod tests {
         let set = Order { mode: PickMode::CatalogueSet, ..open_order() };
         assert_eq!(set.title(), Message::CatalogueSetTitle.text(Lang::En));
         assert!(set.extensions().is_empty(), "a folder pick filters no file extension");
+    }
+
+    #[test]
+    fn library_package_and_archive_picks_carry_their_own_modes_titles_and_extensions() {
+        let base = open_order();
+        let package = Order { mode: PickMode::MaterialPackageFolder, ..base.clone() };
+        assert_eq!(package.title(), Message::MaterialsPackageFolderTitle.text(Lang::En));
+        assert_eq!(package.filter(), Message::CatalogueFolder.text(Lang::En));
+        assert!(package.extensions().is_empty(), "a folder pick filters no extension");
+        let save = Order { mode: PickMode::MaterialArchiveSave, ..base.clone() };
+        assert_eq!(save.title(), Message::MaterialsArchiveSaveTitle.text(Lang::En));
+        assert_eq!(save.filter(), Message::MaterialsArchiveFiles.text(Lang::En));
+        assert_eq!(save.extensions(), &[ARCHIVE_EXTENSION]);
+        let import = Order { mode: PickMode::MaterialArchiveImport, ..base };
+        assert_eq!(import.title(), Message::MaterialsArchiveTitle.text(Lang::En));
+        assert_eq!(import.extensions(), &[ARCHIVE_EXTENSION]);
+        assert_eq!(archive_file(PathBuf::from("/tmp/shop")), PathBuf::from("/tmp/shop.zip"));
+        assert_eq!(archive_file(PathBuf::from("/tmp/shop.zip")), PathBuf::from("/tmp/shop.zip"));
     }
 
     #[test]

@@ -1264,6 +1264,63 @@ messages! {
     MaterialsFolderCount = ["{} materials", "Материалов: {}"],
     MaterialsFolderEmpty = ["This folder holds no material yet.", "В этой папке пока нет материалов."],
     MaterialsFolderContents = ["Its materials and folders are listed in the centre.", "Материалы и папки показаны в центре."],
+    MaterialsRenameNode = ["Rename…", "Переименовать…"],
+    MaterialsRenameNodeHint = [
+        "Rename or move the selected library, folder or material",
+        "Переименовать или переместить выбранную библиотеку, папку или материал"
+    ],
+    MaterialsRenameIn = ["Rename in: {}", "Переименовать в: {}"],
+    MaterialsRenameField = ["New name or path", "Новое имя или путь"],
+    MaterialsRenameConfirm = ["Rename", "Переименовать"],
+    MaterialsRenameUnavailable = [
+        "Only the workspace library's folders and records, or an external library's name, can be renamed here.",
+        "Здесь можно переименовать папки и записи библиотеки рабочей области или имя внешней библиотеки."
+    ],
+    MaterialsSaveLibraryAs = ["Save library as…", "Сохранить библиотеку как…"],
+    MaterialsSaveLibraryAsHint = [
+        "Write a self-contained folder with library.json and its textures",
+        "Записать отдельную папку с library.json и её текстурами"
+    ],
+    MaterialsLibraryMenu = ["Library actions ▾", "Действия библиотеки ▾"],
+    MaterialsExportArchive = ["Export archive…", "Экспортировать архив…"],
+    MaterialsExportArchiveHint = [
+        "Pack library.json and its pictures into one .zip archive",
+        "Упаковать library.json и его картинки в один архив .zip"
+    ],
+    MaterialsImportArchive = ["Import archive…", "Импортировать архив…"],
+    MaterialsImportArchiveHint = [
+        "Extract a library archive and connect it read-only as an external library",
+        "Распаковать архив библиотеки и подключить его только для чтения как внешнюю библиотеку"
+    ],
+    MaterialsArchiveTitle = ["Choose a material library archive", "Выберите архив библиотеки материалов"],
+    MaterialsArchiveSaveTitle = ["Save material library archive", "Сохранить архив библиотеки материалов"],
+    MaterialsArchiveFiles = ["Material library archive (*.zip)", "Архив библиотеки материалов (*.zip)"],
+    MaterialsPackageFolderTitle = [
+        "Choose a folder for the material library package",
+        "Выберите папку для пакета библиотеки материалов"
+    ],
+    MaterialsPackageWritten = ["Library package written to {}.", "Пакет библиотеки записан в {}."],
+    MaterialsArchiveExported = ["Library archive written to {}.", "Архив библиотеки записан в {}."],
+    MaterialsArchiveImported = ["Archive imported and connected from {}.", "Архив импортирован и подключён из {}."],
+    MaterialsFolderRenamed = ["Folder moved to {}.", "Папка перемещена в {}."],
+    MaterialsMaterialRenamed = ["Material renamed to {}.", "Материал переименован в {}."],
+    MaterialsTextureRenamed = ["Texture renamed to {}.", "Текстура переименована в {}."],
+    MaterialsLibraryRenamed = ["Library renamed to {}.", "Библиотека переименована в {}."],
+    MaterialsRenameBlank = ["Type a name before renaming.", "Введите имя перед переименованием."],
+    MaterialsTextureRename = ["Rename texture…", "Переименовать текстуру…"],
+    MaterialsTextureRenameHint = [
+        "Rename the selected workspace texture and rewrite the records that name it",
+        "Переименовать выбранную текстуру рабочей области и обновить называющие её записи"
+    ],
+    MaterialsTextureRenameIn = ["Rename texture: {}", "Переименовать текстуру: {}"],
+    MaterialsTextureShared = [
+        "The texture is also named outside the workspace library; rename it there first.",
+        "Текстура также используется вне библиотеки рабочей области; сначала переименуйте её там."
+    ],
+    MaterialsTextureNoFile = [
+        "Only a picture stored in the workspace textures/ folder can be renamed.",
+        "Переименовать можно только картинку из папки textures/ рабочей области."
+    ],
     MaterialsTableType = ["Type", "Тип"],
     MaterialsTableSource = ["Source", "Источник"],
     MaterialsTableStatus = ["Status", "Статус"],
