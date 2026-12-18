@@ -46,7 +46,7 @@ use eframe::wgpu;
 // The crate is named `final`, which Rust reserves, so every path into it is written raw. The package
 // keeps the bare name the layer map and the plan use (ADR 0135, ADR 0210).
 use engine::Session;
-use r#final::{FinalError, Image, Input, Progress, Request, Settings, Snapshots, Tracer, Window, run, save};
+use r#final::{FinalError, Image, Input, Progress, Request, Settings, Snapshots, Tracer, Window, run, save_with};
 use geom::DVec3;
 use kernel_truck::TruckKernel;
 use materials::Store;
@@ -329,7 +329,7 @@ fn perform_with(args: &RenderArgs, store: Option<&Store>) -> Result<Vec<String>,
     let (image, samples) = render_one(&prepared, args, &device, &queue, &mut tracer)?;
     // The run draws the picture; writing it is this command's own act, because a headless render has
     // nobody to ask where the file goes (Y12).
-    save(&image, args.exposure, &args.out).map_err(describe)?;
+    save_with(&image, args.exposure, &args.look, &args.out).map_err(describe)?;
     let mut lines = Vec::new();
     if let Some(refusal) = prepared.refusal {
         // Not a refusal of the run: the scene is still one image, and every board in it wears the
@@ -383,9 +383,10 @@ fn perform_batch_with(args: &RenderBatchArgs, store: Option<&Store>) -> Result<V
         variant_args.out = out_path.clone();
         let (image, samples) = render_one(&prepared, &variant_args, &device, &queue, &mut tracer)
             .map_err(|error| CliError::Render(format!("variant {index} ({}): {error}", variant.label)))?;
-        save(&image, variant_args.exposure, &out_path).map_err(describe)?;
+        save_with(&image, variant_args.exposure, &variant_args.look, &out_path).map_err(describe)?;
         let cell =
-            r#final::fit_cell(&image, variant_args.exposure, CONTACT_CELL.0, CONTACT_CELL.1).map_err(describe)?;
+            r#final::fit_cell_with(&image, variant_args.exposure, &variant_args.look, CONTACT_CELL.0, CONTACT_CELL.1)
+                .map_err(describe)?;
         let bytes = std::fs::metadata(&out_path).map(|metadata| metadata.len()).unwrap_or(0);
         lines.push(format!(
             "{file_name}: {} x {}, {} sample(s), {} bytes",
@@ -410,6 +411,16 @@ fn perform_batch_with(args: &RenderBatchArgs, store: Option<&Store>) -> Result<V
             },
             "no_denoise": variant_args.no_denoise,
             "denoise_strength": variant_args.denoise_strength,
+            "look_curve": variant_args.look.curve().name(),
+            "temperature": variant_args.look.temperature(),
+            "tint": variant_args.look.tint(),
+            "glare": variant_args.look.bloom(),
+            "glare_threshold": variant_args.look.bloom_threshold(),
+            "glare_radius": variant_args.look.bloom_radius(),
+            "contrast": variant_args.look.contrast(),
+            "saturation": variant_args.look.saturation(),
+            "vignette": variant_args.look.vignette(),
+            "aberration": variant_args.look.aberration(),
             "sweep": Value::Object(sweep),
         }));
         cells.push(cell);
@@ -631,6 +642,7 @@ fn expand_batch(batch: &RenderBatchArgs) -> Result<Vec<Variant>, CliError> {
         camera: batch.camera,
         no_denoise: batch.no_denoise,
         denoise_strength: batch.denoise_strength,
+        look: batch.look,
         only: batch.only,
         hide: batch.hide.clone(),
         crop: batch.crop,
@@ -958,6 +970,7 @@ mod tests {
             camera: super::super::CameraChoice::Fit,
             no_denoise: true,
             denoise_strength: 100.0,
+            look: r#final::Look::new(),
             only: None,
             hide: vec![missing],
             crop: None,
@@ -1028,6 +1041,7 @@ mod tests {
                 camera: super::super::CameraChoice::Fit,
                 no_denoise: true,
                 denoise_strength: 100.0,
+                look: r#final::Look::new(),
                 only,
                 hide: Vec::new(),
                 crop: None,
@@ -1074,6 +1088,7 @@ mod tests {
             camera: super::super::CameraChoice::Fit,
             no_denoise: false,
             denoise_strength: 100.0,
+            look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
             crop: None,
@@ -1171,6 +1186,7 @@ mod tests {
             camera: super::super::CameraChoice::Fit,
             no_denoise: true,
             denoise_strength: 100.0,
+            look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
             crop: None,
@@ -1233,7 +1249,7 @@ mod tests {
         .expect("the still life renders");
         let image = pictures.finished(&settings).expect("the pair blends");
         let out = testkit::scratch_dir("final").join("studio-still-life.png");
-        save(&image, 1.0, &out).expect("the picture is written");
+        r#final::save_with(&image, 1.0, &r#final::Look::new(), &out).expect("the picture is written");
         assert!(out.is_file(), "the still life is in {}", out.display());
         println!("the studio still life is in {}", out.display());
     }
@@ -1282,6 +1298,7 @@ mod tests {
             camera: super::super::CameraChoice::Fit,
             no_denoise: true,
             denoise_strength: 100.0,
+            look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
             crop: None,
@@ -1324,6 +1341,7 @@ mod tests {
             camera: super::super::CameraChoice::Fit,
             no_denoise: true,
             denoise_strength: 100.0,
+            look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
             crop: None,
@@ -1380,6 +1398,7 @@ mod tests {
             camera: super::super::CameraChoice::Fit,
             no_denoise: true,
             denoise_strength: 100.0,
+            look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
             crop: None,
@@ -1430,6 +1449,7 @@ mod tests {
             camera: super::super::CameraChoice::Fit,
             no_denoise: true,
             denoise_strength: 100.0,
+            look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
             crop: None,
@@ -1485,6 +1505,7 @@ mod tests {
             camera: super::super::CameraChoice::Fit,
             no_denoise: true,
             denoise_strength: 100.0,
+            look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
             crop: None,
@@ -1521,6 +1542,7 @@ mod tests {
             camera: super::super::CameraChoice::Scene,
             no_denoise: false,
             denoise_strength: 100.0,
+            look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
             crop: None,

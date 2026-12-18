@@ -47,6 +47,7 @@ pub mod gpu;
 pub mod image;
 pub mod job;
 pub mod light;
+pub mod look;
 pub mod ray;
 pub mod sampler;
 pub mod soup;
@@ -55,8 +56,12 @@ pub mod view;
 pub use bvh::Bvh;
 pub use denoise::{Frame, Guide, Sample};
 pub use gpu::{Accumulation, Progress, Snapshot, Snapshots, Tracer, Watch};
-pub use image::{ContactCell, Image, blend, compose_cells, contact_sheet, encode_rgba8, fit_cell, save, save_rgba8};
+pub use image::{
+    ContactCell, Image, blend, compose_cells, contact_sheet, encode_png, encode_png_with, encode_rgba8, fit_cell,
+    fit_cell_with, save, save_rgba8, save_with,
+};
 pub use job::{Input, Pictures, RENDER_FINAL_ID, Settings, run};
+pub use look::{Curve, Look};
 pub use ray::{Hit, Ray, Triangle};
 pub use soup::{Face, MAX_TRIANGLES, faces_of};
 
@@ -391,6 +396,18 @@ pub enum FinalError {
     DenoiseStrength {
         /// The value the request carried.
         strength: f32,
+    },
+    /// A look number outside its bound or not a number.
+    #[error("a look's {field} is between {min} and {max}, and {value} was asked for")]
+    Look {
+        /// The field the look carried.
+        field: &'static str,
+        /// The value the look carried.
+        value: f32,
+        /// The smallest value the field accepts.
+        min: f32,
+        /// The largest value the field accepts.
+        max: f32,
     },
     /// Two pictures a blend was asked to mix that are not the same size.
     #[error("a blend takes two pictures of one size, and {width} by {height} met {other_width} by {other_height}")]

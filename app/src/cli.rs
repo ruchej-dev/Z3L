@@ -38,6 +38,7 @@ use std::path::PathBuf;
 
 use engine::{BoundsFilter, CommandError, MaterialLibrary, NearFilter, NodeFilter};
 use export::{DocumentMeta, ExportError, ExportOptions, OrderPackage, now_timestamp};
+use r#final::{Curve, Look};
 use model::{CameraSize, GeometryKind, Id, StructuralKind};
 use project::{SceneFile, SceneFileError};
 
@@ -145,6 +146,19 @@ render draws the final image of a saved scene and writes it as a PNG, with no wi
   --denoise-strength <percent>
                      how much of the filter's picture is blended into the samples, 0 to 100; 100 by
                      default, 0 is the samples as they are even with the filter on
+  --look-curve <filmic|agx>
+                     the filmic curve; `filmic` is the ACES fit the crate has always used
+  --temperature <kelvin>
+                     white balance from 2000 to 12000 K, 6500 by default (neutral)
+  --tint <percent>   green-magenta trim from -100 to 100, 0 by default (neutral)
+  --glare <percent>  soft glare strength from 0 to 100, 0 by default (off)
+  --glare-threshold <x>
+                     linear radiance above which a pixel glows, 0 to 16, 1 by default
+  --glare-radius <px>  glare reach from 1 to 64 pixels, 16 by default
+  --contrast <percent> display contrast trim from 50 to 150, 100 by default
+  --saturation <percent>  display saturation trim from 0 to 200, 100 by default
+  --vignette <percent>    corner darkening from 0 to 100, 0 by default
+  --aberration <percent>  chromatic fringing from 0 to 100, 0 by default
   --only <node>      draw only this node and its descendants, framed on its world bounds
   --hide <node>      omit this node and its descendants; may be repeated
   --crop x,y,w,h     trace only this rectangle of the full frame and write it as the image: the
@@ -617,6 +631,8 @@ pub struct RenderArgs {
     pub no_denoise: bool,
     /// How much of the filter's picture is blended in, in percent of 100 (Y23).
     pub denoise_strength: f32,
+    /// The look the finished picture is toned with (Y22).
+    pub look: Look,
     /// Show only this node and its descendants, framing its bounds (U179).
     pub only: Option<Id>,
     /// Omit these nodes and their descendants (U179).
@@ -676,6 +692,8 @@ pub struct RenderBatchArgs {
     pub no_denoise: bool,
     /// How much of the filter's picture is blended in for the base variant, in percent of 100 (Y23).
     pub denoise_strength: f32,
+    /// The look the finished picture is toned with (Y22).
+    pub look: Look,
     /// Show only this node and its descendants for every variant.
     pub only: Option<Id>,
     /// Omit these nodes and their descendants for every variant.
@@ -889,6 +907,46 @@ fn export_args(args: &[String]) -> Result<Command, CliError> {
     Ok(Command::Export(ExportArgs { scene, out, format, timestamp, price_max_age_days }))
 }
 
+/// Reads one look flag into `look`, refusing a value outside its bound by name (Y22).
+fn look_flag(look: &mut Look, flag: &str, value: &str) -> Result<(), CliError> {
+    let number = |what: &str| -> Result<f32, CliError> {
+        value.parse::<f32>().map_err(|_| CliError::Usage(format!("`{value}` is not {what} for `{flag}`")))
+    };
+    let refuse = |error: r#final::FinalError| CliError::Usage(error.to_string());
+    *look = match flag {
+        "--look-curve" => {
+            let curve = Curve::parse(value)
+                .ok_or_else(|| CliError::Usage(format!("`{value}` is not a curve; name `filmic` or `agx`")))?;
+            look.with_curve(curve)
+        }
+        "--temperature" => look.with_temperature(number("a temperature in kelvin")?).map_err(refuse)?,
+        "--tint" => look.with_tint(number("a tint in percent")?).map_err(refuse)?,
+        "--glare" => look.with_bloom(number("a glare strength in percent")?).map_err(refuse)?,
+        "--glare-threshold" => look.with_bloom_threshold(number("a glare threshold")?).map_err(refuse)?,
+        "--glare-radius" => look.with_bloom_radius(number("a glare radius in pixels")?).map_err(refuse)?,
+        "--contrast" => look.with_contrast(number("a contrast in percent")?).map_err(refuse)?,
+        "--saturation" => look.with_saturation(number("a saturation in percent")?).map_err(refuse)?,
+        "--vignette" => look.with_vignette(number("a vignette in percent")?).map_err(refuse)?,
+        "--aberration" => look.with_aberration(number("an aberration in percent")?).map_err(refuse)?,
+        other => return Err(CliError::Usage(format!("`{other}` is not a look flag"))),
+    };
+    Ok(())
+}
+
+/// The look flags both `render` and `render-batch` accept.
+const LOOK_FLAGS: [&str; 10] = [
+    "--look-curve",
+    "--temperature",
+    "--tint",
+    "--glare",
+    "--glare-threshold",
+    "--glare-radius",
+    "--contrast",
+    "--saturation",
+    "--vignette",
+    "--aberration",
+];
+
 /// Reads the words after `render`: a scene, `--out`, and the numbers a render takes.
 fn render_args(args: &[String]) -> Result<Command, CliError> {
     let mut scene: Option<PathBuf> = None;
@@ -900,6 +958,7 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
     let mut camera = CameraChoice::Scene;
     let mut no_denoise = false;
     let mut denoise_strength = 100.0f32;
+    let mut look = Look::new();
     let mut only = None;
     let mut hide = Vec::new();
     let mut crop = None;
@@ -908,6 +967,10 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
     while let Some(word) = words.next() {
         match word.as_str() {
             "-h" | "--help" => return Ok(Command::Help(USAGE)),
+            flag if LOOK_FLAGS.contains(&flag) => {
+                let value = value(&mut words, flag)?;
+                look_flag(&mut look, flag, value)?;
+            }
             "--out" => out = Some(PathBuf::from(value(&mut words, "--out")?)),
             "--size" => (width, height) = render::parse_size(value(&mut words, "--size")?)?,
             "--samples" => samples = count(value(&mut words, "--samples")?, "--samples")?,
@@ -948,6 +1011,7 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
         camera,
         no_denoise,
         denoise_strength,
+        look,
         only,
         hide,
         crop,
@@ -969,6 +1033,7 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
     let mut camera = CameraChoice::Scene;
     let mut no_denoise = false;
     let mut denoise_strength = 100.0f32;
+    let mut look = Look::new();
     let mut only = None;
     let mut hide = Vec::new();
     let mut crop = None;
@@ -977,6 +1042,10 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
     while let Some(word) = words.next() {
         match word.as_str() {
             "-h" | "--help" => return Ok(Command::Help(USAGE)),
+            flag if LOOK_FLAGS.contains(&flag) => {
+                let value = value(&mut words, flag)?;
+                look_flag(&mut look, flag, value)?;
+            }
             "--out" => out = Some(PathBuf::from(value(&mut words, "--out")?)),
             "--manifest" => manifest = Some(PathBuf::from(value(&mut words, "--manifest")?)),
             "--sweep" => {
@@ -1035,6 +1104,7 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
         camera,
         no_denoise,
         denoise_strength,
+        look,
         only,
         hide,
         crop,
@@ -3089,6 +3159,87 @@ mod tests {
     }
 
     #[test]
+    fn a_look_is_read_from_the_render_flags_and_refused_by_name() {
+        // Y22: every look number has a flag, the defaults are neutral and a value outside its bound
+        // is refused by name before any scene is read.
+        let defaults = parse(&words(&["render", "scene.z3l", "--out", "plate.png"])).expect("a render");
+        let Command::Render(defaults) = defaults else { panic!("a render") };
+        assert_eq!(defaults.look, Look::new(), "a render with no look named keeps today's picture");
+        let graded = parse(&words(&[
+            "render",
+            "scene.z3l",
+            "--out",
+            "plate.png",
+            "--look-curve",
+            "agx",
+            "--temperature",
+            "9000",
+            "--tint",
+            "20",
+            "--glare",
+            "35",
+            "--glare-threshold",
+            "2.5",
+            "--glare-radius",
+            "24",
+            "--contrast",
+            "120",
+            "--saturation",
+            "140",
+            "--vignette",
+            "30",
+            "--aberration",
+            "15",
+        ]))
+        .expect("every look flag at once");
+        let Command::Render(graded) = graded else { panic!("a render") };
+        assert_eq!(graded.look.curve(), r#final::Curve::Agx);
+        assert_eq!(graded.look.temperature(), 9000.0);
+        assert_eq!(graded.look.tint(), 20.0);
+        assert_eq!(graded.look.bloom(), 35.0);
+        assert_eq!(graded.look.bloom_threshold(), 2.5);
+        assert_eq!(graded.look.bloom_radius(), 24.0);
+        assert_eq!(graded.look.contrast(), 120.0);
+        assert_eq!(graded.look.saturation(), 140.0);
+        assert_eq!(graded.look.vignette(), 30.0);
+        assert_eq!(graded.look.aberration(), 15.0);
+        for (flag, hostile, field) in [
+            ("--temperature", "100", "temperature"),
+            ("--tint", "500", "tint"),
+            ("--glare", "101", "bloom"),
+            ("--glare-radius", "0", "bloom radius"),
+            ("--contrast", "500", "contrast"),
+            ("--saturation", "-1", "saturation"),
+            ("--vignette", "101", "vignette"),
+            ("--aberration", "101", "aberration"),
+        ] {
+            let error = parse(&words(&["render", "scene.z3l", "--out", "plate.png", flag, hostile]))
+                .expect_err("a hostile look number is refused");
+            assert!(error.to_string().contains(field), "{flag} {hostile}: {error}");
+        }
+        let curve = parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--look-curve", "raw"]))
+            .expect_err("an unknown curve is refused");
+        assert!(curve.to_string().contains("filmic"), "{curve}");
+        // render-batch reads the same flags into its base variant.
+        let batch = parse(&words(&[
+            "render-batch",
+            "scene.z3l",
+            "--out",
+            "out",
+            "--sweep",
+            "samples=1,2",
+            "--look-curve",
+            "agx",
+            "--vignette",
+            "40",
+        ]))
+        .expect("a batch");
+        let Command::RenderBatch(batch) = batch else { panic!("a batch") };
+        assert_eq!(batch.look.curve(), r#final::Curve::Agx);
+        assert_eq!(batch.look.vignette(), 40.0);
+    }
+
+    #[test]
     fn render_reads_a_size_a_count_a_stop_and_a_camera_or_the_defaults() {
         let defaults = parse(&words(&["render", "scene.z3l", "--out", "plate.png"])).expect("a render");
         assert_eq!(
@@ -3104,6 +3255,7 @@ mod tests {
                 camera: CameraChoice::Scene,
                 no_denoise: false,
                 denoise_strength: 100.0,
+                look: Look::new(),
                 only: None,
                 hide: Vec::new(),
                 crop: None,
@@ -3141,6 +3293,7 @@ mod tests {
                 camera: CameraChoice::Fit,
                 no_denoise: true,
                 denoise_strength: 100.0,
+                look: Look::new(),
                 only: None,
                 hide: Vec::new(),
                 crop: None,
@@ -3163,6 +3316,7 @@ mod tests {
                 camera: CameraChoice::Scene,
                 no_denoise: false,
                 denoise_strength: 100.0,
+                look: Look::new(),
                 only: Some(Id::new(5).expect("an id")),
                 hide: vec![Id::new(7).expect("an id"), Id::new(8).expect("an id")],
                 crop: None,
