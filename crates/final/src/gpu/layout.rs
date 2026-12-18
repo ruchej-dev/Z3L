@@ -73,6 +73,12 @@ pub(crate) struct GpuFace {
     pub(crate) sheen_tint: [f32; 4],
     /// Linear RGB coat tint.
     pub(crate) coat_tint: [f32; 4],
+    /// The emission controls (Y18): `x` directionality `0..=1`, `y` and `z` the near fade's start
+    /// and end in millimetres, `w` one when the face emits from both sides.
+    pub(crate) light: [f32; 4],
+    /// `x` the emission mask picture's index plus one (zero for none); `y` the emitter slot plus one
+    /// (zero for a face that does not emit); `z` and `w` unused.
+    pub(crate) emitter: [u32; 4],
 }
 
 /// One picture as the shader reads it: where its texels start, and how many there are.
@@ -283,12 +289,73 @@ fn roughness_pattern_code(pattern: scene::RoughnessPattern) -> u32 {
     }
 }
 
-pub(crate) fn faces(bvh: &Bvh) -> Result<Vec<GpuFace>, FinalError> {
+/// The emitting faces of one frame as the shader's light sampling reads them (Y18).
+pub(crate) struct Emitters {
+    /// The table: slot zero is the count, and each slot after it names one face and its alias
+    /// column — `[face_index, probability bits, the slot it aliases to, share bits]`.
+    pub(crate) table: Vec<[u32; 4]>,
+    /// Per face in the tree's order, the slot plus one, or zero for a face that does not emit.
+    pub(crate) slots: Vec<u32>,
+}
+
+/// The emitting faces of `bvh` and the alias table by emitted power that samples one of them.
+///
+/// A face emits when its surface names a positive emission strength and a colour with luminance: its
+/// weight is `luminance(colour) · strength · area`, the light it gives over its own face. Any
+/// non-aliased distribution would be unbiased; power is what spends the samples where the light is.
+pub(crate) fn emitters(bvh: &Bvh) -> Result<Emitters, FinalError> {
+    let faces = bvh.faces();
+    let mut slots = vec![0u32; faces.len()];
+    let mut weights: Vec<f32> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+    for (index, face) in faces.iter().enumerate() {
+        let surface = face.surface;
+        let colour = surface.emission;
+        let strength = surface.emission_strength;
+        if !colour.iter().all(|channel| channel.is_finite()) || !strength.is_finite() || strength <= 0.0 {
+            continue;
+        }
+        let luminance = 0.2126 * colour[0].clamp(0.0, 1.0)
+            + 0.7152 * colour[1].clamp(0.0, 1.0)
+            + 0.0722 * colour[2].clamp(0.0, 1.0);
+        let (a, b, c) = (face.triangle.v0, face.triangle.v1, face.triangle.v2);
+        let area = 0.5 * (b - a).cross(c - a).length();
+        let weight = f64::from(luminance) * f64::from(strength) * area;
+        if !weight.is_finite() || weight <= 0.0 {
+            continue;
+        }
+        let Ok(index) = u32::try_from(index) else {
+            return Err(FinalError::Device { reason: "the frame has more faces than a slot can name".to_owned() });
+        };
+        indices.push(index);
+        weights.push(weight.min(1.0e30) as f32);
+    }
+    let count = u32::try_from(indices.len()).unwrap_or(u32::MAX);
+    let mut table = Vec::with_capacity(indices.len().saturating_add(1));
+    table.push([count, 0, 0, 0]);
+    let alias = crate::light::AliasTable::build(&weights);
+    for (local, face_index) in indices.iter().enumerate() {
+        let slot = u32::try_from(local.saturating_add(1)).unwrap_or(u32::MAX);
+        if let Some(entry) = slots.get_mut(*face_index as usize) {
+            *entry = slot;
+        }
+        let (probability, instead) = match &alias {
+            Some(table) => table.column(local),
+            None => (0.0, local as u32),
+        };
+        let share = alias.as_ref().map_or(0.0, |table| table.share(local) as f32);
+        table.push([*face_index, probability.clamp(0.0, 1.0).to_bits(), instead.saturating_add(1), share.to_bits()]);
+    }
+    Ok(Emitters { table, slots })
+}
+
+/// The frame's faces as the shader reads them, in the tree's order.
+pub(crate) fn faces(bvh: &Bvh, emitter_slots: &[u32]) -> Result<Vec<GpuFace>, FinalError> {
     if bvh.face_count() > MAX_TRIANGLES {
         return Err(FinalError::TooManyTriangles { count: bvh.face_count(), max: MAX_TRIANGLES });
     }
     let mut faces = Vec::with_capacity(bvh.face_count());
-    for face in bvh.faces() {
+    for (index, face) in bvh.faces().iter().enumerate() {
         let mut slots = [[0.0f32; 4]; VERTEX_SLOTS];
         for (slot, vertex) in slots.iter_mut().zip(face.triangle.vertices()) {
             *slot = [vertex.x as f32, vertex.y as f32, vertex.z as f32, 0.0];
@@ -332,6 +399,18 @@ pub(crate) fn faces(bvh: &Bvh) -> Result<Vec<GpuFace>, FinalError> {
                 surface.coat.tint[1],
                 surface.coat.tint[2],
                 surface.roughness_noise.map_or(0.0, |noise| noise.strength.clamp(0.0, 1.0)),
+            ],
+            light: [
+                if surface.emission_spread.is_finite() { surface.emission_spread.clamp(0.0, 1.0) } else { 0.0 },
+                surface.emission_near_fade[0].max(0.0),
+                surface.emission_near_fade[1].max(0.0),
+                if surface.emission_two_sided { 1.0 } else { 0.0 },
+            ],
+            emitter: [
+                face.emission_mask.map_or(0, |mask| mask.saturating_add(1)),
+                emitter_slots.get(index).copied().unwrap_or(0),
+                0,
+                0,
             ],
         });
     }
@@ -646,7 +725,7 @@ mod tests {
     fn a_face_reaches_the_device_with_its_vertices_and_its_colour() {
         let tree =
             bvh(vec![face(DVec3::ZERO, DVec3::new(10.0, 0.0, 0.0), DVec3::new(0.0, 10.0, 0.0), [0.25, 0.5, 0.75])]);
-        let faces = faces(&tree).expect("a flat face list");
+        let faces = faces(&tree, &emitters(&tree).expect("emitter slots").slots).expect("a flat face list");
         assert_eq!(faces.len(), 1);
         assert_eq!(faces[0].a, [0.0, 0.0, 0.0, 0.0]);
         assert_eq!(faces[0].b, [10.0, 0.0, 0.0, 0.0]);
@@ -669,13 +748,18 @@ mod tests {
         let surface = scene::Surface { coat, ..scene::Surface::MATTE };
         let mut coated = face(DVec3::ZERO, DVec3::new(10.0, 0.0, 0.0), DVec3::new(0.0, 10.0, 0.0), [0.25, 0.5, 0.75]);
         coated.surface = surface;
-        let faces = faces(&bvh(vec![coated])).expect("a flat face list");
+        let tree = bvh(vec![coated]);
+        let faces = faces(&tree, &emitters(&tree).expect("emitter slots").slots).expect("a flat face list");
         assert_eq!(faces[0].colour[3], 1.0, "the coat's weight in the colour's spare channel");
         assert_eq!(faces[0].tint[3], coat.alpha, "its GGX width in the tint's");
         assert_eq!(faces[0].uv_b[2], coat.ior, "and its index in the third corner's");
         assert!((coat.alpha - 0.01).abs() < 1.0e-6, "90 % gloss is a hundredth of a width: {}", coat.alpha);
         // The face carries its normals, the coat, the emission, the sheen and the both tints.
-        assert_eq!(std::mem::size_of::<GpuFace>(), 256, "the face layout is twelve vec4s, then sixteen");
+        assert_eq!(
+            std::mem::size_of::<GpuFace>(),
+            288,
+            "the face layout is twelve vec4s, then sixteen, then the emission"
+        );
         // No coat at all is a zero in the two weights, so the shader reads a surface it always had.
         assert_eq!(surface.coat.weight, 1.0);
         assert_eq!(scene::Coat::NONE.alpha, 1.0);
@@ -690,14 +774,33 @@ mod tests {
         let surface = scene::Surface { roughness_noise: Some(noise), ..scene::Surface::MATTE };
         let mut faced = face(DVec3::ZERO, DVec3::new(10.0, 0.0, 0.0), DVec3::new(0.0, 10.0, 0.0), [0.25, 0.5, 0.75]);
         faced.surface = surface;
-        let flat = faces(&bvh(vec![faced])).expect("a flat face list");
+        let tree = bvh(vec![faced]);
+        let flat = faces(&tree, &emitters(&tree).expect("slots").slots).expect("a flat face list");
         assert_eq!(flat[0].decor[2], 3, "grain is the third pattern the shader knows");
         assert_eq!(flat[0].coat_tint[3], 0.3, "the strength in the tint's spare channel");
         assert_eq!(flat[0].sheen_tint[3], 7.0, "the cell size in the sheen tint's");
-        assert_eq!(std::mem::size_of::<GpuFace>(), 256, "the face layout stayed twelve vec4s then sixteen");
-        let plain = faces(&bvh(vec![face(DVec3::ZERO, DVec3::X, DVec3::Y, [0.5; 3])])).expect("plain face");
+        assert_eq!(std::mem::size_of::<GpuFace>(), 288, "the face layout is the same size with emission controls");
+        let plain_tree = bvh(vec![face(DVec3::ZERO, DVec3::X, DVec3::Y, [0.5; 3])]);
+        let plain = faces(&plain_tree, &emitters(&plain_tree).expect("slots").slots).expect("plain face");
         assert_eq!(plain[0].decor[2], 0, "no noise is code zero and zero strength");
         assert_eq!(plain[0].coat_tint[3], 0.0);
+    }
+
+    #[test]
+    fn an_emitting_face_is_in_the_alias_table_and_a_dark_one_is_not() {
+        let mut emitter = face(DVec3::ZERO, DVec3::X, DVec3::Y, [0.0; 3]);
+        emitter.surface.emission = [1.0, 0.5, 0.25];
+        emitter.surface.emission_strength = 2.0;
+        let tree = bvh(vec![
+            face(DVec3::new(0.0, 0.0, 10.0), DVec3::new(10.0, 0.0, 10.0), DVec3::new(0.0, 10.0, 10.0), [0.5; 3]),
+            emitter,
+        ]);
+        let table = emitters(&tree).expect("the table builds");
+        assert_eq!(table.table[0][0], 1, "one emitting face of two");
+        assert_eq!(table.slots, vec![0, 1], "the second face is the emitter");
+        assert_eq!(table.table[1][0], 1, "the slot names the face's index in the tree's order");
+        assert_eq!(table.table[1][2], 1, "one emitter aliases to itself");
+        assert_eq!(f32::from_bits(table.table[1][3]), 1.0, "and carries the whole share");
     }
 
     #[test]
@@ -841,7 +944,8 @@ mod tests {
         let uniform = uniform(camera, &empty.lighting, request(), (0, 0), (0, 100), 0).expect("a uniform");
         assert_eq!(uniform.counts[0], 0);
         assert_eq!(uniform.counts[1], 0);
-        assert!(faces(&Bvh::default()).expect("no faces").is_empty());
+        let empty = Bvh::default();
+        assert!(faces(&empty, &emitters(&empty).expect("slots").slots).expect("no faces").is_empty());
         assert!(nodes(&Bvh::default()).expect("no nodes").is_empty());
         // A default frame has a key light and no point light, so the table a sample draws from is
         // empty and every light it traces is the sun.

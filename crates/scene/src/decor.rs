@@ -23,6 +23,8 @@ use std::sync::Arc;
 use geom::{DVec2, DVec3};
 use units::{Degrees, Length};
 
+use crate::EmissionMask;
+
 /// The longest side one decor may have, and therefore the most texels it may hold.
 ///
 /// A decor is a picture of a board sample: 4096 texels a side covers a 1.2 m sample at 0.3 mm per
@@ -564,6 +566,20 @@ impl Decor {
     }
 }
 
+/// The tile size of an emission mask on a surface that is not faced with a decor: one picture
+/// width spans one metre of the surface (Y18).
+pub const MASK_TILE_MM: f64 = 1000.0;
+
+/// The mask coordinate of `local` in the surface's own frame, in tiles of [`MASK_TILE_MM`].
+///
+/// An emitting face reads its mask at the decor coordinate when it is also faced with a decor; a
+/// bare light panel has no decor, so this is the planar projection of its own frame, one image per
+/// metre, which is the coordinate a material with a mask and no decor uses.
+pub fn mask_uv(local: DVec3, normal: DVec3) -> [f32; 2] {
+    let (u, v) = planar_axes(local, normal);
+    [(u / MASK_TILE_MM) as f32, (v / MASK_TILE_MM) as f32]
+}
+
 /// The picture coordinate `(x, y)` turned by `angle` radians anticlockwise around the surface normal.
 fn rotate(x: f64, y: f64, angle: f64) -> (f64, f64) {
     let (sin, cos) = angle.sin_cos();
@@ -766,6 +782,8 @@ pub struct Decors {
     entries: BTreeMap<u64, Option<Arc<Decor>>>,
     /// One entry per material: its normal map, or `None` when the record names none.
     normals: BTreeMap<u64, Option<NormalMap>>,
+    /// One entry per material: the emission mask a Light names, or `None` (Y18).
+    masks: BTreeMap<u64, Option<EmissionMask>>,
 }
 
 impl Decors {
@@ -787,6 +805,7 @@ impl Decors {
         self.generation = generation;
         self.entries.clear();
         self.normals.clear();
+        self.masks.clear();
     }
 
     /// The decor the material `key` names, reading it with `load` the first time it is asked for.
@@ -832,6 +851,19 @@ impl Decors {
             self.normals.insert(key, entry);
         }
         self.normals.get(&key).and_then(Clone::clone)
+    }
+
+    /// The emission mask the material `key` names, reading it with `load` the first time (Y18).
+    pub fn mask(&mut self, key: u64, load: impl FnOnce() -> Option<Arc<DecorImage>>) -> Option<EmissionMask> {
+        if !self.masks.contains_key(&key) {
+            let entry = load().and_then(|image| {
+                self.next = self.next.wrapping_add(1);
+                let id = DecorId::new(self.next)?;
+                Some(EmissionMask::new(id, image))
+            });
+            self.masks.insert(key, entry);
+        }
+        self.masks.get(&key).and_then(Clone::clone)
     }
 
     /// How many records this set has answered.

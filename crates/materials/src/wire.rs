@@ -19,6 +19,7 @@ use units::Length;
 
 use crate::id::MaterialId;
 use crate::library::Library;
+use crate::light::Light;
 use crate::material::{
     Base, Coat, Decor, DecorDirection, DecorProjection, FibreAxis, Material, MaterialError, MaterialKind, Turns,
     direction_of_turns,
@@ -27,7 +28,10 @@ use crate::roughness::RoughnessPattern;
 use crate::store::LoadError;
 
 /// The schema of `library.json` this build writes and reads.
-pub const LIBRARY_VERSION: u32 = 8;
+///
+/// Schema 9 adds the Light asset's own emission controls (`light`: colour or temperature, intensity,
+/// mask, directionality, near fade, two-sided), so a Light record carries no base (Y18, ADR 0319).
+pub const LIBRARY_VERSION: u32 = 9;
 
 /// The roughness a record that names none is: the tracer's matte, not a number invented here.
 const MATTE_ROUGHNESS: f32 = 1.0;
@@ -69,6 +73,35 @@ pub(crate) struct MaterialWire {
     /// The coat over the base, or nothing for a surface with no finish.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) coat: Option<CoatWire>,
+    /// The emission controls of a Light asset, or nothing for a shaded Surface (schema 9, Y18).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) light: Option<LightWire>,
+}
+
+/// A Light asset's emission controls, as its file holds them (Y18, ADR 0319).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LightWire {
+    /// The linear RGB colour, when the Light names a colour rather than a temperature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) colour: Option<[f32; 3]>,
+    /// The blackbody temperature in kelvin, when the Light names a temperature rather than a colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) temperature_k: Option<f32>,
+    /// The multiplier on the emitted radiance, `0..=1000`.
+    pub(crate) intensity: f32,
+    /// The emission mask picture, relative to the library's folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) mask: Option<String>,
+    /// The directionality, `0..=1`.
+    #[serde(default)]
+    pub(crate) spread: f32,
+    /// The near fade's start and end distances in micrometres, both zero for no fade.
+    #[serde(default)]
+    pub(crate) near_fade_um: [i64; 2],
+    /// Whether the Light emits from both sides of its faces.
+    #[serde(default)]
+    pub(crate) two_sided: bool,
 }
 
 /// A base, as its file holds it.
@@ -366,10 +399,12 @@ pub(crate) fn parse_library_text(text: &str, path: &Path) -> Result<Library, Loa
 /// schema 5 added the decor fibre axis, schema 6 added an optional group, and schema 7 added the
 /// asset kind and the folder list, each defaulting when absent, so the current reader accepts a
 /// schema-2 layout field for field (ADR 0306, ADR 0314, ADR 0319). Schema 8 replaced the quarter
-/// turns and optional direction with one continuous grain direction `0..360°` (U200).
+/// turns and optional direction with one continuous grain direction `0..360°` (U200). Schema 9 adds
+/// the Light asset's own emission controls and moves a Light record's emission out of its base
+/// (Y18).
 /// Schema 1 renamed `covers_um` to `width_um` and is not readable by this build, so it is refused
 /// rather than guessed.
-pub(crate) const UPGRADABLE: &[u32] = &[2, 3, 4, 5, 6, 7];
+pub(crate) const UPGRADABLE: &[u32] = &[2, 3, 4, 5, 6, 7, 8];
 
 /// Whether `version` is an older schema this build can convert into the one it reads.
 pub(crate) fn upgradable(version: u32) -> bool {
@@ -435,9 +470,22 @@ impl Library {
 impl MaterialWire {
     /// The record this file holds, validated.
     pub(crate) fn into_material(self) -> Result<Material, MaterialError> {
-        let base = self.base.map(BaseWire::into_base).transpose()?;
-        let coat = self.coat.map(CoatWire::into_coat).transpose()?;
-        let material = Material::new(self.id, self.name, base, coat)?.with_kind(self.kind)?;
+        let light = self.light.map(LightWire::into_light).transpose()?;
+        let material = match (self.kind, light) {
+            (MaterialKind::Light, Some(light)) => {
+                if self.base.is_some() || self.coat.is_some() {
+                    return Err(MaterialError::LightShape);
+                }
+                Material::light(self.id, self.name, light)?
+            }
+            (MaterialKind::Light, None) => return Err(MaterialError::LightShape),
+            (MaterialKind::Surface, Some(_)) => return Err(MaterialError::SurfaceWithLight),
+            (MaterialKind::Surface, None) => {
+                let base = self.base.map(BaseWire::into_base).transpose()?;
+                let coat = self.coat.map(CoatWire::into_coat).transpose()?;
+                Material::new(self.id, self.name, base, coat)?
+            }
+        };
         match self.group {
             Some(group) => material.with_group(group),
             None => Ok(material),
@@ -455,6 +503,42 @@ impl Material {
             group: self.group().map(str::to_owned),
             base: self.base().map(BaseWire::of),
             coat: self.coat().map(CoatWire::of),
+            light: self.light_block().map(LightWire::of),
+        }
+    }
+}
+
+impl LightWire {
+    /// The Light these controls describe, validated; a Light names its colour or its temperature,
+    /// exactly one of the two.
+    fn into_light(self) -> Result<Light, MaterialError> {
+        let light = match (self.colour, self.temperature_k) {
+            (Some(colour), None) => Light::colour(colour, self.intensity)?,
+            (None, Some(kelvin)) => Light::temperature(kelvin, self.intensity)?,
+            (Some(_), Some(_)) => return Err(MaterialError::LightColourBoth),
+            (None, None) => return Err(MaterialError::LightColourNone),
+        };
+        light
+            .with_mask(self.mask)?
+            .with_spread(self.spread)?
+            .with_near_fade(
+                Length::from_micrometres(self.near_fade_um[0]),
+                Length::from_micrometres(self.near_fade_um[1]),
+            )
+            .map(|light| light.with_two_sided(self.two_sided))
+    }
+
+    fn of(light: &Light) -> Self {
+        let mode = light.colour_mode();
+        let near = light.near_fade();
+        Self {
+            colour: mode.colour(),
+            temperature_k: mode.kelvin(),
+            intensity: light.intensity(),
+            mask: light.mask().map(str::to_owned),
+            spread: light.spread(),
+            near_fade_um: [near[0].micrometres(), near[1].micrometres()],
+            two_sided: light.two_sided(),
         }
     }
 }
@@ -638,6 +722,7 @@ mod tests {
                 roughness_noise: None,
             }),
             coat: None,
+            light: None,
         })
         .expect("a board");
         let base = material.base().expect("a base");
@@ -691,13 +776,19 @@ mod tests {
 
     #[test]
     fn a_light_kind_and_folders_survive_the_written_form_and_schema_six_upgrades() {
-        let base = Base::matte([0.0; 3]).expect("black").with_emission([1.0, 0.9, 0.75], 4.0).expect("emission");
-        let light =
-            Material::light(id(2), "Warm light", base).expect("a light").with_group("Light/Warm").expect("group");
+        let light = Material::light(
+            id(2),
+            "Warm light",
+            Light::colour([1.0, 0.9, 0.75], 4.0).expect("a light").with_two_sided(true),
+        )
+        .expect("a light")
+        .with_group("Light/Warm")
+        .expect("group");
         let library = Library::new([light]).expect("one record").with_folder("Light/Warm/Extra").expect("a folder");
         let text = serde_json::to_string_pretty(&library.to_wire()).expect("serialise");
         assert!(text.contains("\"kind\": \"light\""), "{text}");
         assert!(text.contains("\"folders\""), "{text}");
+        assert!(text.contains("\"light\""), "{text}");
         let wire: LibraryWire = serde_json::from_str(&text).expect("parse");
         let back = wire.into_library(Path::new("library.json")).expect("a library");
         assert_eq!(back, library, "the kind and the folders round-trip");
@@ -706,6 +797,41 @@ mod tests {
         let upgraded = wire.into_library(Path::new("library.json")).expect("upgrades");
         assert_eq!(upgraded.folders(), ["Wood".to_owned()], "a schema-6 group becomes a folder");
         assert_eq!(upgraded.get(id(1)).map(Material::kind), Some(MaterialKind::Surface));
+    }
+
+    #[test]
+    fn a_light_carries_every_emission_control_and_one_colour_mode() {
+        let mm = |value: i64| Length::from_millimetres(value).expect("a length");
+        let light = Light::temperature(3000.0, 6.5)
+            .expect("a lamp")
+            .with_mask(Some("textures/emblem.png"))
+            .expect("a mask")
+            .with_spread(0.6)
+            .expect("a directionality")
+            .with_near_fade(mm(30), mm(300))
+            .expect("a near fade")
+            .with_two_sided(true);
+        let material = Material::light(id(4), "Lamp", light).expect("a Light record");
+        assert_eq!(material.kind(), MaterialKind::Light);
+        assert!(material.base().is_none() && material.coat().is_none(), "emission-only: no base and no coat");
+        let text = serde_json::to_string(&material.to_wire()).expect("serialise");
+        assert!(text.contains("\"temperature_k\":3000.0"), "{text}");
+        assert!(text.contains("\"mask\":\"textures/emblem.png\""), "{text}");
+        assert!(text.contains("\"near_fade_um\":[30000,300000]"), "{text}");
+        assert!(text.contains("\"two_sided\":true"), "{text}");
+        let read: MaterialWire = serde_json::from_str(&text).expect("parse");
+        assert_eq!(read.into_material().expect("a record"), material);
+        // A file naming both a colour and a temperature, or neither, is refused by name.
+        let both = r#"{ "id": 4, "name": "Lamp", "kind": "light", "light": { "colour": [1, 1, 1], "temperature_k": 3000, "intensity": 2 } }"#;
+        let refusal = record_from_value(serde_json::from_str(both).expect("a value")).expect_err("two colours");
+        assert!(refusal.to_string().contains("colour") || refusal.to_string().contains("temperature"), "{refusal}");
+        let neither = r#"{ "id": 4, "name": "Lamp", "kind": "light", "light": { "intensity": 2 } }"#;
+        assert!(record_from_value(serde_json::from_str(neither).expect("a value")).is_err(), "no colour at all");
+        // A Surface that carries a light block, and a Light with no block, are both refused.
+        let surface_light = r#"{ "id": 4, "name": "Lamp", "base": { "colour": [0.5, 0.5, 0.5] }, "light": { "colour": [1, 1, 1], "intensity": 2 } }"#;
+        assert!(record_from_value(serde_json::from_str(surface_light).expect("a value")).is_err());
+        let light_none = r#"{ "id": 4, "name": "Lamp", "kind": "light" }"#;
+        assert!(record_from_value(serde_json::from_str(light_none).expect("a value")).is_err());
     }
 
     #[test]

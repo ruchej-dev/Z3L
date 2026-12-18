@@ -50,6 +50,8 @@ pub struct Face {
     pub decor: Option<u32>,
     /// Which normal map of [`Soup::decors`] the face wears, or `None`.
     pub normal_map: Option<u32>,
+    /// Which emission mask of [`Soup::decors`] multiplies the face's emission, or `None` (Y18).
+    pub emission_mask: Option<u32>,
     /// How strongly the normal map bends the normal, `0..=2`.
     pub normal_strength: f32,
     /// The shading normal at each of the three corners, in world space, straight from the mesh.
@@ -70,6 +72,7 @@ impl Face {
             uv: [[0.0; 2]; 3],
             decor: None,
             normal_map: None,
+            emission_mask: None,
             normal_strength: 0.0,
             normals: [[0.0; 3]; 3],
         }
@@ -126,6 +129,7 @@ fn flatten(frame: &SceneFrame, max: usize) -> Result<Soup, FinalError> {
         // The index the faces of this drawable name, added once for the whole picture.
         let decor = decor_index(&mut decors, drawable.decor.as_ref());
         let normal_map = normal_index(&mut decors, drawable.normal_map.as_ref());
+        let emission_mask = mask_index(&mut decors, drawable.emission_mask.as_ref());
         let normal_strength = drawable.normal_map.as_ref().map_or(0.0, scene::NormalMap::strength);
         let remainder = mesh.indices.len() % 3;
         if remainder != 0 {
@@ -168,7 +172,14 @@ fn flatten(frame: &SceneFrame, max: usize) -> Result<Soup, FinalError> {
                 // The coordinate is the panel's own: the same two numbers the viewport bakes into
                 // the vertex, projected by the same function (`scene::Decor::uv3`) and from the same
                 // pair of picture and placement — the record's numbers, or the node's own (Y15).
-                *slot = drawable.uv3(locals[offset], local_normal);
+                *slot = if decor.is_some() {
+                    drawable.uv3(locals[offset], local_normal)
+                } else if emission_mask.is_some() {
+                    // A mask on a surface with no decor reads the metre tile of its own frame.
+                    drawable.mask_uv3(locals[offset], local_normal)
+                } else {
+                    [0.0, 0.0]
+                };
             }
             triangles.push(Face {
                 triangle: Triangle::new(points[0], points[1], points[2]),
@@ -177,6 +188,7 @@ fn flatten(frame: &SceneFrame, max: usize) -> Result<Soup, FinalError> {
                 uv,
                 decor,
                 normal_map,
+                emission_mask,
                 normal_strength,
                 normals,
             });
@@ -211,6 +223,18 @@ fn normal_index(decors: &mut Vec<Decor>, normal: Option<&scene::NormalMap>) -> O
     let millimetres = units::Length::from_micrometres(1_000_000);
     let decor =
         Decor::new(normal.id(), std::sync::Arc::new(normal.image().clone()), millimetres, scene::Turns::ALONG).ok()?;
+    decors.push(decor);
+    u32::try_from(decors.len().saturating_sub(1)).ok()
+}
+
+/// The index of an emission mask's picture in `decors`, adding it the first time a face names it.
+fn mask_index(decors: &mut Vec<Decor>, mask: Option<&scene::EmissionMask>) -> Option<u32> {
+    let mask = mask?;
+    if let Some(found) = decors.iter().position(|known| known.id() == mask.id()) {
+        return u32::try_from(found).ok();
+    }
+    let millimetres = units::Length::from_micrometres(1_000_000);
+    let decor = Decor::new(mask.id(), std::sync::Arc::clone(mask.image()), millimetres, scene::Turns::ALONG).ok()?;
     decors.push(decor);
     u32::try_from(decors.len().saturating_sub(1)).ok()
 }

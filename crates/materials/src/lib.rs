@@ -45,6 +45,7 @@ mod catalog;
 mod edit;
 mod id;
 mod library;
+mod light;
 mod material;
 mod package;
 mod picture;
@@ -60,6 +61,10 @@ pub use catalog::{
 pub use edit::{EditError, MaterialEdit};
 pub use id::MaterialId;
 pub use library::{Composition, Library};
+pub use light::{
+    DEFAULT_INTENSITY, Light, LightColour, MAX_BEAM_EXPONENT, MAX_NEAR_FADE, MAX_TEMPERATURE, MIN_TEMPERATURE,
+    beam_exponent, kelvin_rgb,
+};
 pub use material::{
     Base, Coat, ComposeError, Decor, DecorDirection, DecorProjection, FibreAxis, MAX_ABSORPTION, MAX_DECOR_SIZE,
     MAX_EMISSION_STRENGTH, MAX_GROUP_CHARS, MAX_IOR, MAX_NAME_CHARS, MAX_NORMAL_STRENGTH, MAX_PICTURE_CHARS, Material,

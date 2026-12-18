@@ -144,6 +144,9 @@ impl Library {
     /// both are refused with the record named.
     pub fn compose(&self, base: MaterialId, finish: Option<MaterialId>) -> Result<Composition<'_>, ComposeError> {
         let record = self.records.get(&base).ok_or(ComposeError::MissingBase { base })?;
+        if record.is_light() {
+            return Err(ComposeError::BaseIsLight { base, name: record.name().to_owned() });
+        }
         let base_group =
             record.base().ok_or_else(|| ComposeError::BaseIsFinish { base, name: record.name().to_owned() })?;
         let coat = match finish {
@@ -248,6 +251,11 @@ impl Library {
                 if &rebuilt != base {
                     record = record.with_base(Some(rebuilt))?;
                 }
+            }
+            if let Some(light) = record.light_block().cloned()
+                && light.mask() == Some(old)
+            {
+                record = record.with_light(light.with_mask(Some(new))?)?;
             }
             records.push(record);
         }
@@ -384,7 +392,7 @@ mod tests {
 
     #[test]
     fn folders_and_a_light_kind_round_trip_and_a_bad_folder_is_refused() {
-        let light = Base::matte([0.0; 3]).expect("black").with_emission([1.0, 0.9, 0.75], 4.0).expect("emission");
+        let light = crate::Light::colour([1.0, 0.9, 0.75], 4.0).expect("a light");
         let library = Library::new([veneer(1, "Oak"), Material::light(id(2), "Warm light", light).expect("a light")])
             .expect("two records")
             .with_folder("Wood/Veneer")
@@ -406,6 +414,12 @@ mod tests {
                 .with_kind(crate::MaterialKind::Light)
                 .is_err(),
             "a Light is emission-only and carries no coat"
+        );
+        let lamp = crate::Light::colour([1.0, 0.8, 0.6], 3.0).expect("a lamp");
+        let only_light = Material::light(id(4), "Lamp", lamp).expect("a Light record");
+        assert!(
+            Library::new([veneer(1, "Oak"), only_light]).expect("two records").compose(id(4), None).is_err(),
+            "a Light emits and cannot be the base of a shaded surface"
         );
     }
 

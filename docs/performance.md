@@ -373,7 +373,7 @@ Measured with `size_of` on the shipped crates, 2026-11-24:
 | `final::bvh::Node` | 72 | 8 | **7** |
 | `render::MeshVertex` / `FaceVertex` | 40 / 48 | 4 | 0 |
 | `final::gpu::layout::GpuNode` | 48 | 4 | 0 |
-| `final::gpu::layout::GpuFace` | 144 | 4 | 0 |
+| `final::gpu::layout::GpuFace` | 288 | 4 | 0 |
 
 ### 2.3 Verdicts
 

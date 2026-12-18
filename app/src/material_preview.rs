@@ -227,38 +227,50 @@ pub(crate) fn render_with_view(
 /// The little scene a preview draws: a material plane behind a sphere and a cube on a grey floor.
 fn scene_of(material: &Material, catalog: Option<&Catalog>) -> Result<SceneFrame, String> {
     let base = material.base();
-    let colour = base.map_or([0.6, 0.6, 0.6], Base::colour);
     let coat = material.coat().map_or(scene::Coat::NONE, |coat| {
         scene::Coat::glossed(coat.weight(), coat.gloss(), coat.ior()).tinted(coat.tint())
     });
-    let surface = match base {
-        Some(base) => Surface {
-            roughness: base.roughness(),
-            metallic: base.metallic(),
-            ior: base.ior(),
-            transmission: base.transmission(),
-            absorption: base.absorption(),
-            specular: base.specular(),
-            emission: base.emission(),
-            emission_strength: base.emission_strength(),
-            sheen: base.sheen(),
-            sheen_roughness: base.sheen_roughness(),
-            sheen_tint: base.sheen_tint(),
-            bump: base.bump(),
-            roughness_noise: base.roughness_noise().map(|noise| scene::RoughnessNoise {
-                pattern: match noise.pattern() {
-                    materials::RoughnessPattern::Fine => scene::RoughnessPattern::Fine,
-                    materials::RoughnessPattern::Brushed => scene::RoughnessPattern::Brushed,
-                    materials::RoughnessPattern::Grain => scene::RoughnessPattern::Grain,
-                    materials::RoughnessPattern::Pores => scene::RoughnessPattern::Pores,
-                    materials::RoughnessPattern::Cloud => scene::RoughnessPattern::Cloud,
+    // A Light asset is emission-only and reaches the preview through the one mapping the scene
+    // builder uses, so the swatch and the render agree about it (Y18, ADR 0319).
+    let (colour, surface) = match material.light_block() {
+        Some(light) => {
+            let paint = crate::scene_build::paint_of_light(light);
+            ([paint.color[0], paint.color[1], paint.color[2]], paint.surface)
+        }
+        None => {
+            let colour = base.map_or([0.6, 0.6, 0.6], Base::colour);
+            let surface = match base {
+                Some(base) => Surface {
+                    roughness: base.roughness(),
+                    metallic: base.metallic(),
+                    ior: base.ior(),
+                    transmission: base.transmission(),
+                    absorption: base.absorption(),
+                    specular: base.specular(),
+                    emission: base.emission(),
+                    emission_strength: base.emission_strength(),
+                    sheen: base.sheen(),
+                    sheen_roughness: base.sheen_roughness(),
+                    sheen_tint: base.sheen_tint(),
+                    bump: base.bump(),
+                    roughness_noise: base.roughness_noise().map(|noise| scene::RoughnessNoise {
+                        pattern: match noise.pattern() {
+                            materials::RoughnessPattern::Fine => scene::RoughnessPattern::Fine,
+                            materials::RoughnessPattern::Brushed => scene::RoughnessPattern::Brushed,
+                            materials::RoughnessPattern::Grain => scene::RoughnessPattern::Grain,
+                            materials::RoughnessPattern::Pores => scene::RoughnessPattern::Pores,
+                            materials::RoughnessPattern::Cloud => scene::RoughnessPattern::Cloud,
+                        },
+                        strength: noise.strength(),
+                        scale_mm: noise.scale().millimetres_f64() as f32,
+                    }),
+                    coat,
+                    ..Surface::MATTE
                 },
-                strength: noise.strength(),
-                scale_mm: noise.scale().millimetres_f64() as f32,
-            }),
-            coat,
-        },
-        None => Surface { coat, ..Surface::MATTE },
+                None => Surface { coat, ..Surface::MATTE },
+            };
+            (colour, surface)
+        }
     };
     let decor = base.and_then(Base::decor).and_then(|decor| {
         let catalog = catalog?;
@@ -286,6 +298,12 @@ fn scene_of(material: &Material, catalog: Option<&Catalog>) -> Result<SceneFrame
         let record = catalog.normal_picture(material).ok().flatten()?;
         let image = DecorImage::from_rgba8(record.width(), record.height(), record.rgba8()).ok()?;
         Some(NormalMap::new(DecorId::new(2)?, Arc::new(image), normal.strength()))
+    });
+    let mask = material.light_block().and_then(materials::Light::mask).and_then(|_| {
+        let catalog = catalog?;
+        let record = catalog.mask_picture(material).ok().flatten()?;
+        let image = DecorImage::from_rgba8(record.width(), record.height(), record.rgba8()).ok()?;
+        Some(scene::EmissionMask::new(DecorId::new(3)?, Arc::new(image)))
     });
 
     let mut frame = SceneFrame::default();
@@ -319,6 +337,9 @@ fn scene_of(material: &Material, catalog: Option<&Catalog>) -> Result<SceneFrame
         }
         if let Some(normal) = normal.as_ref() {
             drawable = drawable.with_normal_map(normal.clone());
+        }
+        if let Some(mask) = mask.as_ref() {
+            drawable = drawable.with_emission_mask(mask.clone());
         }
         frame.push(drawable);
     }
@@ -500,6 +521,36 @@ mod tests {
             start.eye(),
             "Reset view returns to the starting camera"
         );
+    }
+
+    #[test]
+    fn a_light_material_reaches_the_preview_scene_through_the_one_mapping_the_render_uses() {
+        // Y18: the preview and the final render agree about a Light because both build the surface
+        // from `scene_build::paint_of_light`, and the preview carries the mask picture too.
+        let mm = |value: i64| units::Length::from_millimetres(value).expect("a length");
+        let light = materials::Light::temperature(3200.0, 7.0)
+            .expect("a lamp")
+            .with_spread(0.4)
+            .expect("a directionality")
+            .with_near_fade(mm(30), mm(300))
+            .expect("a near fade")
+            .with_two_sided(true);
+        let material = Material::light(MaterialId::new(1).expect("an id"), "Lamp", light.clone()).expect("a record");
+        let frame = scene_of(&material, None).expect("the preview scene builds");
+        let paint = crate::scene_build::paint_of_light(&light);
+        let shapes: Vec<&Drawable> =
+            frame.drawables().iter().filter(|drawable| drawable.surface.emission_strength > 0.0).collect();
+        assert_eq!(shapes.len(), 3, "the plane, the sphere and the cube wear the Light");
+        for drawable in shapes {
+            assert_eq!(drawable.color, [0.0, 0.0, 0.0, 1.0], "the Light emits and does not shade: black albedo");
+            assert_eq!(drawable.surface, paint.surface, "the preview reads the render's own mapping of a Light");
+            assert_eq!(drawable.surface.emission, light.linear_colour(), "the temperature is one linear RGB colour");
+            assert_eq!(drawable.surface.emission_near_fade, [30.0, 300.0]);
+            assert!(drawable.surface.emission_two_sided);
+        }
+        let floor =
+            frame.drawables().iter().find(|drawable| drawable.id == id(1).expect("the floor")).expect("the floor");
+        assert_eq!(floor.surface.emission_strength, 0.0, "the studio floor is not painted with the Light");
     }
 
     #[test]

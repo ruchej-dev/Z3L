@@ -527,6 +527,18 @@ pub struct Surface {
     pub roughness_noise: Option<RoughnessNoise>,
     /// The clear layer over the base, or [`Coat::NONE`] for a surface that is its base alone.
     pub coat: Coat,
+    /// How directional the emitted light is, `0..=1`: `0` an even diffuser, `1` a column (Y18).
+    ///
+    /// The emitted radiance toward a direction is `((n+2)/2)·cos^n` of the angle from the face
+    /// normal with `n = 4·spread/(1−spread)` capped at `4000`, so the total emitted power stays the
+    /// same as the beam narrows (`materials::Light::beam_exponent`).
+    pub emission_spread: f32,
+    /// The emitter's near fade in millimetres: at or below `start` the face casts nothing, past
+    /// `end` its illumination is untouched and between them a smooth ramp applies; `[0, 0]` is no
+    /// fade (Y18). The far inverse-square falloff is never changed.
+    pub emission_near_fade: [f32; 2],
+    /// Whether the face emits from both sides instead of only the side its winding normal faces.
+    pub emission_two_sided: bool,
 }
 
 impl Surface {
@@ -546,7 +558,45 @@ impl Surface {
         bump: 0.0,
         roughness_noise: None,
         coat: Coat::NONE,
+        emission_spread: 0.0,
+        emission_near_fade: [0.0; 2],
+        emission_two_sided: false,
     };
+}
+
+/// The map an emitting face is masked by: white emits, black hides, its colour multiplies the
+/// emission (Y18).
+///
+/// A picture the frame carries beside the face, the way a decor or a normal map is: the mask is
+/// sampled at the face's own decor coordinate, so a printed emblem on a glass front stops its
+/// emission where the print is.
+#[derive(Clone, Debug)]
+pub struct EmissionMask {
+    id: DecorId,
+    image: Arc<DecorImage>,
+}
+
+impl EmissionMask {
+    /// The mask `id` drawn from `image`, whose id keeps a device cache from re-uploading it.
+    pub fn new(id: DecorId, image: Arc<DecorImage>) -> Self {
+        Self { id, image }
+    }
+
+    /// The mask's stable name.
+    pub const fn id(&self) -> DecorId {
+        self.id
+    }
+
+    /// The mask's picture.
+    pub fn image(&self) -> &Arc<DecorImage> {
+        &self.image
+    }
+}
+
+impl PartialEq for EmissionMask {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
 }
 
 /// The clear dielectric layer over a base: a lacquer, a melamine face, a gloss acrylic front.
@@ -656,6 +706,8 @@ pub struct Drawable {
     pub decor: Option<Decor>,
     /// The tangent-space normal map sampled at the same decor coordinate, or `None`.
     pub normal_map: Option<NormalMap>,
+    /// The picture an emitting face's radiance is multiplied by, or `None` for an even emitter (Y18).
+    pub emission_mask: Option<EmissionMask>,
     /// Where this drawable puts that picture on itself, or `None` for the record's own numbers.
     ///
     /// The document's mapping, carried beside the picture so the coordinate is computed once by
@@ -715,6 +767,7 @@ impl Drawable {
             surface: Surface::MATTE,
             decor: None,
             normal_map: None,
+            emission_mask: None,
             decor_mapping: None,
             decor_direction: None,
             local_bounds,
@@ -746,6 +799,12 @@ impl Drawable {
     /// The same drawable with a tangent-space normal map sampled at its decor coordinate.
     pub fn with_normal_map(mut self, normal_map: NormalMap) -> Self {
         self.normal_map = Some(normal_map);
+        self
+    }
+
+    /// The same drawable whose emission is masked by `mask` (Y18).
+    pub fn with_emission_mask(mut self, mask: EmissionMask) -> Self {
+        self.emission_mask = Some(mask);
         self
     }
 
@@ -791,6 +850,15 @@ impl Drawable {
         match self.faced() {
             Some(faced) => faced.uv3(local, normal),
             None => [0.0, 0.0],
+        }
+    }
+
+    /// The coordinate an emission mask reads at `local`: the decor's own when the surface is faced
+    /// with one, else the planar projection of the surface's own frame in one-metre tiles (Y18).
+    pub fn mask_uv3(&self, local: DVec3, normal: DVec3) -> [f32; 2] {
+        match self.faced() {
+            Some(faced) => faced.uv3(local, normal),
+            None => decor::mask_uv(local, normal),
         }
     }
 

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use units::{Degrees, Length};
 
 use crate::id::MaterialId;
+use crate::light::Light;
 use crate::roughness::{RoughnessNoise, RoughnessPattern};
 
 /// The longest name a record may carry, in characters: a card prints it on one line.
@@ -183,9 +184,41 @@ pub enum MaterialError {
         /// The folder path that was given.
         folder: String,
     },
-    /// A Light material without a base, or with a coat.
-    #[error("a Light material is emission-only: it needs a base with emission and no coat")]
+    /// A Light material without its light block, or with a base or a coat.
+    #[error("a Light material is emission-only: it carries a light block and no base or coat")]
     LightShape,
+    /// A record whose kind and blocks disagree: a Surface carrying a light block.
+    #[error("a Surface material carries a base or a coat and no light block")]
+    SurfaceWithLight,
+    /// An emission mask that names no picture.
+    #[error("an emission mask names no picture file")]
+    MaskEmpty,
+    /// An emission mask past [`MAX_PICTURE_CHARS`].
+    #[error("the emission mask `{picture}` is a path longer than {MAX_PICTURE_CHARS} characters")]
+    MaskTooLong {
+        /// The path that was given.
+        picture: String,
+    },
+    /// An emission mask path that leaves the folder the library owns.
+    #[error("the emission mask `{picture}` is not a path inside the textures folder: it must be relative")]
+    MaskOutside {
+        /// The path that was given.
+        picture: String,
+    },
+    /// A near fade whose end is before its start or past the accepted distance.
+    #[error("a near fade from {start} to {end} must run from zero to at most 10 m, with its start before its end")]
+    NearFade {
+        /// The start distance the record named.
+        start: Length,
+        /// The end distance the record named.
+        end: Length,
+    },
+    /// A Light naming both a colour and a temperature.
+    #[error("a Light names a colour or a temperature, one at a time, not both")]
+    LightColourBoth,
+    /// A Light naming neither a colour nor a temperature.
+    #[error("a Light needs a colour or a temperature to emit")]
+    LightColourNone,
     /// An id two records claim.
     #[error("the library holds material {id} twice: an id is one record")]
     Duplicate {
@@ -231,6 +264,14 @@ pub enum ComposeError {
     FinishHasNoCoat {
         /// The record wrongly named as a finish.
         finish: MaterialId,
+        /// The record's name.
+        name: String,
+    },
+    /// The base reference names a Light, which emits and does not shade.
+    #[error("material {base} (`{name}`) is an emission-only Light and cannot be a base")]
+    BaseIsLight {
+        /// The record wrongly named as a base.
+        base: MaterialId,
         /// The record's name.
         name: String,
     },
@@ -901,6 +942,7 @@ pub struct Material {
     group: Option<String>,
     base: Option<Base>,
     coat: Option<Coat>,
+    light: Option<Light>,
 }
 
 impl Material {
@@ -926,12 +968,31 @@ impl Material {
         if base.is_none() && coat.is_none() {
             return Err(MaterialError::NoSurface);
         }
-        Ok(Self { id, name, kind: MaterialKind::Surface, group: None, base, coat })
+        Ok(Self { id, name, kind: MaterialKind::Surface, group: None, base, coat, light: None })
     }
 
-    /// A Light asset under `name`: an emission-only material with a base and no coat (ADR 0319).
-    pub fn light(id: MaterialId, name: impl Into<String>, base: Base) -> Result<Self, MaterialError> {
-        Self::of_base(id, name, base)?.with_kind(MaterialKind::Light)
+    /// A Light asset under `name`: an emission-only material carrying `light` and no base or coat
+    /// (ADR 0319, Y18).
+    pub fn light(id: MaterialId, name: impl Into<String>, light: Light) -> Result<Self, MaterialError> {
+        let name = name.into();
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(MaterialError::NameEmpty);
+        }
+        if trimmed.chars().count() > MAX_NAME_CHARS {
+            return Err(MaterialError::NameTooLong { name });
+        }
+        Ok(Self { id, name, kind: MaterialKind::Light, group: None, base: None, coat: None, light: Some(light) })
+    }
+
+    /// The emission controls of a Light asset, or `None` for a shaded Surface.
+    pub const fn light_block(&self) -> Option<&Light> {
+        self.light.as_ref()
+    }
+
+    /// Whether this record is the emission-only Light type.
+    pub const fn is_light(&self) -> bool {
+        matches!(self.kind, MaterialKind::Light)
     }
 
     /// The record's asset type, chosen at creation and never switched in an inspector.
@@ -955,17 +1016,35 @@ impl Material {
 
     /// The same record over another base, validating that a surface remains.
     pub fn with_base(mut self, base: Option<Base>) -> Result<Self, MaterialError> {
-        if base.is_none() && self.coat.is_none() {
+        if base.is_none() && self.coat.is_none() && self.light.is_none() {
             return Err(MaterialError::NoSurface);
         }
         self.base = base;
         Ok(self)
     }
 
-    /// The same record as `kind`; a Light record needs a base and carries no coat.
+    /// The same record with another light block; only a Light record carries one.
+    pub fn with_light(mut self, light: Light) -> Result<Self, MaterialError> {
+        if self.kind != MaterialKind::Light {
+            return Err(MaterialError::SurfaceWithLight);
+        }
+        self.light = Some(light);
+        Ok(self)
+    }
+
+    /// The same record as `kind`; a Light record needs its light block and carries no base or coat.
     pub fn with_kind(mut self, kind: MaterialKind) -> Result<Self, MaterialError> {
-        if kind == MaterialKind::Light && (self.base.is_none() || self.coat.is_some()) {
-            return Err(MaterialError::LightShape);
+        match kind {
+            MaterialKind::Light => {
+                if self.light.is_none() || self.base.is_some() || self.coat.is_some() {
+                    return Err(MaterialError::LightShape);
+                }
+            }
+            MaterialKind::Surface => {
+                if self.light.is_some() {
+                    return Err(MaterialError::SurfaceWithLight);
+                }
+            }
         }
         self.kind = kind;
         Ok(self)
