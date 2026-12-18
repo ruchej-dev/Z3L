@@ -238,13 +238,14 @@ impl EmbossPreset {
             Self::St10 => EmbossSettings {
                 micro: 0.045,
                 micro_size: 0.70,
-                bands: 19,
-                fine: 48,
-                warp: 0.28,
+                bands: 18,
+                fine: 76,
+                warp: 0.20,
                 band: 0.30,
                 fine_weight: 0.13,
-                breaks: 0.70,
+                breaks: 0.50,
                 band_shape: 1.15,
+                fibre_stretch: 16.0,
                 knots: Vec::from([
                     EmbossKnot::preset(0.33, 0.42, 12000, 0.18, 0.085, 0.24),
                     EmbossKnot::preset(0.73, 0.66, 10000, 0.14, 0.065, 0.20),
@@ -288,13 +289,14 @@ impl EmbossPreset {
             Self::St28 => EmbossSettings {
                 micro: 0.026,
                 micro_size: 0.65,
-                bands: 30,
-                fine: 64,
-                warp: 0.24,
-                band: 0.20,
-                fine_weight: 0.085,
-                breaks: 0.34,
+                bands: 22,
+                fine: 80,
+                warp: 0.20,
+                band: 0.22,
+                fine_weight: 0.10,
+                breaks: 0.30,
                 band_shape: 0.85,
+                fibre_stretch: 20.0,
                 knots: Vec::from([
                     EmbossKnot::preset(0.36, 0.58, 16000, 0.24, 0.13, 0.17),
                     EmbossKnot::preset(0.75, 0.27, 11000, 0.15, 0.07, 0.10),
@@ -310,14 +312,15 @@ impl EmbossPreset {
             Self::St29 => EmbossSettings {
                 micro: 0.030,
                 micro_size: 0.65,
-                bands: 26,
-                fine: 56,
-                warp: 0.30,
-                band: 0.19,
-                fine_weight: 0.065,
-                breaks: 0.46,
+                bands: 20,
+                fine: 76,
+                warp: 0.22,
+                band: 0.20,
+                fine_weight: 0.08,
+                breaks: 0.38,
                 band_shape: 0.92,
                 valley: 0.15,
+                fibre_stretch: 18.0,
                 knots: Vec::from([
                     EmbossKnot::preset(0.45, 0.42, 15000, 0.17, 0.14, 0.18),
                     EmbossKnot::preset(0.72, 0.72, 10000, 0.12, 0.07, 0.11),
@@ -333,13 +336,15 @@ impl EmbossPreset {
             Self::St38 => EmbossSettings {
                 micro: 0.045,
                 micro_size: 0.55,
-                bands: 21,
-                fine: 64,
-                warp: 0.18,
-                band: 0.27,
-                fine_weight: 0.11,
-                breaks: 0.36,
+                bands: 16,
+                fine: 80,
+                warp: 0.16,
+                band: 0.28,
+                fine_weight: 0.12,
+                breaks: 0.28,
                 band_shape: 1.30,
+                fibre: 0.025,
+                fibre_stretch: 22.0,
                 knots: Vec::from([EmbossKnot::preset(0.68, 0.62, 12000, 0.20, 0.10, 0.12)]),
                 pores: 135,
                 pore_length: mm(24),
@@ -386,13 +391,14 @@ impl EmbossPreset {
                 micro: 0.075,
                 micro_size: 0.75,
                 film: 0.040,
-                bands: 32,
-                fine: 68,
+                bands: 26,
+                fine: 78,
                 warp: 0.14,
-                band: 0.21,
+                band: 0.22,
                 fine_weight: 0.10,
-                breaks: 0.48,
+                breaks: 0.40,
                 band_shape: 1.0,
+                fibre_stretch: 18.0,
                 pores: 165,
                 pore_length: mm(8),
                 pore_width: mm(1),
@@ -1119,15 +1125,16 @@ fn wood_figure(rng: &mut Rng, settings: &EmbossSettings) -> Option<(Vec<f64>, Ve
     if settings.bands == 0 && settings.fine == 0 {
         return None;
     }
+    // `fibre_stretch` is the grain stretch for wood figures as well as brushed fibre: larger
+    // values draw the warp, breaks and cathedral bends out along the length of the board (U208).
+    let stretch = f64::from(settings.fibre_stretch).clamp(1.0, 64.0);
     let mut phase = vec![0.0f64; N * N];
     if settings.warp > 0.0 {
-        // The figure's flow is stretched hard along the grain: bands run long and straight across
-        // the tile with a slow bow, instead of breaking into short waves (U206).
-        let long = spectral(rng, 2.2, 7.0, 0.0);
-        let secondary = spectral(rng, 2.4, 4.0, 0.0);
+        let long = spectral(rng, 2.65, stretch, 0.0);
+        let secondary = spectral(rng, 2.35, (stretch * 0.55).max(1.0), 0.0);
         let warp = f64::from(settings.warp);
         for (index, value) in phase.iter_mut().enumerate() {
-            *value = warp * (0.72 * long[index] + 0.28 * secondary[index]);
+            *value = warp * (0.74 * long[index] + 0.26 * secondary[index]);
         }
     }
     // Add the along-tile coordinate: phase = v + warp, with knots bending it into cathedral arches.
@@ -1141,9 +1148,12 @@ fn wood_figure(rng: &mut Rng, settings: &EmbossSettings) -> Option<(Vec<f64>, Ve
                 let du = (u - f64::from(knot.u) + 0.5).rem_euclid(1.0) - 0.5;
                 let dv = (v - f64::from(knot.v) + 0.5).rem_euclid(1.0) - 0.5;
                 let radius = (knot.radius.millimetres_f64() / REFERENCE_TILE_MM).max(1.0e-3);
-                // The bend reaches far along the grain and stays broad across it, so the contours
-                // open into nested arches like a flat-sawn board's cathedral figure (U206).
-                let r2 = (du / (radius * 6.0)) * (du / (radius * 6.0)) + (dv / (radius * 2.6)) * (dv / (radius * 2.6));
+                // The bend reaches far along the grain — scaled by the grain stretch — and stays
+                // narrow across it, so its contours open into long cathedral arches like a
+                // flat-sawn oak board (U206, U208).
+                let along = (radius * stretch * 0.55).clamp(radius, 0.9);
+                let across = (radius * 1.5).max(1.0e-3);
+                let r2 = (du / along) * (du / along) + (dv / across) * (dv / across);
                 value += f64::from(knot.rings) * (-r2).exp();
             }
             phase[index] = value;
@@ -1166,7 +1176,7 @@ fn wood_figure(rng: &mut Rng, settings: &EmbossSettings) -> Option<(Vec<f64>, Ve
     };
     let band = pattern(settings.bands, &phase);
     let fine = pattern(settings.fine, &phase);
-    let breaks = spectral(rng, 1.75, 6.0, 0.0);
+    let breaks = spectral(rng, 1.75, (stretch * 0.75).max(2.0), 0.0);
     let mut broken = vec![0.0f64; N * N];
     for (slot, value) in broken.iter_mut().zip(breaks.iter()) {
         *slot = (0.5 + 0.5 * *value).clamp(0.0, 1.0).powf(0.75);
@@ -1757,6 +1767,30 @@ mod tests {
             ),
             "switching to custom changes the map"
         );
+    }
+
+    #[test]
+    fn the_grain_stretch_draws_the_wood_figure_out_along_the_board() {
+        let base = EmbossPreset::St28.settings();
+        let anisotropy = |stretch: f32| -> f64 {
+            let settings = EmbossSettings { fibre_stretch: stretch, ..base.clone() };
+            let maps = Emboss::custom(settings).expect("a custom row").with_seed(5).generate();
+            let mut across = 0.0;
+            let mut down = 0.0;
+            for y in 0..MAP_SIDE {
+                for x in 0..MAP_SIDE {
+                    let t = maps.texel(x as u32, y as u32).expect("a");
+                    let r = maps.texel((x as u32 + 1) % MAP_SIDE as u32, y as u32).expect("b");
+                    let d = maps.texel(x as u32, (y as u32 + 1) % MAP_SIDE as u32).expect("c");
+                    across += (f64::from(t[0]) - f64::from(r[0])).abs();
+                    down += (f64::from(t[1]) - f64::from(d[1])).abs();
+                }
+            }
+            down / across.max(1.0)
+        };
+        let short = anisotropy(2.0);
+        let long = anisotropy(24.0);
+        assert!(long > short * 1.2, "grain stretch elongates along the board: {short} -> {long}");
     }
 
     #[test]

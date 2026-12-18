@@ -4446,6 +4446,7 @@ fn emboss_card_body(
     let mut chosen: Option<EmbossKind> = None;
     let mut chosen_seed: Option<u32> = None;
     let mut any_edit = false;
+    let mut stretch_edited = false;
     let avail = ui.available_width();
     let preview_side = if avail >= 420.0 {
         EMBOSS_PREVIEW_SIDE
@@ -4516,6 +4517,18 @@ fn emboss_card_body(
                                 .unit("°");
                             if ui.add(field).changed() {
                                 any_edit = true;
+                            }
+                        });
+                        ui.end_row();
+                        row_label(ui, lang, Message::MaterialEmbossFibreStretch);
+                        ui.horizontal(|ui| {
+                            let field = Scrub::new(&mut settings.fibre_stretch)
+                                .decimals(1)
+                                .speed(0.1)
+                                .range(1.0..=64.0)
+                                .width(FIELD_WIDTH);
+                            if ui.add(field).changed() {
+                                stretch_edited = true;
                             }
                         });
                         ui.end_row();
@@ -4646,14 +4659,6 @@ fn emboss_card_body(
                                     Message::MaterialEmbossFibre,
                                     &mut settings.fibre,
                                     0.0..=4.0,
-                                    &mut edits,
-                                );
-                                emboss_row(
-                                    ui,
-                                    lang,
-                                    Message::MaterialEmbossFibreStretch,
-                                    &mut settings.fibre_stretch,
-                                    1.0..=64.0,
                                     &mut edits,
                                 );
                                 emboss_row(
@@ -4849,6 +4854,11 @@ fn emboss_card_body(
             flags.typed(ui);
         }
         return;
+    }
+    if stretch_edited {
+        any_edit = true;
+        preset = None;
+        chosen = Some(EmbossKind::Custom(Box::new(settings.clone())));
     }
     let rebuilt = match chosen {
         Some(kind) => current.clone().with_kind(kind),
@@ -7189,7 +7199,7 @@ mod tests {
         assert!(shot.drew(Message::MaterialBase.text(Lang::En)), "the Base card is at the top of the scroll");
         let field_point = shot.rect("Roughness").expect("a visible field in the scroll").center();
         for _ in 0..80 {
-            if shot.drew(Message::MaterialEmbossVariation.text(Lang::En)) {
+            if shot.drew(Message::MaterialEmbossContrast.text(Lang::En)) {
                 break;
             }
             shot = show_frame(
@@ -7206,6 +7216,7 @@ mod tests {
             Message::MaterialEmbossDepth.text(Lang::En),
             Message::MaterialEmbossScale.text(Lang::En),
             Message::MaterialEmbossGrainAngle.text(Lang::En),
+            Message::MaterialEmbossFibreStretch.text(Lang::En),
             Message::MaterialEmbossVariation.text(Lang::En),
             Message::MaterialEmbossRoughness.text(Lang::En),
             Message::MaterialEmbossContrast.text(Lang::En),

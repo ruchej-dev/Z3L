@@ -21,10 +21,11 @@ needs the same relief, but it must come from our own data.
    elongates along the grain, `warp` bends coordinates with a low-frequency field.
 3. **Components**:
    - `micro(sigma)` — fine isotropic grain (lacquer/matte film, ST2/ST9/ST15/PM/SM/HG/PG);
-   - `wood_grain()` — stream function `psi = v + warp + sum(knot_amp * exp(-r2))`; the warp is
-     stretched hard along the grain so iso-lines run long with a slow bow, and each knot's bend is
-     elongated along the grain into cathedral arches; large bands (`bands`) and fine lines (`fine`)
-     are combined, a break mask interrupts lines along the grain;
+   - `wood_grain()` — stream function `psi = v + warp + sum(knot_amp * exp(-r2))`; `fibre_stretch`
+     (`Grain stretch` in the card) is the grain stretch: the warp, breaks and each knot's cathedral
+     bend all elongate along the grain as the value grows, so iso-lines run long with a slow bow;
+     large bands (`bands`) and fine lines (`fine`) are combined, a break mask interrupts lines
+     along the grain;
    - `add_aligned_pores()` — short pores aligned with the local grain tangent, not a fixed angle;
    - `add_cracks()` — thin deep cracks along the grain with tapered ends;
    - `add_knot()` — elliptical knot with ring relief and dent.
@@ -98,7 +99,7 @@ The record's descriptor (`materials::Emboss`, and named workspace procedural map
 
 A custom row's editable settings (`EmbossSettings`) are the prototype's knobs: `micro` and
 `micro_size`, `film`, `pebble`, wood figure `bands`/`fine`/`warp`/`band`/`fine_weight`/`breaks`/
-`band_shape`/`valley`, fibre `fibre`/`fibre_stretch`/`fibre_warp`/`fibre_shape`, pores (`pores` count,
+`band_shape`/`valley`, fibre `fibre`/`fibre_stretch` (the grain stretch for both the wood figure and the brushed fibre field)/`fibre_warp`/`fibre_shape`, pores (`pores` count,
 `pore_length`, `pore_width`, `pore_depth`, `pore_jitter`, `pore_shape`), cracks (`cracks`,
 `crack_length`, `crack_width`, `crack_depth`), up to four `knots` (`u`, `v`, `radius`, `depth`,
 `swirl`, `rings`) and `rough_micro` for the roughness noise. Lengths in the row are physical

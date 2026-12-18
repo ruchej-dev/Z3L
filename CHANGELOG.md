@@ -241,6 +241,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Emboss wood structures now run in long, flat-sawn grain: the Emboss card shows a Grain stretch control for every pattern, the wood presets carry values from 16 to 22 for long straight fibres and cathedral arches, and editing the stretch on a preset turns the draft into a custom row (U208, ADR 0339).
+
 - The Learned denoise checkbox now says `next render` and its tooltip explains it refines the filtered picture on the next render, most visibly at 8–32 samples, because it needs the linear samples and cannot re-blend a kept picture live (Y20).
 
 - The material window's 3D preview pans with a right or middle drag (Reset view clears it), the coat tile shows a labelled base and coat cross-section, an empty normal map says so without the yellow circles or a generic placeholder icon, roughness variation draws a smooth pattern, emboss wood figures flow in long grain with cathedral arches around knots, and the built-in Support preview model is named Bracket (U206, ADR 0337).
