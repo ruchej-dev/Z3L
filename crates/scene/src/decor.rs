@@ -23,7 +23,7 @@ use std::sync::Arc;
 use geom::{DVec2, DVec3};
 use units::{Degrees, Length};
 
-use crate::EmissionMask;
+use crate::{EmbossMap, EmissionMask};
 
 /// The longest side one decor may have, and therefore the most texels it may hold.
 ///
@@ -570,6 +570,16 @@ impl Decor {
 /// width spans one metre of the surface (Y18).
 pub const MASK_TILE_MM: f64 = 1000.0;
 
+/// The coordinate of `local` in the surface's own frame, one tile covering `tile_mm` millimetres.
+///
+/// This is the planar projection a bare embossed face reads: the generated map covers its tile's
+/// millimetres of surface, so a tile of 240 mm divides the surface's own axes by 240.
+pub fn tile_uv(local: DVec3, normal: DVec3, tile_mm: f64) -> [f32; 2] {
+    let tile = if tile_mm.is_finite() && tile_mm > 1.0e-6 { tile_mm } else { 1.0 };
+    let (u, v) = planar_axes(local, normal);
+    [(u / tile) as f32, (v / tile) as f32]
+}
+
 /// The mask coordinate of `local` in the surface's own frame, in tiles of [`MASK_TILE_MM`].
 ///
 /// An emitting face reads its mask at the decor coordinate when it is also faced with a decor; a
@@ -784,6 +794,8 @@ pub struct Decors {
     normals: BTreeMap<u64, Option<NormalMap>>,
     /// One entry per material: the emission mask a Light names, or `None` (Y18).
     masks: BTreeMap<u64, Option<EmissionMask>>,
+    /// One entry per material: the generated relief map a Surface emboss names, or `None` (Y19).
+    embosses: BTreeMap<u64, Option<EmbossMap>>,
 }
 
 impl Decors {
@@ -806,6 +818,7 @@ impl Decors {
         self.entries.clear();
         self.normals.clear();
         self.masks.clear();
+        self.embosses.clear();
     }
 
     /// The decor the material `key` names, reading it with `load` the first time it is asked for.
@@ -864,6 +877,20 @@ impl Decors {
             self.masks.insert(key, entry);
         }
         self.masks.get(&key).and_then(Clone::clone)
+    }
+
+    /// The generated relief map the material `key` names, generating it with `load` the first time
+    /// (Y19). The map is cached for the library generation, so one record generates once.
+    pub fn emboss(&mut self, key: u64, load: impl FnOnce() -> Option<(Arc<DecorImage>, Length)>) -> Option<EmbossMap> {
+        if !self.embosses.contains_key(&key) {
+            let entry = load().and_then(|(image, covers)| {
+                self.next = self.next.wrapping_add(1);
+                let id = DecorId::new(self.next)?;
+                Some(EmbossMap::new(id, image, covers))
+            });
+            self.embosses.insert(key, entry);
+        }
+        self.embosses.get(&key).and_then(Clone::clone)
     }
 
     /// How many records this set has answered.

@@ -79,6 +79,11 @@ pub(crate) struct GpuFace {
     /// `x` the emission mask picture's index plus one (zero for none); `y` the emitter slot plus one
     /// (zero for a face that does not emit); `z` and `w` unused.
     pub(crate) emitter: [u32; 4],
+    /// The generated emboss map's coordinate at the first two corners: `xy` the first, `zw` the
+    /// second (Y19).
+    pub(crate) emboss_uv_a: [f32; 4],
+    /// The third corner's emboss coordinate in `xy`; `z` and `w` unused.
+    pub(crate) emboss_uv_b: [f32; 4],
 }
 
 /// One picture as the shader reads it: where its texels start, and how many there are.
@@ -384,7 +389,7 @@ pub(crate) fn faces(bvh: &Bvh, emitter_slots: &[u32]) -> Result<Vec<GpuFace>, Fi
                 face.decor.map_or(0, |index| index.saturating_add(1)),
                 face.normal_map.map_or(0, |index| index.saturating_add(1)),
                 surface.roughness_noise.map_or(0, |noise| roughness_pattern_code(noise.pattern)),
-                0,
+                face.emboss.map_or(0, |index| index.saturating_add(1)),
             ],
             emission: [surface.emission[0], surface.emission[1], surface.emission[2], surface.emission_strength],
             sheen: [surface.sheen, surface.sheen_roughness, surface.bump, face.normal_strength],
@@ -412,6 +417,8 @@ pub(crate) fn faces(bvh: &Bvh, emitter_slots: &[u32]) -> Result<Vec<GpuFace>, Fi
                 0,
                 0,
             ],
+            emboss_uv_a: [face.emboss_uv[0][0], face.emboss_uv[0][1], face.emboss_uv[1][0], face.emboss_uv[1][1]],
+            emboss_uv_b: [face.emboss_uv[2][0], face.emboss_uv[2][1], 0.0, 0.0],
         });
     }
     Ok(faces)
@@ -754,11 +761,12 @@ mod tests {
         assert_eq!(faces[0].tint[3], coat.alpha, "its GGX width in the tint's");
         assert_eq!(faces[0].uv_b[2], coat.ior, "and its index in the third corner's");
         assert!((coat.alpha - 0.01).abs() < 1.0e-6, "90 % gloss is a hundredth of a width: {}", coat.alpha);
-        // The face carries its normals, the coat, the emission, the sheen and the both tints.
+        // The face carries its normals, the coat, the emission, the sheen, the both tints, the
+        // emission controls and the relief coordinate.
         assert_eq!(
             std::mem::size_of::<GpuFace>(),
-            288,
-            "the face layout is twelve vec4s, then sixteen, then the emission"
+            320,
+            "the face layout is twelve vec4s, the emission, the emboss coordinate and its slots"
         );
         // No coat at all is a zero in the two weights, so the shader reads a surface it always had.
         assert_eq!(surface.coat.weight, 1.0);
@@ -779,7 +787,7 @@ mod tests {
         assert_eq!(flat[0].decor[2], 3, "grain is the third pattern the shader knows");
         assert_eq!(flat[0].coat_tint[3], 0.3, "the strength in the tint's spare channel");
         assert_eq!(flat[0].sheen_tint[3], 7.0, "the cell size in the sheen tint's");
-        assert_eq!(std::mem::size_of::<GpuFace>(), 288, "the face layout is the same size with emission controls");
+        assert_eq!(std::mem::size_of::<GpuFace>(), 320, "the face layout is the same size with the relief coordinate");
         let plain_tree = bvh(vec![face(DVec3::ZERO, DVec3::X, DVec3::Y, [0.5; 3])]);
         let plain = faces(&plain_tree, &emitters(&plain_tree).expect("slots").slots).expect("plain face");
         assert_eq!(plain[0].decor[2], 0, "no noise is code zero and zero strength");

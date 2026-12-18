@@ -2847,6 +2847,8 @@ struct Editing {
     /// A Light in temperature mode keeps its kelvin and shows the converted colour.
     light_temperature: bool,
     light_kelvin: f32,
+    /// The record's procedural emboss, round-tripped here and edited by the Emboss card (U201, Y19).
+    emboss: Option<materials::Emboss>,
     sheen: f32,
     sheen_roughness: f32,
     sheen_tint: [f32; 3],
@@ -2906,6 +2908,7 @@ impl Editing {
             light_two_sided: false,
             light_temperature: false,
             light_kelvin: 6500.0,
+            emboss: None,
             sheen: 0.0,
             sheen_roughness: 0.5,
             sheen_tint: [1.0; 3],
@@ -2966,6 +2969,7 @@ impl Editing {
             light_two_sided: light.is_some_and(materials::Light::two_sided),
             light_temperature: light.is_some_and(|light| light.colour_mode().is_temperature()),
             light_kelvin: light.and_then(|light| light.colour_mode().kelvin()).unwrap_or(6500.0),
+            emboss: record.emboss().cloned(),
             sheen: base.map_or(0.0, Base::sheen),
             sheen_roughness: base.map_or(0.5, Base::sheen_roughness),
             sheen_tint: base.map_or([1.0; 3], Base::sheen_tint),
@@ -3058,7 +3062,9 @@ impl Editing {
             let material = Material::light(self.id, self.name.clone(), light)?;
             return material.with_group(self.group.clone());
         }
-        let material = Material::new(self.id, self.name.clone(), base, coat)?.with_kind(self.kind)?;
+        let material = Material::new(self.id, self.name.clone(), base, coat)?
+            .with_kind(self.kind)?
+            .with_emboss(self.emboss.clone())?;
         material.with_group(self.group.clone())
     }
 }

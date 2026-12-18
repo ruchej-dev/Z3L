@@ -33,6 +33,7 @@ use std::sync::Arc;
 
 use geom::{Aabb, DMat4, DQuat, DVec2, DVec3, DVec4, MeshData};
 use model::Id;
+use units::Length;
 
 use crate::ray::{ray_hit_drawable, ray_hit_polyline, ray_hit_product_envelope, ray_hit_product_envelope_edges};
 
@@ -567,6 +568,56 @@ impl Surface {
 /// The map an emitting face is masked by: white emits, black hides, its colour multiplies the
 /// emission (Y18).
 ///
+/// The generated relief picture an embossed face carries: RGB is the tangent-space normal encoded
+/// as `0.5 + 0.5·n` and A is the generated roughness `0..1` (Y19, ADR 0320).
+///
+/// The map is the product of the material's procedural emboss; one tile covers `covers` millimetres
+/// of the surface, so the frame carries the picture and its tile size together and every surface
+/// reads the same relief at the same physical scale.
+#[derive(Clone, Debug)]
+pub struct EmbossMap {
+    id: DecorId,
+    image: Arc<DecorImage>,
+    covers: Length,
+}
+
+impl EmbossMap {
+    /// The relief map `id` drawn from `image`, one tile covering `covers` millimetres of surface.
+    ///
+    /// A tile that covers nothing is refused, so a hostile record cannot divide a coordinate by
+    /// zero; the frame keeps the smallest tile instead.
+    pub fn new(id: DecorId, image: Arc<DecorImage>, covers: Length) -> Self {
+        let covers = if covers.micrometres() > 0 { covers } else { Length::from_micrometres(240_000) };
+        Self { id, image, covers }
+    }
+
+    /// The map's stable name.
+    pub const fn id(&self) -> DecorId {
+        self.id
+    }
+
+    /// The map's texels: RGBA, normal in RGB and roughness in A.
+    pub fn image(&self) -> &Arc<DecorImage> {
+        &self.image
+    }
+
+    /// How many millimetres of surface one tile covers.
+    pub const fn covers(&self) -> Length {
+        self.covers
+    }
+
+    /// The relief coordinate of `local` in the surface's own frame, in tiles.
+    pub fn uv(&self, local: DVec3, normal: DVec3) -> [f32; 2] {
+        decor::tile_uv(local, normal, self.covers.millimetres_f64())
+    }
+}
+
+impl PartialEq for EmbossMap {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
 /// A picture the frame carries beside the face, the way a decor or a normal map is: the mask is
 /// sampled at the face's own decor coordinate, so a printed emblem on a glass front stops its
 /// emission where the print is.
@@ -708,6 +759,8 @@ pub struct Drawable {
     pub normal_map: Option<NormalMap>,
     /// The picture an emitting face's radiance is multiplied by, or `None` for an even emitter (Y18).
     pub emission_mask: Option<EmissionMask>,
+    /// The generated normal-and-roughness relief map of a Surface emboss, or `None` (Y19).
+    pub emboss: Option<EmbossMap>,
     /// Where this drawable puts that picture on itself, or `None` for the record's own numbers.
     ///
     /// The document's mapping, carried beside the picture so the coordinate is computed once by
@@ -768,6 +821,7 @@ impl Drawable {
             decor: None,
             normal_map: None,
             emission_mask: None,
+            emboss: None,
             decor_mapping: None,
             decor_direction: None,
             local_bounds,
@@ -805,6 +859,12 @@ impl Drawable {
     /// The same drawable whose emission is masked by `mask` (Y18).
     pub fn with_emission_mask(mut self, mask: EmissionMask) -> Self {
         self.emission_mask = Some(mask);
+        self
+    }
+
+    /// The same drawable wearing the generated relief map `emboss` (Y19).
+    pub fn with_emboss(mut self, emboss: EmbossMap) -> Self {
+        self.emboss = Some(emboss);
         self
     }
 

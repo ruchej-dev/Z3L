@@ -43,6 +43,7 @@
 
 mod catalog;
 mod edit;
+mod emboss;
 mod id;
 mod library;
 mod light;
@@ -59,6 +60,10 @@ pub use catalog::{
     LibraryKind, MAX_CONNECTIONS, PictureSource, STANDARD_BASE, STANDARD_NAME, is_standard_id, next_connection_base,
 };
 pub use edit::{EditError, MaterialEdit};
+pub use emboss::{
+    Emboss, EmbossKind, EmbossKnot, EmbossMaps, EmbossPreset, EmbossSettings, MAP_SIDE, MAX_DEPTH, MAX_KNOTS,
+    MAX_SCALE, MIN_SCALE, REFERENCE_TILE_MM,
+};
 pub use id::MaterialId;
 pub use library::{Composition, Library};
 pub use light::{
