@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=a045e8b updated=2026-12-18
+STATE: milestone=M7 phase=T task=- state=idle base=2155bd9014dbf17c1401aa0ef993015923a0debe updated=2026-12-18
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -50,7 +50,9 @@ a slot into an end a groove, a channel under a face a cutout, a mitre an edge be
 document of several models arrives as one group named after the document's own article, and a
 semi-finished part is the container of its components (I7). A stream's checkout starts and closes
 its own task in the two files it owns, and the primary folds its marker into the backlog after the
-merge (P34, ADR 0285).
+merge (P34, ADR 0285). After a finished render the Denoise tick and its strength re-blend the kept
+pair into the shown picture and the next Save without tracing a sample, and `--denoise-strength`
+names the same share on the command line (Y23).
 
 ## Next
 

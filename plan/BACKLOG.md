@@ -179,7 +179,10 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    with no extra prose and both ui-design audits are in plan/notes/Y22.md; cargo xtask ci is
    green.
   `files: crates/final/src,crates/final/src/image.rs,crates/final/src/job.rs,app/src/cli/render.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs,docs/decisions,plan/notes`
-- `[ ]` **Y23** The Denoise switch and its strength re-filter the kept picture after a render, without tracing it again
+
+## Done
+
+- `[x]` **Y23** The Denoise switch and its strength re-filter the kept picture after a render, without tracing it again
   Why: The owner asked on 2026-12-18 that the Denoise tick visibly turns the noise on and off
    after a finished render, without another run, and that the denoiser carry a strength number
    like Maxwell Render's. Today the tick is read only when a run starts
@@ -211,9 +214,7 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    off; labels come from crates/text, no prose is added, both ui-design audits are in
    plan/notes/Y23.md and surfaces.md is updated; a default run writes the byte-identical
    picture of today; cargo xtask ci is green.
-  `files: crates/final/src,crates/final/src/job.rs,crates/final/src/gpu/mod.rs,app/src/render_place.rs,app/src/cli/render.rs,crates/ui/src/render_page.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,plan/notes`
-
-## Done
+  `files: crates/final/src,crates/final/src/job.rs,crates/final/src/gpu/mod.rs,app/src/render_place.rs,app/src/cli/render.rs,crates/ui/src/render_page.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,plan/notes` — `597c140`
 
 - `[x]` **U204** the material window passes an interface audit: wider panes, the draft's layout and icons, and real texture thumbnails
   Why: The owner asked for a whole interface audit of the material window as a furniture maker
