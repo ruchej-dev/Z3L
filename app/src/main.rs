@@ -687,7 +687,11 @@ impl App {
         if !self.material_window.is_open() {
             return;
         }
-        self.material_preview_3d.poll();
+        let repainted = self.material_preview_3d.poll();
+        if let Some(refusal) = self.material_preview_3d.take_error() {
+            self.material_window.refused(refusal);
+        }
+        let _ = repainted;
         let library = self.tabs.active().session.materials_shared();
         self.refresh_material_use(&library);
         self.refresh_material_thumbnails(&library);
@@ -765,16 +769,32 @@ impl App {
             Some(ui::material_window::Act::SaveLibraryAs) => self.ask_save_material_package(ctx),
             Some(ui::material_window::Act::ExportArchive) => self.ask_export_material_archive(ctx),
             Some(ui::material_window::Act::ImportArchive) => self.ask_import_material_archive(ctx),
+            Some(ui::material_window::Act::PickPreviewModel) => self.ask_for_preview_model(ctx),
             None => {}
         }
+        // The preview's view state: shape, environment, model, resolution, live/pause, render once
+        // and pin. The pinned preview keeps the material it showed while another is chosen (U203).
         let draft = self.material_window.draft();
-        self.material_preview_3d.request(
-            ctx,
-            self.render_state.as_ref(),
-            draft.as_ref(),
-            Some(&library),
-            self.material_window.preview_view(),
-        );
+        let pinned = self.material_window.preview_pinned();
+        let shown_material = if pinned { self.material_preview_3d.shown_material().cloned() } else { None };
+        let material = shown_material.as_ref().or(draft.as_ref());
+        let render_once = self.material_window.take_render_once();
+        let live = self.material_window.preview_live();
+        if live || render_once {
+            let mut spec = material_preview::PreviewSpec::at_resolution(self.material_window.preview_resolution());
+            spec.view = self.material_window.preview_view();
+            spec.shape = self.material_window.preview_shape();
+            spec.environment = self.material_window.preview_environment();
+            spec.model = self.material_window.preview_model().clone();
+            self.material_preview_3d.request(
+                ctx,
+                self.render_state.as_ref(),
+                material,
+                Some(&library),
+                &spec,
+                render_once,
+            );
+        }
     }
 
     /// Decodes one small picture per decor record so the list chip shows the material, not its
@@ -1114,6 +1134,15 @@ impl App {
             picture.rgba8(),
         );
         self.texture_preview = Some((path, image));
+    }
+
+    /// Asks the system file manager for a model file for the preview swatch (U203).
+    fn ask_for_preview_model(&mut self, ctx: &egui::Context) {
+        let lang = ui::language(ctx);
+        let order = file_picker::Order { mode: PickMode::PreviewModel, folder: None, name: None, lang };
+        if let Err(error) = self.picker.start(ctx, order) {
+            self.material_window.refused(error);
+        }
     }
 
     /// Asks the system file manager for a folder holding an external material library.
@@ -1652,6 +1681,13 @@ impl App {
             }
             return;
         }
+        // A preview model belongs to the material window's swatch and never to a document (U203).
+        if order.mode == PickMode::PreviewModel {
+            if let Some(path) = answer {
+                self.material_window.preview_model_picked(path);
+            }
+            return;
+        }
         if order.mode == PickMode::MaterialLibrary {
             if let Some(path) = answer {
                 self.take_material_library(path);
@@ -1694,6 +1730,8 @@ impl App {
             // A supplier's model joins the scene in front of the person rather than opening a tab:
             // an import is an edit of this document, and undo takes it back like any other.
             PickMode::Model => FileAction::Import(path),
+            // A preview model was answered before the tab routing above and never reaches here.
+            PickMode::PreviewModel => return,
             // A K3 project is an import too: it lands as an edit of this document in one undo entry,
             // so the person can take it back, and saving as a scene is what keeps it.
             PickMode::Project => FileAction::ImportProject(path),

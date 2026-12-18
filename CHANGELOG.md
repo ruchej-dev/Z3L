@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- The material window's preview draws one chosen shape at a time — a flat board, a cube, a sphere or a model (built-in handle, support and carving, or your own STL/glTF file) — in one of three studios (dark, studio room with softboxes, light), with Live/Paused, Render once, a 512/1024/2048 px preview size, a pin that holds the shown material and Reset camera, all view state that never touches the scene (U203, ADR 0331).
+
 - The material window's Textures tab is an asset view over a library's `textures/` folder: a tree of the library's texture folders, a searchable list of the pictures (including ones no material names yet) and a preview that shows a decor's sRGB colour or a normal map's linear data; a workspace texture can be renamed or moved into a subfolder (the records that name it follow, keeping `library.json.bak`), replaced in place (the old picture kept as a `.bak`), duplicated and deleted while no material names it; a standard or external library's textures are read-only (U202, ADR 0330).
 
 - A render material can carry a procedural emboss: sixteen built-in EGGER-like structure presets (gloss and matt films, pores, wood figures with knots and cracks, brushed fibres) or a workshop's own row of scale, depth, grain angle, seed, roughness contrast and generator settings generate a seamless normal-and-roughness relief map that the preview and the render read; a workshop material library written before schema 10 no longer opens directly: Upgrade library (or `z3l materials --upgrade`) converts it explicitly and keeps the old `library.json` as a backup (Y19, ADR 0329).

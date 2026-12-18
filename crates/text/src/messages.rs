@@ -1333,6 +1333,21 @@ messages! {
         "A material still names this texture; clear its slot first",
         "Эту текстуру всё ещё использует материал; сначала очистите его слот"
     ],
+    MaterialPreviewModel = ["Model", "Модель"],
+    MaterialPreviewModelHandle = ["Handle", "Ручка"],
+    MaterialPreviewModelSupport = ["Support", "Опора"],
+    MaterialPreviewModelCarving = ["Carving", "Резьба"],
+    MaterialPreviewModelChoose = ["Choose model…", "Выбрать модель…"],
+    MaterialPreviewModelChooseHint = [
+        "Use a model file (STL or binary glTF) of your own on the preview shape",
+        "Использовать свой файл модели (STL или двоичный glTF) на форме предпросмотра"
+    ],
+    MaterialPreviewModelTitle = ["Choose a preview model", "Выберите модель для предпросмотра"],
+    MaterialPreviewModelMissing = [
+        "The preview model {} could not be read: {}",
+        "Модель предпросмотра {} не прочитана: {}"
+    ],
+    MaterialPreviewModelUser = ["Your model: {}", "Ваша модель: {}"],
     MaterialsTexturesHeading = ["Texture assets", "Текстуры библиотеки"],
     MaterialsTextureSelect = [
         "Select a texture in the list to see its picture and the materials that name it.",

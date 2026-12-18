@@ -11160,6 +11160,40 @@ fn a_texture_is_renamed_from_the_textures_tab_and_records_follow() {
 }
 
 #[test]
+fn the_preview_swatch_controls_are_view_state_and_move_no_document() {
+    // U203: Live/Paused, Render once and the preview resolution are the window's own view state;
+    // clicking them traces or defers the swatch and leaves the document's revision alone.
+    let mut harness = Harness::new("frame-material-preview-controls");
+    let _store = library_with_nested_folder(&mut harness);
+    let revision = harness.revision();
+    harness.app.material_window.open();
+    harness.settle();
+    collapse_standard_library(&mut harness);
+    harness.click(material_point(&harness, "Oak"), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.drew(Message::MaterialPreviewLive.text(Lang::En)), "the preview starts live: {:?}", harness.drawn);
+    harness.click(material_point(&harness, Message::MaterialPreviewLive.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(!harness.app.material_window.preview_live(), "Live pauses the preview");
+    assert!(
+        harness.drew(Message::MaterialPreviewPaused.text(Lang::En)),
+        "the button names the paused state: {:?}",
+        harness.drawn
+    );
+    harness.click(
+        material_point(&harness, Message::MaterialPreviewRenderOnce.text(Lang::En)),
+        egui::PointerButton::Primary,
+    );
+    harness.settle();
+    assert!(harness.drew("1024 px"), "the resolution row shows the current size: {:?}", harness.drawn);
+    harness.click(material_point(&harness, "1024 px"), egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(harness.app.material_window.preview_resolution(), 2048, "the resolution cycles to the next size");
+    assert!(harness.drew("2048 px"), "and the button shows it");
+    assert_eq!(harness.revision(), revision, "no preview control moves the document");
+}
+
+#[test]
 fn a_texture_is_created_duplicated_moved_replaced_and_deleted_from_the_textures_tab() {
     // U202: the Textures tab is an asset list over the library's `textures/` folder: a texture is
     // created (imported), duplicated, moved between folders, replaced in place and deleted while

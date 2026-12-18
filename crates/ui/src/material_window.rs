@@ -134,6 +134,8 @@ pub enum Act {
         /// The texture's path relative to its library, `textures/…`.
         path: String,
     },
+    /// Ask the person for a model file (STL or binary glTF) to show on the Model preview shape (U203).
+    PickPreviewModel,
     /// Dismiss the standing upgrade offer, keeping the standard set and writing nothing.
     KeepStandard,
     /// Move or rename a folder path in the workspace library.
@@ -359,6 +361,44 @@ impl PreviewEnvironment {
     }
 }
 
+/// Which preview model the Model shape shows: a built-in one shipped with the program, or a model
+/// file the person chose (U203, ADR 0322). View state only; it never enters the document.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum PreviewModel {
+    /// The built-in handle.
+    #[default]
+    Handle,
+    /// The built-in support bracket.
+    Support,
+    /// The built-in carved overlay.
+    Carving,
+    /// A model file the person chose, by path.
+    User(PathBuf),
+}
+
+impl PreviewModel {
+    /// The built-in models, in the order the picker lists them.
+    pub const BUILTINS: [Self; 3] = [Self::Handle, Self::Support, Self::Carving];
+
+    /// The caption of a built-in model, or `None` for a user model.
+    pub fn builtin_label(&self, lang: Lang) -> Option<&'static str> {
+        match self {
+            Self::Handle => Some(Message::MaterialPreviewModelHandle.text(lang)),
+            Self::Support => Some(Message::MaterialPreviewModelSupport.text(lang)),
+            Self::Carving => Some(Message::MaterialPreviewModelCarving.text(lang)),
+            Self::User(_) => None,
+        }
+    }
+
+    /// The user model's path, when this is one.
+    pub fn user_path(&self) -> Option<&std::path::Path> {
+        match self {
+            Self::User(path) => Some(path.as_path()),
+            _ => None,
+        }
+    }
+}
+
 /// The tree node selected last: view state only, and the scope of the creation actions.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum Node {
@@ -435,6 +475,8 @@ pub struct MaterialWindow {
     shape: PreviewShape,
     /// The preview environment: view state only.
     environment: PreviewEnvironment,
+    /// The preview model the Model shape shows: view state only (U203).
+    model: PreviewModel,
     /// Whether the preview follows the draft live.
     live: bool,
     /// Whether the preview is pinned to the selected asset while another is chosen.
@@ -732,6 +774,33 @@ impl MaterialWindow {
         self.environment
     }
 
+    /// The preview model the Model shape shows: view state only (U203).
+    pub fn preview_model(&self) -> &PreviewModel {
+        &self.model
+    }
+
+    /// The preview picture's resolution in pixels: view state only (U203).
+    pub const fn preview_resolution(&self) -> u32 {
+        self.resolution
+    }
+
+    /// Whether the preview follows the draft live, view state only (U203).
+    pub const fn preview_live(&self) -> bool {
+        self.live
+    }
+
+    /// Whether the preview stays pinned to the asset it showed, view state only (U203).
+    pub const fn preview_pinned(&self) -> bool {
+        self.pinned
+    }
+
+    /// A model file the shell's picker answered: shown on the Model shape from now on (U203).
+    pub fn preview_model_picked(&mut self, path: PathBuf) {
+        self.model = PreviewModel::User(path);
+        self.shape = PreviewShape::Model;
+        self.notice = None;
+    }
+
     /// Takes a single preview-frame request made by the toolbar (U203 reads it).
     pub fn take_render_once(&mut self) -> bool {
         std::mem::take(&mut self.render_once)
@@ -911,7 +980,7 @@ pub fn show(
                     egui::Layout::top_down(egui::Align::LEFT),
                     |ui| {
                         ui.set_width(PREVIEW_WIDTH);
-                        preview_pane(ui, window, library, preview, texture);
+                        preview_pane(ui, window, library, preview, texture, &mut act);
                     },
                 );
             });
@@ -2773,6 +2842,7 @@ fn preview_pane(
     library: &Catalog,
     preview: Option<Preview<'_>>,
     texture: Option<TexturePreview<'_>>,
+    act: &mut Option<Act>,
 ) {
     let lang = crate::language(ui.ctx());
     ui.horizontal(|ui| {
@@ -2840,6 +2910,28 @@ fn preview_pane(
             window.view = PreviewView::default();
         }
     });
+    if window.shape == PreviewShape::Model && window.tab == Tab::Materials {
+        // The Model shape picks a built-in preview model or a model file of the person's own (U203).
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for model in PreviewModel::BUILTINS {
+                let label = model.builtin_label(lang).unwrap_or_default();
+                if ui.selectable_label(window.model == model, label).clicked() {
+                    window.model = model;
+                }
+            }
+            let choose = ui.button(Message::MaterialPreviewModelChoose.text(lang));
+            if crate::icons::hinted(choose, Message::MaterialPreviewModelChooseHint.text(lang), true).clicked() {
+                *act = Some(Act::PickPreviewModel);
+            }
+        });
+        if let Some(path) = window.model.user_path() {
+            let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            let label = Message::MaterialPreviewModelUser.with(lang, [name]);
+            ui.add(egui::Label::new(RichText::new(label).small().color(theme::text_dim(ui))).truncate())
+                .on_hover_text(path.display().to_string());
+        }
+    }
     if window.tab == Tab::Textures {
         texture_preview(ui, window, library, texture, lang);
         return;
@@ -4244,6 +4336,52 @@ mod tests {
         store.write(&Library::new([record]).expect("one record")).expect("the library writes");
         let library = Catalog::open(Some(&store)).expect("the catalog opens");
         (store, library)
+    }
+
+    #[test]
+    fn the_model_shape_picks_a_built_in_model_or_a_file_of_the_persons_own() {
+        // U203: the Model shape lists the built-in preview models and asks the shell for a file;
+        // the choice is view state and never touches the record.
+        let base = Base::matte([0.6, 0.45, 0.25]).expect("a board");
+        let record = Material::of_base(id(1), "Oak", base).expect("a record");
+        let library = Catalog::from(Library::new([record.clone()]).expect("one record"));
+        let context = test_context(Lang::En);
+        let mut window = MaterialWindow::new();
+        window.open();
+        window.select(&record);
+        window.shape = PreviewShape::Model;
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1000.0, 760.0));
+        for _ in 0..2 {
+            let _ = show_frame(&context, &mut window, &library, screen, Vec::new());
+        }
+        let shot = show_frame(&context, &mut window, &library, screen, Vec::new());
+        for label in [
+            Message::MaterialPreviewModelHandle.text(Lang::En),
+            Message::MaterialPreviewModelSupport.text(Lang::En),
+            Message::MaterialPreviewModelCarving.text(Lang::En),
+            Message::MaterialPreviewModelChoose.text(Lang::En),
+        ] {
+            assert!(shot.drew(label), "the model picker draws `{label}`: {:?}", shot.texts);
+        }
+        assert!(
+            click_window_text(&context, &mut window, &library, Message::MaterialPreviewModelSupport.text(Lang::En))
+                .is_none()
+        );
+        assert_eq!(window.preview_model(), &PreviewModel::Support, "a built-in model is chosen in place");
+        assert_eq!(
+            click_window_text(&context, &mut window, &library, Message::MaterialPreviewModelChoose.text(Lang::En)),
+            Some(Act::PickPreviewModel),
+            "choosing a model asks the shell for a file"
+        );
+        window.preview_model_picked(PathBuf::from("/tmp/handle-of-mine.stl"));
+        assert_eq!(window.preview_model(), &PreviewModel::User(PathBuf::from("/tmp/handle-of-mine.stl")));
+        assert_eq!(window.preview_shape(), PreviewShape::Model, "and puts the picker on the Model shape");
+        let shown = show_frame(&context, &mut window, &library, screen, Vec::new());
+        assert!(
+            shown.drew(&Message::MaterialPreviewModelUser.with(Lang::En, ["handle-of-mine.stl".to_owned()])),
+            "the chosen model is named in the preview pane: {:?}",
+            shown.texts
+        );
     }
 
     #[test]
