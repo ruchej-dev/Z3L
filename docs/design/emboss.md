@@ -83,7 +83,7 @@ synthesised in the frequency domain (a radix-2 FFT on the 256 square, SplitMix64
 shaped by a power-law filter with stretch and angle), so the tile repeats seamlessly; pores,
 cracks and knots are wrapped windows on the same tile.
 
-The record's descriptor (`materials::Emboss`, wire schema 10):
+The record's descriptor (`materials::Emboss`, and named workspace procedural maps in library schema 11, U205):
 
 | Field | Meaning | Range |
 |---|---|---|
@@ -114,4 +114,8 @@ The generator is cached per material revision in the frame's `scene::Decors` set
 generation generates one map per record and a newer revision clears it. Built-in presets are the
 table above transcribed into `EmbossSettings` values (with the prototype's seeds, depths and
 roughness pairs); the owner reviews the previews and finishes calibration of those numbers against
-physical samples.
+physical samples. The material window (U205, ADR 0333) shows a readable preset title beside its
+code, a four-tile visual Variation picker in place of the raw seed, a live shaded relief preview,
+a collapsed Generator settings fold for custom rows, and Save as map writes the recipe into the
+workspace library's named procedural maps; the Procedural maps tab lists built-ins and saved maps
+with generated previews and loads one into the draft.

@@ -68,6 +68,10 @@ the same change.
     short one, and both sides of every mode.
 27. A row says one fact once: it does not repeat a value another row shows, it does not repeat the
     section's caption, and it is not drawn empty.
+27a. A form has one label column aligned to one edge; numeric fields right-align; adjacent buttons
+    and label/field pairs show the theme gap; a control that fits one row is drawn in one row.
+27b. No stage sits in a dead gutter: it fills its column; no half-column of empty space is left
+    beside a card or under a preview; every empty area is owned by a preview or a spanning card.
 
 ## I. Forms and buttons
 
@@ -80,7 +84,8 @@ the same change.
 31. A dimension is a typed number with its unit outside; a slider is never the only way to enter an
     exact size.
 32. A button's label is the verb the person says, its icon matches the action, and one surface
-    carries one button per command.
+    carries one button per command. A button never cycles hidden states when visible choices fit;
+    no field is a magic number a maker cannot explain.
 
 ## J. Access, search and context
 
@@ -94,6 +99,9 @@ the same change.
 36. A context menu groups related entries in workflow order, puts destructive entries last, and
     every disabled entry carries the sentence that says why (ADR 0115).
 37. Empty space owns only what applies to empty space; a menu that needs scrolling is a finding.
+    Every `?` help button, icon button and map chip answers a click or hover once: help opens its
+    explanation on click, a picture change refreshes its thumbnail, and a name shows one tooltip,
+    never two. A toggle keeps sibling columns and rows in place; both states are pictured.
 
 ## K. CAD expectations
 
@@ -103,7 +111,8 @@ the same change.
 39. No wizard or modal hides the model to collect parameters; a long form folds or previews in
     place, and the ribbon does not move.
 40. The pre-flight and post-flight audits in `references/audit.md` are answered in the task note
-    with the evidence, and the result was looked at in the worst case, not the fixture's value.
+    with evidence, the visual layout pass is recorded with native-size crops in both themes, every
+    new control was pressed and an escaped failure carries a skill retro line.
 41. A resizable window's content never asks for available width or height as its minimum, and no
     measured column overflows its allocated width in either language: a pointer sweep frame by
     frame keeps the opened rect, and a live run confirms the window does not grow under the mouse

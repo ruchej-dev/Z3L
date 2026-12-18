@@ -15,6 +15,7 @@
 //! skipped by both the scene builder and picking, and a locked node is refused a drag and a
 //! destructive edit by the shell.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 
 use egui::collapsing_header::CollapsingState;
@@ -370,7 +371,10 @@ pub(crate) fn show(
     if !filter.is_empty() && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         *filter = Filter::default();
     }
-    if let Some(target) = view.reveal {
+    let pending =
+        ui.data_mut(|data| data.remove_temp::<Option<Id>>(egui::Id::unique("scene_tree_keyboard_reveal"))).flatten();
+    let reveal = view.reveal.or(pending);
+    if let Some(target) = reveal {
         open_path(ui, project, target);
     }
     let mut actions = Vec::new();
@@ -378,13 +382,15 @@ pub(crate) fn show(
         actions.push(NodeAction::FindInTree);
     }
     let keep = (!filter.is_empty()).then(|| kept_ids(project, flags, filter));
+    let seen = RefCell::new(Vec::new());
     let rows = Rows {
         project,
         active: session.active_product(),
         base: view.base,
         orientation: view.orientation,
         keep,
-        reveal: view.reveal,
+        reveal,
+        seen: &seen,
     };
     for group in Group::ALL {
         let members: Vec<&Node> = rows
@@ -398,6 +404,35 @@ pub(crate) fn show(
             continue;
         }
         show_group(ui, &rows, group, &members, selection, flags, &mut actions);
+    }
+    if !ui.ctx().text_edit_focused() {
+        let mut direction = 0isize;
+        ui.input_mut(|input| {
+            if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+                direction = 1;
+            }
+            if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                direction = -1;
+            }
+        });
+        if direction != 0 {
+            let seen = seen.borrow();
+            if !seen.is_empty() {
+                let current = selection.primary().and_then(|id| seen.iter().position(|seen| *seen == id));
+                let index = match current {
+                    Some(index) => (index as isize + direction).rem_euclid(seen.len() as isize) as usize,
+                    None if direction > 0 => 0,
+                    None => seen.len() - 1,
+                };
+                if let Some(next) = seen.get(index).copied() {
+                    selection.pick(next, Pick::Replace);
+                    ui.data_mut(|data| {
+                        data.insert_temp(egui::Id::unique("scene_tree_keyboard_reveal"), Some(next));
+                    });
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
     }
     actions
 }
@@ -591,6 +626,8 @@ struct Rows<'a> {
     keep: Option<HashSet<Id>>,
     /// The node to scroll into view this frame, after its ancestors were opened (U187).
     reveal: Option<Id>,
+    /// The node rows drawn this frame, in drawing order, for keyboard arrows (U205).
+    seen: &'a RefCell<Vec<Id>>,
 }
 
 impl Rows<'_> {
@@ -669,6 +706,7 @@ fn show_container(
     let state = CollapsingState::load_with_default_open(ui.ctx(), state_id, depth < 2 || rows.filtering());
     let label = container_label(ui, rows.project, container, rows.active);
     let role = role_of(rows, selection, id);
+    rows.seen.borrow_mut().push(id);
     let (_toggle, header, _) =
         state.show_header(ui, |ui| row(ui, RowKey::Node(id), label.0, role, flags, true)).body(|ui| {
             for child in container.children() {
@@ -734,6 +772,7 @@ fn show_leaf(
     let id = node.id();
     let label = RichText::new(format!("{}  [{}]", node.name(), kind.text(crate::language(ui.ctx()))));
     let role = role_of(rows, selection, id);
+    rows.seen.borrow_mut().push(id);
     let response = row(ui, RowKey::Node(id), label, role, flags, true);
     if rows.reveal == Some(id) {
         response.scroll_to_me_animation(Some(Align::Center), egui::style::ScrollAnimation::none());
@@ -766,6 +805,7 @@ fn show_object(
     };
     let label = RichText::new(format!("{}  [{}]", object.name(), kind.text(lang)));
     let role = role_of(rows, selection, id);
+    rows.seen.borrow_mut().push(id);
     let response = row(ui, RowKey::Node(id), label, role, flags, true);
     if rows.reveal == Some(id) {
         response.scroll_to_me_animation(Some(Align::Center), egui::style::ScrollAnimation::none());
@@ -813,6 +853,7 @@ fn show_panel(
 ) {
     let id = panel.id();
     let role = role_of(rows, selection, id);
+    rows.seen.borrow_mut().push(id);
     let response = row(ui, RowKey::Node(id), RichText::new(panel.name()), role, flags, true);
     if rows.reveal == Some(id) {
         response.scroll_to_me_animation(Some(Align::Center), egui::style::ScrollAnimation::none());
@@ -1682,5 +1723,88 @@ mod tests {
         assert!(!texts.iter().any(|text| text.contains("Body")), "nothing is hidden now: {texts:?}");
         assert!(texts.iter().any(|text| text == "0 of 5 nodes"), "an active filter says nothing matched: {texts:?}");
         let _ = path;
+    }
+    fn scene_key_frame(
+        context: &egui::Context,
+        session: &engine::Session,
+        selection: &mut Selection,
+        flags: &mut ViewFlags,
+        filter: &mut Filter,
+        screen: egui::Rect,
+        events: Vec<egui::Event>,
+    ) {
+        let output =
+            context.run_pass(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ctx| {
+                ctx.root_ui(|ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        show(ui, session, selection, flags, filter, TreeView::default());
+                    });
+                });
+            });
+        output.drop_without_applying_deltas();
+    }
+
+    fn scene_arrow(key: egui::Key) -> Vec<egui::Event> {
+        vec![
+            egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    }
+
+    #[test]
+    fn arrow_keys_move_the_selection_through_the_visible_scene_rows() {
+        let session = engine::Session::new(sample_project());
+        let revision = session.project().revision();
+        let context = egui::Context::default();
+        context.all_styles_mut(|style| style.animation_time = 0.0);
+        let mut selection = Selection::default();
+        let mut flags = ViewFlags::default();
+        let mut filter = Filter::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(380.0, 700.0));
+        scene_key_frame(&context, &session, &mut selection, &mut flags, &mut filter, screen, Vec::new());
+        scene_key_frame(
+            &context,
+            &session,
+            &mut selection,
+            &mut flags,
+            &mut filter,
+            screen,
+            scene_arrow(egui::Key::ArrowDown),
+        );
+        let first = selection.primary().expect("ArrowDown selects the first visible row");
+        scene_key_frame(
+            &context,
+            &session,
+            &mut selection,
+            &mut flags,
+            &mut filter,
+            screen,
+            scene_arrow(egui::Key::ArrowDown),
+        );
+        let second = selection.primary().expect("ArrowDown moves to the next row");
+        assert_ne!(first, second, "the second arrow moves the selection");
+        scene_key_frame(
+            &context,
+            &session,
+            &mut selection,
+            &mut flags,
+            &mut filter,
+            screen,
+            scene_arrow(egui::Key::ArrowUp),
+        );
+        assert_eq!(selection.primary(), Some(first), "ArrowUp returns");
+        assert_eq!(session.project().revision(), revision, "moving the selection writes no revision");
     }
 }

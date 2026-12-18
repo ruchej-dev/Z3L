@@ -22,8 +22,8 @@ use crate::id::MaterialId;
 use crate::library::Library;
 use crate::light::Light;
 use crate::material::{
-    Base, Coat, Decor, DecorDirection, DecorProjection, FibreAxis, Material, MaterialError, MaterialKind, Turns,
-    direction_of_turns,
+    Base, Coat, Decor, DecorDirection, DecorProjection, FibreAxis, Material, MaterialError, MaterialKind, NormalMap,
+    Turns, direction_of_turns,
 };
 use crate::roughness::RoughnessPattern;
 use crate::store::LoadError;
@@ -33,8 +33,10 @@ use crate::store::LoadError;
 /// Schema 9 adds the Light asset's own emission controls (`light`: colour or temperature, intensity,
 /// mask, directionality, near fade, two-sided), so a Light record carries no base (Y18, ADR 0319).
 /// Schema 10 adds a Surface record's procedural emboss (`emboss`: a built-in preset or a custom row
-/// of raw generator settings, Y19, ADR 0320).
-pub const LIBRARY_VERSION: u32 = 10;
+/// of raw generator settings, Y19, ADR 0320). Schema 11 gives the normal map its own tile size,
+/// offset, direction and projection (U205) and stores named workspace procedural maps beside the
+/// material records.
+pub const LIBRARY_VERSION: u32 = 11;
 
 /// The roughness a record that names none is: the tracer's matte, not a number invented here.
 const MATTE_ROUGHNESS: f32 = 1.0;
@@ -51,9 +53,22 @@ pub(crate) struct LibraryWire {
     /// The folders the library lists, including folders that hold no record yet (schema 7).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) folders: Vec<String>,
+    /// Named procedural relief maps saved for reuse (schema 11, U205).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) procedural: Vec<ProceduralWire>,
     /// One record per material, in the order a person reads them.
     #[serde(default)]
     pub(crate) materials: Vec<MaterialWire>,
+}
+
+/// One saved procedural map, as the file holds it (schema 11, U205).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProceduralWire {
+    /// The map's name in the gallery.
+    pub(crate) name: String,
+    /// The emboss descriptor it applies.
+    pub(crate) emboss: EmbossWire,
 }
 
 /// One material, as its file holds it.
@@ -366,6 +381,22 @@ pub(crate) struct NormalWire {
     /// How strongly it bends the normal, `0..=2`.
     #[serde(default = "unit_strength")]
     pub(crate) strength: f32,
+    /// How many micrometres of surface one map width spans; absent on schema 10 upgrades, where
+    /// the decor's placement is copied when one exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) width_um: Option<i64>,
+    /// How many micrometres of surface one map height spans.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) height_um: Option<i64>,
+    /// Shift along the surface's own X and Y, in micrometres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) offset_um: Option<[i64; 2]>,
+    /// Projection of the map: `planar` or `box`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) projection: Option<ProjectionWire>,
+    /// The continuous grain direction, `0..360°`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) direction: Option<DecorDirection>,
 }
 
 /// A decor, as its file holds it.
@@ -547,10 +578,11 @@ pub(crate) fn parse_library_text(text: &str, path: &Path) -> Result<Library, Loa
 /// schema-2 layout field for field (ADR 0306, ADR 0314, ADR 0319). Schema 8 replaced the quarter
 /// turns and optional direction with one continuous grain direction `0..360°` (U200). Schema 9 adds
 /// the Light asset's own emission controls and moves a Light record's emission out of its base
-/// (Y18). Schema 10 adds the Surface record's optional emboss (Y19).
+/// (Y18). Schema 10 adds the Surface record's optional emboss (Y19). Schema 11 adds the normal
+/// map's own placement and the named workspace procedural maps (U205).
 /// Schema 1 renamed `covers_um` to `width_um` and is not readable by this build, so it is refused
 /// rather than guessed.
-pub(crate) const UPGRADABLE: &[u32] = &[2, 3, 4, 5, 6, 7, 8, 9];
+pub(crate) const UPGRADABLE: &[u32] = &[2, 3, 4, 5, 6, 7, 8, 9, 10];
 
 /// Whether `version` is an older schema this build can convert into the one it reads.
 pub(crate) fn upgradable(version: u32) -> bool {
@@ -589,16 +621,29 @@ impl LibraryWire {
                 reason: error.to_string(),
             })?);
         }
-        let library = Library::new(records).map_err(|error| LoadError::Record {
+        let mut library = Library::new(records).map_err(|error| LoadError::Record {
             path: path.to_path_buf(),
             material: None,
             reason: error.to_string(),
         })?;
-        library.with_folders(self.folders).map_err(|error| LoadError::Record {
+        library = library.with_folders(self.folders).map_err(|error| LoadError::Record {
             path: path.to_path_buf(),
             material: None,
             reason: error.to_string(),
-        })
+        })?;
+        for map in self.procedural {
+            let emboss = map.emboss.into_emboss().map_err(|error| LoadError::Record {
+                path: path.to_path_buf(),
+                material: None,
+                reason: error.to_string(),
+            })?;
+            library = library.with_procedural(&map.name, emboss).map_err(|error| LoadError::Record {
+                path: path.to_path_buf(),
+                material: None,
+                reason: error.to_string(),
+            })?;
+        }
+        Ok(library)
     }
 }
 
@@ -608,6 +653,11 @@ impl Library {
         LibraryWire {
             version: LIBRARY_VERSION,
             folders: self.folders().to_vec(),
+            procedural: self
+                .procedural()
+                .iter()
+                .map(|map| ProceduralWire { name: map.name().to_owned(), emboss: EmbossWire::of(map.emboss()) })
+                .collect(),
             materials: self.records().map(Material::to_wire).collect(),
         }
     }
@@ -829,6 +879,9 @@ impl LightWire {
 impl BaseWire {
     fn into_base(self) -> Result<Base, MaterialError> {
         let decor = self.decor.map(DecorWire::into_decor).transpose()?;
+        let decor_mapping = decor
+            .as_ref()
+            .map(|decor| (decor.width(), decor.height(), decor.offset(), decor.direction(), decor.projection()));
         let base =
             Base::new(self.colour, decor, self.roughness, self.metallic, self.ior, self.transmission, self.absorption)?
                 .with_specular(self.specular)?
@@ -836,7 +889,27 @@ impl BaseWire {
                 .with_sheen(self.sheen, self.sheen_roughness, self.sheen_tint)?
                 .with_bump(self.bump)?;
         let base = match self.normal {
-            Some(normal) => base.with_normal_map(normal.picture, normal.strength)?,
+            Some(normal) => {
+                let (default_width, default_height, default_offset, default_direction, default_projection) =
+                    decor_mapping.unwrap_or((
+                        Length::from_micrometres(600_000),
+                        Length::from_micrometres(600_000),
+                        [Length::ZERO; 2],
+                        DecorDirection::AlongLength,
+                        DecorProjection::Planar,
+                    ));
+                let width = normal.width_um.map(Length::from_micrometres).unwrap_or(default_width);
+                let height = normal.height_um.map(Length::from_micrometres).unwrap_or(default_height);
+                let offset = normal
+                    .offset_um
+                    .map(|[x, y]| [Length::from_micrometres(x), Length::from_micrometres(y)])
+                    .unwrap_or(default_offset);
+                let direction = normal.direction.unwrap_or(default_direction);
+                let projection = normal.projection.map(DecorProjection::from).unwrap_or(default_projection);
+                let mapped =
+                    NormalMap::mapped(normal.picture, normal.strength, width, height, offset, direction, projection)?;
+                base.with_normal(mapped)
+            }
             None => base,
         };
         match self.roughness_noise {
@@ -865,9 +938,15 @@ impl BaseWire {
             sheen_roughness: base.sheen_roughness(),
             sheen_tint: base.sheen_tint(),
             bump: base.bump(),
-            normal: base
-                .normal_map()
-                .map(|normal| NormalWire { picture: normal.picture().to_owned(), strength: normal.strength() }),
+            normal: base.normal_map().map(|normal| NormalWire {
+                picture: normal.picture().to_owned(),
+                strength: normal.strength(),
+                width_um: Some(normal.width().micrometres()),
+                height_um: Some(normal.height().micrometres()),
+                offset_um: Some([normal.offset()[0].micrometres(), normal.offset()[1].micrometres()]),
+                projection: Some(ProjectionWire::from(normal.projection())),
+                direction: Some(normal.direction()),
+            }),
             roughness_noise: base.roughness_noise().map(|noise| RoughnessNoiseWire {
                 pattern: noise.pattern().into(),
                 strength: noise.strength(),
@@ -1225,5 +1304,65 @@ mod tests {
             serde_json::json!({ "id": 1, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3], "roughness": 2.0 } });
         let error = record_from_value(bad).expect_err("a roughness past one is refused");
         assert!(error.to_string().contains("base roughness") && error.to_string().contains("2"), "{error}");
+    }
+    #[test]
+    fn schema_ten_normal_maps_inherit_the_decor_placement_and_schema_eleven_round_trips() {
+        let old = r#"{
+            "version": 10,
+            "materials": [{
+                "id": 1, "name": "Oak",
+                "base": {
+                    "colour": [0.5, 0.4, 0.3],
+                    "decor": {
+                        "picture": "textures/oak.png",
+                        "width_um": 300000, "height_um": 200000,
+                        "offset_um": [1000, 2000],
+                        "projection": "box",
+                        "direction": { "angle": 45000 },
+                        "fibre": "height"
+                    },
+                    "normal": { "picture": "textures/oak-n.png", "strength": 0.8 }
+                }
+            }]
+        }"#;
+        let upgraded = parse_library_for_upgrade(old, Path::new("library.json")).expect("schema 10 upgrades");
+        let normal = upgraded
+            .get(MaterialId::new(1).expect("an id"))
+            .and_then(|record| record.base())
+            .and_then(Base::normal_map)
+            .expect("the normal map survives");
+        assert_eq!(normal.width(), Length::from_micrometres(300_000), "the decor tile is copied");
+        assert_eq!(normal.height(), Length::from_micrometres(200_000));
+        assert_eq!(normal.offset(), [Length::from_micrometres(1000), Length::from_micrometres(2000)]);
+        assert_eq!(normal.direction(), DecorDirection::Angle(Degrees::from_millidegrees(45_000)));
+        assert_eq!(normal.projection(), DecorProjection::Box);
+        let text = serde_json::to_string(&upgraded.to_wire()).expect("serialise");
+        assert!(text.contains("\"version\":11"), "written in the current schema: {text}");
+        assert!(text.contains("\"width_um\":300000"), "the normal map now carries its own mapping: {text}");
+        let read = parse_library_text(&text, Path::new("library.json")).expect("the current schema reads");
+        assert_eq!(
+            read.get(MaterialId::new(1).expect("an id")),
+            upgraded.get(MaterialId::new(1).expect("an id")),
+            "the mapped normal map round-trips"
+        );
+    }
+
+    #[test]
+    fn saved_procedural_maps_round_trip_in_the_library_wire() {
+        let library = Library::new(std::iter::empty::<Material>())
+            .expect("an empty library")
+            .with_procedural("Shop relief", Emboss::preset(EmbossPreset::St28).expect("a preset"))
+            .expect("a saved map");
+        let text = serde_json::to_string(&library.to_wire()).expect("serialise");
+        assert!(text.contains("\"name\":\"Shop relief\""), "{text}");
+        assert!(text.contains("\"kind\":\"st28\""), "{text}");
+        let read = parse_library_text(&text, Path::new("library.json")).expect("the library reads");
+        assert_eq!(
+            read.procedural_named("Shop relief").map(|emboss| emboss.kind().preset()),
+            Some(Some(EmbossPreset::St28)),
+            "the saved procedural map comes back"
+        );
+        let without = read.without_procedural("Shop relief");
+        assert!(without.procedural().is_empty(), "delete removes it");
     }
 }

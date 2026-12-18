@@ -2576,7 +2576,10 @@ fn the_material_window_is_painted_offscreen() {
     let oak = materials::Base::new([0.62, 0.42, 0.22], Some(decor), 0.6, 0.0, 1.5, 0.0, [0.0; 3]).expect("a board");
     let coat = materials::Coat::glossed(85.0).expect("a lacquer");
     let records = [
-        materials::Material::of_base(material(1), "Oak, natural", oak).expect("a record"),
+        materials::Material::of_base(material(1), "Oak, natural", oak)
+            .expect("a record")
+            .with_emboss(Some(materials::Emboss::preset(materials::EmbossPreset::St10).expect("a preset")))
+            .expect("an embossed record"),
         materials::Material::new(material(2), "Lacquer 85", None, Some(coat)).expect("a record"),
     ];
     let library = materials::Library::new(records).expect("two records");
@@ -2608,6 +2611,50 @@ fn the_material_window_is_painted_offscreen() {
     let picture = Picture { width: size[0], height: size[1], rgba };
     assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
     println!("the material window is in {}", path.display());
+
+    // The Emboss card: scroll the centre field column down to its fields and relief preview.
+    for _ in 0..24 {
+        let events = vec![
+            egui::Event::PointerMoved(egui::pos2(520.0, 600.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -120.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            },
+        ];
+        app_frame(&mut app, &ctx, &render_state, screen, events).drop_without_applying_deltas();
+    }
+    let jobs = settle(&mut app, &ctx, &render_state, screen);
+    let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the emboss frame paints");
+    let path = directory.join("material-emboss.png");
+    testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+    println!("the emboss card is in {}", path.display());
+
+    // The Procedural tab: built-in relief maps with their generated previews (U205).
+    let procedural = app_control(
+        &mut app,
+        &ctx,
+        &render_state,
+        screen,
+        egui::accesskit::Role::Button,
+        ui::Message::MaterialsTabProcedural.text(ui::Lang::En),
+    )
+    .expect("the window publishes the Procedural tab");
+    for events in [
+        vec![egui::Event::PointerMoved(procedural)],
+        vec![pointer(procedural, true)],
+        vec![pointer(procedural, false)],
+        Vec::new(),
+    ] {
+        app_frame(&mut app, &ctx, &render_state, screen, events).drop_without_applying_deltas();
+    }
+    let jobs = settle(&mut app, &ctx, &render_state, screen);
+    let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the procedural frame paints");
+    let path = directory.join("material-procedural.png");
+    testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+    println!("the procedural tab is in {}", path.display());
 
     // The Textures tab: every texture card draws its own picture (U204).
     let textures = app_control(

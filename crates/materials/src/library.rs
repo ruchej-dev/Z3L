@@ -7,8 +7,9 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use crate::emboss::Emboss;
 use crate::id::MaterialId;
-use crate::material::{Base, Coat, ComposeError, MAX_GROUP_CHARS, Material, MaterialError};
+use crate::material::{Base, Coat, ComposeError, MAX_GROUP_CHARS, MAX_NAME_CHARS, Material, MaterialError};
 
 /// One base group and its optional coat, both read from one library (O18).
 ///
@@ -44,6 +45,28 @@ impl<'a> Composition<'a> {
 pub struct Library {
     records: BTreeMap<MaterialId, Material>,
     folders: Vec<String>,
+    procedural: Vec<ProceduralMap>,
+}
+
+/// One named procedural relief map a workshop saved for reuse (U205). The map is a recipe with the
+/// descriptor fields a material's emboss carries; applying it copies the recipe into the material's
+/// draft, so a material stays self-contained when the library is copied or a map is later renamed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProceduralMap {
+    name: String,
+    emboss: Emboss,
+}
+
+impl ProceduralMap {
+    /// The name a person reads in the procedural maps gallery.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The validated descriptor the map stands for.
+    pub const fn emboss(&self) -> &Emboss {
+        &self.emboss
+    }
 }
 
 /// Checks one folder path: at most [`MAX_GROUP_CHARS`] characters, non-blank segments separated by
@@ -83,7 +106,7 @@ impl Library {
         }
         folders.sort();
         folders.dedup();
-        Ok(Self { records, folders })
+        Ok(Self { records, folders, procedural: Vec::new() })
     }
 
     /// The folders this library lists, sorted, each a path of `/`-separated names.
@@ -118,7 +141,43 @@ impl Library {
     /// A library assembled from an already validated map: the catalog merges several libraries and
     /// lets a material name repeat across them, so only the ids are unique here.
     pub(crate) fn from_map(records: BTreeMap<MaterialId, Material>) -> Self {
-        Self { records, folders: Vec::new() }
+        Self { records, folders: Vec::new(), procedural: Vec::new() }
+    }
+
+    /// The procedural relief maps this library saved, sorted by name.
+    pub fn procedural(&self) -> &[ProceduralMap] {
+        &self.procedural
+    }
+
+    /// The saved procedural map named `name`, if this library holds one.
+    pub fn procedural_named(&self, name: &str) -> Option<&Emboss> {
+        self.procedural.iter().find(|map| map.name == name.trim()).map(ProceduralMap::emboss)
+    }
+
+    /// The library with one named procedural map added or replaced (U205).
+    pub fn with_procedural(mut self, name: &str, emboss: Emboss) -> Result<Self, MaterialError> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(MaterialError::NameEmpty);
+        }
+        if trimmed.chars().count() > MAX_NAME_CHARS {
+            return Err(MaterialError::NameTooLong { name: trimmed.to_owned() });
+        }
+        emboss.validated()?;
+        if let Some(existing) = self.procedural.iter_mut().find(|map| map.name == trimmed) {
+            existing.emboss = emboss;
+        } else {
+            self.procedural.push(ProceduralMap { name: trimmed.to_owned(), emboss });
+            self.procedural.sort_by_key(|map| map.name.to_lowercase());
+        }
+        Ok(self)
+    }
+
+    /// The library without the saved procedural map named `name`.
+    pub fn without_procedural(mut self, name: &str) -> Self {
+        let trimmed = name.trim();
+        self.procedural.retain(|map| map.name != trimmed);
+        self
     }
 
     /// The record `id` names, or `None` when this library holds no such material.

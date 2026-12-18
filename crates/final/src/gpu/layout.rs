@@ -372,9 +372,12 @@ pub(crate) fn faces(bvh: &Bvh, emitter_slots: &[u32]) -> Result<Vec<GpuFace>, Fi
             a,
             b,
             c,
-            normal_a: [face.normals[0][0], face.normals[0][1], face.normals[0][2], 0.0],
-            normal_b: [face.normals[1][0], face.normals[1][1], face.normals[1][2], 0.0],
-            normal_c: [face.normals[2][0], face.normals[2][1], face.normals[2][2], 0.0],
+            // The normals' spare `w` channels carry the U of the three corners of the normal
+            // map's own coordinate; its V values ride in `emitter.zw` and `emboss_uv_b.z`, so the
+            // face keeps its 320 bytes (U205).
+            normal_a: [face.normals[0][0], face.normals[0][1], face.normals[0][2], face.normal_uv[0][0]],
+            normal_b: [face.normals[1][0], face.normals[1][1], face.normals[1][2], face.normal_uv[1][0]],
+            normal_c: [face.normals[2][0], face.normals[2][1], face.normals[2][2], face.normal_uv[2][0]],
             // The coat rides in the three channels a face had spare — `colour.w`, `tint.w` and
             // `uv_b.z` — so a face keeps its 144 bytes and its place in one memory sector
             // (`docs/performance.md` §2, ADR 0243).
@@ -414,11 +417,11 @@ pub(crate) fn faces(bvh: &Bvh, emitter_slots: &[u32]) -> Result<Vec<GpuFace>, Fi
             emitter: [
                 face.emission_mask.map_or(0, |mask| mask.saturating_add(1)),
                 emitter_slots.get(index).copied().unwrap_or(0),
-                0,
-                0,
+                face.normal_uv[0][1].to_bits(),
+                face.normal_uv[1][1].to_bits(),
             ],
             emboss_uv_a: [face.emboss_uv[0][0], face.emboss_uv[0][1], face.emboss_uv[1][0], face.emboss_uv[1][1]],
-            emboss_uv_b: [face.emboss_uv[2][0], face.emboss_uv[2][1], 0.0, 0.0],
+            emboss_uv_b: [face.emboss_uv[2][0], face.emboss_uv[2][1], face.normal_uv[2][1], 0.0],
         });
     }
     Ok(faces)
@@ -982,5 +985,19 @@ mod tests {
         // through it; the guard here stays for a future caller that builds a uniform from raw numbers.
         camera.roll_to(f64::NAN);
         assert!(camera.right().is_finite() && camera.forward().is_finite(), "the camera keeps a usable basis");
+    }
+    #[test]
+    fn a_normal_map_coordinate_rides_in_the_spare_channels_of_the_320_byte_face() {
+        let mut faced = face(DVec3::ZERO, DVec3::new(10.0, 0.0, 0.0), DVec3::new(0.0, 10.0, 0.0), [0.5; 3]);
+        faced.normal_uv = [[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]];
+        let tree = bvh(vec![faced]);
+        let flat = faces(&tree, &emitters(&tree).expect("slots").slots).expect("a flat face list");
+        assert_eq!(std::mem::size_of::<GpuFace>(), 320, "the face stays 320 bytes");
+        assert_eq!(flat[0].normal_a[3], 0.1, "first corner U in the normal's spare channel");
+        assert_eq!(flat[0].normal_b[3], 0.3);
+        assert_eq!(flat[0].normal_c[3], 0.5);
+        assert_eq!(f32::from_bits(flat[0].emitter[2]), 0.2, "first corner V in the emitter's spare word");
+        assert_eq!(f32::from_bits(flat[0].emitter[3]), 0.4);
+        assert_eq!(flat[0].emboss_uv_b[2], 0.6, "third corner V beside the emboss coordinate");
     }
 }

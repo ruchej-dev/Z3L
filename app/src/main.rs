@@ -762,6 +762,15 @@ impl App {
             Some(ui::material_window::Act::Duplicate(material)) => self.duplicate_material(material),
             Some(ui::material_window::Act::ResetStandard(material)) => self.reset_standard_material(material),
             Some(ui::material_window::Act::UpgradeLibrary) => self.upgrade_library(ctx),
+            Some(ui::material_window::Act::SaveProceduralMap { name, emboss }) => {
+                self.save_procedural_map(&name, &emboss);
+            }
+            Some(ui::material_window::Act::DeleteProceduralMap { name }) => {
+                self.delete_procedural_map(&name);
+            }
+            Some(ui::material_window::Act::MoveMaterial { id, folder }) => {
+                self.move_material(id, &folder);
+            }
             Some(ui::material_window::Act::RenameFolder { library, from, to }) => {
                 self.rename_material_folder(library, &from, &to);
             }
@@ -794,6 +803,9 @@ impl App {
             spec.shape = self.material_window.preview_shape();
             spec.environment = self.material_window.preview_environment();
             spec.model = self.material_window.preview_model().clone();
+            spec.samples = self.material_window.preview_samples();
+            spec.exposure = self.material_window.preview_exposure();
+            spec.model_turn = self.material_window.preview_model_turn();
             self.material_preview_3d.request(
                 ctx,
                 self.render_state.as_ref(),
@@ -813,7 +825,13 @@ impl App {
             Normal,
             Mask,
         }
-        for record in library.records() {
+        let draft = self.material_window.draft();
+        let mut records: Vec<&materials::Material> = Vec::new();
+        if let Some(draft) = draft.as_ref() {
+            records.push(draft);
+        }
+        records.extend(library.records());
+        for record in records {
             // The decor and normal-map pictures of a Surface and the emission mask of a Light.
             let mut wanted: Vec<(String, Wanted)> = Vec::new();
             if let Some(base) = record.base() {
@@ -1051,10 +1069,12 @@ impl App {
             document.set_materials(Arc::clone(&catalog));
         }
         // A library revision may have replaced a picture or moved a path: decode the selected
-        // texture and the gallery thumbnails again on the next frame (U202, U204).
+        // texture and the gallery thumbnails again on the next frame (U202, U204, U205).
         self.texture_preview = None;
         self.texture_thumbnails.clear();
+        self.material_thumbnails.clear();
         self.material_window.clear_texture_thumbnails();
+        self.material_window.clear_material_thumbnails();
         Some(catalog)
     }
 
@@ -1395,6 +1415,38 @@ impl App {
     }
 
     /// Renames or moves one workspace texture file and rewrites records that name it.
+    /// Saves a named procedural relief map through the shared workshop layer (U205).
+    fn save_procedural_map(&mut self, name: &str, emboss: &materials::Emboss) {
+        let workshop = self.material_workshop();
+        let outcome = workshop.save_procedural_map(name, emboss, false);
+        if let Some(outcome) = self.material_outcome(outcome) {
+            self.material_window.procedural_saved(name);
+            self.material_window.informed(outcome.sentence);
+        }
+    }
+
+    /// Deletes a workspace procedural relief map through the shared workshop layer (U205).
+    fn delete_procedural_map(&mut self, name: &str) {
+        let workshop = self.material_workshop();
+        let outcome = workshop.delete_procedural_map(name, false);
+        if let Some(outcome) = self.material_outcome(outcome) {
+            self.material_window.procedural_removed(name);
+            self.material_window.informed(outcome.sentence);
+        }
+    }
+
+    /// Moves one workspace record into a folder with the shared validated edit (U205).
+    fn move_material(&mut self, id: materials::MaterialId, folder: &str) {
+        let edit = materials::MaterialEdit { group: Some(folder.to_owned()), ..materials::MaterialEdit::default() };
+        let request = materials::MaterialRequest::Edit { id: id.get(), edit, dry_run: false };
+        let workshop = self.material_workshop();
+        let outcome = workshop.execute(&request);
+        if let Some(outcome) = self.material_outcome(outcome) {
+            self.material_window.material_moved(id, folder);
+            self.material_window.informed(outcome.sentence);
+        }
+    }
+
     fn rename_material_texture(&mut self, from: &str, name: &str) {
         let lang = self.settings.appearance.language.lang();
         let workshop = self.material_workshop();

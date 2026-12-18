@@ -67,7 +67,7 @@ pub use emboss::{
     MAX_SCALE, MIN_SCALE, REFERENCE_TILE_MM,
 };
 pub use id::MaterialId;
-pub use library::{Composition, Library};
+pub use library::{Composition, Library, ProceduralMap};
 pub use light::{
     DEFAULT_INTENSITY, Light, LightColour, MAX_BEAM_EXPONENT, MAX_NEAR_FADE, MAX_TEMPERATURE, MIN_TEMPERATURE,
     beam_exponent, kelvin_rgb,

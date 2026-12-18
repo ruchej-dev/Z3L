@@ -913,6 +913,14 @@ impl Drawable {
         }
     }
 
+    /// The coordinate a normal map reads at `local`, from its own placement (U205).
+    pub fn normal_uv3(&self, local: DVec3, normal: DVec3) -> [f32; 2] {
+        match self.normal_map.as_ref() {
+            Some(map) => map.uv3(local, normal),
+            None => [0.0, 0.0],
+        }
+    }
+
     /// The coordinate an emission mask reads at `local`: the decor's own when the surface is faced
     /// with one, else the planar projection of the surface's own frame in one-metre tiles (Y18).
     pub fn mask_uv3(&self, local: DVec3, normal: DVec3) -> [f32; 2] {

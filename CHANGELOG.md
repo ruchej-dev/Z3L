@@ -22,6 +22,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- The render materials window gains a Procedural maps tab that manages the sixteen built-in relief structures and named workspace maps with generated previews, Use on material and Delete, and the Emboss card replaces its seed number with a four-tile Variation picker and a Save as map recipe that is stored with a backup; a materials library written before schema 11 no longer opens directly: Upgrade library (or `z3l materials --upgrade`) converts it explicitly, copying a decor's placement onto its normal map, and keeps the old `library.json` as a backup (U205, ADR 0333).
+
+- A normal map has its own placement like V-Ray's per-map UVW transform — tile width and height, offset X and Y, grain angle and projection — so it renders without a decor and no longer inherits the decor's tiling; the material window also gives the preview an exposure control (0.25–4.0×), 4/12/32 sample buttons, three direct 512/1024/2048 px resolution buttons, closer wheel zoom and the owner's Pozitano facade as the default reference model, turned so its carved face meets the camera and key light (U205, ADR 0333).
+
 - The assistant and the command line can now do every render-material act the window can: create Surface and Light assets with an immutable type, edit every rendered channel including emboss presets or custom rows and Light colour, temperature, mask, directionality, near fade and two-sided controls, manage textures, folders, external libraries and library packages, trace a material preview and read every channel back through the query — all through one shared, validated, backed-up layer that never writes the library files directly (J34, ADR 0323).
 
 - The material window's inspector follows the asset type: a Light shows its own emission controls — temperature mode (kelvin) or colour, intensity, directionality, near fade start and end, a two-sided switch and an emission mask picture — and no Surface card; a Surface gains an Emboss card that switches the procedural relief on or off, picks a built-in pattern or a custom row, and edits depth, tile size, grain angle, seed, ridge roughness, valley contrast and the generator's own settings (U201, ADR 0332).
@@ -230,6 +234,8 @@ already says what happened; history before this file is `git log --oneline`.
   name opens; confirming writes one undo entry and Escape cancels without a write (U147).
 
 ### Changed
+
+- The material window's centre is a fixed settings column beside live channel preview tiles for Base, Decor, Normal map, Coat and Roughness variation, with Emboss across the width and its relief preview on the right; a folder picker replaces the free-text Folder field, every colour row gains a colour well, labels share one left-aligned column while numbers right-align, adjacent buttons have a gap, toggles keep their rows in place, the redundant type/id/library line is gone, `?` opens on click, textures are filtered by All/Base/Normal maps/Masks/Unused, and the material and scene trees move with arrow keys while workspace materials drag onto folders with a backup (U205, ADR 0333).
 
 - After a finished render the Denoise switch and its new strength (the share of the filtered picture blended into the samples, 100 % by default) rebuild the shown picture and the next Save from the kept pair without tracing a sample again, and `z3l render --denoise-strength` names the same share in percent on the command line (Y23).
 
@@ -691,6 +697,8 @@ already says what happened; history before this file is `git log --oneline`.
   record's numbers stay (O2, ADR 0259).
 
 ### Fixed
+
+- The material window's map-slot picture and thumbnail now follow the draft's chosen picture instead of the last saved record, a truncated picture name shows one tooltip rather than two, and the `?` help buttons answer a click instead of doing nothing (U205).
 
 - The Textures tab now draws every texture picture as a card thumbnail and as the selected preview instead of showing names alone (U204).
 

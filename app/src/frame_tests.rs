@@ -11241,11 +11241,14 @@ fn the_preview_swatch_controls_are_view_state_and_move_no_document() {
         egui::PointerButton::Primary,
     );
     harness.settle();
-    assert!(harness.drew("1024 px"), "the resolution row shows the current size: {:?}", harness.drawn);
-    harness.click(material_point(&harness, "1024 px"), egui::PointerButton::Primary);
+    assert!(harness.drew("512 px") && harness.drew("1024 px") && harness.drew("2048 px"), "three visible resolutions");
+    harness.click(material_point(&harness, "2048 px"), egui::PointerButton::Primary);
     harness.settle();
-    assert_eq!(harness.app.material_window.preview_resolution(), 2048, "the resolution cycles to the next size");
-    assert!(harness.drew("2048 px"), "and the button shows it");
+    assert_eq!(harness.app.material_window.preview_resolution(), 2048, "the clicked resolution is chosen directly");
+    harness.click(material_control(&harness, "4"), egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(harness.app.material_window.preview_samples(), 4, "the sample count is chosen directly");
+    assert_eq!(harness.app.material_window.preview_model(), &ui::material_window::PreviewModel::Pozitano);
     assert_eq!(harness.revision(), revision, "no preview control moves the document");
 }
 
@@ -11633,6 +11636,50 @@ fn a_schema_five_workshop_library_offers_its_upgrade_when_the_window_opens() {
 }
 
 #[test]
+fn the_material_window_saves_deletes_a_procedural_map_and_moves_a_record_with_backups() {
+    let mut harness = Harness::new("frame-materials-procedural-save");
+    let store = library_with_nested_folder(&mut harness);
+    let revision = harness.revision();
+    let emboss = materials::Emboss::preset(materials::EmbossPreset::St10).expect("a preset");
+    harness.app.save_procedural_map("Shop relief", &emboss);
+    let library = store.read().expect("the library reads");
+    assert_eq!(
+        library.procedural_named("Shop relief").map(|saved| saved.kind().preset()),
+        Some(Some(materials::EmbossPreset::St10)),
+        "the saved relief lands in the workspace library"
+    );
+    assert!(store.library_path().with_file_name("library.json.bak").is_file(), "the old library is backed up");
+    assert!(
+        harness.app.tabs.active().session.materials().procedural_named("Shop relief").is_some(),
+        "the catalog snapshot carries the saved map"
+    );
+    assert_eq!(harness.revision(), revision, "saving a library map moves no document revision");
+    let stronger = materials::Emboss::preset(materials::EmbossPreset::St28).expect("a preset");
+    harness.app.save_procedural_map("Shop relief", &stronger);
+    assert_eq!(
+        store
+            .read()
+            .expect("the library reads")
+            .procedural_named("Shop relief")
+            .and_then(|saved| saved.kind().preset()),
+        Some(materials::EmbossPreset::St28),
+        "saving the same name replaces it"
+    );
+    harness.app.delete_procedural_map("Shop relief");
+    let library = store.read().expect("the library reads");
+    assert!(library.procedural_named("Shop relief").is_none(), "Delete removes the workspace map");
+    assert_eq!(library.len(), 2, "the materials stay untouched");
+    harness.app.move_material(materials::MaterialId::new(1).expect("id"), "Archived");
+    let library = store.read().expect("the library reads");
+    assert_eq!(
+        library.get(materials::MaterialId::new(1).expect("id")).and_then(materials::Material::group),
+        Some("Archived"),
+        "a move files the record in its new folder"
+    );
+    assert!(store.library_path().with_file_name("library.json.bak").is_file(), "the move keeps a backup");
+}
+
+#[test]
 fn the_material_window_upgrades_an_older_library_from_its_button() {
     // U181 and X163: the button rewrites the workshop's library in the current schema with the
     // record preserved and the old bytes kept as the named backup; the records reach the frame and
@@ -11727,6 +11774,11 @@ fn a_picture_chosen_for_a_record_lands_in_the_textures_folder_and_is_named_relat
     write_scan(&scan, [0x6d, 0x4b, 0x2a, 0xff]);
     harness.app.take_material_picture(scan);
     harness.settle();
+    let draft_id = harness.app.material_window.editing().expect("a draft is open");
+    assert!(
+        harness.app.material_thumbnails.contains_key(&(draft_id.get(), "textures/oak.png".to_owned())),
+        "the draft's new picture is decoded for the map slot thumbnail before Save"
+    );
     assert!(store.read().expect("the library reads").is_empty(), "a chosen picture is a draft until Save");
     harness.click(material_point(&harness, Message::MaterialSave.text(Lang::En)), egui::PointerButton::Primary);
     harness.settle();

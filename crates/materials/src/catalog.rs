@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::id::MaterialId;
-use crate::library::{Composition, Library};
+use crate::library::{Composition, Library, ProceduralMap};
 use crate::material::{Base, ComposeError, Material};
 use crate::picture::Picture;
 use crate::standard;
@@ -487,6 +487,16 @@ impl Catalog {
     }
 
     /// The workspace's own library, without the standard or external sources.
+    /// The workspace's saved procedural relief maps (U205).
+    pub fn procedural(&self) -> &[ProceduralMap] {
+        self.workspace_library().map_or(&[], Library::procedural)
+    }
+
+    /// One saved workspace procedural map by name, if present (U205).
+    pub fn procedural_named(&self, name: &str) -> Option<&crate::Emboss> {
+        self.workspace_library().and_then(|library| library.procedural_named(name))
+    }
+
     pub fn workspace_library(&self) -> Option<&Library> {
         self.sources.iter().find(|source| source.info.kind == LibraryKind::Workspace).map(|source| &source.library)
     }

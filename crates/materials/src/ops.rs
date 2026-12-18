@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use crate::catalog::{Catalog, Connection, LibraryInfo, LibraryKind, next_connection_base};
 use crate::edit::MaterialEdit;
+use crate::emboss::Emboss;
 use crate::id::MaterialId;
 use crate::library::Library;
 use crate::light::Light;
@@ -1566,6 +1567,47 @@ impl Workshop {
         self.persist(store, library.clone(), dry_run, "save_library", sentence, body, None)
     }
 
+    /// Saves one named procedural relief map into the workspace library (U205), replacing a map of
+    /// the same name and keeping the previous library bytes as a backup.
+    pub fn save_procedural_map(&self, name: &str, emboss: &Emboss, dry_run: bool) -> Result<Outcome, OpError> {
+        let store = self.require_store()?;
+        let catalog = self.catalog()?;
+        let workspace = catalog.workspace_library().cloned().unwrap_or_default();
+        let next = workspace
+            .with_procedural(name, emboss.clone())
+            .map_err(|error| OpError::Library { path: store.library_path(), error })?;
+        let body = json!({ "name": name.trim(), "maps": next.procedural().iter().map(|map| map.name().to_owned()).collect::<Vec<_>>() });
+        let sentence = format!(
+            "{} procedural map `{}` in {}",
+            if dry_run { "dry run: would save" } else { "saved" },
+            name.trim(),
+            store.library_path().display()
+        );
+        self.persist(store, next, dry_run, "procedural_save", sentence, body, None)
+    }
+
+    /// Removes one named procedural relief map from the workspace library (U205).
+    pub fn delete_procedural_map(&self, name: &str, dry_run: bool) -> Result<Outcome, OpError> {
+        let store = self.require_store()?;
+        let catalog = self.catalog()?;
+        let workspace = catalog.workspace_library().cloned().unwrap_or_default();
+        if workspace.procedural_named(name).is_none() {
+            return Err(OpError::refused(format!(
+                "the workspace library has no procedural map named `{}`; nothing was written",
+                name.trim()
+            )));
+        }
+        let next = workspace.without_procedural(name);
+        let body = json!({ "name": name.trim(), "removed": name.trim() });
+        let sentence = format!(
+            "{} procedural map `{}` from {}",
+            if dry_run { "dry run: would remove" } else { "removed" },
+            name.trim(),
+            store.library_path().display()
+        );
+        self.persist(store, next, dry_run, "procedural_delete", sentence, body, None)
+    }
+
     /// Saves one already built record from the material window's draft (J34).
     ///
     /// The window builds the record from its fields and hands it here; this layer performs the same
@@ -1845,7 +1887,11 @@ mod tests {
                 colour: Some([0.55, 0.38, 0.20]),
                 roughness: Some(0.6),
                 specular: Some(0.4),
-                normal: Some(NormalEdit { picture: Some("textures/n.png".to_owned()), strength: Some(0.5) }),
+                normal: Some(NormalEdit {
+                    picture: Some("textures/n.png".to_owned()),
+                    strength: Some(0.5),
+                    ..NormalEdit::default()
+                }),
                 ..MaterialEdit::default()
             },
             dry_run: false,
@@ -1864,7 +1910,11 @@ mod tests {
                     colour: Some([0.55, 0.38, 0.20]),
                     roughness: Some(0.6),
                     specular: Some(0.4),
-                    normal: Some(NormalEdit { picture: Some("textures/n.png".to_owned()), strength: Some(0.5) }),
+                    normal: Some(NormalEdit {
+                        picture: Some("textures/n.png".to_owned()),
+                        strength: Some(0.5),
+                        ..NormalEdit::default()
+                    }),
                     emboss: Some(EmbossEdit { preset: Some(EmbossPreset::St10), ..EmbossEdit::default() }),
                     ..MaterialEdit::default()
                 },
