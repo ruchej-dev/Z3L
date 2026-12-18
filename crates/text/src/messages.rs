@@ -1198,6 +1198,15 @@ messages! {
         "Turn Denoise on to set its strength",
         "Включите шумоподавление, чтобы задать силу"
     ],
+    RenderNeural = ["Learned denoise", "Нейрофильтр"],
+    RenderNeuralHint = [
+        "Refine the filtered picture with the learned network",
+        "Уточняет отфильтрованное изображение обученной сетью"
+    ],
+    RenderNeuralOff = [
+        "Turn Denoise on to use the learned filter",
+        "Включите шумоподавление, чтобы использовать обученный фильтр"
+    ],
     RenderPreviewFit = ["Fit", "Вписать"],
     RenderPreviewFitHint = ["Fit the whole picture in the room", "Вписать всё изображение в область"],
     RenderPreviewActual = ["1:1", "1:1"],

@@ -268,14 +268,7 @@ fn the_entry_point_hands_back_the_image_and_the_save_writes_it() {
     // A render of a tracer that was never prepared is a sentence, not an empty picture.
     let unprepared = Progress::new(request.samples());
     let refusal = tracer
-        .render(
-            &device,
-            &queue,
-            camera,
-            &frame.lighting,
-            request,
-            Watch { progress: &unprepared, snapshots: &Snapshots::new() },
-        )
+        .render(&device, &queue, camera, &frame.lighting, request, Watch::new(&unprepared, &Snapshots::new()))
         .expect_err("nothing was uploaded");
     assert!(matches!(refusal, FinalError::Device { .. }), "{refusal}");
 
@@ -444,7 +437,7 @@ fn trace_linear(
     let progress = Progress::new(request.samples());
     let snapshots = Snapshots::new();
     tracer
-        .render(device, queue, camera, &frame.lighting, request, Watch { progress: &progress, snapshots: &snapshots })
+        .render(device, queue, camera, &frame.lighting, request, Watch::new(&progress, &snapshots))
         .expect("the frame renders")
 }
 
@@ -2073,4 +2066,312 @@ fn a_picture_is_srgb_colour_in_a_decor_slot_and_linear_data_in_a_normal_map_slot
         (mapped[0] - flat[0]).abs() < flat[0] * 0.1,
         "a grey normal map is level, read as linear data: {mapped:?} against {flat:?}"
     );
+}
+
+#[test]
+fn the_learned_pass_on_the_device_matches_the_host_forward() {
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to compare the learned pass on");
+        return;
+    };
+    let (width, height) = (20u32, 14u32);
+    let mut samples = Vec::new();
+    let mut guides = Vec::new();
+    let mut filtered = Vec::new();
+    let mut seed = 0x1234_5678u64;
+    let mut next = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 32) as f32 / u32::MAX as f32
+    };
+    for _y in 0..height {
+        for x in 0..width {
+            let value = 0.1 + next() * 1.2;
+            let variance = (0.001 + next() * 0.05).max(0.0);
+            samples.push(crate::denoise::Sample {
+                mean: [value, value * 0.9, value * 0.8],
+                variance: [variance, variance * 0.9, variance * 0.8],
+                count: 16,
+            });
+            guides.push(crate::denoise::Guide {
+                albedo: [0.2 + next() * 0.7, 0.2 + next() * 0.7, 0.2 + next() * 0.7],
+                normal: [next() - 0.5, next() - 0.5, 1.0],
+                distance: 500.0 + next() * 2000.0 + if x > width / 2 { 200.0 } else { 0.0 },
+            });
+            filtered.push([value * 0.98, value * 0.92, value * 0.78]);
+        }
+    }
+    let frame = crate::denoise::Frame::new(width, height, samples.clone(), guides.clone()).expect("a frame");
+    let pass = crate::neural::NeuralPass::new(&device).expect("the learned pass compiles");
+    let refined = pass.refine(&device, &queue, &frame, &filtered).expect("the pass runs");
+    let weights = crate::neural::Weights::shipped().expect("the shipped weights");
+    let features: Vec<crate::neural::PixelFeature> = (0..samples.len())
+        .map(|index| crate::neural::pixel_feature(&samples[index], &guides[index], filtered[index]))
+        .collect();
+    let mut worst = 0.0f32;
+    for y in 0..height {
+        for x in 0..width {
+            let index = (y * width + x) as usize;
+            let centre = features[index];
+            let mut patch = [crate::neural::PixelFeature::default(); crate::neural::PATCH];
+            for ty in 0..3i32 {
+                for tx in 0..3i32 {
+                    let px = (x as i32 + tx - 1).clamp(0, width as i32 - 1) as u32;
+                    let py = (y as i32 + ty - 1).clamp(0, height as i32 - 1) as u32;
+                    patch[(ty * 3 + tx) as usize] = features[(py * width + px) as usize];
+                }
+            }
+            let residual = crate::neural::forward(&weights, &centre, &patch);
+            let expected = crate::neural::apply_residual(filtered[index], residual);
+            let got = refined[index];
+            for channel in 0..3 {
+                worst = worst.max((expected[channel] - got[channel]).abs());
+            }
+        }
+    }
+    assert!(worst < 1.0e-3, "the device and host learned passes agree, worst difference {worst}");
+}
+
+/// One picture's PSNR and SSIM against a reference, on the linear radiance the filter works in.
+///
+/// PSNR is over every RGB channel with a peak of one; SSIM is on Rec. 709 luminance with
+/// non-overlapping 8 by 8 windows and a data range of one, which is enough for a still frame and
+/// small enough to run without a dependency. Linear light is what the two filters are measured on:
+/// an eight-bit display curve can round two converged pictures to the same code values and hide the
+/// last difference between them.
+fn psnr_ssim(picture: &[[f32; 3]], reference: &[[f32; 3]], width: u32, height: u32) -> (f64, f64) {
+    let mut squared = 0.0f64;
+    for (pixel, reference) in picture.iter().zip(reference) {
+        for channel in 0..3 {
+            let difference = f64::from(pixel[channel]) - f64::from(reference[channel]);
+            squared += difference * difference;
+        }
+    }
+    let count = (picture.len() * 3).max(1) as f64;
+    let mse = squared / count;
+    let psnr = if mse <= 0.0 { 99.0 } else { 10.0 * (1.0 / mse).log10() };
+    let luminance =
+        |pixel: &[f32; 3]| 0.2126 * f64::from(pixel[0]) + 0.7152 * f64::from(pixel[1]) + 0.0722 * f64::from(pixel[2]);
+    let (w, h) = (width as usize, height as usize);
+    let block = 8usize;
+    let c1 = 0.01 * 0.01;
+    let c2 = 0.03 * 0.03;
+    let mut total = 0.0f64;
+    let mut blocks = 0.0f64;
+    let mut top = 0usize;
+    while top + block <= h {
+        let mut left = 0usize;
+        while left + block <= w {
+            let mut sa = 0.0;
+            let mut sb = 0.0;
+            let mut saa = 0.0;
+            let mut sbb = 0.0;
+            let mut sab = 0.0;
+            for y in top..top + block {
+                for x in left..left + block {
+                    let a = luminance(&picture[y * w + x]);
+                    let b = luminance(&reference[y * w + x]);
+                    sa += a;
+                    sb += b;
+                    saa += a * a;
+                    sbb += b * b;
+                    sab += a * b;
+                }
+            }
+            let n = (block * block) as f64;
+            let (ma, mb) = (sa / n, sb / n);
+            let va = saa / n - ma * ma;
+            let vb = sbb / n - mb * mb;
+            let cov = sab / n - ma * mb;
+            total += ((2.0 * ma * mb + c1) * (2.0 * cov + c2)) / ((ma * ma + mb * mb + c1) * (va + vb + c2));
+            blocks += 1.0;
+            left += block;
+        }
+        top += block;
+    }
+    (psnr, if blocks > 0.0 { total / blocks } else { 0.0 })
+}
+
+/// The first column of the middle rows whose mean luminance crosses half the board on the right.
+fn board_edge_column(picture: &[[f32; 3]], width: u32, height: u32) -> Option<u32> {
+    let mean_of = |column: u32| -> f32 {
+        let mut total = 0.0f32;
+        let mut rows = 0.0f32;
+        for row in (height / 4)..(height * 3 / 4) {
+            if let Some(pixel) = picture.get((row * width + column) as usize) {
+                total += pixel[0] * 0.2126 + pixel[1] * 0.7152 + pixel[2] * 0.0722;
+                rows += 1.0;
+            }
+        }
+        if rows > 0.0 { total / rows } else { 0.0 }
+    };
+    let brightest = (0..width).map(mean_of).fold(0.0f32, f32::max);
+    if brightest <= 0.0 {
+        return None;
+    }
+    (0..width).find(|column| mean_of(*column) > 0.5 * brightest)
+}
+
+#[test]
+fn the_learned_denoiser_beats_the_wavelet_filter_on_the_board_fixture() {
+    // Y20: at 16 and 32 samples the learned pass is measurably closer to the 512-sample reference than
+    // the wavelet picture on both PSNR and SSIM, it does not move the join between the boards, two
+    // runs are identical, and the option off is the wavelet path byte for byte.
+    let (frame, camera) = two_boards();
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to measure the learned denoiser on");
+        return;
+    };
+    let (width, height) = (128u32, 96u32);
+    let request = |samples: u32| Request::new(width, height, samples).expect("a small render");
+    let reference = trace_linear(&device, &queue, &frame, camera, request(512));
+    let reference = linear_of(&reference);
+    for samples in [16u32, 32] {
+        let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+        tracer.prepare(&device, &frame, 91).expect("the frame uploads");
+        let progress = Progress::new(samples);
+        let snapshots = Snapshots::new();
+        let accumulation = tracer
+            .render(
+                &device,
+                &queue,
+                camera,
+                &frame.lighting,
+                request(samples),
+                crate::Watch { progress: &progress, snapshots: &snapshots, neural: false, keep_frames: true },
+            )
+            .expect("the frame renders");
+        let (detail_samples, detail_guides) = accumulation.detail().expect("the run kept frames");
+        let wavelet = accumulation.denoised().to_vec();
+        let x_frame = crate::denoise::Frame::new(width, height, detail_samples.to_vec(), detail_guides.to_vec())
+            .expect("a frame of the detail");
+        let pass = crate::neural::NeuralPass::new(&device).expect("the learned pass compiles");
+        let refined = pass.refine(&device, &queue, &x_frame, &wavelet).expect("the pass runs");
+        let refined_again = pass.refine(&device, &queue, &x_frame, &wavelet).expect("the pass runs twice");
+        assert_eq!(refined, refined_again, "two learned runs at one sample count are identical");
+        let (wavelet_psnr, wavelet_ssim) = psnr_ssim(&wavelet, &reference, width, height);
+        let (learned_psnr, learned_ssim) = psnr_ssim(&refined, &reference, width, height);
+        println!(
+            "{samples} spp: wavelet PSNR {wavelet_psnr:.3} SSIM {wavelet_ssim:.4}; learned PSNR \
+             {learned_psnr:.3} SSIM {learned_ssim:.4}"
+        );
+        assert!(
+            learned_psnr > wavelet_psnr,
+            "{samples} spp: learned PSNR {learned_psnr:.3} must beat the wavelet {wavelet_psnr:.3}"
+        );
+        assert!(
+            learned_ssim > wavelet_ssim,
+            "{samples} spp: learned SSIM {learned_ssim:.4} must beat the wavelet {wavelet_ssim:.4}"
+        );
+        let wavelet_edge = board_edge_column(&wavelet, width, height);
+        let learned_edge = board_edge_column(&refined, width, height);
+        assert_eq!(
+            learned_edge, wavelet_edge,
+            "{samples} spp: the learned pass leaves the edge column where the wavelet put it"
+        );
+        // The off path is the wavelet path: the picture of a default render is the frame's own filter.
+        let off = x_frame.denoise();
+        for (pixel, host) in off.iter().zip(&wavelet) {
+            for channel in 0..3 {
+                assert!((pixel[channel] - host[channel]).abs() < 1.0e-6, "the wavelet path is unchanged");
+            }
+        }
+    }
+}
+
+/// Four vertical stripes of different paint meeting at pixel columns 32, 64 and 96.
+fn four_stripes() -> (SceneFrame, Camera) {
+    let mut frame = SceneFrame::default();
+    let paints = [[0.8, 0.78, 0.75, 1.0], [0.12, 0.12, 0.13, 1.0], [0.45, 0.3, 0.2, 1.0], [0.7, 0.7, 0.78, 1.0]];
+    for (index, paint) in paints.into_iter().enumerate() {
+        let left = -1600.0 + 800.0 * index as f32;
+        frame.push(Drawable::new(
+            id(20 + index as u64),
+            plate(left, -600.0, left + 800.0, 600.0, 0.0),
+            DMat4::IDENTITY,
+            paint,
+        ));
+    }
+    frame.lighting.key_color = [1.0, 1.0, 1.0];
+    frame.lighting.key_direction = DVec3::new(-0.2, 0.2, 1.0).try_normalize().unwrap_or(DVec3::Z);
+    for (position, colour, power) in [
+        (DVec3::new(-300.0, -300.0, 900.0), [1.0, 0.95, 0.9], 2.0e6),
+        (DVec3::new(350.0, 250.0, 700.0), [0.9, 0.95, 1.0], 1.2e6),
+        (DVec3::new(0.0, 400.0, 1200.0), [1.0, 1.0, 1.0], 3.0e6),
+    ] {
+        frame.lighting.points.push(scene::PointLight { position, color: colour, power });
+    }
+    let camera = Camera::default()
+        .looked_from(DVec3::new(0.0, 0.0, 2000.0), DVec3::X, DVec3::Y, DVec3::NEG_Z)
+        .with_projection(scene::Projection::Orthographic { height: 1200.0 });
+    (frame, camera)
+}
+
+#[test]
+fn the_learned_denoiser_leaves_every_stripe_edge_column_where_the_wavelet_filter_leaves_it() {
+    // Y20: the pass leaves the edge columns where the wavelet filter drew them on every join, not
+    // just the centre one of the board fixture.
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to check the learned pass's edge columns on");
+        return;
+    };
+    let (frame, camera) = four_stripes();
+    let (width, height) = (128u32, 48u32);
+    let request = Request::new(width, height, 16).expect("a small render");
+    let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+    tracer.prepare(&device, &frame, 91).expect("the frame uploads");
+    let progress = Progress::new(16);
+    let snapshots = Snapshots::new();
+    let accumulation = tracer
+        .render(
+            &device,
+            &queue,
+            camera,
+            &frame.lighting,
+            request,
+            crate::Watch { progress: &progress, snapshots: &snapshots, neural: false, keep_frames: true },
+        )
+        .expect("the stripes render");
+    let (detail_samples, detail_guides) = accumulation.detail().expect("frames kept");
+    let wavelet = accumulation.denoised().to_vec();
+    let host =
+        crate::denoise::Frame::new(width, height, detail_samples.to_vec(), detail_guides.to_vec()).expect("a frame");
+    let pass = crate::neural::NeuralPass::new(&device).expect("the learned pass compiles");
+    let refined = pass.refine(&device, &queue, &host, &wavelet).expect("the pass runs");
+    let column_mean = |picture: &[[f32; 3]], column: u32| -> f32 {
+        let mut total = 0.0f32;
+        for row in 8..height - 8 {
+            if let Some(pixel) = picture.get((row * width + column) as usize) {
+                total += pixel[0] * 0.2126 + pixel[1] * 0.7152 + pixel[2] * 0.0722;
+            }
+        }
+        total / ((height - 16) as f32)
+    };
+    for boundary in [32u32, 64, 96] {
+        let left = column_mean(&wavelet, boundary - 8);
+        let right = column_mean(&wavelet, boundary + 8);
+        assert!((left - right).abs() > 0.01, "the stripes at {boundary} differ: {left} and {right}");
+        let crossing = |picture: &[[f32; 3]]| -> Option<u32> {
+            (boundary - 8..=boundary + 8).find(|column| {
+                let near = column_mean(picture, *column);
+                let far = column_mean(picture, boundary - 8);
+                (near - far).abs() > 0.5 * (right - left).abs()
+            })
+        };
+        assert_eq!(crossing(&refined), crossing(&wavelet), "boundary {boundary} moved");
+    }
+}
+
+#[test]
+fn a_tile_past_the_cap_is_a_named_refusal_on_the_device() {
+    let Some((device, _queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to refuse a learned-denoise tile on");
+        return;
+    };
+    let error = crate::neural::NeuralPass::with_tile(&device, crate::neural::MAX_TILE_SIDE + 1)
+        .err()
+        .expect("a tile past the cap is refused");
+    assert!(matches!(error, FinalError::NeuralTile { .. }), "{error}");
+    assert!(error.to_string().contains("tile"), "{error}");
+    let zero = crate::neural::NeuralPass::with_tile(&device, 0).err().expect("a zero tile is refused");
+    assert!(matches!(zero, FinalError::NeuralTile { .. }), "{zero}");
 }

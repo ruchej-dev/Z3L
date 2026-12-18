@@ -48,6 +48,7 @@ pub mod image;
 pub mod job;
 pub mod light;
 pub mod look;
+pub mod neural;
 pub mod ray;
 pub mod sampler;
 pub mod soup;
@@ -62,6 +63,7 @@ pub use image::{
 };
 pub use job::{Input, Pictures, RENDER_FINAL_ID, Settings, run};
 pub use look::{Curve, Look};
+pub use neural::{NeuralPass, Weights};
 pub use ray::{Hit, Ray, Triangle};
 pub use soup::{Face, MAX_TRIANGLES, faces_of};
 
@@ -396,6 +398,26 @@ pub enum FinalError {
     DenoiseStrength {
         /// The value the request carried.
         strength: f32,
+    },
+    /// The learned denoise pass cannot run on this adapter.
+    #[error("the learned denoise pass cannot run on this adapter: {reason}")]
+    NeuralUnavailable {
+        /// What the adapter or the driver said.
+        reason: String,
+    },
+    /// A learned denoise tile past the limit the adapter can allocate.
+    #[error("a learned denoise tile holds at most {max} pixels, and {pixels} were asked for")]
+    NeuralTile {
+        /// The pixels the tile would hold.
+        pixels: u64,
+        /// The most the pass accepts or the adapter can bind.
+        max: u64,
+    },
+    /// A weight asset that cannot be read.
+    #[error("the learned denoise weights are unreadable: {reason}")]
+    NeuralWeights {
+        /// What is wrong with the asset.
+        reason: String,
     },
     /// A look number outside its bound or not a number.
     #[error("a look's {field} is between {min} and {max}, and {value} was asked for")]

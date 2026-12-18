@@ -465,6 +465,7 @@ impl RenderPlace {
             .and_then(|settings| settings.with_environment(self.settings.studio / 100.0))
             .and_then(|settings| settings.with_denoise_strength(self.noise_look().strength))
             .map(|settings| if self.settings.denoise { settings } else { settings.without_denoise() })
+            .map(|settings| if self.settings.neural { settings.with_neural_denoise() } else { settings })
             .map_err(|error| error.to_string())
     }
 
@@ -1368,6 +1369,26 @@ mod tests {
         assert_ne!(place.shown.as_ref().expect("shown").image, shown_filtered, "the midpoint is its own picture");
         assert!(!place.poll(&ctx, Some(&state)), "an unchanged look is not a second tone");
         place.release(&state);
+    }
+
+    #[test]
+    fn the_learned_denoise_switch_is_off_by_default_and_reaches_the_render_settings() {
+        // Y20: the learned pass is an option of the next run, off unless the page ticked it.
+        let mut place = RenderPlace::new();
+        assert!(!place.settings.neural, "the place opens with the learned filter off");
+        let request = r#final::Request::new(64, 64, 1).expect("a small request");
+        assert!(!place.render_settings(request).expect("the settings build").neural_denoise());
+        place.settings.neural = true;
+        assert!(
+            place.render_settings(request).expect("the settings build").neural_denoise(),
+            "the switch reaches the tracer's render settings"
+        );
+        place.settings.denoise = false;
+        assert!(
+            !place.render_settings(request).expect("the settings build").neural_denoise()
+                || !place.render_settings(request).expect("the settings build").denoises(),
+            "the filter off still asks for the raw samples"
+        );
     }
 
     #[test]

@@ -318,6 +318,9 @@ pub struct Settings {
     /// How much of the filter's picture is blended into the samples, in percent: zero is the
     /// samples as they are, 100 is the filter's own picture (Y23). Ignored while `denoise` is off.
     pub denoise_strength: f32,
+    /// Whether the learned pass refines the filtered picture (Y20); off by default, ignored while
+    /// `denoise` is off.
+    pub neural: bool,
     /// Whether the draft's size follows the picture's room on the display instead of standing at a
     /// fixed number. A draft that matches the window is shown one pixel per pixel and can never be a
     /// small picture stretched across a large screen; editing a size or choosing Print turns it off.
@@ -356,6 +359,7 @@ impl Settings {
             studio: SOFT_STUDIO_PERCENT,
             denoise: true,
             denoise_strength: 100.0,
+            neural: false,
             auto_size: true,
             look_curve: LookCurve::Filmic,
             temperature: NEUTRAL_TEMPERATURE,
@@ -1297,9 +1301,9 @@ fn rail_content(ui: &mut Ui, rail: &mut Rail<'_>) {
             card(ui, Message::RenderCardFrame.text(lang), |ui| {
                 frame_card(ui, rail.settings, rail.bounds, rail.stage, rail.camera_size, rail.action, lang)
             });
-            card(ui, Message::RenderCardLight.text(lang), |ui| light_card(ui, rail.settings, lang));
             card(ui, Message::RenderSave.text(lang), |ui| save_card(ui, rail.has_image, rail.saved, rail.action, lang));
             card(ui, Message::MaterialsTitle.text(lang), |ui| materials_card(ui, rail.action, lang));
+            card(ui, Message::RenderCardLight.text(lang), |ui| light_card(ui, rail.settings, lang));
             card(ui, Message::RenderCardLook.text(lang), |ui| look_card(ui, rail.settings, lang));
         },
     );
@@ -1443,6 +1447,19 @@ fn light_card(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
                 .on_hover_text(Message::RenderDenoiseHint.text(lang));
         });
         ui.end_row();
+        ui.horizontal(|ui| {
+            let enabled = settings.denoise;
+            let response = ui
+                .add_enabled_ui(enabled, |ui| {
+                    ui.checkbox(&mut settings.neural, Message::RenderNeural.text(lang))
+                        .on_hover_text(Message::RenderNeuralHint.text(lang))
+                })
+                .inner;
+            if !enabled {
+                response.on_disabled_hover_text(Message::RenderNeuralOff.text(lang));
+            }
+        });
+        ui.end_row();
         ui.label(Message::RenderDenoiseStrength.text(lang));
         ui.horizontal(|ui| {
             let enabled = settings.denoise;
@@ -1464,10 +1481,12 @@ fn light_card(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
         ui.end_row();
     });
     if !settings.denoise {
-        ui.add(
-            egui::Label::new(RichText::new(Message::RenderDenoiseOff.text(lang)).small().color(theme::text_dim(ui)))
-                .wrap_mode(egui::TextWrapMode::Wrap),
-        );
+        for message in [Message::RenderDenoiseOff, Message::RenderNeuralOff] {
+            ui.add(
+                egui::Label::new(RichText::new(message.text(lang)).small().color(theme::text_dim(ui)))
+                    .wrap_mode(egui::TextWrapMode::Wrap),
+            );
+        }
     }
 }
 
@@ -2315,6 +2334,45 @@ mod tests {
         settings.denoise_strength = 40.0;
         settings.apply(Preset::Print);
         assert_eq!(settings.denoise_strength, 40.0, "a preset keeps the strength");
+    }
+
+    #[test]
+    fn the_learned_denoise_switch_is_one_row_of_the_light_card_and_takes_no_edit_while_off() {
+        // Y20: one checkbox row under Denoise, off by default, turned on by a press and disabled with
+        // a reason while Denoise is off; the rows and their order stay the same in both states.
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        assert!(!page.settings.neural, "the learned filter opens off");
+        let label = Message::RenderNeural.text(text::Lang::En);
+        let reason = Message::RenderNeuralOff.text(text::Lang::En);
+        let (_, output) = page.frame(Vec::new());
+        let at = text_center_where(&output, |text| text == label).expect("the learned switch is drawn");
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = page.frame(vec![egui::Event::PointerMoved(at)]);
+        let _ = page.frame(vec![press(at, true)]);
+        let _ = page.frame(vec![press(at, false)]);
+        assert!(page.settings.neural, "the switch turns the learned filter on");
+        // Turn Denoise off: the learned row stays in place, takes no press and says why.
+        page.settings.denoise = false;
+        assert_eq!(page.frame(Vec::new()).0, None);
+        page.settings.neural = false;
+        let (_, output) = page.frame(Vec::new());
+        let at = text_center_where(&output, |text| text == label).expect("the learned row stays while off");
+        let _ = page.frame(vec![egui::Event::PointerMoved(at)]);
+        let _ = page.frame(vec![press(at, true)]);
+        let _ = page.frame(vec![press(at, false)]);
+        assert!(!page.settings.neural, "a disabled learned switch takes no press");
+        let (_, output) = page.frame(Vec::new());
+        assert!(text_center(&output, reason).is_some(), "the disabled learned switch says why");
+        // A preset keeps the switch.
+        let mut settings = Settings::draft();
+        settings.neural = true;
+        settings.apply(Preset::Print);
+        assert!(settings.neural, "a preset keeps the learned filter");
     }
 
     #[test]

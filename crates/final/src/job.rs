@@ -47,6 +47,7 @@ pub struct Settings {
     environment: f32,
     denoise: bool,
     denoise_strength: f32,
+    neural: bool,
 }
 
 impl Settings {
@@ -60,7 +61,7 @@ impl Settings {
         if !exposure.is_finite() || exposure <= 0.0 {
             return Err(FinalError::Exposure { exposure });
         }
-        Ok(Self { request, exposure, environment: 0.0, denoise: true, denoise_strength: 1.0 })
+        Ok(Self { request, exposure, environment: 0.0, denoise: true, denoise_strength: 1.0, neural: false })
     }
 
     /// The same render with the noise left in: the samples' own average and no filter over it.
@@ -77,6 +78,21 @@ impl Settings {
     /// Whether the finished image is filtered.
     pub fn denoises(&self) -> bool {
         self.denoise
+    }
+
+    /// The same render with the learned pass refining the filtered picture (Y20).
+    ///
+    /// The learned pass takes the à-trous filter's picture and the guide and variance the tracer
+    /// already kept and returns a refined linear picture; the à-trous filter stays as the fallback
+    /// when this is off, which is the default. No effect while [`Settings::without_denoise`] holds.
+    pub fn with_neural_denoise(mut self) -> Self {
+        self.neural = true;
+        self
+    }
+
+    /// Whether the learned pass refines the filtered picture.
+    pub fn neural_denoise(&self) -> bool {
+        self.neural
     }
 
     /// The same render with a share of the filter's picture between zero and one (Y23).
@@ -173,7 +189,15 @@ pub fn run(
     // frame's own value on the copy the tracer reads and never into the frame a viewport shares.
     let mut lighting = frame.lighting.clone();
     lighting.environment = settings.environment();
-    let accumulation = tracer.render(device, queue, camera, &lighting, request, Watch { progress, snapshots })?;
+    let neural = settings.neural && settings.denoise;
+    let accumulation = tracer.render(
+        device,
+        queue,
+        camera,
+        &lighting,
+        request,
+        Watch { progress, snapshots, neural, keep_frames: false },
+    )?;
     if progress.cancelled() {
         return Err(FinalError::Cancelled { samples: progress.done(), total: progress.total() });
     }
@@ -316,6 +340,15 @@ mod tests {
         assert!(blended.iter().all(|channel| (channel - 0.4).abs() < 1.0e-6), "{blended:?}");
         let whole = Settings::default_for(request).expect("a setting");
         assert_eq!(pictures.finished(&whole).expect("the filtered picture"), filtered, "the default is the filter");
+    }
+
+    #[test]
+    fn the_learned_pass_is_an_option_that_starts_off() {
+        let request = Request::new(64, 64, 1).expect("a small request");
+        let defaults = Settings::default_for(request).expect("a setting");
+        assert!(!defaults.neural_denoise(), "a render starts on the wavelet filter alone (Y20)");
+        assert!(defaults.clone().with_neural_denoise().neural_denoise(), "the option turns the learned pass on");
+        assert!(!defaults.without_denoise().neural_denoise(), "the filter off is the samples alone");
     }
 
     #[test]

@@ -143,6 +143,8 @@ render draws the final image of a saved scene and writes it as a PNG, with no wi
                      is what a scene without a camera, or one whose camera looks elsewhere, needs
   --no-denoise       write the samples' own average and no filter over it: the picture is grainier
                      and a board's own texture stays as sharp as the sample count allows
+  --neural-denoise   refine the filtered picture with the learned network (off by default; keeps the
+                     wavelet filter as the fallback)
   --denoise-strength <percent>
                      how much of the filter's picture is blended into the samples, 0 to 100; 100 by
                      default, 0 is the samples as they are even with the filter on
@@ -631,6 +633,8 @@ pub struct RenderArgs {
     pub no_denoise: bool,
     /// How much of the filter's picture is blended in, in percent of 100 (Y23).
     pub denoise_strength: f32,
+    /// Whether the learned pass refines the filtered picture (Y20).
+    pub neural_denoise: bool,
     /// The look the finished picture is toned with (Y22).
     pub look: Look,
     /// Show only this node and its descendants, framing its bounds (U179).
@@ -692,6 +696,8 @@ pub struct RenderBatchArgs {
     pub no_denoise: bool,
     /// How much of the filter's picture is blended in for the base variant, in percent of 100 (Y23).
     pub denoise_strength: f32,
+    /// Whether the learned pass refines the filtered picture for the base variant (Y20).
+    pub neural_denoise: bool,
     /// The look the finished picture is toned with (Y22).
     pub look: Look,
     /// Show only this node and its descendants for every variant.
@@ -958,6 +964,7 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
     let mut camera = CameraChoice::Scene;
     let mut no_denoise = false;
     let mut denoise_strength = 100.0f32;
+    let mut neural_denoise = false;
     let mut look = Look::new();
     let mut only = None;
     let mut hide = Vec::new();
@@ -978,6 +985,7 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
             "--studio" => studio = percent(value(&mut words, "--studio")?)?,
             "--camera" => camera = CameraChoice::parse(value(&mut words, "--camera")?)?,
             "--no-denoise" => no_denoise = true,
+            "--neural-denoise" => neural_denoise = true,
             "--denoise-strength" => {
                 denoise_strength = denoise_percent(value(&mut words, "--denoise-strength")?)?;
             }
@@ -1011,6 +1019,7 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
         camera,
         no_denoise,
         denoise_strength,
+        neural_denoise,
         look,
         only,
         hide,
@@ -1033,6 +1042,7 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
     let mut camera = CameraChoice::Scene;
     let mut no_denoise = false;
     let mut denoise_strength = 100.0f32;
+    let mut neural_denoise = false;
     let mut look = Look::new();
     let mut only = None;
     let mut hide = Vec::new();
@@ -1061,6 +1071,7 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
             "--studio" => studio = percent(value(&mut words, "--studio")?)?,
             "--camera" => camera = CameraChoice::parse(value(&mut words, "--camera")?)?,
             "--no-denoise" => no_denoise = true,
+            "--neural-denoise" => neural_denoise = true,
             "--denoise-strength" => {
                 denoise_strength = denoise_percent(value(&mut words, "--denoise-strength")?)?;
             }
@@ -1104,6 +1115,7 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
         camera,
         no_denoise,
         denoise_strength,
+        neural_denoise,
         look,
         only,
         hide,
@@ -3164,6 +3176,11 @@ mod tests {
         // is refused by name before any scene is read.
         let defaults = parse(&words(&["render", "scene.z3l", "--out", "plate.png"])).expect("a render");
         let Command::Render(defaults) = defaults else { panic!("a render") };
+        assert!(!defaults.neural_denoise, "the learned filter starts off");
+        let learned = parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--neural-denoise"]))
+            .expect("a render with the learned filter");
+        let Command::Render(learned) = learned else { panic!("a render") };
+        assert!(learned.neural_denoise, "the flag turns the learned filter on");
         assert_eq!(defaults.look, Look::new(), "a render with no look named keeps today's picture");
         let graded = parse(&words(&[
             "render",
@@ -3255,7 +3272,8 @@ mod tests {
                 camera: CameraChoice::Scene,
                 no_denoise: false,
                 denoise_strength: 100.0,
-                look: Look::new(),
+                neural_denoise: false,
+                look: r#final::Look::new(),
                 only: None,
                 hide: Vec::new(),
                 crop: None,
@@ -3293,7 +3311,8 @@ mod tests {
                 camera: CameraChoice::Fit,
                 no_denoise: true,
                 denoise_strength: 100.0,
-                look: Look::new(),
+                neural_denoise: false,
+                look: r#final::Look::new(),
                 only: None,
                 hide: Vec::new(),
                 crop: None,
@@ -3316,7 +3335,8 @@ mod tests {
                 camera: CameraChoice::Scene,
                 no_denoise: false,
                 denoise_strength: 100.0,
-                look: Look::new(),
+                neural_denoise: false,
+                look: r#final::Look::new(),
                 only: Some(Id::new(5).expect("an id")),
                 hide: vec![Id::new(7).expect("an id"), Id::new(8).expect("an id")],
                 crop: None,

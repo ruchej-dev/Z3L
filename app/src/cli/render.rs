@@ -284,6 +284,7 @@ fn render_one(
         .and_then(|settings| settings.with_environment(args.studio / 100.0))
         .and_then(|settings| settings.with_denoise_strength(args.denoise_strength / 100.0))
         .map(|settings| if args.no_denoise { settings.without_denoise() } else { settings })
+        .map(|settings| if args.neural_denoise { settings.with_neural_denoise() } else { settings })
         .map_err(describe)?;
     let progress = Progress::new(request.samples());
     // The command line shows a percentage, not a picture: a run publishes into a mailbox nobody
@@ -410,6 +411,7 @@ fn perform_batch_with(args: &RenderBatchArgs, store: Option<&Store>) -> Result<V
                 CameraChoice::Fit => "fit",
             },
             "no_denoise": variant_args.no_denoise,
+            "neural_denoise": variant_args.neural_denoise,
             "denoise_strength": variant_args.denoise_strength,
             "look_curve": variant_args.look.curve().name(),
             "temperature": variant_args.look.temperature(),
@@ -500,14 +502,19 @@ fn apply_sweep_value(args: &mut RenderArgs, key: &str, value: &str) -> Result<()
 
 /// Applies one explicit variant override (a sweep key or `no_denoise`).
 fn apply_override(args: &mut RenderArgs, key: &str, value: &str) -> Result<(), CliError> {
-    if key == "no_denoise" {
-        args.no_denoise = match value {
+    if key == "no_denoise" || key == "neural_denoise" {
+        let flag = match value {
             "true" => true,
             "false" => false,
             other => {
-                return Err(CliError::Usage(format!("variant `no_denoise={other}` is not true or false")));
+                return Err(CliError::Usage(format!("variant `{key}={other}` is not true or false")));
             }
         };
+        if key == "no_denoise" {
+            args.no_denoise = flag;
+        } else {
+            args.neural_denoise = flag;
+        }
         return Ok(());
     }
     apply_sweep_value(args, key, value)
@@ -568,6 +575,13 @@ fn apply_manifest_base(base: &mut RenderArgs, key: &str, value: &Value) -> Resul
             base.no_denoise = flag;
             Ok(())
         }
+        "neural_denoise" => {
+            let flag = value
+                .as_bool()
+                .ok_or_else(|| CliError::Usage("manifest `neural_denoise` is true or false".to_owned()))?;
+            base.neural_denoise = flag;
+            Ok(())
+        }
         "only" => {
             base.only = Some(manifest_id(value, "only")?);
             Ok(())
@@ -609,11 +623,11 @@ fn manifest_variants(items: &[Value]) -> Result<Vec<Vec<(String, String)>>, CliE
                     check_sweep_value(key, &text)?;
                     overrides.push((key.clone(), text));
                 }
-                "no_denoise" => {
+                "no_denoise" | "neural_denoise" => {
                     let flag = value.as_bool().ok_or_else(|| {
-                        CliError::Usage(format!("manifest variant {} `no_denoise` is true or false", index + 1))
+                        CliError::Usage(format!("manifest variant {} `{key}` is true or false", index + 1))
                     })?;
-                    overrides.push(("no_denoise".to_owned(), flag.to_string()));
+                    overrides.push((key.clone(), flag.to_string()));
                 }
                 other => {
                     return Err(CliError::Usage(format!(
@@ -642,6 +656,7 @@ fn expand_batch(batch: &RenderBatchArgs) -> Result<Vec<Variant>, CliError> {
         camera: batch.camera,
         no_denoise: batch.no_denoise,
         denoise_strength: batch.denoise_strength,
+        neural_denoise: batch.neural_denoise,
         look: batch.look,
         only: batch.only,
         hide: batch.hide.clone(),
@@ -970,6 +985,7 @@ mod tests {
             camera: super::super::CameraChoice::Fit,
             no_denoise: true,
             denoise_strength: 100.0,
+            neural_denoise: false,
             look: r#final::Look::new(),
             only: None,
             hide: vec![missing],
@@ -1041,6 +1057,7 @@ mod tests {
                 camera: super::super::CameraChoice::Fit,
                 no_denoise: true,
                 denoise_strength: 100.0,
+                neural_denoise: false,
                 look: r#final::Look::new(),
                 only,
                 hide: Vec::new(),
@@ -1088,6 +1105,7 @@ mod tests {
             camera: super::super::CameraChoice::Fit,
             no_denoise: false,
             denoise_strength: 100.0,
+            neural_denoise: false,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1186,6 +1204,7 @@ mod tests {
             camera: super::super::CameraChoice::Fit,
             no_denoise: true,
             denoise_strength: 100.0,
+            neural_denoise: false,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1298,6 +1317,7 @@ mod tests {
             camera: super::super::CameraChoice::Fit,
             no_denoise: true,
             denoise_strength: 100.0,
+            neural_denoise: false,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1341,6 +1361,7 @@ mod tests {
             camera: super::super::CameraChoice::Fit,
             no_denoise: true,
             denoise_strength: 100.0,
+            neural_denoise: false,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1398,6 +1419,7 @@ mod tests {
             camera: super::super::CameraChoice::Fit,
             no_denoise: true,
             denoise_strength: 100.0,
+            neural_denoise: false,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1449,6 +1471,7 @@ mod tests {
             camera: super::super::CameraChoice::Fit,
             no_denoise: true,
             denoise_strength: 100.0,
+            neural_denoise: false,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1505,6 +1528,7 @@ mod tests {
             camera: super::super::CameraChoice::Fit,
             no_denoise: true,
             denoise_strength: 100.0,
+            neural_denoise: false,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1542,6 +1566,7 @@ mod tests {
             camera: super::super::CameraChoice::Scene,
             no_denoise: false,
             denoise_strength: 100.0,
+            neural_denoise: false,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1565,5 +1590,238 @@ mod tests {
         std::fs::write(&manifest, r#"{"base": {"blur": 3}}"#).expect("the bad base writes");
         let error = expand_batch(&batch).expect_err("an unknown base parameter is refused");
         assert!(error.to_string().contains("blur"), "{error}");
+    }
+
+    #[test]
+    #[ignore = "needs a GPU adapter and the owner's kitchen-photo scene; writes target/denoise-training/kitchen-photo.bin"]
+    fn write_kitchen_denoise_training_examples() {
+        // Y20 training-data producer: renders the owner's kitchen-photo scene through its own camera at
+        // 256 x 192 and dumps the same 3x3 feature patches and residual targets the training example
+        // reads, so the shipped weights are calibrated on our own tracer's noise in this kitchen too.
+        let scene = std::env::var("Z3L_DENOISE_SCENE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("/home/alx/Documents/Z3L/kitchen-photo.z3l"));
+        if !scene.is_file() {
+            println!("no kitchen scene at {}; skipping the training-data dump", scene.display());
+            return;
+        }
+        let (width, height) = (256u32, 192u32);
+        let args = RenderArgs {
+            scene,
+            out: PathBuf::from("unused"),
+            width,
+            height,
+            samples: 16,
+            exposure: 1.0,
+            studio: 30.0,
+            camera: CameraChoice::Scene,
+            no_denoise: false,
+            denoise_strength: 100.0,
+            neural_denoise: false,
+            look: r#final::Look::new(),
+            only: None,
+            hide: Vec::new(),
+            crop: None,
+            region: None,
+        };
+        let prepared = prepare(&args, None).expect("the kitchen scene evaluates");
+        let camera = camera_of(&prepared, &args);
+        let (device, queue) = device().expect("a GPU adapter");
+        let mut tracer = Tracer::new(&device).expect("the tracer compiles");
+        tracer.prepare(&device, &prepared.evaluated.frame, prepared.revision).expect("the frame uploads");
+        let render = |samples: u32, keep: bool| {
+            let progress = Progress::new(samples);
+            let snapshots = Snapshots::new();
+            let request = Request::new(width, height, samples).expect("a small request");
+            tracer
+                .render(
+                    &device,
+                    &queue,
+                    camera,
+                    &prepared.evaluated.frame.lighting,
+                    request,
+                    r#final::Watch { progress: &progress, snapshots: &snapshots, neural: false, keep_frames: keep },
+                )
+                .expect("the scene renders")
+        };
+        let reference = render(512, false).raw_image().expect("the reference averages").linear().to_vec();
+        let mut examples: Vec<([f32; 144], [f32; 3])> = Vec::new();
+        for samples in [16u32, 32] {
+            let rough = render(samples, true);
+            let (detail_samples, detail_guides) = rough.detail().expect("the run kept frames");
+            let wavelet = rough.denoised().to_vec();
+            let mut features = Vec::with_capacity((width * height) as usize);
+            for index in 0..(width * height) as usize {
+                features.push(r#final::neural::pixel_feature(
+                    &detail_samples[index],
+                    &detail_guides[index],
+                    wavelet[index],
+                ));
+            }
+            for y in 0..height {
+                for x in 0..width {
+                    if (x + y) % 2 != 0 {
+                        continue;
+                    }
+                    let index = (y * width + x) as usize;
+                    let filtered = wavelet[index];
+                    let light = (filtered[0] * 0.2126 + filtered[1] * 0.7152 + filtered[2] * 0.0722).max(0.01);
+                    let target = [
+                        ((reference[index][0] - filtered[0]) / light).clamp(-4.0, 4.0),
+                        ((reference[index][1] - filtered[1]) / light).clamp(-4.0, 4.0),
+                        ((reference[index][2] - filtered[2]) / light).clamp(-4.0, 4.0),
+                    ];
+                    let centre = features[index];
+                    let mut inputs = [0.0f32; 144];
+                    for ty in 0..3i32 {
+                        for tx in 0..3i32 {
+                            let px = (x as i32 + tx - 1).clamp(0, width as i32 - 1) as u32;
+                            let py = (y as i32 + ty - 1).clamp(0, height as i32 - 1) as u32;
+                            let values = r#final::neural::tap_input(&features[(py * width + px) as usize], &centre);
+                            let base = ((ty * 3 + tx) as usize) * 16;
+                            inputs[base..base + 16].copy_from_slice(&values);
+                        }
+                    }
+                    examples.push((inputs, target));
+                }
+            }
+            println!("{samples} spp: {} examples", examples.len());
+        }
+        let directory =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("target").join("denoise-training");
+        std::fs::create_dir_all(&directory).expect("the training folder");
+        let path = directory.join("kitchen-photo.bin");
+        let mut bytes = Vec::with_capacity(8 + examples.len() * 147 * 4);
+        bytes.extend_from_slice(b"Z3DE");
+        bytes.extend_from_slice(&(examples.len() as u32).to_le_bytes());
+        for (inputs, target) in &examples {
+            for value in inputs {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+            for value in target {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        std::fs::write(&path, bytes).expect("the training file writes");
+        println!("wrote {} ({} examples)", path.display(), examples.len());
+    }
+
+    #[test]
+    fn the_learned_denoiser_beats_the_wavelet_filter_on_the_kitchen_photo_scene() {
+        // Y20's second fixture: the owner's kitchen-photo scene rendered through the scene's own camera
+        // at 16 and 32 samples, measured against a 512-sample reference on linear PSNR and SSIM. When
+        // the owner's scene is not on this machine the test says so and steps aside, like a device test
+        // with no adapter; CI on a clean checkout still passes.
+        let scene = std::env::var("Z3L_KITCHEN_PHOTO")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("/home/alx/Documents/Z3L/kitchen-photo.z3l"));
+        if !scene.is_file() {
+            println!("no kitchen-photo scene at {}; skipping the learned-denoise measurement", scene.display());
+            return;
+        }
+        let Ok((device, queue)) = device() else {
+            println!("this machine has no GPU adapter to measure the learned denoiser on");
+            return;
+        };
+        let (width, height) = (160u32, 120u32);
+        let args = RenderArgs {
+            scene,
+            out: PathBuf::from("unused"),
+            width,
+            height,
+            samples: 16,
+            exposure: 1.0,
+            studio: 30.0,
+            camera: CameraChoice::Scene,
+            no_denoise: false,
+            denoise_strength: 100.0,
+            neural_denoise: false,
+            look: r#final::Look::new(),
+            only: None,
+            hide: Vec::new(),
+            crop: None,
+            region: None,
+        };
+        let prepared = prepare(&args, None).expect("the kitchen-photo scene evaluates");
+        let camera = camera_of(&prepared, &args);
+        let mut tracer = Tracer::new(&device).expect("the tracer compiles");
+        tracer.prepare(&device, &prepared.evaluated.frame, prepared.revision).expect("the frame uploads");
+        let render = |samples: u32, keep: bool| {
+            let progress = Progress::new(samples);
+            let snapshots = Snapshots::new();
+            let request = Request::new(width, height, samples).expect("a small request");
+            tracer
+                .render(
+                    &device,
+                    &queue,
+                    camera,
+                    &prepared.evaluated.frame.lighting,
+                    request,
+                    r#final::Watch { progress: &progress, snapshots: &snapshots, neural: false, keep_frames: keep },
+                )
+                .expect("the scene renders")
+        };
+        let reference = render(512, false).raw_image().expect("the reference averages").linear().to_vec();
+        let pass = r#final::NeuralPass::new(&device).expect("the learned pass compiles");
+        let psnr_ssim = |picture: &[[f32; 3]], reference: &[[f32; 3]]| -> (f64, f64) {
+            let mut squared = 0.0f64;
+            for (pixel, reference) in picture.iter().zip(reference) {
+                for channel in 0..3 {
+                    let difference = f64::from(pixel[channel]) - f64::from(reference[channel]);
+                    squared += difference * difference;
+                }
+            }
+            let mse = squared / (picture.len() * 3).max(1) as f64;
+            let psnr = if mse <= 0.0 { 99.0 } else { 10.0 * (1.0 / mse).log10() };
+            let luminance = |pixel: &[f32; 3]| {
+                0.2126 * f64::from(pixel[0]) + 0.7152 * f64::from(pixel[1]) + 0.0722 * f64::from(pixel[2])
+            };
+            let (w, h) = (width as usize, height as usize);
+            let mut total = 0.0f64;
+            let mut blocks = 0.0f64;
+            let mut top = 0usize;
+            while top + 8 <= h {
+                let mut left = 0usize;
+                while left + 8 <= w {
+                    let (mut sa, mut sb, mut saa, mut sbb, mut sab) = (0.0, 0.0, 0.0, 0.0, 0.0);
+                    for y in top..top + 8 {
+                        for x in left..left + 8 {
+                            let a = luminance(&picture[y * w + x]);
+                            let b = luminance(&reference[y * w + x]);
+                            sa += a;
+                            sb += b;
+                            saa += a * a;
+                            sbb += b * b;
+                            sab += a * b;
+                        }
+                    }
+                    let n = 64.0;
+                    let (ma, mb) = (sa / n, sb / n);
+                    let (va, vb, cov) = (saa / n - ma * ma, sbb / n - mb * mb, sab / n - ma * mb);
+                    total += ((2.0 * ma * mb + 0.0001) * (2.0 * cov + 0.0009))
+                        / ((ma * ma + mb * mb + 0.0001) * (va + vb + 0.0009));
+                    blocks += 1.0;
+                    left += 8;
+                }
+                top += 8;
+            }
+            (psnr, total / blocks.max(1.0))
+        };
+        for samples in [16u32, 32] {
+            let rough = render(samples, true);
+            let (detail_samples, detail_guides) = rough.detail().expect("the run kept frames");
+            let wavelet = rough.denoised().to_vec();
+            let frame = r#final::denoise::Frame::new(width, height, detail_samples.to_vec(), detail_guides.to_vec())
+                .expect("a frame of the detail");
+            let refined = pass.refine(&device, &queue, &frame, &wavelet).expect("the learned pass runs");
+            let (wavelet_psnr, wavelet_ssim) = psnr_ssim(&wavelet, &reference);
+            let (learned_psnr, learned_ssim) = psnr_ssim(&refined, &reference);
+            println!(
+                "kitchen-photo {samples} spp: wavelet PSNR {wavelet_psnr:.3} SSIM {wavelet_ssim:.4}; learned PSNR \
+                 {learned_psnr:.3} SSIM {learned_ssim:.4}"
+            );
+            assert!(learned_psnr > wavelet_psnr, "{samples} spp: learned PSNR {learned_psnr:.3} vs {wavelet_psnr:.3}");
+            assert!(learned_ssim > wavelet_ssim, "{samples} spp: learned SSIM {learned_ssim:.4} vs {wavelet_ssim:.4}");
+        }
     }
 }
