@@ -105,25 +105,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    Reset works; emboss controls change preview; both languages and minimum window size pass;
    cargo xtask ci is green.
   `files: crates/ui/src/material_window.rs,crates/materials/src,app/src/frame_tests.rs,crates/text/src/messages.rs`
-- `[ ]` **U202** Texture assets tab: folders, search, preview, replace and rename
-  Why: The owner asked for a materials and textures window, with texture management separate
-   from material settings and confirmed on 2026-12-18 that the library stays one `library.json`
-   + shared `textures/` with relative paths (or a better identity if needed). Textures are
-   indexed as assets from `textures/`; the role/color space is not stored on the asset because
-   the material slot decides sRGB decor vs linear normal map. The window keeps the same
-   tree/settings/preview rhythm as U198 (ADR 0319, 0321).
-  Shape: Build the Textures tab over the folder package: its own folder tree of texture assets
-   in shared `textures/` for standard/workspace/external sources, search/filter, preview on the
-   same shape/environment controls, replace file, rename, move between folders and
-   linked-material list. Paint sRGB for decor and linear for normal maps by slot; remove fixed
-   Role from the asset; a rename/move rewrites all records that name the path atomically; keep
-   backups and read-only external libraries; textures can be created, duplicated and referenced
-   without dead metadata.
-  Done: Tests: a texture can be created, renamed, moved between folders, replaced and
-   referenced by a material; sRGB/linear decoding follows the slot; external textures are
-   read-only; deleting/replacing keeps links readable; texture tree/search/preview passes in
-   both languages; cargo xtask ci is green.
-  `files: crates/ui/src/material_window.rs,crates/materials/src,app/src/main.rs,app/src/frame_tests.rs`
 - `[ ]` **U203** Preview scenes: shapes, model presets, studio environments and camera reset
   Why: The owner asked for render previews as a flat picture, cube, sphere and a model such as
    a handle, support or carving; the owner confirmed on 2026-12-18 that preview models are
@@ -176,6 +157,26 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: .pi/skills/material-authoring/SKILL.md,crates/mcp/src/tools.rs,crates/mcp/src/server.rs,app/src/cli/material.rs,crates/materials/src,app/src/main.rs`
 
 ## Done
+
+- `[x]` **U202** Texture assets tab: folders, search, preview, replace and rename
+  Why: The owner asked for a materials and textures window, with texture management separate
+   from material settings and confirmed on 2026-12-18 that the library stays one `library.json`
+   + shared `textures/` with relative paths (or a better identity if needed). Textures are
+   indexed as assets from `textures/`; the role/color space is not stored on the asset because
+   the material slot decides sRGB decor vs linear normal map. The window keeps the same
+   tree/settings/preview rhythm as U198 (ADR 0319, 0321).
+  Shape: Build the Textures tab over the folder package: its own folder tree of texture assets
+   in shared `textures/` for standard/workspace/external sources, search/filter, preview on the
+   same shape/environment controls, replace file, rename, move between folders and
+   linked-material list. Paint sRGB for decor and linear for normal maps by slot; remove fixed
+   Role from the asset; a rename/move rewrites all records that name the path atomically; keep
+   backups and read-only external libraries; textures can be created, duplicated and referenced
+   without dead metadata.
+  Done: Tests: a texture can be created, renamed, moved between folders, replaced and
+   referenced by a material; sRGB/linear decoding follows the slot; external textures are
+   read-only; deleting/replacing keeps links readable; texture tree/search/preview passes in
+   both languages; cargo xtask ci is green.
+  `files: crates/ui/src/material_window.rs,crates/materials/src,app/src/main.rs,app/src/frame_tests.rs` — `06fc451`
 
 - `[x]` **Y19** Procedural emboss: generated height, normal and roughness from EGGER-like presets
   Why: Furniture boards need visible relief without supplier normal maps: the owner supplied
