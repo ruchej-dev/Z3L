@@ -40,11 +40,11 @@ Sphere, Omni, Spot, IES).
 | Control | Renderer status | Reason |
 |---|---|---|
 | Colour, metallic, IOR, roughness, transmission, specular, absorption | already rendered | PBR base; absorption only active when transmission > 0 |
-| Decor: tile width/height, offset, projection, fibre axis, continuous angle 0..360° | already rendered (`DecorDirection::Angle`) | one angle field; `turns` 0..3 must be normalised to one direction field |
+| Decor: tile width/height, offset, projection, fibre axis, continuous angle 0..360° | already rendered (`DecorDirection::Angle`) | Done (U200, schema 8): one numeric grain angle field; `turns` is converted only when an older file upgrades and is no longer written |
 | Roughness noise: pattern (5), strength, scale | already rendered | procedural variation already in the tracer |
 | Bump and normal map + strength | already rendered | separate maps, both from the same height source when generated |
 | Coat: weight, gloss %, IOR, tint | already rendered | one layer over the base |
-| Emission on Surface | removed from Surface | emission belongs to the separate Light asset type |
+| Emission on Surface | removed from Surface (U200) | emission belongs to the separate Light asset type; existing stored values survive edits of other fields |
 
 Deliberately omitted until the renderer supports them: displacement, SSS, thin-walled, opacity
 cutout, outline, material ID, multipliers, anisotropy/BRDF switch, V-Ray Bump/Normal/Local modes.

@@ -48,6 +48,25 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
+- `[~]` **U200** Surface material parameters and continuous grain direction
+  Why: The parameter audit against V-Ray Generic and the current tracer found missing rendered
+   channels (absorption, specular, bump, normal map/strength, decor projection, complete coat
+   fields, all five roughness-noise patterns) and confusing fixed 0/90/180/270 quarter-turn
+   buttons. The renderer already supports continuous `DecorDirection::Angle`; `turns` 0..3 must
+   be normalised to one direction field at the next library schema bump. Dead V-Ray controls
+   not read by the renderer must not be shown (ADR 0319).
+  Shape: Add the missing rendered channels to the Surface inspector with ranges/defaults from
+   the materials crate; remove emission from Surface (Light owns it later); replace
+   quarter-turn buttons with one numeric grain angle 0..360° using `DecorDirection`; normalise
+   `turns` to that field in the schema bump and validate input with readable refusals. Keep
+   only controls the renderer processes; hide unsupported V-Ray controls (displacement, SSS,
+   outline, material ID, multipliers, anisotropy, opacity cutout, general decay).
+  Done: Tests: each new field round-trips through wire and changes the rendered/preview sample;
+   continuous angle values produce rotated decor in the renderer; invalid ranges are refused by
+   field; removed/unsupported controls are absent from the UI; schema upgrade covers the
+   changed layout; cargo xtask ci is green.
+  `files: crates/materials/src,crates/ui/src/material_window.rs,app/src/frame_tests.rs`
+
 ## Bugs
 
 ## Next
@@ -103,24 +122,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    report counts corrected names; re-importing the kitchen shows readable identities; cargo
    xtask ci is green.
   `files: crates/import/src/plan.rs,crates/import/src/k3,crates/model/src/naming.rs,app/src/document.rs`
-- `[ ]` **U200** Surface material parameters and continuous grain direction
-  Why: The parameter audit against V-Ray Generic and the current tracer found missing rendered
-   channels (absorption, specular, bump, normal map/strength, decor projection, complete coat
-   fields, all five roughness-noise patterns) and confusing fixed 0/90/180/270 quarter-turn
-   buttons. The renderer already supports continuous `DecorDirection::Angle`; `turns` 0..3 must
-   be normalised to one direction field at the next library schema bump. Dead V-Ray controls
-   not read by the renderer must not be shown (ADR 0319).
-  Shape: Add the missing rendered channels to the Surface inspector with ranges/defaults from
-   the materials crate; remove emission from Surface (Light owns it later); replace
-   quarter-turn buttons with one numeric grain angle 0..360° using `DecorDirection`; normalise
-   `turns` to that field in the schema bump and validate input with readable refusals. Keep
-   only controls the renderer processes; hide unsupported V-Ray controls (displacement, SSS,
-   outline, material ID, multipliers, anisotropy, opacity cutout, general decay).
-  Done: Tests: each new field round-trips through wire and changes the rendered/preview sample;
-   continuous angle values produce rotated decor in the renderer; invalid ranges are refused by
-   field; removed/unsupported controls are absent from the UI; schema upgrade covers the
-   changed layout; cargo xtask ci is green.
-  `files: crates/materials/src,crates/ui/src/material_window.rs,app/src/frame_tests.rs`
 - `[ ]` **Y18** Light material: emission-only type and renderer controls
   Why: The owner clarified on 2026-12-18 that lamps are separate scene light objects/entities,
    never a material; Light is an emission-only material type, created as Light and never

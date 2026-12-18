@@ -833,8 +833,8 @@ mod tests {
         assert_eq!((base.specular(), base.emission_strength(), base.bump()), (0.35, 3.5, 0.25));
         let decor = base.decor().expect("the decor");
         assert_eq!(
-            (decor.picture(), decor.covers(), decor.turns()),
-            ("textures/oak.png", millimetres(600), Turns::ACROSS)
+            (decor.picture(), decor.covers(), decor.direction()),
+            ("textures/oak.png", millimetres(600), crate::DecorDirection::AlongWidth)
         );
         let coat = material.coat().expect("the coat");
         assert_eq!((coat.weight(), coat.gloss(), coat.ior()), (0.75, 70.0, 1.62));
@@ -862,7 +862,7 @@ mod tests {
         let store = scratch("duplicate");
         let error = refusal(
             &store,
-            r#"{ "version": 7, "materials": [
+            r#"{ "version": 8, "materials": [
                  { "id": 4, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3] } },
                  { "id": 4, "name": "Beech", "base": { "colour": [0.5, 0.4, 0.3] } } ] }"#,
         );
@@ -876,12 +876,12 @@ mod tests {
         let store = scratch("records");
         let nameless = refusal(
             &store,
-            r#"{ "version": 7, "materials": [ { "id": 2, "name": "  ", "base": { "colour": [0.5, 0.4, 0.3] } } ] }"#,
+            r#"{ "version": 8, "materials": [ { "id": 2, "name": "  ", "base": { "colour": [0.5, 0.4, 0.3] } } ] }"#,
         );
         assert!(nameless.to_string().contains("no name"), "{nameless}");
         let coverless = refusal(
             &store,
-            r#"{ "version": 7, "materials": [ { "id": 3, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3],
+            r#"{ "version": 8, "materials": [ { "id": 3, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3],
                  "decor": { "picture": "textures/oak.png", "width_um": 0, "height_um": 600000 } } } ] }"#,
         );
         assert!(coverless.to_string().contains("more than nothing"), "{coverless}");
@@ -892,7 +892,7 @@ mod tests {
         let store = scratch("missing-picture");
         let error = refusal(
             &store,
-            r#"{ "version": 7, "materials": [ { "id": 6, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3],
+            r#"{ "version": 8, "materials": [ { "id": 6, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3],
                  "decor": { "picture": "textures/oak.png", "width_um": 600000, "height_um": 600000 } } } ] }"#,
         );
         let text = error.to_string();
@@ -1089,7 +1089,7 @@ mod tests {
         let library = store.read().expect("the upgraded file loads");
         let record = library.get(id(1)).expect("the record is kept");
         let decor = record.base().and_then(Base::decor).expect("the decor is kept");
-        assert_eq!((decor.turns().get(), decor.direction()), (1, None));
+        assert_eq!(decor.direction(), crate::DecorDirection::AlongWidth);
     }
 
     #[test]
@@ -1106,7 +1106,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&upgraded.backup).expect("the backup"), old);
         let library = store.read().expect("the upgraded file loads");
         let decor = library.get(id(1)).and_then(Material::base).and_then(Base::decor).expect("the decor is kept");
-        assert_eq!((decor.turns().get(), decor.direction()), (1, Some(crate::DecorDirection::AlongWidth)));
+        assert_eq!(decor.direction(), crate::DecorDirection::AlongWidth);
         assert_eq!(decor.fibre(), crate::FibreAxis::Width, "a schema-4 picture had its fibre along U");
         let written = fs::read_to_string(store.library_path()).expect("the written file");
         assert!(written.contains("\"fibre\": \"width\""), "{written}");
@@ -1133,11 +1133,29 @@ mod tests {
         assert_eq!(record.name(), "EGGER H1277 ST9 Light Oak");
         assert_eq!(record.group(), None, "schema 5 had no folder field");
         let decor = record.base().and_then(Base::decor).expect("the decor is kept");
-        assert_eq!(
-            (decor.turns().get(), decor.direction(), decor.fibre()),
-            (1, Some(crate::DecorDirection::AlongWidth), crate::FibreAxis::Height)
-        );
+        assert_eq!((decor.direction(), decor.fibre()), (crate::DecorDirection::AlongWidth, crate::FibreAxis::Height));
         assert_eq!(store.declared_version(), Ok(Some(LIBRARY_VERSION)));
+    }
+
+    #[test]
+    fn a_schema_seven_library_upgrades_to_schema_eight_with_its_turns_normalised() {
+        // U200: schema 8 replaced the quarter turns and optional direction with one continuous
+        // grain direction; the explicit upgrade keeps the old file byte for byte and writes the
+        // normalised direction, never a `turns` field again.
+        let store = scratch("upgrade-schema-seven");
+        fs::create_dir_all(store.root()).expect("the folder");
+        let old = r#"{ "version": 7, "materials": [ { "id": 1, "name": "EGGER oak", "base": { "colour": [0.5, 0.4, 0.25], "decor": { "picture": "textures/oak.png", "width_um": 600000, "height_um": 300000, "turns": 1 } } } ] }"#;
+        fs::write(store.library_path(), old).expect("the old file");
+        write_png(&store.textures().join("oak.png"), &[[10, 20, 30, 255]]);
+        let upgraded = store.upgrade().expect("schema 7 upgrades");
+        assert_eq!((upgraded.from, upgraded.to), (7, LIBRARY_VERSION));
+        assert_eq!(fs::read_to_string(&upgraded.backup).expect("the backup"), old);
+        let library = store.read().expect("the upgraded file loads");
+        let decor = library.get(id(1)).and_then(Material::base).and_then(Base::decor).expect("the decor is kept");
+        assert_eq!(decor.direction(), crate::DecorDirection::AlongWidth, "a quarter turn is 90° along the width");
+        let written = fs::read_to_string(store.library_path()).expect("the written file");
+        assert!(written.contains("\"direction\": \"along_width\""), "{written}");
+        assert!(!written.contains("\"turns\""), "the current schema writes one direction field: {written}");
     }
 
     #[test]

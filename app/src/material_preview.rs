@@ -274,15 +274,12 @@ fn scene_of(material: &Material, catalog: Option<&Catalog>) -> Result<SceneFrame
             decor.width(),
             decor.height(),
             decor.offset(),
-            Turns::new(decor.turns().get()),
+            Turns::ALONG,
             projection,
         )
         .ok()?;
         let built = built.with_fibre(crate::scene_build::frame_fibre_of(decor.fibre()));
-        Some(match decor.direction() {
-            Some(direction) => built.with_direction(crate::scene_build::frame_direction_of(direction)),
-            None => built,
-        })
+        Some(built.with_direction(crate::scene_build::frame_direction_of(decor.direction())))
     });
     let normal = base.and_then(Base::normal_map).and_then(|normal| {
         let catalog = catalog?;

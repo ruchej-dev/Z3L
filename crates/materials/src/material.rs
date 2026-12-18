@@ -349,6 +349,20 @@ impl<'de> Deserialize<'de> for DecorDirection {
 }
 
 impl DecorDirection {
+    /// The angle this direction names, anticlockwise from the surface's local `+X`.
+    pub fn degrees(self) -> Degrees {
+        match self {
+            Self::AlongLength => Degrees::from_millidegrees(0),
+            Self::AlongWidth => Degrees::from_millidegrees(90_000),
+            Self::Angle(degrees) => degrees,
+        }
+    }
+
+    /// The continuous grain angle in degrees, `0..360`.
+    pub fn grain(self) -> Degrees {
+        self.degrees()
+    }
+
     /// The direction at `degrees` anticlockwise from the length, refused outside `0..360°`.
     pub fn angle(degrees: Degrees) -> Result<Self, MaterialError> {
         let millidegrees = degrees.millidegrees();
@@ -360,6 +374,17 @@ impl DecorDirection {
     }
 }
 
+/// The grain direction a legacy quarter-turn count stands for, `0` along the length, `1` along the
+/// width, `2` at 180° and `3` at 270°.
+pub(crate) fn direction_of_turns(turns: Turns) -> DecorDirection {
+    match turns.get() % 4 {
+        1 => DecorDirection::AlongWidth,
+        2 => DecorDirection::Angle(Degrees::from_millidegrees(180_000)),
+        3 => DecorDirection::Angle(Degrees::from_millidegrees(270_000)),
+        _ => DecorDirection::AlongLength,
+    }
+}
+
 /// The picture a base is faced with, how much board it covers and the way its grain runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decor {
@@ -367,10 +392,9 @@ pub struct Decor {
     width: Length,
     height: Length,
     offset: [Length; 2],
-    turns: Turns,
+    /// The one continuous grain direction, `0..360°`: replaces the old quarter-turn count (U200).
+    direction: DecorDirection,
     projection: DecorProjection,
-    /// The default direction the record names for an anisotropic decor, or `None` for the turns.
-    direction: Option<DecorDirection>,
     /// Which axis of the picture the board's fibre runs along.
     fibre: FibreAxis,
 }
@@ -426,7 +450,30 @@ impl Decor {
                 return Err(MaterialError::Covers { covers: shift });
             }
         }
-        Ok(Self { picture, width, height, offset, turns, projection, direction: None, fibre: FibreAxis::Width })
+        Ok(Self {
+            picture,
+            width,
+            height,
+            offset,
+            direction: direction_of_turns(turns),
+            projection,
+            fibre: FibreAxis::Width,
+        })
+    }
+
+    /// A decor with its continuous grain direction stated directly, in `0..360°`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn directed(
+        picture: impl Into<String>,
+        width: Length,
+        height: Length,
+        offset: [Length; 2],
+        direction: DecorDirection,
+        projection: DecorProjection,
+    ) -> Result<Self, MaterialError> {
+        let mut decor = Self::mapped(picture, width, height, offset, Turns::ALONG, projection)?;
+        decor.direction = direction;
+        Ok(decor)
     }
 
     /// The picture, as a path relative to the library's folder.
@@ -434,14 +481,10 @@ impl Decor {
         &self.picture
     }
 
-    /// The same decor faced with another picture, keeping its size, offset, turn and orientation.
+    /// The same decor faced with another picture, keeping its size, offset, direction and orientation.
     pub fn with_picture(&self, picture: impl Into<String>) -> Result<Self, MaterialError> {
-        let rebuilt = Self::mapped(picture, self.width, self.height, self.offset, self.turns, self.projection)?
-            .with_fibre(self.fibre);
-        Ok(match self.direction {
-            Some(direction) => rebuilt.with_direction(direction),
-            None => rebuilt,
-        })
+        let built = Self::directed(picture, self.width, self.height, self.offset, self.direction, self.projection)?;
+        Ok(built.with_fibre(self.fibre))
     }
 
     /// How many millimetres of board one image width spans.
@@ -464,24 +507,24 @@ impl Decor {
         self.offset
     }
 
-    /// The quarter turns the picture is turned by.
-    pub const fn turns(&self) -> Turns {
-        self.turns
-    }
-
     /// How the picture is projected onto a surface.
     pub const fn projection(&self) -> DecorProjection {
         self.projection
     }
 
-    /// The default texture direction the record names, or `None` when the turns decide (U183).
-    pub const fn direction(&self) -> Option<DecorDirection> {
+    /// The one continuous grain direction of the record (U200).
+    pub const fn direction(&self) -> DecorDirection {
         self.direction
     }
 
-    /// The record with a default texture direction for an anisotropic decor.
+    /// The grain angle in degrees, `0..360`.
+    pub fn grain_degrees(&self) -> Degrees {
+        self.direction.degrees()
+    }
+
+    /// The record with its continuous grain direction.
     pub const fn with_direction(mut self, direction: DecorDirection) -> Self {
-        self.direction = Some(direction);
+        self.direction = direction;
         self
     }
 
@@ -1000,7 +1043,7 @@ mod tests {
         let covers = millimetres(600);
         let decor = Decor::new("textures/oak.png", covers, Turns::ACROSS).expect("a decor");
         assert_eq!(decor.covers(), covers);
-        assert_eq!(decor.turns(), Turns::ACROSS);
+        assert_eq!(decor.direction(), DecorDirection::AlongWidth);
         assert_eq!(Decor::new("  ", covers, Turns::ALONG).err(), Some(MaterialError::PictureEmpty));
         assert_eq!(
             Decor::new("../elsewhere/oak.png", covers, Turns::ALONG).err(),
@@ -1030,6 +1073,26 @@ mod tests {
         assert!(Coat::new(1.0, 120.0, 1.5).is_err(), "a gloss is a percent");
         assert_eq!(Coat::glossed(90.0).map(|coat| coat.gloss()), Ok(90.0));
         assert!(Base::new([0.5; 3], None, 0.5, 0.0, 1.5, 0.0, [-1.0; 3]).is_err(), "absorption cannot be negative");
+    }
+
+    #[test]
+    fn each_surface_channel_refuses_an_out_of_range_value_by_field_name() {
+        let base = || Base::matte([0.5; 3]).expect("a board");
+        let ior = base().with_ior(0.5).expect_err("ior below one");
+        assert!(matches!(ior, MaterialError::Field { field: "base ior", .. }), "{ior}");
+        let specular = base().with_specular(1.5).expect_err("specular past one");
+        assert!(matches!(specular, MaterialError::Field { field: "base specular", .. }), "{specular}");
+        let bump = base().with_bump(-0.1).expect_err("negative bump");
+        assert!(matches!(bump, MaterialError::Field { field: "base bump", .. }), "{bump}");
+        let sheen = base().with_sheen(1.5, 0.5, [1.0; 3]).expect_err("sheen past one");
+        assert!(matches!(sheen, MaterialError::Field { field: "base sheen", .. }), "{sheen}");
+        let normal = base().with_normal_map("textures/n.png", 2.5).expect_err("normal strength past two");
+        assert!(matches!(normal, MaterialError::Field { field: "normal strength", .. }), "{normal}");
+        assert!(Base::new([0.5; 3], None, 0.5, 0.0, 1.5, 0.0, [-0.5, 0.0, 0.0]).is_err(), "negative absorption");
+        let coat = Coat::new(1.0, 70.0, 0.8).expect_err("coat ior below one");
+        assert!(matches!(coat, MaterialError::Field { field: "coat ior", .. }), "{coat}");
+        let direction = DecorDirection::angle(Degrees::from_millidegrees(360_000)).expect_err("360 is out");
+        assert!(matches!(direction, MaterialError::Direction { millidegrees: 360_000 }), "{direction}");
     }
 
     #[test]

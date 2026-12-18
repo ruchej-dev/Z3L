@@ -1,5 +1,5 @@
 {
-  "version": 7,
+  "version": 8,
   "materials": [
     {
       "id": 1000001,
@@ -457,9 +457,9 @@
           "picture": "textures/wood_pine.png",
           "width_um": 700000,
           "height_um": 700000,
-          "turns": 0,
           "projection": "planar",
-          "fibre": "width"
+          "fibre": "width",
+          "direction": "along_length"
         },
         "roughness_noise": {
           "pattern": "grain",
@@ -492,9 +492,9 @@
           "picture": "textures/wood_oak.png",
           "width_um": 600000,
           "height_um": 600000,
-          "turns": 0,
           "projection": "planar",
-          "fibre": "width"
+          "fibre": "width",
+          "direction": "along_length"
         },
         "roughness_noise": {
           "pattern": "grain",
@@ -527,9 +527,9 @@
           "picture": "textures/wood_ash.png",
           "width_um": 650000,
           "height_um": 650000,
-          "turns": 0,
           "projection": "planar",
-          "fibre": "width"
+          "fibre": "width",
+          "direction": "along_length"
         },
         "roughness_noise": {
           "pattern": "grain",
@@ -562,9 +562,9 @@
           "picture": "textures/wood_mahogany.png",
           "width_um": 600000,
           "height_um": 600000,
-          "turns": 0,
           "projection": "planar",
-          "fibre": "width"
+          "fibre": "width",
+          "direction": "along_length"
         },
         "roughness_noise": {
           "pattern": "grain",
@@ -786,9 +786,9 @@
           "picture": "textures/laminate_oak.png",
           "width_um": 800000,
           "height_um": 800000,
-          "turns": 0,
           "projection": "planar",
-          "fibre": "width"
+          "fibre": "width",
+          "direction": "along_length"
         },
         "roughness_noise": {
           "pattern": "grain",
@@ -821,9 +821,9 @@
           "picture": "textures/laminate_walnut.png",
           "width_um": 800000,
           "height_um": 800000,
-          "turns": 0,
           "projection": "planar",
-          "fibre": "width"
+          "fibre": "width",
+          "direction": "along_length"
         },
         "roughness_noise": {
           "pattern": "grain",
@@ -856,9 +856,9 @@
           "picture": "textures/laminate_grey.png",
           "width_um": 800000,
           "height_um": 800000,
-          "turns": 0,
           "projection": "planar",
-          "fibre": "width"
+          "fibre": "width",
+          "direction": "along_length"
         },
         "roughness_noise": {
           "pattern": "grain",
@@ -891,9 +891,9 @@
           "picture": "textures/laminate_white.png",
           "width_um": 800000,
           "height_um": 800000,
-          "turns": 0,
           "projection": "planar",
-          "fibre": "width"
+          "fibre": "width",
+          "direction": "along_length"
         },
         "roughness_noise": {
           "pattern": "grain",
@@ -926,9 +926,9 @@
           "picture": "textures/laminate_beech.png",
           "width_um": 800000,
           "height_um": 800000,
-          "turns": 0,
           "projection": "planar",
-          "fibre": "width"
+          "fibre": "width",
+          "direction": "along_length"
         },
         "roughness_noise": {
           "pattern": "grain",
@@ -1393,9 +1393,9 @@
           "picture": "textures/wallpaper_stripes.png",
           "width_um": 1000000,
           "height_um": 1000000,
-          "turns": 0,
           "projection": "planar",
-          "fibre": "width"
+          "fibre": "width",
+          "direction": "along_length"
         },
         "roughness_noise": {
           "pattern": "pores",
@@ -1428,9 +1428,9 @@
           "picture": "textures/wallpaper_ornament.png",
           "width_um": 1000000,
           "height_um": 1000000,
-          "turns": 0,
           "projection": "planar",
-          "fibre": "width"
+          "fibre": "width",
+          "direction": "along_length"
         },
         "roughness_noise": {
           "pattern": "pores",
@@ -1463,9 +1463,9 @@
           "picture": "textures/wallpaper_floral.png",
           "width_um": 1000000,
           "height_um": 1000000,
-          "turns": 0,
           "projection": "planar",
-          "fibre": "width"
+          "fibre": "width",
+          "direction": "along_length"
         },
         "roughness_noise": {
           "pattern": "pores",

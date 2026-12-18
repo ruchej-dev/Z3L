@@ -541,7 +541,7 @@ fn render_material_row(
                     "width_um": decor.width().micrometres(),
                     "height_um": decor.height().micrometres(),
                     "offset_um": [offset_x.micrometres(), offset_y.micrometres()],
-                    "turns": decor.turns().get(),
+                    "direction": serde_json::to_value(decor.direction()).unwrap_or(Value::Null),
                     "projection": match decor.projection() {
                         materials::DecorProjection::Planar => "planar",
                         materials::DecorProjection::Box => "box",
@@ -1536,7 +1536,7 @@ mod tests {
         assert_eq!(workspace["decor"]["width_um"], 600_000);
         assert_eq!(workspace["decor"]["height_um"], 1_200_000);
         assert_eq!(workspace["decor"]["offset_um"], json!([10_000, 20_000]));
-        assert_eq!(workspace["decor"]["turns"], 0);
+        assert_eq!(workspace["decor"]["direction"], "along_length");
         assert_eq!(workspace["decor"]["projection"], "planar");
         assert_eq!(workspace["roughness_noise"]["pattern"], "grain");
         assert_eq!(workspace["roughness_noise"]["strength"], 0.2);

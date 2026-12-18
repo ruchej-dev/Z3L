@@ -27,7 +27,7 @@ use egui::{
 use materials::{
     Base, Catalog, Coat, Decor, DecorDirection, DecorProjection, FibreAxis, LibraryKind, MAX_ABSORPTION,
     MAX_EMISSION_STRENGTH, MAX_IOR, MAX_NORMAL_STRENGTH, Material, MaterialError, MaterialId, MaterialKind,
-    RoughnessPattern, Turns,
+    RoughnessPattern,
 };
 use text::{Lang, Message};
 use units::Length;
@@ -2371,24 +2371,6 @@ fn record_settings(
                                 }
                             });
                             ui.end_row();
-                            ui.label(Message::MaterialEmissionColour.text(lang));
-                            ui.horizontal(|ui| {
-                                for channel in &mut editing.emission {
-                                    if number(ui, channel, 0.0..=1.0, "").changed() {
-                                        flags.typed(ui);
-                                    }
-                                }
-                            });
-                            ui.end_row();
-                            field_row(
-                                ui,
-                                flags,
-                                lang,
-                                Message::MaterialEmissionStrength,
-                                &mut editing.emission_strength,
-                                0.0..=MAX_EMISSION_STRENGTH,
-                                "",
-                            );
                             field_row(ui, flags, lang, Message::MaterialSheen, &mut editing.sheen, 0.0..=1.0, "");
                             field_row(
                                 ui,
@@ -2775,16 +2757,26 @@ fn swatch(
         (Some(texture), true) if !editing.picture.trim().is_empty() => texture,
         _ => return,
     };
-    let across = SWATCH_MM / (editing.tile_width_mm as f32).max(1.0);
-    let down = SWATCH_MM * SWATCH.y / SWATCH.x / (editing.tile_height_mm as f32).max(1.0);
     let corners = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()];
-    let tile = [pos2(0.0, 0.0), pos2(across, 0.0), pos2(across, down), pos2(0.0, down)];
-    let start = usize::from((4 - editing.turns % 4) % 4);
+    // The fallback swatch follows the same continuous grain angle and fibre axis the 3D frame
+    // reads, so dragging the angle turns the picture before the 3D preview arrives (U200).
+    let mut radians = editing.direction.grain().radians_f64();
+    if editing.fibre == FibreAxis::Height {
+        radians -= std::f64::consts::FRAC_PI_2;
+    }
+    let (sin, cos) = radians.sin_cos();
+    let millimetres_per_point = f64::from(SWATCH_MM) / f64::from(SWATCH.x.max(1.0));
+    let tile_width = editing.tile_width_mm.max(1.0);
+    let tile_height = editing.tile_height_mm.max(1.0);
     let mut mesh = egui::Mesh::with_texture(picture.id());
-    for (index, corner) in corners.into_iter().enumerate() {
+    for corner in corners {
+        let x = f64::from(corner.x - rect.left()) * millimetres_per_point - editing.offset_x_mm;
+        let y = f64::from(corner.y - rect.top()) * millimetres_per_point - editing.offset_y_mm;
+        let turned_x = x * cos + y * sin;
+        let turned_y = -x * sin + y * cos;
         mesh.vertices.push(egui::epaint::Vertex {
             pos: corner,
-            uv: tile[(index + start) % 4],
+            uv: pos2((turned_x / tile_width) as f32, (turned_y / tile_height) as f32),
             color: theme::picture(ui),
         });
     }
@@ -2855,12 +2847,10 @@ struct Editing {
     tile_height_mm: f64,
     offset_x_mm: f64,
     offset_y_mm: f64,
-    turns: u8,
+    /// The one continuous grain direction, in degrees 0..<360 (U200).
+    direction: DecorDirection,
     projection: DecorProjection,
     fibre: FibreAxis,
-    /// The record's default texture direction, kept through an edit though the window draws no
-    /// field for it yet, so an edit of another channel never erases it (X160).
-    direction: Option<DecorDirection>,
     normal_picture: String,
     normal_strength: f32,
     coat: bool,
@@ -2909,10 +2899,9 @@ impl Editing {
             tile_height_mm: f64::from(DEFAULT_COVERS_MM),
             offset_x_mm: 0.0,
             offset_y_mm: 0.0,
-            turns: 0,
+            direction: DecorDirection::AlongLength,
             projection: DecorProjection::Planar,
             fibre: FibreAxis::Width,
-            direction: None,
             normal_picture: String::new(),
             normal_strength: 1.0,
             coat: false,
@@ -2961,10 +2950,9 @@ impl Editing {
             tile_height_mm: decor.map_or(f64::from(DEFAULT_COVERS_MM), |decor| mm(decor.height())),
             offset_x_mm: decor.map_or(0.0, |decor| mm(decor.offset()[0])),
             offset_y_mm: decor.map_or(0.0, |decor| mm(decor.offset()[1])),
-            turns: decor.map_or(0, |decor| decor.turns().get()),
+            direction: decor.map_or(DecorDirection::AlongLength, Decor::direction),
             projection: decor.map_or(DecorProjection::Planar, Decor::projection),
             fibre: decor.map_or(FibreAxis::Width, Decor::fibre),
-            direction: decor.and_then(Decor::direction),
             normal_picture: normal.map_or_else(String::new, |normal| normal.picture().to_owned()),
             normal_strength: normal.map_or(1.0, |normal| normal.strength()),
             coat: coat.is_some(),
@@ -2989,13 +2977,9 @@ impl Editing {
                         length_of_millimetres(self.offset_y_mm)
                             .ok_or(MaterialError::Covers { covers: Length::ZERO })?,
                     ];
-                    let turns = Turns::new(self.turns).ok_or(MaterialError::Turns { turns: self.turns })?;
-                    let decor =
-                        Decor::mapped(picture, width, height, offset, turns, self.projection)?.with_fibre(self.fibre);
-                    Some(match self.direction {
-                        Some(direction) => decor.with_direction(direction),
-                        None => decor,
-                    })
+                    let decor = Decor::directed(picture, width, height, offset, self.direction, self.projection)?
+                        .with_fibre(self.fibre);
+                    Some(decor)
                 }
                 _ => None,
             };
@@ -3054,12 +3038,15 @@ fn decor_fields(ui: &mut Ui, flags: &mut Flags, lang: Lang, editing: &mut Editin
             }
         });
         ui.end_row();
-        ui.label(Message::MaterialTurns.text(lang));
+        ui.label(Message::MaterialGrainAngle.text(lang)).on_hover_text(Message::MaterialGrainAngleHint.text(lang));
         ui.horizontal(|ui| {
-            for quarter in 0..4u8 {
-                let label = Message::MaterialTurn.with(lang, [u32::from(quarter) * 90]);
-                if ui.radio_value(&mut editing.turns, quarter, label).changed() {
-                    flags.switched(ui);
+            let mut degrees = editing.direction.grain().millidegrees() as f64 / 1_000.0;
+            let field = Scrub::new(&mut degrees).decimals(1).speed(1.0).range(0.0..=359.9).width(FIELD_WIDTH).unit("°");
+            if ui.add(field).changed() {
+                let millidegrees = (degrees * 1_000.0).round() as i64;
+                if let Ok(direction) = DecorDirection::angle(units::Degrees::from_millidegrees(millidegrees)) {
+                    editing.direction = direction;
+                    flags.typed(ui);
                 }
             }
         });
@@ -3083,7 +3070,7 @@ fn decor_fields(ui: &mut Ui, flags: &mut Flags, lang: Lang, editing: &mut Editin
 mod tests {
     #![allow(clippy::expect_used)]
 
-    use materials::Library;
+    use materials::{Library, Turns};
 
     use super::*;
 
@@ -3299,7 +3286,7 @@ mod tests {
         let record = Material::new(id(7), "Oak", Some(base), Some(coat)).expect("a record");
         let fields = Editing::of(&record, true);
         assert_eq!(fields.tile_width_mm, 900.0);
-        assert_eq!(fields.turns, Turns::ACROSS.get());
+        assert_eq!(fields.direction, DecorDirection::AlongWidth);
         assert_eq!(fields.fibre, FibreAxis::Height);
         let rebuilt = fields.record().expect("the fields describe the record they came from");
         assert_eq!(rebuilt, record, "a record the window opened and wrote back is the same record");
@@ -3316,7 +3303,7 @@ mod tests {
         fields.tile_height_mm = 2799.25;
         fields.offset_x_mm = -12.25;
         fields.offset_y_mm = 7.5;
-        fields.turns = 1;
+        fields.direction = DecorDirection::angle(units::Degrees::from_millidegrees(37_500)).expect("37.5 degrees");
         fields.projection = DecorProjection::Box;
         fields.fibre = FibreAxis::Height;
         fields.coat = true;
@@ -3337,7 +3324,7 @@ mod tests {
         assert_eq!(decor.offset()[0].micrometres(), -12_250);
         assert_eq!(decor.offset()[1].micrometres(), 7_500);
         assert_eq!(decor.projection(), DecorProjection::Box);
-        assert_eq!(decor.turns(), Turns::ACROSS);
+        assert_eq!(decor.direction(), DecorDirection::Angle(units::Degrees::from_millidegrees(37_500)));
         assert_eq!(decor.fibre(), FibreAxis::Height);
         let coat = record.coat().expect("a coat");
         assert!((coat.ior() - 1.62).abs() < 1.0e-6, "the coat keeps its fraction: {}", coat.ior());
@@ -3346,6 +3333,7 @@ mod tests {
         assert_eq!(normal.picture(), "textures/normal.png");
         assert!((normal.strength() - 0.85).abs() < 1.0e-6);
         let rebuilt = Editing::of(&record, true);
+        assert_eq!(rebuilt.direction, DecorDirection::Angle(units::Degrees::from_millidegrees(37_500)));
         assert!((rebuilt.tile_width_mm - 599.5).abs() < 1.0e-9);
         assert!((rebuilt.tile_height_mm - 2799.25).abs() < 1.0e-9);
         assert!((rebuilt.coat_ior - 1.62).abs() < 1.0e-6);
@@ -4169,5 +4157,49 @@ mod tests {
             window.editing.as_ref().is_some_and(|editing| editing.picture.is_empty()),
             "the trash icon removes the decor picture"
         );
+    }
+
+    #[test]
+    fn a_surface_shows_the_grain_angle_number_and_no_emission_controls() {
+        let context = test_context(Lang::En);
+        let decor = Decor::new("textures/oak.png", Length::from_millimetres(600).expect("a length"), Turns::ALONG)
+            .expect("a decor")
+            .with_direction(DecorDirection::angle(units::Degrees::from_millidegrees(37_500)).expect("37.5°"));
+        let base = Base::matte([0.62, 0.42, 0.22]).expect("a board").with_decor(Some(decor));
+        let record = Material::of_base(id(1), "Oak", base).expect("a record");
+        let library = Catalog::from(Library::new([record.clone()]).expect("one record"));
+        let mut window = MaterialWindow::new();
+        window.open();
+        window.select(&record);
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1200.0, 900.0));
+        let mut shot = Shot { act: None, texts: Vec::new() };
+        for _ in 0..2 {
+            shot = show_frame(&context, &mut window, &library, screen, Vec::new());
+        }
+        let field_point = shot.rect("Roughness").expect("a field label in the scroll").center();
+        for _ in 0..60 {
+            shot = show_frame(
+                &context,
+                &mut window,
+                &library,
+                screen,
+                vec![egui::Event::PointerMoved(field_point), wheel(-60.0)],
+            );
+            if shot.drew(Message::MaterialGrainAngle.text(Lang::En)) {
+                break;
+            }
+        }
+        assert!(shot.drew(Message::MaterialGrainAngle.text(Lang::En)), "the one grain angle row is drawn");
+        assert!(shot.drew("37.5"), "the continuous angle is shown as a number: {:?}", shot.texts);
+        assert!(!shot.drew(Message::MaterialTurns.text(Lang::En)), "no quarter-turn radio group remains");
+        assert!(!shot.drew("90°"), "no fixed quarter-turn choices remain");
+        assert!(!shot.drew(Message::MaterialEmissionColour.text(Lang::En)), "Surface no longer shows emission");
+        assert!(!shot.drew(Message::MaterialEmissionStrength.text(Lang::En)), "Surface owns no emission controls");
+        // The draft preserves any emission value already in the record even while hidden.
+        let draft = window.draft().expect("the draft is valid");
+        assert_eq!(draft.base().expect("a base").emission(), [0.0; 3]);
+        // A hostile continuous angle is refused by DecorDirection with the field named.
+        let bad = DecorDirection::angle(units::Degrees::from_millidegrees(360_000)).expect_err("360 is outside");
+        assert!(matches!(bad, MaterialError::Direction { millidegrees: 360_000 }), "{bad}");
     }
 }

@@ -21,12 +21,13 @@ use crate::id::MaterialId;
 use crate::library::Library;
 use crate::material::{
     Base, Coat, Decor, DecorDirection, DecorProjection, FibreAxis, Material, MaterialError, MaterialKind, Turns,
+    direction_of_turns,
 };
 use crate::roughness::RoughnessPattern;
 use crate::store::LoadError;
 
 /// The schema of `library.json` this build writes and reads.
-pub const LIBRARY_VERSION: u32 = 7;
+pub const LIBRARY_VERSION: u32 = 8;
 
 /// The roughness a record that names none is: the tracer's matte, not a number invented here.
 const MATTE_ROUGHNESS: f32 = 1.0;
@@ -201,13 +202,14 @@ pub(crate) struct DecorWire {
     /// Shift along the surface's own X and Y, in micrometres.
     #[serde(default)]
     pub(crate) offset_um: [i64; 2],
-    /// Quarter turns of the grain, `0..=3`.
-    #[serde(default)]
-    pub(crate) turns: u8,
+    /// The former quarter-turn count, read only when upgrading a file older than schema 8 and never
+    /// written by this build (U200): the one `direction` field replaced it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) turns: Option<u8>,
     /// Projection: `planar` or `box`.
     #[serde(default)]
     pub(crate) projection: ProjectionWire,
-    /// The default texture direction for an anisotropic decor, when the record names one (U183).
+    /// The one continuous grain direction, `0..360°`, in every file this build writes (U200).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) direction: Option<DecorDirection>,
     /// Which axis of the picture the board's fibre runs along (U185); absent is width.
@@ -363,10 +365,11 @@ pub(crate) fn parse_library_text(text: &str, path: &Path) -> Result<Library, Loa
 /// Schema 3 added one optional field (`roughness_noise`), schema 4 added an optional decor direction,
 /// schema 5 added the decor fibre axis, schema 6 added an optional group, and schema 7 added the
 /// asset kind and the folder list, each defaulting when absent, so the current reader accepts a
-/// schema-2 layout field for field (ADR 0306, ADR 0314, ADR 0319).
+/// schema-2 layout field for field (ADR 0306, ADR 0314, ADR 0319). Schema 8 replaced the quarter
+/// turns and optional direction with one continuous grain direction `0..360°` (U200).
 /// Schema 1 renamed `covers_um` to `width_um` and is not readable by this build, so it is refused
 /// rather than guessed.
-pub(crate) const UPGRADABLE: &[u32] = &[2, 3, 4, 5, 6];
+pub(crate) const UPGRADABLE: &[u32] = &[2, 3, 4, 5, 6, 7];
 
 /// Whether `version` is an older schema this build can convert into the one it reads.
 pub(crate) fn upgradable(version: u32) -> bool {
@@ -509,20 +512,23 @@ impl BaseWire {
 
 impl DecorWire {
     fn into_decor(self) -> Result<Decor, MaterialError> {
-        let turns = Turns::new(self.turns).ok_or(MaterialError::Turns { turns: self.turns })?;
-        let decor = Decor::mapped(
+        let direction = match self.direction {
+            Some(direction) => direction,
+            None => {
+                let turns = self.turns.unwrap_or(0);
+                let turns = Turns::new(turns).ok_or(MaterialError::Turns { turns })?;
+                direction_of_turns(turns)
+            }
+        };
+        let decor = Decor::directed(
             self.picture,
             Length::from_micrometres(self.width_um),
             Length::from_micrometres(self.height_um),
             [Length::from_micrometres(self.offset_um[0]), Length::from_micrometres(self.offset_um[1])],
-            turns,
+            direction,
             self.projection.into(),
         )?;
-        let decor = decor.with_fibre(self.fibre);
-        Ok(match self.direction {
-            Some(direction) => decor.with_direction(direction),
-            None => decor,
-        })
+        Ok(decor.with_fibre(self.fibre))
     }
 
     fn of(decor: &Decor) -> Self {
@@ -532,9 +538,9 @@ impl DecorWire {
             width_um: decor.width().micrometres(),
             height_um: decor.height().micrometres(),
             offset_um: [offset[0].micrometres(), offset[1].micrometres()],
-            turns: decor.turns().get(),
+            turns: None,
             projection: decor.projection().into(),
-            direction: decor.direction(),
+            direction: Some(decor.direction()),
             fibre: decor.fibre(),
         }
     }
@@ -597,7 +603,8 @@ mod tests {
         // The file writes a length in micrometres and a turn as its count, not as a newtype.
         assert!(text.contains("\"width_um\":600000"), "{text}");
         assert!(text.contains("\"height_um\":300000"), "{text}");
-        assert!(text.contains("\"turns\":1"), "{text}");
+        assert!(text.contains("\"direction\":\"along_width\""), "{text}");
+        assert!(!text.contains("\"turns\""), "the new file writes one direction field and no quarter turns");
         assert!(text.contains("\"projection\":\"box\""), "{text}");
         assert!(text.contains("\"fibre\":\"height\""), "{text}");
         assert!(text.contains("\"pattern\":\"brushed\""), "{text}");
@@ -676,7 +683,7 @@ mod tests {
         let read: MaterialWire = serde_json::from_str(&text).expect("parse");
         assert_eq!(read.into_material().expect("a record"), record);
         let back = record.base().and_then(Base::decor).expect("a decor");
-        assert_eq!(back.direction(), Some(DecorDirection::Angle(units::Degrees::from_millidegrees(45_000))));
+        assert_eq!(back.direction(), DecorDirection::Angle(units::Degrees::from_millidegrees(45_000)));
         let bad = r#"{ "version": 6, "materials": [ { "id": 1, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3], "decor": { "picture": "textures/oak.png", "width_um": 600000, "height_um": 600000, "direction": { "angle": 360000 } } } } ] }"#;
         let error = serde_json::from_str::<LibraryWire>(bad).expect_err("a full turn is refused");
         assert!(error.to_string().contains("360000"), "{error}");
@@ -699,6 +706,46 @@ mod tests {
         let upgraded = wire.into_library(Path::new("library.json")).expect("upgrades");
         assert_eq!(upgraded.folders(), ["Wood".to_owned()], "a schema-6 group becomes a folder");
         assert_eq!(upgraded.get(id(1)).map(Material::kind), Some(MaterialKind::Surface));
+    }
+
+    #[test]
+    fn a_schema_seven_decor_upgrades_its_turns_to_one_grain_direction() {
+        for (turns, expected) in [
+            (0, DecorDirection::AlongLength),
+            (1, DecorDirection::AlongWidth),
+            (2, DecorDirection::Angle(units::Degrees::from_millidegrees(180_000))),
+            (3, DecorDirection::Angle(units::Degrees::from_millidegrees(270_000))),
+        ] {
+            let old = format!(
+                r#"{{ "version": 7, "materials": [ {{ "id": 1, "name": "Oak", "base": {{ "colour": [0.5, 0.4, 0.3], "decor": {{ "picture": "textures/oak.png", "width_um": 600000, "height_um": 600000, "turns": {turns} }} }} }} ] }}"#
+            );
+            let wire: LibraryWire = serde_json::from_str(&old).expect("a schema-7 layout parses for upgrade");
+            let library = wire.into_library(Path::new("library.json")).expect("the record upgrades");
+            let decor = library.get(id(1)).and_then(Material::base).and_then(Base::decor).expect("a decor");
+            assert_eq!(decor.direction(), expected, "turns {turns} becomes one direction");
+        }
+        // A continuous angle round-trips through the wire as the one direction field.
+        let angle = DecorDirection::angle(units::Degrees::from_millidegrees(37_500)).expect("37.5 degrees");
+        let decor = Decor::directed(
+            "textures/oak.png",
+            Length::from_millimetres(600).expect("a width"),
+            Length::from_millimetres(300).expect("a height"),
+            [Length::ZERO; 2],
+            angle,
+            DecorProjection::Planar,
+        )
+        .expect("a decor");
+        let record = Material::of_base(
+            id(2),
+            "Angled oak",
+            Base::new([0.6, 0.45, 0.25], Some(decor), 0.8, 0.0, 1.5, 0.0, [0.0; 3]).expect("a board"),
+        )
+        .expect("a record");
+        let text = serde_json::to_string(&record.to_wire()).expect("serialise");
+        assert!(text.contains("\"direction\":{\"angle\":37500}"), "{text}");
+        assert!(!text.contains("\"turns\""), "{text}");
+        let read: MaterialWire = serde_json::from_str(&text).expect("parse");
+        assert_eq!(read.into_material().expect("a record"), record);
     }
 
     #[test]

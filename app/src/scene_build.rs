@@ -181,14 +181,11 @@ impl<'a> FrameMaterials<'a> {
                     decor.width(),
                     decor.height(),
                     decor.offset(),
-                    Turns::new(decor.turns().get()),
+                    Turns::ALONG,
                     projection,
                 );
                 let frame_picture = frame_picture.with_fibre(frame_fibre_of(decor.fibre()));
-                let frame_picture = match decor.direction() {
-                    Some(direction) => frame_picture.with_direction(frame_direction_of(direction)),
-                    None => frame_picture,
-                };
+                let frame_picture = frame_picture.with_direction(frame_direction_of(decor.direction()));
                 Some(frame_picture)
             })
             .cloned()
@@ -3261,7 +3258,7 @@ mod tests {
     }
 
     /// A workshop folder with one record per row, written where its decor names its picture.
-    fn store_of(name: &str, records: [Material; 1]) -> (Store, Library) {
+    fn store_of(name: &str, records: impl IntoIterator<Item = Material>) -> (Store, Library) {
         let store = Store::at(testkit::scratch_dir(name));
         let library = Library::new(records).expect("distinct ids");
         store.write(&library).expect("the library file");
@@ -3365,7 +3362,7 @@ mod tests {
         assert_eq!(drawable.color, [0.6, 0.45, 0.25, 1.0], "the record's own colour, never the placeholder");
         let decor = drawable.decor.as_ref().expect("the record names a picture");
         assert_eq!(decor.covers(), millimetres(600).expect("covers"), "the picture keeps the size the record names");
-        assert_eq!(decor.turns(), Turns::ACROSS, "and the way its grain runs");
+        assert_eq!(decor.direction(), Some(scene::DecorDirection::AlongWidth), "and the way its grain runs");
         assert_eq!(decor.image().texel(0, 0), Some([255, 0, 0, 255]), "the left stripe is the scan's left half");
         assert_eq!(decor.image().texel(1, 0), Some([0, 0, 255, 255]), "and the right stripe the other half");
         // The projection is the one both consumers call, so a quarter turn is the picture's width
@@ -3378,6 +3375,79 @@ mod tests {
         let down = decor.uv(geom::DVec2::new(300.0, 0.0), None);
         assert_ne!(across, down, "a turned grain reads the two board axes differently");
         assert!(across[0].abs() > down[0].abs(), "the turned picture's width runs along the board's Y");
+    }
+
+    #[test]
+    fn a_continuous_grain_angle_rotates_the_frame_decor_and_every_surface_channel_reaches_the_frame() {
+        // U200: the record's one continuous grain angle reaches the frame as `DecorDirection::Angle`
+        // and rotates the texture coordinate the viewport and the tracer read; the rendered surface
+        // channels the inspector edits all arrive in the scene surface.
+        let stripes = "textures/stripes.png";
+        let angle = materials::DecorDirection::angle(units::Degrees::from_millidegrees(30_000)).expect("30°");
+        let rotated = materials::Decor::directed(
+            stripes,
+            millimetres(600).expect("covers"),
+            millimetres(600).expect("covers"),
+            [Length::ZERO; 2],
+            angle,
+            materials::DecorProjection::Box,
+        )
+        .expect("a decor");
+        let straight = materials::Decor::new(stripes, millimetres(600).expect("covers"), materials::Turns::ALONG)
+            .expect("a decor");
+        let channels = materials::Base::new([0.5, 0.4, 0.3], Some(rotated), 0.4, 0.2, 1.7, 0.25, [0.1, 0.2, 0.3])
+            .expect("a base")
+            .with_specular(0.6)
+            .expect("specular")
+            .with_bump(0.3)
+            .expect("bump")
+            .with_normal_map("textures/stripes.png", 0.75)
+            .expect("normal")
+            .with_sheen(0.2, 0.35, [0.9, 0.8, 0.7])
+            .expect("sheen")
+            .with_roughness_noise(materials::RoughnessPattern::Pores, 0.4, millimetres(5).expect("scale"))
+            .expect("noise");
+        let coat = materials::Coat::glossed(82.0).expect("a coat").with_tint([0.95, 0.9, 0.85]).expect("tint");
+        let record = materials::Material::new(MaterialId::new(1).expect("id"), "Oak 30°", Some(channels), Some(coat))
+            .expect("record");
+        let plain = materials::Material::of_base(
+            MaterialId::new(2).expect("id"),
+            "Oak 0°",
+            materials::Base::matte([0.5, 0.4, 0.3]).expect("matte").with_decor(Some(straight)),
+        )
+        .expect("record");
+        let (store, library) = store_of("scene-build-angle", [record, plain]);
+        write_png(&store.textures().join("stripes.png"), 2, 1, &[[255, 0, 0, 255], [0, 0, 255, 255]]);
+        let turned = paint(&shelf_session(Some(material(1)), library.clone()), &store);
+        let ambient = paint(&shelf_session(Some(material(2)), library), &store);
+        let point = geom::DVec2::new(210.0, 120.0);
+        let turned_uv = turned.frame.drawables[0].uv(point);
+        let ambient_uv = ambient.frame.drawables[0].uv(point);
+        assert_ne!(turned_uv, ambient_uv, "a 30° grain angle rotates the coordinate a frame reads");
+        let decor = turned.frame.drawables[0].decor.as_ref().expect("a decor");
+        assert_eq!(decor.direction(), Some(scene::DecorDirection::Angle(units::Degrees::from_millidegrees(30_000))));
+        // The expected rotated coordinate: 300 mm tile width, 30° anticlockwise, box projection.
+        let (sin, cos) = (std::f64::consts::FRAC_PI_6).sin_cos();
+        let expected =
+            [(point.x * cos + point.y * sin) as f32 / 600.0, (-point.x * sin + point.y * cos) as f32 / 600.0];
+        assert!((turned_uv[0] - expected[0]).abs() < 1.0e-5 && (turned_uv[1] - expected[1]).abs() < 1.0e-5);
+        let surface = &turned.frame.drawables[0].surface;
+        assert_eq!(surface.roughness, 0.4);
+        assert_eq!(surface.metallic, 0.2);
+        assert_eq!(surface.ior, 1.7);
+        assert_eq!(surface.transmission, 0.25);
+        assert_eq!(surface.absorption, [0.1, 0.2, 0.3]);
+        assert_eq!(surface.specular, 0.6);
+        assert_eq!(surface.bump, 0.3);
+        assert_eq!(surface.sheen, 0.2);
+        assert_eq!(surface.sheen_roughness, 0.35);
+        assert_eq!(surface.sheen_tint, [0.9, 0.8, 0.7]);
+        assert!(surface.roughness_noise.is_some(), "the noise pattern reaches the frame");
+        assert_eq!(surface.coat.weight, 1.0);
+        assert!((surface.coat.alpha - 0.0324).abs() < 1.0e-5, "82 % gloss is alpha 0.0324");
+        assert_eq!(surface.coat.tint, [0.95, 0.9, 0.85]);
+        let normal = turned.frame.drawables[0].normal_map.as_ref().expect("the normal map reaches the frame");
+        assert_eq!(normal.strength(), 0.75);
     }
 
     #[test]

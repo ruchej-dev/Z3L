@@ -1539,6 +1539,11 @@ messages! {
         "Физический размер одной картинки на доске, в миллиметрах"
     ],
     MaterialTurns = ["Turn", "Поворот"],
+    MaterialGrainAngle = ["Grain angle", "Угол волокна"],
+    MaterialGrainAngleHint = [
+        "Continuous grain direction in degrees: 0 along the board length, 90 across its width, any value up to 360",
+        "Непрерывное направление волокна в градусах: 0 — вдоль длины доски, 90 — поперёк ширины, любое значение до 360"
+    ],
     MaterialTurn = ["{}°", "{}°"],
     MaterialFibre = ["Fibre axis", "Ось волокна"],
     MaterialFibreWidth = ["Along picture width", "Вдоль ширины рисунка"],
