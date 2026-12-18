@@ -241,6 +241,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The material window's 3D preview pans with a right or middle drag (Reset view clears it), the coat tile shows a labelled base and coat cross-section, an empty normal map says so without the yellow circles or a generic placeholder icon, roughness variation draws a smooth pattern, emboss wood figures flow in long grain with cathedral arches around knots, and the built-in Support preview model is named Bracket (U206, ADR 0337).
+
 - The material window's centre is a fixed settings column beside live channel preview tiles for Base, Decor, Normal map, Coat and Roughness variation, with Emboss across the width and its relief preview on the right; a folder picker replaces the free-text Folder field, every colour row gains a colour well, labels share one left-aligned column while numbers right-align, adjacent buttons have a gap, toggles keep their rows in place, the redundant type/id/library line is gone, `?` opens on click, textures are filtered by All/Base/Normal maps/Masks/Unused, and the material and scene trees move with arrow keys while workspace materials drag onto folders with a backup (U205, ADR 0333).
 
 - After a finished render the Denoise switch and its new strength (the share of the filtered picture blended into the samples, 100 % by default) rebuild the shown picture and the next Save from the kept pair without tracing a sample again, and `z3l render --denoise-strength` names the same share in percent on the command line (Y23).
@@ -703,6 +705,8 @@ already says what happened; history before this file is `git log --oneline`.
   record's numbers stay (O2, ADR 0259).
 
 ### Fixed
+
+- Fractional number fields keep a decimal point that was typed with a pause or on a Russian keyboard, and picking a picture that already sits in the library's `textures/` folder names it in place instead of recording a missing `-2.png` copy (U206).
 
 - The material window's map-slot picture and thumbnail now follow the draft's chosen picture instead of the last saved record, a truncated picture name shows one tooltip rather than two, and the `?` help buttons answer a click instead of doing nothing (U205).
 

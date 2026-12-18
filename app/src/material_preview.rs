@@ -679,6 +679,12 @@ fn preview_camera(view: ui::material_window::PreviewView) -> Result<Camera, Stri
     let right =
         forward.cross(DVec3::Z).try_normalize().ok_or_else(|| "the preview camera has no right axis".to_owned())?;
     let up = right.cross(forward).try_normalize().ok_or_else(|| "the preview camera has no up axis".to_owned())?;
+    // A pan moves the eye and the target together across the camera plane, in view distances, so
+    // the framing follows the pointer at any zoom without turning the view (U206).
+    let shift = right * (-f64::from(view.pan.x) * distance) + up * (f64::from(view.pan.y) * distance);
+    let eye = eye + shift;
+    let target = target + shift;
+    let forward = (target - eye).try_normalize().ok_or_else(|| "the preview camera has no forward axis".to_owned())?;
     Ok(Camera::default().looked_from(eye, right, up, forward))
 }
 
@@ -824,6 +830,13 @@ mod tests {
         assert!(
             (zoomed.eye() - target).length() < (start.eye() - target).length(),
             "scrolling up brings the camera nearer"
+        );
+        view.pan(egui::vec2(120.0, -80.0));
+        let panned = preview_camera(view).expect("the panned camera");
+        assert!((panned.eye() - zoomed.eye()).length() > 1.0, "a right-drag pans the camera across the frame");
+        assert!(
+            (panned.forward() - zoomed.forward()).length() < 1.0e-6,
+            "panning moves the framing without turning the camera"
         );
         assert_eq!(
             preview_camera(ui::material_window::PreviewView::default()).expect("reset").eye(),

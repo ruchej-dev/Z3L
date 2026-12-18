@@ -1365,7 +1365,7 @@ messages! {
     MaterialPreviewModel = ["Model", "Модель"],
     MaterialPreviewModelPozitano = ["Pozitano", "Позитано"],
     MaterialPreviewModelHandle = ["Handle", "Ручка"],
-    MaterialPreviewModelSupport = ["Support", "Опора"],
+    MaterialPreviewModelSupport = ["Bracket", "Кронштейн"],
     MaterialPreviewModelCarving = ["Carving", "Резьба"],
     MaterialPreviewModelChoose = ["Choose model…", "Выбрать модель…"],
     MaterialPreviewModelChooseHint = [
@@ -1444,8 +1444,8 @@ messages! {
         "Свет — отдельный тип материала: задаётся при создании и не переключается. Закрытый шар с наружными нормалями светит наружу во все стороны; светильники сцены остаются отдельными объектами."
     ],
     MaterialHelpPreview = [
-        "The preview is view state: drag to orbit, scroll to zoom; shape and environment never enter the document.",
-        "Превью — состояние вида: потяните, чтобы повернуть, колесо — приблизить; форма и окружение не попадают в документ."
+        "The preview is view state: drag to orbit, right-drag to pan, scroll to zoom; shape and environment never enter the document.",
+        "Превью — состояние вида: потяните, чтобы повернуть, тяните правой кнопкой, чтобы сдвинуть, колесо — приблизить; форма и окружение не попадают в документ."
     ],
     MaterialPreviewShapeFlat = ["Flat panel: grain on a board", "Плоская панель: декор на доске"],
     MaterialPreviewShapeCube = ["Cube: projection on every face", "Куб: проекция на все грани"],
@@ -1579,8 +1579,8 @@ messages! {
         "Вернуть объёмный предпросмотр в исходное положение"
     ],
     MaterialPreviewControls = [
-        "Drag to orbit, scroll to zoom",
-        "Потяните, чтобы повернуть, колесо — приблизить"
+        "Drag to orbit, right-drag to pan, scroll to zoom",
+        "Потяните, чтобы повернуть, тяните правой кнопкой, чтобы сдвинуть, колесо — приблизить"
     ],
     MaterialBase = ["Base", "Основа"],
     MaterialCoat = ["Coat", "Покрытие"],

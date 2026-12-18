@@ -22,7 +22,8 @@ use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 use egui::{
-    Color32, Context, FontId, Id, Rect, Response, RichText, Sense, Stroke, StrokeKind, TextureHandle, Ui, Window, pos2,
+    Align2, Color32, Context, FontId, Id, Rect, Response, RichText, Sense, Stroke, StrokeKind, TextureHandle, Ui,
+    Window, pos2,
 };
 use materials::{
     Base, Catalog, Coat, Decor, DecorDirection, DecorProjection, Emboss, EmbossKind, EmbossPreset, FibreAxis,
@@ -317,11 +318,14 @@ pub struct PreviewView {
     pub pitch: f32,
     /// Distance multiplier over the starting view.
     pub distance: f32,
+    /// Pan across the camera plane, in multiples of the view distance: `x` follows a rightward
+    /// drag and `y` a downward one (U206).
+    pub pan: egui::Vec2,
 }
 
 impl Default for PreviewView {
     fn default() -> Self {
-        Self { yaw: 0.0, pitch: 0.0, distance: 1.0 }
+        Self { yaw: 0.0, pitch: 0.0, distance: 1.0, pan: egui::Vec2::ZERO }
     }
 }
 
@@ -331,6 +335,8 @@ impl PreviewView {
     /// The nearest and farthest distance multiplier.
     const MIN_DISTANCE: f32 = 0.12;
     const MAX_DISTANCE: f32 = 2.6;
+    /// How far a pan may move the camera across the frame, in view distances.
+    const MAX_PAN: f32 = 2.0;
 
     /// Whether the view is still the starting one.
     pub fn is_default(&self) -> bool {
@@ -347,6 +353,12 @@ impl PreviewView {
     pub fn zoom(&mut self, scroll: f32) {
         let factor = (-scroll * 0.0015).exp();
         self.distance = (self.distance * factor).clamp(Self::MIN_DISTANCE, Self::MAX_DISTANCE);
+    }
+
+    /// Pans the camera by a pointer drag in points (U206).
+    pub fn pan(&mut self, delta: egui::Vec2) {
+        self.pan.x = (self.pan.x + delta.x * 0.002).clamp(-Self::MAX_PAN, Self::MAX_PAN);
+        self.pan.y = (self.pan.y + delta.y * 0.002).clamp(-Self::MAX_PAN, Self::MAX_PAN);
     }
 }
 
@@ -3135,20 +3147,14 @@ fn map_slot(
         if ui.is_rect_visible(rect) {
             let painter = ui.painter_at(rect);
             painter.rect_filled(rect, 3, theme::control(ui));
-            match thumb {
-                Some(texture) => {
-                    let inner = rect.shrink(2.0);
-                    painter.image(
-                        texture.id(),
-                        inner,
-                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                        theme::picture(ui),
-                    );
-                }
-                None => {
-                    let icon_rect = Rect::from_center_size(rect.center(), egui::vec2(14.0, 14.0));
-                    crate::icons::paint_icon(ui, crate::icons::actions::MATERIAL, icon_rect, 12.0, theme::text_dim(ui));
-                }
+            if let Some(texture) = thumb {
+                let inner = rect.shrink(2.0);
+                painter.image(
+                    texture.id(),
+                    inner,
+                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                    theme::picture(ui),
+                );
             }
             painter.rect_stroke(rect, 3, Stroke::new(1.0, theme::line(ui)), StrokeKind::Inside);
         }
@@ -3566,7 +3572,6 @@ fn record_settings(
     let picture_ink = theme::picture(ui);
     let text_ink = theme::text(ui);
     let control_ink = theme::control(ui);
-    let accent_ink = theme::accent(ui);
     // The fields have a scroll of their own: the header and Save/Reset stay put above it and the
     // tree's scroll is an independent one in the left column.
     egui::ScrollArea::vertical().id_salt("material.fields").auto_shrink([false, false]).show(ui, |ui| {
@@ -3664,9 +3669,9 @@ fn record_settings(
                                     rect,
                                     &p,
                                     t.as_ref(),
+                                    lang,
                                     text_ink,
                                     control_ink,
-                                    accent_ink,
                                     picture_ink,
                                 )
                             });
@@ -3682,7 +3687,7 @@ fn record_settings(
                         |ui| surface_coat_card(ui, flags, lang, editing),
                         |ui, height| {
                             preview_tile(ui, lang, Message::MaterialCoat, height, |painter, rect| {
-                                paint_coat_preview(painter, rect, &p, text_ink, control_ink)
+                                paint_coat_preview(painter, rect, &p, lang, text_ink, control_ink)
                             });
                         },
                     );
@@ -3736,7 +3741,6 @@ struct SurfacePreview {
     fibre: FibreAxis,
     projection: DecorProjection,
     normal_picture: String,
-    normal_strength: f32,
     coat: bool,
     weight: f32,
     gloss: f32,
@@ -3763,7 +3767,6 @@ impl SurfacePreview {
             fibre: editing.fibre,
             projection: editing.projection,
             normal_picture: editing.normal_picture.clone(),
-            normal_strength: editing.normal_strength,
             coat: editing.coat,
             weight: editing.weight,
             gloss: editing.gloss,
@@ -3828,91 +3831,189 @@ fn paint_decor_preview(
     }
 }
 
-/// Paints the Normal-map tile: the map itself when loaded, else a quiet bump sketch (U205).
+/// Paints the Normal-map tile: the map itself when loaded, otherwise a quiet truthful caption
+/// instead of a drawn bump sketch (U205, U206).
 #[allow(clippy::too_many_arguments)]
 fn paint_normal_preview(
     painter: &egui::Painter,
     rect: Rect,
     preview: &SurfacePreview,
     thumb: Option<&TextureHandle>,
+    lang: Lang,
     text: Color32,
     control: Color32,
-    accent: Color32,
     picture_ink: Color32,
 ) {
     painter.rect_filled(rect, 3, control);
     if preview.normal_picture.trim().is_empty() {
-        let radius = rect.width().min(rect.height()) * (0.10 + 0.03 * preview.normal_strength.clamp(0.0, 2.0));
-        let centre = rect.center();
-        for (dx, dy) in [(-0.22, -0.12), (0.16, -0.2), (0.0, 0.22)] {
-            let at = centre + egui::vec2(rect.width() * dx, rect.height() * dy);
-            painter.circle_filled(
-                at,
-                radius,
-                theme::mix(control, accent, 72 + (preview.normal_strength * 16.0) as u32),
-            );
-            painter.circle_stroke(at, radius, Stroke::new(1.0, theme::mix(control, text, 100)));
-        }
+        let label = Message::MaterialNormalNone.text(lang);
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(11.0),
+            theme::mix(control, text, 100),
+        );
     } else if let Some(texture) = thumb {
         paint_texture_cover(painter, texture, rect.shrink(1.0), picture_ink);
     } else {
-        let centre = rect.center();
-        painter.circle_filled(centre, rect.width().min(rect.height()) * 0.28, theme::mix(control, accent, 96));
+        let name = preview.normal_picture.rsplit(['/', '\\']).next().unwrap_or(preview.normal_picture.as_str());
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            name,
+            FontId::proportional(11.0),
+            theme::mix(control, text, 100),
+        );
     }
 }
 
-/// Paints the Coat tile: the base colour with a gloss highlight whose size follows the gloss and
-/// weight, so the numbers have a face (U205).
-fn paint_coat_preview(painter: &egui::Painter, rect: Rect, preview: &SurfacePreview, text: Color32, control: Color32) {
+/// Paints the Coat tile as a readable cutaway: the base slab labelled below, and a tinted coat
+/// film above whose thickness follows the weight and whose top highlight sharpens with the gloss
+/// (U205, U206).
+fn paint_coat_preview(
+    painter: &egui::Painter,
+    rect: Rect,
+    preview: &SurfacePreview,
+    lang: Lang,
+    text: Color32,
+    control: Color32,
+) {
     painter.rect_filled(rect, 3, control);
+    let stage = rect.shrink(8.0);
+    if stage.width() <= 12.0 || stage.height() <= 24.0 {
+        return;
+    }
     let base = ink(preview.colour);
-    let layer = Rect::from_min_size(rect.min, egui::vec2(rect.width(), rect.height() * 0.5));
-    painter.rect_filled(layer, 3, base);
+    let base_band = if preview.coat {
+        Rect::from_min_max(pos2(stage.left(), stage.top() + stage.height() * 0.42), stage.max)
+    } else {
+        stage
+    };
+    painter.rect_filled(base_band, 3, base);
+    painter.rect_stroke(base_band, 3, Stroke::new(1.0, theme::mix(base, control, 180)), StrokeKind::Inside);
+    let pill = |at: egui::Pos2, label: &str| {
+        let galley = painter.layout_no_wrap(label.to_owned(), FontId::proportional(10.0), text);
+        let size = galley.size() + egui::vec2(6.0, 2.0);
+        let pill = Rect::from_min_size(at, size);
+        painter.rect_filled(pill, 2, control);
+        painter.galley(at + egui::vec2(3.0, 1.0), galley, text);
+    };
     if preview.coat {
-        let mix = (preview.weight.clamp(0.0, 1.0) * preview.gloss.clamp(0.0, 100.0) / 100.0 * 90.0) as u32;
-        let highlight = theme::mix(base, ink(preview.coat_tint), (mix / 2).min(100));
-        let highlight = theme::mix(highlight, text, mix.min(100));
-        let radius = rect.width().min(rect.height()) * (0.12 + 0.22 * preview.weight.clamp(0.0, 1.0));
-        let at = rect.center() - egui::vec2(rect.width() * 0.16, rect.height() * 0.16);
-        painter.circle_filled(at, radius, highlight);
-        painter.circle_stroke(at, radius, Stroke::new(1.0, theme::mix(base, text, 150)));
+        let weight = preview.weight.clamp(0.0, 1.0);
+        let gloss = preview.gloss.clamp(0.0, 100.0) / 100.0;
+        let thickness = stage.height() * (0.10 + 0.30 * weight);
+        let coat_band =
+            Rect::from_min_max(pos2(stage.left(), base_band.top() - thickness), pos2(stage.right(), base_band.top()));
+        let film = theme::mix(base, ink(preview.coat_tint), 35);
+        painter.rect_filled(coat_band, 3, film);
+        painter.rect_stroke(coat_band, 3, Stroke::new(1.0, theme::mix(film, text, 120)), StrokeKind::Inside);
+        // A broad dim sheen for a soft lacquer, a narrow bright band for a high gloss.
+        let sheen_width = stage.width() * (0.46 - 0.24 * gloss);
+        let sheen_height = (coat_band.height() * 0.55).max(2.0);
+        let sheen = Rect::from_center_size(
+            pos2(coat_band.left() + stage.width() * 0.34, coat_band.top() + sheen_height * 0.5 + 1.0),
+            egui::vec2(sheen_width, sheen_height),
+        );
+        let strength = (0.35 + 0.65 * weight) * 100.0;
+        painter.rect_filled(sheen, 2, theme::mix(film, text, (strength * (0.25 + 0.25 * gloss)) as u32));
+        let core_width = stage.width() * (0.22 - 0.12 * gloss);
+        let core = Rect::from_center_size(pos2(sheen.center().x, coat_band.top() + 2.0), egui::vec2(core_width, 2.0));
+        painter.rect_filled(core, 1, theme::mix(film, text, (strength * (0.35 + 0.35 * gloss)) as u32));
+        pill(pos2(coat_band.left() + 4.0, coat_band.top() + 4.0), Message::MaterialCoat.text(lang));
+        pill(pos2(base_band.left() + 4.0, base_band.top() + 4.0), Message::MaterialBase.text(lang));
+    } else {
+        pill(pos2(base_band.left() + 4.0, base_band.top() + 4.0), Message::MaterialBase.text(lang));
     }
 }
 
-/// Paints the Roughness-variation tile as a deterministic tile of the selected pattern (U205).
-fn paint_noise_preview(painter: &egui::Painter, rect: Rect, preview: &SurfacePreview, text: Color32, control: Color32) {
-    painter.rect_filled(rect, 3, control);
-    let cells = (12.0 * (preview.noise_scale_mm.max(1.0) / 10.0).powf(0.18)).clamp(6.0, 18.0).round() as usize;
-    let cw = rect.width() / cells as f32;
-    let ch = rect.height() / cells as f32;
-    let gain = match preview.noise_pattern {
-        RoughnessPattern::Fine => 0.6,
-        RoughnessPattern::Brushed => 0.9,
-        RoughnessPattern::Grain => 0.85,
-        RoughnessPattern::Pores => 1.0,
-        RoughnessPattern::Cloud => 0.75,
-    };
-    for y in 0..cells {
-        for x in 0..cells {
-            let fx = x as f32 / cells as f32;
-            let fy = y as f32 / cells as f32;
-            let phase = match preview.noise_pattern {
-                RoughnessPattern::Brushed => fy * 31.0 + fx * 1.2,
-                RoughnessPattern::Grain => fy * 18.0 + (fx * 6.0).sin() * 1.5,
-                RoughnessPattern::Pores => (fx * 23.0).sin() * (fy * 19.0).cos() * 3.0,
-                RoughnessPattern::Cloud => (fx * 5.0).sin() + (fy * 4.0).cos(),
-                RoughnessPattern::Fine => fx * 13.0 + fy * 17.0,
-            };
-            let value = (0.5 + 0.5 * (phase + fx * 7.0 + fy * 11.0).sin()).clamp(0.0, 1.0);
-            let strength = if preview.noise { preview.noise_strength.clamp(0.0, 1.0) * gain } else { 0.18 * gain };
-            let shade = (value * strength * 150.0).clamp(0.0, 100.0) as u32;
-            let cell = Rect::from_min_size(
-                pos2(rect.left() + x as f32 * cw, rect.top() + y as f32 * ch),
-                egui::vec2(cw + 0.5, ch + 0.5),
-            );
-            painter.rect_filled(cell, 0.0, theme::mix(control, text, shade));
+/// A cheap deterministic value noise for the roughness preview tile, matching the shader's
+/// family of patterns in a smooth continuous field (U206).
+fn preview_noise_hash(x: i32, y: i32) -> f32 {
+    let mut value = (x as u32).wrapping_mul(374_761_393).wrapping_add((y as u32).wrapping_mul(668_265_263));
+    value = (value ^ (value >> 13)).wrapping_mul(1_274_126_177);
+    ((value ^ (value >> 16)) & 0x00ff_ffff) as f32 / 16_777_215.0
+}
+
+/// Smooth two-dimensional value noise in `0..=1` at fractional lattice coordinates.
+fn preview_value_noise(x: f32, y: f32) -> f32 {
+    let x0 = x.floor();
+    let y0 = y.floor();
+    let smooth = |t: f32| t * t * (3.0 - 2.0 * t);
+    let sx = smooth(x - x0);
+    let sy = smooth(y - y0);
+    let ix = x0 as i32;
+    let iy = y0 as i32;
+    let a = preview_noise_hash(ix, iy);
+    let b = preview_noise_hash(ix + 1, iy);
+    let c = preview_noise_hash(ix, iy + 1);
+    let d = preview_noise_hash(ix + 1, iy + 1);
+    let top = a + (b - a) * sx;
+    let bottom = c + (d - c) * sx;
+    (top + (bottom - top) * sy).clamp(0.0, 1.0)
+}
+
+/// The roughness pattern sampled in tile units, mirroring `roughness_noise_value` in WGSL (U206).
+fn preview_roughness_value(pattern: RoughnessPattern, x: f32, y: f32) -> f32 {
+    match pattern {
+        RoughnessPattern::Fine => {
+            0.7 * preview_value_noise(x * 18.0, y * 18.0) + 0.3 * preview_value_noise(x * 9.0 + 5.0, y * 9.0)
+        }
+        RoughnessPattern::Brushed => {
+            0.7 * preview_value_noise(x * 0.5, y * 12.0) + 0.3 * preview_value_noise(x * 5.0, y * 9.0)
+        }
+        RoughnessPattern::Grain => {
+            0.65 * preview_value_noise(x * 0.7, y * 9.0) + 0.35 * preview_value_noise(x * 3.0, y * 4.0)
+        }
+        RoughnessPattern::Pores => {
+            0.65 * preview_value_noise(x * 18.0, y * 18.0) + 0.35 * preview_value_noise(x * 7.0, y * 7.0)
+        }
+        RoughnessPattern::Cloud => {
+            0.55 * preview_value_noise(x * 1.5, y * 1.5)
+                + 0.3 * preview_value_noise(x * 3.1 + 7.0, y * 3.1)
+                + 0.15 * preview_value_noise(x * 7.0, y * 7.0)
         }
     }
+}
+
+/// Paints the Roughness-variation tile as a smooth continuous field of the selected pattern, so
+/// the pattern and its scale read without blocky cells (U205, U206).
+fn paint_noise_preview(painter: &egui::Painter, rect: Rect, preview: &SurfacePreview, text: Color32, control: Color32) {
+    painter.rect_filled(rect, 3, control);
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    let columns = 48usize;
+    let rows = (columns as f32 * rect.height() / rect.width()).round().clamp(8.0, 48.0) as usize;
+    // The tile repeats less as its physical cell grows; the clamp keeps the preview a readable
+    // pattern rather than aliasing above the mesh's sampling density (U206).
+    let repeats = (10.0 / preview.noise_scale_mm.max(1.0)).clamp(0.08, 1.5) as f32;
+    let strength = if preview.noise { preview.noise_strength.clamp(0.0, 1.0) } else { 0.18 };
+    let mut mesh = egui::Mesh::default();
+    for iy in 0..=rows {
+        let v = iy as f32 / rows as f32;
+        for ix in 0..=columns {
+            let u = ix as f32 / columns as f32;
+            let value = preview_roughness_value(preview.noise_pattern, u * repeats, v * repeats);
+            let shade = (value * strength * 100.0).clamp(0.0, 100.0) as u32;
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: pos2(rect.left() + u * rect.width(), rect.top() + v * rect.height()),
+                uv: egui::epaint::WHITE_UV,
+                color: theme::mix(control, text, shade),
+            });
+        }
+    }
+    let stride = columns + 1;
+    for iy in 0..rows {
+        for ix in 0..columns {
+            let top_left = (iy * stride + ix) as u32;
+            let top_right = top_left + 1;
+            let bottom_left = top_left + stride as u32;
+            let bottom_right = bottom_left + 1;
+            mesh.indices.extend_from_slice(&[top_left, top_right, bottom_right, top_left, bottom_right, bottom_left]);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 /// The Decor card: the map slot and the fields, always in the same place; when Decor is off the
@@ -5441,7 +5542,11 @@ fn swatch(
     let (rect, response) = ui.allocate_exact_size(stage, Sense::click_and_drag());
     if render.is_some() {
         if response.dragged() {
-            window.view.orbit(response.drag_delta());
+            if response.dragged_by(egui::PointerButton::Secondary) || response.dragged_by(egui::PointerButton::Middle) {
+                window.view.pan(response.drag_delta());
+            } else {
+                window.view.orbit(response.drag_delta());
+            }
         }
         if response.hovered() {
             let scroll = ui.input(|input| input.smooth_scroll_delta.y);
@@ -6333,8 +6438,74 @@ mod tests {
         assert!(view.distance > before, "scrolling down moves it away");
         view.zoom(100_000.0);
         assert_eq!(view.distance, PreviewView::MIN_DISTANCE, "zooming in stops at the close limit");
+        view.pan(egui::vec2(120.0, -80.0));
+        assert!(view.pan.x > 0.0 && view.pan.y < 0.0, "a right-drag pans the camera across its frame");
+        view.pan(egui::vec2(100_000.0, 100_000.0));
+        assert_eq!(view.pan.x, PreviewView::MAX_PAN, "panning stops at the reach limit");
         assert_eq!(PreviewView::default().distance, 1.0);
         assert!(PreviewView::default().is_default());
+    }
+
+    #[test]
+    fn the_coat_tile_labels_both_layers_and_the_empty_normal_tile_has_no_sketch() {
+        let mut fields = Editing::new(id(1), Lang::En);
+        fields.colour = [0.2, 0.25, 0.5];
+        fields.coat = true;
+        fields.weight = 0.8;
+        fields.gloss = 90.0;
+        fields.normal_picture.clear();
+        let preview = SurfacePreview::of(&fields);
+        let context = egui::Context::default();
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(400.0, 400.0));
+        let output = context.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(160.0, 140.0));
+            paint_coat_preview(
+                ui.painter(),
+                rect,
+                &preview,
+                Lang::En,
+                crate::theme::text(ui),
+                crate::theme::control(ui),
+            );
+            paint_normal_preview(
+                ui.painter(),
+                rect,
+                &preview,
+                None,
+                Lang::En,
+                crate::theme::text(ui),
+                crate::theme::control(ui),
+                crate::theme::picture(ui),
+            );
+        });
+        let texts = visible_text_rects(&output.shapes);
+        output.drop_without_applying_deltas();
+        assert!(texts.iter().any(|(_, text)| text == "Coat"), "the coat layer is named: {texts:?}");
+        assert!(texts.iter().any(|(_, text)| text == "Base"), "the base layer is named: {texts:?}");
+        assert!(
+            texts.iter().any(|(_, text)| text == "No normal map"),
+            "an empty normal slot says so instead of drawing circles: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn the_roughness_preview_is_a_smooth_patterned_field() {
+        for pattern in [
+            RoughnessPattern::Fine,
+            RoughnessPattern::Brushed,
+            RoughnessPattern::Grain,
+            RoughnessPattern::Pores,
+            RoughnessPattern::Cloud,
+        ] {
+            let values: Vec<f32> =
+                (0..40).map(|step| preview_roughness_value(pattern, step as f32 * 0.05, step as f32 * 0.03)).collect();
+            assert!(values.iter().all(|value| (0.0..=1.0).contains(value) && value.is_finite()));
+        }
+        assert_ne!(
+            preview_roughness_value(RoughnessPattern::Brushed, 1.0, 1.0),
+            preview_roughness_value(RoughnessPattern::Cloud, 1.0, 1.0),
+            "the pattern changes the tile"
+        );
     }
 
     #[test]
