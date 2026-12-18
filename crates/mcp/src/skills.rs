@@ -19,12 +19,14 @@ pub struct Skill {
 }
 
 /// The skills the built-in assistant carries.
-pub const SKILLS: [Skill; 2] = [
+pub const SKILLS: [Skill; 4] = [
     Skill {
         name: "scene-clean-materialize",
         text: include_str!("../../../.pi/skills/scene-clean-materialize/SKILL.md"),
     },
     Skill { name: "visual-render-check", text: include_str!("../../../.pi/skills/visual-render-check/SKILL.md") },
+    Skill { name: "material-authoring", text: include_str!("../../../.pi/skills/material-authoring/SKILL.md") },
+    Skill { name: "material-library", text: include_str!("../../../.pi/skills/material-library/SKILL.md") },
 ];
 
 /// The section appended to the built-in assistant's system message: when a skill applies and its

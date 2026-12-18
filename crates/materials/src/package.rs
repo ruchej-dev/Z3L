@@ -95,6 +95,9 @@ fn referenced_pictures(library: &Library) -> BTreeSet<String> {
                 names.insert(normal.picture().to_owned());
             }
         }
+        if let Some(mask) = record.light_block().and_then(crate::Light::mask) {
+            names.insert(mask.to_owned());
+        }
     }
     names
 }
@@ -123,7 +126,7 @@ fn safe_relative(name: &str) -> Option<&str> {
 
 /// Validates the library records and decodes every picture they name, so a package is only written
 /// when every picture is readable.
-fn validate_pictures(root: &Path, library: &Library) -> Result<BTreeSet<String>, PackageError> {
+pub(crate) fn validate_pictures(root: &Path, library: &Library) -> Result<BTreeSet<String>, PackageError> {
     let names = referenced_pictures(library);
     for name in &names {
         let Some(relative) = safe_relative(name) else {
@@ -228,36 +231,12 @@ impl Store {
     /// holds `library.json`. After extraction the library is read and every referenced picture is
     /// decoded with the store's own reader; a broken package removes what it wrote.
     pub fn extract_archive(archive: &Path, target: &Path) -> Result<(Store, Library), PackageError> {
-        let metadata = fs::metadata(archive).map_err(|error| PackageError::io("read", archive, &error))?;
-        if metadata.len() > MAX_ARCHIVE_BYTES {
-            return Err(PackageError::Invalid {
-                path: archive.to_path_buf(),
-                reason: format!("the archive is {} bytes; the limit is {MAX_ARCHIVE_BYTES}", metadata.len()),
-            });
-        }
-        let bytes = fs::read(archive).map_err(|error| PackageError::io("read", archive, &error))?;
-        let entries =
-            zip_entries(&bytes).map_err(|reason| PackageError::Invalid { path: archive.to_path_buf(), reason })?;
+        let entries = read_archive_entries(archive)?;
         if target.join(LIBRARY_FILE).exists() {
             return Err(PackageError::Conflict {
                 path: target.join(LIBRARY_FILE),
                 what: "a material library already".to_owned(),
             });
-        }
-        if !entries.iter().any(|(name, _)| name == LIBRARY_FILE) {
-            return Err(PackageError::Invalid {
-                path: archive.to_path_buf(),
-                reason: format!("the archive holds no {LIBRARY_FILE}"),
-            });
-        }
-        for (name, _) in &entries {
-            let allowed = name == LIBRARY_FILE || name.starts_with(&format!("{TEXTURES_DIR}/"));
-            if !allowed || safe_relative(name).is_none() {
-                return Err(PackageError::Invalid {
-                    path: archive.to_path_buf(),
-                    reason: format!("the archive entry `{name}` is not part of the library package layout"),
-                });
-            }
         }
         fs::create_dir_all(target).map_err(|error| PackageError::io("create", target, &error))?;
         let mut written: Vec<PathBuf> = Vec::new();
@@ -282,7 +261,7 @@ impl Store {
                         record.base().is_some_and(|base| {
                             base.decor().is_some_and(|decor| decor.picture() == name)
                                 || base.normal_map().is_some_and(|normal| normal.picture() == name)
-                        })
+                        }) || record.light_block().and_then(crate::Light::mask) == Some(name.as_str())
                     })
                     .map(|record| record.id())
                 else {
@@ -456,7 +435,7 @@ impl Store {
     }
 
     /// The library-relative path of an existing texture file, refused when it is not one (U202).
-    fn existing_texture(&self, path: &str) -> Result<String, PackageError> {
+    pub(crate) fn existing_texture(&self, path: &str) -> Result<String, PackageError> {
         let trimmed = path.trim();
         let Some(safe) = safe_relative(trimmed) else {
             return Err(PackageError::Invalid {
@@ -481,7 +460,7 @@ impl Store {
 
     /// The `textures/…` path `target` names for the file at `old_relative`: a bare name stays in the
     /// old folder (`wood2` → `.png`), a `folder/name.png` path moves it under that folder (U202).
-    fn texture_target(&self, old_relative: &str, target: &str) -> Result<String, PackageError> {
+    pub(crate) fn texture_target(&self, old_relative: &str, target: &str) -> Result<String, PackageError> {
         let trimmed = target.trim();
         let invalid = |reason: String| PackageError::Invalid { path: self.root().to_path_buf(), reason };
         if trimmed.is_empty() || trimmed.contains(['\\', '\0']) || trimmed.starts_with('/') {
@@ -541,7 +520,7 @@ impl Store {
 }
 
 /// The next free copy name of `name` in `folder`: `oak.png`, `oak-2.png`, `oak-3.png` (U202).
-fn free_texture_name(folder: &Path, name: &str) -> Result<String, String> {
+pub(crate) fn free_texture_name(folder: &Path, name: &str) -> Result<String, String> {
     let path = Path::new(name);
     let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("texture");
     let extension = path.extension().and_then(|extension| extension.to_str()).unwrap_or("png");
@@ -553,6 +532,36 @@ fn free_texture_name(folder: &Path, name: &str) -> Result<String, String> {
         }
     }
     Err(format!("{folder:?} already holds the most copies of {name} this build writes"))
+}
+
+/// Reads and validates one stored ZIP library archive, returning its entries without writing.
+pub(crate) fn read_archive_entries(archive: &Path) -> Result<Vec<(String, Vec<u8>)>, PackageError> {
+    let metadata = fs::metadata(archive).map_err(|error| PackageError::io("read", archive, &error))?;
+    if metadata.len() > MAX_ARCHIVE_BYTES {
+        return Err(PackageError::Invalid {
+            path: archive.to_path_buf(),
+            reason: format!("the archive is {} bytes; the limit is {MAX_ARCHIVE_BYTES}", metadata.len()),
+        });
+    }
+    let bytes = fs::read(archive).map_err(|error| PackageError::io("read", archive, &error))?;
+    let entries =
+        zip_entries(&bytes).map_err(|reason| PackageError::Invalid { path: archive.to_path_buf(), reason })?;
+    if !entries.iter().any(|(name, _)| name == LIBRARY_FILE) {
+        return Err(PackageError::Invalid {
+            path: archive.to_path_buf(),
+            reason: format!("the archive holds no {LIBRARY_FILE}"),
+        });
+    }
+    for (name, _) in &entries {
+        let allowed = name == LIBRARY_FILE || name.starts_with(&format!("{TEXTURES_DIR}/"));
+        if !allowed || safe_relative(name).is_none() {
+            return Err(PackageError::Invalid {
+                path: archive.to_path_buf(),
+                reason: format!("the archive entry `{name}` is not part of the library package layout"),
+            });
+        }
+    }
+    Ok(entries)
 }
 
 /// Removes the files a failed package wrote, ignoring a removal failure.

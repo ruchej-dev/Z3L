@@ -79,6 +79,30 @@ impl Previewer for ScenePreview {
     fn preview(&self, session: &Session, size: PreviewSize, selection: &FrameSelection) -> Result<Vec<u8>, String> {
         draw(&self.state, session, size.width, size.height, selection)
     }
+
+    fn material_preview(
+        &self,
+        record: &materials::Material,
+        catalog: &materials::Catalog,
+        width: u32,
+        height: u32,
+        samples: u32,
+    ) -> Result<Vec<u8>, String> {
+        let image = crate::material_preview::render_with(
+            &self.state.device,
+            &self.state.queue,
+            record,
+            Some(catalog),
+            width,
+            height,
+            samples,
+        )?;
+        let mut pixels = Vec::with_capacity(image.pixels.len() * 4);
+        for pixel in &image.pixels {
+            pixels.extend_from_slice(&pixel.to_array());
+        }
+        r#final::encode_rgba8(width, height, &pixels).map_err(|error| format!("the preview cannot be encoded: {error}"))
+    }
 }
 
 /// The picture size a scene asks for: the frame its active authored camera carries, or 1920×1080.

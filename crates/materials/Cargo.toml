@@ -11,11 +11,15 @@ workspace = true
 [dependencies]
 units = { workspace = true }
 serde = { workspace = true }
+# The edit, request and report structs a CLI and an MCP tool publish as schemas (J34).
+schemars = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 # Decodes a decor's picture: MIT/Apache-2.0, pure Rust, and already in the tree through `final`'s
 # PNG writer and the interface shots. A decor is a PNG file beside the library (Y8).
 png = { workspace = true }
+# The audit trail of every material write, in the shell's log sink (ADR 0323, J34).
+log = { workspace = true }
 
 [dev-dependencies]
 testkit = { workspace = true }

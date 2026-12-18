@@ -115,7 +115,8 @@ kernel-backed panel feature, `.pi/skills/visual-render-check/SKILL.md` before ju
 viewport picture or a suspected image defect, and `.pi/skills/scene-clean-materialize/SKILL.md`
 before cleaning an imported or messy scene. Read `.pi/skills/material-authoring/SKILL.md` when authoring or tuning a render material: the
 family ranges, the decor scale and fibre axis, the coat and normal choices, and the preview/render
-check. Naming another program
+check; read `.pi/skills/material-library/SKILL.md` for the asset, texture, emboss, external-library
+and package operations through the `z3l materials` command line and the MCP `materials` tool. Naming another program
 — Blender included — states a quality bar, never a specification: decompose the borrowed behaviour
 into the button, the modifier, the feedback, the cancel and the awkward case, decide them in our
 words, and record an ADR when the decision is not reversible. A UI change is verified silently by

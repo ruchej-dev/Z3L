@@ -504,6 +504,7 @@ fn render_material_row(
     let mut row = json!({
         "id": material.id().get(),
         "name": material.name(),
+        "kind": material.kind().word(),
         "library": origin.word(),
         "library_name": info.name(),
         "read_only": !editable,
@@ -546,6 +547,7 @@ fn render_material_row(
                         materials::DecorProjection::Planar => "planar",
                         materials::DecorProjection::Box => "box",
                     },
+                    "fibre": serde_json::to_value(decor.fibre()).unwrap_or(Value::Null),
                 }),
             );
         }
@@ -580,6 +582,16 @@ fn render_material_row(
             "coat",
             json!({"weight": report_channel(coat.weight()), "gloss": report_channel(coat.gloss()), "ior": report_channel(coat.ior()), "tint": report_channels(coat.tint())}),
         );
+    }
+    // The full written form carries the Light controls and the emboss descriptor; copy them whole
+    // so a query reads back every channel a material edit can write (J34).
+    if let Ok(wire) = materials::record_to_value(material) {
+        if let Some(light) = wire.get("light") {
+            insert(&mut row, "light", light.clone());
+        }
+        if let Some(emboss) = wire.get("emboss") {
+            insert(&mut row, "emboss", emboss.clone());
+        }
     }
     row
 }

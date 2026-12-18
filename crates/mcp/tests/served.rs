@@ -16,8 +16,8 @@ use std::sync::{Arc, Mutex};
 
 use engine::Session;
 use mcp::{
-    CommandServer, PreviewSize, Previewer, SceneSink, TOOL_BATCH, TOOL_FINDINGS, TOOL_LIST, TOOL_PREVIEW, TOOL_QUERY,
-    TOOL_RUN, TOOL_UNDO,
+    CommandServer, PreviewSize, Previewer, SceneSink, TOOL_BATCH, TOOL_FINDINGS, TOOL_LIST, TOOL_MATERIALS,
+    TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_UNDO,
 };
 use model::{ClassCode, Envelope, Id, Placement, Project};
 use rmcp::ServiceExt;
@@ -150,7 +150,10 @@ async fn a_foreign_client_lists_the_commands_and_batches_two_steps_into_one_undo
     // What the server offers: the coarse tools, not one tool per command id.
     let tools = client.list_tools(None).await.expect("the tool list answers");
     let names: Vec<&str> = tools.tools.iter().map(|tool| tool.name.as_ref()).collect();
-    assert_eq!(names, vec![TOOL_LIST, TOOL_RUN, TOOL_BATCH, TOOL_UNDO, TOOL_QUERY, TOOL_FINDINGS, TOOL_PREVIEW]);
+    assert_eq!(
+        names,
+        vec![TOOL_LIST, TOOL_RUN, TOOL_BATCH, TOOL_UNDO, TOOL_QUERY, TOOL_FINDINGS, TOOL_PREVIEW, mcp::TOOL_MATERIALS]
+    );
 
     // `command_list` names every command in one short row, and answers the schema of the one id a
     // caller asks for (J15).
@@ -1017,6 +1020,76 @@ async fn a_params_that_is_not_one_object_is_refused_with_the_field_and_the_shape
     assert!(sentence.contains("panel.create"), "the refusal names the command: {sentence}");
     assert!(sentence.contains("bogus"), "and the key the caller sent: {sentence}");
 
+    let _ = client.close().await;
+    let _ = task.await.expect("the server task never panics");
+}
+
+#[tokio::test]
+async fn the_materials_tool_creates_edits_and_reads_over_the_wire_with_backups() {
+    let directory = testkit::scratch_dir("mcp-served-materials");
+    let _ = std::fs::remove_dir_all(&directory);
+    let store = materials::Store::at(&directory);
+    let (session, _products) = session_with(0);
+    let server = CommandServer::new(Arc::new(Mutex::new(session)), None, None)
+        .with_workshop(materials::Workshop::new(Some(store.clone())));
+    let (mut client, task) = connect(server).await;
+
+    let created = call(
+        &mut client,
+        TOOL_MATERIALS,
+        json!({
+            "action": "create",
+            "id": 1,
+            "name": "Oak",
+            "kind": "surface",
+            "edit": {"roughness": 0.5, "emboss": {"preset": "st10"}}
+        }),
+    )
+    .await;
+    assert!(!created.is_error.unwrap_or(false), "create answers ok: {:?}", body(&created));
+    assert_eq!(body(&created)["id"], json!(1));
+    assert!(store.library_path().is_file(), "the library file lands");
+
+    let edited =
+        call(&mut client, TOOL_MATERIALS, json!({"action": "edit", "id": 1, "edit": {"roughness": 0.35}})).await;
+    assert!(!edited.is_error.unwrap_or(false), "edit answers ok: {:?}", body(&edited));
+    assert!(store.root().join("library.json.bak").is_file(), "the old bytes are kept");
+
+    let read = call(&mut client, TOOL_MATERIALS, json!({"action": "read", "id": 1})).await;
+    let record = body(&read)["material"].clone();
+    assert_eq!(record["base"]["roughness"], json!(0.35), "{record}");
+    assert_eq!(record["emboss"]["kind"], json!("st10"), "{record}");
+    assert_eq!(record["kind"], json!("surface"), "{record}");
+
+    let listed =
+        call(&mut client, TOOL_MATERIALS, json!({"action": "list", "library": "workspace", "name": "oak"})).await;
+    assert_eq!(body(&listed)["materials"].as_array().map(Vec::len), Some(1));
+
+    let refused =
+        call(&mut client, TOOL_MATERIALS, json!({"action": "edit", "id": 1, "edit": {"roughness": 2.0}})).await;
+    assert!(refused.is_error.unwrap_or(false), "an out-of-range value is refused");
+    let sentence = body(&refused)["error"].as_str().unwrap_or_default().to_owned();
+    assert!(sentence.contains("base roughness"), "{sentence}");
+
+    let light = call(
+        &mut client,
+        TOOL_MATERIALS,
+        json!({
+            "action": "create",
+            "id": 2,
+            "name": "Lamp",
+            "kind": "light",
+            "edit": {"light": {"temperature": 3000, "intensity": 5, "two_sided": true}}
+        }),
+    )
+    .await;
+    assert!(!light.is_error.unwrap_or(false), "a Light lands: {:?}", body(&light));
+    assert_eq!(body(&light)["material"]["kind"], json!("light"));
+
+    let unknown = client
+        .call_tool(CallToolRequestParams::new(TOOL_MATERIALS).with_arguments(arguments(json!({"action": "bogus"}))))
+        .await;
+    assert!(unknown.is_err(), "an unknown action is a protocol refusal naming the schema");
     let _ = client.close().await;
     let _ = task.await.expect("the server task never panics");
 }

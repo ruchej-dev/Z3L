@@ -8,6 +8,7 @@
 //! Every number is validated where the record is built, and a refusal names the field and the range:
 //! a hostile file is a sentence a person can act on, never a surface that shades itself.
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use units::{Degrees, Length};
 
@@ -57,7 +58,8 @@ pub const MAX_DECOR_SIZE: Length = Length::from_micrometres(100_000_000);
 /// `Planar` projects it onto the surface's own `XY` plane, which is the panel frame a board is cut
 /// in. `Box` picks the two axes perpendicular to the face, so a sphere, a cube and the side faces of
 /// a panel read the picture without collapsing to a line.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum DecorProjection {
     /// Project onto the surface's local `XY` plane.
     #[default]
@@ -70,7 +72,7 @@ pub enum DecorProjection {
 ///
 /// The type is chosen when the asset is created and is stored with the record, so an inspector
 /// never switches it. `Surface` is the shaded PBR material; `Light` is the emission-only asset.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MaterialKind {
     /// A shaded surface: a board, a veneer, a paint, a metal, a lacquer, glass.
@@ -372,7 +374,7 @@ impl Turns {
 /// (the picture's `U`) and a portrait scan along its height (the picture's `V`). The direction a
 /// panel or a record names orients that fibre axis, never a fixed picture axis; a record written
 /// before this field carries `Width`, which is the axis the old quarter-turn mapping assumed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FibreAxis {
     /// The fibre runs along the picture's width, its `U` axis.
@@ -400,7 +402,7 @@ impl FibreAxis {
 /// overrides it, and a panel that names none returns to this default. `0°` is along the local `+X`
 /// (the length), `90°` along the local `+Y` (the width), and an angle is accepted from `0°` up to,
 /// and not including, `360°`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DecorDirection {
     /// The picture's grain runs along the surface's length, local `+X`.
@@ -755,6 +757,18 @@ impl Base {
         Ok(self)
     }
 
+    /// The same base with another transmission share, `0..=1` (J34).
+    pub fn with_transmission(mut self, transmission: f32) -> Result<Self, MaterialError> {
+        self.transmission = channel("base transmission", transmission, 0.0, 1.0)?;
+        Ok(self)
+    }
+
+    /// The same base with another per-millimetre absorption, linear RGB (J34).
+    pub fn with_absorption(mut self, absorption: [f32; 3]) -> Result<Self, MaterialError> {
+        self.absorption = channels("base absorption", absorption, 0.0, MAX_ABSORPTION)?;
+        Ok(self)
+    }
+
     /// The same base faced with `decor`, or with none for the flat colour alone (U194).
     pub fn with_decor(mut self, decor: Option<Decor>) -> Self {
         self.decor = decor;
@@ -794,6 +808,12 @@ impl Base {
         Ok(self)
     }
 
+    /// The same base without its tangent-space normal map (J34).
+    pub fn without_normal_map(mut self) -> Self {
+        self.normal = None;
+        self
+    }
+
     /// The same base with a procedural variation of its roughness.
     ///
     /// The tracer moves the base roughness by up to `strength` of itself across a value-noise
@@ -806,6 +826,12 @@ impl Base {
     ) -> Result<Self, MaterialError> {
         self.roughness_noise = Some(RoughnessNoise::new(pattern, strength, scale)?);
         Ok(self)
+    }
+
+    /// The same base without its procedural roughness variation (J34).
+    pub fn without_roughness_noise(mut self) -> Self {
+        self.roughness_noise = None;
+        self
     }
 
     /// The procedural variation of the roughness, when the base names one.
