@@ -1199,9 +1199,10 @@ messages! {
         "Включите шумоподавление, чтобы задать силу"
     ],
     RenderNeural = ["Learned denoise", "Нейрофильтр"],
+    RenderNeuralNext = ["next render", "след. рендер"],
     RenderNeuralHint = [
-        "Refine the filtered picture with the learned network",
-        "Уточняет отфильтрованное изображение обученной сетью"
+        "Refines the filtered picture with the learned network on the next render; most visible at 8–32 samples",
+        "Уточняет отфильтрованное изображение обученной сетью при следующем рендере; заметнее всего на 8–32 сэмплах"
     ],
     RenderNeuralOff = [
         "Turn Denoise on to use the learned filter",
