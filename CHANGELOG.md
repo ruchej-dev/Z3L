@@ -708,6 +708,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- Rotating the camera in the render place keeps the tracer between draft previews, so each move reuses the compiled pipeline and the scene's BVH instead of rebuilding both, and a draft no longer waits behind a cancelled full render (U167).
+
 - Turning the render camera in Camera mode stays fast again: each 480-pixel draft preview keeps the page's exposure, studio and wavelet Denoise but no longer runs the learned denoiser or the time budget, and waits for a cancelled full render to leave the GPU first (Y20, Y21).
 
 - Fractional number fields keep a decimal point that was typed with a pause or on a Russian keyboard, and picking a picture that already sits in the library's `textures/` folder names it in place instead of recording a missing `-2.png` copy (U206).
