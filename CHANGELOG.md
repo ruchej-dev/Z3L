@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- The material window's inspector follows the asset type: a Light shows its own emission controls — temperature mode (kelvin) or colour, intensity, directionality, near fade start and end, a two-sided switch and an emission mask picture — and no Surface card; a Surface gains an Emboss card that switches the procedural relief on or off, picks a built-in pattern or a custom row, and edits depth, tile size, grain angle, seed, ridge roughness, valley contrast and the generator's own settings (U201, ADR 0332).
+
 - The material window's preview draws one chosen shape at a time — a flat board, a cube, a sphere or a model (built-in handle, support and carving, or your own STL/glTF file) — in one of three studios (dark, studio room with softboxes, light), with Live/Paused, Render once, a 512/1024/2048 px preview size, a pin that holds the shown material and Reset camera, all view state that never touches the scene (U203, ADR 0331).
 
 - The material window's Textures tab is an asset view over a library's `textures/` folder: a tree of the library's texture folders, a searchable list of the pictures (including ones no material names yet) and a preview that shows a decor's sRGB colour or a normal map's linear data; a workspace texture can be renamed or moved into a subfolder (the records that name it follow, keeping `library.json.bak`), replaced in place (the old picture kept as a `.bak`), duplicated and deleted while no material names it; a standard or external library's textures are read-only (U202, ADR 0330).
