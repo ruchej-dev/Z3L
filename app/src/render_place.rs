@@ -44,13 +44,16 @@ use ui::render_page::{
     Bounds, CameraChoice, LookCurve, Picture, PictureMode, PictureView, Run, Saved, Settings, Stage,
 };
 
+/// What a worker hands back: its result and, when it still holds one, the tracer to reuse.
+type RunOutcome = (Result<r#final::Pictures, String>, Option<Tracer>);
+
 /// One run: the counter the page reads, the pictures it publishes and the thread that fills them.
 #[derive(Debug)]
 struct Job {
     progress: Arc<Progress>,
     /// The mailbox this run publishes its checkpoints into, of one.
     snapshots: Arc<Snapshots>,
-    thread: JoinHandle<(Result<r#final::Pictures, String>, Option<Tracer>)>,
+    thread: JoinHandle<RunOutcome>,
     /// The size the run was asked for, which the page keeps editing while it runs.
     width: u32,
     /// The height the run was asked for.
@@ -811,10 +814,7 @@ impl RenderPlace {
     /// Spawns one worker with the cached tracer when there is one, so a camera draft reuses the
     /// compiled pipelines and the frame's BVH instead of paying for them on every move (U167). The
     /// tracer travels back with the worker's result and is kept for the next run.
-    fn spawn_run(
-        &mut self,
-        setup: RunThread,
-    ) -> std::io::Result<JoinHandle<(Result<r#final::Pictures, String>, Option<Tracer>)>> {
+    fn spawn_run(&mut self, setup: RunThread) -> std::io::Result<JoinHandle<RunOutcome>> {
         let RunThread { name, device, queue, ctx, frame, camera, revision, settings, progress, snapshots } = setup;
         let cached = self.tracer.take();
         std::thread::Builder::new().name(name.to_owned()).spawn(move || {
