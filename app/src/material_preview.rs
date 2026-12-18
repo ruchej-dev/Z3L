@@ -445,11 +445,13 @@ fn scene_of(material: &Material, catalog: Option<&Catalog>, spec: &PreviewSpec) 
     // One shape at a time: the flat board, the sphere, the cube or a model (U203).
     let (mesh, transform) = match spec.shape {
         ui::material_window::PreviewShape::Flat => {
+            // A sample board of a door's width, not a sheet: a 240 mm tile and its relief stay
+            // readable at preview resolution instead of being averaged to a smooth wash (U207).
             let stand = DMat4::from_rotation_translation(
                 DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2),
-                DVec3::new(0.0, 0.0, 350.0),
+                DVec3::new(0.0, 0.0, 195.0),
             );
-            (plane(900.0, 700.0), stand)
+            (plane(520.0, 390.0), stand)
         }
         ui::material_window::PreviewShape::Sphere => {
             (sphere(180.0, 48, 24), DMat4::from_translation(DVec3::new(0.0, 0.0, 180.0)))
@@ -486,8 +488,10 @@ fn studio(frame: &mut SceneFrame, environment: ui::material_window::PreviewEnvir
     frame.lighting.areas.clear();
     match environment {
         PreviewEnvironment::Dark => {
-            frame.lighting.key_direction = DVec3::new(0.35, -0.65, 0.7).try_normalize().unwrap_or(DVec3::Z);
-            frame.lighting.key_color = [1.05, 1.05, 1.05];
+            // A raking key: the low light shows the relief of pores and grain on a board facing the
+            // camera, which a frontal studio key washes out at physical emboss depths (U207).
+            frame.lighting.key_direction = DVec3::new(0.78, -0.20, 0.60).try_normalize().unwrap_or(DVec3::Z);
+            frame.lighting.key_color = [1.7, 1.7, 1.7];
             frame.push(Drawable::new(id(1)?, plane(2600.0, 2600.0), DMat4::IDENTITY, [0.16, 0.17, 0.18, 1.0]));
         }
         PreviewEnvironment::Room => {
@@ -654,11 +658,12 @@ fn display_path(path: &std::path::Path) -> String {
     path.display().to_string()
 }
 
-/// The preview camera: a three-quarter view that sees the floor, the sphere and two cube faces,
-/// orbited and zoomed by the window's view offsets.
+/// The preview camera: a three-quarter view close enough that a 240 mm tile of a 520 mm board
+/// reads at preview size and every shape or model still fits, orbited, panned and zoomed by the
+/// window's view offsets (U203, U206, U207).
 fn preview_camera(view: ui::material_window::PreviewView) -> Result<Camera, String> {
     let target = DVec3::new(0.0, 0.0, 190.0);
-    let base_eye = DVec3::new(720.0, -1250.0, 680.0);
+    let base_eye = DVec3::new(320.0, -560.0, 405.0);
     let offset = base_eye - target;
     let distance = offset.length();
     if distance <= 0.0 {
@@ -873,6 +878,73 @@ mod tests {
         let floor =
             frame.drawables().iter().find(|drawable| drawable.id == id(1).expect("the floor")).expect("the floor");
         assert_eq!(floor.surface.emission_strength, 0.0, "the studio floor is not painted with the Light");
+    }
+
+    #[test]
+    fn an_embossed_flat_board_changes_the_preview_visibly() {
+        let Ok(state) = crate::preview::render_state() else {
+            println!("this machine has no GPU adapter, so an embossed preview cannot be traced here");
+            return;
+        };
+        let base = Base::new([0.62, 0.47, 0.32], None, 0.55, 0.0, 1.5, 0.0, [0.0; 3])
+            .expect("a board")
+            .with_specular(0.25)
+            .expect("a specular level");
+        let plain = Material::of_base(MaterialId::new(1).expect("an id"), "Plain", base).expect("a record");
+        let embossed = plain
+            .clone()
+            .with_emboss(Some(materials::Emboss::preset(materials::EmbossPreset::St10).expect("a preset")))
+            .expect("an emboss");
+        let mut spec = PreviewSpec::at_resolution(1024);
+        spec.exposure = 1.35;
+        let trace = |material: &Material| {
+            render_with_spec(&state.device, &state.queue, PreviewTrace { material, catalog: None, spec: spec.clone() })
+                .expect("the preview traces")
+        };
+        let a = trace(&plain);
+        let b = trace(&embossed);
+        let mut peak = 0i32;
+        let mut sum = 0u64;
+        let mut count = 0u64;
+        for (left, right) in a.pixels.iter().zip(b.pixels.iter()) {
+            for (x, y) in [(left.r(), right.r()), (left.g(), right.g()), (left.b(), right.b())] {
+                let difference = x.abs_diff(y);
+                peak = peak.max(i32::from(difference));
+                sum += u64::from(difference);
+                count += 1;
+            }
+        }
+        let mean = sum as f64 / count.max(1) as f64;
+        assert!(peak >= 8, "ticking Emboss changes the flat preview visibly: peak {peak}");
+        assert!(mean > 0.2, "and across the board, not one pixel: mean {mean:.3}");
+    }
+
+    #[test]
+    fn every_preview_shape_fits_the_closer_camera() {
+        use ui::material_window::{PreviewModel, PreviewShape};
+        let camera = preview_camera(ui::material_window::PreviewView::default()).expect("the starting camera");
+        let base = Base::matte([0.6, 0.42, 0.25]).expect("a board");
+        let material = Material::of_base(MaterialId::new(1).expect("an id"), "Oak", base).expect("a record");
+        for shape in [PreviewShape::Flat, PreviewShape::Cube, PreviewShape::Sphere, PreviewShape::Model] {
+            let mut spec = PreviewSpec::at_resolution(1024);
+            spec.shape = shape;
+            spec.model = PreviewModel::Pozitano;
+            let frame = scene_of(&material, None, &spec).expect("the preview scene builds");
+            let board =
+                frame.drawables().iter().find(|drawable| drawable.id == id(2).expect("the shape")).expect("the shape");
+            let aspect = f64::from(spec.width) / f64::from(spec.height.max(1));
+            let mut seen = 0usize;
+            for position in &board.mesh.positions {
+                let local = DVec3::new(f64::from(position[0]), f64::from(position[1]), f64::from(position[2]));
+                let world = board.world_transform.transform_point3(local);
+                let Some(ndc) = camera.project_ndc(world, aspect) else {
+                    panic!("{shape:?} has a vertex behind the camera");
+                };
+                assert!(ndc.x.abs() <= 1.0 && ndc.y.abs() <= 1.0, "{shape:?} stays inside the preview frame: {ndc:?}");
+                seen += 1;
+            }
+            assert!(seen > 0, "{shape:?} has vertices to frame");
+        }
     }
 
     #[test]

@@ -133,6 +133,10 @@ const TEXTURE_CARD_THUMB: f32 = 88.0;
 /// The largest side the shell scales a texture thumbnail to before the window uploads it.
 pub const TEXTURE_THUMBNAIL_SIDE: usize = 192;
 
+/// The picture side the material window's channel preview tiles and map slots upload, in texels
+/// (U207): large enough for the 170 pt tiles at a 2x display without upscaling visible pixels.
+pub const PICTURE_PREVIEW_SIDE: usize = 512;
+
 /// What the window asks the shell to do, once per act.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
@@ -598,6 +602,11 @@ pub struct MaterialWindow {
     thumbnails: HashMap<(u32, String), egui::ColorImage>,
     /// The uploaded chip textures, keyed the same way.
     thumbnail_textures: HashMap<(u32, String), TextureHandle>,
+    /// The larger pictures the shell decoded for the channel preview tiles and map slots, keyed
+    /// by record and path (U207).
+    preview_pictures: HashMap<(u32, String), egui::ColorImage>,
+    /// The uploaded preview-tile textures, keyed the same way.
+    preview_picture_textures: HashMap<(u32, String), TextureHandle>,
     /// The small pictures of texture assets the shell decoded for the Textures tab gallery.
     texture_thumbnails: HashMap<(usize, String), egui::ColorImage>,
     /// The uploaded gallery pictures, keyed by library source and texture path.
@@ -1056,6 +1065,27 @@ impl MaterialWindow {
         Some(texture)
     }
 
+    /// Offers one larger picture for the material window's channel preview tiles and map slots,
+    /// beside the small list chip (U207).
+    pub fn preview_picture(&mut self, material: MaterialId, path: &str, image: egui::ColorImage) {
+        let key = (material.get(), path.to_owned());
+        self.preview_picture_textures.remove(&key);
+        self.preview_pictures.insert(key, image);
+    }
+
+    /// The uploaded preview-tile texture for a record and picture path, if the shell offered one.
+    fn preview_picture_texture(&mut self, ctx: &Context, material: MaterialId, path: &str) -> Option<TextureHandle> {
+        let key = (material.get(), path.to_owned());
+        if let Some(texture) = self.preview_picture_textures.get(&key) {
+            return Some(texture.clone());
+        }
+        let image = self.preview_pictures.get(&key)?.clone();
+        let texture =
+            ctx.load_texture(format!("material-picture-{}-{}", key.0, path), image, egui::TextureOptions::LINEAR);
+        self.preview_picture_textures.insert(key, texture.clone());
+        Some(texture)
+    }
+
     /// Offers one small picture of a texture asset for the Textures tab gallery (U204).
     ///
     /// The shell decodes the asset once and hands the thumbnail over; the window uploads it when the
@@ -1125,10 +1155,13 @@ impl MaterialWindow {
         Some(texture)
     }
 
-    /// Clears the uploaded chip textures after a catalog revision or a picture replacement (U205).
+    /// Clears the uploaded chip and preview-tile textures after a catalog revision or a picture
+    /// replacement (U205, U207).
     pub fn clear_material_thumbnails(&mut self) {
         self.thumbnails.clear();
         self.thumbnail_textures.clear();
+        self.preview_pictures.clear();
+        self.preview_picture_textures.clear();
     }
 
     /// The generated relief preview for `key`, regenerating the texture only when the emboss
@@ -3565,9 +3598,10 @@ fn record_settings(
     let id = editing.id;
     let picture = editing.picture.clone();
     let normal_picture = editing.normal_picture.clone();
-    let thumb = (!picture.trim().is_empty()).then(|| window.thumbnail_texture(ui.ctx(), id, &picture)).flatten();
-    let normal_thumb =
-        (!normal_picture.trim().is_empty()).then(|| window.thumbnail_texture(ui.ctx(), id, &normal_picture)).flatten();
+    let thumb = (!picture.trim().is_empty()).then(|| window.preview_picture_texture(ui.ctx(), id, &picture)).flatten();
+    let normal_thumb = (!normal_picture.trim().is_empty())
+        .then(|| window.preview_picture_texture(ui.ctx(), id, &normal_picture))
+        .flatten();
     let preview = SurfacePreview::of(editing);
     let picture_ink = theme::picture(ui);
     let text_ink = theme::text(ui);
@@ -4101,7 +4135,8 @@ fn light_mask_card(
     material_card(ui, |ui| {
         card_caption(ui, lang, Message::MaterialEmissionMask, None);
         let mask = editing.light_mask.clone();
-        let mask_thumb = (!mask.trim().is_empty()).then(|| window.thumbnail_texture(ui.ctx(), id, &mask)).flatten();
+        let mask_thumb =
+            (!mask.trim().is_empty()).then(|| window.preview_picture_texture(ui.ctx(), id, &mask)).flatten();
         let slot = map_slot(
             ui,
             lang,
@@ -6489,6 +6524,51 @@ mod tests {
     }
 
     #[test]
+    fn ticking_emboss_turns_it_on_in_the_draft_and_draws_the_relief_preview() {
+        let context = test_context(Lang::En);
+        let base = Base::matte([0.6, 0.45, 0.25]).expect("a board");
+        let record = Material::of_base(id(1), "Oak", base).expect("a record");
+        let library = Catalog::from(Library::new([record.clone()]).expect("one record"));
+        let mut window = MaterialWindow::new();
+        window.open();
+        window.select(&record);
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1200.0, 900.0));
+        let mut shot = Shot { act: None, texts: Vec::new() };
+        for _ in 0..2 {
+            shot = show_frame(&context, &mut window, &library, screen, Vec::new());
+        }
+        let point = shot.rect("Roughness").expect("a field in the centre scroll").center();
+        for _ in 0..80 {
+            if shot.drew(Message::MaterialEmboss.text(Lang::En)) {
+                break;
+            }
+            shot = show_frame(
+                &context,
+                &mut window,
+                &library,
+                screen,
+                vec![egui::Event::PointerMoved(point), wheel(-60.0)],
+            );
+        }
+        assert!(shot.drew(Message::MaterialEmboss.text(Lang::En)), "the Emboss card scrolled into view");
+        assert!(window.draft().expect("a draft").emboss().is_none(), "the record starts without emboss");
+        let act = click_window_text(&context, &mut window, &library, Message::MaterialEmboss.text(Lang::En));
+        assert!(act.is_none(), "ticking Emboss edits the draft and writes nothing");
+        let draft = window.draft().expect("the draft is valid");
+        assert_eq!(
+            draft.emboss().and_then(|emboss| emboss.kind().preset()),
+            Some(EmbossPreset::St10),
+            "the checkbox turns on the default ST10 emboss"
+        );
+        let after = show_frame(&context, &mut window, &library, screen, Vec::new());
+        assert!(
+            after.drew(Message::MaterialEmbossPreview.text(Lang::En)),
+            "the relief preview appears once Emboss is on: {:?}",
+            after.texts
+        );
+    }
+
+    #[test]
     fn the_roughness_preview_is_a_smooth_patterned_field() {
         for pattern in [
             RoughnessPattern::Fine,
@@ -7460,6 +7540,43 @@ mod tests {
         assert!(
             window.thumbnail_textures.contains_key(&(record.id().get(), "textures/oak.png".to_owned())),
             "the list uploaded the offered decor picture for its chip"
+        );
+    }
+
+    #[test]
+    fn the_channel_preview_uploads_the_large_picture_not_the_list_chip() {
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let base = Base::matte([1.0, 1.0, 1.0]).expect("a white board");
+        let decor = Decor::new("textures/oak.png", Length::from_millimetres(600).expect("a length"), Turns::ALONG)
+            .expect("a decor");
+        let base = base.with_decor(Some(decor));
+        let record = Material::of_base(id(1), "EGGER H1277", base).expect("a record");
+        let library = Catalog::from(Library::new([record.clone()]).expect("one record"));
+        let mut window = MaterialWindow::new();
+        window.open();
+        window.select(&record);
+        window.thumbnail(record.id(), "textures/oak.png", egui::ColorImage::filled([2, 2], Color32::WHITE));
+        window.preview_picture(
+            record.id(),
+            "textures/oak.png",
+            egui::ColorImage::filled([PICTURE_PREVIEW_SIDE, PICTURE_PREVIEW_SIDE], Color32::from_rgb(180, 130, 80)),
+        );
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1200.0, 900.0));
+        for _ in 0..2 {
+            let output = context.run_pass(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
+                let _ = show(ctx, &mut window, &library, &Use::default(), None, None);
+            });
+            output.drop_without_applying_deltas();
+        }
+        let key = (record.id().get(), "textures/oak.png".to_owned());
+        let chip = window.thumbnail_textures.get(&key).expect("the list uploaded its small chip");
+        let preview = window.preview_picture_textures.get(&key).expect("the channel tile uploaded the large picture");
+        assert!((chip.size_vec2().x - 2.0).abs() < 0.5, "the chip stays small: {:?}", chip.size_vec2());
+        assert!(
+            preview.size_vec2().x >= PICTURE_PREVIEW_SIDE as f32 - 0.5,
+            "the channel preview keeps the sharp picture: {:?}",
+            preview.size_vec2()
         );
     }
 

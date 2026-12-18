@@ -860,7 +860,9 @@ impl App {
                         let size = [decoded.width() as usize, decoded.height() as usize];
                         let full = egui::ColorImage::from_rgba_unmultiplied(size, decoded.rgba8());
                         let small = material_preview::thumbnail(&full, 24);
+                        let preview = material_preview::thumbnail_fit(&full, ui::material_window::PICTURE_PREVIEW_SIDE);
                         self.material_window.thumbnail(record.id(), &path, small.clone());
+                        self.material_window.preview_picture(record.id(), &path, preview);
                         self.material_thumbnails.insert(key, small);
                     }
                     Ok(None) => {}
@@ -954,6 +956,8 @@ impl App {
                     self.material_window.thumbnail(editing, &picture, small.clone());
                     self.material_thumbnails.insert(key, small);
                 }
+                let preview = material_preview::thumbnail_fit(&image, ui::material_window::PICTURE_PREVIEW_SIDE);
+                self.material_window.preview_picture(editing, &picture, preview);
                 self.material_preview = Some((editing, picture, image));
             }
             Ok(None) => {}
