@@ -102,6 +102,17 @@ impl<'a> FrameMaterials<'a> {
         let Some(appearance) = appearance else {
             return Ok(None);
         };
+        // A Light asset is emission-only: a node painted with one stops shading and emits (Y18,
+        // ADR 0319). It is checked before composition, because a Light has no base to compose.
+        if let Some(id) = materials::MaterialId::new(appearance.base().get())
+            && let Some(record) = self.library.get(id)
+            && let Some(light) = record.light_block()
+        {
+            if appearance.finish().is_some() {
+                return Err(materials::ComposeError::BaseIsLight { base: id, name: record.name().to_owned() });
+            }
+            return Ok(Some(paint_of_light(light)));
+        }
         let composition = match engine::appearance(self.library, appearance) {
             Ok(composition) => composition,
             Err(
@@ -144,6 +155,7 @@ impl<'a> FrameMaterials<'a> {
                     scale_mm: noise.scale().millimetres_f64() as f32,
                 }),
                 coat,
+                ..Surface::MATTE
             },
         }))
     }
@@ -191,6 +203,26 @@ impl<'a> FrameMaterials<'a> {
             .cloned()
     }
 
+    /// The emission mask a node's Light material names, decoded once per library revision (Y18).
+    fn mask_of(&mut self, reference: Option<MaterialRef>) -> Option<scene::EmissionMask> {
+        let reference = reference?;
+        let record = self.record(reference)?;
+        record.light_block()?.mask()?;
+        let pictures = self.pictures;
+        self.decors.mask(u64::from(reference.get()), || {
+            let pictures = pictures?;
+            let picture = match pictures.mask_picture(record) {
+                Ok(picture) => picture?,
+                Err(refusal) => {
+                    log::warn!("the emission mask of material {reference} could not be read: {refusal}");
+                    return None;
+                }
+            };
+            let image = DecorImage::from_rgba8(picture.width(), picture.height(), picture.rgba8()).ok()?;
+            Some(Arc::new(image))
+        })
+    }
+
     /// The normal map a node's material names, decoded once per library revision.
     fn normal_of(&mut self, reference: Option<MaterialRef>) -> Option<NormalMap> {
         let reference = reference?;
@@ -211,6 +243,27 @@ impl<'a> FrameMaterials<'a> {
             let image = Arc::new(DecorImage::from_rgba8(picture.width(), picture.height(), picture.rgba8()).ok()?);
             Some((image, strength))
         })
+    }
+}
+
+/// The emission-only paint of a Light asset: a black surface that emits the Light's colour (its
+/// temperature already converted) at its intensity, narrowed by its directionality, faded within
+/// its near distance and masked by its picture (Y18, ADR 0319).
+///
+/// The preview and the render call this one mapping, so the swatch and the picture agree about a
+/// Light the way they agree about a Surface.
+pub fn paint_of_light(light: &materials::Light) -> Paint {
+    let near = light.near_fade();
+    Paint {
+        color: [0.0, 0.0, 0.0, 1.0],
+        surface: Surface {
+            emission: light.linear_colour(),
+            emission_strength: light.intensity(),
+            emission_spread: light.spread(),
+            emission_near_fade: [near[0].millimetres_f64() as f32, near[1].millimetres_f64() as f32],
+            emission_two_sided: light.two_sided(),
+            ..Surface::MATTE
+        },
     }
 }
 
@@ -1337,6 +1390,7 @@ impl<'a> Evaluation<'a> {
         let band_color = paint.map_or(EDGE_BAND_COLOR, |paint| paint.color);
         let decor = self.materials.decor_of(reference);
         let normal = self.materials.normal_of(reference);
+        let mask = self.materials.mask_of(reference);
         let mapping = panel.decor();
         let mut bounds = Bounds::empty();
         if let Some(body) = evaluated.body() {
@@ -1354,6 +1408,10 @@ impl<'a> Evaluation<'a> {
                 Some(normal) => drawable.with_normal_map(normal.clone()),
                 None => drawable,
             };
+            let drawable = match mask.as_ref() {
+                Some(mask) => drawable.with_emission_mask(mask.clone()),
+                None => drawable,
+            };
             self.frame.push(with_cached_edges(drawable, evaluated.body_edges(), evaluated.body_all_edges()));
         }
         for (index, mesh) in evaluated.bands().iter().enumerate() {
@@ -1367,6 +1425,10 @@ impl<'a> Evaluation<'a> {
             let drawable = faced(drawable, decor.as_ref(), mapping, panel.decor_direction());
             let drawable = match normal.as_ref() {
                 Some(normal) => drawable.with_normal_map(normal.clone()),
+                None => drawable,
+            };
+            let drawable = match mask.as_ref() {
+                Some(mask) => drawable.with_emission_mask(mask.clone()),
                 None => drawable,
             };
             self.frame.push(with_cached_edges(
@@ -1445,11 +1507,16 @@ impl<'a> Evaluation<'a> {
             let surface = paint.map_or(Surface::MATTE, |paint| paint.surface);
             let decor = self.materials.decor_of(object.render_material());
             let normal = self.materials.normal_of(object.render_material());
+            let mask = self.materials.mask_of(object.render_material());
             let drawable = Drawable::with_box(pick, Arc::clone(mesh), transform, color, evaluated.body_bounds())
                 .with_surface(surface);
             let drawable = faced(drawable, decor.as_ref(), object.decor(), None);
             let drawable = match normal {
                 Some(normal) => drawable.with_normal_map(normal),
+                None => drawable,
+            };
+            let drawable = match mask {
+                Some(mask) => drawable.with_emission_mask(mask),
                 None => drawable,
             };
             self.frame.push(with_cached_edges(drawable, evaluated.body_edges(), evaluated.body_all_edges()));
@@ -3451,6 +3518,36 @@ mod tests {
     }
 
     #[test]
+    fn a_light_record_paints_a_panel_with_its_emission_mask_and_fade() {
+        // Y18: a Light asset is emission-only. A panel painted with one stops shading — its albedo
+        // is black — and the frame carries the Light's colour, intensity, directionality, near fade,
+        // two-sided switch and mask picture (ADR 0319).
+        let light = materials::Light::colour([1.0, 0.85, 0.7], 6.0)
+            .expect("a light")
+            .with_mask(Some("textures/emblem.png"))
+            .expect("a mask")
+            .with_spread(0.5)
+            .expect("a directionality")
+            .with_near_fade(millimetres(20).expect("a start"), millimetres(120).expect("an end"))
+            .expect("a near fade")
+            .with_two_sided(true);
+        let record = Material::light(MaterialId::new(1).expect("an id"), "Lamp", light).expect("a Light record");
+        let (store, library) = store_of("scene-build-light", [record]);
+        write_png(&store.textures().join("emblem.png"), 1, 1, &[[255, 255, 255, 255]]);
+        let session = shelf_session(Some(material(1)), library);
+        let scene = paint(&session, &store);
+        let drawable = scene.frame.drawables.first().expect("the shelf draws");
+        assert_eq!(drawable.color, [0.0, 0.0, 0.0, 1.0], "an emission-only Light has no albedo");
+        assert_eq!(drawable.surface.emission, [1.0, 0.85, 0.7]);
+        assert_eq!(drawable.surface.emission_strength, 6.0);
+        assert_eq!(drawable.surface.emission_spread, 0.5);
+        assert_eq!(drawable.surface.emission_near_fade, [20.0, 120.0]);
+        assert!(drawable.surface.emission_two_sided, "the both-sides switch reaches the frame");
+        let mask = drawable.emission_mask.as_ref().expect("the mask picture reaches the frame");
+        assert!(mask.id().get() > 0, "the mask is a picture with its own id");
+    }
+
+    #[test]
     fn a_nodes_own_mapping_places_the_picture_its_record_gave() {
         // The record's picture covers 600 mm and runs along the board; the shelf says 300 mm, shifts
         // it and turns it, and every surface of that shelf follows — the frame composes the two in one
@@ -3672,6 +3769,10 @@ mod tests {
 
         fn normal_picture(&self, material: &Material) -> Result<Option<Picture>, LoadError> {
             self.store.normal_picture(material)
+        }
+
+        fn mask_picture(&self, material: &Material) -> Result<Option<Picture>, LoadError> {
+            self.store.mask_picture(material)
         }
     }
 

@@ -170,6 +170,7 @@ struct Uploaded {
     _energy: wgpu::Buffer,
     _decor_texels: wgpu::Buffer,
     _decor_entries: wgpu::Buffer,
+    _emitters: wgpu::Buffer,
 }
 
 impl Tracer {
@@ -236,6 +237,13 @@ impl Tracer {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 6,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: storage(true),
+                    count: None,
+                },
+                // The emitting faces and the alias table that samples one of them by power (Y18).
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
                     visibility: wgpu::ShaderStages::COMPUTE,
                     ty: storage(true),
                     count: None,
@@ -359,10 +367,12 @@ impl Tracer {
         let soup = faces_of(frame)?;
         let decors = layout::decors(&soup.decors);
         let tree = Bvh::build(soup.faces);
-        let faces = layout::faces(&tree)?;
+        let emitters = layout::emitters(&tree)?;
+        let faces = layout::faces(&tree, &emitters.slots)?;
         let nodes = layout::nodes(&tree)?;
         let face_buffer = storage_buffer(device, "Z3L final render faces", &faces);
         let node_buffer = storage_buffer(device, "Z3L final render nodes", &nodes);
+        let emitter_buffer = storage_buffer(device, "Z3L final render emitters", &emitters.table);
         // The two tables the shader transcribes rather than retypes: the sampler's direction numbers
         // and the conductors' measured energy completion.
         let sobol = layout::sobol_directions();
@@ -391,6 +401,7 @@ impl Tracer {
             _energy: energy_buffer,
             _decor_texels: decor_texels,
             _decor_entries: decor_entries,
+            _emitters: emitter_buffer,
         });
         self.builds = self.builds.saturating_add(1);
         Ok(true)
@@ -508,6 +519,7 @@ impl Tracer {
                     wgpu::BindGroupEntry { binding: 4, resource: uploaded._energy.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 5, resource: uploaded._decor_texels.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 6, resource: uploaded._decor_entries.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 7, resource: uploaded._emitters.as_entire_binding() },
                 ],
             });
             let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {

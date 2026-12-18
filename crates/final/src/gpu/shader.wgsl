@@ -95,6 +95,11 @@ struct Face {
     sheen_tint: vec4<f32>,
     // rgb: coat tint; w: the roughness noise strength.
     coat_tint: vec4<f32>,
+    // x: the emission directionality 0..=1; y and z: the near fade's start and end in millimetres;
+    // w: one when the face emits from both sides (Y18).
+    light: vec4<f32>,
+    // x: the emission mask picture's index plus one, or zero; y: the emitter slot plus one, or zero.
+    emitter: vec4<u32>,
 };
 
 // One picture: where its texels start in `decor_texels`, and how many wide and high it is.
@@ -193,6 +198,10 @@ struct Uniform {
 // same arithmetic instead of trusting two views of it to agree.
 @group(0) @binding(5) var<storage, read> decor_texels: array<u32>;
 @group(0) @binding(6) var<storage, read> decor_entries: array<Decor>;
+// The emitting faces and the alias table that samples one of them by emitted power (Y18): slot zero
+// is the count, and each slot after it is [face index, probability bits, the slot it aliases to,
+// share bits].
+@group(0) @binding(7) var<storage, read> emitters: array<vec4<u32>>;
 // One strip's pixels: their sums, their second moment and their guide, in one buffer.
 @group(1) @binding(0) var<storage, read_write> pixels: array<Pixel>;
 
@@ -217,9 +226,8 @@ struct Material {
     ior: f32,
     transmission: f32,
     absorption: vec3<f32>,
-    // The opaque dielectric's specular level, the sheen layer and the emission.
+    // The opaque dielectric's specular level and the sheen layer.
     specular: f32,
-    emission: vec3<f32>,
     sheen: f32,
     sheen_roughness: f32,
     sheen_tint: vec3<f32>,
@@ -756,7 +764,6 @@ fn material_of(face: Face, point: vec3<f32>) -> Material {
     material.coat_ior = max(face.uv_b.z, 1.0);
     material.coat_tint = clamp(face.coat_tint.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
     material.specular = clamp(face.uv_b.w, 0.0, 1.0);
-    material.emission = clamp(face.emission.rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * max(face.emission.w, 0.0);
     material.sheen = clamp(face.sheen.x, 0.0, 1.0);
     material.sheen_roughness = clamp(face.sheen.y, 0.0, 1.0);
     material.sheen_tint = clamp(face.sheen_tint.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
@@ -1527,8 +1534,194 @@ fn trace_area(ray: Ray, t_max: f32) -> i32 {
     return found;
 }
 
+// ---------------------------------------------------------------------------------------------------
+// The emitting faces: an emission material is a light source and the surface carries its controls
+// (Y18). The alias table in `emitters` samples one of them by emitted power.
+// ---------------------------------------------------------------------------------------------------
+
+fn emitter_count() -> u32 {
+    return emitters[0].x;
+}
+
+fn emitter_face(slot: u32) -> u32 {
+    return emitters[slot].x;
+}
+
+fn emitter_probability(slot: u32) -> f32 {
+    return bitcast<f32>(emitters[slot].y);
+}
+
+fn emitter_alias(slot: u32) -> u32 {
+    return emitters[slot].z;
+}
+
+fn emitter_share(slot: u32) -> f32 {
+    return bitcast<f32>(emitters[slot].w);
+}
+
+// The same alias draw the point lights and rectangles use, over the emitting faces' power.
+fn pick_emitter(u: vec2<f32>) -> u32 {
+    let count = emitter_count();
+    if (count == 0u) {
+        return NO_LIGHT;
+    }
+    let scaled = clamp(u.x, 0.0, 1.0) * f32(count);
+    let column = min(u32(scaled), count - 1u);
+    let slot = column + 1u;
+    if ((scaled - f32(column)) < emitter_probability(slot)) {
+        return slot;
+    }
+    return emitter_alias(slot);
+}
+
+// The winding normal of a face, which is the side a single-sided emitter emits from.
+fn face_normal(face: Face) -> vec3<f32> {
+    return safe_normalize(cross(face.b.xyz - face.a.xyz, face.c.xyz - face.a.xyz));
+}
+
+fn face_area(face: Face) -> f32 {
+    return 0.5 * length(cross(face.b.xyz - face.a.xyz, face.c.xyz - face.a.xyz));
+}
+
+// How directional an emitter is toward a direction at `cosine` from its face normal:
+// `((n + 2) / 2) * cos^n` with `n = 4 spread / (1 - spread)` capped at 4000, so the emitted power
+// stays the same as the beam narrows (`materials::beam_exponent`). Zero is an even diffuser.
+fn emission_lobe(cosine: f32, spread: f32) -> f32 {
+    if (spread <= 0.0) {
+        return 1.0;
+    }
+    let s = min(spread, 0.999999);
+    let n = min(4.0 * s / (1.0 - s), 4000.0);
+    return ((n + 2.0) * 0.5) * pow(max(cosine, 0.0), n);
+}
+
+// The near fade: nothing at or inside `start`, a smooth ramp between, one past `end`; the far
+// inverse-square falloff is never touched.
+fn near_fade(distance: f32, start: f32, end: f32) -> f32 {
+    if (!(end > 0.0) || !(end > start) || distance >= end) {
+        return 1.0;
+    }
+    if (distance <= start) {
+        return 0.0;
+    }
+    let t = (distance - start) / (end - start);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+// The radiance a point of `face` sends toward `to_viewer`, a unit vector from the point: the
+// emission colour and strength, narrowed by the directionality, hidden where the mask is black and
+// faded within the near distance. A single-sided face emits from its winding side only. `distance`
+// is how far the receiver is, which the near fade reads; a camera ray passes `FAR_AWAY`.
+fn emitted_radiance(face: Face, point: vec3<f32>, to_viewer: vec3<f32>, distance: f32) -> vec3<f32> {
+    let strength = max(face.emission.w, 0.0);
+    if (!(strength > 0.0)) {
+        return vec3<f32>(0.0);
+    }
+    let facing = dot(face_normal(face), to_viewer);
+    if (facing <= 0.0 && face.light.w < 0.5) {
+        return vec3<f32>(0.0);
+    }
+    var radiance = clamp(face.emission.rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * strength * emission_lobe(abs(facing), face.light.x);
+    radiance = radiance * near_fade(distance, face.light.y, face.light.z);
+    if (face.emitter.x > 0u) {
+        radiance = radiance * decor_sample(face.emitter.x - 1u, decor_uv(face, point));
+    }
+    return radiance;
+}
+
+// The solid-angle density of the emitting-face strategy at `point` seen from `from`: the share the
+// alias table gave the face, uniform over its area, converted through the geometry.
+fn emitter_pdf(face: Face, point: vec3<f32>, seen_from: vec3<f32>) -> f32 {
+    let slot = face.emitter.y;
+    if (slot == 0u) {
+        return 0.0;
+    }
+    let share = emitter_share(slot);
+    let area = face_area(face);
+    if (!(share > 0.0) || !(area > 0.0)) {
+        return 0.0;
+    }
+    let to_light = point - seen_from;
+    let distance_squared = dot(to_light, to_light);
+    if (!(distance_squared > 0.0)) {
+        return 0.0;
+    }
+    let cosine = abs(dot(face_normal(face), to_light * inverseSqrt(distance_squared)));
+    if (!(cosine > 1.0e-6)) {
+        return 0.0;
+    }
+    return share * distance_squared / (area * cosine);
+}
+
+// One emitting face drawn by emitted power: a uniform point on its triangle, the radiance it sends
+// the vertex, and the two strategies' weights — the BSDF's own density for the same direction
+// competes with the light's, the same balance the rectangles use (L2, Y18).
+fn emitter_light(
+    material: Material,
+    frame: Frame,
+    wo: vec3<f32>,
+    position: vec3<f32>,
+    pick: vec2<f32>,
+    corners: vec2<f32>,
+    inside: bool,
+) -> vec3<f32> {
+    let slot = pick_emitter(pick);
+    if (slot == NO_LIGHT || slot > emitter_count()) {
+        return vec3<f32>(0.0);
+    }
+    let share = emitter_share(slot);
+    if (!(share > 0.0)) {
+        return vec3<f32>(0.0);
+    }
+    let face = faces[emitter_face(slot)];
+    if (!(face_area(face) > 0.0)) {
+        return vec3<f32>(0.0);
+    }
+    // Uniform over the triangle: the square-root warp keeps the density constant over its area.
+    let root = sqrt(clamp(corners.x, 0.0, 1.0));
+    let second = clamp(corners.y, 0.0, 1.0);
+    let first = 1.0 - root;
+    let light_point = face.a.xyz * first + face.b.xyz * (root * (1.0 - second)) + face.c.xyz * (root * second);
+    let to_light = light_point - position;
+    let distance_squared = dot(to_light, to_light);
+    if (!(distance_squared > 0.0)) {
+        return vec3<f32>(0.0);
+    }
+    let distance = sqrt(distance_squared);
+    let direction = to_light / distance;
+    let local = to_local(frame, direction);
+    if (local.z <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let emitted = emitted_radiance(face, light_point, -direction, distance);
+    if (!(emitted.r > 0.0 || emitted.g > 0.0 || emitted.b > 0.0)) {
+        return vec3<f32>(0.0);
+    }
+    // The shadow ray runs to a point a hair in front of the sampled one: the emitter itself is in
+    // the tree, and a ray to a point on its face would meet that face at the ray's own far end
+    // whenever the sampled point sits off the receiver's normal.
+    let origin = position + frame.normal * SURFACE_BIAS;
+    let near_point = light_point - direction * SURFACE_BIAS;
+    let shadow = near_point - origin;
+    let shadow_distance = length(shadow);
+    if (!(shadow_distance > 0.0)) {
+        return vec3<f32>(0.0);
+    }
+    if (occluded(origin, shadow / shadow_distance, shadow_distance - 0.01)) {
+        return vec3<f32>(0.0);
+    }
+    let value = bsdf_eval(material, wo, local, inside);
+    let pdf = emitter_pdf(face, light_point, position);
+    if (!(pdf > 0.0)) {
+        return vec3<f32>(0.0);
+    }
+    let mis = balance(pdf, bsdf_pdf(material, wo, local, inside));
+    return value * local.z * emitted * (mis / pdf);
+}
+
 // The direct light one vertex receives from the key light, one point light drawn by emitted power,
-// and one rectangle drawn by emitted power and sampled by solid angle.
+// one rectangle drawn by emitted power and sampled by solid angle, and one emitting face drawn by
+// emitted power.
 fn direct_light(
     material: Material,
     frame: Frame,
@@ -1537,6 +1730,8 @@ fn direct_light(
     u: vec2<f32>,
     pick: vec2<f32>,
     across_down: vec2<f32>,
+    emitter_pick: vec2<f32>,
+    emitter_corners: vec2<f32>,
     inside: bool,
 ) -> vec3<f32> {
     var radiance = vec3<f32>(0.0);
@@ -1577,7 +1772,8 @@ fn direct_light(
             }
         }
     }
-    return radiance + area_light(material, frame, wo, position, pick, across_down, inside);
+    return radiance + area_light(material, frame, wo, position, pick, across_down, inside)
+        + emitter_light(material, frame, wo, position, emitter_pick, emitter_corners, inside);
 }
 
 // The light one rectangular emitter gives a vertex: a point on its face, the shadow ray to it, and
@@ -1830,7 +2026,15 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let face = faces[hit.face];
         let position = ray.origin + ray.direction * hit.t;
         let material = material_of(face, position);
-        radiance = radiance + throughput * material.emission;
+        // The emitted light the path meets: the camera sees the emitter itself, untouched by the near
+        // fade, and a scattered ray weighs its own sample against the emitting-face light strategy.
+        if (bounce == 0u) {
+            radiance = radiance + throughput * emitted_radiance(face, position, -ray.direction, FAR_AWAY);
+        } else {
+            let emission = emitted_radiance(face, position, -ray.direction, hit.t);
+            let light_pdf = emitter_pdf(face, position, ray.origin);
+            radiance = radiance + throughput * emission * balance(previous_pdf, light_pdf);
+        }
         let shading = shading_normal(face, position, hit.normal, material);
         let frame = frame_of(shading);
         let wo = to_local(frame, -ray.direction);
@@ -1844,7 +2048,22 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         // dimensions so the light sample is not correlated with the surface's own (L2).
         let area_pick = sample_pair(2u, sample, bounce_seed);
         let area_point_uv = sample_pair(3u, sample, bounce_seed);
-        radiance = radiance + throughput * direct_light(material, frame, wo, position, u, area_pick, area_point_uv, inside);
+        // The emitting face's draws are their own pair under their own seed (Y18).
+        let emitter_seed = hash(bounce_seed ^ 0x9e3779b9u);
+        let emitter_pick = sample_pair(0u, sample, emitter_seed);
+        let emitter_corners = sample_pair(1u, sample, emitter_seed);
+        radiance = radiance + throughput * direct_light(
+            material,
+            frame,
+            wo,
+            position,
+            u,
+            area_pick,
+            area_point_uv,
+            emitter_pick,
+            emitter_corners,
+            inside,
+        );
         let scatter = sample_bsdf(material, wo, u, pick, inside);
         if (!scatter.valid) {
             break;

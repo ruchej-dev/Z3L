@@ -84,6 +84,11 @@ pub(crate) fn normal_picture(material: &Material, name: &str) -> Result<Option<P
     decode(material.id(), name)
 }
 
+/// The emission mask picture `name` of a record of the embedded library (Y18).
+pub(crate) fn mask_picture(material: &Material, name: &str) -> Result<Option<Picture>, LoadError> {
+    decode(material.id(), name)
+}
+
 /// Decodes one embedded picture under the record's name for a refusal.
 fn decode(material: MaterialId, name: &str) -> Result<Option<Picture>, LoadError> {
     let Some((_, bytes)) = TEXTURES.iter().find(|(known, _)| *known == name) else {

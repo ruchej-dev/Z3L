@@ -1762,3 +1762,248 @@ fn a_texture_direction_turns_a_decor_in_the_traced_picture() {
         pixel(&diagonal, 30, 30)
     );
 }
+
+// ---------------------------------------------------------------------------------------------------
+// The Light material's emission controls (Y18).
+// ---------------------------------------------------------------------------------------------------
+
+/// A horizontal quad of `side` millimetres centred on the origin: facing `+Z` when `up`, `-Z` when
+/// not, so its winding normal is its emitting side.
+fn sheet(side: f32, up: bool) -> Arc<MeshData> {
+    let h = side * 0.5;
+    if up {
+        mesh(vec![[-h, -h, 0.0], [h, -h, 0.0], [h, h, 0.0], [-h, h, 0.0]], vec![0, 1, 2, 0, 2, 3])
+    } else {
+        mesh(vec![[-h, -h, 0.0], [-h, h, 0.0], [h, h, 0.0], [h, -h, 0.0]], vec![0, 1, 2, 0, 2, 3])
+    }
+}
+
+/// A camera at `eye` looking at `target` with `up` as its up hint.
+fn look_at(eye: DVec3, target: DVec3, up: DVec3) -> Camera {
+    let forward = (target - eye).try_normalize().unwrap_or(-DVec3::Z);
+    let right = forward.cross(up).try_normalize().unwrap_or(DVec3::X);
+    let up = right.cross(forward).try_normalize().unwrap_or(DVec3::Z);
+    Camera::default().looked_from(eye, right, up, forward)
+}
+
+/// A dark frame: no key light, no point lights and no environment, so only the emitters light it.
+fn dark() -> SceneFrame {
+    let mut frame = SceneFrame::default();
+    frame.lighting.key_color = [0.0; 3];
+    frame.lighting.points.clear();
+    frame.lighting.environment = [0.0; 3];
+    frame
+}
+
+/// An emitting surface of `strength` in white at `spread` directionality.
+fn emitting(strength: f32, spread: f32) -> scene::Surface {
+    scene::Surface {
+        emission: [1.0, 1.0, 1.0],
+        emission_strength: strength,
+        emission_spread: spread,
+        ..scene::Surface::MATTE
+    }
+}
+
+/// The centre pixel of a small `size` by `size` render, in linear radiance.
+fn centre_of(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    frame: &SceneFrame,
+    camera: Camera,
+    size: u32,
+    samples: u32,
+) -> [f32; 3] {
+    let request = Request::new(size, size, samples).expect("a small render");
+    let linear = linear_of(&trace_linear(device, queue, frame, camera, request));
+    let at = (size / 2) as usize;
+    linear.get(at * size as usize + at).copied().unwrap_or([0.0; 3])
+}
+
+#[test]
+fn a_directional_light_narrows_its_beam_and_keeps_its_power() {
+    // The directionality narrows the emitted radiance about the face normal: on axis the lobe is
+    // `(n+2)/2` times the diffuser's radiance and at 60 degrees `((n+2)/2) cos^n`, so the same
+    // power is spread over a narrower beam. A camera on axis and at 60 degrees reads both halves of
+    // that distribution (Y18, ADR 0319).
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to measure a directional emitter on");
+        return;
+    };
+    let frame = |spread: f32| {
+        let mut frame = dark();
+        frame.push(
+            Drawable::new(id(1), sheet(1000.0, true), DMat4::IDENTITY, [0.0; 4]).with_surface(emitting(2.0, spread)),
+        );
+        frame
+    };
+    let on_axis = look_at(DVec3::new(0.0, 0.0, 1400.0), DVec3::ZERO, DVec3::Y);
+    let grazing = look_at(DVec3::new(1200.0, 0.0, 700.0), DVec3::ZERO, DVec3::Y);
+    let even_axis = centre_of(&device, &queue, &frame(0.0), on_axis, 16, 4);
+    let even_grazing = centre_of(&device, &queue, &frame(0.0), grazing, 16, 4);
+    assert!((even_axis[0] - 2.0).abs() < 0.05, "a diffuser emits 2 on axis: {even_axis:?}");
+    assert!((even_grazing[0] - 2.0).abs() < 0.05, "and the same radiance at 60 degrees: {even_grazing:?}");
+
+    let narrow_axis = centre_of(&device, &queue, &frame(0.5), on_axis, 16, 4);
+    let narrow_grazing = centre_of(&device, &queue, &frame(0.5), grazing, 16, 4);
+    assert!(narrow_axis[0] > even_axis[0] * 2.5, "the narrowed beam is brighter on axis: {narrow_axis:?}");
+    assert!(
+        narrow_grazing[0] < even_grazing[0] * 0.3,
+        "and dimmer off axis: {narrow_grazing:?} against {even_grazing:?}"
+    );
+}
+
+#[test]
+fn a_two_sided_light_emits_from_the_back_of_its_face() {
+    // A single-sided emitter lights only the side its winding faces; the two-sided switch lights
+    // both. A black frame has two diffuse receivers, one above the emitting sheet and one below it,
+    // and each camera sees the receiver's own lit face.
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to measure a two-sided emitter on");
+        return;
+    };
+    let frame = |two_sided: bool| {
+        let mut frame = dark();
+        let mut surface = emitting(2.0, 0.0);
+        surface.emission_two_sided = two_sided;
+        // The sheet is wider than both receivers, so its black back absorbs any light the lit
+        // receiver above would otherwise bounce onto the one below: only the emitter lights it.
+        frame.push(Drawable::new(id(1), sheet(2000.0, true), DMat4::IDENTITY, [0.0; 4]).with_surface(surface));
+        // The receiver above sees the emitter's front; the one below sees its back.
+        let up = Drawable::new(
+            id(2),
+            sheet(600.0, false),
+            DMat4::from_translation(DVec3::new(0.0, 0.0, 200.0)),
+            [0.8, 0.8, 0.8, 1.0],
+        );
+        let down = Drawable::new(
+            id(3),
+            sheet(600.0, true),
+            DMat4::from_translation(DVec3::new(0.0, 0.0, -200.0)),
+            [0.8, 0.8, 0.8, 1.0],
+        );
+        frame.push(up);
+        frame.push(down);
+        frame
+    };
+    // Each camera stands on the side its receiver faces, never looking through the emitter.
+    let above = look_at(DVec3::new(250.0, 250.0, 120.0), DVec3::new(0.0, 0.0, 200.0), DVec3::Y);
+    let below = look_at(DVec3::new(250.0, 250.0, -120.0), DVec3::new(0.0, 0.0, -200.0), DVec3::Y);
+    let front = centre_of(&device, &queue, &frame(false), above, 16, 24);
+    let back = centre_of(&device, &queue, &frame(false), below, 16, 24);
+    assert!(front[0] > 0.05, "the single-sided emitter lights the side it faces: {front:?}");
+    assert!(back[0] < front[0] * 0.05, "and nothing behind it: {back:?}");
+
+    let front_two = centre_of(&device, &queue, &frame(true), above, 16, 24);
+    let back_two = centre_of(&device, &queue, &frame(true), below, 16, 24);
+    assert!(back_two[0] > front_two[0] * 0.5, "two-sided lights the back too: {back_two:?} against {front_two:?}");
+    assert!(
+        (front_two[0] - front[0]).abs() < front[0] * 0.2,
+        "and leaves the front as it was: {front_two:?} against {front:?}"
+    );
+}
+
+#[test]
+fn an_emission_mask_scales_the_emission_white_lets_it_and_black_hides_it() {
+    // The mask multiplies the emitted radiance: a white picture lets the whole strength through, a
+    // black one hides it and a grey one scales it by its linear value (Y18, ADR 0319).
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to mask an emitter on");
+        return;
+    };
+    let camera = look_at(DVec3::new(0.0, 0.0, 2000.0), DVec3::ZERO, DVec3::Y);
+    let lit = |texel: [u8; 4]| {
+        let mask = scene::EmissionMask::new(
+            DecorId::new(9).expect("a mask id"),
+            Arc::new(DecorImage::new(1, 1, vec![texel]).expect("one texel")),
+        );
+        let mut frame = dark();
+        frame.push(
+            Drawable::new(id(1), sheet(1000.0, true), DMat4::IDENTITY, [0.0; 4])
+                .with_surface(emitting(2.0, 0.0))
+                .with_emission_mask(mask),
+        );
+        centre_of(&device, &queue, &frame, camera, 16, 4)
+    };
+    let white = lit([255, 255, 255, 255]);
+    let black = lit([0, 0, 0, 255]);
+    let grey = lit([128, 128, 128, 255]);
+    assert!((white[0] - 2.0).abs() < 0.05, "a white mask lets the whole emission through: {white:?}");
+    assert!(black[0] < 0.01, "a black mask hides it: {black:?}");
+    assert!(
+        grey[0] > 0.2 && grey[0] < white[0] * 0.5,
+        "a grey mask scales the emission by its linear value: {grey:?} against {white:?}"
+    );
+}
+
+#[test]
+fn a_near_fade_removes_the_close_hot_spot_and_keeps_the_far_falloff() {
+    // The near fade dims what an emitter casts very close to it: at or below the start the light
+    // casts nothing, past the end it is untouched, so the inverse-square falloff far from the
+    // emitter is the same with or without a fade (Y18).
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to measure a near fade on");
+        return;
+    };
+    let frame = |height: f64, fade: Option<[f32; 2]>| {
+        let mut frame = dark();
+        frame.push(Drawable::new(
+            id(1),
+            plate(-1000.0, -1000.0, 1000.0, 1000.0, 0.0),
+            DMat4::IDENTITY,
+            [0.8, 0.8, 0.8, 1.0],
+        ));
+        let mut surface = emitting(4.0, 0.0);
+        if let Some(fade) = fade {
+            surface.emission_near_fade = fade;
+        }
+        frame.push(
+            Drawable::new(id(2), sheet(100.0, false), DMat4::from_translation(DVec3::new(0.0, 0.0, height)), [0.0; 4])
+                .with_surface(surface),
+        );
+        frame
+    };
+    let camera = look_at(DVec3::new(400.0, 400.0, 400.0), DVec3::new(0.0, 0.0, 0.0), DVec3::Z);
+
+    let close_bare = centre_of(&device, &queue, &frame(100.0, None), camera, 16, 48);
+    let close_faded = centre_of(&device, &queue, &frame(100.0, Some([200.0, 400.0])), camera, 16, 48);
+    assert!(close_bare[0] > 0.2, "an emitter 100 mm over the floor overexposes it: {close_bare:?}");
+    assert!(
+        close_faded[0] < close_bare[0] * 0.05,
+        "the fade removes the hot spot: {close_faded:?} against {close_bare:?}"
+    );
+
+    let far_bare = centre_of(&device, &queue, &frame(600.0, None), camera, 16, 96);
+    let far_faded = centre_of(&device, &queue, &frame(600.0, Some([200.0, 400.0])), camera, 16, 96);
+    assert!(far_bare[0] > 0.002, "the far emitter still lights the floor: {far_bare:?}");
+    let relative = (far_faded[0] - far_bare[0]).abs() / far_bare[0].max(1.0e-9);
+    assert!(
+        relative < 0.15,
+        "past the fade's end the falloff is unchanged: {far_faded:?} against {far_bare:?} ({relative})"
+    );
+}
+
+#[test]
+fn a_closed_emitting_sphere_emits_outward_in_every_direction_single_sided() {
+    // A closed body whose winding normals point out emits from its outside everywhere, with the
+    // two-sided switch off: a camera on any axis sees the sphere's own radiance (Y18).
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to view an emitting sphere from every side on");
+        return;
+    };
+    let mut frame = dark();
+    let mut surface = scene::Surface::MATTE;
+    surface.emission = [1.0, 0.5, 0.25];
+    surface.emission_strength = 1.5;
+    frame.push(Drawable::new(id(1), sphere(400.0, 24), DMat4::IDENTITY, [0.0; 4]).with_surface(surface));
+    let dirs = [DVec3::Z, -DVec3::Z, DVec3::X, -DVec3::X, DVec3::Y, -DVec3::Y];
+    for dir in dirs {
+        let eye = dir * 2000.0;
+        let camera = look_at(eye, DVec3::ZERO, if dir.z.abs() > 0.5 { DVec3::Y } else { DVec3::Z });
+        let centre = centre_of(&device, &queue, &frame, camera, 16, 4);
+        assert!(
+            (centre[0] - 1.5).abs() < 0.1 && (centre[1] - 0.75).abs() < 0.1 && (centre[2] - 0.375).abs() < 0.1,
+            "the sphere emits outward toward {dir:?}: {centre:?}"
+        );
+    }
+}

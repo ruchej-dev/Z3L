@@ -2838,6 +2838,15 @@ struct Editing {
     specular: f32,
     emission: [f32; 3],
     emission_strength: f32,
+    /// A Light's own controls (Y18): round-tripped here and edited by the Light inspector (U201).
+    light_mask: String,
+    light_spread: f32,
+    light_near_start_mm: f64,
+    light_near_end_mm: f64,
+    light_two_sided: bool,
+    /// A Light in temperature mode keeps its kelvin and shows the converted colour.
+    light_temperature: bool,
+    light_kelvin: f32,
     sheen: f32,
     sheen_roughness: f32,
     sheen_tint: [f32; 3],
@@ -2889,7 +2898,14 @@ impl Editing {
             absorption: [0.0; 3],
             specular: 0.0,
             emission: if light { [1.0, 0.9, 0.75] } else { [0.0; 3] },
-            emission_strength: if light { 5.0 } else { 0.0 },
+            emission_strength: if light { materials::DEFAULT_INTENSITY } else { 0.0 },
+            light_mask: String::new(),
+            light_spread: 0.0,
+            light_near_start_mm: 0.0,
+            light_near_end_mm: 0.0,
+            light_two_sided: false,
+            light_temperature: false,
+            light_kelvin: 6500.0,
             sheen: 0.0,
             sheen_roughness: 0.5,
             sheen_tint: [1.0; 3],
@@ -2919,6 +2935,7 @@ impl Editing {
         let normal = base.and_then(Base::normal_map);
         let noise = base.and_then(Base::roughness_noise);
         let coat = record.coat();
+        let light = record.light_block();
         let mm = |length: Length| length.millimetres_f64();
         Self {
             id: record.id(),
@@ -2939,8 +2956,16 @@ impl Editing {
             transmission: base.map_or(0.0, Base::transmission),
             absorption: base.map_or([0.0; 3], Base::absorption),
             specular: base.map_or(0.0, Base::specular),
-            emission: base.map_or([0.0; 3], Base::emission),
-            emission_strength: base.map_or(0.0, Base::emission_strength),
+            emission: light.map_or_else(|| base.map_or([0.0; 3], Base::emission), materials::Light::linear_colour),
+            emission_strength: light
+                .map_or_else(|| base.map_or(0.0, Base::emission_strength), materials::Light::intensity),
+            light_mask: light.and_then(materials::Light::mask).unwrap_or_default().to_owned(),
+            light_spread: light.map_or(0.0, materials::Light::spread),
+            light_near_start_mm: light.map_or(0.0, |light| mm(light.near_fade()[0])),
+            light_near_end_mm: light.map_or(0.0, |light| mm(light.near_fade()[1])),
+            light_two_sided: light.is_some_and(materials::Light::two_sided),
+            light_temperature: light.is_some_and(|light| light.colour_mode().is_temperature()),
+            light_kelvin: light.and_then(|light| light.colour_mode().kelvin()).unwrap_or(6500.0),
             sheen: base.map_or(0.0, Base::sheen),
             sheen_roughness: base.map_or(0.5, Base::sheen_roughness),
             sheen_tint: base.map_or([1.0; 3], Base::sheen_tint),
@@ -3014,6 +3039,25 @@ impl Editing {
         } else {
             None
         };
+        if self.kind == MaterialKind::Light {
+            let mut light = if self.light_temperature {
+                materials::Light::temperature(self.light_kelvin, self.emission_strength)?
+            } else {
+                materials::Light::colour(self.emission, self.emission_strength)?
+            };
+            let mask = self.light_mask.trim();
+            if !mask.is_empty() {
+                light = light.with_mask(Some(mask))?;
+            }
+            let start = length_of_millimetres(self.light_near_start_mm)
+                .ok_or(MaterialError::NearFade { start: Length::ZERO, end: Length::ZERO })?;
+            let end = length_of_millimetres(self.light_near_end_mm)
+                .ok_or(MaterialError::NearFade { start: Length::ZERO, end: Length::ZERO })?;
+            light =
+                light.with_spread(self.light_spread)?.with_near_fade(start, end)?.with_two_sided(self.light_two_sided);
+            let material = Material::light(self.id, self.name.clone(), light)?;
+            return material.with_group(self.group.clone());
+        }
         let material = Material::new(self.id, self.name.clone(), base, coat)?.with_kind(self.kind)?;
         material.with_group(self.group.clone())
     }
@@ -4028,7 +4072,10 @@ mod tests {
         assert!(!shot.drew(Message::MaterialDecor.text(Lang::En)), "Light has no Decor card");
         let draft = window.draft().expect("a Light draft is a valid record");
         assert_eq!(draft.kind(), MaterialKind::Light);
-        assert!(draft.base().expect("a Light has an emission base").emission_strength() > 0.0);
+        assert!(draft.base().is_none(), "a Light is emission-only and carries no base");
+        let light = draft.light_block().expect("a Light has its light block");
+        assert!(light.intensity() > 0.0, "the new Light starts at its warm default intensity");
+        assert_eq!(light.linear_colour(), [1.0, 0.9, 0.75], "and its warm white colour");
         let saved = click_window_text(&context, &mut window, &library, Message::MaterialSave.text(Lang::En))
             .expect("Save returns the record");
         assert_eq!(record_of(saved).kind(), MaterialKind::Light, "the saved record keeps its type");

@@ -616,6 +616,44 @@ impl Catalog {
         }
     }
 
+    /// The emission mask picture a Light record names, decoded from the library the record came from
+    /// (Y18).
+    pub fn mask_picture(&self, material: &Material) -> Result<Option<Picture>, LoadError> {
+        let Some(mask) = material.light_block().and_then(crate::Light::mask) else {
+            return Ok(None);
+        };
+        if self.is_standard(material.id())
+            && let Some(store) = self.workspace_store()
+            && store.root().join(mask).is_file()
+        {
+            return store.mask_picture(material);
+        }
+        match self.source_store(material.id()) {
+            Some((SourceStore::Embedded, _)) => standard::mask_picture(material, mask),
+            Some((SourceStore::Folder(store), _)) => store.mask_picture(material),
+            _ => self.workspace_mask_picture(material, mask),
+        }
+    }
+
+    /// Reads a Light's mask picture from the workspace folder for a record the merged index does
+    /// not hold yet.
+    fn workspace_mask_picture(&self, material: &Material, name: &str) -> Result<Option<Picture>, LoadError> {
+        let Some(source) = self.sources.iter().find(|source| source.info.kind == LibraryKind::Workspace) else {
+            return Ok(None);
+        };
+        let SourceStore::Folder(store) = &source.store else {
+            return Ok(None);
+        };
+        let picture = store.root().join(name);
+        let decoded = Picture::read(&picture).map_err(|error| LoadError::Picture {
+            path: store.library_path(),
+            material: material.id(),
+            picture,
+            reason: error.to_string(),
+        })?;
+        Ok(Some(decoded))
+    }
+
     /// Looks a record up in its source, keeping the local record for the file's own refusal.
     fn source_store(&self, id: MaterialId) -> Option<(&SourceStore, MaterialId)> {
         let (index, local) = self.lookup.get(&id)?;
@@ -681,6 +719,9 @@ pub trait PictureSource {
 
     /// The normal-map picture a record's base names, or `None` when it has none.
     fn normal_picture(&self, material: &Material) -> Result<Option<Picture>, LoadError>;
+
+    /// The emission mask picture a Light record names, or `None` when it names none (Y18).
+    fn mask_picture(&self, material: &Material) -> Result<Option<Picture>, LoadError>;
 }
 
 impl PictureSource for Store {
@@ -691,6 +732,10 @@ impl PictureSource for Store {
     fn normal_picture(&self, material: &Material) -> Result<Option<Picture>, LoadError> {
         Store::normal_picture(self, material)
     }
+
+    fn mask_picture(&self, material: &Material) -> Result<Option<Picture>, LoadError> {
+        Store::mask_picture(self, material)
+    }
 }
 
 impl PictureSource for Catalog {
@@ -700,6 +745,10 @@ impl PictureSource for Catalog {
 
     fn normal_picture(&self, material: &Material) -> Result<Option<Picture>, LoadError> {
         Catalog::normal_picture(self, material)
+    }
+
+    fn mask_picture(&self, material: &Material) -> Result<Option<Picture>, LoadError> {
+        Catalog::mask_picture(self, material)
     }
 }
 
