@@ -241,6 +241,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The Learned denoise checkbox now says `next render` and its tooltip explains it refines the filtered picture on the next render, most visibly at 8–32 samples, because it needs the linear samples and cannot re-blend a kept picture live (Y20).
+
 - The material window's 3D preview pans with a right or middle drag (Reset view clears it), the coat tile shows a labelled base and coat cross-section, an empty normal map says so without the yellow circles or a generic placeholder icon, roughness variation draws a smooth pattern, emboss wood figures flow in long grain with cathedral arches around knots, and the built-in Support preview model is named Bracket (U206, ADR 0337).
 
 - The material window's centre is a fixed settings column beside live channel preview tiles for Base, Decor, Normal map, Coat and Roughness variation, with Emboss across the width and its relief preview on the right; a folder picker replaces the free-text Folder field, every colour row gains a colour well, labels share one left-aligned column while numbers right-align, adjacent buttons have a gap, toggles keep their rows in place, the redundant type/id/library line is gone, `?` opens on click, textures are filtered by All/Base/Normal maps/Masks/Unused, and the material and scene trees move with arrow keys while workspace materials drag onto folders with a backup (U205, ADR 0333).
@@ -705,6 +707,8 @@ already says what happened; history before this file is `git log --oneline`.
   record's numbers stay (O2, ADR 0259).
 
 ### Fixed
+
+- Turning the render camera in Camera mode stays fast again: each 480-pixel draft preview keeps the page's exposure, studio and wavelet Denoise but no longer runs the learned denoiser or the time budget, and waits for a cancelled full render to leave the GPU first (Y20, Y21).
 
 - Fractional number fields keep a decimal point that was typed with a pause or on a Russian keyboard, and picking a picture that already sits in the library's `textures/` folder names it in place instead of recording a missing `-2.png` copy (U206).
 
