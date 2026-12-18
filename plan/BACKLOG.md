@@ -89,6 +89,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **U206** material window audit fixes
+  Why: Owner audit of the material window (2026-12-19): fractional fields lose the decimal
+   point, a texture picked from the library folder records a missing -2.png copy, the 3D
+   preview has no pan, the coat and normal-map tiles are unclear, roughness noise paints blocky
+   cells, and emboss wood grain reads as short waves.
+  Shape: Fix Scrub to keep a typed decimal while focused and accept Russian layout decimal
+   keys; fix materials::ops::texture_import to name an existing textures/ file in place; add
+   right-drag pan to the material preview camera; replace misleading preview placeholders with
+   truthful tiles and a clear coat cross-section; generate the roughness tile with the shader's
+   own noise; rework wood_figure for long flowing grain, cathedral arcs and knots; update
+   messages and tests.
+  Done: Tests prove decimal typing survives the debounce and a Russian-layout dot enters a
+   decimal; picking an existing textures/ picture yields its own path and no missing -2 file;
+   right-drag pans and Reset clears it; coat/normal/noise tiles have meaningful tests; wood
+   presets' generated relief resembles long grain; cargo xtask ci is green.
+  `files: crates/ui/src/scrub.rs,crates/materials/src/ops.rs,crates/ui/src/material_window.rs,crates/materials/src/emboss.rs,app/src/material_preview.rs,crates/text/src/messages.rs` — `24bb86f`
+
 - `[x]` **Y21** A render spends a time budget and cleans direct and indirect light apart, so ten seconds buys the most picture
   Why: The owner wants the most picture a ten-second render can buy (2026-12-18): today the
    Render place asks for a fixed sample count, so a run cannot be told to stop at a time

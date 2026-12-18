@@ -1264,12 +1264,12 @@ mod tests {
             .expect("an emboss");
         let text = serde_json::to_string(&custom.to_wire()).expect("serialise");
         assert!(text.contains("\"kind\":\"custom\""), "{text}");
-        assert!(text.contains("\"bands\":44"), "{text}");
+        assert!(text.contains("\"bands\":30"), "{text}");
         assert!(text.contains("\"knots\":"), "{text}");
         let read: MaterialWire = serde_json::from_str(&text).expect("parse");
         let back = read.into_material().expect("a record");
         assert_eq!(back, custom, "the custom row round-trips");
-        assert_eq!(back.emboss().expect("an emboss").kind().settings().bands, 44);
+        assert_eq!(back.emboss().expect("an emboss").kind().settings().bands, 30);
 
         let unknown = r#"{ "id": 3, "name": "Bad", "base": { "colour": [0.5, 0.4, 0.3] }, "emboss": { "kind": "st99", "scale_um": 240000, "depth_um": 100, "roughness": 0.5 } }"#;
         let refusal = record_from_value(serde_json::from_str(unknown).expect("a value")).expect_err("no such code");

@@ -240,7 +240,7 @@ impl EmbossPreset {
                 micro_size: 0.70,
                 bands: 19,
                 fine: 48,
-                warp: 0.22,
+                warp: 0.28,
                 band: 0.30,
                 fine_weight: 0.13,
                 breaks: 0.70,
@@ -288,9 +288,9 @@ impl EmbossPreset {
             Self::St28 => EmbossSettings {
                 micro: 0.026,
                 micro_size: 0.65,
-                bands: 44,
-                fine: 112,
-                warp: 0.17,
+                bands: 30,
+                fine: 64,
+                warp: 0.24,
                 band: 0.20,
                 fine_weight: 0.085,
                 breaks: 0.34,
@@ -310,9 +310,9 @@ impl EmbossPreset {
             Self::St29 => EmbossSettings {
                 micro: 0.030,
                 micro_size: 0.65,
-                bands: 31,
-                fine: 82,
-                warp: 0.25,
+                bands: 26,
+                fine: 56,
+                warp: 0.30,
                 band: 0.19,
                 fine_weight: 0.065,
                 breaks: 0.46,
@@ -333,9 +333,9 @@ impl EmbossPreset {
             Self::St38 => EmbossSettings {
                 micro: 0.045,
                 micro_size: 0.55,
-                bands: 23,
-                fine: 118,
-                warp: 0.12,
+                bands: 21,
+                fine: 64,
+                warp: 0.18,
                 band: 0.27,
                 fine_weight: 0.11,
                 breaks: 0.36,
@@ -386,9 +386,9 @@ impl EmbossPreset {
                 micro: 0.075,
                 micro_size: 0.75,
                 film: 0.040,
-                bands: 52,
-                fine: 136,
-                warp: 0.085,
+                bands: 32,
+                fine: 68,
+                warp: 0.14,
                 band: 0.21,
                 fine_weight: 0.10,
                 breaks: 0.48,
@@ -1121,23 +1121,29 @@ fn wood_figure(rng: &mut Rng, settings: &EmbossSettings) -> Option<(Vec<f64>, Ve
     }
     let mut phase = vec![0.0f64; N * N];
     if settings.warp > 0.0 {
-        let warp = spectral(rng, 2.5, 0.65, 0.0);
-        for (value, field) in phase.iter_mut().zip(warp.iter()) {
-            *value = *field * f64::from(settings.warp);
+        // The figure's flow is stretched hard along the grain: bands run long and straight across
+        // the tile with a slow bow, instead of breaking into short waves (U206).
+        let long = spectral(rng, 2.2, 7.0, 0.0);
+        let secondary = spectral(rng, 2.4, 4.0, 0.0);
+        let warp = f64::from(settings.warp);
+        for (index, value) in phase.iter_mut().enumerate() {
+            *value = warp * (0.72 * long[index] + 0.28 * secondary[index]);
         }
     }
-    // Add the along-tile coordinate: phase = v + warp, with knots bending it around themselves.
+    // Add the along-tile coordinate: phase = v + warp, with knots bending it into cathedral arches.
     for y in 0..N {
         let v = (y as f64 + 0.5) / NF;
         for x in 0..N {
             let index = y * N + x;
             let mut value = phase[index] + v;
+            let u = (x as f64 + 0.5) / NF;
             for knot in &settings.knots {
-                let du = ((x as f64 + 0.5) / NF - f64::from(knot.u) + 0.5).rem_euclid(1.0) - 0.5;
+                let du = (u - f64::from(knot.u) + 0.5).rem_euclid(1.0) - 0.5;
                 let dv = (v - f64::from(knot.v) + 0.5).rem_euclid(1.0) - 0.5;
-                let radius = knot.radius.millimetres_f64() / REFERENCE_TILE_MM;
-                let radius = radius.max(1.0e-3);
-                let r2 = (du / radius) * (du / radius) + (dv / (radius * 1.45)) * (dv / (radius * 1.45));
+                let radius = (knot.radius.millimetres_f64() / REFERENCE_TILE_MM).max(1.0e-3);
+                // The bend reaches far along the grain and stays broad across it, so the contours
+                // open into nested arches like a flat-sawn board's cathedral figure (U206).
+                let r2 = (du / (radius * 6.0)) * (du / (radius * 6.0)) + (dv / (radius * 2.6)) * (dv / (radius * 2.6));
                 value += f64::from(knot.rings) * (-r2).exp();
             }
             phase[index] = value;
@@ -1160,7 +1166,7 @@ fn wood_figure(rng: &mut Rng, settings: &EmbossSettings) -> Option<(Vec<f64>, Ve
     };
     let band = pattern(settings.bands, &phase);
     let fine = pattern(settings.fine, &phase);
-    let breaks = spectral(rng, 1.75, 2.4, 0.0);
+    let breaks = spectral(rng, 1.75, 6.0, 0.0);
     let mut broken = vec![0.0f64; N * N];
     for (slot, value) in broken.iter_mut().zip(breaks.iter()) {
         *slot = (0.5 + 0.5 * *value).clamp(0.0, 1.0).powf(0.75);

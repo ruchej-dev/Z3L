@@ -21,9 +21,10 @@ needs the same relief, but it must come from our own data.
    elongates along the grain, `warp` bends coordinates with a low-frequency field.
 3. **Components**:
    - `micro(sigma)` — fine isotropic grain (lacquer/matte film, ST2/ST9/ST15/PM/SM/HG/PG);
-   - `wood_grain()` — stream function `psi = v + warp + sum(knot_amp * exp(-r2))`; iso-lines
-     of `psi` give flowing fibres, large bands (`bands`) and fine lines (`fine`) are combined,
-     a break mask interrupts lines along the grain;
+   - `wood_grain()` — stream function `psi = v + warp + sum(knot_amp * exp(-r2))`; the warp is
+     stretched hard along the grain so iso-lines run long with a slow bow, and each knot's bend is
+     elongated along the grain into cathedral arches; large bands (`bands`) and fine lines (`fine`)
+     are combined, a break mask interrupts lines along the grain;
    - `add_aligned_pores()` — short pores aligned with the local grain tangent, not a fixed angle;
    - `add_cracks()` — thin deep cracks along the grain with tapered ends;
    - `add_knot()` — elliptical knot with ring relief and dent.

@@ -962,23 +962,30 @@ impl Workshop {
     fn texture_import(&self, from: &Path, target: Option<&str>, dry_run: bool) -> Result<Outcome, OpError> {
         let store = self.require_store()?;
         crate::picture::Picture::read(from)?;
+        let textures = store.textures();
+        // A picture already sitting directly in `textures/` is named where it is: picking it
+        // again must not point the record at an `-2.png` copy that was never written (U206).
+        let in_place = target.is_none() && inside(&textures, from);
         let relative = match target {
             Some(target) => normalize_texture_target(target)?,
             None => {
                 let name = picture_name(from)?;
-                let textures = store.textures();
-                let free = free_picture_name(&textures, &name)?;
-                format!("{}/{}", crate::store::TEXTURES_DIR, free)
+                if in_place {
+                    format!("{}/{}", crate::store::TEXTURES_DIR, name)
+                } else {
+                    let free = free_picture_name(&textures, &name)?;
+                    format!("{}/{}", crate::store::TEXTURES_DIR, free)
+                }
             }
         };
         let destination = store.root().join(&relative);
-        if destination.exists() {
+        if !in_place && destination.exists() {
             return Err(OpError::refused(format!(
                 "texture `{relative}` already exists in {}; replace it instead of importing over it; nothing was written",
                 store.root().display()
             )));
         }
-        if !dry_run && !inside(&store.textures(), from) {
+        if !dry_run && !inside(&textures, from) {
             let bytes = std::fs::read(from).map_err(|error| {
                 OpError::refused(format!("cannot read {}: {error}; nothing was written", from.display()))
             })?;
@@ -2102,6 +2109,27 @@ mod tests {
             .expect("the texture imports");
         assert_eq!(imported.texture.as_deref(), Some("textures/wood/oak.png"));
         assert!(store.textures().join("wood/oak.png").is_file());
+
+        // Picking a picture already in the library folder names it in place instead of inventing
+        // an `-2.png` copy that is never written (U206).
+        let root = workshop
+            .execute(&MaterialRequest::TextureImport {
+                from: source.display().to_string(),
+                target: None,
+                dry_run: false,
+            })
+            .expect("a root texture imports");
+        assert_eq!(root.texture.as_deref(), Some("textures/oak.png"));
+        let in_place = store.textures().join("oak.png");
+        let picked = workshop
+            .execute(&MaterialRequest::TextureImport {
+                from: in_place.display().to_string(),
+                target: None,
+                dry_run: false,
+            })
+            .expect("an existing texture is named in place");
+        assert_eq!(picked.texture.as_deref(), Some("textures/oak.png"));
+        assert!(!store.textures().join("oak-2.png").exists(), "no phantom copy is named");
 
         workshop
             .execute(&MaterialRequest::FolderCreate { path: "Wood/Veneer".to_owned(), dry_run: false })
