@@ -48,36 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[~]` **J34** Agent can create and edit render materials through commands, CLI/MCP and a skill
-  Why: The owner requires the assistant to be able to do everything a person can with render
-   materials: work with them and create them, with skills and commands for MCP. Today `z3l
-   materials` has headless set/preview only; MCP exposes the command registry and query tools
-   but no material-library create/edit surface, and `.pi/skills/material-authoring` covers
-   tuning an existing record, not creating Surface/Light/texture/emboss assets or library
-   operations. The owner confirmed full parity on 2026-12-18 (ADR 0323); the assistant must use
-   the same surface as the UI and never write library files directly (ADR 0186 and AGENTS
-   §4.11).
-  Shape: Add the material operations needed for full human parity: listing/searching materials,
-   libraries and textures; creating Surface or Light assets with explicit immutable type;
-   editing every rendered channel including emboss settings and Light
-   mask/temperature/directionality/near fade/two-sided; creating/importing/replacing/renaming
-   textures and folders; duplicate/delete/standard override/reset; assigning materials to
-   nodes; connecting/disconnecting external libraries; save library as/import archive; preview
-   generation. Expose them through commands/CLI and MCP (command registry or a coarse material
-   tool over the workspace library, decided in J34) with identical validation, backup, atomic
-   write, refusal sentences and audit trail as the window; no private file mutation path.
-   Update `.pi/skills/material-authoring` and add a material-library/asset skill if needed with
-   workflows for creating materials, Light materials, textures, emboss presets/custom patterns
-   and library operations, parameter ranges and safe recipes.
-  Done: Tests: a skill-driven headless recipe creates Surface/Light assets, binds textures and
-   emboss, assigns them, edits and deletes/duplicates/overrides/resets them,
-   connects/disconnects and saves/imports a library package, and reads everything back through
-   the query; invalid names/ranges/read-only libraries are refused with UI sentences; MCP and
-   CLI produce identical results and backups; no direct library file mutation; every human
-   material act is reachable by the assistant; skill files pass cargo xtask skills; cargo xtask
-   ci is green.
-  `files: .pi/skills/material-authoring/SKILL.md,crates/mcp/src/tools.rs,crates/mcp/src/server.rs,app/src/cli/material.rs,crates/materials/src,app/src/main.rs`
-
 ## Bugs
 
 ## Next
@@ -211,6 +181,36 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/final/src,crates/final/src/image.rs,crates/final/src/job.rs,app/src/cli/render.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs,docs/decisions,plan/notes`
 
 ## Done
+
+- `[x]` **J34** Agent can create and edit render materials through commands, CLI/MCP and a skill
+  Why: The owner requires the assistant to be able to do everything a person can with render
+   materials: work with them and create them, with skills and commands for MCP. Today `z3l
+   materials` has headless set/preview only; MCP exposes the command registry and query tools
+   but no material-library create/edit surface, and `.pi/skills/material-authoring` covers
+   tuning an existing record, not creating Surface/Light/texture/emboss assets or library
+   operations. The owner confirmed full parity on 2026-12-18 (ADR 0323); the assistant must use
+   the same surface as the UI and never write library files directly (ADR 0186 and AGENTS
+   §4.11).
+  Shape: Add the material operations needed for full human parity: listing/searching materials,
+   libraries and textures; creating Surface or Light assets with explicit immutable type;
+   editing every rendered channel including emboss settings and Light
+   mask/temperature/directionality/near fade/two-sided; creating/importing/replacing/renaming
+   textures and folders; duplicate/delete/standard override/reset; assigning materials to
+   nodes; connecting/disconnecting external libraries; save library as/import archive; preview
+   generation. Expose them through commands/CLI and MCP (command registry or a coarse material
+   tool over the workspace library, decided in J34) with identical validation, backup, atomic
+   write, refusal sentences and audit trail as the window; no private file mutation path.
+   Update `.pi/skills/material-authoring` and add a material-library/asset skill if needed with
+   workflows for creating materials, Light materials, textures, emboss presets/custom patterns
+   and library operations, parameter ranges and safe recipes.
+  Done: Tests: a skill-driven headless recipe creates Surface/Light assets, binds textures and
+   emboss, assigns them, edits and deletes/duplicates/overrides/resets them,
+   connects/disconnects and saves/imports a library package, and reads everything back through
+   the query; invalid names/ranges/read-only libraries are refused with UI sentences; MCP and
+   CLI produce identical results and backups; no direct library file mutation; every human
+   material act is reachable by the assistant; skill files pass cargo xtask skills; cargo xtask
+   ci is green.
+  `files: .pi/skills/material-authoring/SKILL.md,crates/mcp/src/tools.rs,crates/mcp/src/server.rs,app/src/cli/material.rs,crates/materials/src,app/src/main.rs` — `d1d10f4`
 
 - `[x]` **U201** Material inspector: type-aware fields for Surface and Light with emboss card
   Why: After the asset types (U200/U201), renderer Light controls (Y18) and emboss generator
