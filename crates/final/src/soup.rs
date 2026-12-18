@@ -56,6 +56,8 @@ pub struct Face {
     pub emboss: Option<u32>,
     /// The emboss map's coordinate at each of the three corners, in the map's own tiles.
     pub emboss_uv: [[f32; 2]; 3],
+    /// The normal map's own coordinate at each of the three corners (U205).
+    pub normal_uv: [[f32; 2]; 3],
     /// How strongly the normal map bends the normal, `0..=2`.
     pub normal_strength: f32,
     /// The shading normal at each of the three corners, in world space, straight from the mesh.
@@ -79,6 +81,7 @@ impl Face {
             emission_mask: None,
             emboss: None,
             emboss_uv: [[0.0; 2]; 3],
+            normal_uv: [[0.0; 2]; 3],
             normal_strength: 0.0,
             normals: [[0.0; 3]; 3],
         }
@@ -148,6 +151,7 @@ fn flatten(frame: &SceneFrame, max: usize) -> Result<Soup, FinalError> {
             let mut local_normals = [DVec3::Z; 3];
             let mut uv = [[0.0f32; 2]; 3];
             let mut emboss_uv = [[0.0f32; 2]; 3];
+            let mut normal_uv = [[0.0f32; 2]; 3];
             let mut normals = [[0.0f32; 3]; 3];
             for (offset, point) in points.iter_mut().enumerate() {
                 let Some(index) = mesh.indices.get(corner.saturating_add(offset)).copied() else {
@@ -194,6 +198,12 @@ fn flatten(frame: &SceneFrame, max: usize) -> Result<Soup, FinalError> {
                 {
                     *slot = emboss.uv(locals[offset], local_normal);
                 }
+                // The normal map has its own placement as well (U205).
+                if let Some(slot) = normal_uv.get_mut(offset)
+                    && drawable.normal_map.is_some()
+                {
+                    *slot = drawable.normal_uv3(locals[offset], local_normal);
+                }
             }
             triangles.push(Face {
                 triangle: Triangle::new(points[0], points[1], points[2]),
@@ -205,6 +215,7 @@ fn flatten(frame: &SceneFrame, max: usize) -> Result<Soup, FinalError> {
                 emission_mask,
                 emboss,
                 emboss_uv,
+                normal_uv,
                 normal_strength,
                 normals,
             });
@@ -439,5 +450,28 @@ mod tests {
         assert!(soup.faces.iter().all(|face| face.colour == [0.5, 0.5, 0.5]), "no face carries the pane's colour");
         // The cap counts bodies only, so a huge pane cannot refuse a frame that fits.
         assert!(flatten(&scene, 2).is_ok(), "the pane is not counted against the triangle cap");
+    }
+    #[test]
+    fn a_normal_map_without_a_decor_carries_its_own_coordinate() {
+        let texels = vec![[128, 128, 255, 255]; 4];
+        let image = std::sync::Arc::new(scene::DecorImage::new(2, 2, texels).expect("an image"));
+        let map = scene::NormalMap::new(scene::DecorId::new(9).expect("nine"), image, 1.0).with_mapping(
+            units::Length::from_millimetres(300).expect("300 mm"),
+            units::Length::from_millimetres(300).expect("300 mm"),
+            [units::Length::ZERO; 2],
+            scene::DecorDirection::AlongLength,
+            scene::DecorProjection::Planar,
+        );
+        let drawable = Drawable::new(id_of(1), quad(300.0), DMat4::IDENTITY, [0.5, 0.5, 0.5, 1.0]).with_normal_map(map);
+        let mut frame = SceneFrame::default();
+        frame.push(drawable);
+        let soup = faces_of(&frame).expect("the frame flattens");
+        assert_eq!(soup.faces[0].decor, None, "no decor picture is needed");
+        assert_eq!(soup.faces[0].normal_map, Some(0), "the map is named by the face");
+        assert!(
+            soup.faces.iter().any(|face| face.normal_uv.iter().any(|uv| uv[0].abs() > 0.1 || uv[1].abs() > 0.1)),
+            "the normal map's own coordinate is built even with no decor: {:?}",
+            soup.faces[0].normal_uv
+        );
     }
 }

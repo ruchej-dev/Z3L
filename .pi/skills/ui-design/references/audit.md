@@ -33,9 +33,14 @@ Write these lines into the task note before touching `crates/ui/` or the chrome:
    and reason | icon | key | place`. A control that changes nothing, repeats another row, repeats
    the section caption or is drawn empty is removed before it is built.
 5. **Form logic.** Order follows the work the object is made in, grouped by intent with one caption
-   per group; one label column with the fields aligned; one primary commit and a clear cancel;
+   per group; one label column aligned to one edge; numbers right-aligned, text left-aligned; explicit
+   gaps between adjacent buttons and between label and field; one primary commit and a clear cancel;
    dependent fields disable with a reason or update together; validation shows a readable sentence,
-   not a red border alone; the form fits the narrowest panel with the longest real value.
+   not a red border alone; the form fits the narrowest panel with the longest real value. Name each
+   field's purpose in the control inventory: a magic number, raw code or unexplained seed is a finding
+   — make it a labelled visual choice, preset, or remove it. A button that cycles hidden states is a
+   finding: show the choices in one row when they fit. A toggle keeps one label column and one field
+   width on both sides so a sibling column's x and width stay put; measure this before shipping.
 6. **Context-menu admission.** Fill this table for every proposed entry, then delete the rest:
 
    | Entry | Acts on the subject under the pointer? | An engineer expects it here? | Replaces what trip? | Verdict |
@@ -73,12 +78,22 @@ is a `plan/debt.md` entry in the same change.
 5. **Search and access.** Type the words a maker types into every new or changed search field: the
    match, the count, the empty answer and Escape. Confirm the frequent action still has its direct
    path; search is a rescue, not the only way.
-6. **Verification.** Headless where it is code — a `RawInput`-driven `egui::Context` for rectangles,
+6. **Visual layout pass.** For every layout change take the worst case in both themes, inspect
+   native-size crops of every card, toolbar and stage, and answer in writing: one label alignment
+   per card? numeric fields right-aligned? theme gap between buttons and between label/field? every
+   stage fills its column with no dead gutter and no empty half-column? controls that fit one row
+   sit in one row? every toggle keeps sibling rects fixed, proved by before/after pictures? every
+   empty area owned by a preview or full-width card? every field explainable to a maker? Press every
+   new control — help, picker, segmented button, keyboard arrow, drag payload and the thumbnail
+   after a picture change — and check the visible answer, not only the returned value.
+7. **Verification.** Headless where it is code — a `RawInput`-driven `egui::Context` for rectangles,
    focus, Enter/Escape, filtering, menu sets, enablement and no doc revision. Offscreen or live
-   where it is the eye — contrast, translucency, drag feel, icon at its drawn size. Name which.
-7. **Record.** Verdict, failed lines, debt entries, ADR number, and the `references/surfaces.md`
-   row when a surface, gesture or shortcut changed. A UI change is not done when it compiles; it is
-   done when both audits are answered and the result was looked at.
+   where it is the eye — contrast, translucency, drag feel, icon at its drawn size and the visual
+   layout pass. Name which and which screenshot files were inspected.
+8. **Record.** Verdict, failed lines, debt entries, ADR number, the skill/audit change when a
+   failure escaped a previous audit, and the `references/surfaces.md` row when a surface, gesture
+   or shortcut changed. A UI change is not done when it compiles; it is done when both audits are
+   answered, every new control was pressed and the native-size result was looked at in both themes.
 
 ## The CAD engineer's expectations
 

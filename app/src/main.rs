@@ -415,6 +415,8 @@ struct App {
     pick_texture_replace: Option<String>,
     /// The small decor pictures the material list chips draw, decoded once per record and path.
     material_thumbnails: HashMap<(u32, String), egui::ColorImage>,
+    /// The small texture pictures the Textures tab gallery draws, decoded once per source and path.
+    texture_thumbnails: HashMap<(usize, String), egui::ColorImage>,
     /// The 3D preview worker and its newest picture.
     material_preview_3d: material_preview::Preview,
     /// Whether the picture picker in flight is asking for a normal map rather than a decor.
@@ -638,6 +640,7 @@ impl App {
             texture_preview_token: 0,
             pick_texture_replace: None,
             material_thumbnails: HashMap::new(),
+            texture_thumbnails: HashMap::new(),
             material_preview_3d: material_preview::Preview::new(),
             pick_normal: false,
             pick_texture: false,
@@ -698,6 +701,7 @@ impl App {
         let library = self.tabs.active().session.materials_shared();
         self.refresh_material_use(&library);
         self.refresh_material_thumbnails(&library);
+        self.refresh_texture_thumbnails(&library);
         self.refresh_material_preview(&library);
         self.refresh_texture_preview(&library);
         let render = self.material_preview_3d.shown();
@@ -758,6 +762,15 @@ impl App {
             Some(ui::material_window::Act::Duplicate(material)) => self.duplicate_material(material),
             Some(ui::material_window::Act::ResetStandard(material)) => self.reset_standard_material(material),
             Some(ui::material_window::Act::UpgradeLibrary) => self.upgrade_library(ctx),
+            Some(ui::material_window::Act::SaveProceduralMap { name, emboss }) => {
+                self.save_procedural_map(&name, &emboss);
+            }
+            Some(ui::material_window::Act::DeleteProceduralMap { name }) => {
+                self.delete_procedural_map(&name);
+            }
+            Some(ui::material_window::Act::MoveMaterial { id, folder }) => {
+                self.move_material(id, &folder);
+            }
             Some(ui::material_window::Act::RenameFolder { library, from, to }) => {
                 self.rename_material_folder(library, &from, &to);
             }
@@ -790,6 +803,9 @@ impl App {
             spec.shape = self.material_window.preview_shape();
             spec.environment = self.material_window.preview_environment();
             spec.model = self.material_window.preview_model().clone();
+            spec.samples = self.material_window.preview_samples();
+            spec.exposure = self.material_window.preview_exposure();
+            spec.model_turn = self.material_window.preview_model_turn();
             self.material_preview_3d.request(
                 ctx,
                 self.render_state.as_ref(),
@@ -804,21 +820,41 @@ impl App {
     /// Decodes one small picture per decor record so the list chip shows the material, not its
     /// base colour alone.
     fn refresh_material_thumbnails(&mut self, library: &materials::Catalog) {
-        for record in library.records() {
-            // The decor picture of a Surface and the emission mask picture of a Light (U201).
-            let mut wanted: Vec<(String, bool)> = Vec::new();
-            if let Some(decor) = record.base().and_then(materials::Base::decor) {
-                wanted.push((decor.picture().to_owned(), false));
+        enum Wanted {
+            Decor,
+            Normal,
+            Mask,
+        }
+        let draft = self.material_window.draft();
+        let mut records: Vec<&materials::Material> = Vec::new();
+        if let Some(draft) = draft.as_ref() {
+            records.push(draft);
+        }
+        records.extend(library.records());
+        for record in records {
+            // The decor and normal-map pictures of a Surface and the emission mask of a Light.
+            let mut wanted: Vec<(String, Wanted)> = Vec::new();
+            if let Some(base) = record.base() {
+                if let Some(decor) = base.decor() {
+                    wanted.push((decor.picture().to_owned(), Wanted::Decor));
+                }
+                if let Some(normal) = base.normal_map() {
+                    wanted.push((normal.picture().to_owned(), Wanted::Normal));
+                }
             }
             if let Some(mask) = record.light_block().and_then(materials::Light::mask) {
-                wanted.push((mask.to_owned(), true));
+                wanted.push((mask.to_owned(), Wanted::Mask));
             }
-            for (path, mask) in wanted {
+            for (path, kind) in wanted {
                 let key = (record.id().get(), path.clone());
                 if self.material_thumbnails.contains_key(&key) {
                     continue;
                 }
-                let decoded = if mask { library.mask_picture(record) } else { library.picture(record) };
+                let decoded = match kind {
+                    Wanted::Decor => library.picture(record),
+                    Wanted::Normal => library.normal_picture(record),
+                    Wanted::Mask => library.mask_picture(record),
+                };
                 match decoded {
                     Ok(Some(decoded)) => {
                         let size = [decoded.width() as usize, decoded.height() as usize];
@@ -830,6 +866,28 @@ impl App {
                     Ok(None) => {}
                     Err(refusal) => log::warn!("the picture of material {} could not be read: {refusal}", record.id()),
                 }
+            }
+        }
+    }
+
+    /// Decodes one small picture per texture asset so every card of the Textures tab shows the
+    /// picture itself, not its name alone (U204).
+    fn refresh_texture_thumbnails(&mut self, library: &materials::Catalog) {
+        for asset in library.texture_assets() {
+            let key = (asset.source(), asset.path().to_owned());
+            if self.texture_thumbnails.contains_key(&key) {
+                continue;
+            }
+            match library.texture_picture(asset.source(), asset.path()) {
+                Ok(Some(picture)) => {
+                    let size = [picture.width() as usize, picture.height() as usize];
+                    let full = egui::ColorImage::from_rgba_unmultiplied(size, picture.rgba8());
+                    let small = material_preview::thumbnail_fit(&full, ui::material_window::TEXTURE_THUMBNAIL_SIDE);
+                    self.material_window.texture_thumbnail(asset.source(), asset.path(), small.clone());
+                    self.texture_thumbnails.insert(key, small);
+                }
+                Ok(None) => {}
+                Err(refusal) => log::warn!("the texture {} could not be read: {refusal}", asset.path()),
             }
         }
     }
@@ -1011,8 +1069,12 @@ impl App {
             document.set_materials(Arc::clone(&catalog));
         }
         // A library revision may have replaced a picture or moved a path: decode the selected
-        // texture again on the next frame (U202).
+        // texture and the gallery thumbnails again on the next frame (U202, U204, U205).
         self.texture_preview = None;
+        self.texture_thumbnails.clear();
+        self.material_thumbnails.clear();
+        self.material_window.clear_texture_thumbnails();
+        self.material_window.clear_material_thumbnails();
         Some(catalog)
     }
 
@@ -1353,6 +1415,38 @@ impl App {
     }
 
     /// Renames or moves one workspace texture file and rewrites records that name it.
+    /// Saves a named procedural relief map through the shared workshop layer (U205).
+    fn save_procedural_map(&mut self, name: &str, emboss: &materials::Emboss) {
+        let workshop = self.material_workshop();
+        let outcome = workshop.save_procedural_map(name, emboss, false);
+        if let Some(outcome) = self.material_outcome(outcome) {
+            self.material_window.procedural_saved(name);
+            self.material_window.informed(outcome.sentence);
+        }
+    }
+
+    /// Deletes a workspace procedural relief map through the shared workshop layer (U205).
+    fn delete_procedural_map(&mut self, name: &str) {
+        let workshop = self.material_workshop();
+        let outcome = workshop.delete_procedural_map(name, false);
+        if let Some(outcome) = self.material_outcome(outcome) {
+            self.material_window.procedural_removed(name);
+            self.material_window.informed(outcome.sentence);
+        }
+    }
+
+    /// Moves one workspace record into a folder with the shared validated edit (U205).
+    fn move_material(&mut self, id: materials::MaterialId, folder: &str) {
+        let edit = materials::MaterialEdit { group: Some(folder.to_owned()), ..materials::MaterialEdit::default() };
+        let request = materials::MaterialRequest::Edit { id: id.get(), edit, dry_run: false };
+        let workshop = self.material_workshop();
+        let outcome = workshop.execute(&request);
+        if let Some(outcome) = self.material_outcome(outcome) {
+            self.material_window.material_moved(id, folder);
+            self.material_window.informed(outcome.sentence);
+        }
+    }
+
     fn rename_material_texture(&mut self, from: &str, name: &str) {
         let lang = self.settings.appearance.language.lang();
         let workshop = self.material_workshop();

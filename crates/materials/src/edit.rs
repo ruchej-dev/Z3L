@@ -19,7 +19,9 @@ use crate::id::MaterialId;
 #[cfg(test)]
 use crate::light::Light;
 use crate::light::LightColour;
-use crate::material::{Base, Coat, Decor, DecorDirection, DecorProjection, FibreAxis, Material, MaterialError};
+use crate::material::{
+    Base, Coat, Decor, DecorDirection, DecorProjection, FibreAxis, Material, MaterialError, NormalMap,
+};
 use crate::roughness::RoughnessPattern;
 
 /// A change to a record's decor picture and its placement on the surface.
@@ -59,6 +61,21 @@ pub struct NormalEdit {
     /// How strongly the map bends the surface normal, `0..=2`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strength: Option<f32>,
+    /// How many millimetres of surface one map width spans.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<Length>,
+    /// How many millimetres of surface one map height spans.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<Length>,
+    /// The shift of the map along the surface's own X and Y, in millimetres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<[Length; 2]>,
+    /// The continuous grain direction of the map, `0..<360°`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<DecorDirection>,
+    /// How the map is projected onto a surface.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projection: Option<DecorProjection>,
 }
 
 /// A change to the procedural roughness noise.
@@ -343,7 +360,13 @@ impl DecorEdit {
 
 impl NormalEdit {
     fn changed(&self) -> bool {
-        self.picture.is_some() || self.strength.is_some()
+        self.picture.is_some()
+            || self.strength.is_some()
+            || self.width.is_some()
+            || self.height.is_some()
+            || self.offset.is_some()
+            || self.direction.is_some()
+            || self.projection.is_some()
     }
 }
 
@@ -860,16 +883,42 @@ fn apply_normal(base: &mut Base, edit: &NormalEdit, id: MaterialId, record_name:
         *base = base.clone().without_normal_map();
         return Ok(());
     }
-    if let Some(picture) = edit.picture.as_deref() {
-        let strength = edit.strength.or(current.as_ref().map(|normal| normal.strength())).unwrap_or(1.0);
-        *base = base.clone().with_normal_map(picture.trim(), strength)?;
-    } else if let Some(old) = current {
-        if let Some(strength) = edit.strength {
-            *base = base.clone().with_normal_map(old.picture(), strength)?;
-        }
-    } else {
-        return Err(EditError::NoNormal { id, name: record_name.to_owned() });
-    }
+    let decor = base.decor().cloned();
+    let width = edit
+        .width
+        .or_else(|| current.as_ref().map(NormalMap::width))
+        .or_else(|| decor.as_ref().map(Decor::width))
+        .unwrap_or(Length::from_micrometres(600_000));
+    let height = edit
+        .height
+        .or_else(|| current.as_ref().map(NormalMap::height))
+        .or_else(|| decor.as_ref().map(Decor::height))
+        .unwrap_or(Length::from_micrometres(600_000));
+    let offset = edit
+        .offset
+        .or_else(|| current.as_ref().map(NormalMap::offset))
+        .or_else(|| decor.as_ref().map(Decor::offset))
+        .unwrap_or([Length::ZERO; 2]);
+    let direction = edit
+        .direction
+        .or_else(|| current.as_ref().map(NormalMap::direction))
+        .or_else(|| decor.as_ref().map(Decor::direction))
+        .unwrap_or(DecorDirection::AlongLength);
+    let projection = edit
+        .projection
+        .or_else(|| current.as_ref().map(NormalMap::projection))
+        .or_else(|| decor.as_ref().map(Decor::projection))
+        .unwrap_or(DecorProjection::Planar);
+    let picture = match edit.picture.as_deref() {
+        Some(picture) => picture.trim().to_owned(),
+        None => match current.as_ref() {
+            Some(old) => old.picture().to_owned(),
+            None => return Err(EditError::NoNormal { id, name: record_name.to_owned() }),
+        },
+    };
+    let strength = edit.strength.or_else(|| current.as_ref().map(NormalMap::strength)).unwrap_or(1.0);
+    let normal = NormalMap::mapped(picture, strength, width, height, offset, direction, projection)?;
+    *base = base.clone().with_normal(normal);
     Ok(())
 }
 
@@ -986,7 +1035,11 @@ mod tests {
                 fibre: Some(FibreAxis::Height),
                 picture: None,
             }),
-            normal: Some(NormalEdit { picture: Some("textures/oak_n.png".to_owned()), strength: Some(0.6) }),
+            normal: Some(NormalEdit {
+                picture: Some("textures/oak_n.png".to_owned()),
+                strength: Some(0.6),
+                ..NormalEdit::default()
+            }),
             roughness_noise: Some(RoughnessNoiseEdit {
                 pattern: Some(RoughnessPattern::Grain),
                 strength: Some(0.2),
@@ -1025,7 +1078,11 @@ mod tests {
     #[test]
     fn clearing_channels_removes_them_and_a_conflicting_edit_is_refused() {
         let with_extras = MaterialEdit {
-            normal: Some(NormalEdit { picture: Some("textures/n.png".to_owned()), strength: Some(1.0) }),
+            normal: Some(NormalEdit {
+                picture: Some("textures/n.png".to_owned()),
+                strength: Some(1.0),
+                ..NormalEdit::default()
+            }),
             roughness_noise: Some(RoughnessNoiseEdit {
                 pattern: Some(RoughnessPattern::Fine),
                 ..RoughnessNoiseEdit::default()
@@ -1145,5 +1202,43 @@ mod tests {
         let read: MaterialEdit = serde_json::from_str(&text).expect("parse");
         assert_eq!(read, edit);
         assert!(serde_json::from_str::<MaterialEdit>(r#"{"bogus": 1}"#).is_err());
+    }
+    #[test]
+    fn a_normal_edit_sets_its_own_placement_and_keeps_it_when_only_strength_changes() {
+        let base = Base::matte([0.5, 0.4, 0.3]).expect("a board");
+        let record = Material::of_base(id(1), "Oak", base).expect("a record");
+        let mm = |value: i64| Length::from_millimetres(value).expect("a length");
+        let edit = MaterialEdit {
+            normal: Some(NormalEdit {
+                picture: Some("textures/n.png".to_owned()),
+                strength: Some(0.8),
+                width: Some(mm(300)),
+                height: Some(mm(200)),
+                offset: Some([mm(10), mm(20)]),
+                direction: Some(DecorDirection::AlongWidth),
+                projection: Some(DecorProjection::Box),
+            }),
+            ..MaterialEdit::default()
+        };
+        let edited = edit.apply(&record).expect("the edit applies");
+        let normal = edited.base().and_then(Base::normal_map).expect("a normal map");
+        assert_eq!(normal.picture(), "textures/n.png");
+        assert_eq!(normal.strength(), 0.8);
+        assert_eq!(normal.width(), mm(300));
+        assert_eq!(normal.height(), mm(200));
+        assert_eq!(normal.offset(), [mm(10), mm(20)]);
+        assert_eq!(normal.direction(), DecorDirection::AlongWidth);
+        assert_eq!(normal.projection(), DecorProjection::Box);
+        let restrength = MaterialEdit {
+            normal: Some(NormalEdit { strength: Some(1.2), ..NormalEdit::default() }),
+            ..MaterialEdit::default()
+        }
+        .apply(&edited)
+        .expect("a strength-only edit applies");
+        let normal = restrength.base().and_then(Base::normal_map).expect("a normal map");
+        assert_eq!(normal.strength(), 1.2);
+        assert_eq!(normal.width(), mm(300), "the placement is kept");
+        assert_eq!(normal.offset(), [mm(10), mm(20)]);
+        assert_eq!(normal.projection(), DecorProjection::Box);
     }
 }

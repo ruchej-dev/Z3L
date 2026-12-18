@@ -244,19 +244,29 @@ impl<'a> FrameMaterials<'a> {
         let normal = record.base()?.normal_map()?;
         let pictures = self.pictures;
         let strength = normal.strength();
+        let width = normal.width();
+        let height = normal.height();
+        let offset = normal.offset();
+        let direction = frame_direction_of(normal.direction());
+        let projection = match normal.projection() {
+            materials::DecorProjection::Planar => scene::DecorProjection::Planar,
+            materials::DecorProjection::Box => scene::DecorProjection::Box,
+        };
         // As the decor, the normal picture is decoded only the first time it is asked for (X158).
-        self.decors.normal(u64::from(reference.get()), || {
-            let pictures = pictures?;
-            let picture = match pictures.normal_picture(record) {
-                Ok(picture) => picture?,
-                Err(refusal) => {
-                    log::warn!("the normal map of material {reference} could not be read: {refusal}");
-                    return None;
-                }
-            };
-            let image = Arc::new(DecorImage::from_rgba8(picture.width(), picture.height(), picture.rgba8()).ok()?);
-            Some((image, strength))
-        })
+        self.decors
+            .normal(u64::from(reference.get()), || {
+                let pictures = pictures?;
+                let picture = match pictures.normal_picture(record) {
+                    Ok(picture) => picture?,
+                    Err(refusal) => {
+                        log::warn!("the normal map of material {reference} could not be read: {refusal}");
+                        return None;
+                    }
+                };
+                let image = Arc::new(DecorImage::from_rgba8(picture.width(), picture.height(), picture.rgba8()).ok()?);
+                Some((image, strength))
+            })
+            .map(|map| map.with_mapping(width, height, offset, direction, projection))
     }
 }
 

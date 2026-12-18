@@ -10,22 +10,49 @@ own records (ADR 0217, 0255), while this library holds what the tracer shades wi
 
 ## 1. Window layout
 
+Implemented in U204/U205 at 1216 × 752 (the golden ratio, inside the 1280 × 840 default window),
+minimum 1000 × 620: a 248 pt library tree, dominant centre and 320 pt right preview/inspector, with
+8 pt gaps on multiples of `theme::STEP`.
+
 - **Left**: library tree — embedded standard library, workspace library, connected external
   libraries; nested folders and materials. A click selects a node and never collapses the tree;
-  the chevron alone folds it. A selected folder shows its contents in the middle; a material
-  shows its settings and preview. Library actions: connect/disconnect, save library as, rename,
-  and a separate folder action scoped to the selected node.
-- **Middle**: settings of the selected asset, dominant width. Surface and Light assets have
-  different cards. Every visible control maps to a value the renderer reads; unsupported V-Ray
-  parameters are not shown until implemented.
-- **Right**: live preview — shape/model selector, environment selector, reset camera, and a
-  compact usage/status panel.
+  the chevron alone folds it. ArrowUp/ArrowDown move the selection through the visible rows (and the
+  scene tree does the same); a workspace material drags onto a workspace folder or library and
+  moves through the shared `Workshop` edit with a backup. A compact action row holds New folder
+  (folder-add icon), Rename (rename icon), Save library as (save-as icon) and Library actions (more
+  icon popup: connect/disconnect, export/import archive) with tooltips and accessible names.
+- **Middle**: the Surface form is a fixed settings column (Base, Decor, Normal map, Coat, Roughness
+  variation, Emboss full width) beside a channel-preview column: every card is row-aligned with a
+  live preview tile at its own height and Emboss carries its generated relief preview at the right
+  of its fields. Rows have one fixed label column left-aligned and right-aligned numeric fields;
+  dependent cards keep their rows disabled instead of collapsing, so columns never move. Every RGB
+  row has a colour well; absorption disables with transmission; the folder is chosen from a picker
+  listing workspace folders and an inline new folder, not a free-text field. Emboss shows a readable
+  preset name, a four-tile Variation picker instead of a raw seed, a collapsed Generator settings
+  fold for a custom row, and Save as map stores its recipe. Every visible control maps to a value
+  the renderer reads; unsupported V-Ray parameters are not shown until implemented.
+- **Right**: live preview — one icon toolbar row for shape/model, environment and reset, a pin in
+  the heading, an exposure scrub (0.25–4.0×, default 1.35), three 512/1024/2048 px resolution
+  buttons, three 4/12/32 sample buttons, full-width Live/Render once rows and a 280 × 210 stage that
+  fills the 320 pt column; Pozitano is the default built-in Model with its facade turned toward the
+  camera and key light, and a turn control rotates any model by a quarter. On the Textures tab the
+  column is the selected texture's inspector; on the Procedural maps tab it shows the selected
+  relief, its parameters, Use on material and Delete map.
 - **Creation**: one asset-creation menu (Surface / Light / Texture, contextual to the tab),
   separate from folder creation. A type is chosen when the asset is created and cannot be switched
-  in the inspector. A detail help button `?` carries explanations that would otherwise be inline
-  prose.
-- All compact map slots use a small thumbnail, an ellipsis pick button and a trash icon for
-  removal; no text buttons "Replace"/"Remove".
+  in the inspector. A detail help button `?` opens its explanation on click as well as hover.
+- **Textures tab**: the centre is a bounded thumbnail card grid with All / Base / Normal maps /
+  Masks / Unused role chips; cards show the real decoded picture, name/folder, library and used-by
+  count; selection opens the inspector on the right. The shell decodes one thumbnail per asset
+  (`materials::Catalog::texture_picture`) and hands it to the window; the window never reads files.
+- **Procedural maps tab**: left tree filters All / Built-in structures / Workspace maps; centre
+  gallery lists the sixteen built-in presets and saved workspace maps with generated relief
+  previews; right inspector shows the descriptor, Use on material and Delete map for a workspace
+  map.
+- All compact map slots use a thumbnail (or explicit placeholder icon), an ellipsis pick button, a
+  trash icon and one tooltip; texture actions (rename/move, replace, duplicate, delete) are icon
+  buttons with tooltips and accessible names, and delete stays disabled with its reason while the
+  asset is named; no text buttons "Replace"/"Remove".
 
 ## 2. Parameters audited against V-Ray documentation
 
@@ -42,7 +69,8 @@ Sphere, Omni, Spot, IES).
 | Colour, metallic, IOR, roughness, transmission, specular, absorption | already rendered | PBR base; absorption only active when transmission > 0 |
 | Decor: tile width/height, offset, projection, fibre axis, continuous angle 0..360° | already rendered (`DecorDirection::Angle`) | Done (U200, schema 8): one numeric grain angle field; `turns` is converted only when an older file upgrades and is no longer written |
 | Roughness noise: pattern (5), strength, scale | already rendered | procedural variation already in the tracer |
-| Bump and normal map + strength | already rendered | separate maps, both from the same height source when generated |
+| Bump and normal map + strength | already rendered | separate maps, both from the same height source when generated; the normal map has its own tile width/height, offset, angle and projection (schema 11, U205) like V-Ray's per-map UVW placement |
+| Emboss | already rendered | procedural relief with readable structure names, visual variations, live preview, saved workspace maps and a collapsed generator fold (U205) |
 | Coat: weight, gloss %, IOR, tint | already rendered | one layer over the base |
 | Emission on Surface | removed from Surface (U200) | emission belongs to the separate Light asset type; existing stored values survive edits of other fields |
 
@@ -81,8 +109,10 @@ cutout, outline, material ID, multipliers, anisotropy/BRDF switch, V-Ray Bump/No
 - Preview controls are view state only and are traced by the same renderer as the final picture.
 - Preview models are ordinary textured meshes bundled in a program resource folder beside the
   binary (our scene format or a render-ready mesh format); the owner will provide the models later.
-- The swatch keeps live/pause, render once, preview resolution and pin-selected-asset controls as
-  view state (ADR 0322).
+- The swatch keeps live/pause, render once, 512/1024/2048 px resolution buttons, 4/12/32 samples,
+  exposure (0.25–4.0×), closer zoom, Pin and reset-camera as view state (ADR 0322, ADR 0333). The
+  reference Model is the owner's Pozitano facade, oriented so its carved side faces camera and key
+  light; a built-in or user model can be turned a quarter at a time.
 
 ## 4. Library storage (decided, ADR 0321)
 

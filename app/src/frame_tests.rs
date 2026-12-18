@@ -10836,6 +10836,13 @@ fn material_point(harness: &Harness, label: &str) -> egui::Pos2 {
         .unwrap_or_else(|| panic!("the frame never drew `{label}` in the material window"))
 }
 
+/// The middle of an accessible button inside the material window, for an icon-only action (U204).
+fn material_control(harness: &Harness, label: &str) -> egui::Pos2 {
+    harness
+        .control(egui::accesskit::Role::Button, label)
+        .unwrap_or_else(|| panic!("the frame never drew the material control `{label}`"))
+}
+
 /// Creates one Surface draft through the typed Create asset menu, the way a person does.
 fn create_surface(harness: &mut Harness) {
     harness.settle();
@@ -10953,7 +10960,7 @@ fn the_tree_renames_a_nested_folder_and_writes_it_with_a_backup() {
         "selecting the folder scopes creation to it: {:?}",
         harness.drawn
     );
-    let rename = material_point(&harness, Message::MaterialsRenameNode.text(Lang::En));
+    let rename = material_control(&harness, Message::MaterialsRenameNode.text(Lang::En));
     harness.click(rename, egui::PointerButton::Primary);
     harness.settle();
     replace_focused_text(&mut harness, "Wood/Veneer".chars().count(), "Panels");
@@ -10985,7 +10992,8 @@ fn the_tree_renames_a_material_and_refuses_a_duplicate_name() {
     let oak = material_point(&harness, "Oak");
     harness.click(oak, egui::PointerButton::Primary);
     harness.settle();
-    harness.click(material_point(&harness, Message::MaterialsRenameNode.text(Lang::En)), egui::PointerButton::Primary);
+    harness
+        .click(material_control(&harness, Message::MaterialsRenameNode.text(Lang::En)), egui::PointerButton::Primary);
     harness.settle();
     replace_focused_text(&mut harness, "Oak".chars().count(), "Golden Oak");
     harness
@@ -11006,7 +11014,8 @@ fn the_tree_renames_a_material_and_refuses_a_duplicate_name() {
 
     // A duplicate name is refused with a sentence and the library is not written again.
     let before = std::fs::read(store.library_path()).expect("the library file");
-    harness.click(material_point(&harness, Message::MaterialsRenameNode.text(Lang::En)), egui::PointerButton::Primary);
+    harness
+        .click(material_control(&harness, Message::MaterialsRenameNode.text(Lang::En)), egui::PointerButton::Primary);
     harness.settle();
     replace_focused_text(&mut harness, "Golden Oak".chars().count(), "Steel");
     harness
@@ -11037,7 +11046,8 @@ fn an_external_library_is_renamed_from_the_tree_and_rewritten_in_its_manifest() 
     assert!(harness.drew("Kitchen Set (1)"), "the connected library is listed: {:?}", harness.drawn);
     harness.click(material_point(&harness, "Kitchen Set (1)"), egui::PointerButton::Primary);
     harness.settle();
-    harness.click(material_point(&harness, Message::MaterialsRenameNode.text(Lang::En)), egui::PointerButton::Primary);
+    harness
+        .click(material_control(&harness, Message::MaterialsRenameNode.text(Lang::En)), egui::PointerButton::Primary);
     harness.settle();
     replace_focused_text(&mut harness, "Kitchen Set".chars().count(), "Oak set");
     harness
@@ -11058,8 +11068,10 @@ fn save_library_as_writes_a_package_from_the_window_and_refuses_a_conflicting_ta
     harness.app.material_window.open();
     harness.settle();
     let out = testkit::scratch_dir("frame-materials-save-as-out").join("shared");
-    harness
-        .click(material_point(&harness, Message::MaterialsSaveLibraryAs.text(Lang::En)), egui::PointerButton::Primary);
+    harness.click(
+        material_control(&harness, Message::MaterialsSaveLibraryAs.text(Lang::En)),
+        egui::PointerButton::Primary,
+    );
     assert!(harness.app.picker.answer(Some(out.clone())), "the folder picker is up");
     harness.settle();
     assert!(
@@ -11075,8 +11087,10 @@ fn save_library_as_writes_a_package_from_the_window_and_refuses_a_conflicting_ta
     assert!(status.contains("shared"), "{status}");
 
     let before = std::fs::read(out.join("library.json")).expect("the package manifest");
-    harness
-        .click(material_point(&harness, Message::MaterialsSaveLibraryAs.text(Lang::En)), egui::PointerButton::Primary);
+    harness.click(
+        material_control(&harness, Message::MaterialsSaveLibraryAs.text(Lang::En)),
+        egui::PointerButton::Primary,
+    );
     assert!(harness.app.picker.answer(Some(out.clone())));
     harness.settle();
     assert!(
@@ -11095,7 +11109,10 @@ fn library_archive_export_and_import_use_the_menu_and_the_same_layout() {
     harness.app.material_window.open();
     harness.settle();
     let out_dir = testkit::scratch_dir("frame-materials-archive-out");
-    harness.click(material_point(&harness, Message::MaterialsLibraryMenu.text(Lang::En)), egui::PointerButton::Primary);
+    harness.click(
+        material_control(&harness, Message::MaterialsLibraryMenu.text(Lang::En).trim_end_matches(" ▾")),
+        egui::PointerButton::Primary,
+    );
     harness.settle();
     assert!(harness.drew(Message::MaterialsExportArchive.text(Lang::En)), "the menu lists export: {:?}", harness.drawn);
     harness
@@ -11109,7 +11126,10 @@ fn library_archive_export_and_import_use_the_menu_and_the_same_layout() {
     assert!(status.contains("shop.zip"), "{status}");
     assert_eq!(harness.revision(), revision, "exporting moves no document");
 
-    harness.click(material_point(&harness, Message::MaterialsLibraryMenu.text(Lang::En)), egui::PointerButton::Primary);
+    harness.click(
+        material_control(&harness, Message::MaterialsLibraryMenu.text(Lang::En).trim_end_matches(" ▾")),
+        egui::PointerButton::Primary,
+    );
     harness.settle();
     harness
         .click(material_point(&harness, Message::MaterialsImportArchive.text(Lang::En)), egui::PointerButton::Primary);
@@ -11137,9 +11157,14 @@ fn a_texture_is_renamed_from_the_textures_tab_and_records_follow() {
     harness.settle();
     harness.click(material_point(&harness, "oak.png"), egui::PointerButton::Primary);
     harness.settle();
-    assert!(harness.drew(Message::MaterialsTextureRename.text(Lang::En)), "the texture action is drawn");
-    harness
-        .click(material_point(&harness, Message::MaterialsTextureRename.text(Lang::En)), egui::PointerButton::Primary);
+    assert!(
+        harness.control(egui::accesskit::Role::Button, Message::MaterialsTextureRename.text(Lang::En)).is_some(),
+        "the texture action is drawn"
+    );
+    harness.click(
+        material_control(&harness, Message::MaterialsTextureRename.text(Lang::En)),
+        egui::PointerButton::Primary,
+    );
     harness.settle();
     replace_focused_text(&mut harness, "oak.png".chars().count(), "oak-natural");
     harness
@@ -11216,11 +11241,14 @@ fn the_preview_swatch_controls_are_view_state_and_move_no_document() {
         egui::PointerButton::Primary,
     );
     harness.settle();
-    assert!(harness.drew("1024 px"), "the resolution row shows the current size: {:?}", harness.drawn);
-    harness.click(material_point(&harness, "1024 px"), egui::PointerButton::Primary);
+    assert!(harness.drew("512 px") && harness.drew("1024 px") && harness.drew("2048 px"), "three visible resolutions");
+    harness.click(material_point(&harness, "2048 px"), egui::PointerButton::Primary);
     harness.settle();
-    assert_eq!(harness.app.material_window.preview_resolution(), 2048, "the resolution cycles to the next size");
-    assert!(harness.drew("2048 px"), "and the button shows it");
+    assert_eq!(harness.app.material_window.preview_resolution(), 2048, "the clicked resolution is chosen directly");
+    harness.click(material_control(&harness, "4"), egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(harness.app.material_window.preview_samples(), 4, "the sample count is chosen directly");
+    assert_eq!(harness.app.material_window.preview_model(), &ui::material_window::PreviewModel::Pozitano);
     assert_eq!(harness.revision(), revision, "no preview control moves the document");
 }
 
@@ -11239,7 +11267,10 @@ fn a_texture_is_created_duplicated_moved_replaced_and_deleted_from_the_textures_
     assert!(harness.drew("oak.png"), "the workspace texture is listed: {:?}", harness.drawn);
     harness.click(material_point(&harness, "oak.png"), egui::PointerButton::Primary);
     harness.settle();
-    assert!(harness.drew(Message::MaterialsTextureReplace.text(Lang::En)), "the details draw the actions");
+    assert!(
+        harness.control(egui::accesskit::Role::Button, Message::MaterialsTextureReplace.text(Lang::En)).is_some(),
+        "the details draw the actions"
+    );
 
     // Create: an imported picture is listed as a new asset the moment the store copies it.
     let scan = testkit::scratch_dir("frame-materials-texture-ops-scan").join("stripes.png");
@@ -11252,7 +11283,7 @@ fn a_texture_is_created_duplicated_moved_replaced_and_deleted_from_the_textures_
 
     // Duplicate: a copy under a fresh name in the same folder, selected next.
     harness.click(
-        material_point(&harness, Message::MaterialsTextureDuplicate.text(Lang::En)),
+        material_control(&harness, Message::MaterialsTextureDuplicate.text(Lang::En)),
         egui::PointerButton::Primary,
     );
     harness.settle();
@@ -11260,8 +11291,10 @@ fn a_texture_is_created_duplicated_moved_replaced_and_deleted_from_the_textures_
     assert_eq!(harness.app.material_window.texture_selected(), Some("textures/stripes-copy.png"));
 
     // Move between folders: the inline rename row takes a `folder/name.png` path under textures/.
-    harness
-        .click(material_point(&harness, Message::MaterialsTextureRename.text(Lang::En)), egui::PointerButton::Primary);
+    harness.click(
+        material_control(&harness, Message::MaterialsTextureRename.text(Lang::En)),
+        egui::PointerButton::Primary,
+    );
     harness.settle();
     replace_focused_text(&mut harness, "stripes-copy.png".chars().count(), "wallpaper/stripes-copy");
     harness
@@ -11288,8 +11321,10 @@ fn a_texture_is_created_duplicated_moved_replaced_and_deleted_from_the_textures_
     );
 
     // Delete: the unreferenced copy is removed from the listing and its bytes kept as a backup.
-    harness
-        .click(material_point(&harness, Message::MaterialsTextureDelete.text(Lang::En)), egui::PointerButton::Primary);
+    harness.click(
+        material_control(&harness, Message::MaterialsTextureDelete.text(Lang::En)),
+        egui::PointerButton::Primary,
+    );
     harness.settle();
     assert_eq!(harness.app.material_window.texture_selected(), None, "the deleted texture leaves the selection");
     assert!(!store.textures().join("wallpaper/stripes-copy.png").exists(), "the file is gone from the listing");
@@ -11601,6 +11636,50 @@ fn a_schema_five_workshop_library_offers_its_upgrade_when_the_window_opens() {
 }
 
 #[test]
+fn the_material_window_saves_deletes_a_procedural_map_and_moves_a_record_with_backups() {
+    let mut harness = Harness::new("frame-materials-procedural-save");
+    let store = library_with_nested_folder(&mut harness);
+    let revision = harness.revision();
+    let emboss = materials::Emboss::preset(materials::EmbossPreset::St10).expect("a preset");
+    harness.app.save_procedural_map("Shop relief", &emboss);
+    let library = store.read().expect("the library reads");
+    assert_eq!(
+        library.procedural_named("Shop relief").map(|saved| saved.kind().preset()),
+        Some(Some(materials::EmbossPreset::St10)),
+        "the saved relief lands in the workspace library"
+    );
+    assert!(store.library_path().with_file_name("library.json.bak").is_file(), "the old library is backed up");
+    assert!(
+        harness.app.tabs.active().session.materials().procedural_named("Shop relief").is_some(),
+        "the catalog snapshot carries the saved map"
+    );
+    assert_eq!(harness.revision(), revision, "saving a library map moves no document revision");
+    let stronger = materials::Emboss::preset(materials::EmbossPreset::St28).expect("a preset");
+    harness.app.save_procedural_map("Shop relief", &stronger);
+    assert_eq!(
+        store
+            .read()
+            .expect("the library reads")
+            .procedural_named("Shop relief")
+            .and_then(|saved| saved.kind().preset()),
+        Some(materials::EmbossPreset::St28),
+        "saving the same name replaces it"
+    );
+    harness.app.delete_procedural_map("Shop relief");
+    let library = store.read().expect("the library reads");
+    assert!(library.procedural_named("Shop relief").is_none(), "Delete removes the workspace map");
+    assert_eq!(library.len(), 2, "the materials stay untouched");
+    harness.app.move_material(materials::MaterialId::new(1).expect("id"), "Archived");
+    let library = store.read().expect("the library reads");
+    assert_eq!(
+        library.get(materials::MaterialId::new(1).expect("id")).and_then(materials::Material::group),
+        Some("Archived"),
+        "a move files the record in its new folder"
+    );
+    assert!(store.library_path().with_file_name("library.json.bak").is_file(), "the move keeps a backup");
+}
+
+#[test]
 fn the_material_window_upgrades_an_older_library_from_its_button() {
     // U181 and X163: the button rewrites the workshop's library in the current schema with the
     // record preserved and the old bytes kept as the named backup; the records reach the frame and
@@ -11695,6 +11774,11 @@ fn a_picture_chosen_for_a_record_lands_in_the_textures_folder_and_is_named_relat
     write_scan(&scan, [0x6d, 0x4b, 0x2a, 0xff]);
     harness.app.take_material_picture(scan);
     harness.settle();
+    let draft_id = harness.app.material_window.editing().expect("a draft is open");
+    assert!(
+        harness.app.material_thumbnails.contains_key(&(draft_id.get(), "textures/oak.png".to_owned())),
+        "the draft's new picture is decoded for the map slot thumbnail before Save"
+    );
     assert!(store.read().expect("the library reads").is_empty(), "a chosen picture is a draft until Save");
     harness.click(material_point(&harness, Message::MaterialSave.text(Lang::En)), egui::PointerButton::Primary);
     harness.settle();
@@ -11720,7 +11804,7 @@ fn a_standard_record_is_copied_into_the_workspace_from_the_window() {
     assert!(harness.drew("Gold"), "the window opens on the first standard record");
     assert!(harness.drew(Message::MaterialSave.text(Lang::En)), "the standard record is editable in a workspace");
     assert!(!harness.drew(Message::MaterialsReadOnly.text(Lang::En)), "and is not called read-only there");
-    harness.click(material_point(&harness, Message::MaterialsDuplicate.text(Lang::En)), egui::PointerButton::Primary);
+    harness.click(material_control(&harness, Message::MaterialsDuplicate.text(Lang::En)), egui::PointerButton::Primary);
     harness.settle();
     let library = store.read().expect("the workspace library writes");
     let copy = library.records().next().expect("the copy is in the workspace");
@@ -11816,7 +11900,7 @@ fn a_deleted_record_leaves_the_reference_and_the_window_names_the_id_it_left_beh
 
     harness.app.material_window.open();
     harness.settle();
-    harness.click(drawn_point(&harness, Message::MaterialDelete.text(Lang::En)), egui::PointerButton::Primary);
+    harness.click(material_control(&harness, Message::MaterialDelete.text(Lang::En)), egui::PointerButton::Primary);
     harness.settle();
 
     assert!(store.read().expect("the library reads").is_empty(), "the file lost the record");

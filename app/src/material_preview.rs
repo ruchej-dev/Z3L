@@ -41,12 +41,16 @@ pub(crate) struct PreviewSpec {
     pub environment: ui::material_window::PreviewEnvironment,
     /// The model a Model shape draws: a built-in preset or a person's file.
     pub model: ui::material_window::PreviewModel,
-    /// The output picture's width and height in pixels.
+    /// The output picture's width in pixels.
     pub width: u32,
     /// The output picture's height in pixels.
     pub height: u32,
     /// The samples per pixel the trace takes.
     pub samples: u32,
+    /// The exposure multiplier before the filmic curve (U205).
+    pub exposure: f32,
+    /// Quarter turns added to the Model shape's mesh (U205).
+    pub model_turn: u8,
 }
 
 impl PreviewSpec {
@@ -66,6 +70,8 @@ impl PreviewSpec {
             width,
             height,
             samples: SAMPLES,
+            exposure: 1.0,
+            model_turn: 0,
         }
     }
 
@@ -198,13 +204,36 @@ pub(crate) fn thumbnail(image: &egui::ColorImage, side: usize) -> egui::ColorIma
     if width == 0 || height == 0 || width > 4096 || height > 4096 {
         return image.clone();
     }
-    let mut rgba = Vec::with_capacity(side * side * 4);
-    for ty in 0..side {
-        let y0 = ty * height / side;
-        let y1 = (((ty + 1) * height / side).max(y0 + 1)).min(height);
-        for tx in 0..side {
-            let x0 = tx * width / side;
-            let x1 = (((tx + 1) * width / side).max(x0 + 1)).min(width);
+    resize_average(image, side, side)
+}
+
+/// A small average of a picture that keeps its aspect ratio inside `max_side`, so a portrait board
+/// scan is not squashed into a square card thumbnail (U204).
+pub(crate) fn thumbnail_fit(image: &egui::ColorImage, max_side: usize) -> egui::ColorImage {
+    let max_side = max_side.max(1);
+    let [width, height] = image.size;
+    if width == 0 || height == 0 || (width <= max_side && height <= max_side) {
+        return image.clone();
+    }
+    let scale = max_side as f64 / f64::from(width.max(height) as u32);
+    let target_w = (f64::from(width as u32) * scale).round().max(1.0) as usize;
+    let target_h = (f64::from(height as u32) * scale).round().max(1.0) as usize;
+    resize_average(image, target_w.min(max_side), target_h.min(max_side))
+}
+
+/// A box-filtered copy of `image` at `target_w` × `target_h`.
+fn resize_average(image: &egui::ColorImage, target_w: usize, target_h: usize) -> egui::ColorImage {
+    let [width, height] = image.size;
+    if width == 0 || height == 0 || target_w == 0 || target_h == 0 {
+        return image.clone();
+    }
+    let mut rgba = Vec::with_capacity(target_w.saturating_mul(target_h).saturating_mul(4));
+    for ty in 0..target_h {
+        let y0 = ty * height / target_h;
+        let y1 = (((ty + 1) * height / target_h).max(y0 + 1)).min(height);
+        for tx in 0..target_w {
+            let x0 = tx * width / target_w;
+            let x1 = (((tx + 1) * width / target_w).max(x0 + 1)).min(width);
             let mut sum = [0u64; 4];
             let mut count = 0u64;
             for y in y0..y1 {
@@ -223,7 +252,7 @@ pub(crate) fn thumbnail(image: &egui::ColorImage, side: usize) -> egui::ColorIma
             }
         }
     }
-    egui::ColorImage::from_rgba_unmultiplied([side, side], &rgba)
+    egui::ColorImage::from_rgba_unmultiplied([target_w, target_h], &rgba)
 }
 
 /// One preview trace: the draft, the catalog its pictures resolve through and the view state it
@@ -280,7 +309,7 @@ pub(crate) fn render_with_spec(
     let frame = scene_of(trace.material, trace.catalog, spec)?;
     let camera = preview_camera(spec.view)?;
     let request = Request::new(spec.width, spec.height, spec.samples).map_err(|error| error.to_string())?;
-    let settings = RenderSettings::default_for(request)
+    let settings = RenderSettings::new(request, spec.exposure)
         .and_then(|settings| settings.with_environment(environment_level(spec.environment)))
         .map_err(|error| error.to_string())?;
     let mut tracer = Tracer::new(device).map_err(|error| error.to_string())?;
@@ -384,7 +413,17 @@ fn scene_of(material: &Material, catalog: Option<&Catalog>, spec: &PreviewSpec) 
         let catalog = catalog?;
         let record = catalog.normal_picture(material).ok().flatten()?;
         let image = DecorImage::from_rgba8(record.width(), record.height(), record.rgba8()).ok()?;
-        Some(NormalMap::new(DecorId::new(2)?, Arc::new(image), normal.strength()))
+        let projection = match normal.projection() {
+            materials::DecorProjection::Planar => scene::DecorProjection::Planar,
+            materials::DecorProjection::Box => scene::DecorProjection::Box,
+        };
+        Some(NormalMap::new(DecorId::new(2)?, Arc::new(image), normal.strength()).with_mapping(
+            normal.width(),
+            normal.height(),
+            normal.offset(),
+            crate::scene_build::frame_direction_of(normal.direction()),
+            projection,
+        ))
     });
     // The generated emboss relief of a Surface is built here from the same descriptor the render
     // reads, so the swatch shows the pores, grain and knots the board will (Y19).
@@ -419,7 +458,7 @@ fn scene_of(material: &Material, catalog: Option<&Catalog>, spec: &PreviewSpec) 
             box_mesh(290.0),
             DMat4::from_rotation_translation(DQuat::from_rotation_z(0.42), DVec3::new(0.0, 0.0, 145.0)),
         ),
-        ui::material_window::PreviewShape::Model => preview_model(&spec.model)?,
+        ui::material_window::PreviewShape::Model => preview_model(&spec.model, spec.model_turn)?,
     };
     let mut drawable =
         Drawable::new(id(2)?, mesh, transform, [colour[0], colour[1], colour[2], 1.0]).with_surface(surface);
@@ -495,26 +534,36 @@ fn studio(frame: &mut SceneFrame, environment: ui::material_window::PreviewEnvir
 /// The mesh and placement of the selected preview model (U203): a built-in model embedded in the
 /// binary from `assets/preview/`, or the model file the person chose, read with the import
 /// reader and fitted into the preview box. A missing or unreadable file is a readable refusal.
-fn preview_model(model: &ui::material_window::PreviewModel) -> Result<(Arc<MeshData>, DMat4), String> {
+fn preview_model(model: &ui::material_window::PreviewModel, turn: u8) -> Result<(Arc<MeshData>, DMat4), String> {
     use ui::material_window::PreviewModel;
-    let (bytes, label): (std::borrow::Cow<'static, [u8]>, String) = match model {
+    let (bytes, label, base_turn): (std::borrow::Cow<'static, [u8]>, String, u8) = match model {
+        // Pozitano's carved facade faces +Y in the owner's STL while the preview camera and key
+        // light stand on -Y; the built-in base turn puts the facade toward both (U205).
+        PreviewModel::Pozitano => (
+            std::borrow::Cow::Borrowed(include_bytes!("../../assets/preview/pozitano.stl").as_slice()),
+            "pozitano".to_owned(),
+            2,
+        ),
         PreviewModel::Handle => (
             std::borrow::Cow::Borrowed(include_bytes!("../../assets/preview/handle.stl").as_slice()),
             "handle".to_owned(),
+            0,
         ),
         PreviewModel::Support => (
             std::borrow::Cow::Borrowed(include_bytes!("../../assets/preview/support.stl").as_slice()),
             "support".to_owned(),
+            0,
         ),
         PreviewModel::Carving => (
             std::borrow::Cow::Borrowed(include_bytes!("../../assets/preview/carving.stl").as_slice()),
             "carving".to_owned(),
+            0,
         ),
         PreviewModel::User(path) => {
             let bytes = std::fs::read(path).map_err(|error| {
                 text::Message::MaterialPreviewModelMissing.with(text::Lang::En, [display_path(path), error.to_string()])
             })?;
-            (std::borrow::Cow::Owned(bytes), display_path(path))
+            (std::borrow::Cow::Owned(bytes), display_path(path), 0)
         }
     };
     let imported = import::read(&bytes).map_err(|error| {
@@ -595,7 +644,9 @@ fn preview_model(model: &ui::material_window::PreviewModel) -> Result<(Arc<MeshD
         }
     }
     let mesh = Arc::new(MeshData { positions, normals, indices });
-    Ok((mesh, DMat4::IDENTITY))
+    let quarter_turns = (base_turn + turn) % 4;
+    let angle = f64::from(quarter_turns) * std::f64::consts::FRAC_PI_2;
+    Ok((mesh, DMat4::from_rotation_z(angle)))
 }
 
 /// A path as a sentence shows it.
@@ -907,7 +958,7 @@ mod tests {
         assert!(peak(&flat, &cube) >= 24, "the cube differs from the flat board: {}", peak(&flat, &cube));
         assert!(peak(&flat, &sphere) >= 24, "the sphere differs from the flat board: {}", peak(&flat, &sphere));
         assert!(peak(&cube, &sphere) >= 24, "the cube differs from the sphere: {}", peak(&cube, &sphere));
-        for model in [PreviewModel::Handle, PreviewModel::Support, PreviewModel::Carving] {
+        for model in [PreviewModel::Pozitano, PreviewModel::Handle, PreviewModel::Support, PreviewModel::Carving] {
             let shaped = trace(PreviewShape::Model, studio, model.clone());
             assert!(
                 peak(&flat, &shaped) >= 24,
@@ -931,8 +982,15 @@ mod tests {
     fn a_user_preview_model_is_read_and_a_missing_file_is_a_readable_refusal() {
         use ui::material_window::PreviewModel;
         // A built-in model fits the preview box from `assets/preview/`.
-        let (mesh, _) = preview_model(&PreviewModel::Handle).expect("the built-in handle reads");
+        assert_eq!(PreviewModel::default(), PreviewModel::Pozitano, "Pozitano is the reference model");
+        let (mesh, _) = preview_model(&PreviewModel::Handle, 0).expect("the built-in handle reads");
         assert!(mesh.triangle_count() > 10, "the handle is an ordinary mesh");
+        let (pozitano, placement) = preview_model(&PreviewModel::Pozitano, 0).expect("the Pozitano facade reads");
+        assert!(pozitano.triangle_count() > 500, "Pozitano is the owner's carved facade mesh");
+        let bounds = pozitano.local_bounds().expect("the Pozitano model has bounds");
+        assert!(bounds.max().z - bounds.min().z > 300.0, "Pozitano fits the preview box standing upright");
+        let facing = placement.transform_vector3(DVec3::Y);
+        assert!(facing.y < -0.99, "its carved +Y facade is turned to the camera and key light on -Y: {facing:?}");
         let bounds = mesh.local_bounds().expect("the fitted model has bounds");
         assert!(
             (bounds.max().z - bounds.min().z) <= 381.0 && (bounds.max().z - bounds.min().z) > 100.0,
@@ -943,14 +1001,39 @@ mod tests {
         let path = dir.join("support.stl");
         std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/preview/support.stl"), &path)
             .expect("the built-in file copies as a user model");
-        let (user, _) = preview_model(&PreviewModel::User(path.clone())).expect("a user model reads");
+        let (user, _) = preview_model(&PreviewModel::User(path.clone()), 0).expect("a user model reads");
         assert!(user.triangle_count() > 10, "the user model's triangles arrive");
         let missing = dir.join("no-such-model.stl");
-        let refusal = preview_model(&PreviewModel::User(missing.clone())).expect_err("a missing model is refused");
+        let refusal = preview_model(&PreviewModel::User(missing.clone()), 0).expect_err("a missing model is refused");
         assert!(refusal.contains("no-such-model.stl"), "the refusal names the file: {refusal}");
         let junk = dir.join("junk.stl");
         std::fs::write(&junk, b"not a model").expect("a junk file");
-        let refusal = preview_model(&PreviewModel::User(junk)).expect_err("a junk file is refused");
+        let refusal = preview_model(&PreviewModel::User(junk), 0).expect_err("a junk file is refused");
         assert!(refusal.contains("junk.stl"), "a bad model is refused by path: {refusal}");
+    }
+    #[test]
+    #[ignore = "needs a GPU adapter; writes target/ui-shots/preview-pozitano.png"]
+    fn preview_pozitano_shot() {
+        let Ok(state) = crate::preview::render_state() else {
+            println!("no GPU adapter");
+            return;
+        };
+        let base = Base::matte([0.62, 0.47, 0.32]).expect("a board");
+        let material = Material::of_base(MaterialId::new(1).expect("id"), "Oak", base).expect("a record");
+        let mut spec = PreviewSpec::at_resolution(1024);
+        spec.shape = ui::material_window::PreviewShape::Model;
+        spec.model = ui::material_window::PreviewModel::Pozitano;
+        spec.exposure = 1.35;
+        let image =
+            render_with_spec(&state.device, &state.queue, PreviewTrace { material: &material, catalog: None, spec })
+                .expect("the preview traces");
+        let mut rgba = Vec::with_capacity(image.pixels.len() * 4);
+        for p in &image.pixels {
+            rgba.extend_from_slice(&[p.r(), p.g(), p.b(), 255]);
+        }
+        let dir = testkit::ui_shots_dir().expect("dir");
+        testkit::write_png(&dir.join("preview-pozitano.png"), image.size[0] as u32, image.size[1] as u32, &rgba)
+            .expect("png");
+        println!("wrote preview-pozitano.png");
     }
 }

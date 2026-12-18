@@ -1290,6 +1290,7 @@ messages! {
     MaterialsCreateFolder = ["Create folder", "Создать папку"],
     MaterialsFolderExists = ["The folder `{}` already exists.", "Папка `{}` уже существует."],
     MaterialsFolderCount = ["{} materials", "Материалов: {}"],
+    MaterialsFolderCountOne = ["{} material", "Материалов: {}"],
     MaterialsFolderEmpty = ["This folder holds no material yet.", "В этой папке пока нет материалов."],
     MaterialsFolderContents = ["Its materials and folders are listed in the centre.", "Материалы и папки показаны в центре."],
     MaterialsRenameNode = ["Rename…", "Переименовать…"],
@@ -1362,6 +1363,7 @@ messages! {
         "Эту текстуру всё ещё использует материал; сначала очистите его слот"
     ],
     MaterialPreviewModel = ["Model", "Модель"],
+    MaterialPreviewModelPozitano = ["Pozitano", "Позитано"],
     MaterialPreviewModelHandle = ["Handle", "Ручка"],
     MaterialPreviewModelSupport = ["Support", "Опора"],
     MaterialPreviewModelCarving = ["Carving", "Резьба"],
@@ -1377,9 +1379,10 @@ messages! {
     ],
     MaterialPreviewModelUser = ["Your model: {}", "Ваша модель: {}"],
     MaterialsTexturesHeading = ["Texture assets", "Текстуры библиотеки"],
+    MaterialsTexturePreview = ["Texture preview", "Предпросмотр текстуры"],
     MaterialsTextureSelect = [
-        "Select a texture in the list to see its picture and the materials that name it.",
-        "Выберите текстуру в списке, чтобы увидеть её картинку и использующие её материалы."
+        "Select a texture to see its picture and the materials that name it.",
+        "Выберите текстуру, чтобы увидеть её картинку и использующие её материалы."
     ],
     MaterialsTextureLibrary = ["Library: {}", "Библиотека: {}"],
     MaterialsTextureUnused = [
@@ -1409,8 +1412,10 @@ messages! {
     MaterialsStatusNone = ["—", "—"],
     MaterialsTexturesEmpty = ["The library holds no texture yet.", "В библиотеке пока нет ни одной текстуры."],
     MaterialsTexturesCount = ["{} textures", "Текстур: {}"],
+    MaterialsTexturesCountOne = ["{} texture", "Текстур: {}"],
     MaterialsTextureSize = ["{} × {}", "{} × {}"],
     MaterialsTextureUsedBy = ["Used by {} materials", "Используют материалов: {}"],
+    MaterialsTextureUsedByOne = ["Used by {} material", "Используют материалов: {}"],
     MaterialSlotChoose = ["Choose a picture", "Выбрать картинку"],
     MaterialSlotReplace = ["Choose another picture", "Выбрать другую картинку"],
     MaterialSlotRemove = ["Remove the picture", "Убрать картинку"],
@@ -1465,6 +1470,15 @@ messages! {
     MaterialPreviewRenderOnceHint = ["Trace one frame of the preview now", "Отрисовать один кадр превью сейчас"],
     MaterialPreviewPixels = ["{} px", "{} px"],
     MaterialPreviewResolution = ["Preview resolution", "Разрешение превью"],
+    MaterialPreviewSamplesHint = [
+        "Samples per pixel traced for the preview",
+        "Сэмплов на пиксель для превью"
+    ],
+    MaterialPreviewTurn = ["Turn preview model", "Повернуть модель превью"],
+    MaterialPreviewTurnHint = [
+        "Turn the showed model a quarter turn clockwise",
+        "Повернуть показанную модель на четверть оборота по часовой стрелке"
+    ],
     MaterialPreviewPin = ["Pin preview", "Закрепить превью"],
     MaterialPreviewPinHint = [
         "Keep this asset in the preview while another is chosen",
@@ -1573,7 +1587,12 @@ messages! {
     MaterialColour = ["Colour", "Цвет"],
     MaterialRoughness = ["Roughness", "Шероховатость"],
     MaterialRoughnessNoise = ["Roughness variation", "Разброс шероховатости"],
+    MaterialHelpRoughnessNoise = [
+        "A procedural variation of the base roughness: pattern, strength and cell size.",
+        "Процедурный разброс шероховатости основы: узор, сила и размер ячейки."
+    ],
     MaterialRoughnessPattern = ["Roughness pattern", "Рисунок шероховатости"],
+    MaterialNoiseStrength = ["Strength", "Сила"],
     MaterialNoiseScale = ["Roughness scale", "Масштаб шероховатости"],
     MaterialNoiseFine = ["Fine", "Мелкий"],
     MaterialNoiseBrushed = ["Brushed", "Шлифованный"],
@@ -1583,7 +1602,12 @@ messages! {
     MaterialMetallic = ["Metallic", "Металличность"],
     MaterialIor = ["IOR", "Показатель преломления"],
     MaterialTransmission = ["Transmission", "Пропускание"],
-    MaterialAbsorption = ["Absorption, 1/mm", "Поглощение, 1/мм"],
+    MaterialAbsorption = ["Absorption", "Поглощение"],
+    MaterialAbsorptionUnit = ["1/mm", "1/мм"],
+    MaterialAbsorptionHint = [
+        "Absorption acts on transmitted light; raise Transmission above zero to edit it.",
+        "Поглощение действует на проходящий свет; увеличьте «Пропускание» выше нуля, чтобы изменить его."
+    ],
     MaterialSpecular = ["Specular", "Блики"],
     MaterialSpecularHint = [
         "Reflection strength of the opaque base, 0 for a matte board and 1 for its full IOR Fresnel",
@@ -1606,10 +1630,26 @@ messages! {
     ],
     MaterialEmboss = ["Emboss", "Тиснение"],
     MaterialHelpEmboss = [
-        "Procedural relief: a built-in structure preset or a custom generator row produces a seamless normal and roughness map the preview and the render read.",
-        "Процедурный рельеф: встроенный пресет структуры или своя строка генератора даёт бесшовную карту нормалей и шероховатости, которую читают предпросмотр и рендер."
+        "Tick Emboss to give the surface a generated relief. Pick a structure, choose a visual variation, then tune depth, tile size, grain angle, ridge roughness and valley contrast. Save as map stores the current settings in the Procedural tab for another material; Generator settings are the raw recipe of a custom row.",
+        "Включите «Тиснение», чтобы поверхность получила сгенерированный рельеф. Выберите структуру и видимый вариант, затем настройте глубину, размер плитки, угол волокна, шероховатость гребня и контраст впадин. «Сохранить как карту» сохраняет текущие настройки на вкладке «Процедурные» для другого материала; «Настройки генератора» — исходный рецепт своего варианта."
     ],
     MaterialEmbossPattern = ["Pattern", "Узор"],
+    MaterialEmbossPresetPg = ["Gloss lacquer", "Глянцевый лак"],
+    MaterialEmbossPresetHg = ["High gloss", "Высокий глянец"],
+    MaterialEmbossPresetPm = ["Matt film", "Матовая плёнка"],
+    MaterialEmbossPresetSm = ["Silk matt", "Шелковисто-матовый"],
+    MaterialEmbossPresetSt2 = ["Soft pearl", "Мягкий перламутр"],
+    MaterialEmbossPresetSt15 = ["Office", "Офис"],
+    MaterialEmbossPresetSt9 = ["Soft matt", "Мягкий мат"],
+    MaterialEmbossPresetSt10 = ["Rough deep pores", "Глубокие поры"],
+    MaterialEmbossPresetSt12 = ["Matt pores", "Матовые поры"],
+    MaterialEmbossPresetSt22 = ["Linear pores", "Линейные поры"],
+    MaterialEmbossPresetSt28 = ["Natural grain", "Естественное волокно"],
+    MaterialEmbossPresetSt29 = ["Ambience", "Глубокие впадины"],
+    MaterialEmbossPresetSt38 = ["Conifer", "Хвойное волокно"],
+    MaterialEmbossPresetSt37 = ["Rift cracks", "Трещины и сучки"],
+    MaterialEmbossPresetSt33 = ["Craft brushed", "Брашированное"],
+    MaterialEmbossPresetSt36 = ["Rough grain", "Грубое волокно"],
     MaterialEmbossCustom = ["Custom", "Свой"],
     MaterialEmbossDepth = ["Depth", "Глубина"],
     MaterialEmbossScale = ["Tile size", "Размер плитки"],
@@ -1644,6 +1684,60 @@ messages! {
     MaterialEmbossCrackWidth = ["Crack width", "Ширина трещин"],
     MaterialEmbossCrackDepth = ["Crack depth", "Глубина трещин"],
     MaterialEmbossRoughNoise = ["Roughness noise", "Шум шероховатости"],
+    MaterialDragHint = ["Drag onto a workspace folder to move it", "Перетащите на папку рабочей области, чтобы переместить"],
+    MaterialColorPicker = ["Choose colour", "Выбрать цвет"],
+    MaterialFolderPicker = ["Move to folder…", "Переместить в папку…"],
+    MaterialFolderNone = ["No folder", "Без папки"],
+    MaterialFolderNew = ["New folder…", "Новая папка…"],
+    MaterialFolderInvalid = [
+        "A folder is names separated by / without empty parts, at most 60 characters.",
+        "Папка — это имена через / без пустых частей, не длиннее 60 символов."
+    ],
+    MaterialsTabProcedural = ["Procedural maps", "Процедурные карты"],
+    MaterialsTextureRoleAll = ["All", "Все"],
+    MaterialsTextureRoleBase = ["Base", "Основные"],
+    MaterialsTextureRoleNormal = ["Normal maps", "Карты нормалей"],
+    MaterialsTextureRoleMask = ["Masks", "Маски"],
+    MaterialsTextureRoleUnused = ["Unused", "Без применения"],
+    MaterialsProceduralSearch = ["Search procedural maps", "Поиск процедурных карт"],
+    MaterialsProceduralCount = ["{} maps", "Карт: {}"],
+    MaterialsProceduralCountOne = ["{} map", "Карт: {}"],
+    MaterialsTexturesSearch = ["Search textures", "Поиск текстур"],
+    MaterialsProceduralBuiltin = ["Built-in structures", "Встроенные структуры"],
+    MaterialsProceduralWorkspace = ["Workspace maps", "Карты рабочей области"],
+    MaterialsProceduralEmpty = [
+        "No saved procedural map yet. Tick Emboss on a material and choose Save as map…",
+        "Сохранённых процедурных карт пока нет. Включите «Тиснение» у материала и нажмите «Сохранить как карту…»."
+    ],
+    MaterialsProceduralUse = ["Use on material", "Применить к материалу"],
+    MaterialsProceduralUseHint = [
+        "Load this relief into the selected material's Emboss draft",
+        "Загрузить этот рельеф в черновик «Тиснение» выбранного материала"
+    ],
+    MaterialsProceduralNoMaterial = [
+        "Select a material to load this relief into its Emboss draft",
+        "Выберите материал, чтобы загрузить рельеф в его черновик «Тиснение»"
+    ],
+    MaterialsProceduralDelete = ["Delete map", "Удалить карту"],
+    MaterialsProceduralDeleteHint = [
+        "Remove this saved map from the workspace library; materials keep their copy",
+        "Удалить сохранённую карту из библиотеки рабочей области; материалы сохраняют свою копию"
+    ],
+    MaterialEmbossVariation = ["Variation", "Вариант узора"],
+    MaterialEmbossVariationOption = ["Option {}", "Вариант {}"],
+    MaterialEmbossVariationsHint = [
+        "Choose a visual variation of this relief; the generator code stays hidden",
+        "Выберите видимый вариант рельефа; код генератора остаётся скрытым"
+    ],
+    MaterialEmbossSave = ["Save as map…", "Сохранить как карту…"],
+    MaterialEmbossSaveHint = [
+        "Store this relief as a named map in the workspace procedural gallery",
+        "Сохранить этот рельеф как именованную карту в галерее процедурных карт"
+    ],
+    MaterialEmbossMapName = ["Map name", "Название карты"],
+    MaterialEmbossMapNameHint = ["Name the saved relief", "Название сохраняемого рельефа"],
+    MaterialEmbossPreview = ["Relief preview", "Просмотр рельефа"],
+    MaterialEmbossSaveConfirm = ["Save map", "Сохранить карту"],
     MaterialSheen = ["Sheen", "Ворс"],
     MaterialSheenRoughness = ["Sheen roughness", "Шероховатость ворса"],
     MaterialSheenTint = ["Sheen tint", "Оттенок ворса"],
@@ -1653,6 +1747,8 @@ messages! {
         "Рельеф по яркости картинки декора"
     ],
     MaterialNormalMap = ["Normal map", "Карта нормалей"],
+    MaterialNormalWidth = ["Tile width", "Ширина плитки"],
+    MaterialNormalHeight = ["Tile height", "Высота плитки"],
     MaterialNormalPicture = ["Normal map…", "Карта нормалей…"],
     MaterialNormalNone = ["No normal map", "Без карты нормалей"],
     MaterialNormalStrength = ["Normal strength", "Сила карты нормалей"],
@@ -1666,8 +1762,8 @@ messages! {
     MaterialOffsetX = ["Offset X", "Смещение X"],
     MaterialOffsetY = ["Offset Y", "Смещение Y"],
     MaterialProjection = ["Projection", "Проекция"],
-    MaterialProjectionPlanar = ["Planar (XY)", "Плоская (XY)"],
-    MaterialProjectionBox = ["Box (all faces)", "Куб (все стороны)"],
+    MaterialProjectionPlanar = ["Planar", "Плоская"],
+    MaterialProjectionBox = ["Box", "Куб"],
     MaterialTileHint = [
         "Physical size of one picture tile on the board, in millimetres",
         "Физический размер одной картинки на доске, в миллиметрах"
@@ -1680,15 +1776,15 @@ messages! {
     ],
     MaterialTurn = ["{}°", "{}°"],
     MaterialFibre = ["Fibre axis", "Ось волокна"],
-    MaterialFibreWidth = ["Along picture width", "Вдоль ширины рисунка"],
-    MaterialFibreHeight = ["Along picture height", "Вдоль высоты рисунка"],
+    MaterialFibreWidth = ["Width", "Ширина"],
+    MaterialFibreHeight = ["Height", "Высота"],
     MaterialFibreHint = [
         "Which axis of the picture the board's grain runs along",
         "По какой оси рисунка идёт волокно доски"
     ],
     MaterialWeight = ["Weight", "Вес"],
     MaterialGloss = ["Gloss", "Глянец"],
-    MaterialCoatIor = ["Coat IOR", "Показатель преломления покрытия"],
+    MaterialCoatIor = ["Coat IOR", "IOR покрытия"],
     MaterialCoatTint = ["Coat tint", "Оттенок покрытия"],
     MaterialsPreview = ["3D preview", "Объёмный предпросмотр"],
     MaterialsPreviewHint = [
@@ -2881,6 +2977,7 @@ messages! {
     RefusalRenderNoPicture = ["Render a picture first.", "Сначала постройте изображение."],
     MaterialPickerFor = ["Choose material for {}", "Выбрать материал для {}"],
     MaterialPickerCount = ["{} materials", "{} материалов"],
+    MaterialPickerCountOne = ["{} material", "{} материал"],
     MaterialSearch = ["Search materials", "Поиск материалов"],
     PanelMultiSelect = ["Select one part to edit it.", "Выберите одну деталь, чтобы её редактировать."],
     ShortcutsNoMatch = ["No shortcut matches.", "Подходящих клавиш нет."],

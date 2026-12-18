@@ -730,23 +730,56 @@ impl Picture {
     }
 }
 
-/// The tangent-space normal map a drawable is faced with, beside its picture.
+/// The tangent-space normal map a drawable is faced with, beside its picture and its own placement.
 ///
-/// A normal map is a second picture sampled at the same decor coordinate: its RGB channels bend the
-/// surface normal in the tangent frame. Its strength is a multiplier, `0..=2`, and the picture's id
-/// is a stable name in the same space as a decor's so a device uploads it once.
+/// A normal map is its own picture with its own tile width, height, offset, direction and
+/// projection (U205): its RGB channels bend the surface normal in the tangent frame built from
+/// that placement, not from a decor's coordinate. Its strength is a multiplier, `0..=2`, and the
+/// picture's id is a stable name in the same space as a decor's so a device uploads it once.
 #[derive(Clone, Debug)]
 pub struct NormalMap {
     id: DecorId,
     image: Arc<DecorImage>,
     strength: f32,
+    width: Length,
+    height: Length,
+    offset: [Length; 2],
+    direction: DecorDirection,
+    projection: DecorProjection,
 }
 
 impl NormalMap {
-    /// The normal map `id` of `image`, bending the surface normal by `strength`.
+    /// The normal map `id` of `image`, bending the surface normal by `strength`, in the default
+    /// 600 mm planar placement.
     pub fn new(id: DecorId, image: Arc<DecorImage>, strength: f32) -> Self {
         let strength = if strength.is_finite() { strength.clamp(0.0, 2.0) } else { 0.0 };
-        Self { id, image, strength }
+        Self {
+            id,
+            image,
+            strength,
+            width: Length::from_micrometres(600_000),
+            height: Length::from_micrometres(600_000),
+            offset: [Length::ZERO; 2],
+            direction: DecorDirection::AlongLength,
+            projection: DecorProjection::Planar,
+        }
+    }
+
+    /// The same map placed with its record's tile size, offset, direction and projection (U205).
+    pub fn with_mapping(
+        mut self,
+        width: Length,
+        height: Length,
+        offset: [Length; 2],
+        direction: DecorDirection,
+        projection: DecorProjection,
+    ) -> Self {
+        self.width = width;
+        self.height = height;
+        self.offset = offset;
+        self.direction = direction;
+        self.projection = projection;
+        self
     }
 
     /// The stable name the device keeps the picture under.
@@ -763,11 +796,69 @@ impl NormalMap {
     pub const fn strength(&self) -> f32 {
         self.strength
     }
+
+    /// How many millimetres of surface one map width spans.
+    pub const fn width(&self) -> Length {
+        self.width
+    }
+
+    /// How many millimetres of surface one map height spans.
+    pub const fn height(&self) -> Length {
+        self.height
+    }
+
+    /// The shift of the map along the surface's local X and Y, in millimetres.
+    pub const fn offset(&self) -> [Length; 2] {
+        self.offset
+    }
+
+    /// The map's direction in the surface plane.
+    pub const fn direction(&self) -> DecorDirection {
+        self.direction
+    }
+
+    /// How the map is projected onto a surface.
+    pub const fn projection(&self) -> DecorProjection {
+        self.projection
+    }
+
+    /// The map coordinate of `local` with the face normal (U205).
+    pub fn uv3(&self, local: DVec3, normal: DVec3) -> [f32; 2] {
+        let across = self.width.millimetres_f64();
+        let down = self.height.millimetres_f64();
+        if across <= 0.0 || down <= 0.0 {
+            return [0.0, 0.0];
+        }
+        let (u, v) = match self.projection {
+            DecorProjection::Planar => planar_axes(local, normal),
+            DecorProjection::Box => {
+                let n = if normal.is_finite() { normal } else { DVec3::Z };
+                let absolute = DVec3::new(n.x.abs(), n.y.abs(), n.z.abs());
+                if absolute.x >= absolute.y && absolute.x >= absolute.z {
+                    (local.y, local.z)
+                } else if absolute.y >= absolute.x && absolute.y >= absolute.z {
+                    (local.x, local.z)
+                } else {
+                    (local.x, local.y)
+                }
+            }
+        };
+        let x = u - self.offset[0].millimetres_f64();
+        let y = v - self.offset[1].millimetres_f64();
+        let (x, y) = rotate(x, y, self.direction.radians());
+        [(x / across) as f32, (y / down) as f32]
+    }
 }
 
 impl PartialEq for NormalMap {
     fn eq(&self, other: &Self) -> bool {
-        self.id == other.id && self.strength.to_bits() == other.strength.to_bits()
+        self.id == other.id
+            && self.strength.to_bits() == other.strength.to_bits()
+            && self.width == other.width
+            && self.height == other.height
+            && self.offset == other.offset
+            && self.direction == other.direction
+            && self.projection == other.projection
     }
 }
 
@@ -1174,5 +1265,23 @@ mod tests {
         assert!(cleared[0].abs() < 1e-5 && (cleared[1] - 100.0 / 1200.0).abs() < 1e-5, "{cleared:?}");
         let chosen = defaulted.uv_with(DVec2::new(0.0, 100.0), None, Some(DecorDirection::AlongLength));
         assert!((chosen[0] + 100.0 / 600.0).abs() < 1e-5, "the panel direction overrides it: {chosen:?}");
+    }
+    #[test]
+    fn a_normal_map_has_its_own_placement_even_with_no_decor() {
+        let width = Length::from_millimetres(300).expect("300 mm");
+        let height = Length::from_millimetres(200).expect("200 mm");
+        let map = NormalMap::new(DecorId::new(7).expect("seven"), image(2, 1), 1.0).with_mapping(
+            width,
+            height,
+            [Length::from_millimetres(30).expect("30 mm"), Length::ZERO],
+            DecorDirection::AlongLength,
+            DecorProjection::Planar,
+        );
+        let uv = map.uv3(DVec3::new(180.0, 200.0, 0.0), DVec3::Z);
+        assert!(close(uv, [0.5, 1.0]), "the map subtracts its offset and divides by its own tile: {uv:?}");
+        let turned =
+            map.with_mapping(width, height, [Length::ZERO; 2], DecorDirection::AlongWidth, DecorProjection::Planar);
+        let uv = turned.uv3(DVec3::new(300.0, 0.0, 0.0), DVec3::Z);
+        assert!(uv[0].abs() < 1.0e-5 && (uv[1] + 1.5).abs() < 1.0e-5, "AlongWidth turns the map: {uv:?}");
     }
 }

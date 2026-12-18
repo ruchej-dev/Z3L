@@ -70,7 +70,7 @@ struct Face {
     c: vec4<f32>,
     // The shading normal at each corner, in world space: a smooth primitive interpolates them across
     // the face so a ball is not drawn as a low-polygon solid; zero means the mesh had none and the
-    // face's own geometric normal is used (U165).
+    // face's own geometric normal is used (U165). `w` carries the normal map's U at that corner (U205).
     normal_a: vec4<f32>,
     normal_b: vec4<f32>,
     normal_c: vec4<f32>,
@@ -99,11 +99,12 @@ struct Face {
     // x: the emission directionality 0..=1; y and z: the near fade's start and end in millimetres;
     // w: one when the face emits from both sides (Y18).
     light: vec4<f32>,
-    // x: the emission mask picture's index plus one, or zero; y: the emitter slot plus one, or zero.
+    // x: the emission mask picture's index plus one, or zero; y: the emitter slot plus one, or zero;
+    // z and w: the normal map's V at the first and second corners, as bit-cast floats (U205).
     emitter: vec4<u32>,
     // The generated emboss map's coordinate at the first two corners: xy the first, zw the second.
     emboss_uv_a: vec4<f32>,
-    // The third corner's emboss coordinate in xy.
+    // The third corner's emboss coordinate in xy; z: the third corner's normal-map V (U205).
     emboss_uv_b: vec4<f32>,
 };
 
@@ -663,6 +664,30 @@ fn emboss_uv(face: Face, point: vec3<f32>) -> vec2<f32> {
     return first * face.emboss_uv_a.xy + second * face.emboss_uv_a.zw + third * face.emboss_uv_b.xy;
 }
 
+// The normal map's own coordinate at the hit, interpolated with the same barycentric weights (U205).
+fn normal_uv(face: Face, point: vec3<f32>) -> vec2<f32> {
+    let a = face.a.xyz;
+    let edge0 = face.b.xyz - a;
+    let edge1 = face.c.xyz - a;
+    let offset = point - a;
+    let d00 = dot(edge0, edge0);
+    let d01 = dot(edge0, edge1);
+    let d11 = dot(edge1, edge1);
+    let d20 = dot(offset, edge0);
+    let d21 = dot(offset, edge1);
+    let denominator = d00 * d11 - d01 * d01;
+    let u0 = vec2<f32>(face.normal_a.w, bitcast<f32>(face.emitter.z));
+    let u1 = vec2<f32>(face.normal_b.w, bitcast<f32>(face.emitter.w));
+    let u2 = vec2<f32>(face.normal_c.w, face.emboss_uv_b.z);
+    if (abs(denominator) < 1.0e-12) {
+        return u0;
+    }
+    let second = (d11 * d20 - d01 * d21) / denominator;
+    let third = (d00 * d21 - d01 * d20) / denominator;
+    let first = 1.0 - second - third;
+    return first * u0 + second * u1 + third * u2;
+}
+
 // The surface's tangent frame (tangent, bitangent, base normal) from a face's own UVs. A degenerate
 // frame answers zero columns, which the caller reads as "no map".
 fn tangent_frame(face: Face, uv0: vec2<f32>, uv1: vec2<f32>, uv2: vec2<f32>, base: vec3<f32>) -> mat3x3<f32> {
@@ -695,26 +720,19 @@ fn shading_normal(face: Face, point: vec3<f32>, normal: vec3<f32>, material: Mat
     let wants_bump = material.bump > 0.0 && face.decor.x > 0u;
     let wants_emboss = face.decor.w > 0u;
     var result = base;
-    if ((wants_map || wants_bump) && face.decor.x > 0u) {
+    if (wants_bump) {
         let frame = tangent_frame(face, face.uv_a.xy, face.uv_a.zw, face.uv_b.xy, base);
         let tangent = frame[0];
         let bitangent = frame[1];
         if (dot(tangent, tangent) > 0.5) {
             let uv = decor_uv(face, point);
-            if (wants_map) {
-                let raw = decor_sample_raw(material.normal_map - 1u, uv).rgb * 2.0 - vec3<f32>(1.0);
-                let mapped = vec3<f32>(raw.x * material.normal_strength, raw.y * material.normal_strength, max(raw.z, 0.05));
-                result = safe_normalize(tangent * mapped.x + bitangent * mapped.y + base * mapped.z);
-            }
-            if (wants_bump) {
-                let step = 0.001;
-                let decor = face.decor.x - 1u;
-                let h0 = luminance(decor_sample(decor, uv));
-                let hu = luminance(decor_sample(decor, uv + vec2<f32>(step, 0.0)));
-                let hv = luminance(decor_sample(decor, uv + vec2<f32>(0.0, step)));
-                let scale = material.bump * 0.1 / step;
-                result = safe_normalize(result - (tangent * (hu - h0) + bitangent * (hv - h0)) * scale);
-            }
+            let step = 0.001;
+            let decor = face.decor.x - 1u;
+            let h0 = luminance(decor_sample(decor, uv));
+            let hu = luminance(decor_sample(decor, uv + vec2<f32>(step, 0.0)));
+            let hv = luminance(decor_sample(decor, uv + vec2<f32>(0.0, step)));
+            let scale = material.bump * 0.1 / step;
+            result = safe_normalize(result - (tangent * (hu - h0) + bitangent * (hv - h0)) * scale);
         }
     }
     if (wants_emboss) {
@@ -725,8 +743,20 @@ fn shading_normal(face: Face, point: vec3<f32>, normal: vec3<f32>, material: Mat
             let uv = emboss_uv(face, point);
             let map = decor_sample_raw(face.decor.w - 1u, uv).rgb;
             let encoded = map * 2.0 - vec3<f32>(1.0);
-            let tilted = tangent * encoded.x + bitangent * encoded.y + base * max(encoded.z, 0.05);
-            result = safe_normalize(tilted);
+            result = safe_normalize(tangent * encoded.x + bitangent * encoded.y + base * max(encoded.z, 0.05));
+        }
+    }
+    if (wants_map) {
+        let u0 = vec2<f32>(face.normal_a.w, bitcast<f32>(face.emitter.z));
+        let u1 = vec2<f32>(face.normal_b.w, bitcast<f32>(face.emitter.w));
+        let u2 = vec2<f32>(face.normal_c.w, face.emboss_uv_b.z);
+        let frame = tangent_frame(face, u0, u1, u2, base);
+        let tangent = frame[0];
+        let bitangent = frame[1];
+        if (dot(tangent, tangent) > 0.5) {
+            let raw = decor_sample_raw(material.normal_map - 1u, normal_uv(face, point)).rgb * 2.0 - vec3<f32>(1.0);
+            let mapped = vec3<f32>(raw.x * material.normal_strength, raw.y * material.normal_strength, max(raw.z, 0.05));
+            result = safe_normalize(tangent * mapped.x + bitangent * mapped.y + base * mapped.z);
         }
     }
     return result;

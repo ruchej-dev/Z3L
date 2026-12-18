@@ -625,20 +625,55 @@ impl Decor {
     }
 }
 
-/// The tangent-space normal map a surface is faced with, and how strongly it bends the normal.
+/// The tangent-space normal map a surface is faced with, how strongly it bends the normal and how
+/// the map is placed on the surface (U205).
 ///
 /// The picture is a PNG beside the library, named by the same relative path rule a decor uses. Its
 /// RGB channels are the standard tangent-space normal: `x` along the surface's U, `y` along V with
 /// `+Y` up (OpenGL convention), and `z` out of the surface, remapped from `-1..=1` to `0..=1`.
+/// The map has its own tile width, height, offset, direction and projection like V-Ray's per-map
+/// UVW transform, so a normal map does not need a decor picture to be sampled and does not share a
+/// decor tile it was not drawn for.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NormalMap {
     picture: String,
     strength: f32,
+    width: Length,
+    height: Length,
+    offset: [Length; 2],
+    direction: DecorDirection,
+    projection: DecorProjection,
 }
 
+/// The default tile size of a normal map that names no mapping: one 600 mm square.
+const DEFAULT_NORMAL_SIZE: Length = Length::from_micrometres(600_000);
+
 impl NormalMap {
-    /// The normal map `picture` with its bend `strength` in `0..=2`.
+    /// The normal map `picture` with its bend `strength` in `0..=2`, in the default 600 mm planar
+    /// placement.
     pub fn new(picture: impl Into<String>, strength: f32) -> Result<Self, MaterialError> {
+        Self::mapped(
+            picture,
+            strength,
+            DEFAULT_NORMAL_SIZE,
+            DEFAULT_NORMAL_SIZE,
+            [Length::ZERO; 2],
+            DecorDirection::AlongLength,
+            DecorProjection::Planar,
+        )
+    }
+
+    /// A normal map with its own tile size, offset, direction and projection.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mapped(
+        picture: impl Into<String>,
+        strength: f32,
+        width: Length,
+        height: Length,
+        offset: [Length; 2],
+        direction: DecorDirection,
+        projection: DecorProjection,
+    ) -> Result<Self, MaterialError> {
         let picture = picture.into();
         let trimmed = picture.trim();
         if trimmed.is_empty() {
@@ -663,7 +698,23 @@ impl NormalMap {
                 max: MAX_NORMAL_STRENGTH,
             });
         }
-        Ok(Self { picture, strength })
+        for size in [width, height] {
+            if size.micrometres() <= 0 || size > MAX_DECOR_SIZE {
+                return Err(MaterialError::Covers { covers: size });
+            }
+        }
+        for shift in offset {
+            if shift.micrometres().unsigned_abs() > MAX_DECOR_SIZE.micrometres().unsigned_abs() {
+                return Err(MaterialError::Covers { covers: shift });
+            }
+        }
+        if let DecorDirection::Angle(degrees) = direction {
+            let millidegrees = degrees.millidegrees();
+            if !(0..360_000).contains(&millidegrees) {
+                return Err(MaterialError::Direction { millidegrees });
+            }
+        }
+        Ok(Self { picture, strength, width, height, offset, direction, projection })
     }
 
     /// The picture, as a path relative to the library's folder.
@@ -674,6 +725,36 @@ impl NormalMap {
     /// How strongly the map bends the surface normal.
     pub const fn strength(&self) -> f32 {
         self.strength
+    }
+
+    /// How many millimetres of surface one map width spans.
+    pub const fn width(&self) -> Length {
+        self.width
+    }
+
+    /// How many millimetres of surface one map height spans.
+    pub const fn height(&self) -> Length {
+        self.height
+    }
+
+    /// The shift of the map along the surface's own X and Y, in millimetres.
+    pub const fn offset(&self) -> [Length; 2] {
+        self.offset
+    }
+
+    /// The continuous direction of the map, `0..<360°`.
+    pub const fn direction(&self) -> DecorDirection {
+        self.direction
+    }
+
+    /// The grain angle in degrees, `0..<360`.
+    pub fn grain_degrees(&self) -> Degrees {
+        self.direction.degrees()
+    }
+
+    /// How the map is projected onto a surface.
+    pub const fn projection(&self) -> DecorProjection {
+        self.projection
     }
 }
 
@@ -806,6 +887,12 @@ impl Base {
     pub fn with_normal_map(mut self, picture: impl Into<String>, strength: f32) -> Result<Self, MaterialError> {
         self.normal = Some(NormalMap::new(picture, strength)?);
         Ok(self)
+    }
+
+    /// The same base faced with an already validated normal map, keeping its own placement (U205).
+    pub fn with_normal(mut self, normal: NormalMap) -> Self {
+        self.normal = Some(normal);
+        self
     }
 
     /// The same base without its tangent-space normal map (J34).
