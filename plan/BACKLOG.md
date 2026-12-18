@@ -48,23 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[~]` **U204** the material window passes an interface audit: wider panes, the draft's layout and icons, and real texture thumbnails
-  Why: The owner asked for a whole interface audit of the material window as a furniture maker
-   uses it: the window is cramped at 960×700, the left and right panes are too narrow, text
-   buttons crowd the tree and texture actions, and the Textures tab lists only names without
-   pictures.
-  Shape: Audit against the HTML draft and V-Ray behaviour: widen the window and side panes,
-   compact action rows with icons where the meaning is unambiguous and keep labels where it is
-   not, group the settings into readable cards with aligned units and a fixed noise-strength
-   label, turn the Textures tab into a thumbnail card grid with an inspector, and fix the
-   missing texture thumbnails by decoding asset pictures in the shell and painting them in the
-   window.
-  Done: The material window draws texture thumbnails in the Textures tab and selected preview,
-   the wider 1216×752 window keeps the left 248 / right 320 panes and cards inside its minimum
-   size in both languages, icon actions keep their accessible names and tests, both ui-design
-   audits are in plan/notes/U204.md, and cargo xtask ci is green.
-  `files: crates/ui/src/material_window.rs,crates/ui/src/theme.rs,app/src/main.rs,app/src/frame_tests.rs,crates/text/src/messages.rs,docs/design/material-manager.html,docs/design/render-assets.md`
-
 ## Bugs
 
 ## Next
@@ -231,6 +214,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/final/src,crates/final/src/job.rs,crates/final/src/gpu/mod.rs,app/src/render_place.rs,app/src/cli/render.rs,crates/ui/src/render_page.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,plan/notes`
 
 ## Done
+
+- `[x]` **U204** the material window passes an interface audit: wider panes, the draft's layout and icons, and real texture thumbnails
+  Why: The owner asked for a whole interface audit of the material window as a furniture maker
+   uses it: the window is cramped at 960×700, the left and right panes are too narrow, text
+   buttons crowd the tree and texture actions, and the Textures tab lists only names without
+   pictures.
+  Shape: Audit against the HTML draft and V-Ray behaviour: widen the window and side panes,
+   compact action rows with icons where the meaning is unambiguous and keep labels where it is
+   not, group the settings into readable cards with aligned units and a fixed noise-strength
+   label, turn the Textures tab into a thumbnail card grid with an inspector, and fix the
+   missing texture thumbnails by decoding asset pictures in the shell and painting them in the
+   window.
+  Done: The material window draws texture thumbnails in the Textures tab and selected preview,
+   the wider 1216×752 window keeps the left 248 / right 320 panes and cards inside its minimum
+   size in both languages, icon actions keep their accessible names and tests, both ui-design
+   audits are in plan/notes/U204.md, and cargo xtask ci is green.
+  `files: crates/ui/src/material_window.rs,crates/ui/src/theme.rs,app/src/main.rs,app/src/frame_tests.rs,crates/text/src/messages.rs,docs/design/material-manager.html,docs/design/render-assets.md` — `a045e8b`
 
 - `[x]` **J34** Agent can create and edit render materials through commands, CLI/MCP and a skill
   Why: The owner requires the assistant to be able to do everything a person can with render
