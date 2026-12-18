@@ -21,52 +21,116 @@ use geom::{DMat4, DQuat, DVec3, MeshData};
 use materials::{Base, Catalog, Material};
 use scene::{Camera, Decor, DecorId, DecorImage, DecorProjection, Drawable, NormalMap, SceneFrame, Surface, Turns};
 
-/// The preview picture's width in pixels.
+/// The preview picture's width in pixels at the middle resolution (1024 px, U203).
 const WIDTH: u32 = 360;
-/// The preview picture's height in pixels.
+/// The preview picture's height in pixels at the middle resolution.
 const HEIGHT: u32 = 250;
 /// The samples per pixel the preview takes: enough for a readable shape with the denoiser.
 const SAMPLES: u32 = 12;
 
-/// One preview in flight: its token, the material and view it traces and the worker's answer channel.
-type PreviewJob = (u64, Material, ui::material_window::PreviewView, JoinHandle<Result<egui::ColorImage, String>>);
+/// Everything the window's view state asks the swatch to draw (U203, ADR 0322): the camera view,
+/// the shape, the environment, the model and the size the picture is traced at. View state only —
+/// nothing here enters the document or the library.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PreviewSpec {
+    /// The orbit and zoom of the preview camera.
+    pub view: ui::material_window::PreviewView,
+    /// The single shape the picture draws: a flat board, a cube, a sphere or a model.
+    pub shape: ui::material_window::PreviewShape,
+    /// The studio the shape stands in.
+    pub environment: ui::material_window::PreviewEnvironment,
+    /// The model a Model shape draws: a built-in preset or a person's file.
+    pub model: ui::material_window::PreviewModel,
+    /// The output picture's width and height in pixels.
+    pub width: u32,
+    /// The output picture's height in pixels.
+    pub height: u32,
+    /// The samples per pixel the trace takes.
+    pub samples: u32,
+}
 
-/// One finished preview, keyed by the draft and view it was traced from.
+impl PreviewSpec {
+    /// The spec of one resolution: 512, 1024 or 2048 pixels along its long side (U203).
+    pub(crate) fn at_resolution(resolution: u32) -> Self {
+        let width = match resolution {
+            512 => 256,
+            2048 => 512,
+            _ => WIDTH,
+        };
+        let height = (width * HEIGHT / WIDTH).max(1);
+        Self {
+            view: ui::material_window::PreviewView::default(),
+            shape: ui::material_window::PreviewShape::Flat,
+            environment: ui::material_window::PreviewEnvironment::Dark,
+            model: ui::material_window::PreviewModel::default(),
+            width,
+            height,
+            samples: SAMPLES,
+        }
+    }
+
+    /// The same spec with its size and samples stated, for a tiny test picture.
+    pub(crate) fn with_size(mut self, width: u32, height: u32, samples: u32) -> Self {
+        self.width = width;
+        self.height = height;
+        self.samples = samples;
+        self
+    }
+}
+
+/// One preview in flight: its token, the material and spec it traces and the worker's answer.
+type PreviewJob = (u64, Material, PreviewSpec, JoinHandle<Result<egui::ColorImage, String>>);
+
+/// One finished preview, keyed by the draft and view it was traced from, with the last refusal.
 pub(crate) struct Preview {
     next_token: u64,
     job: Option<PreviewJob>,
-    shown: Option<(u64, Material, ui::material_window::PreviewView, egui::ColorImage)>,
+    shown: Option<(u64, Material, PreviewSpec, egui::ColorImage)>,
+    /// The sentence of the last trace that refused (a missing model or picture), for the window.
+    error: Option<String>,
 }
 
 impl Preview {
     /// A preview that has not traced anything yet.
     pub(crate) fn new() -> Self {
-        Self { next_token: 1, job: None, shown: None }
+        Self { next_token: 1, job: None, shown: None, error: None }
     }
 
     /// Takes the worker's answer when it is ready; returns whether a new picture arrived.
+    ///
+    /// A refusal — a preview model that cannot be read or misses its file — is kept as a sentence
+    /// for the window to show, never a blank black pane (ADR 0322).
     pub(crate) fn poll(&mut self) -> bool {
         let ready = self.job.as_ref().is_some_and(|(_, _, _, thread)| thread.is_finished());
         if !ready {
             return false;
         }
-        let Some((token, material, view, thread)) = self.job.take() else {
+        let Some((token, material, spec, thread)) = self.job.take() else {
             return false;
         };
         match thread.join() {
             Ok(Ok(image)) => {
-                self.shown = Some((token, material, view, image));
+                self.shown = Some((token, material, spec, image));
+                self.error = None;
                 true
             }
             Ok(Err(error)) => {
                 log::warn!("the material preview could not be traced: {error}");
+                self.error = Some(error);
                 false
             }
             Err(_) => {
-                log::warn!("the material preview worker stopped without an answer");
+                let sentence = "the material preview worker stopped without an answer".to_owned();
+                log::warn!("{sentence}");
+                self.error = Some(sentence);
                 false
             }
         }
+    }
+
+    /// The refusal sentence the last trace gave, once, for the window to show (U203).
+    pub(crate) fn take_error(&mut self) -> Option<String> {
+        self.error.take()
     }
 
     /// The picture the window draws, with the token that makes the UI upload it once.
@@ -74,14 +138,21 @@ impl Preview {
         self.shown.as_ref().map(|(token, _, _, image)| (*token, image))
     }
 
-    /// Asks for a preview of `material`, unless that material is already traced or in flight.
+    /// The material the picture on screen shows, for the pinned preview (U203).
+    pub(crate) fn shown_material(&self) -> Option<&Material> {
+        self.shown.as_ref().map(|(_, material, _, _)| material)
+    }
+
+    /// Asks for a preview of `material`, unless that material and spec are already traced or in
+    /// flight; `force` traces one frame even when nothing changed (the toolbar's Render once).
     pub(crate) fn request(
         &mut self,
         ctx: &egui::Context,
         render_state: Option<&egui_wgpu::RenderState>,
         material: Option<&Material>,
         catalog: Option<&Arc<Catalog>>,
-        view: ui::material_window::PreviewView,
+        spec: &PreviewSpec,
+        force: bool,
     ) {
         let Some(material) = material else {
             return;
@@ -92,7 +163,9 @@ impl Preview {
         if self.job.is_some() {
             return;
         }
-        if self.shown.as_ref().is_some_and(|(_, shown, shown_view, _)| shown == material && *shown_view == view) {
+        if !force
+            && self.shown.as_ref().is_some_and(|(_, shown, shown_spec, _)| shown == material && shown_spec == spec)
+        {
             return;
         }
         let token = self.next_token;
@@ -102,14 +175,16 @@ impl Preview {
         let held = material.clone();
         let tracing = material.clone();
         let catalog = catalog.cloned();
+        let spec = spec.clone();
+        let tracing_spec = spec.clone();
         let repaint = ctx.clone();
         let spawned = std::thread::Builder::new().name("z3l-material-preview".to_owned()).spawn(move || {
-            let result = render(&device, &queue, &tracing, catalog.as_deref(), view);
+            let result = render(&device, &queue, &tracing, catalog.as_deref(), &tracing_spec);
             repaint.request_repaint();
             result
         });
         match spawned {
-            Ok(thread) => self.job = Some((token, held, view, thread)),
+            Ok(thread) => self.job = Some((token, held, spec, thread)),
             Err(error) => log::warn!("the material preview thread could not be started: {error}"),
         }
     }
@@ -151,34 +226,27 @@ pub(crate) fn thumbnail(image: &egui::ColorImage, side: usize) -> egui::ColorIma
     egui::ColorImage::from_rgba_unmultiplied([side, side], &rgba)
 }
 
-/// One preview trace: the draft, the catalog its pictures resolve through, the camera view and the
-/// output size and samples.
+/// One preview trace: the draft, the catalog its pictures resolve through and the view state it
+/// draws (the spec).
 pub(crate) struct PreviewTrace<'a> {
     pub(crate) material: &'a Material,
     pub(crate) catalog: Option<&'a Catalog>,
-    pub(crate) view: ui::material_window::PreviewView,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) samples: u32,
+    pub(crate) spec: PreviewSpec,
 }
 
-/// Traces one preview picture of `material` on the device, from `view`.
+/// Traces one preview picture of `material` on the device, from `spec`.
 fn render(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     material: &Material,
     catalog: Option<&Catalog>,
-    view: ui::material_window::PreviewView,
+    spec: &PreviewSpec,
 ) -> Result<egui::ColorImage, String> {
-    render_with_view(
-        device,
-        queue,
-        PreviewTrace { material, catalog, view, width: WIDTH, height: HEIGHT, samples: SAMPLES },
-    )
+    render_with_view(device, queue, PreviewTrace { material, catalog, spec: spec.clone() })
 }
 
-/// The same trace at an explicit size and sample count, so a test needs a tiny picture, and so
-/// `z3l materials preview` draws the same scene the window draws (U194).
+/// The same trace at an explicit size and sample count, on the flat board in the dark studio, so a
+/// test needs a tiny picture, and so `z3l materials preview` draws the same scene the window draws.
 pub(crate) fn render_with(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -188,11 +256,8 @@ pub(crate) fn render_with(
     height: u32,
     samples: u32,
 ) -> Result<egui::ColorImage, String> {
-    render_with_view(
-        device,
-        queue,
-        PreviewTrace { material, catalog, view: ui::material_window::PreviewView::default(), width, height, samples },
-    )
+    let spec = PreviewSpec::at_resolution(1024).with_size(width, height, samples);
+    render_with_spec(device, queue, PreviewTrace { material, catalog, spec })
 }
 
 /// The same trace from an explicit camera view, which the material window's orbit and zoom move.
@@ -201,11 +266,22 @@ pub(crate) fn render_with_view(
     queue: &wgpu::Queue,
     trace: PreviewTrace<'_>,
 ) -> Result<egui::ColorImage, String> {
-    let frame = scene_of(trace.material, trace.catalog)?;
-    let camera = preview_camera(trace.view)?;
-    let request = Request::new(trace.width, trace.height, trace.samples).map_err(|error| error.to_string())?;
+    render_with_spec(device, queue, trace)
+}
+
+/// One preview trace: the selected shape in the selected studio, traced with the same final
+/// renderer the picture uses (U203, ADR 0322).
+pub(crate) fn render_with_spec(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    trace: PreviewTrace<'_>,
+) -> Result<egui::ColorImage, String> {
+    let spec = &trace.spec;
+    let frame = scene_of(trace.material, trace.catalog, spec)?;
+    let camera = preview_camera(spec.view)?;
+    let request = Request::new(spec.width, spec.height, spec.samples).map_err(|error| error.to_string())?;
     let settings = RenderSettings::default_for(request)
-        .and_then(|settings| settings.with_environment(0.22))
+        .and_then(|settings| settings.with_environment(environment_level(spec.environment)))
         .map_err(|error| error.to_string())?;
     let mut tracer = Tracer::new(device).map_err(|error| error.to_string())?;
     let progress = Progress::new(request.samples());
@@ -221,11 +297,21 @@ pub(crate) fn render_with_view(
     )
     .map_err(|error| error.to_string())?;
     let rgba = image.to_rgba8(settings.exposure());
-    Ok(egui::ColorImage::from_rgba_unmultiplied([trace.width as usize, trace.height as usize], &rgba))
+    Ok(egui::ColorImage::from_rgba_unmultiplied([spec.width as usize, spec.height as usize], &rgba))
 }
 
-/// The little scene a preview draws: a material plane behind a sphere and a cube on a grey floor.
-fn scene_of(material: &Material, catalog: Option<&Catalog>) -> Result<SceneFrame, String> {
+/// The studio's uniform radiance: a dark studio, a low-lit room, a bright product studio (U203).
+fn environment_level(environment: ui::material_window::PreviewEnvironment) -> f32 {
+    match environment {
+        ui::material_window::PreviewEnvironment::Dark => 0.16,
+        ui::material_window::PreviewEnvironment::Room => 0.06,
+        ui::material_window::PreviewEnvironment::Light => 0.9,
+    }
+}
+
+/// The preview scene: the one shape the window selected wearing the draft material, in the
+/// environment it selected (U203, ADR 0322).
+fn scene_of(material: &Material, catalog: Option<&Catalog>, spec: &PreviewSpec) -> Result<SceneFrame, String> {
     let base = material.base();
     let coat = material.coat().map_or(scene::Coat::NONE, |coat| {
         scene::Coat::glossed(coat.weight(), coat.gloss(), coat.ior()).tinted(coat.tint())
@@ -314,46 +400,206 @@ fn scene_of(material: &Material, catalog: Option<&Catalog>) -> Result<SceneFrame
     });
 
     let mut frame = SceneFrame::default();
-    frame.lighting.key_direction = DVec3::new(0.35, -0.65, 0.7).try_normalize().unwrap_or(DVec3::Z);
-    frame.lighting.key_color = [1.05, 1.05, 1.05];
     frame.lighting.points.clear();
-
-    // The floor: neutral and matte, so it belongs to the studio and not to the material.
-    let floor = Drawable::new(id(1)?, plane(2600.0, 2600.0), DMat4::IDENTITY, [0.16, 0.17, 0.18, 1.0]);
-    frame.push(floor);
-
-    // The material plane, the sphere and the cube all wear the draft.
-    let plane_transform = DMat4::from_rotation_translation(
-        DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2),
-        DVec3::new(0.0, 360.0, 360.0),
-    );
-    let shapes = [
-        (id(2)?, plane(900.0, 700.0), plane_transform),
-        (id(3)?, sphere(180.0, 48, 24), DMat4::from_translation(DVec3::new(-250.0, -10.0, 180.0))),
-        (
-            id(4)?,
+    studio(&mut frame, spec.environment)?;
+    // One shape at a time: the flat board, the sphere, the cube or a model (U203).
+    let (mesh, transform) = match spec.shape {
+        ui::material_window::PreviewShape::Flat => {
+            let stand = DMat4::from_rotation_translation(
+                DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2),
+                DVec3::new(0.0, 0.0, 350.0),
+            );
+            (plane(900.0, 700.0), stand)
+        }
+        ui::material_window::PreviewShape::Sphere => {
+            (sphere(180.0, 48, 24), DMat4::from_translation(DVec3::new(0.0, 0.0, 180.0)))
+        }
+        ui::material_window::PreviewShape::Cube => (
             box_mesh(290.0),
-            DMat4::from_rotation_translation(DQuat::from_rotation_z(0.42), DVec3::new(260.0, -20.0, 150.0)),
+            DMat4::from_rotation_translation(DQuat::from_rotation_z(0.42), DVec3::new(0.0, 0.0, 145.0)),
         ),
-    ];
-    for (id, mesh, transform) in shapes {
-        let mut drawable =
-            Drawable::new(id, mesh, transform, [colour[0], colour[1], colour[2], 1.0]).with_surface(surface);
-        if let Some(decor) = decor.as_ref() {
-            drawable = drawable.with_decor(decor.clone());
-        }
-        if let Some(normal) = normal.as_ref() {
-            drawable = drawable.with_normal_map(normal.clone());
-        }
-        if let Some(mask) = mask.as_ref() {
-            drawable = drawable.with_emission_mask(mask.clone());
-        }
-        if let Some(emboss) = emboss.as_ref() {
-            drawable = drawable.with_emboss(emboss.clone());
-        }
-        frame.push(drawable);
+        ui::material_window::PreviewShape::Model => preview_model(&spec.model)?,
+    };
+    let mut drawable =
+        Drawable::new(id(2)?, mesh, transform, [colour[0], colour[1], colour[2], 1.0]).with_surface(surface);
+    if let Some(decor) = decor.as_ref() {
+        drawable = drawable.with_decor(decor.clone());
     }
+    if let Some(normal) = normal.as_ref() {
+        drawable = drawable.with_normal_map(normal.clone());
+    }
+    if let Some(mask) = mask.as_ref() {
+        drawable = drawable.with_emission_mask(mask.clone());
+    }
+    if let Some(emboss) = emboss.as_ref() {
+        drawable = drawable.with_emboss(emboss.clone());
+    }
+    frame.push(drawable);
     Ok(frame)
+}
+
+/// The studio the shape stands in (U203): a dark studio, a studio room with a wall, a floor and two
+/// softboxes, or a bright light studio. The geometry and the frame lights are the studio's; its
+/// uniform background radiance is the render setting `environment_level` picks.
+fn studio(frame: &mut SceneFrame, environment: ui::material_window::PreviewEnvironment) -> Result<(), String> {
+    use ui::material_window::PreviewEnvironment;
+    frame.lighting.areas.clear();
+    match environment {
+        PreviewEnvironment::Dark => {
+            frame.lighting.key_direction = DVec3::new(0.35, -0.65, 0.7).try_normalize().unwrap_or(DVec3::Z);
+            frame.lighting.key_color = [1.05, 1.05, 1.05];
+            frame.push(Drawable::new(id(1)?, plane(2600.0, 2600.0), DMat4::IDENTITY, [0.16, 0.17, 0.18, 1.0]));
+        }
+        PreviewEnvironment::Room => {
+            // A room: a mid-grey floor, a back wall and two rectangular softboxes as lights (L2).
+            frame.lighting.key_direction = DVec3::new(0.2, -0.6, 0.75).try_normalize().unwrap_or(DVec3::Z);
+            frame.lighting.key_color = [0.22, 0.22, 0.23];
+            frame.push(Drawable::new(id(1)?, plane(2600.0, 2600.0), DMat4::IDENTITY, [0.34, 0.34, 0.35, 1.0]));
+            let wall = DMat4::from_rotation_translation(
+                DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2),
+                DVec3::new(0.0, 1150.0, 700.0),
+            );
+            frame.push(Drawable::new(id(5)?, plane(2600.0, 1400.0), wall, [0.52, 0.52, 0.54, 1.0]));
+            // Overhead softbox, facing down: its normal is height × width.
+            frame.lighting.areas.push(scene::AreaLight {
+                origin: DVec3::new(0.0, -350.0, 1250.0),
+                half_width: DVec3::new(700.0, 0.0, 0.0),
+                half_height: DVec3::new(0.0, 480.0, 0.0),
+                color: [1.0, 0.98, 0.95],
+                power: 1500.0,
+            });
+            // A side softbox filling the shadow side.
+            frame.lighting.areas.push(scene::AreaLight {
+                origin: DVec3::new(950.0, 0.0, 700.0),
+                half_width: DVec3::new(0.0, 600.0, 0.0),
+                half_height: DVec3::new(0.0, 0.0, 520.0),
+                color: [0.9, 0.94, 1.0],
+                power: 650.0,
+            });
+        }
+        PreviewEnvironment::Light => {
+            frame.lighting.key_direction = DVec3::new(0.3, -0.5, 0.8).try_normalize().unwrap_or(DVec3::Z);
+            frame.lighting.key_color = [1.45, 1.45, 1.45];
+            frame.push(Drawable::new(id(1)?, plane(2600.0, 2600.0), DMat4::IDENTITY, [0.74, 0.74, 0.76, 1.0]));
+            let wall = DMat4::from_rotation_translation(
+                DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2),
+                DVec3::new(0.0, 1150.0, 700.0),
+            );
+            frame.push(Drawable::new(id(5)?, plane(2600.0, 1400.0), wall, [0.9, 0.9, 0.91, 1.0]));
+        }
+    }
+    Ok(())
+}
+
+/// The mesh and placement of the selected preview model (U203): a built-in model embedded in the
+/// binary from `assets/preview/`, or the model file the person chose, read with the import
+/// reader and fitted into the preview box. A missing or unreadable file is a readable refusal.
+fn preview_model(model: &ui::material_window::PreviewModel) -> Result<(Arc<MeshData>, DMat4), String> {
+    use ui::material_window::PreviewModel;
+    let (bytes, label): (std::borrow::Cow<'static, [u8]>, String) = match model {
+        PreviewModel::Handle => (
+            std::borrow::Cow::Borrowed(include_bytes!("../../assets/preview/handle.stl").as_slice()),
+            "handle".to_owned(),
+        ),
+        PreviewModel::Support => (
+            std::borrow::Cow::Borrowed(include_bytes!("../../assets/preview/support.stl").as_slice()),
+            "support".to_owned(),
+        ),
+        PreviewModel::Carving => (
+            std::borrow::Cow::Borrowed(include_bytes!("../../assets/preview/carving.stl").as_slice()),
+            "carving".to_owned(),
+        ),
+        PreviewModel::User(path) => {
+            let bytes = std::fs::read(path).map_err(|error| {
+                text::Message::MaterialPreviewModelMissing.with(text::Lang::En, [display_path(path), error.to_string()])
+            })?;
+            (std::borrow::Cow::Owned(bytes), display_path(path))
+        }
+    };
+    let imported = import::read(&bytes).map_err(|error| {
+        text::Message::MaterialPreviewModelMissing.with(text::Lang::En, [label.clone(), error.to_string()])
+    })?;
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+    for part in imported.meshes() {
+        let mesh = part.mesh();
+        let base = u32::try_from(positions.len()).map_err(|_| "the preview model has too many vertices".to_owned())?;
+        for position in mesh.positions() {
+            positions.push([
+                (position[0].millimetres_f64() / 1000.0) as f32,
+                (position[1].millimetres_f64() / 1000.0) as f32,
+                (position[2].millimetres_f64() / 1000.0) as f32,
+            ]);
+        }
+        for face in mesh.faces() {
+            if face.len() < 3 {
+                continue;
+            }
+            for corner in 1..face.len() - 1 {
+                indices.extend_from_slice(&[
+                    base.saturating_add(face[0]),
+                    base.saturating_add(face[corner]),
+                    base.saturating_add(face[corner + 1]),
+                ]);
+            }
+        }
+    }
+    if positions.is_empty() || indices.len() < 3 {
+        return Err(
+            text::Message::MaterialPreviewModelMissing.with(text::Lang::En, [label, "it holds no triangle".to_owned()])
+        );
+    }
+    // Fit the model into the preview box: its longest side is 380 mm, centred on the floor.
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    for p in &positions {
+        for axis in 0..3 {
+            min[axis] = min[axis].min(p[axis]);
+            max[axis] = max[axis].max(p[axis]);
+        }
+    }
+    let extent = (0..3).map(|axis| max[axis] - min[axis]).fold(0.0f32, f32::max).max(1.0e-3);
+    let scale = 380.0 / extent;
+    let centre = [(min[0] + max[0]) * 0.5, (min[1] + max[1]) * 0.5, min[2]];
+    for p in positions.iter_mut() {
+        *p = [(p[0] - centre[0]) * scale, (p[1] - centre[1]) * scale, (p[2] - centre[2]) * scale];
+    }
+    // Flat normals per vertex from the faces they belong to.
+    let mut normals = vec![[0.0f32; 3]; positions.len()];
+    for triangle in indices.as_chunks::<3>().0 {
+        let (a, b, c) = (triangle[0] as usize, triangle[1] as usize, triangle[2] as usize);
+        let (Some(&pa), Some(&pb), Some(&pc)) = (positions.get(a), positions.get(b), positions.get(c)) else {
+            continue;
+        };
+        let u = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+        let v = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
+        let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+        for corner in [a, b, c] {
+            if let Some(slot) = normals.get_mut(corner) {
+                slot[0] += n[0];
+                slot[1] += n[1];
+                slot[2] += n[2];
+            }
+        }
+    }
+    for (normal, position) in normals.iter_mut().zip(positions.iter()) {
+        let length = (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
+        if length > 1.0e-9 {
+            normal[0] /= length;
+            normal[1] /= length;
+            normal[2] /= length;
+        } else {
+            let _ = position;
+            *normal = [0.0, 0.0, 1.0];
+        }
+    }
+    let mesh = Arc::new(MeshData { positions, normals, indices });
+    Ok((mesh, DMat4::IDENTITY))
+}
+
+/// A path as a sentence shows it.
+fn display_path(path: &std::path::Path) -> String {
+    path.display().to_string()
 }
 
 /// The preview camera: a three-quarter view that sees the floor, the sphere and two cube faces,
@@ -505,7 +751,8 @@ mod tests {
         testkit::write_png(&store.textures().join("oak.png"), 1, 1, &[200, 150, 100, 255]).expect("a picture");
         let catalog = materials::Catalog::open(Some(&store)).expect("the catalog opens");
 
-        let frame = scene_of(&material, Some(&catalog)).expect("the preview scene builds");
+        let frame =
+            scene_of(&material, Some(&catalog), &PreviewSpec::at_resolution(1024)).expect("the preview scene builds");
         let decor = frame.drawables().iter().find_map(|drawable| drawable.decor.as_ref()).expect("a faced shape");
         assert_eq!(decor.fibre(), scene::FibreAxis::Height);
         assert_eq!(decor.direction(), Some(scene::DecorDirection::AlongWidth));
@@ -546,11 +793,11 @@ mod tests {
             .expect("a near fade")
             .with_two_sided(true);
         let material = Material::light(MaterialId::new(1).expect("an id"), "Lamp", light.clone()).expect("a record");
-        let frame = scene_of(&material, None).expect("the preview scene builds");
+        let frame = scene_of(&material, None, &PreviewSpec::at_resolution(1024)).expect("the preview scene builds");
         let paint = crate::scene_build::paint_of_light(&light);
         let shapes: Vec<&Drawable> =
             frame.drawables().iter().filter(|drawable| drawable.surface.emission_strength > 0.0).collect();
-        assert_eq!(shapes.len(), 3, "the plane, the sphere and the cube wear the Light");
+        assert_eq!(shapes.len(), 1, "the flat board shape wears the Light");
         for drawable in shapes {
             assert_eq!(drawable.color, [0.0, 0.0, 0.0, 1.0], "the Light emits and does not shade: black albedo");
             assert_eq!(drawable.surface, paint.surface, "the preview reads the render's own mapping of a Light");
@@ -617,8 +864,92 @@ mod tests {
     fn a_decor_with_its_own_tile_size_reaches_the_preview_scene() {
         let base = Base::matte([0.7, 0.5, 0.3]).expect("a board");
         let material = Material::of_base(MaterialId::new(1).expect("an id"), "Plain", base).expect("a record");
-        let frame = scene_of(&material, None).expect("the preview scene builds");
-        assert_eq!(frame.drawables().len(), 4, "floor, plane, sphere and cube");
-        assert!(frame.drawables().iter().any(|drawable| drawable.mesh.triangle_count() > 100));
+        let frame = scene_of(&material, None, &PreviewSpec::at_resolution(1024)).expect("the preview scene builds");
+        assert_eq!(frame.drawables().len(), 2, "the flat board and the studio floor");
+        let board =
+            frame.drawables().iter().find(|drawable| drawable.id == id(2).expect("the shape")).expect("the shape");
+        assert!(board.mesh.triangle_count() >= 2, "the selected shape is the flat board");
+        assert!(frame.drawables().iter().any(|drawable| drawable.surface.roughness == 1.0));
+    }
+
+    #[test]
+    fn each_shape_and_environment_produces_a_visibly_different_preview() {
+        // U203: the preview draws one selected shape at a time — flat board, cube, sphere or a model
+        // — in one of three studios, and every combination traces a visibly different picture.
+        let Ok(state) = crate::preview::render_state() else {
+            println!("this machine has no GPU adapter, so a preview variant cannot be traced here");
+            return;
+        };
+        use ui::material_window::{PreviewEnvironment, PreviewModel, PreviewShape};
+        let base = Base::matte([0.6, 0.42, 0.25]).expect("a board");
+        let material = Material::of_base(MaterialId::new(1).expect("an id"), "Oak", base).expect("a record");
+        let trace = |shape: PreviewShape, environment: PreviewEnvironment, model: PreviewModel| -> Vec<u8> {
+            let mut spec = PreviewSpec::at_resolution(1024).with_size(64, 44, 3);
+            spec.shape = shape;
+            spec.environment = environment;
+            spec.model = model;
+            let image = render_with_spec(
+                &state.device,
+                &state.queue,
+                PreviewTrace { material: &material, catalog: None, spec },
+            )
+            .expect("the preview traces");
+            image.pixels.iter().flat_map(|pixel| [pixel.r(), pixel.g(), pixel.b()]).collect()
+        };
+        let peak = |a: &[u8], b: &[u8]| -> i32 {
+            a.iter().zip(b.iter()).map(|(x, y)| (*x as i32 - *y as i32).abs()).max().unwrap_or(0)
+        };
+        let studio = PreviewEnvironment::Dark;
+        let flat = trace(PreviewShape::Flat, studio, PreviewModel::Handle);
+        let cube = trace(PreviewShape::Cube, studio, PreviewModel::Handle);
+        let sphere = trace(PreviewShape::Sphere, studio, PreviewModel::Handle);
+        assert!(peak(&flat, &cube) >= 24, "the cube differs from the flat board: {}", peak(&flat, &cube));
+        assert!(peak(&flat, &sphere) >= 24, "the sphere differs from the flat board: {}", peak(&flat, &sphere));
+        assert!(peak(&cube, &sphere) >= 24, "the cube differs from the sphere: {}", peak(&cube, &sphere));
+        for model in [PreviewModel::Handle, PreviewModel::Support, PreviewModel::Carving] {
+            let shaped = trace(PreviewShape::Model, studio, model.clone());
+            assert!(
+                peak(&flat, &shaped) >= 24,
+                "the model {model:?} differs from the flat board: {}",
+                peak(&flat, &shaped)
+            );
+            let other = if model == PreviewModel::Handle { PreviewModel::Carving } else { PreviewModel::Handle };
+            assert!(
+                peak(&shaped, &trace(PreviewShape::Model, studio, other)) >= 8,
+                "the models differ from one another"
+            );
+        }
+        let room = trace(PreviewShape::Cube, PreviewEnvironment::Room, PreviewModel::Handle);
+        let light = trace(PreviewShape::Cube, PreviewEnvironment::Light, PreviewModel::Handle);
+        assert!(peak(&cube, &room) >= 24, "the studio room differs from the dark studio: {}", peak(&cube, &room));
+        assert!(peak(&cube, &light) >= 24, "the light studio differs from the dark studio: {}", peak(&cube, &light));
+        assert!(peak(&room, &light) >= 24, "the room and the light studio differ: {}", peak(&room, &light));
+    }
+
+    #[test]
+    fn a_user_preview_model_is_read_and_a_missing_file_is_a_readable_refusal() {
+        use ui::material_window::PreviewModel;
+        // A built-in model fits the preview box from `assets/preview/`.
+        let (mesh, _) = preview_model(&PreviewModel::Handle).expect("the built-in handle reads");
+        assert!(mesh.triangle_count() > 10, "the handle is an ordinary mesh");
+        let bounds = mesh.local_bounds().expect("the fitted model has bounds");
+        assert!(
+            (bounds.max().z - bounds.min().z) <= 381.0 && (bounds.max().z - bounds.min().z) > 100.0,
+            "fitted to the box"
+        );
+        // A user model is read from its path; a missing file is a sentence naming the path.
+        let dir = testkit::scratch_dir("material-preview-user-model");
+        let path = dir.join("support.stl");
+        std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/preview/support.stl"), &path)
+            .expect("the built-in file copies as a user model");
+        let (user, _) = preview_model(&PreviewModel::User(path.clone())).expect("a user model reads");
+        assert!(user.triangle_count() > 10, "the user model's triangles arrive");
+        let missing = dir.join("no-such-model.stl");
+        let refusal = preview_model(&PreviewModel::User(missing.clone())).expect_err("a missing model is refused");
+        assert!(refusal.contains("no-such-model.stl"), "the refusal names the file: {refusal}");
+        let junk = dir.join("junk.stl");
+        std::fs::write(&junk, b"not a model").expect("a junk file");
+        let refusal = preview_model(&PreviewModel::User(junk)).expect_err("a junk file is refused");
+        assert!(refusal.contains("junk.stl"), "a bad model is refused by path: {refusal}");
     }
 }

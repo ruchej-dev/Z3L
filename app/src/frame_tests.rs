@@ -11160,6 +11160,150 @@ fn a_texture_is_renamed_from_the_textures_tab_and_records_follow() {
 }
 
 #[test]
+fn the_emboss_card_turns_relief_on_in_the_draft_and_never_writes_by_itself() {
+    // U201: the Surface inspector's Emboss card edits the draft (preset, depth, tile, angle, seed,
+    // roughness, contrast, custom settings); nothing is written until Save.
+    let mut harness = Harness::new("frame-material-emboss-card");
+    let _store = library_with_nested_folder(&mut harness);
+    let revision = harness.revision();
+    harness.app.material_window.open();
+    harness.settle();
+    collapse_standard_library(&mut harness);
+    harness.click(material_point(&harness, "Oak"), egui::PointerButton::Primary);
+    harness.settle();
+    // The Emboss card sits under the base, decor, relief and coat cards: scroll the field column
+    // to its end (the scroll is bounded and the pointer stays over the fields).
+    let over_fields = material_point(&harness, Message::MaterialDecor.text(Lang::En));
+    for _ in 0..8 {
+        harness.run(vec![egui::Event::PointerMoved(over_fields), wheel(-600.0)]);
+        harness.settle();
+    }
+    assert!(harness.drew(Message::MaterialEmboss.text(Lang::En)), "the Emboss card is drawn: {:?}", harness.drawn);
+    assert!(!harness.drew(Message::MaterialEmbossPattern.text(Lang::En)), "the emboss is off at first");
+    harness.click(material_point(&harness, Message::MaterialEmboss.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    let draft = harness.app.material_window.draft().expect("the draft is valid");
+    let emboss = draft.emboss().expect("turning the checkbox on gives the record an emboss");
+    assert_eq!(emboss.kind().preset(), Some(materials::EmbossPreset::St10), "it starts from a built-in preset");
+    assert!(harness.drew(Message::MaterialEmbossPattern.text(Lang::En)), "the pattern row appears");
+    assert!(harness.drew("ST10"), "the preset is named: {:?}", harness.drawn);
+    assert_eq!(harness.revision(), revision, "the emboss card edits the draft and moves no document");
+}
+
+#[test]
+fn the_preview_swatch_controls_are_view_state_and_move_no_document() {
+    // U203: Live/Paused, Render once and the preview resolution are the window's own view state;
+    // clicking them traces or defers the swatch and leaves the document's revision alone.
+    let mut harness = Harness::new("frame-material-preview-controls");
+    let _store = library_with_nested_folder(&mut harness);
+    let revision = harness.revision();
+    harness.app.material_window.open();
+    harness.settle();
+    collapse_standard_library(&mut harness);
+    harness.click(material_point(&harness, "Oak"), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.drew(Message::MaterialPreviewLive.text(Lang::En)), "the preview starts live: {:?}", harness.drawn);
+    harness.click(material_point(&harness, Message::MaterialPreviewLive.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(!harness.app.material_window.preview_live(), "Live pauses the preview");
+    assert!(
+        harness.drew(Message::MaterialPreviewPaused.text(Lang::En)),
+        "the button names the paused state: {:?}",
+        harness.drawn
+    );
+    harness.click(
+        material_point(&harness, Message::MaterialPreviewRenderOnce.text(Lang::En)),
+        egui::PointerButton::Primary,
+    );
+    harness.settle();
+    assert!(harness.drew("1024 px"), "the resolution row shows the current size: {:?}", harness.drawn);
+    harness.click(material_point(&harness, "1024 px"), egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(harness.app.material_window.preview_resolution(), 2048, "the resolution cycles to the next size");
+    assert!(harness.drew("2048 px"), "and the button shows it");
+    assert_eq!(harness.revision(), revision, "no preview control moves the document");
+}
+
+#[test]
+fn a_texture_is_created_duplicated_moved_replaced_and_deleted_from_the_textures_tab() {
+    // U202: the Textures tab is an asset list over the library's `textures/` folder: a texture is
+    // created (imported), duplicated, moved between folders, replaced in place and deleted while
+    // unreferenced, with the records that name a moved file following it.
+    let mut harness = Harness::new("frame-materials-texture-ops");
+    let store = library_with_nested_folder(&mut harness);
+    let revision = harness.revision();
+    harness.app.material_window.open();
+    harness.settle();
+    harness.click(material_point(&harness, Message::MaterialsTabTextures.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.drew("oak.png"), "the workspace texture is listed: {:?}", harness.drawn);
+    harness.click(material_point(&harness, "oak.png"), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.drew(Message::MaterialsTextureReplace.text(Lang::En)), "the details draw the actions");
+
+    // Create: an imported picture is listed as a new asset the moment the store copies it.
+    let scan = testkit::scratch_dir("frame-materials-texture-ops-scan").join("stripes.png");
+    write_scan(&scan, [9, 8, 7, 255]);
+    harness.app.pick_texture = true;
+    harness.app.take_material_picture(scan);
+    harness.settle();
+    assert!(store.textures().join("stripes.png").is_file(), "the imported picture lands in textures/");
+    assert_eq!(harness.app.material_window.texture_selected(), Some("textures/stripes.png"), "and is selected");
+
+    // Duplicate: a copy under a fresh name in the same folder, selected next.
+    harness.click(
+        material_point(&harness, Message::MaterialsTextureDuplicate.text(Lang::En)),
+        egui::PointerButton::Primary,
+    );
+    harness.settle();
+    assert!(store.textures().join("stripes-copy.png").is_file(), "the copy is written");
+    assert_eq!(harness.app.material_window.texture_selected(), Some("textures/stripes-copy.png"));
+
+    // Move between folders: the inline rename row takes a `folder/name.png` path under textures/.
+    harness
+        .click(material_point(&harness, Message::MaterialsTextureRename.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    replace_focused_text(&mut harness, "stripes-copy.png".chars().count(), "wallpaper/stripes-copy");
+    harness
+        .click(material_point(&harness, Message::MaterialsRenameConfirm.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(store.textures().join("wallpaper/stripes-copy.png").is_file(), "the file moved into the new folder");
+    assert!(!store.textures().join("stripes-copy.png").exists(), "and left its old one");
+    assert_eq!(harness.app.material_window.texture_selected(), Some("textures/wallpaper/stripes-copy.png"));
+
+    // Replace: the same path keeps its links and the bytes change, with the old picture kept.
+    let newer = testkit::scratch_dir("frame-materials-texture-ops-newer").join("newer.png");
+    write_scan(&newer, [200, 150, 100, 255]);
+    harness.app.pick_texture_replace = Some("textures/wallpaper/stripes-copy.png".to_owned());
+    harness.app.take_material_picture(newer.clone());
+    harness.settle();
+    assert_eq!(
+        std::fs::read(store.textures().join("wallpaper/stripes-copy.png")).expect("the replaced picture"),
+        std::fs::read(&newer).expect("the source"),
+        "the picture's bytes are replaced in place"
+    );
+    assert!(
+        store.textures().join("wallpaper/stripes-copy.png.bak").is_file(),
+        "the old picture is kept as a backup beside the file"
+    );
+
+    // Delete: the unreferenced copy is removed from the listing and its bytes kept as a backup.
+    harness
+        .click(material_point(&harness, Message::MaterialsTextureDelete.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(harness.app.material_window.texture_selected(), None, "the deleted texture leaves the selection");
+    assert!(!store.textures().join("wallpaper/stripes-copy.png").exists(), "the file is gone from the listing");
+    assert!(
+        store.textures().join("wallpaper/stripes-copy.png.2.bak").is_file(),
+        "the deleted bytes are kept as a backup: {:?}",
+        std::fs::read_dir(store.textures().join("wallpaper"))
+            .ok()
+            .map(|entries| entries.flatten().map(|e| e.file_name()).collect::<Vec<_>>())
+    );
+    assert_eq!(harness.revision(), revision, "no texture operation moves the document");
+}
+
+#[test]
 fn the_material_window_keeps_the_size_it_opens_at() {
     // X164, the owner's report: the material window widened by itself on every mouse move until it
     // filled the screen. A resizable egui window follows its content (`desired_size.max(last_content_size)`),

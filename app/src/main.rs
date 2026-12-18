@@ -407,6 +407,12 @@ struct App {
     material_use_key: Vec<(u64, u64)>,
     /// The decor picture of the record the window edits, decoded once per record and path.
     material_preview: Option<(materials::MaterialId, String, egui::ColorImage)>,
+    /// The selected texture asset's decoded picture, with the token the window caches it under (U202).
+    texture_preview: Option<(String, egui::ColorImage)>,
+    /// A number bumped whenever `texture_preview` is decoded, so the window re-uploads it once.
+    texture_preview_token: u64,
+    /// The texture a replace-file picker in flight is replacing, when one is open (U202).
+    pick_texture_replace: Option<String>,
     /// The small decor pictures the material list chips draw, decoded once per record and path.
     material_thumbnails: HashMap<(u32, String), egui::ColorImage>,
     /// The 3D preview worker and its newest picture.
@@ -414,6 +420,8 @@ struct App {
     /// Whether the picture picker in flight is asking for a normal map rather than a decor.
     pick_normal: bool,
     pick_texture: bool,
+    /// Whether the picture picker in flight is asking for a Light's emission mask (U201).
+    pick_mask: bool,
 }
 
 impl App {
@@ -626,10 +634,14 @@ impl App {
             material_use: ui::material_window::Use::default(),
             material_use_key: Vec::new(),
             material_preview: None,
+            texture_preview: None,
+            texture_preview_token: 0,
+            pick_texture_replace: None,
             material_thumbnails: HashMap::new(),
             material_preview_3d: material_preview::Preview::new(),
             pick_normal: false,
             pick_texture: false,
+            pick_mask: false,
         })
     }
 
@@ -678,12 +690,24 @@ impl App {
         if !self.material_window.is_open() {
             return;
         }
-        self.material_preview_3d.poll();
+        let repainted = self.material_preview_3d.poll();
+        if let Some(refusal) = self.material_preview_3d.take_error() {
+            self.material_window.refused(refusal);
+        }
+        let _ = repainted;
         let library = self.tabs.active().session.materials_shared();
         self.refresh_material_use(&library);
         self.refresh_material_thumbnails(&library);
         self.refresh_material_preview(&library);
+        self.refresh_texture_preview(&library);
         let render = self.material_preview_3d.shown();
+        let selected_texture = self.material_window.texture_selected().map(str::to_owned);
+        let texture = match (selected_texture.as_deref(), self.texture_preview.as_ref()) {
+            (Some(path), Some((held, image))) if path == held => {
+                Some(ui::material_window::TexturePreview { path, token: self.texture_preview_token, image })
+            }
+            _ => None,
+        };
         let preview = match (self.material_preview.as_ref(), render) {
             (Some((material, picture, image)), render) => Some(ui::material_window::Preview {
                 material: *material,
@@ -699,14 +723,24 @@ impl App {
             }),
             (None, None) => None,
         };
-        let act =
-            ui::material_window::show(ctx, &mut self.material_window, library.as_ref(), &self.material_use, preview);
+        let act = ui::material_window::show(
+            ctx,
+            &mut self.material_window,
+            library.as_ref(),
+            &self.material_use,
+            preview,
+            texture,
+        );
         match act {
             Some(ui::material_window::Act::Set(material)) => self.file_material(*material),
             Some(ui::material_window::Act::Remove(material)) => self.remove_material(material),
             Some(ui::material_window::Act::Pick(_)) => self.ask_for_picture(ctx, false),
             Some(ui::material_window::Act::PickNormal(_)) => self.ask_for_picture(ctx, true),
+            Some(ui::material_window::Act::PickMask(_)) => self.ask_for_mask(ctx),
             Some(ui::material_window::Act::ImportTexture) => self.ask_for_texture(ctx),
+            Some(ui::material_window::Act::ReplaceTexture { path }) => self.ask_for_texture_replace(ctx, &path),
+            Some(ui::material_window::Act::DuplicateTexture { path }) => self.duplicate_material_texture(&path),
+            Some(ui::material_window::Act::DeleteTexture { path }) => self.delete_material_texture(&path),
             Some(ui::material_window::Act::CreateFolder { parent, name }) => {
                 self.create_material_folder(&parent, &name);
             }
@@ -739,40 +773,63 @@ impl App {
             Some(ui::material_window::Act::SaveLibraryAs) => self.ask_save_material_package(ctx),
             Some(ui::material_window::Act::ExportArchive) => self.ask_export_material_archive(ctx),
             Some(ui::material_window::Act::ImportArchive) => self.ask_import_material_archive(ctx),
+            Some(ui::material_window::Act::PickPreviewModel) => self.ask_for_preview_model(ctx),
             None => {}
         }
+        // The preview's view state: shape, environment, model, resolution, live/pause, render once
+        // and pin. The pinned preview keeps the material it showed while another is chosen (U203).
         let draft = self.material_window.draft();
-        self.material_preview_3d.request(
-            ctx,
-            self.render_state.as_ref(),
-            draft.as_ref(),
-            Some(&library),
-            self.material_window.preview_view(),
-        );
+        let pinned = self.material_window.preview_pinned();
+        let shown_material = if pinned { self.material_preview_3d.shown_material().cloned() } else { None };
+        let material = shown_material.as_ref().or(draft.as_ref());
+        let render_once = self.material_window.take_render_once();
+        let live = self.material_window.preview_live();
+        if live || render_once {
+            let mut spec = material_preview::PreviewSpec::at_resolution(self.material_window.preview_resolution());
+            spec.view = self.material_window.preview_view();
+            spec.shape = self.material_window.preview_shape();
+            spec.environment = self.material_window.preview_environment();
+            spec.model = self.material_window.preview_model().clone();
+            self.material_preview_3d.request(
+                ctx,
+                self.render_state.as_ref(),
+                material,
+                Some(&library),
+                &spec,
+                render_once,
+            );
+        }
     }
 
     /// Decodes one small picture per decor record so the list chip shows the material, not its
     /// base colour alone.
     fn refresh_material_thumbnails(&mut self, library: &materials::Catalog) {
         for record in library.records() {
-            let Some(decor) = record.base().and_then(materials::Base::decor) else {
-                continue;
-            };
-            let path = decor.picture().to_owned();
-            let key = (record.id().get(), path.clone());
-            if self.material_thumbnails.contains_key(&key) {
-                continue;
+            // The decor picture of a Surface and the emission mask picture of a Light (U201).
+            let mut wanted: Vec<(String, bool)> = Vec::new();
+            if let Some(decor) = record.base().and_then(materials::Base::decor) {
+                wanted.push((decor.picture().to_owned(), false));
             }
-            match library.picture(record) {
-                Ok(Some(decoded)) => {
-                    let size = [decoded.width() as usize, decoded.height() as usize];
-                    let full = egui::ColorImage::from_rgba_unmultiplied(size, decoded.rgba8());
-                    let small = material_preview::thumbnail(&full, 24);
-                    self.material_window.thumbnail(record.id(), &path, small.clone());
-                    self.material_thumbnails.insert(key, small);
+            if let Some(mask) = record.light_block().and_then(materials::Light::mask) {
+                wanted.push((mask.to_owned(), true));
+            }
+            for (path, mask) in wanted {
+                let key = (record.id().get(), path.clone());
+                if self.material_thumbnails.contains_key(&key) {
+                    continue;
                 }
-                Ok(None) => {}
-                Err(refusal) => log::warn!("the decor of material {} could not be read: {refusal}", record.id()),
+                let decoded = if mask { library.mask_picture(record) } else { library.picture(record) };
+                match decoded {
+                    Ok(Some(decoded)) => {
+                        let size = [decoded.width() as usize, decoded.height() as usize];
+                        let full = egui::ColorImage::from_rgba_unmultiplied(size, decoded.rgba8());
+                        let small = material_preview::thumbnail(&full, 24);
+                        self.material_window.thumbnail(record.id(), &path, small.clone());
+                        self.material_thumbnails.insert(key, small);
+                    }
+                    Ok(None) => {}
+                    Err(refusal) => log::warn!("the picture of material {} could not be read: {refusal}", record.id()),
+                }
             }
         }
     }
@@ -975,6 +1032,9 @@ impl App {
         for (_, document) in self.tabs.iter_mut() {
             document.set_materials(Arc::clone(&catalog));
         }
+        // A library revision may have replaced a picture or moved a path: decode the selected
+        // texture again on the next frame (U202).
+        self.texture_preview = None;
         Some(catalog)
     }
 
@@ -985,7 +1045,22 @@ impl App {
         let order = file_picker::Order { mode: PickMode::Picture, folder, name: None, lang };
         self.pick_normal = normal;
         self.pick_texture = false;
+        self.pick_mask = false;
         if let Err(error) = self.picker.start(ctx, order) {
+            self.material_window.refused(error);
+        }
+    }
+
+    /// Asks the system file manager for an emission mask picture for a Light record (U201).
+    fn ask_for_mask(&mut self, ctx: &egui::Context) {
+        let lang = ui::language(ctx);
+        let folder = self.settings_store.materials().map(|store| store.textures());
+        let order = file_picker::Order { mode: PickMode::Picture, folder, name: None, lang };
+        self.pick_normal = false;
+        self.pick_texture = false;
+        self.pick_mask = true;
+        if let Err(error) = self.picker.start(ctx, order) {
+            self.pick_mask = false;
             self.material_window.refused(error);
         }
     }
@@ -997,6 +1072,101 @@ impl App {
         let order = file_picker::Order { mode: PickMode::Picture, folder, name: None, lang };
         self.pick_normal = false;
         self.pick_texture = true;
+        self.pick_mask = false;
+        if let Err(error) = self.picker.start(ctx, order) {
+            self.material_window.refused(error);
+        }
+    }
+
+    /// Asks the system file manager for a new PNG for one workspace texture (U202).
+    fn ask_for_texture_replace(&mut self, ctx: &egui::Context, path: &str) {
+        let lang = ui::language(ctx);
+        let folder = self.settings_store.materials().map(|store| store.textures());
+        let order = file_picker::Order { mode: PickMode::Picture, folder, name: None, lang };
+        self.pick_normal = false;
+        self.pick_texture = false;
+        self.pick_texture_replace = Some(path.to_owned());
+        if let Err(error) = self.picker.start(ctx, order) {
+            self.pick_texture_replace = None;
+            self.material_window.refused(error);
+        }
+    }
+
+    /// Copies one workspace texture under a fresh name in its own folder and selects the copy (U202).
+    fn duplicate_material_texture(&mut self, path: &str) {
+        let lang = self.settings.appearance.language.lang();
+        let Some(store) = self.settings_store.materials() else {
+            self.material_window.refused(text::Message::MaterialsNoFolder.text(lang));
+            return;
+        };
+        match store.duplicate_texture(path) {
+            Ok(copy) => {
+                self.reload_materials();
+                self.material_window.texture_added(copy.clone());
+                self.material_window.informed(text::Message::MaterialsTextureDuplicated.with(lang, [copy]));
+            }
+            Err(refusal) => self.material_window.refused(refusal.to_string()),
+        }
+    }
+
+    /// Deletes one unreferenced workspace texture, keeping its bytes as a backup (U202).
+    fn delete_material_texture(&mut self, path: &str) {
+        let lang = self.settings.appearance.language.lang();
+        let Some(store) = self.settings_store.materials() else {
+            self.material_window.refused(text::Message::MaterialsNoFolder.text(lang));
+            return;
+        };
+        let catalog = self.tabs.active().session.materials_shared();
+        if catalog.texture_assets().iter().any(|asset| asset.path() == path && !asset.links().is_empty()) {
+            self.material_window.refused(text::Message::MaterialsTextureDeleteInUse.text(lang).to_owned());
+            return;
+        }
+        let workspace = catalog.workspace_library().cloned().unwrap_or_default();
+        match store.delete_texture(&workspace, path) {
+            Ok(backup) => {
+                let name = backup.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                self.reload_materials();
+                self.material_window.texture_removed(path);
+                self.material_window.informed(text::Message::MaterialsTextureDeleted.with(lang, [name]));
+            }
+            Err(refusal) => self.material_window.refused(refusal.to_string()),
+        }
+    }
+
+    /// Decodes the selected texture asset's picture once, for the Textures tab's preview (U202).
+    ///
+    /// The bytes stay as the file holds them: the window decides whether the selected slot paints
+    /// them as sRGB colour or as linear data (`texture_display`), so the asset carries no role.
+    fn refresh_texture_preview(&mut self, library: &materials::Catalog) {
+        let Some(path) = self.material_window.texture_selected().map(str::to_owned) else {
+            return;
+        };
+        if self.texture_preview.as_ref().is_some_and(|(held, _)| *held == path) {
+            return;
+        }
+        let Some(asset) = library.texture_assets().into_iter().find(|asset| asset.path() == path) else {
+            return;
+        };
+        let picture = match library.texture_picture(asset.source(), asset.path()) {
+            Ok(Some(picture)) => picture,
+            Ok(None) => return,
+            Err(refusal) => {
+                log::warn!("the texture {path} could not be read: {refusal}");
+                return;
+            }
+        };
+        self.texture_preview_token = self.texture_preview_token.wrapping_add(1).max(1);
+        let image = egui::ColorImage::from_rgba_unmultiplied(
+            [picture.width() as usize, picture.height() as usize],
+            picture.rgba8(),
+        );
+        self.texture_preview = Some((path, image));
+    }
+
+    /// Asks the system file manager for a model file for the preview swatch (U203).
+    fn ask_for_preview_model(&mut self, ctx: &egui::Context) {
+        let lang = ui::language(ctx);
+        let order = file_picker::Order { mode: PickMode::PreviewModel, folder: None, name: None, lang };
         if let Err(error) = self.picker.start(ctx, order) {
             self.material_window.refused(error);
         }
@@ -1017,12 +1187,27 @@ impl App {
         let Some(store) = self.settings_store.materials() else {
             return;
         };
+        if let Some(target) = self.pick_texture_replace.take() {
+            let lang = self.settings.appearance.language.lang();
+            match store.replace_texture(&target, &path) {
+                Ok(backup) => {
+                    let name = backup.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                    self.reload_materials();
+                    self.material_window.texture_added(target);
+                    self.material_window.informed(text::Message::MaterialsTextureReplaced.with(lang, [name]));
+                }
+                Err(refusal) => self.material_window.refused(refusal.to_string()),
+            }
+            return;
+        }
         match store.import_picture(&path) {
             Ok(named) => {
                 if std::mem::take(&mut self.pick_texture) {
                     self.material_window.texture_added(named);
                 } else if std::mem::take(&mut self.pick_normal) {
                     self.material_window.normal_picture(named);
+                } else if std::mem::take(&mut self.pick_mask) {
+                    self.material_window.mask_picture(named);
                 } else {
                     self.material_preview = None;
                     self.material_window.picture(named);
@@ -1322,9 +1507,13 @@ impl App {
         };
         match store.rename_texture(&workspace, from, name) {
             Ok((renamed_path, _, _)) => {
+                let moved = renamed_path.rsplit_once('/').map(|(folder, _)| folder)
+                    != from.rsplit_once('/').map(|(folder, _)| folder);
                 self.reload_materials();
                 self.material_window.texture_renamed(&renamed_path);
-                self.material_window.informed(text::Message::MaterialsTextureRenamed.with(lang, [renamed_path]));
+                let message =
+                    if moved { text::Message::MaterialsTextureMoved } else { text::Message::MaterialsTextureRenamed };
+                self.material_window.informed(message.with(lang, [renamed_path]));
             }
             Err(refusal) => self.material_window.refused(refusal.to_string()),
         }
@@ -1521,6 +1710,13 @@ impl App {
             }
             return;
         }
+        // A preview model belongs to the material window's swatch and never to a document (U203).
+        if order.mode == PickMode::PreviewModel {
+            if let Some(path) = answer {
+                self.material_window.preview_model_picked(path);
+            }
+            return;
+        }
         if order.mode == PickMode::MaterialLibrary {
             if let Some(path) = answer {
                 self.take_material_library(path);
@@ -1563,6 +1759,8 @@ impl App {
             // A supplier's model joins the scene in front of the person rather than opening a tab:
             // an import is an edit of this document, and undo takes it back like any other.
             PickMode::Model => FileAction::Import(path),
+            // A preview model was answered before the tab routing above and never reaches here.
+            PickMode::PreviewModel => return,
             // A K3 project is an import too: it lands as an edit of this document in one undo entry,
             // so the person can take it back, and saving as a scene is what keeps it.
             PickMode::Project => FileAction::ImportProject(path),

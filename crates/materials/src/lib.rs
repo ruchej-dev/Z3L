@@ -53,6 +53,7 @@ mod picture;
 mod roughness;
 mod standard;
 mod store;
+mod textures;
 mod wire;
 
 pub use catalog::{
@@ -83,6 +84,7 @@ pub use store::{
     Edited, ImportError, LIBRARY_FILE, LoadError, MAX_BACKUP_COPIES, MAX_PICTURE_COPIES, Revision, SaveError, Store,
     TEXTURES_DIR, UpgradeError, Upgraded,
 };
+pub use textures::{TextureAsset, TextureLink, TextureSlot};
 pub use wire::{
     LIBRARY_VERSION, RecordError, record_from_value, record_to_value, records_from_value, records_to_value,
 };

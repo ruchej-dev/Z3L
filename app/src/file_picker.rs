@@ -44,6 +44,8 @@ pub(crate) enum PickMode {
     Picture,
     /// Read a model a person has: an STL or a binary glTF, imported into the open document.
     Model,
+    /// Read a model for the material window's preview swatch; it never enters the document (U203).
+    PreviewModel,
     /// Choose a scene document to attach to a catalogue record as its part model (O41).
     CatalogueModel,
     /// Read a K3-Mebel project: a whole furniture project, imported into the open document.
@@ -93,6 +95,7 @@ impl Order {
             PickMode::Picture => Message::ChoosePictureTitle,
             PickMode::Model => Message::ImportModelTitle,
             PickMode::CatalogueModel => Message::CatalogueChooseModelFile,
+            PickMode::PreviewModel => Message::MaterialPreviewModelTitle,
             PickMode::CatalogueSet => Message::CatalogueSetTitle,
             PickMode::MaterialLibrary => Message::ChooseMaterialLibraryTitle,
             PickMode::MaterialPackageFolder => Message::MaterialsPackageFolderTitle,
@@ -109,7 +112,7 @@ impl Order {
         match self.mode {
             PickMode::Prices => Message::PriceListFiles,
             PickMode::Image | PickMode::ViewportImage | PickMode::Picture => Message::ImageFiles,
-            PickMode::Model => Message::ModelFiles,
+            PickMode::Model | PickMode::PreviewModel => Message::ModelFiles,
             PickMode::Project => Message::ProjectFiles,
             PickMode::Basis => Message::BasisFiles,
             PickMode::CatalogueSet | PickMode::MaterialPackageFolder => Message::CatalogueFolder,
@@ -128,7 +131,7 @@ impl Order {
         match self.mode {
             PickMode::Prices => &[PRICE_LIST_EXTENSION],
             PickMode::Image | PickMode::ViewportImage | PickMode::Picture => &[IMAGE_EXTENSION],
-            PickMode::Model => import::EXTENSIONS,
+            PickMode::Model | PickMode::PreviewModel => import::EXTENSIONS,
             PickMode::Project => import::k3::EXTENSIONS,
             PickMode::Basis => import::basis::EXTENSIONS,
             PickMode::CatalogueSet | PickMode::MaterialLibrary | PickMode::MaterialPackageFolder => &[],
@@ -301,6 +304,7 @@ fn ask(order: &Order) -> Option<PathBuf> {
         | PickMode::Prices
         | PickMode::Picture
         | PickMode::Model
+        | PickMode::PreviewModel
         | PickMode::CatalogueModel
         | PickMode::MaterialArchiveImport
         | PickMode::Project

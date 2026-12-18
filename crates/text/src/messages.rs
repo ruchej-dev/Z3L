@@ -1307,12 +1307,65 @@ messages! {
     MaterialsTextureRenamed = ["Texture renamed to {}.", "Текстура переименована в {}."],
     MaterialsLibraryRenamed = ["Library renamed to {}.", "Библиотека переименована в {}."],
     MaterialsRenameBlank = ["Type a name before renaming.", "Введите имя перед переименованием."],
-    MaterialsTextureRename = ["Rename texture…", "Переименовать текстуру…"],
+    MaterialsTextureRename = ["Rename or move…", "Переименовать или переместить…"],
     MaterialsTextureRenameHint = [
-        "Rename the selected workspace texture and rewrite the records that name it",
-        "Переименовать выбранную текстуру рабочей области и обновить называющие её записи"
+        "Rename the selected workspace texture, or type a folder/name.png path under textures/ to move it; the records that name it follow",
+        "Переименовать выбранную текстуру рабочей области или указать путь папка/имя.png внутри textures/, чтобы переместить её; называющие её записи обновятся"
     ],
-    MaterialsTextureRenameIn = ["Rename texture: {}", "Переименовать текстуру: {}"],
+    MaterialsTextureRenameIn = ["Rename or move texture: {}", "Переименовать или переместить текстуру: {}"],
+    MaterialsTextureRenameField = ["Name or folder/name.png", "Имя или папка/имя.png"],
+    MaterialsTextureReplace = ["Replace file…", "Заменить файл…"],
+    MaterialsTextureReplaceHint = [
+        "Choose a new PNG for this texture; the old picture is kept as a backup beside it",
+        "Выбрать новый PNG для этой текстуры; старая картинка сохранится рядом как резервная копия"
+    ],
+    MaterialsTextureDuplicate = ["Duplicate", "Дублировать"],
+    MaterialsTextureDuplicateHint = [
+        "Copy this texture under a new name in its own folder",
+        "Скопировать текстуру под новым именем в её папке"
+    ],
+    MaterialsTextureDelete = ["Delete texture", "Удалить текстуру"],
+    MaterialsTextureDeleteHint = [
+        "Remove this texture; its bytes are kept as a backup beside it",
+        "Удалить текстуру; её байты сохранятся рядом как резервная копия"
+    ],
+    MaterialsTextureDeleteInUse = [
+        "A material still names this texture; clear its slot first",
+        "Эту текстуру всё ещё использует материал; сначала очистите его слот"
+    ],
+    MaterialPreviewModel = ["Model", "Модель"],
+    MaterialPreviewModelHandle = ["Handle", "Ручка"],
+    MaterialPreviewModelSupport = ["Support", "Опора"],
+    MaterialPreviewModelCarving = ["Carving", "Резьба"],
+    MaterialPreviewModelChoose = ["Choose model…", "Выбрать модель…"],
+    MaterialPreviewModelChooseHint = [
+        "Use a model file (STL or binary glTF) of your own on the preview shape",
+        "Использовать свой файл модели (STL или двоичный glTF) на форме предпросмотра"
+    ],
+    MaterialPreviewModelTitle = ["Choose a preview model", "Выберите модель для предпросмотра"],
+    MaterialPreviewModelMissing = [
+        "The preview model {} could not be read: {}",
+        "Модель предпросмотра {} не прочитана: {}"
+    ],
+    MaterialPreviewModelUser = ["Your model: {}", "Ваша модель: {}"],
+    MaterialsTexturesHeading = ["Texture assets", "Текстуры библиотеки"],
+    MaterialsTextureSelect = [
+        "Select a texture in the list to see its picture and the materials that name it.",
+        "Выберите текстуру в списке, чтобы увидеть её картинку и использующие её материалы."
+    ],
+    MaterialsTextureLibrary = ["Library: {}", "Библиотека: {}"],
+    MaterialsTextureUnused = [
+        "No material names this texture yet.",
+        "Пока ни один материал не использует эту текстуру."
+    ],
+    MaterialsTextureSlotMask = ["emission mask", "маска свечения"],
+    MaterialsTextureReplaced = [
+        "Texture replaced; the old picture is kept as {}.",
+        "Текстура заменена; старая картинка сохранена как {}. "
+    ],
+    MaterialsTextureDuplicated = ["Texture copied to {}.", "Текстура скопирована в {}."],
+    MaterialsTextureDeleted = ["Texture deleted; its bytes are kept as {}.", "Текстура удалена; её байты сохранены как {}."],
+    MaterialsTextureMoved = ["Texture moved to {}.", "Текстура перемещена в {}."],
     MaterialsTextureShared = [
         "The texture is also named outside the workspace library; rename it there first.",
         "Текстура также используется вне библиотеки рабочей области; сначала переименуйте её там."
@@ -1511,6 +1564,58 @@ messages! {
     MaterialEmission = ["Emission", "Свечение"],
     MaterialEmissionColour = ["Emission colour", "Цвет свечения"],
     MaterialEmissionStrength = ["Emission strength", "Сила свечения"],
+    MaterialEmissionTemperatureMode = ["Temperature mode", "Режим температуры"],
+    MaterialEmissionKelvin = ["Temperature, K", "Температура, K"],
+    MaterialEmissionMask = ["Emission mask", "Маска свечения"],
+    MaterialEmissionMaskNone = ["No mask", "Без маски"],
+    MaterialEmissionDirectionality = ["Directionality", "Направленность"],
+    MaterialEmissionNearStart = ["Near fade start", "Начало спада"],
+    MaterialEmissionNearEnd = ["Near fade end", "Конец спада"],
+    MaterialEmissionTwoSided = ["Two-sided", "Двусторонний"],
+    MaterialHelpEmissionControls = [
+        "Colour or temperature (one at a time), intensity 0..1000, a mask whose white emits and black hides, directionality 0..1 (0 evenly diffuses, 1 a column), a near fade from 0 to 10 m that removes the close-range hot spot and a two-sided switch.",
+        "Цвет или температура (одно из двух), сила 0..1000, маска (белое светит, чёрное скрывает), направленность 0..1 (0 — ровно во все стороны, 1 — луч), спад у источника от 0 до 10 м, убирающий пересвет вблизи, и двусторонность."
+    ],
+    MaterialEmboss = ["Emboss", "Тиснение"],
+    MaterialHelpEmboss = [
+        "Procedural relief: a built-in structure preset or a custom generator row produces a seamless normal and roughness map the preview and the render read.",
+        "Процедурный рельеф: встроенный пресет структуры или своя строка генератора даёт бесшовную карту нормалей и шероховатости, которую читают предпросмотр и рендер."
+    ],
+    MaterialEmbossPattern = ["Pattern", "Узор"],
+    MaterialEmbossCustom = ["Custom", "Свой"],
+    MaterialEmbossDepth = ["Depth", "Глубина"],
+    MaterialEmbossScale = ["Tile size", "Размер плитки"],
+    MaterialEmbossGrainAngle = ["Grain angle", "Угол волокна"],
+    MaterialEmbossSeed = ["Seed", "Код узора"],
+    MaterialEmbossRoughness = ["Ridge roughness", "Шероховатость гребня"],
+    MaterialEmbossContrast = ["Valley contrast", "Контраст впадин"],
+    MaterialEmbossSettings = ["Generator settings", "Настройки генератора"],
+    MaterialEmbossMicro = ["Fine grain", "Мелкое зерно"],
+    MaterialEmbossFilm = ["Film", "Плёнка"],
+    MaterialEmbossPebble = ["Pebble", "Шагрень"],
+    MaterialEmbossBands = ["Bands", "Полосы"],
+    MaterialEmbossFineLines = ["Fine lines", "Тонкие линии"],
+    MaterialEmbossWarp = ["Warp", "Искажение"],
+    MaterialEmbossBandWeight = ["Band depth", "Глубина полос"],
+    MaterialEmbossFineWeight = ["Fine depth", "Глубина линий"],
+    MaterialEmbossBreaks = ["Breaks", "Разрывы"],
+    MaterialEmbossBandShape = ["Band shape", "Форма полос"],
+    MaterialEmbossValley = ["Valleys", "Впадины"],
+    MaterialEmbossFibre = ["Fibre", "Волокно"],
+    MaterialEmbossFibreStretch = ["Fibre stretch", "Растяжение волокна"],
+    MaterialEmbossFibreWarp = ["Fibre warp", "Искажение волокна"],
+    MaterialEmbossFibreShape = ["Fibre shape", "Форма волокна"],
+    MaterialEmbossPores = ["Pores", "Поры"],
+    MaterialEmbossPoreLength = ["Pore length", "Длина пор"],
+    MaterialEmbossPoreWidth = ["Pore width", "Ширина пор"],
+    MaterialEmbossPoreDepth = ["Pore depth", "Глубина пор"],
+    MaterialEmbossPoreJitter = ["Pore scatter", "Разброс пор"],
+    MaterialEmbossPoreShape = ["Pore shape", "Форма пор"],
+    MaterialEmbossCracks = ["Cracks", "Трещины"],
+    MaterialEmbossCrackLength = ["Crack length", "Длина трещин"],
+    MaterialEmbossCrackWidth = ["Crack width", "Ширина трещин"],
+    MaterialEmbossCrackDepth = ["Crack depth", "Глубина трещин"],
+    MaterialEmbossRoughNoise = ["Roughness noise", "Шум шероховатости"],
     MaterialSheen = ["Sheen", "Ворс"],
     MaterialSheenRoughness = ["Sheen roughness", "Шероховатость ворса"],
     MaterialSheenTint = ["Sheen tint", "Оттенок ворса"],

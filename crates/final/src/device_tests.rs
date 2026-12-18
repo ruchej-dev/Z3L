@@ -2007,3 +2007,65 @@ fn a_closed_emitting_sphere_emits_outward_in_every_direction_single_sided() {
         );
     }
 }
+
+#[test]
+fn a_picture_is_srgb_colour_in_a_decor_slot_and_linear_data_in_a_normal_map_slot() {
+    // U202: a texture asset carries no colour space — the slot decides. The same eight-bit grey
+    // (128) is an albedo's sRGB colour in a decor slot (decoded to linear 0.216, not 0.502), and a
+    // normal map's linear component in a normal-map slot (0.502, a tilt of 0.004, not -0.568).
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to read a texture by slot");
+        return;
+    };
+    let grey = Arc::new(DecorImage::new(1, 1, vec![[128, 128, 128, 255]]).expect("one grey texel"));
+    let white = Arc::new(DecorImage::new(1, 1, vec![[255, 255, 255, 255]]).expect("one white texel"));
+    let board = |colour: [f32; 4], decor: Option<Arc<DecorImage>>, normal: Option<Arc<DecorImage>>| {
+        let mut frame = dark();
+        let mut drawable = Drawable::new(id(1), plate(-500.0, -500.0, 500.0, 500.0, 0.0), DMat4::IDENTITY, colour);
+        if let Some(image) = decor {
+            drawable = drawable.with_decor(
+                Decor::new(
+                    DecorId::new(1).expect("an id"),
+                    image,
+                    Length::from_millimetres(1000).expect("a tile"),
+                    Turns::ALONG,
+                )
+                .expect("a decor"),
+            );
+        }
+        if let Some(image) = normal {
+            drawable = drawable.with_normal_map(scene::NormalMap::new(DecorId::new(2).expect("an id"), image, 1.0));
+        }
+        frame.push(drawable);
+        frame.lighting.key_direction = DVec3::Z;
+        frame.lighting.key_color = [1.0, 1.0, 1.0];
+        frame
+    };
+    let centre = |frame: &SceneFrame| -> [f32; 3] {
+        centre_of(
+            &device,
+            &queue,
+            frame,
+            Camera::default().looked_from(DVec3::new(0.0, 0.0, 1500.0), DVec3::X, DVec3::Y, -DVec3::Z),
+            16,
+            8,
+        )
+    };
+    // A decor slot: the grey picture is sRGB colour, so it reads as linear 0.216, not 0.502.
+    let decor_grey = centre(&board([1.0; 4], Some(Arc::clone(&grey)), None));
+    let albedo_216 = centre(&board([0.215_86, 0.215_86, 0.215_86, 1.0], None, None));
+    let albedo_502 = centre(&board([0.501_96, 0.501_96, 0.501_96, 1.0], None, None));
+    assert!(
+        (decor_grey[0] - albedo_216[0]).abs() < albedo_216[0] * 0.05,
+        "a grey decor reads as sRGB colour 0.216: {decor_grey:?} against {albedo_216:?}"
+    );
+    assert!(decor_grey[0] < albedo_502[0] * 0.6, "and not as the raw 0.502: {decor_grey:?} against {albedo_502:?}");
+    // A normal-map slot: the same grey is linear data, so its red and green are ~0.004 (a level
+    // normal) and the picture is as bright as no normal map at all.
+    let flat = centre(&board([1.0; 4], Some(Arc::clone(&white)), None));
+    let mapped = centre(&board([1.0; 4], Some(white), Some(grey)));
+    assert!(
+        (mapped[0] - flat[0]).abs() < flat[0] * 0.1,
+        "a grey normal map is level, read as linear data: {mapped:?} against {flat:?}"
+    );
+}

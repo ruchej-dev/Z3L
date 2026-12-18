@@ -740,6 +740,17 @@ impl Emboss {
         Ok(self)
     }
 
+    /// The same descriptor with its pattern replaced, keeping its tile, depth, angle, seed,
+    /// roughness and contrast — the editor's rebuild of a custom row (U201).
+    pub fn replacing_kind(mut self, kind: EmbossKind) -> Result<Self, MaterialError> {
+        if let EmbossKind::Custom(settings) = &kind {
+            settings.validated()?;
+        }
+        self.kind = kind;
+        self.validated()?;
+        Ok(self)
+    }
+
     /// The same descriptor over another surface tile in millimetres.
     pub fn with_scale(mut self, scale: Length) -> Result<Self, MaterialError> {
         self.scale = scale;

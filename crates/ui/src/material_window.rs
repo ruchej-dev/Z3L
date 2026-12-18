@@ -25,9 +25,9 @@ use egui::{
     Color32, Context, FontId, Id, Rect, Response, RichText, Sense, Stroke, StrokeKind, TextureHandle, Ui, Window, pos2,
 };
 use materials::{
-    Base, Catalog, Coat, Decor, DecorDirection, DecorProjection, FibreAxis, LibraryKind, MAX_ABSORPTION,
-    MAX_EMISSION_STRENGTH, MAX_IOR, MAX_NORMAL_STRENGTH, Material, MaterialError, MaterialId, MaterialKind,
-    RoughnessPattern,
+    Base, Catalog, Coat, Decor, DecorDirection, DecorProjection, Emboss, EmbossKind, EmbossPreset, FibreAxis,
+    LibraryKind, MAX_ABSORPTION, MAX_EMISSION_STRENGTH, MAX_IOR, MAX_NEAR_FADE, MAX_NORMAL_STRENGTH, MAX_TEMPERATURE,
+    MIN_TEMPERATURE, Material, MaterialError, MaterialId, MaterialKind, RoughnessPattern, TextureAsset, TextureSlot,
 };
 use text::{Lang, Message};
 use units::Length;
@@ -98,6 +98,8 @@ pub enum Act {
     Pick(MaterialId),
     /// Ask the person for a normal map picture, copied into the same library folder.
     PickNormal(MaterialId),
+    /// Ask the person for an emission mask picture for a Light record (U201).
+    PickMask(MaterialId),
     /// Ask the person for an external library folder to connect.
     ConnectLibrary,
     /// Disconnect the external library in this folder.
@@ -119,6 +121,23 @@ pub enum Act {
     },
     /// Import a picture file into the workspace library's `textures/` folder as a texture asset.
     ImportTexture,
+    /// Replace one workspace texture's picture bytes in place, keeping the old picture as a backup.
+    ReplaceTexture {
+        /// The texture's path relative to its library, `textures/…`.
+        path: String,
+    },
+    /// Copy one workspace texture under a new free name in its own folder.
+    DuplicateTexture {
+        /// The texture's path relative to its library, `textures/…`.
+        path: String,
+    },
+    /// Delete one unreferenced workspace texture, keeping its bytes as a backup.
+    DeleteTexture {
+        /// The texture's path relative to its library, `textures/…`.
+        path: String,
+    },
+    /// Ask the person for a model file (STL or binary glTF) to show on the Model preview shape (U203).
+    PickPreviewModel,
     /// Dismiss the standing upgrade offer, keeping the standard set and writing nothing.
     KeepStandard,
     /// Move or rename a folder path in the workspace library.
@@ -144,11 +163,11 @@ pub enum Act {
         /// The new name.
         name: String,
     },
-    /// Rename a picture under the workspace `textures/` folder, rewriting its records.
+    /// Rename or move a picture under the workspace `textures/` folder, rewriting its records.
     RenameTexture {
         /// The old relative path (`textures/...`).
         from: String,
-        /// The new bare file name.
+        /// The new bare file name, or a `folder/name.png` path under `textures/` to move it there.
         name: String,
     },
     /// Write the workspace library as a self-contained folder package after a folder pick.
@@ -198,6 +217,18 @@ pub struct Preview<'a> {
     pub image: Option<&'a egui::ColorImage>,
     /// The 3D preview the shell traced with the draft material, when one is ready.
     pub render: Option<PreviewRender<'a>>,
+}
+
+/// The selected texture asset's decoded picture, as the shell read it (U202).
+#[derive(Clone, Copy)]
+pub struct TexturePreview<'a> {
+    /// The texture's path relative to its library, `textures/…`.
+    pub path: &'a str,
+    /// Changes when the picture or its library revision moved, so the UI uploads it once.
+    pub token: u64,
+    /// The decoded picture, row-major RGBA8 — raw file bytes, before any slot decides its colour
+    /// space (the decor and mask slots read sRGB colour, the normal-map slot reads linear data).
+    pub image: &'a egui::ColorImage,
 }
 
 /// One finished 3D preview: the token that says which draft it was traced from and the pixels.
@@ -332,6 +363,44 @@ impl PreviewEnvironment {
     }
 }
 
+/// Which preview model the Model shape shows: a built-in one shipped with the program, or a model
+/// file the person chose (U203, ADR 0322). View state only; it never enters the document.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum PreviewModel {
+    /// The built-in handle.
+    #[default]
+    Handle,
+    /// The built-in support bracket.
+    Support,
+    /// The built-in carved overlay.
+    Carving,
+    /// A model file the person chose, by path.
+    User(PathBuf),
+}
+
+impl PreviewModel {
+    /// The built-in models, in the order the picker lists them.
+    pub const BUILTINS: [Self; 3] = [Self::Handle, Self::Support, Self::Carving];
+
+    /// The caption of a built-in model, or `None` for a user model.
+    pub fn builtin_label(&self, lang: Lang) -> Option<&'static str> {
+        match self {
+            Self::Handle => Some(Message::MaterialPreviewModelHandle.text(lang)),
+            Self::Support => Some(Message::MaterialPreviewModelSupport.text(lang)),
+            Self::Carving => Some(Message::MaterialPreviewModelCarving.text(lang)),
+            Self::User(_) => None,
+        }
+    }
+
+    /// The user model's path, when this is one.
+    pub fn user_path(&self) -> Option<&std::path::Path> {
+        match self {
+            Self::User(path) => Some(path.as_path()),
+            _ => None,
+        }
+    }
+}
+
 /// The tree node selected last: view state only, and the scope of the creation actions.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum Node {
@@ -408,6 +477,8 @@ pub struct MaterialWindow {
     shape: PreviewShape,
     /// The preview environment: view state only.
     environment: PreviewEnvironment,
+    /// The preview model the Model shape shows: view state only (U203).
+    model: PreviewModel,
     /// Whether the preview follows the draft live.
     live: bool,
     /// Whether the preview is pinned to the selected asset while another is chosen.
@@ -418,10 +489,10 @@ pub struct MaterialWindow {
     render_once: bool,
     /// The text the library tree is narrowed by.
     filter: String,
-    /// Texture files imported into the workspace that no record names yet.
-    extra_textures: Vec<String>,
     /// The texture asset selected on the Textures tab.
     texture_selected: Option<String>,
+    /// The uploaded preview picture of the selected texture: path, token, colour-or-linear, handle.
+    texture_picture: Option<(String, u64, bool, TextureHandle)>,
     /// Whether the inline rename row is open and which node it was opened for.
     rename_open: bool,
     rename_target: Option<Node>,
@@ -487,6 +558,7 @@ impl MaterialWindow {
         self.texture_rename_text.clear();
         self.library_menu_open = false;
         self.status = None;
+        self.texture_picture = None;
     }
 
     /// Whether the library search field holds text.
@@ -608,14 +680,62 @@ impl MaterialWindow {
         self.dirty = true;
     }
 
-    /// A texture file imported into the workspace library, so the Textures tab lists it.
+    /// The emission mask picture the shell copied into the library's folder (U201).
+    pub fn mask_picture(&mut self, path: impl Into<String>) {
+        let Some(editing) = self.editing.as_mut() else {
+            return;
+        };
+        editing.light_mask = path.into();
+        self.dirty = true;
+    }
+
+    /// A texture file imported into (or copied inside) the workspace library, selected on the
+    /// Textures tab; the catalog's own listing finds the file, so nothing is remembered here (U202).
     pub fn texture_added(&mut self, path: impl Into<String>) {
-        let path = path.into();
-        if !self.extra_textures.iter().any(|held| held == &path) {
-            self.extra_textures.push(path.clone());
-        }
-        self.texture_selected = Some(path);
+        self.texture_selected = Some(path.into());
         self.notice = None;
+        self.texture_rename_open = false;
+        self.texture_rename_text.clear();
+    }
+
+    /// The texture asset selected on the Textures tab, for a shell test and the preview image.
+    pub fn texture_selected(&self) -> Option<&str> {
+        self.texture_selected.as_deref()
+    }
+
+    /// A texture file was deleted: the selection leaves it and the rename row closes (U202).
+    pub fn texture_removed(&mut self, path: &str) {
+        if self.texture_selected.as_deref() == Some(path) {
+            self.texture_selected = None;
+            self.texture_picture = None;
+        }
+        self.texture_rename_open = false;
+        self.texture_rename_text.clear();
+    }
+
+    /// The uploaded preview picture of the selected texture, re-uploaded only when the shell hands a
+    /// new picture token or the paint's colour space changed (U202).
+    fn texture_picture_texture(&mut self, ctx: &Context, texture: TexturePreview<'_>, colour: bool) -> TextureHandle {
+        let fresh = self
+            .texture_picture
+            .as_ref()
+            .is_some_and(|(path, token, held, _)| path == texture.path && *token == texture.token && *held == colour);
+        if !fresh {
+            let slot = if colour { TextureSlot::Decor } else { TextureSlot::Normal };
+            let image = texture_display(texture.image, slot);
+            let handle = ctx.load_texture(
+                format!("texture-preview:{}:{}:{}", texture.path, texture.token, colour),
+                image,
+                egui::TextureOptions::LINEAR,
+            );
+            self.texture_picture = Some((texture.path.to_owned(), texture.token, colour, handle));
+        }
+        match self.texture_picture.as_ref() {
+            Some((_, _, _, handle)) => handle.clone(),
+            None => {
+                ctx.load_texture("texture-preview:empty", egui::ColorImage::default(), egui::TextureOptions::LINEAR)
+            }
+        }
     }
 
     /// Selects a record in the window, after a copy or a new file landed.
@@ -663,6 +783,33 @@ impl MaterialWindow {
     /// The preview environment selected in the right pane: view state only.
     pub const fn preview_environment(&self) -> PreviewEnvironment {
         self.environment
+    }
+
+    /// The preview model the Model shape shows: view state only (U203).
+    pub fn preview_model(&self) -> &PreviewModel {
+        &self.model
+    }
+
+    /// The preview picture's resolution in pixels: view state only (U203).
+    pub const fn preview_resolution(&self) -> u32 {
+        self.resolution
+    }
+
+    /// Whether the preview follows the draft live, view state only (U203).
+    pub const fn preview_live(&self) -> bool {
+        self.live
+    }
+
+    /// Whether the preview stays pinned to the asset it showed, view state only (U203).
+    pub const fn preview_pinned(&self) -> bool {
+        self.pinned
+    }
+
+    /// A model file the shell's picker answered: shown on the Model shape from now on (U203).
+    pub fn preview_model_picked(&mut self, path: PathBuf) {
+        self.model = PreviewModel::User(path);
+        self.shape = PreviewShape::Model;
+        self.notice = None;
     }
 
     /// Takes a single preview-frame request made by the toolbar (U203 reads it).
@@ -763,6 +910,7 @@ pub fn show(
     library: &Catalog,
     used: &Use,
     preview: Option<Preview<'_>>,
+    texture: Option<TexturePreview<'_>>,
 ) -> Option<Act> {
     if !window.open {
         return None;
@@ -801,6 +949,11 @@ pub fn show(
                     if ui.selectable_label(selected, tab.label(lang)).clicked() && !selected {
                         window.tab = tab;
                         window.create_open = false;
+                        window.selection = Node::None;
+                        window.texture_selected = None;
+                        window.texture_rename_open = false;
+                        window.texture_rename_text.clear();
+                        window.notice = None;
                     }
                 }
             });
@@ -838,7 +991,7 @@ pub fn show(
                     egui::Layout::top_down(egui::Align::LEFT),
                     |ui| {
                         ui.set_width(PREVIEW_WIDTH);
-                        preview_pane(ui, window, library, preview);
+                        preview_pane(ui, window, library, preview, texture, &mut act);
                     },
                 );
             });
@@ -969,9 +1122,7 @@ fn tree_pane(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, used: 
     let needle = window.filter.trim().to_lowercase();
     let matching = match window.tab {
         Tab::Materials => library.records().filter(|record| matches_record(record, &needle)).count(),
-        Tab::Textures => {
-            textures_of(library, window).iter().filter(|texture| matches_texture(texture, &needle)).count()
-        }
+        Tab::Textures => library.texture_assets().iter().filter(|asset| texture_matches(asset, &needle)).count(),
     };
     ui.label(
         RichText::new(Message::MaterialPickerCount.with(lang, [matching.to_string()]))
@@ -987,6 +1138,11 @@ fn tree_pane(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, used: 
     ui.add_space(theme::STEP);
     egui::ScrollArea::vertical().id_salt("material.tree").auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
+        if window.tab == Tab::Textures {
+            let assets = library.texture_assets();
+            texture_tree(ui, window, library, &assets, &needle, lang);
+            return;
+        }
         if window.tab == Tab::Materials {
             for &missing in &used.missing {
                 if library.get(missing).is_some() {
@@ -1852,65 +2008,182 @@ fn contents_row(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, rec
     }
 }
 
-/// The Textures tab's centre: a searchable bounded list of texture assets and their roles.
-fn textures_centre(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, act: &mut Option<Act>, lang: Lang) {
-    let needle = window.filter.trim().to_lowercase();
-    let textures = textures_of(library, window);
-    let listed: Vec<&TextureInfo> = textures.iter().filter(|texture| matches_texture(texture, &needle)).collect();
-    ui.label(RichText::new(Message::MaterialsTabTextures.text(lang)).strong());
-    if let Some(selected_path) = window.texture_selected.clone() {
-        let name = selected_path.rsplit('/').next().unwrap_or(selected_path.as_str()).to_owned();
-        let rename_button = ui.add_enabled(
-            !window.dirty && selected_path.starts_with("textures/"),
-            egui::Button::new(Message::MaterialsTextureRename.text(lang)),
-        );
-        let reason = if window.dirty {
-            Message::MaterialUnsaved.text(lang).to_owned()
-        } else {
-            Message::MaterialsTextureNoFile.text(lang).to_owned()
-        };
-        let can_rename = !window.dirty && selected_path.starts_with("textures/");
-        if crate::icons::hinted(
-            rename_button,
-            if can_rename { Message::MaterialsTextureRenameHint.text(lang) } else { reason.as_str() },
-            can_rename,
-        )
-        .clicked()
-        {
-            window.texture_rename_open = true;
-            window.texture_rename_focus = true;
-            window.texture_rename_text = name;
-            window.notice = None;
+/// The bounded height of the Textures tab's list, in points: the details of the selected texture
+/// take the rest of the centre column, so the list never grows the window (X164).
+const TEXTURE_LIST_HEIGHT: f32 = 160.0;
+
+/// The texture folders of one source's matching assets, every parent path included, sorted.
+fn texture_folders(assets: &[&TextureAsset]) -> Vec<String> {
+    let mut folders = BTreeSet::new();
+    for asset in assets {
+        let folder = asset.folder();
+        if folder.is_empty() {
+            continue;
         }
-        if window.texture_rename_open {
-            let label = Message::MaterialsTextureRenameIn.with(lang, [selected_path.clone()]);
-            ui.add(egui::Label::new(RichText::new(label).small().color(theme::text_dim(ui))).truncate())
-                .on_hover_text(selected_path.clone());
-            let texture_field = ui.add(
-                egui::TextEdit::singleline(&mut window.texture_rename_text)
-                    .hint_text(Message::MaterialsRenameField.text(lang))
-                    .desired_width(f32::INFINITY),
-            );
-            if window.texture_rename_focus {
-                texture_field.request_focus();
-                window.texture_rename_focus = false;
+        let mut prefix = String::new();
+        for part in folder.split('/') {
+            if !prefix.is_empty() {
+                prefix.push('/');
             }
-            ui.horizontal(|ui| {
-                let typed = window.texture_rename_text.trim().to_owned();
-                let confirm =
-                    ui.add_enabled(!typed.is_empty(), egui::Button::new(Message::MaterialsRenameConfirm.text(lang)));
-                if confirm.clicked() {
-                    *act = Some(Act::RenameTexture { from: selected_path.clone(), name: typed });
-                    window.texture_rename_open = false;
-                    window.texture_rename_text.clear();
-                }
-                if ui.button(Message::Cancel.text(lang)).clicked() {
-                    window.texture_rename_open = false;
-                    window.texture_rename_text.clear();
-                }
-            });
+            prefix.push_str(part);
+            folders.insert(prefix.clone());
         }
     }
+    folders.into_iter().collect()
+}
+
+/// Whether a texture asset matches the search text: its path, its library or a material naming it.
+fn texture_matches(asset: &TextureAsset, needle: &str) -> bool {
+    needle.is_empty()
+        || asset.path().to_lowercase().contains(needle)
+        || asset.library().to_lowercase().contains(needle)
+        || asset.links().iter().any(|link| link.name.to_lowercase().contains(needle))
+}
+
+/// Whether a texture asset lies under the selected tree node on the Textures tab.
+fn texture_in_node(asset: &TextureAsset, node: &Node) -> bool {
+    match node {
+        Node::Library(index) => asset.source() == *index,
+        Node::Folder { library, path } => {
+            asset.source() == *library && (asset.folder() == path || asset.folder().starts_with(&format!("{path}/")))
+        }
+        _ => true,
+    }
+}
+
+/// The Textures tab's own tree: each library that holds texture assets and its `textures/` folders.
+fn texture_tree(
+    ui: &mut Ui,
+    window: &mut MaterialWindow,
+    library: &Catalog,
+    assets: &[TextureAsset],
+    needle: &str,
+    lang: Lang,
+) {
+    for info in library.sources() {
+        if matches!(info.kind(), LibraryKind::Scene) {
+            continue;
+        }
+        let index = info.index();
+        let source: Vec<&TextureAsset> =
+            assets.iter().filter(|asset| asset.source() == index && texture_matches(asset, needle)).collect();
+        if !needle.is_empty() && source.is_empty() {
+            continue;
+        }
+        let key = format!("texlib:{index}");
+        let mut open = !needle.is_empty() || !window.folded.contains(&key);
+        let selected = window.selection == Node::Library(index);
+        let title = library_name(info, lang);
+        let hint = format!("{title}\n{}", Message::MaterialFoldLibraryHint.text(lang));
+        let text = format!("{title} ({})", source.len());
+        let total = ui.available_width().max(0.0);
+        let mut toggle = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            if chevron(ui, open, Message::MaterialFoldLibraryHint.text(lang)) {
+                toggle = true;
+            }
+            ui.add_space(2.0);
+            let label_width = (total - 16.0).max(0.0);
+            if selectable_row(ui, label_width, selected, &text, &hint).clicked() {
+                window.selection = Node::Library(index);
+                window.texture_selected = None;
+                window.notice = None;
+                window.texture_rename_open = false;
+                window.texture_rename_text.clear();
+            }
+        });
+        if toggle {
+            if window.folded.remove(&key) {
+                open = true;
+            } else {
+                window.folded.insert(key);
+                continue;
+            }
+        }
+        if !open {
+            continue;
+        }
+        let folders = texture_folders(&source);
+        for folder in folders.iter().filter(|folder| !folder.contains('/')) {
+            texture_folder_node(ui, window, index, folder, 1, &source, &folders, lang);
+        }
+    }
+}
+
+/// One `textures/` folder node of the Textures tab's tree: its chevron, its label and its children.
+#[allow(clippy::too_many_arguments)]
+fn texture_folder_node(
+    ui: &mut Ui,
+    window: &mut MaterialWindow,
+    index: usize,
+    path: &str,
+    depth: usize,
+    assets: &[&TextureAsset],
+    folders: &[String],
+    lang: Lang,
+) {
+    let key = format!("texfolder:{index}:{path}");
+    let needle = window.filter.trim().to_lowercase();
+    let mut open = !needle.is_empty() || !window.folded.contains(&key);
+    let selected = window.selection == Node::Folder { library: index, path: path.to_owned() };
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let own = assets.iter().filter(|asset| asset.folder() == path).count();
+    let children: Vec<&String> = folders.iter().filter(|folder| child_name(folder, path).is_some()).collect();
+    let mut toggle = false;
+    let total = ui.available_width().max(0.0);
+    let indent = (depth.saturating_sub(1) as f32) * 10.0;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(indent);
+        if chevron(ui, open, Message::MaterialFoldFolderHint.text(lang)) {
+            toggle = true;
+        }
+        ui.add_space(2.0);
+        let width = (total - indent - 16.0).max(0.0);
+        let hint = format!("{path}\n{}", Message::MaterialFoldFolderHint.text(lang));
+        let text = format!("{name} ({own})");
+        if selectable_row(ui, width, selected, &text, &hint).clicked() {
+            window.selection = Node::Folder { library: index, path: path.to_owned() };
+            window.texture_selected = None;
+            window.notice = None;
+            window.texture_rename_open = false;
+            window.texture_rename_text.clear();
+        }
+    });
+    if toggle {
+        if window.folded.remove(&key) {
+            open = true;
+        } else {
+            window.folded.insert(key);
+            return;
+        }
+    }
+    if !open {
+        return;
+    }
+    for child in children {
+        texture_folder_node(ui, window, index, child, depth + 1, assets, folders, lang);
+    }
+}
+
+/// The Textures tab's centre: the bounded list of texture assets of the selected node, and below it
+/// the selected texture's place, the materials that name it and the actions on it (U202).
+fn textures_centre(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, act: &mut Option<Act>, lang: Lang) {
+    // Opening the tab lands on the workshop's own textures, the list the person edits (U202).
+    if window.selection == Node::None
+        && let Some(index) =
+            library.sources().find(|info| *info.kind() == LibraryKind::Workspace).map(materials::LibraryInfo::index)
+    {
+        window.selection = Node::Library(index);
+    }
+    let needle = window.filter.trim().to_lowercase();
+    let assets = library.texture_assets();
+    let listed: Vec<&TextureAsset> = assets
+        .iter()
+        .filter(|asset| texture_in_node(asset, &window.selection) && texture_matches(asset, &needle))
+        .collect();
+    ui.label(RichText::new(Message::MaterialsTexturesHeading.text(lang)).strong());
     ui.label(
         RichText::new(Message::MaterialsTexturesCount.with(lang, [listed.len().to_string()]))
             .small()
@@ -1918,84 +2191,160 @@ fn textures_centre(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, 
     );
     ui.separator();
     if listed.is_empty() {
-        let message =
-            if textures.is_empty() { Message::MaterialsTexturesEmpty } else { Message::MaterialPickerNoMatch };
+        let message = if assets.is_empty() { Message::MaterialsTexturesEmpty } else { Message::MaterialPickerNoMatch };
         ui.label(RichText::new(message.text(lang)).color(theme::text_dim(ui)));
         return;
     }
-    egui::ScrollArea::vertical().id_salt("material.textures").auto_shrink([false, false]).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
-        for texture in listed {
-            let selected = window.texture_selected.as_deref() == Some(texture.path.as_str());
-            let name = texture.path.rsplit('/').next().unwrap_or(texture.path.as_str()).to_owned();
-            if ui
-                .add_sized(
-                    egui::vec2(ui.available_width().max(0.0), ROW_HEIGHT),
-                    egui::Button::new(RichText::new(name).size(12.0)).frame(selected).truncate(),
-                )
-                .on_hover_text(texture.path.clone())
-                .clicked()
+    egui::ScrollArea::vertical()
+        .id_salt("material.textures")
+        .max_height(TEXTURE_LIST_HEIGHT)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for texture in &listed {
+                let selected = window.texture_selected.as_deref() == Some(texture.path());
+                let label = if texture.folder().is_empty() {
+                    texture.name().to_owned()
+                } else {
+                    format!("{}/{}", texture.folder(), texture.name())
+                };
+                let hover = format!(
+                    "{}\n{}\n{}",
+                    texture.path(),
+                    Message::MaterialsTextureLibrary.with(lang, [texture.library().to_owned()]),
+                    Message::MaterialsTextureUsedBy.with(lang, [texture.links().len().to_string()])
+                );
+                let row = ui
+                    .add_sized(
+                        egui::vec2(ui.available_width().max(0.0), ROW_HEIGHT),
+                        egui::Button::new(RichText::new(label).size(12.0)).frame(selected).truncate(),
+                    )
+                    .on_hover_text(hover);
+                if row.clicked() {
+                    window.texture_selected = Some(texture.path().to_owned());
+                    window.texture_rename_open = false;
+                    window.texture_rename_text.clear();
+                    window.notice = None;
+                }
+            }
+        });
+    ui.separator();
+    let Some(selected) = assets.iter().find(|asset| window.texture_selected.as_deref() == Some(asset.path())) else {
+        ui.label(RichText::new(Message::MaterialsTextureSelect.text(lang)).small().color(theme::text_dim(ui)));
+        return;
+    };
+    texture_details(ui, window, library, selected, act, lang);
+}
+
+/// The selected texture's details: where it lives, which materials name it in which slot, and the
+/// actions on the file (U202). A texture of a standard or external library is read-only here.
+fn texture_details(
+    ui: &mut Ui,
+    window: &mut MaterialWindow,
+    library: &Catalog,
+    asset: &TextureAsset,
+    act: &mut Option<Act>,
+    lang: Lang,
+) {
+    let path = asset.path().to_owned();
+    ui.add(egui::Label::new(RichText::new(asset.name()).strong()).truncate()).on_hover_text(path.clone());
+    ui.add(egui::Label::new(RichText::new(path.clone()).small().color(theme::text_dim(ui))).truncate())
+        .on_hover_text(path.clone());
+    ui.label(
+        RichText::new(Message::MaterialsTextureLibrary.with(lang, [asset.library().to_owned()]))
+            .small()
+            .color(theme::text_dim(ui)),
+    );
+    if !asset.editable() {
+        ui.label(RichText::new(Message::MaterialsReadOnly.text(lang)).small().color(theme::text_dim(ui)));
+    }
+    ui.add_space(theme::STEP);
+    ui.label(
+        RichText::new(Message::MaterialsTextureUsedBy.with(lang, [asset.links().len().to_string()]))
+            .small()
+            .color(theme::text_dim(ui)),
+    );
+    if asset.links().is_empty() {
+        ui.label(RichText::new(Message::MaterialsTextureUnused.text(lang)).small().color(theme::text_dim(ui)));
+    } else {
+        for link in asset.links() {
+            let slot = match link.slot {
+                TextureSlot::Decor => Message::MaterialDecor.text(lang),
+                TextureSlot::Normal => Message::MaterialNormalMap.text(lang),
+                TextureSlot::Mask => Message::MaterialsTextureSlotMask.text(lang),
+            };
+            let label = format!("{} · {slot}", link.name);
+            let row = ui
+                .add(egui::Button::new(RichText::new(label).small()).frame(false).truncate())
+                .on_hover_text(Message::MaterialNamedBy.with(lang, [link.name.clone()]));
+            if row.clicked()
+                && let Some(record) = library.get(link.material)
             {
-                window.texture_selected = Some(texture.path.clone());
+                window.tab = Tab::Materials;
+                open_record(window, library, record, lang);
+            }
+        }
+    }
+    if !asset.editable() {
+        return;
+    }
+    ui.add_space(theme::STEP);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let rename = ui.button(Message::MaterialsTextureRename.text(lang));
+        if crate::icons::hinted(rename, Message::MaterialsTextureRenameHint.text(lang), true).clicked() {
+            window.texture_rename_open = true;
+            window.texture_rename_focus = true;
+            window.texture_rename_text = path.strip_prefix("textures/").unwrap_or(&path).to_owned();
+            window.notice = None;
+        }
+        let replace = ui.button(Message::MaterialsTextureReplace.text(lang));
+        if crate::icons::hinted(replace, Message::MaterialsTextureReplaceHint.text(lang), true).clicked() {
+            *act = Some(Act::ReplaceTexture { path: path.clone() });
+        }
+        let duplicate = ui.button(Message::MaterialsTextureDuplicate.text(lang));
+        if crate::icons::hinted(duplicate, Message::MaterialsTextureDuplicateHint.text(lang), true).clicked() {
+            *act = Some(Act::DuplicateTexture { path: path.clone() });
+        }
+    });
+    if window.texture_rename_open {
+        let label = Message::MaterialsTextureRenameIn.with(lang, [path.clone()]);
+        ui.add(egui::Label::new(RichText::new(label).small().color(theme::text_dim(ui))).truncate())
+            .on_hover_text(Message::MaterialsTextureRenameHint.text(lang));
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut window.texture_rename_text)
+                .hint_text(Message::MaterialsTextureRenameField.text(lang))
+                .desired_width(f32::INFINITY),
+        );
+        if window.texture_rename_focus {
+            field.request_focus();
+            window.texture_rename_focus = false;
+        }
+        ui.horizontal(|ui| {
+            let typed = window.texture_rename_text.trim().to_owned();
+            let confirm =
+                ui.add_enabled(!typed.is_empty(), egui::Button::new(Message::MaterialsRenameConfirm.text(lang)));
+            if confirm.clicked() {
+                *act = Some(Act::RenameTexture { from: path.clone(), name: typed });
                 window.texture_rename_open = false;
                 window.texture_rename_text.clear();
             }
-        }
-    });
-}
-
-/// One texture asset of the library, as the Textures tab lists it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct TextureInfo {
-    path: String,
-    decor: usize,
-    normal: usize,
-    materials: Vec<MaterialId>,
-}
-
-/// Whether a texture asset matches the search text.
-fn matches_texture(texture: &TextureInfo, needle: &str) -> bool {
-    needle.is_empty() || texture.path.to_lowercase().contains(needle)
-}
-
-/// Every distinct texture path named by a record, plus imported workspace textures not yet used.
-fn textures_of(library: &Catalog, window: &MaterialWindow) -> Vec<TextureInfo> {
-    let mut map: BTreeMap<String, TextureInfo> = BTreeMap::new();
-    let mut add = |path: &str, normal: bool, id: MaterialId| {
-        let entry = map.entry(path.to_owned()).or_insert_with(|| TextureInfo {
-            path: path.to_owned(),
-            decor: 0,
-            normal: 0,
-            materials: Vec::new(),
+            if ui.button(Message::Cancel.text(lang)).clicked() {
+                window.texture_rename_open = false;
+                window.texture_rename_text.clear();
+            }
         });
-        if normal {
-            entry.normal += 1;
-        } else {
-            entry.decor += 1;
-        }
-        if !entry.materials.contains(&id) {
-            entry.materials.push(id);
-        }
+    }
+    let linked = !asset.links().is_empty();
+    let delete = ui.add_enabled(!linked, egui::Button::new(Message::MaterialsTextureDelete.text(lang)));
+    let reason = if linked {
+        Message::MaterialsTextureDeleteInUse.text(lang)
+    } else {
+        Message::MaterialsTextureDeleteHint.text(lang)
     };
-    for record in library.records() {
-        if let Some(base) = record.base() {
-            if let Some(decor) = base.decor() {
-                add(decor.picture(), false, record.id());
-            }
-            if let Some(normal) = base.normal_map() {
-                add(normal.picture(), true, record.id());
-            }
-        }
+    if crate::icons::hinted(delete, reason, !linked).clicked() {
+        *act = Some(Act::DeleteTexture { path: path.clone() });
     }
-    for path in &window.extra_textures {
-        map.entry(path.clone()).or_insert_with(|| TextureInfo {
-            path: path.clone(),
-            decor: 0,
-            normal: 0,
-            materials: Vec::new(),
-        });
-    }
-    map.into_values().collect()
 }
 
 /// A card caption with its optional `?` help button: the explanation lives in the tooltip, never as
@@ -2248,19 +2597,39 @@ fn record_settings(
     egui::ScrollArea::vertical().id_salt("material.fields").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_enabled_ui(editing.editable, |ui| {
             if editing.kind == MaterialKind::Light {
-                card_caption(ui, lang, Message::MaterialEmission, Some(Message::MaterialHelpEmission));
+                // A Light is emission-only: colour or temperature, intensity, a mask picture,
+                // directionality, a near fade and two-sided emission — and nothing a Surface has
+                // (U201, ADR 0319).
+                card_caption(ui, lang, Message::MaterialEmission, Some(Message::MaterialHelpEmissionControls));
                 egui::Grid::new("material.light").num_columns(2).spacing([theme::STEP * 3.0, theme::STEP]).show(
                     ui,
                     |ui| {
-                        ui.label(Message::MaterialEmissionColour.text(lang));
-                        ui.horizontal(|ui| {
-                            for channel in &mut editing.emission {
-                                if number(ui, channel, 0.0..=1.0, "").changed() {
-                                    flags.typed(ui);
-                                }
-                            }
-                        });
+                        ui.label(Message::MaterialEmissionTemperatureMode.text(lang));
+                        if ui.checkbox(&mut editing.light_temperature, "").changed() {
+                            flags.switched(ui);
+                        }
                         ui.end_row();
+                        if editing.light_temperature {
+                            field_row(
+                                ui,
+                                flags,
+                                lang,
+                                Message::MaterialEmissionKelvin,
+                                &mut editing.light_kelvin,
+                                MIN_TEMPERATURE..=MAX_TEMPERATURE,
+                                "K",
+                            );
+                        } else {
+                            ui.label(Message::MaterialEmissionColour.text(lang));
+                            ui.horizontal(|ui| {
+                                for channel in &mut editing.emission {
+                                    if number(ui, channel, 0.0..=1.0, "").changed() {
+                                        flags.typed(ui);
+                                    }
+                                }
+                            });
+                            ui.end_row();
+                        }
                         field_row(
                             ui,
                             flags,
@@ -2270,8 +2639,61 @@ fn record_settings(
                             0.0..=MAX_EMISSION_STRENGTH,
                             "",
                         );
+                        field_row(
+                            ui,
+                            flags,
+                            lang,
+                            Message::MaterialEmissionDirectionality,
+                            &mut editing.light_spread,
+                            0.0..=1.0,
+                            "",
+                        );
+                        let near_max = MAX_NEAR_FADE.millimetres_f64();
+                        length_row(
+                            ui,
+                            flags,
+                            lang,
+                            Message::MaterialEmissionNearStart,
+                            &mut editing.light_near_start_mm,
+                            0.0..=near_max,
+                        );
+                        length_row(
+                            ui,
+                            flags,
+                            lang,
+                            Message::MaterialEmissionNearEnd,
+                            &mut editing.light_near_end_mm,
+                            0.0..=near_max,
+                        );
+                        ui.label(Message::MaterialEmissionTwoSided.text(lang));
+                        if ui.checkbox(&mut editing.light_two_sided, "").changed() {
+                            flags.switched(ui);
+                        }
+                        ui.end_row();
                     },
                 );
+                ui.add_space(theme::STEP);
+                ui.label(RichText::new(Message::MaterialEmissionMask.text(lang)).strong().small());
+                let mask = editing.light_mask.clone();
+                let mask_thumb =
+                    (!mask.trim().is_empty()).then(|| window.thumbnail_texture(ui.ctx(), id, &mask)).flatten();
+                let slot = map_slot(
+                    ui,
+                    lang,
+                    &mask,
+                    Message::MaterialEmissionMaskNone,
+                    mask_thumb.as_ref(),
+                    editing.editable,
+                    Message::MaterialsReadOnly,
+                );
+                match slot {
+                    SlotAction::Pick => *act = Some(Act::PickMask(id)),
+                    SlotAction::Clear => {
+                        editing.light_mask.clear();
+                        flags.switched(ui);
+                    }
+                    SlotAction::None => {}
+                }
             } else {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
@@ -2492,13 +2914,273 @@ fn record_settings(
                         },
                     );
                 }
+                // The Emboss card (U201, Y19): a preset or a custom generator row, depth, tile
+                // size, grain angle, seed, ridge roughness and valley contrast — every control a
+                // field of the emboss descriptor the renderer reads.
+                emboss_card(ui, flags, lang, editing);
             }
         });
     });
 }
 
+/// The Surface's Emboss card: the checkbox that turns the relief on, the descriptor's own fields
+/// and, for a custom pattern, the raw generator settings (U201, Y19).
+fn emboss_card(ui: &mut Ui, flags: &mut Flags, lang: Lang, editing: &mut Editing) {
+    ui.add_space(theme::STEP);
+    let mut emboss = editing.emboss.clone();
+    let mut on = emboss.is_some();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        if ui.checkbox(&mut on, Message::MaterialEmboss.text(lang)).changed() {
+            flags.switched(ui);
+            if on {
+                emboss = Emboss::preset(EmbossPreset::St10).ok();
+            } else {
+                emboss = None;
+            }
+            editing.emboss = emboss.clone();
+        }
+        help_button(ui, lang, Message::MaterialHelpEmboss);
+    });
+    let Some(current) = emboss else {
+        return;
+    };
+    let mut preset = current.kind().preset();
+    let selected_label = match preset {
+        Some(found) => emboss_preset_name(found),
+        None => Message::MaterialEmbossCustom.text(lang).to_owned(),
+    };
+    let mut scale_mm = current.scale().millimetres_f64();
+    let mut depth_mm = current.depth().millimetres_f64();
+    let mut angle = current.grain_angle().millidegrees() as f64 / 1000.0;
+    let mut seed = f64::from(current.seed());
+    let mut roughness = current.roughness();
+    let mut contrast = current.contrast();
+    let mut settings = current.kind().settings();
+    let mut chosen: Option<EmbossKind> = None;
+    let mut any_edit = false;
+    egui::Grid::new("material.emboss").num_columns(2).spacing([theme::STEP * 3.0, theme::STEP]).show(ui, |ui| {
+        ui.label(Message::MaterialEmbossPattern.text(lang));
+        egui::ComboBox::from_id_salt("material.emboss_pattern").selected_text(selected_label).show_ui(ui, |ui| {
+            // Custom first so a workshop's own row is one click from any preset.
+            if ui.selectable_label(preset.is_none(), Message::MaterialEmbossCustom.text(lang)).clicked()
+                && preset.is_some()
+            {
+                preset = None;
+                chosen = Some(EmbossKind::Custom(Box::new(settings.clone())));
+            }
+            for option in EmbossPreset::ALL {
+                if ui.selectable_label(preset == Some(option), emboss_preset_name(option)).clicked()
+                    && preset != Some(option)
+                {
+                    preset = Some(option);
+                    chosen = Some(EmbossKind::Preset(option));
+                }
+            }
+        });
+        ui.end_row();
+        let mut changed = false;
+        length_row(ui, flags, lang, Message::MaterialEmbossDepth, &mut depth_mm, 0.0..=2.0);
+        length_row(ui, flags, lang, Message::MaterialEmbossScale, &mut scale_mm, 10.0..=2000.0);
+        ui.label(Message::MaterialEmbossGrainAngle.text(lang));
+        ui.horizontal(|ui| {
+            let field = Scrub::new(&mut angle).decimals(1).speed(1.0).range(0.0..=359.9).width(FIELD_WIDTH).unit("°");
+            if ui.add(field).changed() {
+                changed = true;
+            }
+        });
+        ui.end_row();
+        ui.label(Message::MaterialEmbossSeed.text(lang));
+        ui.horizontal(|ui| {
+            let field = Scrub::new(&mut seed).decimals(0).speed(1.0).range(0.0..=4_000_000_000.0).width(FIELD_WIDTH);
+            if ui.add(field).changed() {
+                changed = true;
+            }
+        });
+        ui.end_row();
+        ui.label(Message::MaterialEmbossRoughness.text(lang));
+        if number(ui, &mut roughness, 0.0..=1.0, "").changed() {
+            changed = true;
+        }
+        ui.end_row();
+        ui.label(Message::MaterialEmbossContrast.text(lang));
+        if number(ui, &mut contrast, 0.0..=1.0, "").changed() {
+            changed = true;
+        }
+        ui.end_row();
+        any_edit |= changed;
+    });
+    if preset.is_none() {
+        ui.label(RichText::new(Message::MaterialEmbossSettings.text(lang)).small().color(theme::text_dim(ui)));
+        let mut edits = false;
+        egui::Grid::new("material.emboss_settings").num_columns(2).spacing([theme::STEP * 3.0, theme::STEP]).show(
+            ui,
+            |ui| {
+                emboss_row(ui, lang, Message::MaterialEmbossMicro, &mut settings.micro, 0.0..=4.0, &mut edits);
+                emboss_row(ui, lang, Message::MaterialEmbossFilm, &mut settings.film, 0.0..=4.0, &mut edits);
+                emboss_row(ui, lang, Message::MaterialEmbossPebble, &mut settings.pebble, 0.0..=4.0, &mut edits);
+                count_row(ui, lang, Message::MaterialEmbossBands, &mut settings.bands, 0.0..=512.0, &mut edits);
+                count_row(ui, lang, Message::MaterialEmbossFineLines, &mut settings.fine, 0.0..=512.0, &mut edits);
+                emboss_row(ui, lang, Message::MaterialEmbossWarp, &mut settings.warp, 0.0..=4.0, &mut edits);
+                emboss_row(ui, lang, Message::MaterialEmbossBandWeight, &mut settings.band, 0.0..=4.0, &mut edits);
+                emboss_row(
+                    ui,
+                    lang,
+                    Message::MaterialEmbossFineWeight,
+                    &mut settings.fine_weight,
+                    0.0..=4.0,
+                    &mut edits,
+                );
+                emboss_row(ui, lang, Message::MaterialEmbossBreaks, &mut settings.breaks, 0.0..=1.0, &mut edits);
+                emboss_row(ui, lang, Message::MaterialEmbossBandShape, &mut settings.band_shape, 0.2..=4.0, &mut edits);
+                emboss_row(ui, lang, Message::MaterialEmbossValley, &mut settings.valley, 0.0..=4.0, &mut edits);
+                emboss_row(ui, lang, Message::MaterialEmbossFibre, &mut settings.fibre, 0.0..=4.0, &mut edits);
+                emboss_row(
+                    ui,
+                    lang,
+                    Message::MaterialEmbossFibreStretch,
+                    &mut settings.fibre_stretch,
+                    1.0..=64.0,
+                    &mut edits,
+                );
+                emboss_row(
+                    ui,
+                    lang,
+                    Message::MaterialEmbossFibreWarp,
+                    &mut settings.fibre_warp,
+                    0.0..=64.0,
+                    &mut edits,
+                );
+                emboss_row(
+                    ui,
+                    lang,
+                    Message::MaterialEmbossFibreShape,
+                    &mut settings.fibre_shape,
+                    1.0..=3.0,
+                    &mut edits,
+                );
+                count_row(ui, lang, Message::MaterialEmbossPores, &mut settings.pores, 0.0..=4096.0, &mut edits);
+                let mut pore_length = settings.pore_length.millimetres_f64();
+                let mut pore_width = settings.pore_width.millimetres_f64();
+                let mut crack_length = settings.crack_length.millimetres_f64();
+                let mut crack_width = settings.crack_width.millimetres_f64();
+                length_row(ui, flags, lang, Message::MaterialEmbossPoreLength, &mut pore_length, 0.1..=60.0);
+                length_row(ui, flags, lang, Message::MaterialEmbossPoreWidth, &mut pore_width, 0.05..=30.0);
+                settings.pore_length = mm_length(pore_length);
+                settings.pore_width = mm_length(pore_width);
+                emboss_row(ui, lang, Message::MaterialEmbossPoreDepth, &mut settings.pore_depth, 0.0..=4.0, &mut edits);
+                emboss_row(
+                    ui,
+                    lang,
+                    Message::MaterialEmbossPoreJitter,
+                    &mut settings.pore_jitter,
+                    0.0..=1.5,
+                    &mut edits,
+                );
+                emboss_row(ui, lang, Message::MaterialEmbossPoreShape, &mut settings.pore_shape, 1.0..=6.0, &mut edits);
+                count_row(ui, lang, Message::MaterialEmbossCracks, &mut settings.cracks, 0.0..=4096.0, &mut edits);
+                length_row(ui, flags, lang, Message::MaterialEmbossCrackLength, &mut crack_length, 0.5..=120.0);
+                length_row(ui, flags, lang, Message::MaterialEmbossCrackWidth, &mut crack_width, 0.05..=30.0);
+                settings.crack_length = mm_length(crack_length);
+                settings.crack_width = mm_length(crack_width);
+                emboss_row(
+                    ui,
+                    lang,
+                    Message::MaterialEmbossCrackDepth,
+                    &mut settings.crack_depth,
+                    0.0..=4.0,
+                    &mut edits,
+                );
+                emboss_row(
+                    ui,
+                    lang,
+                    Message::MaterialEmbossRoughNoise,
+                    &mut settings.rough_micro,
+                    0.0..=1.0,
+                    &mut edits,
+                );
+            },
+        );
+        any_edit |= edits;
+    }
+    let rebuilt = match chosen {
+        Some(kind) => current.clone().with_kind(kind),
+        None => {
+            let kind = match preset {
+                Some(found) => EmbossKind::Preset(found),
+                None => EmbossKind::Custom(Box::new(settings)),
+            };
+            current
+                .clone()
+                .replacing_kind(kind)
+                .and_then(|emboss| emboss.with_scale(mm_length(scale_mm)))
+                .and_then(|emboss| emboss.with_depth(mm_length(depth_mm)))
+                .and_then(|emboss| {
+                    emboss.with_grain_angle(units::Degrees::from_millidegrees((angle * 1000.0).round() as i64))
+                })
+                .map(|emboss| emboss.with_seed(seed.round().clamp(0.0, f64::from(u32::MAX)) as u32))
+                .and_then(|emboss| emboss.with_roughness(roughness))
+                .and_then(|emboss| emboss.with_contrast(contrast))
+        }
+    };
+    match rebuilt {
+        Ok(next) if next != current => {
+            editing.emboss = Some(next);
+            if any_edit {
+                flags.typed(ui);
+            }
+        }
+        Ok(_) => {}
+        Err(refusal) => {
+            editing.emboss = Some(current);
+            ui.label(RichText::new(refusal.to_string()).small().color(theme::danger(ui)));
+        }
+    }
+}
+
+/// One real-valued generator setting of a custom emboss row (U201).
+fn emboss_row(ui: &mut Ui, lang: Lang, label: Message, value: &mut f32, range: RangeInclusive<f32>, edited: &mut bool) {
+    ui.label(label.text(lang));
+    if number(ui, value, range, "").changed() {
+        *edited = true;
+    }
+    ui.end_row();
+}
+
+/// A whole-number generator setting through the one scrubbing field (U201).
+fn count_row(ui: &mut Ui, lang: Lang, label: Message, value: &mut u32, range: RangeInclusive<f32>, edited: &mut bool) {
+    ui.label(label.text(lang));
+    let mut number_value = *value as f32;
+    if number(ui, &mut number_value, range, "").changed() {
+        *value = number_value.round().clamp(0.0, u32::MAX as f32) as u32;
+        *edited = true;
+    }
+    ui.end_row();
+}
+
+/// A length from millimetres, rounded to the micrometre a record stores.
+fn mm_length(millimetres: f64) -> Length {
+    if !millimetres.is_finite() {
+        return Length::ZERO;
+    }
+    Length::from_micrometres((millimetres * 1000.0).round() as i64)
+}
+
+/// The label of a built-in emboss preset: its stable structure code, which a workshop reads as
+/// the class name (PG, HG, ST10, ST28 …).
+fn emboss_preset_name(preset: EmbossPreset) -> String {
+    preset.code().to_ascii_uppercase()
+}
+
 /// The right column: the preview header, shape and environment icons, the swatch and its toolbar.
-fn preview_pane(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, preview: Option<Preview<'_>>) {
+fn preview_pane(
+    ui: &mut Ui,
+    window: &mut MaterialWindow,
+    library: &Catalog,
+    preview: Option<Preview<'_>>,
+    texture: Option<TexturePreview<'_>>,
+    act: &mut Option<Act>,
+) {
     let lang = crate::language(ui.ctx());
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
@@ -2532,37 +3214,8 @@ fn preview_pane(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, pre
             }
         }
     });
-    if window.tab == Tab::Textures {
-        texture_preview(ui, window, library, lang);
-        return;
-    }
-    let showing_material = matches!(window.selection, Node::Material(_))
-        && window.editing.as_ref().is_some_and(|editing| window.selection == Node::Material(editing.id));
-    if showing_material {
-        let Some(editing) = window.editing.take() else {
-            return;
-        };
-        let texture = window.texture(ui.ctx(), preview);
-        let render_texture = window.render_texture(ui.ctx(), preview);
-        swatch(ui, window, &editing, render_texture.as_ref(), texture.as_ref());
-        window.editing = Some(editing);
-    } else {
-        let (_, _, display) = creation_target(window, library, lang);
-        egui::Frame::new()
-            .fill(theme::panel(ui))
-            .stroke(Stroke::new(1.0, theme::line(ui)))
-            .corner_radius(egui::CornerRadius::same(theme::RADIUS))
-            .inner_margin(egui::Margin::same(8))
-            .show(ui, |ui| {
-                ui.add(egui::Label::new(RichText::new(display).strong().small()).truncate());
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(Message::MaterialsFolderContents.text(lang)).small().color(theme::text_dim(ui)),
-                    )
-                    .truncate(),
-                );
-            });
-    }
+    // Both tabs keep the same shape, environment and reset-camera icon rows above their picture
+    // (U202): the relief shows a texture's colour or its linear data, a material its traced swatch.
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         for environment in PreviewEnvironment::ALL {
@@ -2594,6 +3247,59 @@ fn preview_pane(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, pre
             window.view = PreviewView::default();
         }
     });
+    if window.shape == PreviewShape::Model && window.tab == Tab::Materials {
+        // The Model shape picks a built-in preview model or a model file of the person's own (U203).
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for model in PreviewModel::BUILTINS {
+                let label = model.builtin_label(lang).unwrap_or_default();
+                if ui.selectable_label(window.model == model, label).clicked() {
+                    window.model = model;
+                }
+            }
+            let choose = ui.button(Message::MaterialPreviewModelChoose.text(lang));
+            if crate::icons::hinted(choose, Message::MaterialPreviewModelChooseHint.text(lang), true).clicked() {
+                *act = Some(Act::PickPreviewModel);
+            }
+        });
+        if let Some(path) = window.model.user_path() {
+            let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            let label = Message::MaterialPreviewModelUser.with(lang, [name]);
+            ui.add(egui::Label::new(RichText::new(label).small().color(theme::text_dim(ui))).truncate())
+                .on_hover_text(path.display().to_string());
+        }
+    }
+    if window.tab == Tab::Textures {
+        texture_preview(ui, window, library, texture, lang);
+        return;
+    }
+    let showing_material = matches!(window.selection, Node::Material(_))
+        && window.editing.as_ref().is_some_and(|editing| window.selection == Node::Material(editing.id));
+    if showing_material {
+        let Some(editing) = window.editing.take() else {
+            return;
+        };
+        let texture = window.texture(ui.ctx(), preview);
+        let render_texture = window.render_texture(ui.ctx(), preview);
+        swatch(ui, window, &editing, render_texture.as_ref(), texture.as_ref());
+        window.editing = Some(editing);
+    } else {
+        let (_, _, display) = creation_target(window, library, lang);
+        egui::Frame::new()
+            .fill(theme::panel(ui))
+            .stroke(Stroke::new(1.0, theme::line(ui)))
+            .corner_radius(egui::CornerRadius::same(theme::RADIUS))
+            .inner_margin(egui::Margin::same(8))
+            .show(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(display).strong().small()).truncate());
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(Message::MaterialsFolderContents.text(lang)).small().color(theme::text_dim(ui)),
+                    )
+                    .truncate(),
+                );
+            });
+    }
     // The preview toolbar: view state reserved for U203's live tracing. Two compact rows keep
     // the column inside PREVIEW_WIDTH in both languages instead of letting the longest button
     // widen the window (X164).
@@ -2644,36 +3350,87 @@ fn preview_pane(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, pre
     });
 }
 
-/// The Textures tab's preview pane: the selected texture's path, roles and users.
-fn texture_preview(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, lang: Lang) {
+/// The Textures tab's preview pane: the selected texture's picture, painted in the colour space its
+/// slot decides, and its name and users (U202).
+fn texture_preview(
+    ui: &mut Ui,
+    window: &mut MaterialWindow,
+    library: &Catalog,
+    texture_preview: Option<TexturePreview<'_>>,
+    lang: Lang,
+) {
     let Some(path) = window.texture_selected.clone() else {
-        ui.label(RichText::new(Message::MaterialsTexturesEmpty.text(lang)).small().color(theme::text_dim(ui)));
+        ui.label(RichText::new(Message::MaterialsTextureSelect.text(lang)).small().color(theme::text_dim(ui)));
         return;
     };
-    let Some(texture) = textures_of(library, window).into_iter().find(|texture| texture.path == path) else {
+    let assets = library.texture_assets();
+    let Some(asset) = assets.iter().find(|asset| asset.path() == path) else {
         return;
     };
-    egui::Frame::new()
-        .fill(theme::panel(ui))
-        .stroke(Stroke::new(1.0, theme::line(ui)))
-        .corner_radius(egui::CornerRadius::same(theme::RADIUS))
-        .inner_margin(egui::Margin::same(8))
-        .show(ui, |ui| {
-            let name = texture.path.rsplit('/').next().unwrap_or(&texture.path);
-            ui.add(egui::Label::new(RichText::new(name).strong().small()).truncate())
-                .on_hover_text(texture.path.clone());
-            if texture.decor > 0 {
-                ui.label(RichText::new(Message::MaterialDecor.text(lang)).small().color(theme::text_dim(ui)));
-            }
-            if texture.normal > 0 {
-                ui.label(RichText::new(Message::MaterialNormalMap.text(lang)).small().color(theme::text_dim(ui)));
-            }
-            ui.label(
-                RichText::new(Message::MaterialsTextureUsedBy.with(lang, [texture.materials.len().to_string()]))
-                    .small()
-                    .color(theme::text_dim(ui)),
-            );
-        });
+    // The slot decides the decoding: a decor or mask picture is sRGB colour, a normal map is linear
+    // data, and a picture nobody names yet is shown as the colour it is (U202).
+    let slot = texture_paint_slot(asset);
+    let (rect, _) = ui.allocate_exact_size(SWATCH, Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, theme::RADIUS, theme::control(ui));
+    if let Some(texture) = texture_preview
+        && texture.path == path
+    {
+        let handle = window.texture_picture_texture(ui.ctx(), texture, slot.is_colour());
+        let size = handle.size_vec2();
+        if size.x > 0.0 && size.y > 0.0 {
+            let scale = (rect.width() / size.x).min(rect.height() / size.y);
+            let target = Rect::from_center_size(rect.center(), size * scale);
+            painter.image(handle.id(), target, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), theme::picture(ui));
+        }
+    }
+    painter.rect_stroke(rect, theme::RADIUS, Stroke::new(1.0, theme::line(ui)), StrokeKind::Inside);
+    ui.add(egui::Label::new(RichText::new(asset.name()).strong().small()).truncate())
+        .on_hover_text(asset.path().to_owned());
+    ui.label(
+        RichText::new(Message::MaterialsTextureUsedBy.with(lang, [asset.links().len().to_string()]))
+            .small()
+            .color(theme::text_dim(ui)),
+    );
+}
+
+/// The slot a texture's picture is painted in: colour (sRGB) when a decor or a mask names it or
+/// nobody does, linear data when only a normal-map slot names it (U202).
+fn texture_paint_slot(asset: &TextureAsset) -> TextureSlot {
+    if asset.links().iter().any(|link| link.slot.is_colour()) || asset.links().is_empty() {
+        TextureSlot::Decor
+    } else {
+        TextureSlot::Normal
+    }
+}
+
+/// One display channel: a linear value shown through the sRGB encode the screen expects.
+fn encode_srgb(linear: f32) -> u8 {
+    let value = linear.clamp(0.0, 1.0);
+    let encoded = if value <= 0.003_130_8 { 12.92 * value } else { 1.055 * value.powf(1.0 / 2.4) - 0.055 };
+    (encoded * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+/// The picture as the preview shows it in `slot`: a colour slot's bytes are sRGB as they are; a
+/// normal-map slot's bytes are linear data, so each channel is encoded to sRGB for display (U202).
+fn texture_display(image: &egui::ColorImage, slot: TextureSlot) -> egui::ColorImage {
+    if slot.is_colour() {
+        return image.clone();
+    }
+    let bytes: Vec<u8> = image
+        .pixels
+        .iter()
+        .flat_map(|pixel| {
+            let [red, green, blue, alpha] = pixel.to_array();
+            [
+                encode_srgb(f32::from(red) / 255.0),
+                encode_srgb(f32::from(green) / 255.0),
+                encode_srgb(f32::from(blue) / 255.0),
+                alpha,
+            ]
+        })
+        .collect();
+    egui::ColorImage::from_rgba_unmultiplied(image.size, &bytes)
 }
 
 /// One labelled number row in a two-column grid.
@@ -3211,7 +3968,7 @@ mod tests {
         for _ in 0..2 {
             let output = context.run_pass(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
                 assert!(
-                    show(ctx, &mut window, &library, &Use::default(), None).is_none(),
+                    show(ctx, &mut window, &library, &Use::default(), None, None).is_none(),
                     "drawing the draft writes nothing on its own"
                 );
             });
@@ -3261,7 +4018,7 @@ mod tests {
         let mut point = None;
         for _ in 0..2 {
             let output = context.run_pass(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
-                let _ = show(ctx, window, library, &Use::default(), None);
+                let _ = show(ctx, window, library, &Use::default(), None, None);
             });
             point = drawn_text_pos(&output.shapes, needle);
             output.drop_without_applying_deltas();
@@ -3282,7 +4039,7 @@ mod tests {
                 ..Default::default()
             },
             |ctx| {
-                let _ = show(ctx, window, library, &Use::default(), None);
+                let _ = show(ctx, window, library, &Use::default(), None, None);
             },
         );
         press.drop_without_applying_deltas();
@@ -3299,7 +4056,7 @@ mod tests {
                 ..Default::default()
             },
             |ctx| {
-                act = show(ctx, window, library, &Use::default(), None);
+                act = show(ctx, window, library, &Use::default(), None, None);
             },
         );
         release.drop_without_applying_deltas();
@@ -3428,7 +4185,7 @@ mod tests {
         for _ in 0..2 {
             let output = context.run_pass(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
                 assert!(
-                    show(ctx, &mut window, &library, &Use::default(), None).is_none(),
+                    show(ctx, &mut window, &library, &Use::default(), None, None).is_none(),
                     "a fresh draw writes nothing"
                 );
             });
@@ -3574,7 +4331,7 @@ mod tests {
         let mut act = None;
         let output =
             context.run_pass(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ctx| {
-                act = show(ctx, window, library, &Use::default(), None);
+                act = show(ctx, window, library, &Use::default(), None, None);
             });
         let texts = visible_text_rects(&output.shapes);
         output.drop_without_applying_deltas();
@@ -3895,6 +4652,475 @@ mod tests {
         }
     }
 
+    /// A one-texel PNG of the workshop's own, 200 × 150 × 100, for texture-tab tests (U202).
+    const TEST_PNG: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21,
+        196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 56, 49, 45, 229, 63, 0, 6, 174, 2, 194, 55, 155, 109, 13,
+        0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+
+    /// A workspace library with `textures/oak.png` named as decor by "Oak board" and a loose
+    /// `textures/veneer/rift.png` no record names, for the Textures tab tests (U202).
+    fn texture_library(name: &str) -> (materials::Store, Catalog) {
+        let store = materials::Store::at(testkit::scratch_dir(name));
+        std::fs::create_dir_all(store.textures().join("veneer")).expect("the textures folder");
+        std::fs::write(store.textures().join("oak.png"), TEST_PNG).expect("oak.png");
+        std::fs::write(store.textures().join("veneer/rift.png"), TEST_PNG).expect("rift.png");
+        let decor = Decor::new("textures/oak.png", Length::from_millimetres(600).expect("a length"), Turns::ALONG)
+            .expect("a decor");
+        let base = Base::matte([0.6, 0.45, 0.25]).expect("a board").with_decor(Some(decor));
+        let record = Material::of_base(id(1), "Oak board", base).expect("a record");
+        store.write(&Library::new([record]).expect("one record")).expect("the library writes");
+        let library = Catalog::open(Some(&store)).expect("the catalog opens");
+        (store, library)
+    }
+
+    #[test]
+    fn every_light_and_emboss_control_round_trips_through_the_draft_record() {
+        // U201: every visible control maps to a record field and back — a Light's colour or
+        // temperature, intensity, mask, directionality, near fade and two-sided switch; a Surface's
+        // emboss preset, depth, scale, grain angle, seed, ridge roughness, valley contrast and a
+        // custom row's raw generator settings.
+        let mm = |value: i64| Length::from_millimetres(value).expect("a length");
+        let light = materials::Light::temperature(3000.0, 7.0)
+            .expect("a lamp")
+            .with_mask(Some("textures/emblem.png"))
+            .expect("a mask")
+            .with_spread(0.4)
+            .expect("a directionality")
+            .with_near_fade(mm(30), mm(300))
+            .expect("a near fade")
+            .with_two_sided(true);
+        let lamp = Material::light(id(1), "Warm lamp", light.clone()).expect("a Light record");
+        let editing = Editing::of(&lamp, true);
+        assert_eq!(editing.record().expect("a record"), lamp, "a Light's fields round-trip");
+        assert!(editing.light_temperature && editing.light_kelvin == 3000.0);
+        assert_eq!((editing.light_spread, editing.light_near_start_mm, editing.light_near_end_mm), (0.4, 30.0, 300.0));
+        assert!(editing.light_two_sided);
+        assert_eq!(editing.light_mask, "textures/emblem.png");
+        let colour_lamp =
+            Material::light(id(1), "Plain lamp", materials::Light::colour([0.9, 0.8, 0.6], 2.0).expect("a light"))
+                .expect("a Light record");
+        assert_eq!(Editing::of(&colour_lamp, true).record().expect("a record"), colour_lamp);
+
+        let base = Base::matte([0.6, 0.45, 0.25]).expect("a board");
+        for preset in EmbossPreset::ALL {
+            let emboss = Emboss::preset(preset)
+                .expect("a preset")
+                .with_scale(mm(300))
+                .expect("a scale")
+                .with_depth(mm(1))
+                .expect("a depth")
+                .with_grain_angle(units::Degrees::from_millidegrees(37_500))
+                .expect("an angle")
+                .with_seed(4242)
+                .with_roughness(0.61)
+                .expect("a roughness")
+                .with_contrast(0.33)
+                .expect("a contrast");
+            let record = Material::of_base(id(2), "Embossed", base.clone())
+                .expect("a record")
+                .with_emboss(Some(emboss.clone()))
+                .expect("an emboss");
+            let editing = Editing::of(&record, true);
+            assert_eq!(editing.record().expect("a record"), record, "the {preset:?} emboss round-trips");
+            assert_eq!(editing.record().expect("a record").emboss(), Some(&emboss));
+        }
+        // A custom row's every scalar setting is an editable field and survives the draft.
+        let mut settings = EmbossPreset::St28.settings();
+        settings.micro = 0.31;
+        settings.micro_size = 1.25;
+        settings.film = 0.42;
+        settings.pebble = 0.17;
+        settings.bands = 27;
+        settings.fine = 63;
+        settings.warp = 0.44;
+        settings.band = 0.51;
+        settings.fine_weight = 0.22;
+        settings.breaks = 0.61;
+        settings.band_shape = 1.4;
+        settings.valley = 0.12;
+        settings.fibre = 0.35;
+        settings.fibre_stretch = 12.0;
+        settings.fibre_warp = 15.0;
+        settings.fibre_shape = 1.7;
+        settings.pores = 77;
+        settings.pore_length = mm(11);
+        settings.pore_width = mm(2);
+        settings.pore_depth = 0.29;
+        settings.pore_jitter = 0.33;
+        settings.pore_shape = 2.6;
+        settings.cracks = 18;
+        settings.crack_length = mm(40);
+        settings.crack_width = mm(2);
+        settings.crack_depth = 0.47;
+        settings.rough_micro = 0.14;
+        let custom = Emboss::custom(settings.clone()).expect("a custom emboss");
+        let record = Material::of_base(id(3), "Custom", base)
+            .expect("a record")
+            .with_emboss(Some(custom.clone()))
+            .expect("an emboss");
+        let editing = Editing::of(&record, true);
+        let back = editing.record().expect("a record");
+        assert_eq!(back, record, "a custom emboss row round-trips through the draft");
+        assert_eq!(back.emboss().expect("an emboss").kind().settings(), settings);
+    }
+
+    #[test]
+    fn the_light_inspector_shows_only_its_controls_and_the_surface_its_emboss_card() {
+        // U201: a Light's inspector shows emission controls only (colour or temperature, intensity,
+        // mask, directionality, near fade, two-sided) with no type switch and none of a Surface's
+        // cards; a Surface shows its base, decor, relief, coat and the Emboss card, and the Emboss
+        // pattern picker switches to a custom row's generator settings.
+        let mm = |value: i64| Length::from_millimetres(value).expect("a length");
+        let light = materials::Light::colour([1.0, 0.9, 0.75], 5.0)
+            .expect("a lamp")
+            .with_spread(0.3)
+            .expect("a directionality")
+            .with_near_fade(mm(20), mm(200))
+            .expect("a near fade");
+        let lamp = Material::light(id(1), "Lamp", light).expect("a Light record");
+        let base = Base::matte([0.6, 0.45, 0.25]).expect("a board");
+        let embossed = Material::of_base(id(2), "Embossed", base)
+            .expect("a record")
+            .with_emboss(Some(Emboss::preset(EmbossPreset::St10).expect("a preset")))
+            .expect("an emboss");
+        let library = Catalog::from(Library::new([lamp.clone(), embossed.clone()]).expect("two records"));
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(MIN_WIDTH, MIN_HEIGHT));
+        for lang in Lang::ALL {
+            let context = test_context(lang);
+            let mut window = MaterialWindow::new();
+            window.open();
+            window.select(&lamp);
+            for _ in 0..2 {
+                let _ = show_frame(&context, &mut window, &library, screen, Vec::new());
+            }
+            let shot = show_frame(&context, &mut window, &library, screen, Vec::new());
+            for wanted in [
+                Message::MaterialEmission.text(lang),
+                Message::MaterialEmissionTemperatureMode.text(lang),
+                Message::MaterialEmissionColour.text(lang),
+                Message::MaterialEmissionStrength.text(lang),
+                Message::MaterialEmissionDirectionality.text(lang),
+                Message::MaterialEmissionNearStart.text(lang),
+                Message::MaterialEmissionNearEnd.text(lang),
+                Message::MaterialEmissionTwoSided.text(lang),
+                Message::MaterialEmissionMask.text(lang),
+            ] {
+                assert!(shot.drew(wanted), "the Light inspector draws `{wanted}` in {lang:?}");
+            }
+            for absent in [
+                Message::MaterialBase.text(lang),
+                Message::MaterialCoat.text(lang),
+                Message::MaterialDecor.text(lang),
+                Message::MaterialEmboss.text(lang),
+                Message::SectionSurface.text(lang),
+            ] {
+                assert!(
+                    !shot.drew(absent),
+                    "the Light inspector does not draw `{absent}` in {lang:?}: {:?}",
+                    shot.texts
+                );
+            }
+            for (rect, text) in &shot.texts {
+                assert!(
+                    rect.max.x <= screen.right() + 0.5 && rect.max.y <= screen.bottom() + 0.5,
+                    "the Light inspector text `{text}` fits the minimum window in {lang:?}: {rect:?}"
+                );
+            }
+            // Switching the mode to temperature shows the kelvin field instead of the colour row.
+            if let Some(editing) = window.editing.as_mut() {
+                editing.light_temperature = true;
+                editing.light_kelvin = 3200.0;
+            }
+            let warm = show_frame(&context, &mut window, &library, screen, Vec::new());
+            assert!(warm.drew(Message::MaterialEmissionKelvin.text(lang)), "temperature mode shows kelvin in {lang:?}");
+            assert!(!warm.drew(Message::MaterialEmissionColour.text(lang)), "one colour field at a time");
+            assert_eq!(
+                window.draft().and_then(|draft| draft.light_block().map(|block| block.colour_mode().kelvin())),
+                Some(Some(3200.0)),
+                "the draft carries the temperature mode"
+            );
+        }
+        // A Surface with an emboss preset shows the Emboss card and its descriptor fields.
+        let context = test_context(Lang::En);
+        let mut window = MaterialWindow::new();
+        window.open();
+        window.select(&embossed);
+        // Hide the base block and keep a coat so the Emboss card is inside the minimum-height
+        // field scroll without dragging it (the draft is still a valid coat-only record).
+        if let Some(editing) = window.editing.as_mut() {
+            editing.base = false;
+            editing.coat = true;
+        }
+        for _ in 0..2 {
+            let _ = show_frame(&context, &mut window, &library, screen, Vec::new());
+        }
+        let shot = show_frame(&context, &mut window, &library, screen, Vec::new());
+        for wanted in [
+            Message::MaterialBase.text(Lang::En),
+            Message::MaterialCoat.text(Lang::En),
+            Message::MaterialEmboss.text(Lang::En),
+            Message::MaterialEmbossPattern.text(Lang::En),
+            Message::MaterialEmbossDepth.text(Lang::En),
+            Message::MaterialEmbossScale.text(Lang::En),
+            Message::MaterialEmbossGrainAngle.text(Lang::En),
+            Message::MaterialEmbossSeed.text(Lang::En),
+            Message::MaterialEmbossRoughness.text(Lang::En),
+            Message::MaterialEmbossContrast.text(Lang::En),
+            "ST10",
+        ] {
+            assert!(shot.drew(wanted), "the surface Emboss card draws `{wanted}`: {:?}", shot.texts);
+        }
+        for absent in [
+            Message::MaterialEmission.text(Lang::En),
+            Message::MaterialEmissionDirectionality.text(Lang::En),
+            Message::MaterialEmbossBands.text(Lang::En),
+        ] {
+            assert!(!shot.drew(absent), "the surface inspector does not draw `{absent}`: {:?}", shot.texts);
+        }
+        // Picking Custom from the pattern list switches the card to the raw generator settings.
+        assert!(click_window_text(&context, &mut window, &library, "ST10").is_none());
+        let custom = click_window_text(&context, &mut window, &library, Message::MaterialEmbossCustom.text(Lang::En));
+        assert!(custom.is_none(), "choosing Custom is an edit of the draft, not a shell act");
+        let draft = window.draft().expect("the draft is valid");
+        assert_eq!(draft.emboss().map(|emboss| emboss.kind().preset()), Some(None), "the draft is a custom row");
+        let custom_shot = show_frame(&context, &mut window, &library, screen, Vec::new());
+        for wanted in [
+            Message::MaterialEmbossSettings.text(Lang::En),
+            Message::MaterialEmbossMicro.text(Lang::En),
+            Message::MaterialEmbossFilm.text(Lang::En),
+            Message::MaterialEmbossPebble.text(Lang::En),
+        ] {
+            assert!(
+                custom_shot.drew(wanted),
+                "the custom row draws its generator setting `{wanted}`: {:?}",
+                custom_shot.texts
+            );
+        }
+        let settings = draft.emboss().expect("an emboss").kind().settings();
+        assert_eq!(
+            settings.bands,
+            EmbossPreset::St10.settings().bands,
+            "the custom row starts from the preset's settings"
+        );
+    }
+
+    #[test]
+    fn the_model_shape_picks_a_built_in_model_or_a_file_of_the_persons_own() {
+        // U203: the Model shape lists the built-in preview models and asks the shell for a file;
+        // the choice is view state and never touches the record.
+        let base = Base::matte([0.6, 0.45, 0.25]).expect("a board");
+        let record = Material::of_base(id(1), "Oak", base).expect("a record");
+        let library = Catalog::from(Library::new([record.clone()]).expect("one record"));
+        let context = test_context(Lang::En);
+        let mut window = MaterialWindow::new();
+        window.open();
+        window.select(&record);
+        window.shape = PreviewShape::Model;
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1000.0, 760.0));
+        for _ in 0..2 {
+            let _ = show_frame(&context, &mut window, &library, screen, Vec::new());
+        }
+        let shot = show_frame(&context, &mut window, &library, screen, Vec::new());
+        for label in [
+            Message::MaterialPreviewModelHandle.text(Lang::En),
+            Message::MaterialPreviewModelSupport.text(Lang::En),
+            Message::MaterialPreviewModelCarving.text(Lang::En),
+            Message::MaterialPreviewModelChoose.text(Lang::En),
+        ] {
+            assert!(shot.drew(label), "the model picker draws `{label}`: {:?}", shot.texts);
+        }
+        assert!(
+            click_window_text(&context, &mut window, &library, Message::MaterialPreviewModelSupport.text(Lang::En))
+                .is_none()
+        );
+        assert_eq!(window.preview_model(), &PreviewModel::Support, "a built-in model is chosen in place");
+        assert_eq!(
+            click_window_text(&context, &mut window, &library, Message::MaterialPreviewModelChoose.text(Lang::En)),
+            Some(Act::PickPreviewModel),
+            "choosing a model asks the shell for a file"
+        );
+        window.preview_model_picked(PathBuf::from("/tmp/handle-of-mine.stl"));
+        assert_eq!(window.preview_model(), &PreviewModel::User(PathBuf::from("/tmp/handle-of-mine.stl")));
+        assert_eq!(window.preview_shape(), PreviewShape::Model, "and puts the picker on the Model shape");
+        let shown = show_frame(&context, &mut window, &library, screen, Vec::new());
+        assert!(
+            shown.drew(&Message::MaterialPreviewModelUser.with(Lang::En, ["handle-of-mine.stl".to_owned()])),
+            "the chosen model is named in the preview pane: {:?}",
+            shown.texts
+        );
+    }
+
+    #[test]
+    fn the_textures_tab_trees_folders_searches_and_previews_in_both_languages() {
+        let (_store, library) = texture_library("material-window-textures");
+        for lang in Lang::ALL {
+            let context = test_context(lang);
+            let mut window = MaterialWindow::new();
+            window.open();
+            window.tab = Tab::Textures;
+            // The narrowest window the window may be dragged to, in both languages (X164, U202).
+            let screen = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(MIN_WIDTH, MIN_HEIGHT));
+            for _ in 0..2 {
+                let _ = show_frame(&context, &mut window, &library, screen, Vec::new());
+            }
+            let shot = show_frame(&context, &mut window, &library, screen, Vec::new());
+            for (rect, text) in &shot.texts {
+                assert!(
+                    rect.min.x >= screen.left() - 0.5
+                        && rect.max.x <= screen.right() + 0.5
+                        && rect.min.y >= screen.top() - 0.5
+                        && rect.max.y <= screen.bottom() + 0.5,
+                    "the texture text `{text}` fits the minimum window in {lang:?}: {rect:?}"
+                );
+            }
+            assert!(shot.drew(Message::MaterialsTexturesHeading.text(lang)), "the tab names its list");
+            assert!(shot.drew("veneer (1)"), "the texture folder tree shows the subfolder with its count");
+            assert!(shot.drew("oak.png"), "a top-level texture is listed");
+            assert!(shot.drew("veneer/rift.png"), "and one in a subfolder names its folder");
+            assert!(shot.drew(Message::MaterialsTextureSelect.text(lang)), "nothing selected yet");
+            // Selecting the texture shows its path, the material naming it and the actions.
+            let selected =
+                click_at(&context, &mut window, &library, screen, shot.rect("oak.png").expect("row").center());
+            assert_eq!(window.texture_selected(), Some("textures/oak.png"));
+            assert!(selected.drew("textures/oak.png"), "the details name the path");
+            assert!(selected.drew(&Message::MaterialsTextureUsedBy.with(lang, ["1".to_owned()])), "one user");
+            let link = format!("Oak board · {}", Message::MaterialDecor.text(lang));
+            assert!(selected.drew(&link), "the link names the material and its slot: {:?}", selected.texts);
+            assert!(selected.drew(Message::MaterialsTextureRename.text(lang)), "the rename action is drawn");
+            assert!(selected.drew(Message::MaterialsTextureReplace.text(lang)), "the replace action is drawn");
+            assert!(selected.drew(Message::MaterialsTextureDuplicate.text(lang)), "the duplicate action is drawn");
+            assert!(selected.drew(Message::MaterialsTextureDelete.text(lang)), "the delete action is drawn");
+            // Search narrows to the matching file, and an empty search says so.
+            window.texture_selected = None;
+            window.filter = "rift".to_owned();
+            let narrowed = show_frame(&context, &mut window, &library, screen, Vec::new());
+            assert!(narrowed.drew("veneer/rift.png"), "the search keeps the match");
+            assert!(!narrowed.drew("oak.png"), "and hides the rest");
+            window.filter = "no such texture".to_owned();
+            let empty = show_frame(&context, &mut window, &library, screen, Vec::new());
+            assert!(empty.drew(Message::MaterialPickerNoMatch.text(lang)), "an empty search says so in {lang:?}");
+        }
+    }
+
+    #[test]
+    fn the_texture_details_emit_the_actions_and_a_linked_texture_cannot_be_deleted() {
+        let (_store, library) = texture_library("material-window-texture-actions");
+        let context = test_context(Lang::En);
+        let mut window = MaterialWindow::new();
+        window.open();
+        window.tab = Tab::Textures;
+        window.texture_selected = Some("textures/oak.png".to_owned());
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1000.0, 760.0));
+        for _ in 0..2 {
+            let _ = show_frame(&context, &mut window, &library, screen, Vec::new());
+        }
+        assert_eq!(
+            click_window_text(&context, &mut window, &library, Message::MaterialsTextureReplace.text(Lang::En)),
+            Some(Act::ReplaceTexture { path: "textures/oak.png".to_owned() })
+        );
+        assert_eq!(
+            click_window_text(&context, &mut window, &library, Message::MaterialsTextureDuplicate.text(Lang::En)),
+            Some(Act::DuplicateTexture { path: "textures/oak.png".to_owned() })
+        );
+        // A linked texture's delete is disabled: the click emits nothing.
+        assert_eq!(
+            click_window_text(&context, &mut window, &library, Message::MaterialsTextureDelete.text(Lang::En)),
+            None,
+            "a texture a material names is not deleted from here"
+        );
+        // An unreferenced texture can be deleted, and a rename or move sends the new target path.
+        window.texture_selected = Some("textures/veneer/rift.png".to_owned());
+        let deleted =
+            click_window_text(&context, &mut window, &library, Message::MaterialsTextureDelete.text(Lang::En));
+        assert_eq!(deleted, Some(Act::DeleteTexture { path: "textures/veneer/rift.png".to_owned() }));
+        assert_eq!(
+            click_window_text(&context, &mut window, &library, Message::MaterialsTextureRename.text(Lang::En)),
+            None,
+            "the rename button opens the inline row"
+        );
+        assert!(window.texture_rename_open, "the row is open, prefilled with the path under textures/");
+        assert_eq!(window.texture_rename_text, "veneer/rift.png");
+        window.texture_rename_text = "veneer/rift-deep.png".to_owned();
+        let renamed =
+            click_window_text(&context, &mut window, &library, Message::MaterialsRenameConfirm.text(Lang::En));
+        assert_eq!(
+            renamed,
+            Some(Act::RenameTexture {
+                from: "textures/veneer/rift.png".to_owned(),
+                name: "veneer/rift-deep.png".to_owned()
+            }),
+            "a path under textures/ moves the file, a bare name renames it in place"
+        );
+    }
+
+    #[test]
+    fn a_read_only_library_texture_offers_no_editing_action() {
+        // The embedded standard pictures are listed on the tree, and their details are read-only;
+        // a node of the tree selects the library and lists its textures (U202).
+        let library = Catalog::standard().expect("the embedded library opens");
+        let context = test_context(Lang::En);
+        let mut window = MaterialWindow::new();
+        window.open();
+        window.tab = Tab::Textures;
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1000.0, 760.0));
+        for _ in 0..2 {
+            let _ = show_frame(&context, &mut window, &library, screen, Vec::new());
+        }
+        let shot = show_frame(&context, &mut window, &library, screen, Vec::new());
+        assert!(shot.drew("laminate_oak.png"), "an embedded standard texture is listed: {:?}", shot.texts);
+        window.texture_selected = Some("textures/laminate_oak.png".to_owned());
+        for _ in 0..2 {
+            let _ = show_frame(&context, &mut window, &library, screen, Vec::new());
+        }
+        let details = show_frame(&context, &mut window, &library, screen, Vec::new());
+        assert!(details.drew(Message::MaterialsReadOnly.text(Lang::En)), "the standard texture is read-only");
+        assert!(!details.drew(Message::MaterialsTextureReplace.text(Lang::En)), "and offers no replace action");
+        assert!(!details.drew(Message::MaterialsTextureRename.text(Lang::En)), "and no rename action");
+    }
+
+    #[test]
+    fn the_texture_preview_paints_decor_as_colour_and_a_normal_map_as_linear_data() {
+        // U202: the asset carries no colour space; the slot decides. The same eight-bit 128 is
+        // shown unchanged as sRGB colour and sRGB-encoded from linear data in a normal-map slot.
+        let bytes = [128u8, 128, 128, 255];
+        let image = egui::ColorImage::from_rgba_unmultiplied([1, 1], &bytes);
+        let colour = texture_display(&image, TextureSlot::Decor);
+        let linear = texture_display(&image, TextureSlot::Normal);
+        assert_eq!(colour.pixels[0].to_array()[0], 128, "a decor slot paints its sRGB bytes as they are");
+        let encoded = linear.pixels[0].to_array()[0];
+        assert!(
+            (184..=190).contains(&encoded),
+            "a normal-map slot reads linear 0.502 and displays sRGB ~187: {encoded}"
+        );
+        assert_eq!(encode_srgb(0.215_86), 128, "linear 0.216 is the middle of the eight-bit sRGB scale");
+        // The slot a texture's picture is painted in comes from its links, never the file.
+        let decor_link = materials::TextureLink {
+            material: id(1),
+            name: "Oak".to_owned(),
+            slot: TextureSlot::Decor,
+            library: "Workspace".to_owned(),
+        };
+        let normal_link = materials::TextureLink { slot: TextureSlot::Normal, ..decor_link.clone() };
+        let store = materials::Store::at(testkit::scratch_dir("material-window-paint-slot"));
+        std::fs::create_dir_all(store.textures()).expect("textures");
+        std::fs::write(store.textures().join("grey.png"), TEST_PNG).expect("a picture");
+        let normal_base = Base::matte([0.5, 0.5, 0.5])
+            .expect("a board")
+            .with_normal_map("textures/grey.png", 1.0)
+            .expect("a normal map");
+        store
+            .write(&Library::new([Material::of_base(id(1), "N", normal_base).expect("a record")]).expect("a library"))
+            .expect("the library writes");
+        let catalog = Catalog::open(Some(&store)).expect("the catalog opens");
+        let asset =
+            catalog.texture_assets().into_iter().find(|asset| asset.path() == "textures/grey.png").expect("grey.png");
+        assert_eq!(texture_paint_slot(&asset), TextureSlot::Normal, "only a normal-map slot names it: linear data");
+        assert!(decor_link.slot.is_colour(), "a decor slot is colour");
+        assert!(!normal_link.slot.is_colour());
+    }
+
     #[test]
     fn a_decor_chip_uses_the_offered_picture_and_follows_the_draft_colour() {
         let context = egui::Context::default();
@@ -3917,7 +5143,7 @@ mod tests {
         let screen = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1200.0, 900.0));
         for _ in 0..2 {
             let output = context.run_pass(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
-                let _ = show(ctx, &mut window, &library, &Use::default(), None);
+                let _ = show(ctx, &mut window, &library, &Use::default(), None, None);
             });
             output.drop_without_applying_deltas();
         }
@@ -3969,7 +5195,7 @@ mod tests {
         let mut act = None;
         let output =
             context.run_pass(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ctx| {
-                act = show(ctx, window, library, &Use::default(), None);
+                act = show(ctx, window, library, &Use::default(), None, None);
             });
         let texts = visible_text_rects(&output.shapes);
         let controls = published_controls(&output);

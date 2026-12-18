@@ -86,65 +86,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **U201** Material inspector: type-aware fields for Surface and Light with emboss card
-  Why: After the asset types (U200/U201), renderer Light controls (Y18) and emboss generator
-   (Y19) exist, the window needs type-aware inspectors: Surface shows base, decor with
-   continuous angle, roughness noise, relief/normal, coat and emboss cards; Light shows
-   emission, temperature mode, mask, directionality and near fade. A type is chosen at creation
-   and never switched. Standard records remain overridable with Reset pulling embedded values;
-   long explanations live in tooltips and ? help buttons (ADR 0319).
-  Shape: Render the Surface and Light inspectors from their types, with the parameter audit
-   applied: no dead controls, compact map slots, ? help buttons, icon shape/environment
-   controls, disabled dependent controls with reasons, and readable field names in both
-   languages. Add the Emboss card (preset, depth, scale, grain angle, seed, ridge/valley
-   roughness); show/copy/remove standard overrides with Reset restoring embedded values; keep
-   Save explicit and Reset restoring draft/override. Ensure each visible control maps to a
-   renderer field added in U200/Y18/Y19.
-  Done: Tests: Surface and Light inspectors show different field sets and no type switch; every
-   visible field round-trips to a record and into renderer-facing data; standard override +
-   Reset works; emboss controls change preview; both languages and minimum window size pass;
-   cargo xtask ci is green.
-  `files: crates/ui/src/material_window.rs,crates/materials/src,app/src/frame_tests.rs,crates/text/src/messages.rs`
-- `[ ]` **U202** Texture assets tab: folders, search, preview, replace and rename
-  Why: The owner asked for a materials and textures window, with texture management separate
-   from material settings and confirmed on 2026-12-18 that the library stays one `library.json`
-   + shared `textures/` with relative paths (or a better identity if needed). Textures are
-   indexed as assets from `textures/`; the role/color space is not stored on the asset because
-   the material slot decides sRGB decor vs linear normal map. The window keeps the same
-   tree/settings/preview rhythm as U198 (ADR 0319, 0321).
-  Shape: Build the Textures tab over the folder package: its own folder tree of texture assets
-   in shared `textures/` for standard/workspace/external sources, search/filter, preview on the
-   same shape/environment controls, replace file, rename, move between folders and
-   linked-material list. Paint sRGB for decor and linear for normal maps by slot; remove fixed
-   Role from the asset; a rename/move rewrites all records that name the path atomically; keep
-   backups and read-only external libraries; textures can be created, duplicated and referenced
-   without dead metadata.
-  Done: Tests: a texture can be created, renamed, moved between folders, replaced and
-   referenced by a material; sRGB/linear decoding follows the slot; external textures are
-   read-only; deleting/replacing keeps links readable; texture tree/search/preview passes in
-   both languages; cargo xtask ci is green.
-  `files: crates/ui/src/material_window.rs,crates/materials/src,app/src/main.rs,app/src/frame_tests.rs`
-- `[ ]` **U203** Preview scenes: shapes, model presets, studio environments and camera reset
-  Why: The owner asked for render previews as a flat picture, cube, sphere and a model such as
-   a handle, support or carving; the owner confirmed on 2026-12-18 that preview models are
-   ordinary textured meshes prepared later, embedded in a program resource folder beside the
-   binary (our scene format or a render-ready mesh format that carries mesh/material/texture),
-   and that swatch extras (live/pause, render once, resolution, pin selected asset) are
-   probably needed. The current preview always draws a fixed plane/sphere/cube in one studio
-   with no shape/environment/model selection. ADR 0322 records the decision.
-  Shape: Extend the preview tracer and window view state: render one selected shape at a time
-   (flat panel, cube, sphere, model) with built-in preview models loaded from a program
-   resource folder (handle, support, carved overlay; ordinary textured meshes in our scene
-   format or a supported render-ready mesh format) and a user-provided model; three
-   environments (dark studio, studio room with softboxes/wall/floor, light studio); what V-Ray
-   calls swatch extras — live/pause preview, render once, preview resolution and pin the
-   selected asset — plus Reset camera. All controls are view state and never enter the
-   document; the same final tracer draws each variant; missing models/textures are readable
-   refusals; only preview models/texture resources are allowed, never supplier preview assets.
-  Done: Tests: each shape and environment produces a visibly different preview; model picker
-   uses built-in models and a user model with missing-file refusal; reset camera restores the
-   starting view; no document revision moves; cargo xtask ci is green.
-  `files: app/src/material_preview.rs,crates/ui/src/material_window.rs,app/src/frame_tests.rs`
 - `[ ]` **J34** Agent can create and edit render materials through commands, CLI/MCP and a skill
   Why: The owner requires the assistant to be able to do everything a person can with render
    materials: work with them and create them, with skills and commands for MCP. Today `z3l
@@ -176,6 +117,68 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: .pi/skills/material-authoring/SKILL.md,crates/mcp/src/tools.rs,crates/mcp/src/server.rs,app/src/cli/material.rs,crates/materials/src,app/src/main.rs`
 
 ## Done
+
+- `[x]` **U201** Material inspector: type-aware fields for Surface and Light with emboss card
+  Why: After the asset types (U200/U201), renderer Light controls (Y18) and emboss generator
+   (Y19) exist, the window needs type-aware inspectors: Surface shows base, decor with
+   continuous angle, roughness noise, relief/normal, coat and emboss cards; Light shows
+   emission, temperature mode, mask, directionality and near fade. A type is chosen at creation
+   and never switched. Standard records remain overridable with Reset pulling embedded values;
+   long explanations live in tooltips and ? help buttons (ADR 0319).
+  Shape: Render the Surface and Light inspectors from their types, with the parameter audit
+   applied: no dead controls, compact map slots, ? help buttons, icon shape/environment
+   controls, disabled dependent controls with reasons, and readable field names in both
+   languages. Add the Emboss card (preset, depth, scale, grain angle, seed, ridge/valley
+   roughness); show/copy/remove standard overrides with Reset restoring embedded values; keep
+   Save explicit and Reset restoring draft/override. Ensure each visible control maps to a
+   renderer field added in U200/Y18/Y19.
+  Done: Tests: Surface and Light inspectors show different field sets and no type switch; every
+   visible field round-trips to a record and into renderer-facing data; standard override +
+   Reset works; emboss controls change preview; both languages and minimum window size pass;
+   cargo xtask ci is green.
+  `files: crates/ui/src/material_window.rs,crates/materials/src,app/src/frame_tests.rs,crates/text/src/messages.rs` — `dae5e09`
+
+- `[x]` **U203** Preview scenes: shapes, model presets, studio environments and camera reset
+  Why: The owner asked for render previews as a flat picture, cube, sphere and a model such as
+   a handle, support or carving; the owner confirmed on 2026-12-18 that preview models are
+   ordinary textured meshes prepared later, embedded in a program resource folder beside the
+   binary (our scene format or a render-ready mesh format that carries mesh/material/texture),
+   and that swatch extras (live/pause, render once, resolution, pin selected asset) are
+   probably needed. The current preview always draws a fixed plane/sphere/cube in one studio
+   with no shape/environment/model selection. ADR 0322 records the decision.
+  Shape: Extend the preview tracer and window view state: render one selected shape at a time
+   (flat panel, cube, sphere, model) with built-in preview models loaded from a program
+   resource folder (handle, support, carved overlay; ordinary textured meshes in our scene
+   format or a supported render-ready mesh format) and a user-provided model; three
+   environments (dark studio, studio room with softboxes/wall/floor, light studio); what V-Ray
+   calls swatch extras — live/pause preview, render once, preview resolution and pin the
+   selected asset — plus Reset camera. All controls are view state and never enter the
+   document; the same final tracer draws each variant; missing models/textures are readable
+   refusals; only preview models/texture resources are allowed, never supplier preview assets.
+  Done: Tests: each shape and environment produces a visibly different preview; model picker
+   uses built-in models and a user model with missing-file refusal; reset camera restores the
+   starting view; no document revision moves; cargo xtask ci is green.
+  `files: app/src/material_preview.rs,crates/ui/src/material_window.rs,app/src/frame_tests.rs` — `ed3e9a2`
+
+- `[x]` **U202** Texture assets tab: folders, search, preview, replace and rename
+  Why: The owner asked for a materials and textures window, with texture management separate
+   from material settings and confirmed on 2026-12-18 that the library stays one `library.json`
+   + shared `textures/` with relative paths (or a better identity if needed). Textures are
+   indexed as assets from `textures/`; the role/color space is not stored on the asset because
+   the material slot decides sRGB decor vs linear normal map. The window keeps the same
+   tree/settings/preview rhythm as U198 (ADR 0319, 0321).
+  Shape: Build the Textures tab over the folder package: its own folder tree of texture assets
+   in shared `textures/` for standard/workspace/external sources, search/filter, preview on the
+   same shape/environment controls, replace file, rename, move between folders and
+   linked-material list. Paint sRGB for decor and linear for normal maps by slot; remove fixed
+   Role from the asset; a rename/move rewrites all records that name the path atomically; keep
+   backups and read-only external libraries; textures can be created, duplicated and referenced
+   without dead metadata.
+  Done: Tests: a texture can be created, renamed, moved between folders, replaced and
+   referenced by a material; sRGB/linear decoding follows the slot; external textures are
+   read-only; deleting/replacing keeps links readable; texture tree/search/preview passes in
+   both languages; cargo xtask ci is green.
+  `files: crates/ui/src/material_window.rs,crates/materials/src,app/src/main.rs,app/src/frame_tests.rs` — `06fc451`
 
 - `[x]` **Y19** Procedural emboss: generated height, normal and roughness from EGGER-like presets
   Why: Furniture boards need visible relief without supplier normal maps: the owner supplied
