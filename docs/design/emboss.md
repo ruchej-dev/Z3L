@@ -35,7 +35,13 @@ needs the same relief, but it must come from our own data.
 6. **Preview**: one directional raking light and a GGX-like highlight reveal relief and roughness
    without a colour texture.
 
-## Preset classes (start values)
+## Preset classes (start values; built-in presets per ADR 0324)
+
+The public EGGER structure classes are shipped as built-in presets. The raw generator settings
+(scale, depth, grain angle, seed, band/fine counts, warp, break amount, pores, cracks, knots and
+roughness contrast) stay editable so a workshop can author its own structure. Initial values are
+calibrated against the owner's five reference images (ST10, ST28, ST29, ST38, ST36) and public
+descriptions; the owner reviews the previews and finishes tuning the presets together.
 
 | Code | Class | Main components | Depth, mm | Roughness |
 |---|---|---|---|---|

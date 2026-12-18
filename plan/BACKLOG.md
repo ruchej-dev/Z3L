@@ -116,9 +116,10 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    Create asset menu (Surface/Light, or Texture on the textures tab) separate from a folder
    action scoped to the selected node. Use compact icon buttons for map slots (ellipsis picker
    and trash icon), icon buttons for preview shape/environment and reset camera, tooltips and ?
-   help buttons instead of inline prose; remove all V-Ray mentions from UI text. Keep the
-   bounded scrolls and minimum-size guarantees of X163/X164. Wait for U203 for preview scene
-   rendering; U198 carries the controls and layout only.
+   help buttons instead of inline prose; reserve the preview toolbar for live/pause, render
+   once, resolution and pin (U203 implements their behaviour); remove all V-Ray mentions from
+   UI text. Keep the bounded scrolls and minimum-size guarantees of X163/X164. U198 carries the
+   layout and controls; U203 carries preview scene rendering.
   Done: Tests: tree selection and folder contents do not collapse the tree; Create asset shows
    Surface/Light (or Texture on the textures tab) and folder creation names its target node;
    tooltips/help carry the removed explanations; compact map slots have ellipsis and trash
@@ -127,21 +128,28 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/material_window.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,docs/design/render-assets.md`
 - `[ ]` **U199** Render material library operations: nested folders, rename, connect, disconnect and save library as
   Why: The owner asked for connected external libraries, disconnecting them, saving a library
-   separately, renaming libraries, folders and materials, and nested categories. The current
-   library is one flat schema-6 file with one folder level and no save-as or rename operations;
-   the on-disk material-folder layout and texture identity are recorded as questions in
-   plan/questions.md and must be decided before the schema change (ADR 0319).
-  Shape: Add the library tree operations in the shell/materials layer and window: nested
-   folders, rename library/folder/material, connect and disconnect external library, save
-   library as a package, with clear target node feedback and backup/atomic writes. Move to the
-   agreed storage layout (proposed folder-per-material with material.json and local textures or
-   the question's answer), bump the library schema and keep explicit old-file upgrade with a
-   byte-for-byte backup (ADR 0096/0306). Every operation validates the whole library and
-   refuses without writing on conflict; no document revision moves.
-  Done: Tests: nested folder moves and renames round-trip; connect/disconnect external library
-   and save-as produce the agreed package and refuse read-only/conflicting targets; old schema
-   upgrades explicitly; all writes atomic with backup; UI frame tests cover tree actions and
-   target feedback; cargo xtask ci is green.
+   separately, renaming libraries, folders and materials, and nested categories. The owner
+   confirmed on 2026-12-18: keep one `library.json` + shared `textures/` with relative paths
+   (or choose a technically better identity if needed), save-as and external libraries are
+   separate folders, optionally archives, imported by the same package reader; the structure
+   must be plainly readable as a library. The current schema-6 library has one folder level and
+   no save-as/rename/archive path. The decision is recorded in ADR 0319 and 0321.
+  Shape: Implement the folder package: a library is a folder with `library.json` and shared
+   `textures/`; records name pictures relative to that folder and texture assets are indexed
+   from `textures/`; a rename/move of a texture rewrites the records that name it atomically.
+   Save library as copies/writes a self-contained folder package with the same layout; external
+   libraries connect to folders with that layout and stay read-only; an archive is an optional
+   packaged form of the same manifest + textures layout, imported/exported by the same reader
+   (never a second hidden format). Add nested folders, rename library/folder/material,
+   connect/disconnect and save-as with clear target-node feedback, whole-library validation,
+   atomic writes and byte-for-byte backup on edits; a refusal writes nothing. Bump the library
+   schema for nested folders/storage changes and keep explicit old-file upgrade with backup
+   (ADR 0096/0306). No document revision moves.
+  Done: Tests: nested folders and renames round-trip; connect/disconnect external library,
+   save-as folder package and archive import/export use one readable layout and refuse
+   read-only or conflicting targets; texture move/rename updates material paths; old schema
+   upgrades explicitly with a byte-for-byte backup; atomic writes leave no temp files; UI frame
+   tests cover tree actions and target feedback; cargo xtask ci is green.
   `files: crates/materials/src,app/src/main.rs,crates/ui/src/material_window.rs,app/src/frame_tests.rs`
 - `[ ]` **U200** Surface material parameters and continuous grain direction
   Why: The parameter audit against V-Ray Generic and the current tracer found missing rendered
@@ -162,21 +170,22 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    changed layout; cargo xtask ci is green.
   `files: crates/materials/src,crates/ui/src/material_window.rs,app/src/frame_tests.rs`
 - `[ ]` **Y18** Light material: emission-only type and renderer controls
-  Why: The owner clarified that Light is a different material type, created as Light and never
-   switched from Surface; its settings must follow V-Ray Light Material/Emissive behaviour but
-   only rendered controls may appear. The current renderer has emission channels inside Base
-   and no separate Light asset type, no temperature-to-RGB, emission mask sampling,
-   directionality/spread, near-source anti-hot-spot fade or two-sided emission. The open
-   question about scope/units is in plan/questions.md (ADR 0319).
+  Why: The owner clarified on 2026-12-18 that lamps are separate scene light objects/entities,
+   never a material; Light is an emission-only material type, created as Light and never
+   switched from Surface, with only rendered controls. The current renderer has emission
+   channels inside Base and no separate Light asset type, no temperature-to-RGB, emission mask
+   sampling, directionality/spread, near-source anti-hot-spot fade or two-sided emission. The
+   Light scope and units are recorded in ADR 0319/0323; lamps stay scene light nodes (ADR
+   0036).
   Shape: Add an emission-only Light material asset kind with its own schema/validation: colour
    or temperature mode (converted to linear RGB), scalar intensity, emission mask texture
-   (white emits, black hides, multiplied emanation; add independent opacity/Compensate EV only
-   if the question answers yes), directionality (angular spread), near fade start/end (local
-   attenuation near the source; inverse-square outside stays fixed), and two-sided emission.
-   Make the tracer sample emission surfaces as light sources with these controls; keep scene
-   light nodes separate from the material. Tests must show each control changes the rendered
-   radiance and that a closed sphere with outward normals emits in all directions without
-   two-sided mode.
+   (white emits, black hides, multiplied emission; add independent opacity/Compensate EV only
+   if needed), directionality (angular spread), near fade start/end (local attenuation near the
+   source; inverse-square outside stays fixed), and two-sided emission. Make the tracer sample
+   emission surfaces as light sources with these controls; keep scene lamps as separate
+   LightNode objects, never material variants. Tests must show each control changes the
+   rendered radiance and that a closed sphere with outward normals emits in all directions with
+   single-sided mode.
   Done: Tests: Light and Surface are distinct asset types; temperature mode maps Kelvin to
    expected RGB; mask texture scales emission; directionality changes angular distribution;
    near fade removes close-range overexposure while preserving far inverse-square; two-sided
@@ -184,20 +193,25 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/materials/src,crates/final/src,crates/scene/src,app/src/material_preview.rs`
 - `[ ]` **Y19** Procedural emboss: generated height, normal and roughness from EGGER-like presets
   Why: Furniture boards need visible relief without supplier normal maps: the owner supplied
-   public examples of ST10, ST28, ST29, ST38 and ST36 and asked for an algorithm that captures
-   the wood figure, not just parallel strokes. The design prototype and contact sheet are in
+   public examples of ST10, ST28, ST29, ST38 and ST36 and asked for a generator that captures
+   the wood figure, not just parallel strokes. The owner confirmed on 2026-12-18: ship
+   EGGER-like structures as built-in presets, expose raw generator settings so custom
+   structures can be authored manually, calibrate initially against the owner's reference
+   images and review/tune together later. The prototype and contact sheet are in
    target/design/emboss/ and docs/design/emboss.md; the tracer currently reads only decor
-   luminance bump, normal map images and five roughness-noise patterns. ADR 0320 records the
-   algorithm decision.
+   luminance bump, normal map images and five roughness-noise patterns. ADR 0320 and 0324
+   record the decision.
   Shape: Port the prototype to Rust: add an `Emboss` descriptor to the material record (`kind`
-   preset or custom, `scale_mm`, `depth_mm`, `grain_angle`, `seed`, optional ridge/valley
-   roughness contrast); generate a periodic height field in millimetres (spectral noise,
-   stream-function wood grain with knot deflections, aligned pores, cracks, knots), derive
-   normal and roughness from it, cache the generated maps by material revision, and make the
-   tracer/preview read them. Cover the public EGGER-like presets
-   (PG/HG/PM/SM/ST2/ST15/ST9/ST10/ST12/ST22/ST28/ST29/ST38/ST37/ST33/ST36) and deterministic
-   seeds; every descriptor field must affect the rendered result. Calibrate against the owner's
-   physical samples before final values; no supplier images/maps are copied.
+   built-in preset or custom, `scale_mm`, `depth_mm`, `grain_angle`, `seed`, optional
+   ridge/valley roughness contrast, plus editable generator settings for
+   bands/fine/warp/pores/cracks/knots); generate a periodic height field in millimetres
+   (spectral noise, stream-function wood grain with knot deflections, aligned pores, cracks,
+   knots), derive normal and roughness from it, cache generated maps by material revision, and
+   make the tracer/preview read them. Ship built-in presets for the public EGGER-like
+   structures (PG/HG/PM/SM/ST2/ST15/ST9/ST10/ST12/ST22/ST28/ST29/ST38/ST37/ST33/ST36)
+   calibrated initially against the owner's reference images and public descriptions, with
+   every descriptor field affecting the rendered result; no supplier images/maps are copied.
+   The owner reviews the previews and finishes calibration together.
   Done: Tests: each preset produces a deterministic tileable normal/roughness map whose visual
    preview matches the class (pores/grain/knots/cracks); changing kind, depth, scale, grain
    angle, seed or contrast changes the traced picture; render cache invalidates on material
@@ -224,16 +238,17 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/material_window.rs,crates/materials/src,app/src/frame_tests.rs,crates/text/src/messages.rs`
 - `[ ]` **U202** Texture assets tab: folders, search, preview, replace and rename
   Why: The owner asked for a materials and textures window, with texture management separate
-   from material settings. The current draft has a texture tab but the storage/identity
-   question (path vs id asset) is open in plan/questions.md; texture roles should not be stored
-   on the asset because the material slot decides sRGB decor vs linear normal map. The window
-   must keep the same tree/settings/preview rhythm as U198 (ADR 0319).
-  Shape: Build the Textures tab: its own folder tree of texture assets over
-   standard/workspace/external sources, search/filter, preview on the same shape/environment
-   controls, replace file, rename, folder moves and linked-material list. Paint sRGB for decor
-   and linear for normal maps by slot; remove fixed Role from the asset. Implement the
-   storage/identity answer from questions (paths or id assets); keep atomic backups and
-   read-only external libraries; ensure textures can be created, duplicated and referenced
+   from material settings and confirmed on 2026-12-18 that the library stays one `library.json`
+   + shared `textures/` with relative paths (or a better identity if needed). Textures are
+   indexed as assets from `textures/`; the role/color space is not stored on the asset because
+   the material slot decides sRGB decor vs linear normal map. The window keeps the same
+   tree/settings/preview rhythm as U198 (ADR 0319, 0321).
+  Shape: Build the Textures tab over the folder package: its own folder tree of texture assets
+   in shared `textures/` for standard/workspace/external sources, search/filter, preview on the
+   same shape/environment controls, replace file, rename, move between folders and
+   linked-material list. Paint sRGB for decor and linear for normal maps by slot; remove fixed
+   Role from the asset; a rename/move rewrites all records that name the path atomically; keep
+   backups and read-only external libraries; textures can be created, duplicated and referenced
    without dead metadata.
   Done: Tests: a texture can be created, renamed, moved between folders, replaced and
    referenced by a material; sRGB/linear decoding follows the slot; external textures are
@@ -242,42 +257,53 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/material_window.rs,crates/materials/src,app/src/main.rs,app/src/frame_tests.rs`
 - `[ ]` **U203** Preview scenes: shapes, model presets, studio environments and camera reset
   Why: The owner asked for render previews as a flat picture, cube, sphere and a model such as
-   a handle, support or carving, with built-in and user-added models; background controls must
-   be understandable, with dark studio, studio room and another useful environment, replacing
-   the unclear Reset view / dark background text buttons. The current preview always draws a
-   fixed plane/sphere/cube in one studio and has no shape/environment/model selection (ADR
-   0319).
+   a handle, support or carving; the owner confirmed on 2026-12-18 that preview models are
+   ordinary textured meshes prepared later, embedded in a program resource folder beside the
+   binary (our scene format or a render-ready mesh format that carries mesh/material/texture),
+   and that swatch extras (live/pause, render once, resolution, pin selected asset) are
+   probably needed. The current preview always draws a fixed plane/sphere/cube in one studio
+   with no shape/environment/model selection. ADR 0322 records the decision.
   Shape: Extend the preview tracer and window view state: render one selected shape at a time
-   (flat panel, cube, sphere, model) with built-in models (handle, support, carved overlay) and
-   a user model path; three environments (dark studio, studio room with softboxes/wall/floor,
-   light studio) plus reset camera. All controls are view state and never enter the document;
-   the same final tracer draws each variant; preview controls stay icon-based with tooltips.
-   Define where user models live from the open question and validate missing files gracefully.
+   (flat panel, cube, sphere, model) with built-in preview models loaded from a program
+   resource folder (handle, support, carved overlay; ordinary textured meshes in our scene
+   format or a supported render-ready mesh format) and a user-provided model; three
+   environments (dark studio, studio room with softboxes/wall/floor, light studio); what V-Ray
+   calls swatch extras — live/pause preview, render once, preview resolution and pin the
+   selected asset — plus Reset camera. All controls are view state and never enter the
+   document; the same final tracer draws each variant; missing models/textures are readable
+   refusals; only preview models/texture resources are allowed, never supplier preview assets.
   Done: Tests: each shape and environment produces a visibly different preview; model picker
    uses built-in models and a user model with missing-file refusal; reset camera restores the
    starting view; no document revision moves; cargo xtask ci is green.
   `files: app/src/material_preview.rs,crates/ui/src/material_window.rs,app/src/frame_tests.rs`
 - `[ ]` **J34** Agent can create and edit render materials through commands, CLI/MCP and a skill
-  Why: The owner requires the agent to work with render materials and create them. Today `z3l
+  Why: The owner requires the assistant to be able to do everything a person can with render
+   materials: work with them and create them, with skills and commands for MCP. Today `z3l
    materials` has headless set/preview only; MCP exposes the command registry and query tools
    but no material-library create/edit surface, and `.pi/skills/material-authoring` covers
-   tuning an existing record, not creating Surface/Light/emboss assets or library operations.
-   The assistant must use the same surface as the UI and never write library files directly
-   (ADR 0186 and AGENTS §4.11).
-  Shape: Add the material commands/operations needed for creation and editing of Surface and
-   Light assets (create with explicit type, set channels, emboss, texture bind, assign to node,
-   duplicate/remove/override/reset, library connect/disconnect/save-as where safe) and expose
-   them through the same MCP/command or coarse material tool as the CLI and window; keep
-   validation, backup and refusal sentences identical to the UI. Update
-   `.pi/skills/material-authoring` (and add a material-library/asset skill if needed) with
-   workflows for creating materials, light materials, textures and emboss, plus the
-   discovery/list query and safe recipes. Define the agent surface from the open question
-   before implementation; no private file mutation path.
-  Done: Tests: an agent skill-driven headless recipe creates Surface and Light assets, binds a
-   texture/emboss, assigns them to a panel/object and reads them back through the query;
-   invalid names/ranges/read-only libraries are refused with the UI sentences; MCP and CLI
-   produce identical results and backups; skill files pass cargo xtask skills; cargo xtask ci
-   is green.
+   tuning an existing record, not creating Surface/Light/texture/emboss assets or library
+   operations. The owner confirmed full parity on 2026-12-18 (ADR 0323); the assistant must use
+   the same surface as the UI and never write library files directly (ADR 0186 and AGENTS
+   §4.11).
+  Shape: Add the material operations needed for full human parity: listing/searching materials,
+   libraries and textures; creating Surface or Light assets with explicit immutable type;
+   editing every rendered channel including emboss settings and Light
+   mask/temperature/directionality/near fade/two-sided; creating/importing/replacing/renaming
+   textures and folders; duplicate/delete/standard override/reset; assigning materials to
+   nodes; connecting/disconnecting external libraries; save library as/import archive; preview
+   generation. Expose them through commands/CLI and MCP (command registry or a coarse material
+   tool over the workspace library, decided in J34) with identical validation, backup, atomic
+   write, refusal sentences and audit trail as the window; no private file mutation path.
+   Update `.pi/skills/material-authoring` and add a material-library/asset skill if needed with
+   workflows for creating materials, Light materials, textures, emboss presets/custom patterns
+   and library operations, parameter ranges and safe recipes.
+  Done: Tests: a skill-driven headless recipe creates Surface/Light assets, binds textures and
+   emboss, assigns them, edits and deletes/duplicates/overrides/resets them,
+   connects/disconnects and saves/imports a library package, and reads everything back through
+   the query; invalid names/ranges/read-only libraries are refused with UI sentences; MCP and
+   CLI produce identical results and backups; no direct library file mutation; every human
+   material act is reachable by the assistant; skill files pass cargo xtask skills; cargo xtask
+   ci is green.
   `files: .pi/skills/material-authoring/SKILL.md,crates/mcp/src/tools.rs,crates/mcp/src/server.rs,app/src/cli/material.rs,crates/materials/src,app/src/main.rs`
 
 ## Done

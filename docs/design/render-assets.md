@@ -79,22 +79,32 @@ cutout, outline, material ID, multipliers, anisotropy/BRDF switch, V-Ray Bump/No
 - Environment uses icon buttons: dark studio, studio room (softboxes, wall, floor), light studio;
   plus a reset-camera icon.
 - Preview controls are view state only and are traced by the same renderer as the final picture.
+- Preview models are ordinary textured meshes bundled in a program resource folder beside the
+  binary (our scene format or a render-ready mesh format); the owner will provide the models later.
+- The swatch keeps live/pause, render once, preview resolution and pin-selected-asset controls as
+  view state (ADR 0322).
 
-## 4. Library storage (proposal, open question)
+## 4. Library storage (decided, ADR 0321)
 
-- A library is a folder with `library.json` and material folders (or an index plus per-material
-  folders); one material folder carries `material.json` and its `textures/`. Sharing a material is
-  copying its folder. External libraries are connected folders with the same layout.
+- A library is one folder with `library.json` and a shared `textures/` folder; records name
+  pictures by relative path (e.g. `textures/oak.png`). Textures are indexed as assets by path and
+  rename/move rewrites records atomically; a separate numeric texture-id registry is not
+  introduced now, because one folder package is readable and portable as a unit.
+- Save library as copies/writes a self-contained folder package with the same layout; external
+  libraries are connected folders with that layout and stay read-only; an archive is an optional
+  packaged form of the same manifest + textures layout, imported by the same reader. No second
+  hidden format.
 - Standard records stay embedded; an edit is a workspace override under the standard id, and
-  Reset removes it. The old file is kept as a backup on every Save.
-- Exact layout is recorded in `plan/questions.md` before implementation.
+  Reset removes it. The old file is kept byte-for-byte as a backup on every Save/upgrade.
 
 ## 5. Renderer prerequisites
 
 The UI must not expose dead controls. Before the corresponding cards land, the renderer needs:
 Light emission-only sampling, temperature-to-RGB conversion, mask sampling and opacity modes,
 directionality, near fade, two-sided emission; preview scene shapes/environments/models; and a
-procedural emboss generator (see `docs/design/emboss.md`).
+procedural emboss generator (see `docs/design/emboss.md`). Lamps are separate scene light objects,
+never a material kind (ADR 0036; confirmed 2026-12-18); the Light material is only for emitting
+surfaces.
 
 ## Related
 
