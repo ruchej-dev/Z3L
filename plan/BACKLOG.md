@@ -48,6 +48,36 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
+- `[~]` **J34** Agent can create and edit render materials through commands, CLI/MCP and a skill
+  Why: The owner requires the assistant to be able to do everything a person can with render
+   materials: work with them and create them, with skills and commands for MCP. Today `z3l
+   materials` has headless set/preview only; MCP exposes the command registry and query tools
+   but no material-library create/edit surface, and `.pi/skills/material-authoring` covers
+   tuning an existing record, not creating Surface/Light/texture/emboss assets or library
+   operations. The owner confirmed full parity on 2026-12-18 (ADR 0323); the assistant must use
+   the same surface as the UI and never write library files directly (ADR 0186 and AGENTS
+   §4.11).
+  Shape: Add the material operations needed for full human parity: listing/searching materials,
+   libraries and textures; creating Surface or Light assets with explicit immutable type;
+   editing every rendered channel including emboss settings and Light
+   mask/temperature/directionality/near fade/two-sided; creating/importing/replacing/renaming
+   textures and folders; duplicate/delete/standard override/reset; assigning materials to
+   nodes; connecting/disconnecting external libraries; save library as/import archive; preview
+   generation. Expose them through commands/CLI and MCP (command registry or a coarse material
+   tool over the workspace library, decided in J34) with identical validation, backup, atomic
+   write, refusal sentences and audit trail as the window; no private file mutation path.
+   Update `.pi/skills/material-authoring` and add a material-library/asset skill if needed with
+   workflows for creating materials, Light materials, textures, emboss presets/custom patterns
+   and library operations, parameter ranges and safe recipes.
+  Done: Tests: a skill-driven headless recipe creates Surface/Light assets, binds textures and
+   emboss, assigns them, edits and deletes/duplicates/overrides/resets them,
+   connects/disconnects and saves/imports a library package, and reads everything back through
+   the query; invalid names/ranges/read-only libraries are refused with UI sentences; MCP and
+   CLI produce identical results and backups; no direct library file mutation; every human
+   material act is reachable by the assistant; skill files pass cargo xtask skills; cargo xtask
+   ci is green.
+  `files: .pi/skills/material-authoring/SKILL.md,crates/mcp/src/tools.rs,crates/mcp/src/server.rs,app/src/cli/material.rs,crates/materials/src,app/src/main.rs`
+
 ## Bugs
 
 ## Next
@@ -86,35 +116,36 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **J34** Agent can create and edit render materials through commands, CLI/MCP and a skill
-  Why: The owner requires the assistant to be able to do everything a person can with render
-   materials: work with them and create them, with skills and commands for MCP. Today `z3l
-   materials` has headless set/preview only; MCP exposes the command registry and query tools
-   but no material-library create/edit surface, and `.pi/skills/material-authoring` covers
-   tuning an existing record, not creating Surface/Light/texture/emboss assets or library
-   operations. The owner confirmed full parity on 2026-12-18 (ADR 0323); the assistant must use
-   the same surface as the UI and never write library files directly (ADR 0186 and AGENTS
-   §4.11).
-  Shape: Add the material operations needed for full human parity: listing/searching materials,
-   libraries and textures; creating Surface or Light assets with explicit immutable type;
-   editing every rendered channel including emboss settings and Light
-   mask/temperature/directionality/near fade/two-sided; creating/importing/replacing/renaming
-   textures and folders; duplicate/delete/standard override/reset; assigning materials to
-   nodes; connecting/disconnecting external libraries; save library as/import archive; preview
-   generation. Expose them through commands/CLI and MCP (command registry or a coarse material
-   tool over the workspace library, decided in J34) with identical validation, backup, atomic
-   write, refusal sentences and audit trail as the window; no private file mutation path.
-   Update `.pi/skills/material-authoring` and add a material-library/asset skill if needed with
-   workflows for creating materials, Light materials, textures, emboss presets/custom patterns
-   and library operations, parameter ranges and safe recipes.
-  Done: Tests: a skill-driven headless recipe creates Surface/Light assets, binds textures and
-   emboss, assigns them, edits and deletes/duplicates/overrides/resets them,
-   connects/disconnects and saves/imports a library package, and reads everything back through
-   the query; invalid names/ranges/read-only libraries are refused with UI sentences; MCP and
-   CLI produce identical results and backups; no direct library file mutation; every human
-   material act is reachable by the assistant; skill files pass cargo xtask skills; cargo xtask
-   ci is green.
-  `files: .pi/skills/material-authoring/SKILL.md,crates/mcp/src/tools.rs,crates/mcp/src/server.rs,app/src/cli/material.rs,crates/materials/src,app/src/main.rs`
+- `[ ]` **Y20** A learned denoiser runs on the tracer's linear samples and its guide, in our own WGSL, as an optional refinement of a finished render
+  Why: At 16 to 32 samples a plate is grainy and the built-in à-trous filter softens a board's
+   decor, while a 320-sample reference of kitchen-studio.z3l costs 132 s. On 2026-12-18 a
+   headless test of a blind image denoiser (SCUNet color real-PSNR, MIT weights, run outside
+   the tree with onnxruntime) on the 8-bit PNG lifted PSNR/SSIM against that reference from
+   24.7/0.51 (raw 16 spp) to 30.2/0.79 (à-trous + network, 16 spp, ~4 s of GPU inference)
+   without moving an edge; the owner chose this shape as an optional cheap refinement. The
+   network belongs on what the tracer already computes — linear radiance, the guide (albedo,
+   shading normal, distance) and variance — before the filmic curve, not on a finished PNG;
+   DLSS-class SDKs are closed, C++ and NVIDIA-only, and a final render is one still with no
+   temporal history.
+  Shape: Add an ADR and a small neural denoiser evaluated in our own WGSL compute pass on the
+   same wgpu device the tracer borrows, fed the linear radiance and the guide and variance
+   buffers the tracer already keeps, tiled to bound memory, deterministic, before the tone map;
+   a blind network over the PNG is only the prototype reference. Choose a compact guide-aware
+   architecture and permissively licenced weights (licence file beside the asset, one
+   ATTRIBUTION.md row, no copied supplier or non-commercial data); the 74 MB SCUNet prototype
+   is not shipped as is. Ship it as an option off by default beside the existing denoise toggle
+   in Settings, the CLI render flags and the render request, with the à-trous filter kept as
+   the fallback; the scene document, file format and off-flag image do not change. Refuse an
+   adapter or a tile larger than the limits it can allocate by name (AGENTS.md §4.4). Tests
+   measure 16- and 32-sample renders against a 512-sample reference on the two-board fixture
+   and kitchen-studio.z3l.
+  Done: Tests prove: the pass beats the wavelet-only picture on PSNR and SSIM at 16 and 32
+   samples and leaves every edge column where the wavelet filter leaves it; two runs are
+   identical; the option off gives a picture byte-identical to today's; a render whose adapter
+   cannot run the pass or whose tile exceeds the limit is a named error, not a black image;
+   weights, licence and provenance are recorded in ATTRIBUTION.md and the ADR exists; cargo
+   xtask ci is green.
+  `files: crates/final/src,app/src/cli/render.rs,app/src/cli.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,docs/decisions,ATTRIBUTION.md`
 
 ## Done
 
