@@ -86,25 +86,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **U201** Material inspector: type-aware fields for Surface and Light with emboss card
-  Why: After the asset types (U200/U201), renderer Light controls (Y18) and emboss generator
-   (Y19) exist, the window needs type-aware inspectors: Surface shows base, decor with
-   continuous angle, roughness noise, relief/normal, coat and emboss cards; Light shows
-   emission, temperature mode, mask, directionality and near fade. A type is chosen at creation
-   and never switched. Standard records remain overridable with Reset pulling embedded values;
-   long explanations live in tooltips and ? help buttons (ADR 0319).
-  Shape: Render the Surface and Light inspectors from their types, with the parameter audit
-   applied: no dead controls, compact map slots, ? help buttons, icon shape/environment
-   controls, disabled dependent controls with reasons, and readable field names in both
-   languages. Add the Emboss card (preset, depth, scale, grain angle, seed, ridge/valley
-   roughness); show/copy/remove standard overrides with Reset restoring embedded values; keep
-   Save explicit and Reset restoring draft/override. Ensure each visible control maps to a
-   renderer field added in U200/Y18/Y19.
-  Done: Tests: Surface and Light inspectors show different field sets and no type switch; every
-   visible field round-trips to a record and into renderer-facing data; standard override +
-   Reset works; emboss controls change preview; both languages and minimum window size pass;
-   cargo xtask ci is green.
-  `files: crates/ui/src/material_window.rs,crates/materials/src,app/src/frame_tests.rs,crates/text/src/messages.rs`
 - `[ ]` **J34** Agent can create and edit render materials through commands, CLI/MCP and a skill
   Why: The owner requires the assistant to be able to do everything a person can with render
    materials: work with them and create them, with skills and commands for MCP. Today `z3l
@@ -136,6 +117,26 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: .pi/skills/material-authoring/SKILL.md,crates/mcp/src/tools.rs,crates/mcp/src/server.rs,app/src/cli/material.rs,crates/materials/src,app/src/main.rs`
 
 ## Done
+
+- `[x]` **U201** Material inspector: type-aware fields for Surface and Light with emboss card
+  Why: After the asset types (U200/U201), renderer Light controls (Y18) and emboss generator
+   (Y19) exist, the window needs type-aware inspectors: Surface shows base, decor with
+   continuous angle, roughness noise, relief/normal, coat and emboss cards; Light shows
+   emission, temperature mode, mask, directionality and near fade. A type is chosen at creation
+   and never switched. Standard records remain overridable with Reset pulling embedded values;
+   long explanations live in tooltips and ? help buttons (ADR 0319).
+  Shape: Render the Surface and Light inspectors from their types, with the parameter audit
+   applied: no dead controls, compact map slots, ? help buttons, icon shape/environment
+   controls, disabled dependent controls with reasons, and readable field names in both
+   languages. Add the Emboss card (preset, depth, scale, grain angle, seed, ridge/valley
+   roughness); show/copy/remove standard overrides with Reset restoring embedded values; keep
+   Save explicit and Reset restoring draft/override. Ensure each visible control maps to a
+   renderer field added in U200/Y18/Y19.
+  Done: Tests: Surface and Light inspectors show different field sets and no type switch; every
+   visible field round-trips to a record and into renderer-facing data; standard override +
+   Reset works; emboss controls change preview; both languages and minimum window size pass;
+   cargo xtask ci is green.
+  `files: crates/ui/src/material_window.rs,crates/materials/src,app/src/frame_tests.rs,crates/text/src/messages.rs` — `dae5e09`
 
 - `[x]` **U203** Preview scenes: shapes, model presets, studio environments and camera reset
   Why: The owner asked for render previews as a flat picture, cube, sphere and a model such as
