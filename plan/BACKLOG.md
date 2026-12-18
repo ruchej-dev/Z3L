@@ -48,30 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[~]` **U198** Render asset window: three-pane asset editor with tree, settings and preview
-  Why: Owner, 2026-12-18: the material window is unfinished and inconvenient; the layout should
-   follow the asset-editor experience (tree left, material settings dominant in the centre,
-   preview right), with typed asset creation, separate folder creation, clear tooltips and
-   compact map slots. The current window still has tiles in the middle, a narrow inspector,
-   inline hint paragraphs and a Surface/Light switch. The HTML design draft in
-   docs/design/material-manager.html was reviewed with the owner (ADR 0319).
-  Shape: Split the window into a library tree (left), settings (centre) and preview (right);
-   clicking a node selects it and never folds the tree, the chevron alone folds it. A folder
-   selection shows its contents in the centre, a material selection shows its settings. Add one
-   Create asset menu (Surface/Light, or Texture on the textures tab) separate from a folder
-   action scoped to the selected node. Use compact icon buttons for map slots (ellipsis picker
-   and trash icon), icon buttons for preview shape/environment and reset camera, tooltips and ?
-   help buttons instead of inline prose; reserve the preview toolbar for live/pause, render
-   once, resolution and pin (U203 implements their behaviour); remove all V-Ray mentions from
-   UI text. Keep the bounded scrolls and minimum-size guarantees of X163/X164. U198 carries the
-   layout and controls; U203 carries preview scene rendering.
-  Done: Tests: tree selection and folder contents do not collapse the tree; Create asset shows
-   Surface/Light (or Texture on the textures tab) and folder creation names its target node;
-   tooltips/help carry the removed explanations; compact map slots have ellipsis and trash
-   icons; layout fits 720x640 in English and Russian and keeps the opened rect while the
-   pointer moves; cargo xtask ci is green.
-  `files: crates/ui/src/material_window.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,docs/design/render-assets.md`
-
 ## Bugs
 
 ## Next
@@ -308,6 +284,30 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: .pi/skills/material-authoring/SKILL.md,crates/mcp/src/tools.rs,crates/mcp/src/server.rs,app/src/cli/material.rs,crates/materials/src,app/src/main.rs`
 
 ## Done
+
+- `[x]` **U198** Render asset window: three-pane asset editor with tree, settings and preview
+  Why: Owner, 2026-12-18: the material window is unfinished and inconvenient; the layout should
+   follow the asset-editor experience (tree left, material settings dominant in the centre,
+   preview right), with typed asset creation, separate folder creation, clear tooltips and
+   compact map slots. The current window still has tiles in the middle, a narrow inspector,
+   inline hint paragraphs and a Surface/Light switch. The HTML design draft in
+   docs/design/material-manager.html was reviewed with the owner (ADR 0319).
+  Shape: Split the window into a library tree (left), settings (centre) and preview (right);
+   clicking a node selects it and never folds the tree, the chevron alone folds it. A folder
+   selection shows its contents in the centre, a material selection shows its settings. Add one
+   Create asset menu (Surface/Light, or Texture on the textures tab) separate from a folder
+   action scoped to the selected node. Use compact icon buttons for map slots (ellipsis picker
+   and trash icon), icon buttons for preview shape/environment and reset camera, tooltips and ?
+   help buttons instead of inline prose; reserve the preview toolbar for live/pause, render
+   once, resolution and pin (U203 implements their behaviour); remove all V-Ray mentions from
+   UI text. Keep the bounded scrolls and minimum-size guarantees of X163/X164. U198 carries the
+   layout and controls; U203 carries preview scene rendering.
+  Done: Tests: tree selection and folder contents do not collapse the tree; Create asset shows
+   Surface/Light (or Texture on the textures tab) and folder creation names its target node;
+   tooltips/help carry the removed explanations; compact map slots have ellipsis and trash
+   icons; layout fits 720x640 in English and Russian and keeps the opened rect while the
+   pointer moves; cargo xtask ci is green.
+  `files: crates/ui/src/material_window.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,docs/design/render-assets.md` — `ca84345`
 
 - `[x]` **X164** the material window never grows on its own while the mouse moves or frames repaint
   Why: Owner report, 2026-12-18: after X163 the material window opened on the schema-5 upgrade
