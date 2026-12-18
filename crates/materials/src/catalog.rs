@@ -417,6 +417,11 @@ impl Catalog {
         self.merged.is_empty()
     }
 
+    /// The folders the source at `index` lists, each a path of `/`-separated names.
+    pub fn folders_of(&self, index: usize) -> &[String] {
+        self.sources.get(index).map_or(&[], |source| source.library.folders())
+    }
+
     /// Resolves a base record and an optional finish record of the catalog (ADR 0243).
     pub fn compose(&self, base: MaterialId, finish: Option<MaterialId>) -> Result<Composition<'_>, ComposeError> {
         self.merged.compose(base, finish)

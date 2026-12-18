@@ -19,12 +19,14 @@ use units::Length;
 
 use crate::id::MaterialId;
 use crate::library::Library;
-use crate::material::{Base, Coat, Decor, DecorDirection, DecorProjection, FibreAxis, Material, MaterialError, Turns};
+use crate::material::{
+    Base, Coat, Decor, DecorDirection, DecorProjection, FibreAxis, Material, MaterialError, MaterialKind, Turns,
+};
 use crate::roughness::RoughnessPattern;
 use crate::store::LoadError;
 
 /// The schema of `library.json` this build writes and reads.
-pub const LIBRARY_VERSION: u32 = 6;
+pub const LIBRARY_VERSION: u32 = 7;
 
 /// The roughness a record that names none is: the tracer's matte, not a number invented here.
 const MATTE_ROUGHNESS: f32 = 1.0;
@@ -38,6 +40,9 @@ const GLASS_IOR: f32 = 1.5;
 pub(crate) struct LibraryWire {
     /// The schema of this file.
     pub(crate) version: u32,
+    /// The folders the library lists, including folders that hold no record yet (schema 7).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) folders: Vec<String>,
     /// One record per material, in the order a person reads them.
     #[serde(default)]
     pub(crate) materials: Vec<MaterialWire>,
@@ -51,6 +56,9 @@ pub(crate) struct MaterialWire {
     pub(crate) id: MaterialId,
     /// The name a person reads.
     pub(crate) name: String,
+    /// The asset type chosen at creation (schema 7); absent is a shaded Surface.
+    #[serde(default, skip_serializing_if = "surface_kind")]
+    pub(crate) kind: MaterialKind,
     /// The folder the record is listed under, when it names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) group: Option<String>,
@@ -272,6 +280,10 @@ fn unit_strength() -> f32 {
     1.0
 }
 
+fn surface_kind(kind: &MaterialKind) -> bool {
+    kind.is_surface()
+}
+
 /// Why one record of a scene's material section or a recipe line could not be read (U194).
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum RecordError {
@@ -349,11 +361,12 @@ pub(crate) fn parse_library_text(text: &str, path: &Path) -> Result<Library, Loa
 /// The older schemas an explicit upgrade can convert into this one without a migration (ADR 0306).
 ///
 /// Schema 3 added one optional field (`roughness_noise`), schema 4 added an optional decor direction,
-/// schema 5 added the decor fibre axis and schema 6 added an optional group, each defaulting when
-/// absent, so the current reader accepts a schema-2 layout field for field (ADR 0306, ADR 0314).
+/// schema 5 added the decor fibre axis, schema 6 added an optional group, and schema 7 added the
+/// asset kind and the folder list, each defaulting when absent, so the current reader accepts a
+/// schema-2 layout field for field (ADR 0306, ADR 0314, ADR 0319).
 /// Schema 1 renamed `covers_um` to `width_um` and is not readable by this build, so it is refused
 /// rather than guessed.
-pub(crate) const UPGRADABLE: &[u32] = &[2, 3, 4, 5];
+pub(crate) const UPGRADABLE: &[u32] = &[2, 3, 4, 5, 6];
 
 /// Whether `version` is an older schema this build can convert into the one it reads.
 pub(crate) fn upgradable(version: u32) -> bool {
@@ -392,7 +405,12 @@ impl LibraryWire {
                 reason: error.to_string(),
             })?);
         }
-        Library::new(records).map_err(|error| LoadError::Record {
+        let library = Library::new(records).map_err(|error| LoadError::Record {
+            path: path.to_path_buf(),
+            material: None,
+            reason: error.to_string(),
+        })?;
+        library.with_folders(self.folders).map_err(|error| LoadError::Record {
             path: path.to_path_buf(),
             material: None,
             reason: error.to_string(),
@@ -403,7 +421,11 @@ impl LibraryWire {
 impl Library {
     /// This library as its file holds it.
     pub(crate) fn to_wire(&self) -> LibraryWire {
-        LibraryWire { version: LIBRARY_VERSION, materials: self.records().map(Material::to_wire).collect() }
+        LibraryWire {
+            version: LIBRARY_VERSION,
+            folders: self.folders().to_vec(),
+            materials: self.records().map(Material::to_wire).collect(),
+        }
     }
 }
 
@@ -412,7 +434,7 @@ impl MaterialWire {
     pub(crate) fn into_material(self) -> Result<Material, MaterialError> {
         let base = self.base.map(BaseWire::into_base).transpose()?;
         let coat = self.coat.map(CoatWire::into_coat).transpose()?;
-        let material = Material::new(self.id, self.name, base, coat)?;
+        let material = Material::new(self.id, self.name, base, coat)?.with_kind(self.kind)?;
         match self.group {
             Some(group) => material.with_group(group),
             None => Ok(material),
@@ -426,6 +448,7 @@ impl Material {
         MaterialWire {
             id: self.id(),
             name: self.name().to_owned(),
+            kind: self.kind(),
             group: self.group().map(str::to_owned),
             base: self.base().map(BaseWire::of),
             coat: self.coat().map(CoatWire::of),
@@ -587,6 +610,7 @@ mod tests {
         let material = MaterialWire::into_material(MaterialWire {
             id: id(1),
             name: "White".to_owned(),
+            kind: MaterialKind::Surface,
             group: None,
             base: Some(BaseWire {
                 colour: [0.9, 0.9, 0.9],
@@ -656,6 +680,25 @@ mod tests {
         let bad = r#"{ "version": 6, "materials": [ { "id": 1, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3], "decor": { "picture": "textures/oak.png", "width_um": 600000, "height_um": 600000, "direction": { "angle": 360000 } } } } ] }"#;
         let error = serde_json::from_str::<LibraryWire>(bad).expect_err("a full turn is refused");
         assert!(error.to_string().contains("360000"), "{error}");
+    }
+
+    #[test]
+    fn a_light_kind_and_folders_survive_the_written_form_and_schema_six_upgrades() {
+        let base = Base::matte([0.0; 3]).expect("black").with_emission([1.0, 0.9, 0.75], 4.0).expect("emission");
+        let light =
+            Material::light(id(2), "Warm light", base).expect("a light").with_group("Light/Warm").expect("group");
+        let library = Library::new([light]).expect("one record").with_folder("Light/Warm/Extra").expect("a folder");
+        let text = serde_json::to_string_pretty(&library.to_wire()).expect("serialise");
+        assert!(text.contains("\"kind\": \"light\""), "{text}");
+        assert!(text.contains("\"folders\""), "{text}");
+        let wire: LibraryWire = serde_json::from_str(&text).expect("parse");
+        let back = wire.into_library(Path::new("library.json")).expect("a library");
+        assert_eq!(back, library, "the kind and the folders round-trip");
+        let old = r#"{ "version": 6, "materials": [ { "id": 1, "name": "Oak", "group": "Wood", "base": { "colour": [0.5, 0.4, 0.3] } } ] }"#;
+        let wire: LibraryWire = serde_json::from_str(old).expect("a schema-6 layout parses");
+        let upgraded = wire.into_library(Path::new("library.json")).expect("upgrades");
+        assert_eq!(upgraded.folders(), ["Wood".to_owned()], "a schema-6 group becomes a folder");
+        assert_eq!(upgraded.get(id(1)).map(Material::kind), Some(MaterialKind::Surface));
     }
 
     #[test]

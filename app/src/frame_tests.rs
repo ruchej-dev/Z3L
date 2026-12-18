@@ -10836,6 +10836,18 @@ fn material_point(harness: &Harness, label: &str) -> egui::Pos2 {
         .unwrap_or_else(|| panic!("the frame never drew `{label}` in the material window"))
 }
 
+/// Creates one Surface draft through the typed Create asset menu, the way a person does.
+fn create_surface(harness: &mut Harness) {
+    harness.settle();
+    harness.click(
+        drawn_point(harness, &format!("{} ▾", Message::MaterialsCreateAsset.text(Lang::En))),
+        egui::PointerButton::Primary,
+    );
+    harness.settle();
+    harness.click(material_point(harness, Message::SectionSurface.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+}
+
 /// Writes one opaque texel as a PNG, so a chosen picture is a file the library reads.
 fn write_scan(path: &std::path::Path, texel: [u8; 4]) {
     let file = std::fs::File::create(path).expect("a fresh file");
@@ -10897,9 +10909,7 @@ fn the_material_window_keeps_the_size_it_opens_at() {
                 Harness::new(&name)
             };
             harness.app.settings.appearance.language = lang;
-            if state != "banner" {
-                harness.app.material_window.open();
-            }
+            harness.app.material_window.open();
             if state == "external" {
                 let folder = harness.path.parent().expect("the workspace folder").join("external");
                 let store = materials::Store::at(&folder);
@@ -10972,10 +10982,8 @@ fn the_render_place_opens_the_material_window_and_a_new_record_lands_in_the_libr
     harness.click(drawn_point(&harness, Message::MaterialsOpen.text(Lang::En)), egui::PointerButton::Primary);
     assert!(harness.app.material_window.is_open(), "the rail's row opens the window");
 
-    harness.settle();
-    harness.click(drawn_point(&harness, Message::MaterialNew.text(Lang::En)), egui::PointerButton::Primary);
-    harness.settle();
-    assert!(store.read().expect("the library reads").is_empty(), "New makes a draft, not a file");
+    create_surface(&mut harness);
+    assert!(store.read().expect("the library reads").is_empty(), "Create asset makes a draft, not a file");
     harness.click(material_point(&harness, Message::MaterialSave.text(Lang::En)), egui::PointerButton::Primary);
     harness.settle();
 
@@ -10990,6 +10998,52 @@ fn the_render_place_opens_the_material_window_and_a_new_record_lands_in_the_libr
     );
     assert_eq!(harness.revision(), revision, "a material moves no document");
     assert_eq!(harness.app.material_window.notice(), None, "nothing refused it");
+}
+
+#[test]
+fn a_light_asset_is_created_from_the_menu_and_saved_with_its_kind() {
+    let mut harness = Harness::new("frame-materials-light");
+    let store = material_store(&harness);
+    harness.app.material_window.open();
+    harness.settle();
+    harness.click(
+        drawn_point(&harness, &format!("{} ▾", Message::MaterialsCreateAsset.text(Lang::En))),
+        egui::PointerButton::Primary,
+    );
+    harness.settle();
+    harness.click(material_point(&harness, Message::SectionLight.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.drew(Message::MaterialEmission.text(Lang::En)), "a Light draft shows its emission card");
+    assert!(!harness.drew(Message::MaterialBase.text(Lang::En)), "and no Base card");
+    harness.click(material_point(&harness, Message::MaterialSave.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    let library = store.read().expect("the workshop library reads");
+    let record = library.records().next().expect("the Light record is saved");
+    assert_eq!(record.kind(), materials::MaterialKind::Light, "the saved record keeps its type");
+}
+
+#[test]
+fn a_folder_created_in_the_workspace_library_is_written_and_listed() {
+    let mut harness = Harness::new("frame-materials-folder");
+    let store = material_store(&harness);
+    harness.app.material_window.open();
+    harness.settle();
+    harness.app.create_material_folder("", "Wood");
+    harness.app.create_material_folder("Wood", "Veneer");
+    harness.settle();
+    let library = store.read().expect("the workshop library reads");
+    assert_eq!(
+        library.folders(),
+        ["Wood".to_owned(), "Wood/Veneer".to_owned()],
+        "the folder paths are written into library.json"
+    );
+    let catalog = harness.app.tabs.active().session.materials().clone();
+    assert_eq!(
+        catalog.folders_of(1),
+        ["Wood".to_owned(), "Wood/Veneer".to_owned()],
+        "the reloaded catalog lists the empty folders for the tree"
+    );
+    assert!(!harness.app.material_window.is_dirty(), "creating a folder moves no draft");
 }
 
 #[test]
@@ -11031,14 +11085,24 @@ fn a_schema_two_library_opens_the_window_with_its_upgrade_and_declining_writes_n
         },
     );
     harness.settle();
-    assert!(harness.app.material_window.is_open(), "the window opens on the upgrade offer at the start");
+    assert!(!harness.app.material_window.is_open(), "the window does not open on its own at the start");
+    assert!(
+        harness.drew(Message::MaterialsUpgradeNeedsAct.text(Lang::En)),
+        "the status bar names the library that needs its explicit upgrade"
+    );
+    harness.app.material_window.open();
+    harness.settle();
     let sentence = harness.app.material_window.upgrade_notice(Lang::En).expect("the window offers the upgrade");
     assert!(
         sentence.contains("schema 2") && sentence.contains(&format!("reads {}", materials::LIBRARY_VERSION)),
         "{sentence}"
     );
     assert!(sentence.contains("library.json.v2.bak"), "{sentence}");
-    assert_eq!(harness.app.tabs.active().last_error, None, "the status bar is not given the raw refusal");
+    assert_eq!(
+        harness.app.tabs.active().last_error.as_deref(),
+        Some(Message::MaterialsUpgradeNeedsAct.text(Lang::En)),
+        "the status bar names the condition in a sentence, never the raw store refusal"
+    );
     assert!(harness.drew(Message::MaterialsUpgradeHeading.text(Lang::En)), "the offer heading is drawn");
     assert!(harness.drew(Message::MaterialsUpgradeLibrary.text(Lang::En)), "the upgrade button is drawn");
     assert!(harness.drew(Message::MaterialsKeepStandard.text(Lang::En)), "the standard-set button is drawn");
@@ -11047,15 +11111,16 @@ fn a_schema_two_library_opens_the_window_with_its_upgrade_and_declining_writes_n
     harness.click(drawn_point(&harness, keep), egui::PointerButton::Primary);
     harness.settle();
     assert_eq!(harness.app.material_window.upgrade_notice(Lang::En), None, "declining closes the offer");
+    assert_eq!(harness.app.tabs.active().last_error, None, "declining clears the status-bar sentence");
     assert_eq!(std::fs::read_to_string(material_store(&harness).library_path()).expect("the old file"), old);
     assert!(!material_store(&harness).library_path().with_file_name("library.json.v2.bak").exists());
 }
 
 #[test]
-fn a_schema_five_workshop_library_opens_the_window_and_upgrades_to_schema_six() {
-    // X163, the owner's report: a schema-5 library opens the material window on a clear upgrade
-    // offer; the explicit Upgrade library act writes schema 6, keeps the record and keeps the old
-    // bytes as library.json.v5.bak without touching the document.
+fn a_schema_five_workshop_library_offers_its_upgrade_when_the_window_opens() {
+    // X163/U198: a schema-5 library keeps its upgrade offer on the material window without opening
+    // the window at the start; the explicit Upgrade library act writes the current schema, keeps
+    // the record and keeps the old bytes as library.json.v5.bak without touching the document.
     let old = r#"{ "version": 5, "materials": [ { "id": 1, "name": "EGGER H1277 ST9 Light Oak", "base": { "colour": [0.62, 0.45, 0.26], "roughness": 0.55 } } ] }"#;
     let mut harness = Harness::in_folder(
         "frame-materials-upgrade-five",
@@ -11065,13 +11130,22 @@ fn a_schema_five_workshop_library_opens_the_window_and_upgrades_to_schema_six() 
         },
     );
     harness.settle();
-    assert!(harness.app.material_window.is_open(), "the material window opens on the schema-5 offer");
+    assert!(!harness.app.material_window.is_open(), "the material window does not open on its own");
+    harness.app.material_window.open();
+    harness.settle();
     let offer = harness.app.material_window.upgrade_offer().cloned().expect("the offer stands");
     assert_eq!((offer.found, offer.expected), (5, materials::LIBRARY_VERSION));
     let sentence = harness.app.material_window.upgrade_notice(Lang::En).expect("the offer sentence");
-    assert!(sentence.contains("schema 5") && sentence.contains("reads 6"), "{sentence}");
+    assert!(
+        sentence.contains("schema 5") && sentence.contains(&format!("reads {}", materials::LIBRARY_VERSION)),
+        "{sentence}"
+    );
     assert!(sentence.contains("library.json.v5.bak"), "{sentence}");
-    assert_eq!(harness.app.tabs.active().last_error, None, "no raw refusal in the status bar");
+    assert_eq!(
+        harness.app.tabs.active().last_error.as_deref(),
+        Some(Message::MaterialsUpgradeNeedsAct.text(Lang::En)),
+        "the status bar carries the short upgrade sentence, not the raw refusal"
+    );
     assert!(harness.drew(Message::MaterialsUpgradeHeading.text(Lang::En)));
     assert!(harness.drew(Message::MaterialsUpgradeLibrary.text(Lang::En)));
     assert!(harness.drew(Message::MaterialsKeepStandard.text(Lang::En)));
@@ -11082,7 +11156,11 @@ fn a_schema_five_workshop_library_opens_the_window_and_upgrades_to_schema_six() 
     let upgrade = Message::MaterialsUpgradeLibrary.text(Lang::En);
     harness.click(drawn_point(&harness, upgrade), egui::PointerButton::Primary);
     harness.settle();
-    assert_eq!(store.declared_version().expect("the version probes"), Some(6), "the file is schema 6");
+    assert_eq!(
+        store.declared_version().expect("the version probes"),
+        Some(materials::LIBRARY_VERSION),
+        "the file is the current schema"
+    );
     let library = store.read().expect("the upgraded file reads");
     let record = library.records().next().expect("the record is kept");
     assert_eq!((record.id().get(), record.name()), (1, "EGGER H1277 ST9 Light Oak"));
@@ -11120,6 +11198,9 @@ fn the_material_window_upgrades_an_older_library_from_its_button() {
             std::fs::write(folder.join("library.json"), old).expect("the old library");
         },
     );
+    harness.settle();
+    assert!(!harness.app.material_window.is_open(), "the window does not open on its own at the start");
+    harness.app.material_window.open();
     harness.settle();
     let upgrade = Message::MaterialsUpgradeLibrary.text(Lang::En);
     harness.click(drawn_point(&harness, upgrade), egui::PointerButton::Primary);
@@ -11193,8 +11274,7 @@ fn a_picture_chosen_for_a_record_lands_in_the_textures_folder_and_is_named_relat
     let mut harness = Harness::new("frame-materials-picture");
     let store = material_store(&harness);
     harness.app.material_window.open();
-    harness.settle();
-    harness.click(drawn_point(&harness, Message::MaterialNew.text(Lang::En)), egui::PointerButton::Primary);
+    create_surface(&mut harness);
 
     let scan = harness.path.parent().expect("the workspace folder").join("oak.png");
     write_scan(&scan, [0x6d, 0x4b, 0x2a, 0xff]);

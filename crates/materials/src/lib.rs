@@ -62,7 +62,7 @@ pub use library::{Composition, Library};
 pub use material::{
     Base, Coat, ComposeError, Decor, DecorDirection, DecorProjection, FibreAxis, MAX_ABSORPTION, MAX_DECOR_SIZE,
     MAX_EMISSION_STRENGTH, MAX_GROUP_CHARS, MAX_IOR, MAX_NAME_CHARS, MAX_NORMAL_STRENGTH, MAX_PICTURE_CHARS, Material,
-    MaterialError, NormalMap, Turns,
+    MaterialError, MaterialKind, NormalMap, Turns,
 };
 pub use picture::{MAX_PICTURE_SIDE, Picture, PictureError};
 pub use roughness::{MAX_NOISE_SCALE, MIN_NOISE_SCALE, RoughnessNoise, RoughnessPattern};

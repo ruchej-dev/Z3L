@@ -64,6 +64,38 @@ pub enum DecorProjection {
     Box,
 }
 
+/// What a render material asset is for (ADR 0319): a shaded surface or an emission-only light.
+///
+/// The type is chosen when the asset is created and is stored with the record, so an inspector
+/// never switches it. `Surface` is the shaded PBR material; `Light` is the emission-only asset.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaterialKind {
+    /// A shaded surface: a board, a veneer, a paint, a metal, a lacquer, glass.
+    #[default]
+    Surface,
+    /// An emission-only asset, created as Light and never switched from Surface.
+    Light,
+}
+
+impl MaterialKind {
+    /// Both kinds, in the order the creation menu lists them.
+    pub const ALL: [Self; 2] = [Self::Surface, Self::Light];
+
+    /// The stable word a file and a report print for the kind.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Surface => "surface",
+            Self::Light => "light",
+        }
+    }
+
+    /// Whether this is the shaded surface kind.
+    pub const fn is_surface(self) -> bool {
+        matches!(self, Self::Surface)
+    }
+}
+
 /// Why a record, or a library of them, was refused.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum MaterialError {
@@ -133,6 +165,15 @@ pub enum MaterialError {
         /// The rejected angle in millidegrees.
         millidegrees: i64,
     },
+    /// A folder path that is empty, too long or has an empty segment.
+    #[error("`{folder}` is not a folder path: use names separated by `/`, at most {MAX_GROUP_CHARS} characters")]
+    FolderName {
+        /// The folder path that was given.
+        folder: String,
+    },
+    /// A Light material without a base, or with a coat.
+    #[error("a Light material is emission-only: it needs a base with emission and no coat")]
+    LightShape,
     /// An id two records claim.
     #[error("the library holds material {id} twice: an id is one record")]
     Duplicate {
@@ -791,6 +832,7 @@ impl Coat {
 pub struct Material {
     id: MaterialId,
     name: String,
+    kind: MaterialKind,
     group: Option<String>,
     base: Option<Base>,
     coat: Option<Coat>,
@@ -819,7 +861,26 @@ impl Material {
         if base.is_none() && coat.is_none() {
             return Err(MaterialError::NoSurface);
         }
-        Ok(Self { id, name, group: None, base, coat })
+        Ok(Self { id, name, kind: MaterialKind::Surface, group: None, base, coat })
+    }
+
+    /// A Light asset under `name`: an emission-only material with a base and no coat (ADR 0319).
+    pub fn light(id: MaterialId, name: impl Into<String>, base: Base) -> Result<Self, MaterialError> {
+        Self::of_base(id, name, base)?.with_kind(MaterialKind::Light)
+    }
+
+    /// The record's asset type, chosen at creation and never switched in an inspector.
+    pub const fn kind(&self) -> MaterialKind {
+        self.kind
+    }
+
+    /// The same record as `kind`; a Light record needs a base and carries no coat.
+    pub fn with_kind(mut self, kind: MaterialKind) -> Result<Self, MaterialError> {
+        if kind == MaterialKind::Light && (self.base.is_none() || self.coat.is_some()) {
+            return Err(MaterialError::LightShape);
+        }
+        self.kind = kind;
+        Ok(self)
     }
 
     /// The base alone, under `name`: a board, a paint, a metal or a patina.

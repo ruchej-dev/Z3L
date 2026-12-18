@@ -104,6 +104,10 @@ the same change.
     place, and the ribbon does not move.
 40. The pre-flight and post-flight audits in `references/audit.md` are answered in the task note
     with the evidence, and the result was looked at in the worst case, not the fixture's value.
+41. A resizable window's content never asks for available width or height as its minimum, and no
+    measured column overflows its allocated width in either language: a pointer sweep frame by
+    frame keeps the opened rect, and a live run confirms the window does not grow under the mouse
+    (X108, X131, X164).
 
 ## Eyes only
 

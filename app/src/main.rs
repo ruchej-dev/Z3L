@@ -413,6 +413,7 @@ struct App {
     material_preview_3d: material_preview::Preview,
     /// Whether the picture picker in flight is asking for a normal map rather than a decor.
     pick_normal: bool,
+    pick_texture: bool,
 }
 
 impl App {
@@ -473,10 +474,10 @@ impl App {
         Ok(app)
     }
 
-    /// Shows a refused workshop material library: an older schema this build can convert opens the
-    /// material window on the upgrade offer, so the two explicit ways forward — upgrade and keep
-    /// the old bytes, or keep the standard set — are in front of the person; any other refusal is
-    /// the status bar's sentence (ADR 0306, ADR 0317).
+    /// Shows a refused workshop material library: an older schema this build can convert keeps its
+    /// upgrade offer on the material window and names the condition in the status bar, without
+    /// opening the window on its own; opening Materials shows the banner and the two explicit ways
+    /// forward — upgrade and keep the old bytes, or keep the standard set (ADR 0325, ADR 0306).
     fn apply_library_refusal(&mut self, refusal: Option<materials_watch::Refusal>) {
         let Some(refusal) = refusal else {
             return;
@@ -488,13 +489,14 @@ impl App {
     fn show_library_refusal(&mut self, refusal: materials_watch::Refusal) {
         log::warn!("the workshop material library could not be read; no material is named: {}", refusal.sentence);
         if let Some(upgrade) = refusal.upgrade {
-            self.material_window.open();
             self.material_window.offer_upgrade(ui::material_window::UpgradeOffer {
                 path: upgrade.path,
                 found: upgrade.found,
                 expected: upgrade.expected,
                 backup: upgrade.backup,
             });
+            let lang = self.settings.appearance.language.lang();
+            self.failed(text::Message::MaterialsUpgradeNeedsAct.text(lang).to_owned());
         } else {
             self.failed(refusal.sentence);
         }
@@ -627,6 +629,7 @@ impl App {
             material_thumbnails: HashMap::new(),
             material_preview_3d: material_preview::Preview::new(),
             pick_normal: false,
+            pick_texture: false,
         })
     }
 
@@ -703,6 +706,19 @@ impl App {
             Some(ui::material_window::Act::Remove(material)) => self.remove_material(material),
             Some(ui::material_window::Act::Pick(_)) => self.ask_for_picture(ctx, false),
             Some(ui::material_window::Act::PickNormal(_)) => self.ask_for_picture(ctx, true),
+            Some(ui::material_window::Act::ImportTexture) => self.ask_for_texture(ctx),
+            Some(ui::material_window::Act::CreateFolder { parent, name }) => {
+                self.create_material_folder(&parent, &name);
+            }
+            Some(ui::material_window::Act::KeepStandard) => {
+                let lang = self.settings.appearance.language.lang();
+                let sentence = text::Message::MaterialsUpgradeNeedsAct.text(lang);
+                for (_, document) in self.tabs.iter_mut() {
+                    if document.last_error.as_deref() == Some(sentence) {
+                        document.last_error = None;
+                    }
+                }
+            }
             Some(ui::material_window::Act::ConnectLibrary) => self.ask_for_library(ctx),
             Some(ui::material_window::Act::Disconnect(path)) => self.disconnect_library(&path),
             Some(ui::material_window::Act::Duplicate(material)) => self.duplicate_material(material),
@@ -884,13 +900,26 @@ impl App {
     /// an id two records claim leaves the file exactly as it was; the write itself is the store's
     /// atomic one, so a crash during it cannot leave half a library behind.
     fn write_materials(&mut self, records: Vec<materials::Material>) -> Option<Arc<materials::Catalog>> {
-        let library = match materials::Library::new(records) {
+        let folders = self
+            .tabs
+            .active()
+            .session
+            .materials()
+            .workspace_library()
+            .map(|library| library.folders().to_vec())
+            .unwrap_or_default();
+        let library = match materials::Library::new(records).and_then(|library| library.with_folders(folders)) {
             Ok(library) => library,
             Err(refusal) => {
                 self.material_window.refused(refusal.to_string());
                 return None;
             }
         };
+        self.write_library(library)
+    }
+
+    /// Writes one already validated workspace library, swapping the fresh catalog into every tab.
+    fn write_library(&mut self, library: materials::Library) -> Option<Arc<materials::Catalog>> {
         let Some(store) = self.settings_store.materials() else {
             let lang = self.settings.appearance.language.lang();
             self.material_window.refused(text::Message::MaterialsNoFolder.text(lang));
@@ -910,6 +939,22 @@ impl App {
         self.install_materials(catalog)
     }
 
+    /// Lists a new folder path in the workspace library, scoped to the selected node (ADR 0319).
+    fn create_material_folder(&mut self, parent: &str, name: &str) {
+        let current = self.tabs.active().session.materials().workspace_library().cloned().unwrap_or_default();
+        let path = if parent.trim().is_empty() {
+            name.trim().to_owned()
+        } else {
+            format!("{}/{}", parent.trim_end_matches('/'), name.trim())
+        };
+        match current.with_folder(&path) {
+            Ok(library) => {
+                self.write_library(library);
+            }
+            Err(refusal) => self.material_window.refused(refusal.to_string()),
+        }
+    }
+
     /// Hands one validated catalog snapshot to every open tab and answers it.
     fn install_materials(&mut self, catalog: Arc<materials::Catalog>) -> Option<Arc<materials::Catalog>> {
         for (_, document) in self.tabs.iter_mut() {
@@ -924,6 +969,19 @@ impl App {
         let folder = self.settings_store.materials().map(|store| store.textures());
         let order = file_picker::Order { mode: PickMode::Picture, folder, name: None, lang };
         self.pick_normal = normal;
+        self.pick_texture = false;
+        if let Err(error) = self.picker.start(ctx, order) {
+            self.material_window.refused(error);
+        }
+    }
+
+    /// Asks the system file manager for a picture to import into the workspace textures folder.
+    fn ask_for_texture(&mut self, ctx: &egui::Context) {
+        let lang = ui::language(ctx);
+        let folder = self.settings_store.materials().map(|store| store.textures());
+        let order = file_picker::Order { mode: PickMode::Picture, folder, name: None, lang };
+        self.pick_normal = false;
+        self.pick_texture = true;
         if let Err(error) = self.picker.start(ctx, order) {
             self.material_window.refused(error);
         }
@@ -946,7 +1004,9 @@ impl App {
         };
         match store.import_picture(&path) {
             Ok(named) => {
-                if std::mem::take(&mut self.pick_normal) {
+                if std::mem::take(&mut self.pick_texture) {
+                    self.material_window.texture_added(named);
+                } else if std::mem::take(&mut self.pick_normal) {
                     self.material_window.normal_picture(named);
                 } else {
                     self.material_preview = None;
@@ -1055,7 +1115,10 @@ impl App {
                 }
             }
         }
-        let copy = match materials::Material::new(id, name, record.base().cloned(), record.coat().copied()) {
+        let copy = match materials::Material::new(id, name, record.base().cloned(), record.coat().copied())
+            .and_then(|copy| copy.with_kind(record.kind()))
+            .and_then(|copy| copy.with_group(record.group().unwrap_or("")))
+        {
             Ok(copy) => copy,
             Err(refusal) => {
                 self.material_window.refused(refusal.to_string());
@@ -1093,6 +1156,13 @@ impl App {
                     upgraded.backup.display()
                 );
                 self.material_window.library_loaded();
+                let lang = self.settings.appearance.language.lang();
+                let sentence = text::Message::MaterialsUpgradeNeedsAct.text(lang);
+                for (_, document) in self.tabs.iter_mut() {
+                    if document.last_error.as_deref() == Some(sentence) {
+                        document.last_error = None;
+                    }
+                }
                 self.reload_materials();
             }
             Err(error) => self.material_window.refused(error.to_string()),

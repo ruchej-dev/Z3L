@@ -1,6 +1,6 @@
 # 0318. An upgradable workshop library opens the materials window at start, and the list is a bounded scroll
 
-- Status: Accepted; amends 0306 (presentation of the offer) and 0317 (material window layout)
+- Status: Superseded by 0325; amends 0306 (presentation of the offer) and 0317 (material window layout)
 - Date: 2026-12-18
 
 ## Context

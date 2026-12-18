@@ -102,10 +102,10 @@ fix the document in the same change (AGENTS §1, "if the hint is wrong, fix the 
   confirmed action commits it (ADR 0093).
 - Nothing is available only by hovering, and nothing destructive is confirmed by a dialog when undo
   would do.
-- **A resizable window's content never asks for available width or height as its minimum.** egui
-  windows follow their content (`desired_size.max(last_content_size)`), so available-plus-siblings,
-  a frame's stroke or a guessed reserve ratchets the window outward every repaint (X108, X131, X164);
-  measure rows from constants and measured widgets, and let a bounded `ScrollArea` take the rest.
+- **A resizable window's content never asks for available width or height as its minimum.** egui windows
+  follow their content (`desired_size.max(last_content_size)`), so available-plus-siblings, a stroke or a
+  reserve ratchets them (X108, X131, X164): measure from constants, let a bounded `ScrollArea` take the
+  rest, check each column's `min_rect` in both languages, truncate it and run the resize test + live sweep.
 - A context menu is the grammar of the object under the pointer, not a menu of the program: only
   subject-owned entries an engineer expects there, related rows in one section, destructive last,
   disabled with a reason (ADR 0115, 0117). Filler, document-wide and view commands, inline text

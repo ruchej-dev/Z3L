@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use crate::id::MaterialId;
-use crate::material::{Base, Coat, ComposeError, Material, MaterialError};
+use crate::material::{Base, Coat, ComposeError, MAX_GROUP_CHARS, Material, MaterialError};
 
 /// One base group and its optional coat, both read from one library (O18).
 ///
@@ -35,10 +35,28 @@ impl<'a> Composition<'a> {
     }
 }
 
-/// Every material of one library, indexed by its stable id.
+/// Every material of one library, indexed by its stable id, and the folders it lists (ADR 0319).
+///
+/// A folder is a path of names separated by `/`; the list keeps a folder that holds no record so a
+/// person can create a folder before filing anything in it. A record's own group is a folder of
+/// the library as well, so an older file that only names `group` still shows its folders.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Library {
     records: BTreeMap<MaterialId, Material>,
+    folders: Vec<String>,
+}
+
+/// Checks one folder path: at most [`MAX_GROUP_CHARS`] characters, non-blank segments separated by
+/// one `/`, with no leading, trailing or repeated slash.
+fn folder_path(folder: &str) -> Result<String, MaterialError> {
+    let trimmed = folder.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > MAX_GROUP_CHARS
+        || trimmed.split('/').any(|part| part.trim().is_empty() || part != part.trim())
+    {
+        return Err(MaterialError::FolderName { folder: folder.to_owned() });
+    }
+    Ok(trimmed.to_owned())
 }
 
 impl Library {
@@ -50,6 +68,7 @@ impl Library {
     pub fn new(materials: impl IntoIterator<Item = Material>) -> Result<Self, MaterialError> {
         let mut records = BTreeMap::new();
         let mut names: HashSet<String> = HashSet::new();
+        let mut folders = Vec::new();
         for material in materials {
             if records.contains_key(&material.id()) {
                 return Err(MaterialError::Duplicate { id: material.id() });
@@ -57,15 +76,49 @@ impl Library {
             if !names.insert(material.name().trim().to_lowercase()) {
                 return Err(MaterialError::DuplicateName { name: material.name().to_owned() });
             }
+            if let Some(group) = material.group() {
+                folders.push(folder_path(group)?);
+            }
             records.insert(material.id(), material);
         }
-        Ok(Self { records })
+        folders.sort();
+        folders.dedup();
+        Ok(Self { records, folders })
+    }
+
+    /// The folders this library lists, sorted, each a path of `/`-separated names.
+    pub fn folders(&self) -> &[String] {
+        &self.folders
+    }
+
+    /// The library with one more folder listed; the folder is a path of `/`-separated names.
+    pub fn with_folder(mut self, folder: &str) -> Result<Self, MaterialError> {
+        let folder = folder_path(folder)?;
+        let mut prefix = String::new();
+        for part in folder.split('/') {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(part);
+            if let Err(position) = self.folders.binary_search(&prefix) {
+                self.folders.insert(position, prefix.clone());
+            }
+        }
+        Ok(self)
+    }
+
+    /// The library with every folder in `folders` listed.
+    pub fn with_folders(mut self, folders: impl IntoIterator<Item = String>) -> Result<Self, MaterialError> {
+        for folder in folders {
+            self = self.with_folder(&folder)?;
+        }
+        Ok(self)
     }
 
     /// A library assembled from an already validated map: the catalog merges several libraries and
     /// lets a material name repeat across them, so only the ids are unique here.
     pub(crate) fn from_map(records: BTreeMap<MaterialId, Material>) -> Self {
-        Self { records }
+        Self { records, folders: Vec::new() }
     }
 
     /// The record `id` names, or `None` when this library holds no such material.
@@ -113,8 +166,18 @@ impl Library {
     pub fn with_record(&self, material: Material) -> Result<Self, MaterialError> {
         let mut records: Vec<Material> =
             self.records().filter(|record| record.id() != material.id()).cloned().collect();
+        let group = material.group().map(str::to_owned);
         records.push(material);
-        Self::new(records)
+        let library = Self::new(records)?;
+        let folders = self.folders.iter().cloned().chain(group);
+        library.with_folders(folders)
+    }
+
+    /// The library without the record `id`, keeping its folders.
+    pub fn without_record(&self, id: MaterialId) -> Self {
+        let mut copy = self.clone();
+        copy.records.remove(&id);
+        copy
     }
 
     /// The id a record this library has never held takes: the largest one plus one, or the first.
@@ -236,6 +299,33 @@ mod tests {
 
         assert_eq!(library.compose(id(9), None).err(), Some(ComposeError::MissingBase { base: id(9) }));
         assert_eq!(library.compose(id(1), Some(id(9))).err(), Some(ComposeError::MissingFinish { finish: id(9) }));
+    }
+
+    #[test]
+    fn folders_and_a_light_kind_round_trip_and_a_bad_folder_is_refused() {
+        let light = Base::matte([0.0; 3]).expect("black").with_emission([1.0, 0.9, 0.75], 4.0).expect("emission");
+        let library = Library::new([veneer(1, "Oak"), Material::light(id(2), "Warm light", light).expect("a light")])
+            .expect("two records")
+            .with_folder("Wood/Veneer")
+            .expect("a nested folder");
+        assert_eq!(
+            library.folders(),
+            ["Wood".to_owned(), "Wood/Veneer".to_owned()],
+            "a nested folder names its parent and a record's group is a folder"
+        );
+        assert_eq!(library.get(id(2)).map(Material::kind), Some(crate::MaterialKind::Light));
+        assert!(library.clone().with_folder("Wood//Veneer").is_err(), "an empty segment is refused");
+        assert!(
+            library.without_record(id(2)).folders().contains(&"Wood/Veneer".to_owned()),
+            "a folder stays when empty"
+        );
+        assert!(
+            Material::new(id(3), "Bad light", None, Some(Coat::glossed(50.0).expect("a coat")))
+                .expect("a coat record")
+                .with_kind(crate::MaterialKind::Light)
+                .is_err(),
+            "a Light is emission-only and carries no coat"
+        );
     }
 
     #[test]

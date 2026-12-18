@@ -494,6 +494,7 @@ icons!(Actions, "actions", View, actions {
     INFO => "info",
     HELP => "help",
     PIN => "pin",
+    MORE => "more",
     MATERIAL => "material": Scene,
     PANEL_LEFT => "panel-left",
     PANEL_RIGHT => "panel-right",
@@ -1355,7 +1356,7 @@ mod tests {
                 assert!(seen.insert(icon.uri()), "duplicate icon uri {}", icon.uri());
             }
         }
-        assert_eq!(seen.len(), 152);
+        assert_eq!(seen.len(), 153);
     }
 
     #[test]

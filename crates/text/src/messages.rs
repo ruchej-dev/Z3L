@@ -1245,6 +1245,93 @@ messages! {
 
     // ── The material window ────────────────────────────────────────────────
     MaterialsTitle = ["Materials", "Материалы"],
+    MaterialsTabMaterials = ["Materials", "Материалы"],
+    MaterialsTabTextures = ["Textures", "Текстуры"],
+    MaterialsCreateAsset = ["Create asset", "Создать ассет"],
+    MaterialsCreateSurfaceHint = ["Create a shaded surface material", "Создать поверхностный материал"],
+    MaterialsCreateLightHint = ["Create an emission-only light material", "Создать световой материал"],
+    MaterialsCreateTexture = ["Texture", "Текстура"],
+    MaterialsCreateTextureHint = [
+        "Import a picture into the library's textures folder",
+        "Импортировать картинку в папку textures/ библиотеки"
+    ],
+    MaterialsCreateIn = ["Create in: {}", "Создать в: {}"],
+    MaterialsNewFolder = ["New folder", "Новая папка"],
+    MaterialsNewFolderHint = ["New folder in {}", "Новая папка в {}"],
+    MaterialsFolderName = ["Folder name", "Название папки"],
+    MaterialsCreateFolder = ["Create folder", "Создать папку"],
+    MaterialsFolderExists = ["The folder `{}` already exists.", "Папка `{}` уже существует."],
+    MaterialsFolderCount = ["{} materials", "Материалов: {}"],
+    MaterialsFolderEmpty = ["This folder holds no material yet.", "В этой папке пока нет материалов."],
+    MaterialsFolderContents = ["Its materials and folders are listed in the centre.", "Материалы и папки показаны в центре."],
+    MaterialsTableType = ["Type", "Тип"],
+    MaterialsTableSource = ["Source", "Источник"],
+    MaterialsTableStatus = ["Status", "Статус"],
+    MaterialsStatusModified = ["Modified", "Изменён"],
+    MaterialsStatusNone = ["—", "—"],
+    MaterialsTexturesEmpty = ["The library holds no texture yet.", "В библиотеке пока нет ни одной текстуры."],
+    MaterialsTexturesCount = ["{} textures", "Текстур: {}"],
+    MaterialsTextureSize = ["{} × {}", "{} × {}"],
+    MaterialsTextureUsedBy = ["Used by {} materials", "Используют материалов: {}"],
+    MaterialSlotChoose = ["Choose a picture", "Выбрать картинку"],
+    MaterialSlotReplace = ["Choose another picture", "Выбрать другую картинку"],
+    MaterialSlotRemove = ["Remove the picture", "Убрать картинку"],
+    MaterialHelpBase = [
+        "Colour and surface response: roughness with its variation, metallic, IOR, transmission, specular and absorption.",
+        "Цвет и отклик поверхности: шероховатость с разбросом, металличность, показатель преломления, пропускание, блики и поглощение."
+    ],
+    MaterialHelpDecor = [
+        "Texture, tile size, offset, projection, turn and fibre direction of the board's decor.",
+        "Текстура, размер плитки, смещение, проекция, поворот и направление волокна декора доски."
+    ],
+    MaterialHelpRelief = [
+        "Height relief from the decor's brightness and an optional tangent-space normal map.",
+        "Рельеф по яркости декора и необязательная карта нормалей в касательном пространстве."
+    ],
+    MaterialHelpCoat = [
+        "A transparent layer over the base: weight, gloss, its own IOR and tint.",
+        "Прозрачный слой над основой: вес, глянец, собственный показатель преломления и оттенок."
+    ],
+    MaterialHelpEmission = [
+        "Colour and strength of the light the surface emits.",
+        "Цвет и сила света, который излучает поверхность."
+    ],
+    MaterialHelpLight = [
+        "Light is an emission-only asset: the type is chosen at creation and never switched. A closed sphere with outward normals emits outwards in every direction; scene lamps stay separate light objects.",
+        "Свет — отдельный тип материала: задаётся при создании и не переключается. Закрытый шар с наружными нормалями светит наружу во все стороны; светильники сцены остаются отдельными объектами."
+    ],
+    MaterialHelpPreview = [
+        "The preview is view state: drag to orbit, scroll to zoom; shape and environment never enter the document.",
+        "Превью — состояние вида: потяните, чтобы повернуть, колесо — приблизить; форма и окружение не попадают в документ."
+    ],
+    MaterialPreviewShapeFlat = ["Flat panel: grain on a board", "Плоская панель: декор на доске"],
+    MaterialPreviewShapeCube = ["Cube: projection on every face", "Куб: проекция на все грани"],
+    MaterialPreviewShapeSphere = ["Sphere: highlights and roughness", "Шар: блики и шероховатость"],
+    MaterialPreviewShapeModel = ["Model: a preset or a custom part", "Модель: готовая или своя деталь"],
+    MaterialPreviewEnvDark = [
+        "Dark studio: low key, highlights and emission",
+        "Тёмная студия: низкий ключ, блики и свечение"
+    ],
+    MaterialPreviewEnvRoom = [
+        "Studio room: softboxes, wall and floor",
+        "Студийная комната: софтбоксы, стена и пол"
+    ],
+    MaterialPreviewEnvLight = ["Light studio: check dark materials", "Светлая студия: проверка тёмных материалов"],
+    MaterialPreviewLive = ["Live", "Живое"],
+    MaterialPreviewPaused = ["Paused", "Пауза"],
+    MaterialPreviewLiveHint = [
+        "Redraw the preview when the draft changes",
+        "Перерисовывать превью при изменении черновика"
+    ],
+    MaterialPreviewRenderOnce = ["Render once", "Отрисовать раз"],
+    MaterialPreviewRenderOnceHint = ["Trace one frame of the preview now", "Отрисовать один кадр превью сейчас"],
+    MaterialPreviewPixels = ["{} px", "{} px"],
+    MaterialPreviewResolution = ["Preview resolution", "Разрешение превью"],
+    MaterialPreviewPin = ["Pin preview", "Закрепить превью"],
+    MaterialPreviewPinHint = [
+        "Keep this asset in the preview while another is chosen",
+        "Оставить этот ассет в превью при выборе другого"
+    ],
     MaterialsOpen = ["Materials…", "Материалы…"],
     MaterialsOpenHint = [
         "The records this render draws its boards, bands and handles with",
@@ -1270,6 +1357,10 @@ messages! {
     MaterialsNoFolder = [
         "The workspace has no settings folder, so a library cannot be written.",
         "У рабочей области нет папки настроек, поэтому библиотеку некуда записать."
+    ],
+    MaterialsUpgradeNeedsAct = [
+        "The workshop material library needs an upgrade; open Materials to upgrade it or keep the standard set.",
+        "Библиотеку материалов мастерской нужно обновить; откройте «Материалы», чтобы обновить её или оставить стандартный набор."
     ],
     MaterialsUpgradeHeading = [
         "The workshop material library needs an upgrade",
