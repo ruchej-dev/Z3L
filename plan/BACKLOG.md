@@ -182,6 +182,36 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **U205** the material window finishes its second audit: preview, layout, emboss maps, tree gestures and the ui-design retro
+  Why: The owner's second audit found the U204 material window still unprofessional: dead
+   gutters and wrapping preview controls, dark preview with a far zoom limit and fixed samples,
+   a free-text Folder trap, no colour pickers, Decor reflows the right column, jumping labels
+   and centred field text, duplicated chip tooltip and stale thumbnail, dead help buttons,
+   magic emboss seed and no preview or saved presets, no procedural-map manager, unsplit
+   texture roles, no tree arrow or drag gestures, and the Pozitano STL previewing from its
+   shadow side. The UI skill missed these failures.
+  Shape: Ship Pozitano as the reference preview model and fix its orientation; add preview
+   exposure, 4/12/32 samples, three resolution buttons, closer zoom, one icon row and a
+   full-width stage; rebuild the centre into a fixed settings column with a channel-preview
+   column and a live emboss preview, replace the Folder field with a picker, remove the
+   metadata line, align labels and right-align numbers, add gaps and colour pickers, clickable
+   help, draft-following thumbnails and one tooltip; add tree arrow navigation and material
+   drag-and-drop; add a procedural maps tab with previews, saved presets and a visual variation
+   picker; split texture roles; add normal-map mapping through record, wire and shader; fix the
+   ui-design audit and skill.
+  Done: Pozitano is the default built-in preview model with its facade facing camera and light
+   and arbitrary models can be turned; preview shows exposure, 4/12/32 samples and three
+   resolution buttons, zooms close, fills the pane and draws one icon row; the material window
+   has no free-text Folder trap or metadata line, aligns labels and right-aligns numbers, has
+   gaps and colour pickers, Decor toggling keeps columns fixed, shows channel previews and a
+   live emboss preview, refreshes thumbnails and shows one tooltip, and help opens on click;
+   both trees move with arrows and the material tree supports drag-and-drop; the procedural
+   maps tab lists built-in and saved presets with previews, applies them and offers visual
+   variations; textures filter by role; normal maps carry independent
+   size/offset/angle/projection settings the tracer reads; both ui-design audits and the retro
+   are in plan/notes/U205.md; cargo xtask ci is green.
+  `files: crates/ui/src/material_window.rs,crates/ui/src/scene_tree.rs,crates/ui/src/theme.rs,crates/ui/src/editor/cards.rs,crates/materials/src,crates/scene/src,crates/final/src/gpu,app/src/main.rs,app/src/material_preview.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/text/src/messages.rs,docs/design/render-assets.md,docs/decisions,assets/preview,.pi/skills/ui-design` — `9b8b841`
+
 - `[x]` **Y23** The Denoise switch and its strength re-filter the kept picture after a render, without tracing it again
   Why: The owner asked on 2026-12-18 that the Denoise tick visibly turns the noise on and off
    after a finished render, without another run, and that the denoiser carry a strength number
