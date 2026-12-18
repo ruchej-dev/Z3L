@@ -473,17 +473,30 @@ impl App {
         Ok(app)
     }
 
-    /// Shows a refused workshop material library the way the window reports a workspace failure: the
-    /// status bar carries the sentence, and an older schema this build can convert also offers the
-    /// explicit upgrade in the material window (ADR 0306, U181).
+    /// Shows a refused workshop material library: an older schema this build can convert opens the
+    /// material window on the upgrade offer, so the two explicit ways forward — upgrade and keep
+    /// the old bytes, or keep the standard set — are in front of the person; any other refusal is
+    /// the status bar's sentence (ADR 0306, ADR 0317).
     fn apply_library_refusal(&mut self, refusal: Option<materials_watch::Refusal>) {
         let Some(refusal) = refusal else {
             return;
         };
+        self.show_library_refusal(refusal);
+    }
+
+    /// The one host for a refused workshop library, at the start and when the watcher meets one.
+    fn show_library_refusal(&mut self, refusal: materials_watch::Refusal) {
         log::warn!("the workshop material library could not be read; no material is named: {}", refusal.sentence);
-        self.failed(refusal.sentence.clone());
-        if refusal.upgradable {
-            self.material_window.offer_upgrade(refusal.sentence);
+        if let Some(upgrade) = refusal.upgrade {
+            self.material_window.open();
+            self.material_window.offer_upgrade(ui::material_window::UpgradeOffer {
+                path: upgrade.path,
+                found: upgrade.found,
+                expected: upgrade.expected,
+                backup: upgrade.backup,
+            });
+        } else {
+            self.failed(refusal.sentence);
         }
     }
 
@@ -1079,11 +1092,7 @@ impl App {
                     upgraded.records,
                     upgraded.backup.display()
                 );
-                let refused = self.material_window.upgrade_notice().map(str::to_owned);
                 self.material_window.library_loaded();
-                if refused.is_some() && self.tabs.active().last_error == refused {
-                    self.tabs.active_mut().last_error = None;
-                }
                 self.reload_materials();
             }
             Err(error) => self.material_window.refused(error.to_string()),
@@ -1143,14 +1152,7 @@ impl App {
                     }
                 }
                 materials_watch::Reload::Refused(refusal) => {
-                    log::warn!(
-                        "the workshop material library could not be read; the records in use stay: {}",
-                        refusal.sentence
-                    );
-                    self.failed(refusal.sentence.clone());
-                    if refusal.upgradable {
-                        self.material_window.offer_upgrade(refusal.sentence);
-                    }
+                    self.show_library_refusal(refusal);
                 }
             }
         }

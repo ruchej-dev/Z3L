@@ -1271,6 +1271,14 @@ messages! {
         "The workspace has no settings folder, so a library cannot be written.",
         "У рабочей области нет папки настроек, поэтому библиотеку некуда записать."
     ],
+    MaterialsUpgradeHeading = [
+        "The workshop material library needs an upgrade",
+        "Библиотеку материалов мастерской нужно обновить"
+    ],
+    MaterialsUpgradeOffer = [
+        "{} declares schema {}; this build reads {}. Upgrade it to keep its records in the current schema; the old file is kept as {}.",
+        "{} объявляет схему {}; эта сборка читает {}. Обновите библиотеку, чтобы сохранить записи в текущей схеме; старый файл останется как {}."
+    ],
     MaterialsUpgradeLibrary = ["Upgrade library", "Обновить библиотеку"],
     MaterialsUpgradeLibraryHint = [
         "Rewrite library.json in the schema this build reads, keeping the old file as a backup",

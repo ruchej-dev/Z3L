@@ -665,6 +665,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- The material window opens by itself when the workshop's material library is written by an older version, showing an *Upgrade library* / *Keep the standard set* banner instead of leaving a raw refusal in the status bar; the library list scrolls through every standard, workspace and external record in a bounded scroll, the editor fields have their own independent scroll, long names and folders truncate with the full text on hover instead of overlapping, and the window fits its minimum size (X163, ADR 0318).
+
 - An open product frame is transparent for picking: a click in its empty space selects nothing, only its drawn edges pick the frame — and picking it then shows the frame alone, without highlighting the parts inside; a closed frame still picks as one object with everything inside it (X162, ADR 0316).
 
 - A selected panel's form edges light up in the selection colour and are drawn over its surface, so picking a panel is visible instead of a near-invisible tint (X161).

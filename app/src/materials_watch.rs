@@ -11,6 +11,7 @@
 //! tab re-derives afterwards is the frame alone: a material is not the document, so no panel, its
 //! thickness, its geometry or the undo history depends on it.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
@@ -35,23 +36,42 @@ const POLL: Duration = Duration::from_millis(2);
 /// window show.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Refusal {
-    /// The sentence the status bar prints.
+    /// The sentence a refusal that cannot be upgraded prints.
     pub(crate) sentence: String,
-    /// Whether an explicit upgrade of the workshop file can keep its records (ADR 0306): true only
-    /// when the file declares an older schema this build converts and the offer stands for the
-    /// workshop's own library, never for a connected external folder.
-    pub(crate) upgradable: bool,
+    /// The facts of an explicit upgrade the workshop file offers, when one stands (ADR 0306): only
+    /// an older schema this build converts and only for the workshop's own library, never for a
+    /// connected external folder.
+    pub(crate) upgrade: Option<Upgrade>,
+}
+
+/// The facts of an explicit upgrade of the workshop's own library file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Upgrade {
+    /// The workshop's `library.json`.
+    pub(crate) path: PathBuf,
+    /// The schema the file declares.
+    pub(crate) found: u32,
+    /// The schema this build reads and writes.
+    pub(crate) expected: u32,
+    /// The sibling the old bytes will be kept as.
+    pub(crate) backup: PathBuf,
 }
 
 impl Refusal {
     /// One refusal from a catalog load, with the offer read from the error itself.
     fn of(error: &LoadError) -> Self {
-        Self { sentence: error.to_string(), upgradable: matches!(error, LoadError::Version { backup: Some(_), .. }) }
+        let upgrade = match error {
+            LoadError::Version { path, found, expected, backup: Some(backup) } => {
+                Some(Upgrade { path: path.clone(), found: *found, expected: *expected, backup: backup.clone() })
+            }
+            _ => None,
+        };
+        Self { sentence: error.to_string(), upgrade }
     }
 
     /// A refusal that carries no upgrade offer (a folder that cannot even be stat'ed).
     fn plain(sentence: String) -> Self {
-        Self { sentence, upgradable: false }
+        Self { sentence, upgrade: None }
     }
 }
 
@@ -322,7 +342,7 @@ mod tests {
                     "and the file a person has to open: {}",
                     refusal.sentence
                 );
-                assert!(!refusal.upgradable, "a newer schema is never offered an upgrade");
+                assert!(refusal.upgrade.is_none(), "a newer schema is never offered an upgrade");
             }
         }
         assert!(watch.take().is_none(), "a refusal the shell has seen again is not repeated every poll");
@@ -338,7 +358,9 @@ mod tests {
         std::fs::write(store.library_path(), old).expect("the old library writes");
         let start = open(Some(&store));
         let refusal = start.refusal.as_ref().expect("schema 2 is refused");
-        assert!(refusal.upgradable, "the workshop library offers the explicit upgrade");
+        let upgrade = refusal.upgrade.as_ref().expect("the workshop library offers the explicit upgrade");
+        assert_eq!((upgrade.found, upgrade.expected), (2, materials::LIBRARY_VERSION));
+        assert!(upgrade.backup.ends_with("library.json.v2.bak"), "{:?}", upgrade.backup);
         assert!(refusal.sentence.contains("schema 2"), "{}", refusal.sentence);
         assert!(refusal.sentence.contains(&format!("reads {}", materials::LIBRARY_VERSION)), "{}", refusal.sentence);
         assert!(refusal.sentence.contains("library.json.v2.bak"), "{}", refusal.sentence);

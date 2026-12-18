@@ -1113,6 +1113,34 @@ mod tests {
     }
 
     #[test]
+    fn a_schema_five_library_upgrades_to_the_current_schema_with_its_fibre_kept() {
+        // X163, the owner's own library: schema 5 added the decor fibre axis and schema 6 only adds
+        // the optional folder, so the explicit upgrade carries every channel into schema 6 and
+        // keeps the old file byte for byte beside it as library.json.v5.bak.
+        let store = scratch("upgrade-schema-five");
+        fs::create_dir_all(store.root()).expect("the folder");
+        let old = r#"{ "version": 5, "materials": [ { "id": 1, "name": "EGGER H1277 ST9 Light Oak", "base": { "colour": [0.62, 0.45, 0.26], "roughness": 0.55, "decor": { "picture": "textures/oak.png", "width_um": 600000, "height_um": 600000, "turns": 1, "direction": "along_width", "fibre": "height" } } } ] }"#;
+        fs::write(store.library_path(), old).expect("the old file");
+        write_png(&store.textures().join("oak.png"), &[[10, 20, 30, 255]]);
+        assert_eq!(store.declared_version(), Ok(Some(5)));
+
+        let upgraded = store.upgrade().expect("schema 5 upgrades");
+        assert_eq!((upgraded.from, upgraded.to, upgraded.records), (5, LIBRARY_VERSION, 1));
+        assert_eq!(upgraded.backup, store.root().join("library.json.v5.bak"));
+        assert_eq!(fs::read_to_string(&upgraded.backup).expect("the backup"), old);
+        let library = store.read().expect("the upgraded file loads");
+        let record = library.get(id(1)).expect("the record is kept");
+        assert_eq!(record.name(), "EGGER H1277 ST9 Light Oak");
+        assert_eq!(record.group(), None, "schema 5 had no folder field");
+        let decor = record.base().and_then(Base::decor).expect("the decor is kept");
+        assert_eq!(
+            (decor.turns().get(), decor.direction(), decor.fibre()),
+            (1, Some(crate::DecorDirection::AlongWidth), crate::FibreAxis::Height)
+        );
+        assert_eq!(store.declared_version(), Ok(Some(6)));
+    }
+
+    #[test]
     fn an_upgrade_of_a_newer_or_unknown_file_writes_nothing() {
         let newer = scratch("upgrade-newer");
         fs::create_dir_all(newer.root()).expect("the folder");

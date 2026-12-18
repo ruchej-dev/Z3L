@@ -10949,10 +10949,10 @@ fn the_scene_tree_searches_and_filters_rows_with_a_match_count_and_no_revision()
 }
 
 #[test]
-fn a_schema_two_library_offers_its_upgrade_and_declining_leaves_the_file_byte_for_byte() {
-    // U181: opening the shell over an older workshop library shows the refusal with both schema
-    // numbers and the backup path in the status bar and the material window, with an explicit
-    // Upgrade button and a Keep-the-standard-set button; declining writes nothing.
+fn a_schema_two_library_opens_the_window_with_its_upgrade_and_declining_writes_nothing() {
+    // U181 and X163: an older workshop library is met by the material window opened on a clear
+    // upgrade banner naming the file, both schemas and the backup path — never a raw refusal
+    // stranded in the status bar; declining keeps the file byte for byte and no backup is written.
     let old = r#"{ "version": 2, "materials": [ { "id": 1, "name": "EGGER oak", "base": { "colour": [0.55, 0.4, 0.25] } } ] }"#;
     let mut harness = Harness::in_folder(
         "frame-materials-upgrade-decline",
@@ -10961,31 +10961,88 @@ fn a_schema_two_library_offers_its_upgrade_and_declining_leaves_the_file_byte_fo
             std::fs::write(folder.join("library.json"), old).expect("the old library");
         },
     );
-    harness.app.material_window.open();
     harness.settle();
-    let sentence = harness.app.material_window.upgrade_notice().expect("the window offers the upgrade").to_owned();
+    assert!(harness.app.material_window.is_open(), "the window opens on the upgrade offer at the start");
+    let sentence = harness.app.material_window.upgrade_notice(Lang::En).expect("the window offers the upgrade");
     assert!(
         sentence.contains("schema 2") && sentence.contains(&format!("reads {}", materials::LIBRARY_VERSION)),
         "{sentence}"
     );
     assert!(sentence.contains("library.json.v2.bak"), "{sentence}");
-    assert_eq!(harness.app.tabs.active().last_error.as_deref(), Some(sentence.as_str()), "the bar shows it");
+    assert_eq!(harness.app.tabs.active().last_error, None, "the status bar is not given the raw refusal");
+    assert!(harness.drew(Message::MaterialsUpgradeHeading.text(Lang::En)), "the offer heading is drawn");
     assert!(harness.drew(Message::MaterialsUpgradeLibrary.text(Lang::En)), "the upgrade button is drawn");
     assert!(harness.drew(Message::MaterialsKeepStandard.text(Lang::En)), "the standard-set button is drawn");
 
     let keep = Message::MaterialsKeepStandard.text(Lang::En);
     harness.click(drawn_point(&harness, keep), egui::PointerButton::Primary);
     harness.settle();
-    assert_eq!(harness.app.material_window.upgrade_notice(), None, "declining closes the offer");
+    assert_eq!(harness.app.material_window.upgrade_notice(Lang::En), None, "declining closes the offer");
     assert_eq!(std::fs::read_to_string(material_store(&harness).library_path()).expect("the old file"), old);
     assert!(!material_store(&harness).library_path().with_file_name("library.json.v2.bak").exists());
 }
 
 #[test]
+fn a_schema_five_workshop_library_opens_the_window_and_upgrades_to_schema_six() {
+    // X163, the owner's report: a schema-5 library opens the material window on a clear upgrade
+    // offer; the explicit Upgrade library act writes schema 6, keeps the record and keeps the old
+    // bytes as library.json.v5.bak without touching the document.
+    let old = r#"{ "version": 5, "materials": [ { "id": 1, "name": "EGGER H1277 ST9 Light Oak", "base": { "colour": [0.62, 0.45, 0.26], "roughness": 0.55 } } ] }"#;
+    let mut harness = Harness::in_folder(
+        "frame-materials-upgrade-five",
+        crate::scene_build::demo_session().expect("the sample session"),
+        |folder| {
+            std::fs::write(folder.join("library.json"), old).expect("the old library");
+        },
+    );
+    harness.settle();
+    assert!(harness.app.material_window.is_open(), "the material window opens on the schema-5 offer");
+    let offer = harness.app.material_window.upgrade_offer().cloned().expect("the offer stands");
+    assert_eq!((offer.found, offer.expected), (5, materials::LIBRARY_VERSION));
+    let sentence = harness.app.material_window.upgrade_notice(Lang::En).expect("the offer sentence");
+    assert!(sentence.contains("schema 5") && sentence.contains("reads 6"), "{sentence}");
+    assert!(sentence.contains("library.json.v5.bak"), "{sentence}");
+    assert_eq!(harness.app.tabs.active().last_error, None, "no raw refusal in the status bar");
+    assert!(harness.drew(Message::MaterialsUpgradeHeading.text(Lang::En)));
+    assert!(harness.drew(Message::MaterialsUpgradeLibrary.text(Lang::En)));
+    assert!(harness.drew(Message::MaterialsKeepStandard.text(Lang::En)));
+    let store = material_store(&harness);
+    assert_eq!(store.declared_version().expect("the version probes"), Some(5), "nothing upgraded before the act");
+    let revision = harness.revision();
+
+    let upgrade = Message::MaterialsUpgradeLibrary.text(Lang::En);
+    harness.click(drawn_point(&harness, upgrade), egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(store.declared_version().expect("the version probes"), Some(6), "the file is schema 6");
+    let library = store.read().expect("the upgraded file reads");
+    let record = library.records().next().expect("the record is kept");
+    assert_eq!((record.id().get(), record.name()), (1, "EGGER H1277 ST9 Light Oak"));
+    assert_eq!(
+        std::fs::read_to_string(store.library_path().with_file_name("library.json.v5.bak")).expect("the backup"),
+        old
+    );
+    assert_eq!(harness.app.material_window.upgrade_notice(Lang::En), None, "the offer is gone");
+    assert_eq!(harness.app.material_window.notice(), None, "the upgrade is not refused");
+    assert!(
+        harness
+            .app
+            .tabs
+            .active()
+            .session
+            .materials()
+            .records()
+            .any(|record| record.name() == "EGGER H1277 ST9 Light Oak"),
+        "the upgraded record reaches the frame"
+    );
+    assert_eq!(harness.app.tabs.active().last_error, None, "the status bar stays clean");
+    assert_eq!(harness.revision(), revision, "a library upgrade moves no document");
+}
+
+#[test]
 fn the_material_window_upgrades_an_older_library_from_its_button() {
-    // U181: the button rewrites the workshop's library in schema 3 with the record preserved and
-    // the old bytes kept as the named backup; the records reach the frame and the refusal leaves
-    // the status bar.
+    // U181 and X163: the button rewrites the workshop's library in the current schema with the
+    // record preserved and the old bytes kept as the named backup; the records reach the frame and
+    // the refusal leaves the status bar.
     let old = r#"{ "version": 2, "materials": [ { "id": 1, "name": "EGGER oak", "base": { "colour": [0.55, 0.4, 0.25] } } ] }"#;
     let mut harness = Harness::in_folder(
         "frame-materials-upgrade-click",
@@ -10994,7 +11051,6 @@ fn the_material_window_upgrades_an_older_library_from_its_button() {
             std::fs::write(folder.join("library.json"), old).expect("the old library");
         },
     );
-    harness.app.material_window.open();
     harness.settle();
     let upgrade = Message::MaterialsUpgradeLibrary.text(Lang::En);
     harness.click(drawn_point(&harness, upgrade), egui::PointerButton::Primary);
@@ -11007,7 +11063,8 @@ fn the_material_window_upgrades_an_older_library_from_its_button() {
         std::fs::read_to_string(store.library_path().with_file_name("library.json.v2.bak")).expect("the backup"),
         old
     );
-    assert_eq!(harness.app.material_window.upgrade_notice(), None, "the offer is gone");
+    assert_eq!(store.declared_version().expect("the version probes"), Some(materials::LIBRARY_VERSION));
+    assert_eq!(harness.app.material_window.upgrade_notice(Lang::En), None, "the offer is gone");
     assert_eq!(harness.app.material_window.notice(), None, "the upgrade is not refused");
     assert!(
         harness.app.tabs.active().session.materials().records().any(|record| record.name() == "EGGER oak"),
