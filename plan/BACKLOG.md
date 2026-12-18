@@ -89,6 +89,22 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **U208** the wood emboss stretches into a real oak figure
+  Why: Owner report, 2026-12-19: the wood emboss presets still do not resemble the real oak
+   board reference, and there is no visible parameter for stretching the waves along the length
+   of the grain.
+  Shape: Make the existing fibre_stretch setting the grain-stretch control of the wood figure
+   (warp, breaks and cathedral arches all elongate along the grain), expose that stretch as a
+   visible Emboss card row labelled Grain stretch, retune the wood presets with long straight
+   grain and elongated cathedral arches like flat-sawn oak, and generate a tall-board wood
+   demonstration picture proving the result.
+  Done: A custom wood emboss with a larger Grain stretch visibly elongates the waves along the
+   grain; the wood presets generate long flowing grain and elongated cathedral arches close to
+   the owner's oak reference; the Emboss card shows the Grain stretch row for every emboss and
+   round-trips it; a comparison picture of plain oak versus the embossed oak board is generated
+   and inspected; cargo xtask ci is clean.
+  `files: crates/materials/src/emboss.rs,crates/materials/src/wire.rs,crates/ui/src/material_window.rs,crates/text/src/messages.rs,app/src/material_preview.rs` — `c1a4a7b`
+
 - `[x]` **U207** material preview pictures are sharp and emboss is visible
   Why: Owner report, 2026-12-19: the material window's channel pictures are upscaled 24 px
    chips, and ticking Emboss does not visibly change the 3D preview because the flat board
