@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=U199 state=doing base=ca84345 updated=2026-12-18
+STATE: milestone=M7 phase=T task=- state=idle base=0e70f13 updated=2026-12-18
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -54,8 +54,7 @@ merge (P34, ADR 0285).
 
 ## Next
 
-U199 is next: Render material library operations: nested folders, rename, connect, disconnect and
-save library as
+Nothing is scheduled: 10 open tasks wait in `## Next`.
 
 ## Index
 

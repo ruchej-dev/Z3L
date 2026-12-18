@@ -48,32 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[~]` **U199** Render material library operations: nested folders, rename, connect, disconnect and save library as
-  Why: The owner asked for connected external libraries, disconnecting them, saving a library
-   separately, renaming libraries, folders and materials, and nested categories. The owner
-   confirmed on 2026-12-18: keep one `library.json` + shared `textures/` with relative paths
-   (or choose a technically better identity if needed), save-as and external libraries are
-   separate folders, optionally archives, imported by the same package reader; the structure
-   must be plainly readable as a library. The current schema-6 library has one folder level and
-   no save-as/rename/archive path. The decision is recorded in ADR 0319 and 0321.
-  Shape: Implement the folder package: a library is a folder with `library.json` and shared
-   `textures/`; records name pictures relative to that folder and texture assets are indexed
-   from `textures/`; a rename/move of a texture rewrites the records that name it atomically.
-   Save library as copies/writes a self-contained folder package with the same layout; external
-   libraries connect to folders with that layout and stay read-only; an archive is an optional
-   packaged form of the same manifest + textures layout, imported/exported by the same reader
-   (never a second hidden format). Add nested folders, rename library/folder/material,
-   connect/disconnect and save-as with clear target-node feedback, whole-library validation,
-   atomic writes and byte-for-byte backup on edits; a refusal writes nothing. Bump the library
-   schema for nested folders/storage changes and keep explicit old-file upgrade with backup
-   (ADR 0096/0306). No document revision moves.
-  Done: Tests: nested folders and renames round-trip; connect/disconnect external library,
-   save-as folder package and archive import/export use one readable layout and refuse
-   read-only or conflicting targets; texture move/rename updates material paths; old schema
-   upgrades explicitly with a byte-for-byte backup; atomic writes leave no temp files; UI frame
-   tests cover tree actions and target feedback; cargo xtask ci is green.
-  `files: crates/materials/src,app/src/main.rs,crates/ui/src/material_window.rs,app/src/frame_tests.rs`
-
 ## Bugs
 
 ## Next
@@ -285,6 +259,32 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: .pi/skills/material-authoring/SKILL.md,crates/mcp/src/tools.rs,crates/mcp/src/server.rs,app/src/cli/material.rs,crates/materials/src,app/src/main.rs`
 
 ## Done
+
+- `[x]` **U199** Render material library operations: nested folders, rename, connect, disconnect and save library as
+  Why: The owner asked for connected external libraries, disconnecting them, saving a library
+   separately, renaming libraries, folders and materials, and nested categories. The owner
+   confirmed on 2026-12-18: keep one `library.json` + shared `textures/` with relative paths
+   (or choose a technically better identity if needed), save-as and external libraries are
+   separate folders, optionally archives, imported by the same package reader; the structure
+   must be plainly readable as a library. The current schema-6 library has one folder level and
+   no save-as/rename/archive path. The decision is recorded in ADR 0319 and 0321.
+  Shape: Implement the folder package: a library is a folder with `library.json` and shared
+   `textures/`; records name pictures relative to that folder and texture assets are indexed
+   from `textures/`; a rename/move of a texture rewrites the records that name it atomically.
+   Save library as copies/writes a self-contained folder package with the same layout; external
+   libraries connect to folders with that layout and stay read-only; an archive is an optional
+   packaged form of the same manifest + textures layout, imported/exported by the same reader
+   (never a second hidden format). Add nested folders, rename library/folder/material,
+   connect/disconnect and save-as with clear target-node feedback, whole-library validation,
+   atomic writes and byte-for-byte backup on edits; a refusal writes nothing. Bump the library
+   schema for nested folders/storage changes and keep explicit old-file upgrade with backup
+   (ADR 0096/0306). No document revision moves.
+  Done: Tests: nested folders and renames round-trip; connect/disconnect external library,
+   save-as folder package and archive import/export use one readable layout and refuse
+   read-only or conflicting targets; texture move/rename updates material paths; old schema
+   upgrades explicitly with a byte-for-byte backup; atomic writes leave no temp files; UI frame
+   tests cover tree actions and target feedback; cargo xtask ci is green.
+  `files: crates/materials/src,app/src/main.rs,crates/ui/src/material_window.rs,app/src/frame_tests.rs` — `0e70f13`
 
 - `[x]` **U198** Render asset window: three-pane asset editor with tree, settings and preview
   Why: Owner, 2026-12-18: the material window is unfinished and inconvenient; the layout should
