@@ -1193,6 +1193,11 @@ messages! {
         "Softens the noise with the picture's own surfaces; off, the samples are shown as they are",
         "Убирает шум по собственным поверхностям изображения; выключено — показываются сами сэмплы"
     ],
+    RenderDenoiseStrength = ["Strength", "Сила"],
+    RenderDenoiseOff = [
+        "Turn Denoise on to set its strength",
+        "Включите шумоподавление, чтобы задать силу"
+    ],
     RenderPreviewFit = ["Fit", "Вписать"],
     RenderPreviewFitHint = ["Fit the whole picture in the room", "Вписать всё изображение в область"],
     RenderPreviewActual = ["1:1", "1:1"],

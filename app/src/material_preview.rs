@@ -309,7 +309,7 @@ pub(crate) fn render_with_spec(
     let mut tracer = Tracer::new(device).map_err(|error| error.to_string())?;
     let progress = Progress::new(request.samples());
     let snapshots = Snapshots::new();
-    let image = r#final::run(
+    let pictures = r#final::run(
         &mut tracer,
         device,
         queue,
@@ -319,6 +319,7 @@ pub(crate) fn render_with_spec(
         &snapshots,
     )
     .map_err(|error| error.to_string())?;
+    let image = pictures.finished(&settings).map_err(|error| error.to_string())?;
     let rgba = image.to_rgba8(settings.exposure());
     Ok(egui::ColorImage::from_rgba_unmultiplied([spec.width as usize, spec.height as usize], &rgba))
 }

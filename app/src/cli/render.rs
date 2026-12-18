@@ -282,6 +282,7 @@ fn render_one(
     let request = plan.request;
     let settings = Settings::new(request, args.exposure)
         .and_then(|settings| settings.with_environment(args.studio / 100.0))
+        .and_then(|settings| settings.with_denoise_strength(args.denoise_strength / 100.0))
         .map(|settings| if args.no_denoise { settings.without_denoise() } else { settings })
         .map_err(describe)?;
     let progress = Progress::new(request.samples());
@@ -303,7 +304,8 @@ fn render_one(
         stop.store(true, Ordering::Relaxed);
         result
     });
-    let mut image = progress_lines.map_err(describe)?;
+    let pictures = progress_lines.map_err(describe)?;
+    let mut image = pictures.finished(&settings).map_err(describe)?;
     if let Some((x, y, rect)) = plan.inner {
         image = image.crop(x, y, rect.width, rect.height).map_err(describe)?;
     }
@@ -407,6 +409,7 @@ fn perform_batch_with(args: &RenderBatchArgs, store: Option<&Store>) -> Result<V
                 CameraChoice::Fit => "fit",
             },
             "no_denoise": variant_args.no_denoise,
+            "denoise_strength": variant_args.denoise_strength,
             "sweep": Value::Object(sweep),
         }));
         cells.push(cell);
@@ -627,6 +630,7 @@ fn expand_batch(batch: &RenderBatchArgs) -> Result<Vec<Variant>, CliError> {
         studio: batch.studio,
         camera: batch.camera,
         no_denoise: batch.no_denoise,
+        denoise_strength: batch.denoise_strength,
         only: batch.only,
         hide: batch.hide.clone(),
         crop: batch.crop,
@@ -953,6 +957,7 @@ mod tests {
             studio: 30.0,
             camera: super::super::CameraChoice::Fit,
             no_denoise: true,
+            denoise_strength: 100.0,
             only: None,
             hide: vec![missing],
             crop: None,
@@ -1022,6 +1027,7 @@ mod tests {
                 studio: 30.0,
                 camera: super::super::CameraChoice::Fit,
                 no_denoise: true,
+                denoise_strength: 100.0,
                 only,
                 hide: Vec::new(),
                 crop: None,
@@ -1067,6 +1073,7 @@ mod tests {
             studio: 30.0,
             camera: super::super::CameraChoice::Fit,
             no_denoise: false,
+            denoise_strength: 100.0,
             only: None,
             hide: Vec::new(),
             crop: None,
@@ -1163,6 +1170,7 @@ mod tests {
             studio: 30.0,
             camera: super::super::CameraChoice::Fit,
             no_denoise: true,
+            denoise_strength: 100.0,
             only: None,
             hide: Vec::new(),
             crop: None,
@@ -1213,7 +1221,7 @@ mod tests {
         let mut tracer = Tracer::new(&device).expect("the tracer");
         let progress = Progress::new(request.samples());
         let snapshots = Snapshots::new();
-        let image = run(
+        let pictures = run(
             &mut tracer,
             &device,
             &queue,
@@ -1223,6 +1231,7 @@ mod tests {
             &snapshots,
         )
         .expect("the still life renders");
+        let image = pictures.finished(&settings).expect("the pair blends");
         let out = testkit::scratch_dir("final").join("studio-still-life.png");
         save(&image, 1.0, &out).expect("the picture is written");
         assert!(out.is_file(), "the still life is in {}", out.display());
@@ -1272,6 +1281,7 @@ mod tests {
             studio: 30.0,
             camera: super::super::CameraChoice::Fit,
             no_denoise: true,
+            denoise_strength: 100.0,
             only: None,
             hide: Vec::new(),
             crop: None,
@@ -1313,6 +1323,7 @@ mod tests {
             studio: 30.0,
             camera: super::super::CameraChoice::Fit,
             no_denoise: true,
+            denoise_strength: 100.0,
             only: None,
             hide: Vec::new(),
             crop: None,
@@ -1368,6 +1379,7 @@ mod tests {
             studio: 30.0,
             camera: super::super::CameraChoice::Fit,
             no_denoise: true,
+            denoise_strength: 100.0,
             only: None,
             hide: Vec::new(),
             crop: None,
@@ -1417,6 +1429,7 @@ mod tests {
             studio: 30.0,
             camera: super::super::CameraChoice::Fit,
             no_denoise: true,
+            denoise_strength: 100.0,
             only: None,
             hide: Vec::new(),
             crop: None,
@@ -1471,6 +1484,7 @@ mod tests {
             studio: 30.0,
             camera: super::super::CameraChoice::Fit,
             no_denoise: true,
+            denoise_strength: 100.0,
             only: None,
             hide: Vec::new(),
             crop: None,
@@ -1506,6 +1520,7 @@ mod tests {
             studio: 30.0,
             camera: super::super::CameraChoice::Scene,
             no_denoise: false,
+            denoise_strength: 100.0,
             only: None,
             hide: Vec::new(),
             crop: None,

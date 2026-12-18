@@ -153,6 +153,41 @@ impl Image {
     }
 }
 
+/// The blend of the samples' own average and the filter's picture of them.
+///
+/// `raw + (filtered - raw) * strength`: zero is the samples as they averaged, one is the filter's
+/// picture, and a midpoint is the share the page asks for (Y23). Both end points are copied exactly,
+/// so the defaults stay the picture the render wrote before a strength existed. A strength outside
+/// zero to one or not a number is a named refusal, and so is a pair of pictures of another size.
+pub fn blend(raw: &Image, filtered: &Image, strength: f32) -> Result<Image, FinalError> {
+    if !strength.is_finite() || !(0.0..=1.0).contains(&strength) {
+        return Err(FinalError::DenoiseStrength { strength });
+    }
+    if (raw.width(), raw.height()) != (filtered.width(), filtered.height()) {
+        return Err(FinalError::MismatchedPictures {
+            width: raw.width(),
+            height: raw.height(),
+            other_width: filtered.width(),
+            other_height: filtered.height(),
+        });
+    }
+    if strength <= 0.0 {
+        return Ok(raw.clone());
+    }
+    if strength >= 1.0 {
+        return Ok(filtered.clone());
+    }
+    let mut radiance = Vec::with_capacity(raw.radiance.len());
+    for (raw, filtered) in raw.radiance.iter().zip(&filtered.radiance) {
+        let channel = |raw: f32, filtered: f32| {
+            let value = raw + (filtered - raw) * strength;
+            if value.is_finite() { value.max(0.0) } else { raw }
+        };
+        radiance.push([channel(raw[0], filtered[0]), channel(raw[1], filtered[1]), channel(raw[2], filtered[2])]);
+    }
+    Ok(Image { width: raw.width, height: raw.height, radiance })
+}
+
 /// The display value of one linear channel with the given exposure, in `0..=1`.
 ///
 /// The exposure multiplies before the curve, so it is a photographic stop rather than a brightness
@@ -586,6 +621,26 @@ mod tests {
         assert_eq!(cropped.radiance_at(0, 1), Some([40.0, 4.0, 0.4]));
         let outside = picture.crop(1, 0, 2, 2).expect_err("the crop leaves the image");
         assert!(matches!(outside, FinalError::CropOutsideImage { .. }), "{outside}");
+    }
+
+    #[test]
+    fn the_blend_is_exact_at_both_ends_and_refuses_a_hostile_strength() {
+        let raw = Image::from_linear(2, 1, &[[0.2, 0.4, 0.6], [0.0, 0.1, 0.2]]).expect("a raw picture");
+        let filtered = Image::from_linear(2, 1, &[[0.6, 0.4, 0.2], [0.4, 0.5, 0.6]]).expect("a filtered picture");
+        assert_eq!(blend(&raw, &filtered, 0.0).expect("raw"), raw, "zero is the samples exactly");
+        assert_eq!(blend(&raw, &filtered, 1.0).expect("filtered"), filtered, "one is the filter exactly");
+        let half = blend(&raw, &filtered, 0.5).expect("a midpoint");
+        let close = |got: [f32; 3], want: [f32; 3]| got.iter().zip(want).all(|(got, want)| (got - want).abs() < 1.0e-6);
+        assert!(close(half.radiance_at(0, 0).expect("a pixel"), [0.4, 0.4, 0.4]), "{:?}", half.radiance_at(0, 0));
+        assert!(close(half.radiance_at(1, 0).expect("a pixel"), [0.2, 0.3, 0.4]), "{:?}", half.radiance_at(1, 0));
+        for hostile in [-0.1, 1.1, f32::NAN, f32::INFINITY] {
+            let error = blend(&raw, &filtered, hostile).expect_err("a hostile strength is refused");
+            assert!(matches!(error, FinalError::DenoiseStrength { .. }), "{hostile} was accepted");
+            assert!(error.to_string().contains("denoise"), "the sentence names the field: {error}");
+        }
+        let small = Image::from_linear(1, 1, &[[0.0, 0.0, 0.0]]).expect("one pixel");
+        let size = blend(&raw, &small, 0.5).expect_err("two sizes do not blend");
+        assert!(matches!(size, FinalError::MismatchedPictures { .. }), "{size}");
     }
 
     #[test]

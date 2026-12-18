@@ -265,6 +265,9 @@ pub struct Settings {
     /// Whether the noise is filtered out of the finished image. Off, the samples are shown as they
     /// are: a draft at a few thousand samples is a grain a person may prefer to a filter's softness.
     pub denoise: bool,
+    /// How much of the filter's picture is blended into the samples, in percent: zero is the
+    /// samples as they are, 100 is the filter's own picture (Y23). Ignored while `denoise` is off.
+    pub denoise_strength: f32,
     /// Whether the draft's size follows the picture's room on the display instead of standing at a
     /// fixed number. A draft that matches the window is shown one pixel per pixel and can never be a
     /// small picture stretched across a large screen; editing a size or choosing Print turns it off.
@@ -275,7 +278,16 @@ impl Settings {
     /// The settings a page opens with: a draft, one stop and a soft studio.
     pub fn draft() -> Self {
         let (width, height, samples) = Preset::Draft.values();
-        Self { width, height, samples, exposure: 1.0, studio: SOFT_STUDIO_PERCENT, denoise: true, auto_size: true }
+        Self {
+            width,
+            height,
+            samples,
+            exposure: 1.0,
+            studio: SOFT_STUDIO_PERCENT,
+            denoise: true,
+            denoise_strength: 100.0,
+            auto_size: true,
+        }
     }
 
     /// Sets the numbers of `preset`, keeping the exposure, the studio and the denoise switch.
@@ -310,6 +322,10 @@ impl Settings {
             self.studio = 0.0;
         }
         self.studio = self.studio.clamp(0.0, MAX_STUDIO_PERCENT);
+        if !self.denoise_strength.is_finite() {
+            self.denoise_strength = 100.0;
+        }
+        self.denoise_strength = self.denoise_strength.clamp(0.0, 100.0);
     }
 
     /// Why this render cannot start, if it cannot.
@@ -1315,10 +1331,37 @@ fn light_card(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
                 .show(ui);
         });
         ui.end_row();
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut settings.denoise, Message::RenderDenoise.text(lang))
+                .on_hover_text(Message::RenderDenoiseHint.text(lang));
+        });
+        ui.end_row();
+        ui.label(Message::RenderDenoiseStrength.text(lang));
+        ui.horizontal(|ui| {
+            let enabled = settings.denoise;
+            let outcome = ui
+                .add_enabled_ui(enabled, |ui| {
+                    Scrub::new(&mut settings.denoise_strength)
+                        .decimals(0)
+                        .speed(1.0)
+                        .range(0.0..=100.0)
+                        .unit("%")
+                        .policy(CommitPolicy::Live)
+                        .show(ui)
+                })
+                .inner;
+            if !enabled {
+                outcome.response.on_disabled_hover_text(Message::RenderDenoiseOff.text(lang));
+            }
+        });
+        ui.end_row();
     });
-    ui.add_space(theme::STEP);
-    ui.checkbox(&mut settings.denoise, Message::RenderDenoise.text(lang))
-        .on_hover_text(Message::RenderDenoiseHint.text(lang));
+    if !settings.denoise {
+        ui.add(
+            egui::Label::new(RichText::new(Message::RenderDenoiseOff.text(lang)).small().color(theme::text_dim(ui)))
+                .wrap_mode(egui::TextWrapMode::Wrap),
+        );
+    }
 }
 
 /// The save card: the button that writes the kept picture, and where the last save landed.
@@ -1586,6 +1629,7 @@ mod tests {
             exposure: 0.0,
             studio: f32::NAN,
             denoise: true,
+            denoise_strength: f32::NAN,
             auto_size: false,
         };
         settings.clamp(bounds());
@@ -1595,6 +1639,7 @@ mod tests {
         assert_eq!(settings.samples, 4096);
         assert_eq!(settings.exposure, 1.0, "a broken exposure falls back to one stop");
         assert_eq!(settings.studio, 0.0, "a broken studio falls back to none");
+        assert_eq!(settings.denoise_strength, 100.0, "a broken strength falls back to the filter's own picture");
 
         // A tall request that fits the side cap but not the pixel cap is brought inside it.
         let mut tall = Settings { width: 8192, height: 8192, samples: 1, ..Settings::draft() };
@@ -1972,74 +2017,158 @@ mod tests {
     }
 
     #[test]
+    fn the_denoise_tick_and_its_strength_are_live_controls_of_the_light_card() {
+        // Y23: the strength is one shared Scrub row under the Denoise tick, with % outside, range
+        // 0..=100, a live commit, and disabled with a reason while the tick is off — the same rows
+        // in the same order on both sides of the tick.
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        let denoise = Message::RenderDenoise.text(text::Lang::En);
+        let strength_label = Message::RenderDenoiseStrength.text(text::Lang::En);
+        let reason = Message::RenderDenoiseOff.text(text::Lang::En);
+        let (_, output) = page.frame(Vec::new());
+        assert!(text_center(&output, strength_label).is_some(), "the strength row is drawn");
+        let field = text_center(&output, "100").expect("the field starts at 100 percent");
+        assert_eq!(page.settings.denoise_strength, 100.0);
+
+        // Click the field, type 40 and press Enter: the shared field commits the number.
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let enter = || egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let type_into = |page: &mut PageRun, field: egui::Pos2, text: &str| {
+            let _ = page.frame(vec![egui::Event::PointerMoved(field)]);
+            let _ = page.frame(vec![press(field, true)]);
+            let _ = page.frame(vec![press(field, false)]);
+            let _ = page.frame(vec![egui::Event::Text(text.to_owned())]);
+            let _ = page.frame(vec![enter()]);
+        };
+        type_into(&mut page, field, "40");
+        assert_eq!(page.settings.denoise_strength, 40.0, "the typed number is the strength");
+
+        // A value past the end clamps to 100.
+        let (_, output) = page.frame(Vec::new());
+        let field = text_center(&output, "40").expect("the field shows the typed number");
+        type_into(&mut page, field, "150");
+        assert_eq!(page.settings.denoise_strength, 100.0, "a value past 100 clamps to 100");
+
+        // The tick turns the filter off; the strength row stays in place, takes no number, and says
+        // why on a hover.
+        let (_, output) = page.frame(Vec::new());
+        let tick = text_center_where(&output, |text| text == denoise).expect("the Denoise tick is drawn");
+        let _ = page.frame(vec![egui::Event::PointerMoved(tick)]);
+        let _ = page.frame(vec![press(tick, true)]);
+        let _ = page.frame(vec![press(tick, false)]);
+        assert!(!page.settings.denoise, "the tick turns Denoise off");
+        let (_, output) = page.frame(Vec::new());
+        let field = text_center(&output, "100").expect("the strength row stays while off");
+        assert!(text_center(&output, strength_label).is_some(), "and keeps its label");
+        type_into(&mut page, field, "20");
+        assert_eq!(page.settings.denoise_strength, 100.0, "a disabled field takes no number");
+        let (_, output) = page.frame(Vec::new());
+        assert!(text_center(&output, reason).is_some(), "the disabled field says why it cannot be set");
+
+        // Both end points of the field's range are clamped in Settings::clamp too.
+        let mut settings = Settings::draft();
+        settings.denoise_strength = 150.0;
+        settings.clamp(bounds());
+        assert_eq!(settings.denoise_strength, 100.0);
+        settings.denoise_strength = -5.0;
+        settings.clamp(bounds());
+        assert_eq!(settings.denoise_strength, 0.0);
+        settings.denoise_strength = 40.0;
+        settings.apply(Preset::Print);
+        assert_eq!(settings.denoise_strength, 40.0, "a preset keeps the strength");
+    }
+
+    #[test]
     fn the_rail_never_draws_past_the_right_edge_at_the_narrowest_window() {
         // U167: the rail's fixed 320-point width was a suggestion to its children, so the preset
         // pair, the heading row and long paths painted past the window edge. Every worst-case string
-        // and the narrowest window still keep every painted shape inside the page.
+        // and the narrowest window still keep every painted shape inside the page, in both languages
+        // and in both states of the Denoise tick (Y23).
         for screen in [egui::vec2(1400.0, 900.0), egui::vec2(900.0, 640.0), egui::vec2(640.0, 480.0)] {
-            let ctx = egui::Context::default();
-            let mut settings = Settings::draft();
-            let mut view = PictureView::default();
-            let stage = Stage::Done(run(512, 512));
-            let long_scene = "White melamine chipboard 18 mm kitchen project with a very long file name.z3l";
-            let camera_id = model::Id::new(7).expect("a camera id");
-            let cameras = [CameraOption {
-                choice: CameraChoice::Camera(camera_id),
-                name: "A very long authored camera name that should truncate instead of clipping".to_owned(),
-            }];
-            let path = std::path::PathBuf::from(
-                "/home/alx/Pictures/a-very-long-folder-name-that-keeps-going/cabinet-render.png",
-            );
-            let saved = Saved::Written(path);
-            let area = egui::Rect::from_min_size(egui::Pos2::ZERO, screen);
-            let input = egui::RawInput { screen_rect: Some(area), ..Default::default() };
-            let mut output = ctx.run_ui(input, |ui| {
-                show(
-                    ui,
-                    Page {
-                        scene: long_scene,
-                        cameras: &cameras,
-                        camera_selected: CameraChoice::Camera(camera_id),
-                        camera_size: Some(model::CameraSize::DEFAULT),
-                        camera_free: true,
-                        settings: &mut settings,
-                        bounds: bounds(),
-                        stage: &stage,
-                        picture: Some(Picture { texture: egui::TextureId::Managed(3), width: 2480, height: 3508 }),
-                        has_image: true,
-                        saved: Some(&saved),
-                        mode: PictureMode::View,
-                        view: &mut view,
-                        draft: false,
-                    },
-                );
-            });
-            output.textures_delta.clear();
-            let mut right = f32::MIN;
-            fn walk(shape: &egui::Shape, right: &mut f32) {
-                match shape {
-                    egui::Shape::Text(text) => {
-                        *right = right.max(text.pos.x + text.galley.size().x);
-                    }
-                    egui::Shape::Rect(rect) => {
-                        *right = right.max(rect.rect.right());
-                    }
-                    egui::Shape::Vec(shapes) => {
-                        for shape in shapes {
-                            walk(shape, right);
+            for lang in [crate::Lang::En, crate::Lang::Ru] {
+                for denoise in [true, false] {
+                    let ctx = egui::Context::default();
+                    crate::set_language(&ctx, lang);
+                    let mut settings = Settings::draft();
+                    settings.denoise = denoise;
+                    let mut view = PictureView::default();
+                    let stage = Stage::Done(run(512, 512));
+                    let long_scene = "White melamine chipboard 18 mm kitchen project with a very long file name.z3l";
+                    let camera_id = model::Id::new(7).expect("a camera id");
+                    let cameras = [CameraOption {
+                        choice: CameraChoice::Camera(camera_id),
+                        name: "A very long authored camera name that should truncate instead of clipping".to_owned(),
+                    }];
+                    let path = std::path::PathBuf::from(
+                        "/home/alx/Pictures/a-very-long-folder-name-that-keeps-going/cabinet-render.png",
+                    );
+                    let saved = Saved::Written(path);
+                    let area = egui::Rect::from_min_size(egui::Pos2::ZERO, screen);
+                    let input = egui::RawInput { screen_rect: Some(area), ..Default::default() };
+                    let mut output = ctx.run_ui(input, |ui| {
+                        show(
+                            ui,
+                            Page {
+                                scene: long_scene,
+                                cameras: &cameras,
+                                camera_selected: CameraChoice::Camera(camera_id),
+                                camera_size: Some(model::CameraSize::DEFAULT),
+                                camera_free: true,
+                                settings: &mut settings,
+                                bounds: bounds(),
+                                stage: &stage,
+                                picture: Some(Picture {
+                                    texture: egui::TextureId::Managed(3),
+                                    width: 2480,
+                                    height: 3508,
+                                }),
+                                has_image: true,
+                                saved: Some(&saved),
+                                mode: PictureMode::View,
+                                view: &mut view,
+                                draft: false,
+                            },
+                        );
+                    });
+                    output.textures_delta.clear();
+                    let mut right = f32::MIN;
+                    fn walk(shape: &egui::Shape, right: &mut f32) {
+                        match shape {
+                            egui::Shape::Text(text) => {
+                                *right = right.max(text.pos.x + text.galley.size().x);
+                            }
+                            egui::Shape::Rect(rect) => {
+                                *right = right.max(rect.rect.right());
+                            }
+                            egui::Shape::Vec(shapes) => {
+                                for shape in shapes {
+                                    walk(shape, right);
+                                }
+                            }
+                            _ => {}
                         }
                     }
-                    _ => {}
+                    for clipped in &output.shapes {
+                        walk(&clipped.shape, &mut right);
+                    }
+                    assert!(
+                        right <= screen.x + 0.5,
+                        "at {screen:?} in {lang:?} with denoise {denoise} a shape reached x = {right} past the window's {}",
+                        screen.x
+                    );
                 }
             }
-            for clipped in &output.shapes {
-                walk(&clipped.shape, &mut right);
-            }
-            assert!(
-                right <= screen.x + 0.5,
-                "at {screen:?} a shape reached x = {right} past the window's {}",
-                screen.x
-            );
         }
     }
 

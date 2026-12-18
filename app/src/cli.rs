@@ -63,11 +63,12 @@ usage: z3l                 open the editor
                     [--price-max-age <days>]
        z3l render <scene.z3l> --out <path> [--size <w>x<h>] [--samples <n>] [--exposure <stops>]
                     [--studio <percent>] [--camera scene|fit] [--no-denoise]
-                    [--only <node>] [--hide <node>]... [--crop x,y,w,h | --region <node>]
+                    [--denoise-strength <percent>] [--only <node>] [--hide <node>]...
+                    [--crop x,y,w,h | --region <node>]
        z3l render-batch <scene.z3l> --out <dir> [--sweep <key>=<v1>,<v2>...]... [--manifest <json>]
                     [--size <w>x<h>] [--samples <n>] [--exposure <stops>] [--studio <percent>]
-                    [--camera scene|fit] [--no-denoise] [--only <node>] [--hide <node>]...
-                    [--crop x,y,w,h | --region <node>]
+                    [--camera scene|fit] [--no-denoise] [--denoise-strength <percent>]
+                    [--only <node>] [--hide <node>]... [--crop x,y,w,h | --region <node>]
        z3l viewport <scene.z3l> --out <path> [--size <w>x<h>]
        z3l guide           print the domain guide a caller reads before it builds
        z3l commands [--json] [--examples]
@@ -141,6 +142,9 @@ render draws the final image of a saved scene and writes it as a PNG, with no wi
                      is what a scene without a camera, or one whose camera looks elsewhere, needs
   --no-denoise       write the samples' own average and no filter over it: the picture is grainier
                      and a board's own texture stays as sharp as the sample count allows
+  --denoise-strength <percent>
+                     how much of the filter's picture is blended into the samples, 0 to 100; 100 by
+                     default, 0 is the samples as they are even with the filter on
   --only <node>      draw only this node and its descendants, framed on its world bounds
   --hide <node>      omit this node and its descendants; may be repeated
   --crop x,y,w,h     trace only this rectangle of the full frame and write it as the image: the
@@ -611,6 +615,8 @@ pub struct RenderArgs {
     pub camera: CameraChoice,
     /// Whether the finished image is left unfiltered, which keeps a board's own texture sharp.
     pub no_denoise: bool,
+    /// How much of the filter's picture is blended in, in percent of 100 (Y23).
+    pub denoise_strength: f32,
     /// Show only this node and its descendants, framing its bounds (U179).
     pub only: Option<Id>,
     /// Omit these nodes and their descendants (U179).
@@ -668,6 +674,8 @@ pub struct RenderBatchArgs {
     pub camera: CameraChoice,
     /// Whether the base variant is left unfiltered.
     pub no_denoise: bool,
+    /// How much of the filter's picture is blended in for the base variant, in percent of 100 (Y23).
+    pub denoise_strength: f32,
     /// Show only this node and its descendants for every variant.
     pub only: Option<Id>,
     /// Omit these nodes and their descendants for every variant.
@@ -891,6 +899,7 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
     let mut studio = 30.0f32;
     let mut camera = CameraChoice::Scene;
     let mut no_denoise = false;
+    let mut denoise_strength = 100.0f32;
     let mut only = None;
     let mut hide = Vec::new();
     let mut crop = None;
@@ -906,6 +915,9 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
             "--studio" => studio = percent(value(&mut words, "--studio")?)?,
             "--camera" => camera = CameraChoice::parse(value(&mut words, "--camera")?)?,
             "--no-denoise" => no_denoise = true,
+            "--denoise-strength" => {
+                denoise_strength = denoise_percent(value(&mut words, "--denoise-strength")?)?;
+            }
             "--only" => only = Some(node_id(value(&mut words, "--only")?)?),
             "--hide" => hide.push(node_id(value(&mut words, "--hide")?)?),
             "--crop" => crop = Some(render::parse_crop(value(&mut words, "--crop")?)?),
@@ -935,6 +947,7 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
         studio,
         camera,
         no_denoise,
+        denoise_strength,
         only,
         hide,
         crop,
@@ -955,6 +968,7 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
     let mut studio = 30.0f32;
     let mut camera = CameraChoice::Scene;
     let mut no_denoise = false;
+    let mut denoise_strength = 100.0f32;
     let mut only = None;
     let mut hide = Vec::new();
     let mut crop = None;
@@ -978,6 +992,9 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
             "--studio" => studio = percent(value(&mut words, "--studio")?)?,
             "--camera" => camera = CameraChoice::parse(value(&mut words, "--camera")?)?,
             "--no-denoise" => no_denoise = true,
+            "--denoise-strength" => {
+                denoise_strength = denoise_percent(value(&mut words, "--denoise-strength")?)?;
+            }
             "--only" => only = Some(node_id(value(&mut words, "--only")?)?),
             "--hide" => hide.push(node_id(value(&mut words, "--hide")?)?),
             "--crop" => crop = Some(render::parse_crop(value(&mut words, "--crop")?)?),
@@ -1017,6 +1034,7 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
         studio,
         camera,
         no_denoise,
+        denoise_strength,
         only,
         hide,
         crop,
@@ -1093,6 +1111,16 @@ fn percent(text: &str) -> Result<f32, CliError> {
         text.parse().map_err(|_| CliError::Usage(format!("`{text}` is not a studio in percent of a white room")))?;
     if !value.is_finite() || !(0.0..=100.0).contains(&value) {
         return Err(CliError::Usage(format!("`{text}` is not a studio between 0 and 100 percent")));
+    }
+    Ok(value)
+}
+
+/// A denoise strength the flag carries, in percent of the filter's picture, 0 to 100.
+fn denoise_percent(text: &str) -> Result<f32, CliError> {
+    let value: f32 =
+        text.parse().map_err(|_| CliError::Usage(format!("`{text}` is not a denoise strength in percent")))?;
+    if !value.is_finite() || !(0.0..=100.0).contains(&value) {
+        return Err(CliError::Usage(format!("`{text}` is not a denoise strength between 0 and 100 percent")));
     }
     Ok(value)
 }
@@ -3075,6 +3103,7 @@ mod tests {
                 studio: 30.0,
                 camera: CameraChoice::Scene,
                 no_denoise: false,
+                denoise_strength: 100.0,
                 only: None,
                 hide: Vec::new(),
                 crop: None,
@@ -3111,6 +3140,7 @@ mod tests {
                 studio: 40.0,
                 camera: CameraChoice::Fit,
                 no_denoise: true,
+                denoise_strength: 100.0,
                 only: None,
                 hide: Vec::new(),
                 crop: None,
@@ -3132,12 +3162,42 @@ mod tests {
                 studio: 30.0,
                 camera: CameraChoice::Scene,
                 no_denoise: false,
+                denoise_strength: 100.0,
                 only: Some(Id::new(5).expect("an id")),
                 hide: vec![Id::new(7).expect("an id"), Id::new(8).expect("an id")],
                 crop: None,
                 region: None,
             })
         );
+    }
+
+    #[test]
+    fn a_denoise_strength_is_read_in_percent_and_refused_out_of_range() {
+        let defaults = parse(&words(&["render", "scene.z3l", "--out", "plate.png"])).expect("a render");
+        let Command::Render(defaults) = defaults else { panic!("a render command") };
+        assert_eq!(defaults.denoise_strength, 100.0, "the default asks for the whole filter");
+        let named = parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--denoise-strength", "40"]))
+            .expect("a strength");
+        let Command::Render(named) = named else { panic!("a render command") };
+        assert_eq!(named.denoise_strength, 40.0);
+        let batch = parse(&words(&[
+            "render-batch",
+            "scene.z3l",
+            "--out",
+            "dir",
+            "--sweep",
+            "samples=1,2",
+            "--denoise-strength",
+            "25",
+        ]))
+        .expect("a batch strength");
+        let Command::RenderBatch(batch) = batch else { panic!("a batch command") };
+        assert_eq!(batch.denoise_strength, 25.0);
+        for hostile in ["101", "-5", "abc", "NaN"] {
+            let error = parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--denoise-strength", hostile]))
+                .expect_err("a hostile strength is refused");
+            assert!(error.to_string().contains("denoise"), "`{hostile}` refusal names the field: {error}");
+        }
     }
 
     #[test]

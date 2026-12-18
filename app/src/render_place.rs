@@ -48,7 +48,7 @@ struct Job {
     progress: Arc<Progress>,
     /// The mailbox this run publishes its checkpoints into, of one.
     snapshots: Arc<Snapshots>,
-    thread: JoinHandle<Result<Image, String>>,
+    thread: JoinHandle<Result<r#final::Pictures, String>>,
     /// The size the run was asked for, which the page keeps editing while it runs.
     width: u32,
     /// The height the run was asked for.
@@ -71,6 +71,32 @@ struct Shown {
     size: [u32; 2],
     /// The exposure the texture was last toned with.
     exposure: f32,
+    /// The Denoise look the picture was last blended with (Y23).
+    look: Look,
+}
+
+/// How the kept pair is blended into the shown picture (Y23): whether Denoise is ticked, and how
+/// much of the filter's picture it asks for, in zero to one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Look {
+    denoise: bool,
+    strength: f32,
+}
+
+impl Look {
+    /// The share of the filter's picture to mix in: zero while Denoise is off.
+    fn blend(self) -> f32 {
+        if self.denoise { self.strength } else { 0.0 }
+    }
+}
+
+/// The two linear pictures of one finished run: full resolution for a save, and the display size
+/// the place shows, so a Denoise tick or a strength change re-blends the kept pair without tracing
+/// a sample again (Y23).
+struct Kept {
+    pictures: r#final::Pictures,
+    display_raw: Image,
+    display_filtered: Image,
 }
 
 /// The render place: its numbers, its run, its picture and the image it keeps for a save.
@@ -90,8 +116,9 @@ pub(crate) struct RenderPlace {
     preview: Option<Shown>,
     /// Whether the picture on the page is the draft preview rather than the finished picture.
     preview_active: bool,
-    /// The finished image at full resolution, which a save writes (Y12).
-    image: Option<Image>,
+    /// Both pictures of the last finished run at full resolution, which a save blends and writes
+    /// (Y12, Y23).
+    kept: Option<Kept>,
     /// Where the last save of that image landed, or why it could not (Y12).
     saved: Option<Saved>,
     /// The render's own camera, when a gesture in the place detached it from the scene's own.
@@ -127,7 +154,7 @@ impl RenderPlace {
             shown: None,
             preview: None,
             preview_active: false,
-            image: None,
+            kept: None,
             saved: None,
             free_camera: None,
             camera_choice: None,
@@ -373,7 +400,7 @@ impl RenderPlace {
     /// Schedules a full redraw from the settled camera, cancelling a run of the old camera if one is
     /// live. The draft preview is left running and stays on screen until the full run replaces it.
     fn schedule(&mut self, delay: Duration) {
-        if self.image.is_none() && self.job.is_none() {
+        if self.kept.is_none() && self.job.is_none() {
             return;
         }
         self.pending = Some(Instant::now() + delay);
@@ -399,7 +426,30 @@ impl RenderPlace {
     /// One method rather than three, because a page draws all of them in one expression and a shell
     /// cannot borrow the same place twice (Y12).
     pub(crate) fn page_parts(&mut self) -> (&mut Settings, bool, Option<&Saved>, &mut PictureView) {
-        (&mut self.settings, self.image.is_some(), self.saved.as_ref(), &mut self.view)
+        (&mut self.settings, self.kept.is_some(), self.saved.as_ref(), &mut self.view)
+    }
+
+    /// The Denoise look the page's settings ask for, with the strength kept inside zero to one.
+    fn look(&self) -> Look {
+        let strength = self.settings.denoise_strength;
+        let strength = if strength.is_finite() { strength.clamp(0.0, 100.0) / 100.0 } else { 1.0 };
+        Look { denoise: self.settings.denoise, strength }
+    }
+
+    /// The render's own settings for `request`: exposure, studio, and the Denoise switch and
+    /// strength the page shows now.
+    fn render_settings(&self, request: r#final::Request) -> Result<RenderSettings, String> {
+        RenderSettings::new(request, self.settings.exposure)
+            .and_then(|settings| settings.with_environment(self.settings.studio / 100.0))
+            .and_then(|settings| settings.with_denoise_strength(self.look().strength))
+            .map(|settings| if self.settings.denoise { settings } else { settings.without_denoise() })
+            .map_err(|error| error.to_string())
+    }
+
+    /// The full-resolution picture the look asks for, blended from the kept pair (Y23).
+    fn finished_image(&self) -> Option<Result<Image, String>> {
+        let kept = self.kept.as_ref()?;
+        Some(kept.pictures.blend(self.look().blend()).map_err(|error| error.to_string()))
     }
 
     /// The picture the page draws: the draft preview while the camera is moving, else the last
@@ -432,13 +482,16 @@ impl RenderPlace {
     /// whether the place changed, which is what asks for a repaint.
     pub(crate) fn save(&mut self, path: std::path::PathBuf) -> bool {
         let exposure = self.settings.exposure;
-        let Some(image) = self.image.as_ref() else {
+        let Some(image) = self.finished_image() else {
             self.saved = Some(Saved::Refused("there is no finished picture to save yet".to_owned()));
             return true;
         };
-        self.saved = Some(match r#final::save(image, exposure, &path) {
-            Ok(()) => Saved::Written(path),
-            Err(reason) => Saved::Refused(reason.to_string()),
+        self.saved = Some(match image {
+            Ok(image) => match r#final::save(&image, exposure, &path) {
+                Ok(()) => Saved::Written(path),
+                Err(reason) => Saved::Refused(reason.to_string()),
+            },
+            Err(reason) => Saved::Refused(reason),
         });
         true
     }
@@ -516,25 +569,38 @@ impl RenderPlace {
         let was_cancelled = job.progress.cancelled();
         let mut changed = false;
         match job.thread.join() {
-            Ok(Ok(image)) => {
+            Ok(Ok(pictures)) => {
                 let run = Run {
-                    width: image.width(),
-                    height: image.height(),
+                    width: pictures.raw().width(),
+                    height: pictures.raw().height(),
                     done: job.total,
                     total: job.total,
                     elapsed: job.started.elapsed(),
                     estimate: None,
                 };
-                // The image the run drew is kept, so a save writes it without tracing again, and a
-                // path from an earlier save describes an earlier picture (Y12).
-                self.image = Some(image);
-                self.saved = None;
-                self.finished = Stage::Done(run);
-                if let Some(snapshot) = job.snapshots.take() {
-                    if let Some(state) = state {
-                        changed |= self.show(&snapshot, state);
+                // Both linear pictures of the run are kept, so ticking Denoise or moving its
+                // strength re-blends the shown picture and the next save without tracing again, and
+                // a path from an earlier save describes an earlier picture (Y12, Y23).
+                let display = Snapshot::of(pictures.raw(), job.total)
+                    .map(|snapshot| snapshot.image().clone())
+                    .and_then(|raw_display| {
+                        let filtered_display = Snapshot::of(pictures.filtered(), job.total)?.image().clone();
+                        Ok((raw_display, filtered_display))
+                    });
+                match display {
+                    Ok((display_raw, display_filtered)) => {
+                        self.kept = Some(Kept { pictures, display_raw, display_filtered });
+                        self.saved = None;
+                        self.finished = Stage::Done(run);
+                        if let Some(state) = state {
+                            changed |= self.show_finished(state);
+                        }
+                        self.preview_active = false;
+                        let _ = job.snapshots.take();
                     }
-                    self.preview_active = false;
+                    Err(error) => {
+                        self.finished = Stage::Failed(error.to_string());
+                    }
                 }
             }
             Ok(Err(reason)) => {
@@ -561,7 +627,7 @@ impl RenderPlace {
         let mut changed = false;
         let full = self.job.as_ref().filter(|job| !job.progress.cancelled()).and_then(|job| job.snapshots.take());
         if let Some(snapshot) = full
-            && self.image.is_none()
+            && self.kept.is_none()
             && !self.preview_active
         {
             // A finished picture or a draft preview is cleaner than a raw checkpoint of the new
@@ -588,32 +654,62 @@ impl RenderPlace {
     /// Puts `snapshot` on the finished picture and returns whether the screen changed.
     fn show(&mut self, snapshot: &Snapshot, state: &egui_wgpu::RenderState) -> bool {
         let exposure = self.settings.exposure;
-        put_picture(&mut self.shown, snapshot, state, exposure)
+        let look = self.look();
+        put_picture(&mut self.shown, snapshot.image(), state, exposure, look)
+    }
+
+    /// Puts the finished picture the current look asks for on the page, blended from the kept pair.
+    fn show_finished(&mut self, state: &egui_wgpu::RenderState) -> bool {
+        let (exposure, look) = (self.settings.exposure, self.look());
+        let Some(kept) = self.kept.as_ref() else { return false };
+        let Ok(image) = r#final::blend(&kept.display_raw, &kept.display_filtered, look.blend()) else {
+            return false;
+        };
+        put_picture(&mut self.shown, &image, state, exposure, look)
     }
 
     /// Puts `snapshot` on the draft preview and makes it the picture the page shows.
     fn show_preview(&mut self, snapshot: &Snapshot, state: &egui_wgpu::RenderState) -> bool {
-        let exposure = self.settings.exposure;
-        let changed = put_picture(&mut self.preview, snapshot, state, exposure);
+        let (exposure, look) = (self.settings.exposure, self.look());
+        let changed = put_picture(&mut self.preview, snapshot.image(), state, exposure, look);
         if changed {
             self.preview_active = true;
         }
         changed
     }
 
-    /// Tones the pictures the place already has with the exposure the page now shows.
+    /// Tones the pictures the place already has with the exposure the page now shows, and re-blends
+    /// the finished picture when the Denoise look moved.
     ///
-    /// This is what makes the exposure a live control of the last image: no sample is traced, no file
-    /// is written, and the picture the person looks at is the picture the next Render would write
-    /// (Y6).
+    /// This is what makes the exposure and the Denoise switch and strength live controls of the last
+    /// image: no sample is traced, no file is written, and the picture the person looks at is the
+    /// picture the next Save writes (Y6, Y23).
     fn retone(&mut self, state: &egui_wgpu::RenderState) -> bool {
         let exposure = self.settings.exposure;
+        let look = self.look();
         let mut changed = false;
-        for slot in [&mut self.shown, &mut self.preview] {
-            let Some(shown) = slot.as_mut() else { continue };
-            if (shown.exposure - exposure).abs() <= f32::EPSILON {
-                continue;
+        if let Some(shown) = self.shown.as_mut() {
+            let exposure_changed = (shown.exposure - exposure).abs() > f32::EPSILON;
+            let look_changed = shown.look != look;
+            if look_changed {
+                if let Some(kept) = self.kept.as_ref()
+                    && let Ok(image) = r#final::blend(&kept.display_raw, &kept.display_filtered, look.blend())
+                {
+                    shown.image = image;
+                    shown.look = look;
+                } else if self.kept.is_none() {
+                    shown.look = look;
+                }
             }
+            if exposure_changed || look_changed {
+                shown.exposure = exposure;
+                write_picture(state, shown, exposure);
+                changed = true;
+            }
+        }
+        if let Some(shown) = self.preview.as_mut()
+            && (shown.exposure - exposure).abs() > f32::EPSILON
+        {
             shown.exposure = exposure;
             write_picture(state, shown, exposure);
             changed = true;
@@ -661,10 +757,7 @@ impl RenderPlace {
             .map_err(|error| error.to_string())?;
         // The page speaks percent of a white room and the render speaks linear radiance: the one
         // place the two vocabularies meet is here.
-        let settings = RenderSettings::new(request, self.settings.exposure)
-            .and_then(|settings| settings.with_environment(self.settings.studio / 100.0))
-            .map(|settings| if self.settings.denoise { settings } else { settings.without_denoise() })
-            .map_err(|error| error.to_string())?;
+        let settings = self.render_settings(request)?;
         let progress = Arc::new(Progress::new(request.samples()));
         let snapshots = Arc::new(Snapshots::new());
         let device = render_state.device.clone();
@@ -734,10 +827,7 @@ impl RenderPlace {
         };
         let (width, height) = draft_size(self.settings.width, self.settings.height);
         let request = r#final::Request::new(width, height, DRAFT_SAMPLES).map_err(|error| error.to_string())?;
-        let settings = RenderSettings::new(request, self.settings.exposure)
-            .and_then(|settings| settings.with_environment(self.settings.studio / 100.0))
-            .map(|settings| if self.settings.denoise { settings } else { settings.without_denoise() })
-            .map_err(|error| error.to_string())?;
+        let settings = self.render_settings(request)?;
         let progress = Arc::new(Progress::new(request.samples()));
         let snapshots = Arc::new(Snapshots::new());
         let device = render_state.device.clone();
@@ -865,8 +955,14 @@ fn picture_texture(state: &egui_wgpu::RenderState, width: u32, height: u32) -> w
 
 /// Puts `snapshot` into `slot`, reusing the texture when the size is unchanged, and returns whether
 /// the slot now holds a picture.
-fn put_picture(slot: &mut Option<Shown>, snapshot: &Snapshot, state: &egui_wgpu::RenderState, exposure: f32) -> bool {
-    let size = [snapshot.width(), snapshot.height()];
+fn put_picture(
+    slot: &mut Option<Shown>,
+    image: &Image,
+    state: &egui_wgpu::RenderState,
+    exposure: f32,
+    look: Look,
+) -> bool {
+    let size = [image.width(), image.height()];
     if size[0] == 0 || size[1] == 0 {
         return false;
     }
@@ -877,10 +973,11 @@ fn put_picture(slot: &mut Option<Shown>, snapshot: &Snapshot, state: &egui_wgpu:
         let texture = picture_texture(state, size[0], size[1]);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let id = state.renderer.write().register_native_texture(&state.device, &view, wgpu::FilterMode::Linear);
-        *slot = Some(Shown { image: snapshot.image().clone(), texture, id, size, exposure });
+        *slot = Some(Shown { image: image.clone(), texture, id, size, exposure, look });
     } else if let Some(shown) = slot.as_mut() {
-        shown.image = snapshot.image().clone();
+        shown.image = image.clone();
         shown.exposure = exposure;
+        shown.look = look;
     }
     if let Some(shown) = slot.as_ref() {
         write_picture(state, shown, exposure);
@@ -921,7 +1018,7 @@ mod tests {
         assert_eq!(bounds.max_pixels, r#final::MAX_PIXELS);
         assert!(bounds.max_side >= 2480, "A4 at 300 dpi fits the cap");
         assert!(place.picture().is_none(), "a place that has not drawn anything shows no picture");
-        assert!(!place.image.is_some(), "and holds no image to save");
+        assert!(place.kept.is_none(), "and holds no image to save");
         assert!(place.saved.as_ref().is_none(), "nothing was saved yet");
         // A save before a run is not a run: it is a sentence and the place stays as it was.
         let path = testkit::scratch_dir("render-place-nothing").join("plate.png");
@@ -978,6 +1075,16 @@ mod tests {
         (frame, camera)
     }
 
+    /// Holds a small finished pair in `place`, as a run would, for a test of the place's own state.
+    fn hold(place: &mut RenderPlace) {
+        let image = Image::new(8, 8).expect("a small image");
+        place.kept = Some(Kept {
+            pictures: r#final::Pictures::new(image.clone(), image.clone()).expect("one size"),
+            display_raw: image.clone(),
+            display_filtered: image,
+        });
+    }
+
     #[test]
     fn a_render_draws_its_image_and_the_place_saves_it_when_asked() {
         // The whole path through the shell's half: a run on its own thread over the frame the
@@ -1019,10 +1126,10 @@ mod tests {
         let bytes = std::fs::read(&path).expect("the image is on disk");
         assert!(bytes.len() > 100, "a PNG is not empty: {}", bytes.len());
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "the file is a PNG");
-        let kept = place.image.as_ref().expect("the place keeps the finished image");
+        let kept = place.finished_image().expect("the place keeps the finished pair").expect("the pair blends");
         assert_eq!(
             bytes,
-            r#final::image::encode_png(kept, place.settings.exposure).expect("the kept image encodes"),
+            r#final::image::encode_png(&kept, place.settings.exposure).expect("the kept image encodes"),
             "the file is the kept image, toned with the exposure the page shows"
         );
         let second = directory.join("second.png");
@@ -1041,7 +1148,7 @@ mod tests {
             Some(Saved::Refused(reason)) => assert!(reason.contains("plate.png"), "{reason}"),
             other => panic!("a failed save answered {other:?}"),
         }
-        assert!(place.image.is_some(), "a failed save keeps the image");
+        assert!(place.kept.is_some(), "a failed save keeps the image");
 
         // The exposure is a live control of the last picture: the same radiance, toned again with
         // the curve the file is written with, and no second run behind it (Y6).
@@ -1096,7 +1203,7 @@ mod tests {
         place.wait(&ctx, Some(&state));
         assert!(matches!(place.stage(), Stage::Cancelled(_)), "the run reports a cancel: {:?}", place.stage());
         assert_eq!(place.picture(), Some(shown), "the picture the cancel interrupted stays on the page");
-        assert!(!place.image.is_some(), "a cancelled run keeps no image to save");
+        assert!(place.kept.is_none(), "a cancelled run keeps no image to save");
         assert!(place.save(path.clone()), "the save says there is nothing to write");
         assert!(matches!(place.saved.as_ref(), Some(Saved::Refused(_))));
         assert!(!path.exists(), "a cancelled run writes no file");
@@ -1141,7 +1248,7 @@ mod tests {
         );
 
         // A held picture redraws from the chosen camera, and a free orbit is dropped by the choice.
-        place.image = Some(Image::new(8, 8).expect("a small image"));
+        hold(&mut place);
         let pinned = scene::Camera::new(geom::DVec3::ZERO, 2_000.0).expect("a camera");
         place.orbit(pinned, 20.0, 5.0);
         assert!(place.is_free_camera());
@@ -1159,6 +1266,76 @@ mod tests {
         assert!(!place.settings.auto_size);
         assert_eq!(place.settings.samples, 48, "the size reset keeps the sample count");
         assert_eq!(place.settings.exposure, 2.0, "and the look");
+    }
+
+    #[test]
+    fn the_denoise_tick_and_strength_reblend_the_kept_picture_without_another_run() {
+        // Y23: one run keeps both linear pictures; after it finishes the tick and the strength
+        // rebuild the shown picture and the next saved PNG from the kept pair, with no new run and
+        // no new sample.
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to re-blend a finished picture on");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera) = fixture();
+        let mut place = RenderPlace::new();
+        let directory = testkit::scratch_dir("render-place-look");
+        place.settings.width = 48;
+        place.settings.height = 32;
+        place.settings.samples = 2;
+        place.start(&ctx, Some(&state), frame, camera, 1).expect("the run starts");
+        place.wait(&ctx, Some(&state));
+        assert!(!place.is_running());
+        let kept = place.kept.as_ref().expect("the run keeps both linear pictures");
+        let raw = kept.pictures.raw().clone();
+        let filtered = kept.pictures.filtered().clone();
+        assert_ne!(raw, filtered, "the two-sample fixture is noisy enough for the filter to move it");
+        let exposure = place.settings.exposure;
+        let shown_filtered = place.shown.as_ref().expect("the finished picture is shown").image.clone();
+        assert_eq!(shown_filtered, Snapshot::of(&filtered, 2).expect("a snapshot").image().clone());
+
+        // Off is the raw samples: the shown picture and the next saved file both move, and no run
+        // starts behind it.
+        place.settings.denoise = false;
+        assert!(place.poll(&ctx, Some(&state)), "the tick re-toned the picture");
+        assert!(!place.is_running(), "a Denoise tick traces no sample");
+        assert!(matches!(place.stage(), Stage::Done(_)), "the finished run stays finished");
+        assert_ne!(place.shown.as_ref().expect("shown").image, shown_filtered, "the shown picture changed");
+        let off_path = directory.join("off.png");
+        assert!(place.save(off_path.clone()));
+        assert_eq!(
+            std::fs::read(&off_path).expect("the saved file"),
+            r#final::image::encode_png(&raw, exposure).expect("the raw picture encodes"),
+            "off saves the samples themselves"
+        );
+
+        // On at 100 percent is the filtered picture; the midpoint is the exact blend of the pair.
+        place.settings.denoise = true;
+        place.settings.denoise_strength = 100.0;
+        assert!(place.poll(&ctx, Some(&state)), "the tick re-toned the picture again");
+        assert!(!place.is_running());
+        let on_path = directory.join("on.png");
+        assert!(place.save(on_path.clone()));
+        assert_eq!(
+            std::fs::read(&on_path).expect("the saved file"),
+            r#final::image::encode_png(&filtered, exposure).expect("the filtered picture encodes"),
+            "on at 100 percent saves the filtered picture"
+        );
+        place.settings.denoise_strength = 50.0;
+        assert!(place.poll(&ctx, Some(&state)), "the strength re-toned the picture");
+        assert!(!place.is_running(), "a strength change traces no sample");
+        let half = r#final::blend(&raw, &filtered, 0.5).expect("the midpoint blend");
+        let half_path = directory.join("half.png");
+        assert!(place.save(half_path.clone()));
+        assert_eq!(
+            std::fs::read(&half_path).expect("the saved file"),
+            r#final::image::encode_png(&half, exposure).expect("the midpoint encodes"),
+            "the midpoint saves exactly the blend of the pair"
+        );
+        assert_ne!(place.shown.as_ref().expect("shown").image, shown_filtered, "the midpoint is its own picture");
+        assert!(!place.poll(&ctx, Some(&state)), "an unchanged look is not a second tone");
+        place.release(&state);
     }
 
     #[test]
@@ -1199,7 +1376,7 @@ mod tests {
 
         // Once the place holds a picture, a settled gesture asks for a redraw of the new camera and
         // the redraw is taken when it is due and no run is in flight.
-        place.image = Some(Image::new(8, 8).expect("a small image"));
+        hold(&mut place);
         place.settle_camera();
         assert!(place.has_pending_re_render());
         assert!(place.take_due_re_render(Instant::now()), "a settled drag is due at once");
