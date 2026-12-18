@@ -1,0 +1,807 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Z3L — черновик менеджера материалов (v0.5)</title>
+<style>
+  :root {
+    --chrome:#14171b; --surface:#1a1e24; --panel:#22272e; --panel2:#1e2329;
+    --control:#2a3037; --control-hover:#343c45; --line:#39414b; --line-soft:#2d343d;
+    --text:#d8dde3; --dim:#8b949f; --disabled:#606a74; --accent:#e0a24a;
+    --accent-fill:#8a5a1f; --accent-soft:rgba(224,162,74,.14); --danger:#d95c5c;
+    --input:#181c21; --radius:5px;
+  }
+  * { box-sizing:border-box; }
+  html, body { height:100%; margin:0; }
+  body {
+    background: radial-gradient(1100px 560px at 55% 18%, #20252c 0%, #111418 55%, #0b0d10 100%);
+    color:var(--text); font:12px/1.35 "Segoe UI","Inter",system-ui,sans-serif; overflow:hidden;
+  }
+  input.state { position:fixed; left:-9999px; opacity:0; }
+  .desktop { width:100%; height:100%; display:grid; place-items:center; padding:18px; }
+  .window {
+    width:min(1400px,97vw); height:min(860px,94vh);
+    background:var(--surface); border:1px solid #303740; border-radius:8px;
+    box-shadow:0 24px 70px rgba(0,0,0,.55),0 0 0 1px rgba(255,255,255,.02) inset;
+    display:flex; flex-direction:column; overflow:hidden;
+  }
+  /* titlebar */
+  .titlebar {
+    height:38px; flex:0 0 38px; display:flex; align-items:center; gap:8px;
+    padding:0 10px 0 12px; background:var(--chrome); border-bottom:1px solid #252b32; user-select:none;
+  }
+  .brand {
+    width:18px; height:18px; border-radius:4px; display:grid; place-items:center;
+    background:linear-gradient(145deg,#2e353f,#1d2229); border:1px solid #3b444f;
+    color:var(--accent); font:700 9px/1 system-ui; letter-spacing:-.4px;
+  }
+  .title { font-weight:600; color:#edf1f5; }
+  .draft { font-size:10px; color:var(--dim); border:1px solid var(--line-soft); border-radius:999px; padding:1px 7px; }
+  .top-tabs { display:flex; gap:2px; margin-left:10px; align-self:stretch; align-items:end; }
+  .top-tab { padding:0 14px 8px 14px; color:var(--dim); cursor:pointer; border-bottom:2px solid transparent; }
+  .top-tab:hover { color:var(--text); background:rgba(255,255,255,.025); }
+  #tab-materials:checked ~ .titlebar label[for="tab-materials"],
+  #tab-textures:checked ~ .titlebar label[for="tab-textures"] {
+    color:var(--accent); border-bottom-color:var(--accent); font-weight:600;
+  }
+  .win-actions { margin-left:auto; display:flex; gap:10px; color:var(--dim); font-size:11px; }
+  .win-actions span { padding:2px 4px; border-radius:3px; }
+  .win-actions span:hover { background:var(--control); color:var(--text); }
+
+  /* workspace / tree */
+  .workspace { flex:1; min-height:0; display:grid; grid-template-columns:272px 1fr; }
+  .sidebar {
+    min-height:0; display:flex; flex-direction:column;
+    background:linear-gradient(180deg,#1d2228,#191e24); border-right:1px solid #2b323a;
+  }
+  .side-head {
+    height:34px; flex:0 0 34px; display:flex; align-items:center; gap:4px;
+    padding:0 8px 0 12px; border-bottom:1px solid var(--line-soft);
+    color:var(--dim); font-size:10px; font-weight:600; letter-spacing:.08em;
+  }
+  .side-head .spacer { flex:1; }
+  .icon-btn {
+    width:24px; height:24px; border-radius:4px; border:1px solid transparent;
+    background:transparent; color:var(--dim); cursor:default; display:grid; place-items:center; font-size:14px;
+  }
+  .icon-btn:hover { background:var(--control); color:var(--text); border-color:var(--line-soft); }
+  .create-scope {
+    flex:0 0 auto; margin:8px 8px 6px 8px; padding:8px;
+    border:1px solid var(--line-soft); border-radius:5px; background:#1b2026;
+    display:flex; flex-direction:column; gap:6px;
+  }
+  .scope-line { color:#7f8a96; font-size:10px; line-height:1.35; }
+  .scope-line b { color:#d8e0e7; font-weight:600; }
+  .scope-target { display:none; }
+  #sel-oak:checked ~ .workspace .scope-target.for-oak,
+  #sel-steel:checked ~ .workspace .scope-target.for-steel,
+  #sel-light:checked ~ .workspace .scope-target.for-light,
+  #sel-folder:checked ~ .workspace .scope-target.for-folder { display:inline; }
+  .create-actions { display:flex; gap:5px; }
+  .create-actions .btn { flex:1; padding:4px 6px; font-size:11px; }
+  .tree { flex:1; min-height:0; overflow:auto; padding:2px 6px 8px 6px; }
+  .tree .group { margin:0; }
+  .tree .row-node {
+    display:flex; align-items:center; gap:5px; min-height:25px; padding:0 6px;
+    border-radius:4px; color:#c8d0d8; border:1px solid transparent;
+  }
+  .tree .row-node:hover { background:var(--control); }
+  .tree .row-node.lib { font-weight:600; color:#e3e8ed; margin-top:2px; }
+  .tree .chev { width:12px; flex:0 0 12px; color:#7f8a96; font-size:10px; text-align:center; }
+  .tree .indent-1 { margin-left:10px; }
+  .tree .indent-2 { margin-left:24px; }
+  .tree .indent-3 { margin-left:38px; }
+  .tree label.node-label { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; cursor:pointer; }
+  .tree .count { margin-left:auto; color:#6f7a86; font-size:10px; padding-left:4px; }
+  .tree .plus {
+    width:18px; height:18px; flex:0 0 18px; display:grid; place-items:center;
+    border:1px solid transparent; border-radius:3px; background:transparent; color:#77828e;
+    font-size:12px; opacity:0; cursor:default;
+  }
+  .tree .row-node:hover .plus { opacity:1; }
+  .tree .plus:hover { border-color:var(--line); color:var(--text); background:#272e36; }
+  .tree .edit { opacity:0; font-size:10px; color:var(--dim); }
+  .tree .row-node:hover .edit { opacity:1; }
+  .dot { width:7px; height:7px; border-radius:50%; display:inline-block; flex:0 0 7px; }
+  .dot.embedded { background:#6c8fb3; }
+  .dot.workspace { background:var(--accent); }
+  .dot.external { background:#7f9c70; }
+  .tag { font-size:9px; color:var(--dim); border:1px solid var(--line-soft); border-radius:3px; padding:0 4px; font-weight:400; }
+  .tag.mod { color:var(--accent); border-color:rgba(224,162,74,.45); }
+  .tag.light { color:#f0d7a1; border-color:#66532e; background:#322b1e; }
+  .tiny-btn {
+    border:1px solid var(--line-soft); background:#232930; color:var(--dim); border-radius:3px;
+    padding:1px 5px; font-size:9px; cursor:default;
+  }
+  .tiny-btn:hover { color:var(--text); border-color:var(--line); }
+  .side-foot { flex:0 0 auto; padding:8px; border-top:1px solid var(--line-soft); display:flex; flex-direction:column; gap:6px; }
+  .side-foot .hint { color:#6f7a86; font-size:10px; line-height:1.3; }
+  .btn {
+    border:1px solid var(--line); background:var(--control); color:var(--text); border-radius:4px;
+    padding:5px 9px; font:inherit; cursor:default; display:inline-flex; align-items:center; justify-content:center; gap:6px; white-space:nowrap;
+  }
+  .btn:hover { background:var(--control-hover); }
+  .btn.primary { background:var(--accent-fill); border-color:#a7702c; color:#fff4e4; font-weight:600; }
+  .btn.primary:hover { background:#9d6825; }
+  .btn.small { padding:3px 7px; font-size:11px; }
+  .btn.wide { width:100%; }
+  .btn.subtle { background:transparent; border-color:transparent; color:var(--dim); }
+  .btn.subtle:hover { background:var(--control); color:var(--text); }
+
+  /* selected tree nodes */
+  #sel-oak:checked ~ .workspace .tree label[for="sel-oak"],
+  #sel-steel:checked ~ .workspace .tree label[for="sel-steel"],
+  #sel-light:checked ~ .workspace .tree label[for="sel-light"],
+  #sel-folder:checked ~ .workspace .tree label[for="sel-folder"] {
+    color:#f4e3c6;
+  }
+  #sel-oak:checked ~ .workspace .tree .row-node.has-oak,
+  #sel-steel:checked ~ .workspace .tree .row-node.has-steel,
+  #sel-light:checked ~ .workspace .tree .row-node.has-light,
+  #sel-folder:checked ~ .workspace .tree .row-node.has-folder {
+    background:var(--accent-soft); border-color:rgba(224,162,74,.38);
+  }
+
+  /* panes */
+  .main { min-width:0; min-height:0; position:relative; }
+  .pane { display:none; height:100%; min-height:0; width:100%; }
+  #tab-materials:checked ~ .workspace .pane.materials { display:grid; grid-template-columns:minmax(0,1fr) 344px; }
+  #tab-textures:checked ~ .workspace .pane.textures { display:grid; grid-template-columns:minmax(0,1fr) 380px; }
+
+  /* material view */
+  .mat-view, .folder-view { display:none; min-width:0; min-height:0; height:100%; flex-direction:column; background:var(--panel); }
+  #sel-oak:checked ~ .workspace .view-oak,
+  #sel-steel:checked ~ .workspace .view-steel,
+  #sel-light:checked ~ .workspace .view-light,
+  #sel-folder:checked ~ .workspace .view-folder { display:flex; }
+  .mat-head {
+    flex:0 0 auto; padding:11px 14px 10px 14px; border-bottom:1px solid var(--line-soft); background:#20262d;
+    display:flex; flex-direction:column; gap:6px;
+  }
+  .mat-title-row { display:flex; align-items:center; gap:8px; }
+  .name-input {
+    flex:1; min-width:0; height:30px; padding:0 8px; background:var(--input);
+    border:1px solid var(--line-soft); border-radius:4px; color:#f2f5f8; font:600 14px/1.2 inherit;
+  }
+  .crumbs { color:#7f8a96; font-size:10.5px; }
+  .crumbs b { color:#b6c0ca; font-weight:600; }
+  .source-row { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+  .source-pill {
+    display:inline-flex; align-items:center; gap:5px; border:1px solid var(--line-soft);
+    border-radius:999px; padding:1px 7px; color:#aab4be; font-size:10px; background:#242a31;
+  }
+  .badge {
+    display:inline-flex; align-items:center; border-radius:3px; padding:1px 5px; min-height:16px;
+    font-size:9.5px; color:#aeb8c2; background:#2a3139; border:1px solid #3a434d;
+  }
+  .badge.surface { color:#b9cbd8; }
+  .badge.light { color:#f0d7a1; border-color:#66532e; background:#322b1e; }
+  .badge.modified { color:var(--accent); border-color:#6d5229; background:#31291c; }
+  .notice { font-size:10.5px; line-height:1.35; border-radius:4px; padding:5px 8px; border:1px solid #3a3d39; color:#b7c0c8; background:#22272c; }
+  .notice.modified { color:#e5c18a; border-color:#624c2b; background:#2c281f; }
+  .notice.builtin { color:#aeb7c0; }
+  .head-actions { display:flex; gap:6px; align-items:center; margin-top:2px; }
+  .head-actions .spacer { flex:1; }
+  .mat-body { flex:1; min-height:0; overflow:auto; padding:14px; }
+  .settings-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:12px; align-items:start; }
+  .prop-card { background:var(--panel2); border:1px solid var(--line-soft); border-radius:6px; overflow:hidden; }
+  .card-title {
+    padding:8px 12px 7px 12px; border-bottom:1px solid var(--line-soft);
+    color:#cdd5dd; font-size:11px; font-weight:600; letter-spacing:.02em; background:#1c2127;
+  }
+  .card-body { padding:9px 12px 11px 12px; display:flex; flex-direction:column; gap:6px; }
+  .row { display:grid; grid-template-columns:116px minmax(0,1fr); gap:8px; align-items:center; min-height:25px; }
+  .row > .lbl { color:#929da9; font-size:10.8px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .field {
+    height:24px; width:100%; padding:0 6px; background:var(--input); border:1px solid var(--line-soft);
+    border-radius:4px; color:#dbe1e7; font:inherit; outline:none;
+  }
+  .field:focus { border-color:#5e6b7a; }
+  .num-unit { display:flex; gap:4px; align-items:center; min-width:0; }
+  .num-unit .field { width:64px; flex:0 0 64px; }
+  .num-unit input[type="range"] { flex:1; min-width:0; accent-color:var(--accent); height:16px; }
+  .num-unit .unit { color:#78838f; font-size:10.5px; }
+  .colour-field { display:flex; gap:5px; align-items:center; }
+  .colour-swatch { width:24px; height:24px; border-radius:4px; border:1px solid #4a5562; flex:0 0 24px; }
+  .colour-field .field { flex:1; }
+  .switch-row { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:25px; }
+  .switch-row .lbl { color:#929da9; font-size:10.8px; }
+  .switch { width:28px; height:15px; border-radius:99px; background:#343c45; border:1px solid #48535f; position:relative; flex:0 0 28px; }
+  .switch::after { content:""; position:absolute; width:11px; height:11px; border-radius:50%; background:#9aa5b1; left:1px; top:1px; }
+  .switch.on { background:#6d4b1f; border-color:#997034; }
+  .switch.on::after { left:14px; background:var(--accent); }
+  .seg { display:flex; gap:3px; }
+  .seg span {
+    flex:1; min-height:23px; display:grid; place-items:center; border:1px solid var(--line-soft);
+    border-radius:4px; background:#222830; color:#8f9aa6; font-size:10.5px; cursor:default; padding:0 4px;
+  }
+  .seg span.on { color:#f1d8b3; border-color:rgba(224,162,74,.55); background:var(--accent-soft); }
+  .texture-slot { display:flex; align-items:center; gap:8px; background:#20262d; border:1px solid #333c46; border-radius:5px; padding:6px; }
+  .texture-slot .tiny-thumb { width:40px; height:40px; border-radius:4px; border:1px solid rgba(255,255,255,.14); flex:0 0 40px; }
+  .texture-slot .info { min-width:0; flex:1; }
+  .texture-slot .info b { display:block; color:#e2e8ee; font-weight:600; font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .texture-slot .info small { display:block; color:#7d8894; font-size:10px; margin-top:2px; }
+  .texture-slot .slot-actions { display:flex; flex-direction:column; gap:3px; }
+  .note { color:#7f8a96; font-size:10.2px; line-height:1.4; }
+
+  /* folder view */
+  .folder-table { display:flex; flex-direction:column; border:1px solid var(--line-soft); border-radius:6px; overflow:hidden; background:var(--panel2); }
+  .folder-table .thead, .folder-table .trow {
+    display:grid; grid-template-columns:42px minmax(180px,1.5fr) 90px minmax(130px,1fr) 110px 74px; gap:8px; align-items:center; padding:0 10px;
+  }
+  .folder-table .thead { height:28px; background:#1c2127; color:#7f8a96; font-size:10px; border-bottom:1px solid var(--line-soft); }
+  .folder-table .trow { min-height:46px; border-bottom:1px solid #2a3038; color:#c7cfd8; cursor:pointer; }
+  .folder-table .trow:last-child { border-bottom:none; }
+  .folder-table .trow:hover { background:#242b33; }
+  .folder-table .tswatch { width:32px; height:26px; border-radius:4px; border:1px solid rgba(255,255,255,.14); }
+  .folder-table .tname { color:#e6ebf0; font-weight:600; }
+  .folder-table .tdim { color:#8b949f; font-size:10.5px; }
+  .folder-tree-note { display:flex; gap:10px; align-items:flex-start; padding:10px 12px; margin-bottom:12px; border:1px solid var(--line-soft); border-radius:6px; background:#1e242b; color:#9aa5b1; font-size:11px; line-height:1.45; }
+
+  /* preview side */
+  .preview-side { min-width:0; min-height:0; background:#1a1f25; border-left:1px solid #2b323a; overflow:auto; padding:12px; }
+  .preview-set { display:none; }
+  #sel-oak:checked ~ .workspace .preview-set.p-oak,
+  #sel-steel:checked ~ .workspace .preview-set.p-steel,
+  #sel-light:checked ~ .workspace .preview-set.p-light,
+  #sel-folder:checked ~ .workspace .preview-set.p-folder { display:block; }
+  .preview-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:8px; color:#b7c0ca; font-size:11px; font-weight:600; }
+  .shape-tabs { display:flex; gap:4px; margin-bottom:7px; }
+  .shape-tab {
+    height:23px; padding:0 8px; display:inline-flex; align-items:center; border-radius:4px;
+    border:1px solid var(--line-soft); background:#222830; color:var(--dim); font-size:10.5px; cursor:pointer;
+  }
+  .shape-tab:hover { color:var(--text); }
+  #pv-flat:checked ~ .workspace label[for="pv-flat"],
+  #pv-cube:checked ~ .workspace label[for="pv-cube"],
+  #pv-sphere:checked ~ .workspace label[for="pv-sphere"],
+  #pv-model:checked ~ .workspace label[for="pv-model"] {
+    color:#f1d8b3; border-color:rgba(224,162,74,.55); background:var(--accent-soft);
+  }
+  .stage {
+    height:250px; border-radius:6px; border:1px solid #303842;
+    background:radial-gradient(ellipse at 50% 80%, rgba(255,255,255,.06), transparent 55%), linear-gradient(180deg,#1a1f25,#14181d);
+    display:grid; place-items:center; position:relative; overflow:hidden;
+  }
+  .stage::after { content:""; position:absolute; left:11%; right:11%; bottom:22px; height:1px; background:linear-gradient(90deg,transparent,rgba(255,255,255,.12),transparent); }
+  .shape { display:none; align-items:center; justify-content:center; }
+  #pv-flat:checked ~ .workspace .shape.flat,
+  #pv-cube:checked ~ .workspace .shape.cube,
+  #pv-sphere:checked ~ .workspace .shape.sphere,
+  #pv-model:checked ~ .workspace .shape.model { display:flex; }
+  .shape.flat .panel { width:206px; height:124px; border-radius:4px; border:1px solid rgba(255,255,255,.16); box-shadow:0 12px 25px rgba(0,0,0,.4); }
+  .shape.cube .cube { width:144px; height:144px; position:relative; filter:drop-shadow(0 14px 16px rgba(0,0,0,.45)); }
+  .cube .face { position:absolute; inset:0; }
+  .cube .top { clip-path:polygon(50% 0%,100% 25%,50% 50%,0% 25%); }
+  .cube .left { clip-path:polygon(0% 25%,50% 50%,50% 100%,0% 75%); }
+  .cube .right { clip-path:polygon(50% 50%,100% 25%,100% 75%,50% 100%); }
+  .shape.sphere .ball { width:132px; height:132px; border-radius:50%; border:1px solid rgba(255,255,255,.15); box-shadow:0 16px 24px rgba(0,0,0,.42); }
+  .shape.model svg { width:206px; height:154px; filter:drop-shadow(0 14px 14px rgba(0,0,0,.42)); }
+  .oak .flat .panel, .oak .cube .left, .oak .cube .right { background:repeating-linear-gradient(96deg, rgba(55,32,16,.22) 0 2px, transparent 2px 9px), linear-gradient(135deg,#b88962,#8c5d3d 55%,#a77750); }
+  .oak .cube .top { background:linear-gradient(135deg,#c99b74,#a77750); }
+  .oak .sphere .ball { background:radial-gradient(circle at 34% 28%,rgba(255,236,205,.55),transparent 30%), repeating-linear-gradient(96deg, rgba(55,32,16,.18) 0 2px, transparent 2px 9px), radial-gradient(circle at 38% 32%,#c79a72,#8d5e3f 56%,#563825 100%); }
+  .oak .model svg path { fill:#a77750; stroke:rgba(255,228,190,.28); }
+  .steel .flat .panel, .steel .cube .left, .steel .cube .right { background:repeating-linear-gradient(0deg, rgba(255,255,255,.12) 0 1px, transparent 1px 4px), linear-gradient(135deg,#bfc7ce,#858e97 52%,#d2d8de); }
+  .steel .cube .top { background:linear-gradient(135deg,#dce1e5,#b3bcc4); }
+  .steel .sphere .ball { background:radial-gradient(circle at 34% 27%,rgba(255,255,255,.85),transparent 28%), radial-gradient(circle at 64% 75%,#515a63,transparent 44%), linear-gradient(135deg,#cfd6dc,#8d97a1 55%,#dfe4e8); }
+  .steel .model svg path { fill:#aeb7bf; stroke:rgba(255,255,255,.35); }
+  .lightmat .flat .panel, .lightmat .cube .left, .lightmat .cube .right { background:radial-gradient(circle at 50% 45%,#fff6df 0%,#ffd48c 28%,#eba24f 62%,#7d4f24 100%); box-shadow:0 0 28px rgba(255,200,120,.45); }
+  .lightmat .cube .top { background:#fff1d0; box-shadow:0 0 20px rgba(255,220,160,.55); }
+  .lightmat .sphere .ball { background:radial-gradient(circle at 42% 38%,#fffaf0 0%,#ffe0a8 26%,#f3a94f 60%,#8c5422 100%); box-shadow:0 0 34px rgba(255,198,108,.6); }
+  .lightmat .model svg path { fill:#ffd795; stroke:rgba(255,255,255,.6); }
+  .preview-controls { display:flex; gap:5px; margin-top:8px; }
+  .preview-controls .btn { flex:1; font-size:10.5px; }
+  .preview-meta { margin-top:10px; border:1px solid var(--line-soft); border-radius:6px; background:#1e242b; padding:9px 10px; display:flex; flex-direction:column; gap:5px; color:#9da8b3; font-size:10.5px; }
+  .preview-meta b { color:#d4dce3; font-weight:600; }
+  .preview-meta .rowline { display:flex; justify-content:space-between; gap:8px; }
+  .folder-preview-card { margin-top:10px; border:1px dashed #46515d; border-radius:6px; background:#1e242b; padding:14px; color:#9aa5b1; line-height:1.5; }
+  .folder-preview-card b { color:#d6dee5; display:block; margin-bottom:4px; }
+  .preview-note { margin-top:8px; color:#75818d; font-size:10px; line-height:1.35; }
+
+  /* textures tab (kept from v0.1) */
+  .center-col { min-width:0; min-height:0; display:flex; flex-direction:column; background:var(--panel); }
+  .toolbar { flex:0 0 auto; padding:10px 12px 9px 12px; border-bottom:1px solid var(--line-soft); display:flex; flex-direction:column; gap:8px; }
+  .toolbar-row { display:flex; align-items:center; gap:8px; }
+  .search { flex:1; height:28px; padding:0 9px; background:var(--input); border:1px solid var(--line-soft); border-radius:4px; color:var(--text); font:inherit; outline:none; }
+  .search::placeholder { color:#707b87; }
+  .chips { display:flex; gap:4px; align-items:center; flex-wrap:wrap; }
+  .chip { height:22px; padding:0 8px; display:inline-flex; align-items:center; border-radius:999px; background:#252b33; color:var(--dim); border:1px solid transparent; font-size:11px; cursor:default; }
+  .chip.active { color:#f1d8b3; background:var(--accent-soft); border-color:rgba(224,162,74,.45); }
+  .count-note { margin-left:auto; color:#76818d; font-size:11px; }
+  .grid-wrap { flex:1; min-height:0; overflow:auto; padding:12px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(176px,1fr)); gap:10px; }
+  .card { position:relative; display:flex; flex-direction:column; background:#20262d; border:1px solid #313942; border-radius:6px; overflow:hidden; cursor:pointer; min-height:162px; }
+  .card:hover { border-color:#4a5562; background:#242b33; }
+  .card.selected { border-color:var(--accent); background:#252a2f; box-shadow:0 0 0 1px rgba(224,162,74,.4) inset; }
+  .card.selected::after { content:""; position:absolute; left:0; top:0; bottom:0; width:2px; background:var(--accent); }
+  .card .thumb { height:90px; display:grid; place-items:center; border-bottom:1px solid #2d343d; background:#171b20; }
+  .card .meta { padding:7px 9px 8px 9px; display:flex; flex-direction:column; gap:3px; min-width:0; }
+  .card .name { font-weight:600; color:#e7ecf1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .card .folder { color:#7f8a96; font-size:10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .card .badges { display:flex; align-items:center; gap:4px; margin-top:2px; }
+  .swatch { width:76px; height:52px; border-radius:5px; border:1px solid rgba(255,255,255,.14); box-shadow:0 8px 18px rgba(0,0,0,.35); }
+  .swatch.steel { background:repeating-linear-gradient(0deg, rgba(255,255,255,.12) 0 1px, transparent 1px 4px), linear-gradient(135deg,#bfc7ce,#858e97 55%,#d2d8de); }
+  .swatch.walnut { background:repeating-linear-gradient(92deg, rgba(30,14,8,.25) 0 2px, transparent 2px 11px), linear-gradient(135deg,#76503b,#4b2f22 60%,#62402e); }
+  .swatch.light { background:radial-gradient(circle at 50% 45%, #fff4d8 0%, #ffd28a 24%, #eaa04e 50%, rgba(120,70,22,.35) 78%, #1a1d21 100%); }
+  .swatch.texture { background:repeating-linear-gradient(45deg, rgba(255,255,255,.06) 0 1px, transparent 1px 6px), linear-gradient(135deg,#9e7350,#6c4931); }
+  .card.add { border-style:dashed; background:transparent; color:var(--dim); align-items:center; justify-content:center; gap:5px; min-height:162px; }
+  .card.add .plus { font-size:24px; font-weight:300; color:#8d98a4; }
+  .card.add small { color:#6f7a86; font-size:10px; }
+  .inspector { display:flex; flex-direction:column; min-height:0; background:#1c2127; border-left:1px solid #2b323a; }
+  .tex-inspector { display:flex; flex-direction:column; min-height:0; background:#1c2127; border-left:1px solid #2b323a; }
+  .inspector-head { flex:0 0 auto; padding:11px 12px 9px 12px; border-bottom:1px solid var(--line-soft); display:flex; flex-direction:column; gap:7px; }
+  .inspector-title input { width:100%; height:29px; padding:0 7px; background:var(--input); border:1px solid var(--line-soft); border-radius:4px; color:#f0f3f6; font:600 13px/1.2 inherit; }
+  .inspector-body { flex:1; min-height:0; overflow:auto; padding:6px 12px 14px 12px; }
+  .inspector-actor { flex:0 0 auto; padding:9px 12px; border-top:1px solid var(--line-soft); background:#1a1f25; display:flex; gap:6px; align-items:center; }
+  .inspector-actor .spacer { flex:1; }
+  .texture-stage-wrap { padding:0 12px 9px 12px; }
+  .tex-stage { height:210px; border-radius:6px; border:1px solid #303842; background:linear-gradient(180deg,#1a1f25,#14181d); display:grid; place-items:center; overflow:hidden; position:relative; }
+  .tex-stage .flat .panel { width:180px; height:110px; border-radius:4px; border:1px solid rgba(255,255,255,.16); background:repeating-linear-gradient(96deg, rgba(55,32,16,.22) 0 2px, transparent 2px 9px), linear-gradient(135deg,#b88962,#8c5d3d 55%,#a77750); }
+  .linked-list { display:flex; flex-wrap:wrap; gap:4px; }
+  .linked { display:inline-flex; align-items:center; gap:4px; padding:2px 6px; border-radius:4px; background:#262d35; border:1px solid #38424d; color:#b9c3cd; font-size:10.5px; }
+  .tex .prop-card { margin-bottom:10px; }
+  .foot-status { flex:0 0 24px; height:24px; display:flex; align-items:center; gap:10px; padding:0 10px; background:var(--chrome); border-top:1px solid #262c34; color:#77828e; font-size:10px; }
+  .foot-status .pill { border:1px solid #303841; border-radius:999px; padding:0 6px; color:#96a1ad; }
+  .foot-status .spacer { flex:1; }
+
+  /* ── v0.3: icon tabs, preview environments, model picker, light modes ── */
+  .shape-tab.icon-tab, .icon-tab {
+    width: 29px; height: 23px; padding: 0; display: inline-flex; align-items: center; justify-content: center;
+    border-radius: 4px; border: 1px solid var(--line-soft); background: #222830; color: var(--dim);
+    cursor: default;
+  }
+  .shape-tab.icon-tab:hover, .icon-tab:hover { color: var(--text); border-color: var(--line); }
+  .shape-tab.icon-tab svg, .icon-tab svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round; }
+  .preview-toolbar { display: flex; align-items: center; gap: 4px; margin-top: 7px; }
+  .preview-toolbar .spacer { flex: 1; }
+  .env-tabs { display: flex; gap: 4px; }
+  .model-picker { display: none; align-items: center; gap: 6px; margin-top: 7px; }
+  #pv-model:checked ~ .workspace .model-picker { display: flex; }
+  .model-picker .mp-label { color: #8b949f; font-size: 10px; white-space: nowrap; }
+  .model-picker .mp-select { height: 24px; flex: 1; min-width: 0; }
+  .model-picker .btn { padding: 3px 6px; font-size: 10px; }
+  #env-dark:checked ~ .workspace .env-tabs label[for="env-dark"],
+  #env-room:checked ~ .workspace .env-tabs label[for="env-room"],
+  #env-light:checked ~ .workspace .env-tabs label[for="env-light"] {
+    color: #f1d8b3; border-color: rgba(224,162,74,.55); background: var(--accent-soft);
+  }
+  /* preview environment backgrounds */
+  .stage, .tex-stage { transition: background .15s; }
+  #env-dark:checked ~ .workspace .stage, #env-dark:checked ~ .workspace .tex-stage {
+    background: radial-gradient(ellipse at 50% 80%, rgba(255,255,255,.07), transparent 52%), linear-gradient(180deg,#171a1e,#0b0d10);
+  }
+  #env-room:checked ~ .workspace .stage, #env-room:checked ~ .workspace .tex-stage {
+    background:
+      radial-gradient(ellipse 30% 22% at 22% 24%, rgba(255,248,235,.22), transparent 70%),
+      radial-gradient(ellipse 26% 20% at 78% 20%, rgba(255,248,235,.16), transparent 70%),
+      linear-gradient(180deg, #292c30 0%, #1e2125 56%, #15181c 100%);
+  }
+  #env-light:checked ~ .workspace .stage, #env-light:checked ~ .workspace .tex-stage {
+    background:
+      radial-gradient(ellipse 40% 28% at 50% 18%, rgba(255,255,255,.9), transparent 72%),
+      linear-gradient(180deg, #f2f1ee 0%, #dfe0e1 58%, #c7c9cb 100%);
+  }
+  .stage::before, .tex-stage::before {
+    content: ""; position: absolute; inset: 0; pointer-events: none; opacity: 0;
+    background:
+      linear-gradient(115deg, rgba(255,255,255,.16) 0 18%, transparent 18.5% 81.5%, rgba(255,255,255,.09) 82% 100%);
+  }
+  #env-room:checked ~ .workspace .stage::before, #env-room:checked ~ .workspace .tex-stage::before { opacity: .55; }
+  #env-light:checked ~ .workspace .stage::after, #env-light:checked ~ .workspace .tex-stage::after { background: linear-gradient(90deg, transparent, rgba(0,0,0,.18), transparent); }
+  .stage > .shape, .tex-stage > .shape { position: relative; z-index: 1; }
+  /* light colour mode */
+  .seg-btn {
+    flex: 1; min-height: 23px; display: grid; place-items: center; border: 1px solid var(--line-soft);
+    border-radius: 4px; background: #222830; color: #8f9aa6; font-size: 10.5px; cursor: default; padding: 0 4px;
+  }
+  #lm-color:checked ~ .workspace .seg-btn[for="lm-color"],
+  #lm-temp:checked ~ .workspace .seg-btn[for="lm-temp"] { color: #f1d8b3; border-color: rgba(224,162,74,.55); background: var(--accent-soft); }
+  .color-mode { display: none !important; }
+  #lm-color:checked ~ .workspace .color-mode.mode-color { display: grid !important; }
+  #lm-temp:checked ~ .workspace .color-mode.mode-temp { display: grid !important; }
+  .field[disabled] { color: #68737f; background: #1a1f25; border-color: #262d35; }
+  .disabled-hint { opacity: .62; }
+  .small-hint { color: #74808c; font-size: 10px; line-height: 1.35; }
+  /* contextual create controls and texture tree */
+  .create-textures { display: none; }
+  #tab-textures:checked ~ .workspace .create-materials { display: none; }
+  #tab-textures:checked ~ .workspace .create-textures { display: flex; }
+  #tab-textures:checked ~ .workspace .scope-target.for-oak,
+  #tab-textures:checked ~ .workspace .scope-target.for-steel,
+  #tab-textures:checked ~ .workspace .scope-target.for-light,
+  #tab-textures:checked ~ .workspace .scope-target.for-folder { display: none; }
+  #tab-textures:checked ~ .workspace .scope-target.for-textures { display: inline; }
+  .tree-textures { display: none; }
+  #tab-textures:checked ~ .workspace .tree-materials { display: none; }
+  #tab-textures:checked ~ .workspace .tree-textures { display: block; }
+  /* texture preview shapes */
+  .tex-stage .shape.flat .panel { width: 180px; height: 110px; border-radius: 4px; border: 1px solid rgba(255,255,255,.16); background: repeating-linear-gradient(96deg, rgba(55,32,16,.22) 0 2px, transparent 2px 9px), linear-gradient(135deg,#b88962,#8c5d3d 55%,#a77550); }
+  .tex-stage .shape.cube .cube { width: 140px; height: 140px; position: relative; filter: drop-shadow(0 14px 16px rgba(0,0,0,.45)); }
+  .tex-stage .cube .left, .tex-stage .cube .right { background: repeating-linear-gradient(90deg, rgba(30,15,8,.28) 0 2px, transparent 2px 12px), linear-gradient(135deg,#a77a56,#765039 55%,#97704c); }
+  .tex-stage .cube .top { background: #b88c66; }
+  .tex-stage .shape.sphere .ball { width: 132px; height: 132px; border-radius: 50%; border: 1px solid rgba(255,255,255,.15); background: radial-gradient(circle at 34% 28%,rgba(255,240,215,.45),transparent 28%), repeating-linear-gradient(90deg, rgba(30,15,8,.24) 0 2px, transparent 2px 11px), radial-gradient(circle at 38% 32%,#b88a63,#765039 58%,#482d1f 100%); }
+  .tex-stage .shape.model svg { width: 190px; height: 142px; filter: drop-shadow(0 14px 14px rgba(0,0,0,.42)); }
+  .tex-stage .shape.model svg path { fill: #8f6241; stroke: rgba(255,230,195,.25); }
+  .tex-inspector .shape-tabs { margin-bottom: 7px; }
+
+  /* v0.4: create asset menu, help buttons, clean hints */
+  .help-btn {
+    width: 18px; height: 18px; flex: 0 0 18px; border-radius: 50%;
+    border: 1px solid #45515e; background: #222830; color: #9eabb7;
+    font: 600 11px/1 "Segoe UI", system-ui, sans-serif; cursor: help;
+    display: inline-grid; place-items: center; padding: 0; margin-left: 3px;
+  }
+  .help-btn:hover { color: #f1d8b3; border-color: rgba(224,162,74,.55); background: var(--accent-soft); }
+  .card-title { display: flex; align-items: center; gap: 3px; }
+  .create-panel { display: flex; flex-direction: column; gap: 4px; margin-bottom: 2px; }
+  .create-target { color: #7d8894; font-size: 10px; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .create-target b { color: #d8e0e7; font-weight: 600; }
+  details.create-asset > summary { list-style: none; cursor: default; }
+  details.create-asset > summary::-webkit-details-marker { display: none; }
+  .create-trigger { justify-content: flex-start; }
+  .create-trigger .caret { margin-left: auto; font-size: 10px; color: #efd6b2; }
+  .asset-menu { display: flex; flex-direction: column; gap: 3px; margin-top: 4px; padding: 4px; background: #1b2026; border: 1px solid var(--line-soft); border-radius: 5px; }
+  .asset-item {
+    display: flex; align-items: center; gap: 7px; min-height: 26px; padding: 0 7px;
+    border-radius: 4px; border: 1px solid transparent; background: #232a31; color: #d6dde4;
+    font: inherit; cursor: default; text-align: left;
+  }
+  .asset-item:hover { background: #2c343d; border-color: var(--line); }
+  .asset-dot { width: 8px; height: 8px; border-radius: 2px; flex: 0 0 8px; }
+  .asset-dot.surface { background: #7f9ab3; }
+  .asset-dot.light { background: var(--warn); }
+  .asset-dot.texture { background: #9b7a5a; }
+  .create-asset-textures { display: none; }
+  #tab-textures:checked ~ .workspace .create-asset-materials { display: none; }
+  #tab-textures:checked ~ .workspace .create-asset-textures { display: block; }
+  .tree-action {
+    height: 24px; display: inline-flex; align-items: center; gap: 4px; padding: 0 6px;
+    border: 1px solid var(--line-soft); border-radius: 4px; background: #222830;
+    color: #aeb8c2; font: inherit; font-size: 10.5px; cursor: default; margin-left: auto;
+  }
+  .tree-action:hover { color: var(--text); border-color: var(--line); }
+  .tree-action + .icon-btn { margin-left: 2px; }
+  .tree .plus { opacity: .78; }
+
+  /* v0.5: compact map slots with icon controls */
+  .texture-slot { display:flex; align-items:center; gap:6px; background:#20262d; border:1px solid #333c46; border-radius:5px; padding:4px 5px; min-height:38px; }
+  .texture-slot .tiny-thumb { width:30px; height:30px; flex:0 0 30px; border-radius:4px; border:1px solid rgba(255,255,255,.14); }
+  .texture-slot .info { min-width:0; flex:1; }
+  .texture-slot .info b { display:block; color:#e2e8ee; font-weight:600; font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .texture-slot .info small { display:none; }
+  .texture-slot .slot-actions { display:flex; align-items:center; flex-direction:row; gap:3px; flex:0 0 auto; }
+  .icon-mini {
+    width:22px; height:22px; padding:0; border-radius:4px; border:1px solid #3b4550;
+    background:#232a31; color:#9ba7b3; display:inline-grid; place-items:center; cursor:default;
+  }
+  .icon-mini:hover { color:#f1d8b3; border-color:rgba(224,162,74,.55); background:var(--accent-soft); }
+  .icon-mini.remove:hover { color:#ef9384; border-color:rgba(217,92,92,.55); background:rgba(217,92,92,.14); }
+  .icon-mini svg { width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:1.35; stroke-linecap:round; stroke-linejoin:round; }
+</style>
+</head>
+<body>
+<div class="desktop">
+  <div class="window">
+    <input class="state" type="radio" name="section" id="tab-materials" checked>
+    <input class="state" type="radio" name="section" id="tab-textures">
+    <input class="state" type="radio" name="selection" id="sel-oak" checked>
+    <input class="state" type="radio" name="selection" id="sel-steel">
+    <input class="state" type="radio" name="selection" id="sel-light">
+    <input class="state" type="radio" name="selection" id="sel-folder">
+    <input class="state" type="radio" name="preview" id="pv-flat">
+    <input class="state" type="radio" name="preview" id="pv-cube" checked>
+    <input class="state" type="radio" name="preview" id="pv-sphere">
+    <input class="state" type="radio" name="preview" id="pv-model">
+    <input class="state" type="radio" name="environment" id="env-dark">
+    <input class="state" type="radio" name="environment" id="env-room" checked>
+    <input class="state" type="radio" name="environment" id="env-light">
+    <input class="state" type="radio" name="light-color" id="lm-color">
+    <input class="state" type="radio" name="light-color" id="lm-temp" checked>
+
+    <div class="titlebar">
+      <div class="brand">Z3L</div>
+      <div class="title">Материалы и текстуры</div>
+      <span class="draft">v0.5 · черновик · без JS</span>
+      <div class="top-tabs">
+        <label class="top-tab" for="tab-materials">Материалы</label>
+        <label class="top-tab" for="tab-textures">Текстуры</label>
+      </div>
+      <div class="win-actions"><span>—</span><span>□</span><span>×</span></div>
+    </div>
+
+    <div class="workspace">
+      <aside class="sidebar">
+        <div class="side-head">
+          <span>БИБЛИОТЕКИ</span>
+          <button class="tree-action" title="Новая папка в выбранном узле дерева" aria-label="Новая папка в выбранном узле"><svg width="13" height="13" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 5.2h5l1.4 1.6h7.2v7.4H2.2V5.2Z"/><path d="M9 9.2v3.2M7.4 10.8h3.2"/></svg>Папка</button>
+          <button class="icon-btn" title="Сохранить библиотеку как отдельный файл" aria-label="Сохранить библиотеку как"><svg width="15" height="15" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2.8v8.4M5.8 8.2 9 11.4l3.2-3.2M3 14.4h12"/></svg></button>
+        </div>
+
+        <div class="tree tree-materials">
+          <div class="row-node lib"><span class="chev">▾</span><span class="dot embedded"></span><span class="node-label">Стандартная</span><span class="tag">вшита</span><span class="count">54</span><button class="plus" title="Новая папка в «Стандартная»">＋</button></div>
+          <div class="row-node indent-1 has-folder"><span class="chev">▾</span><label class="node-label" for="sel-folder">Дерево и плита</label><span class="count">18</span><button class="plus" title="Новая папка в «Дерево и плита»">＋</button></div>
+          <div class="row-node indent-2 has-oak"><span class="chev"></span><label class="node-label" for="sel-oak">Дуб натуральный</label><span class="tag mod">изменён</span><span class="edit">✎</span></div>
+          <div class="row-node indent-2"><span class="chev"></span><span class="node-label">Дуб серый</span><span class="edit">✎</span></div>
+          <div class="row-node indent-2"><span class="chev"></span><span class="node-label">Орех американский</span><span class="edit">✎</span></div>
+          <div class="row-node indent-1"><span class="chev">▸</span><span class="node-label">Лаки и краски</span><span class="count">12</span><button class="plus">＋</button></div>
+          <div class="row-node indent-1"><span class="chev">▾</span><span class="node-label">Металл</span><span class="count">7</span><button class="plus">＋</button></div>
+          <div class="row-node indent-2 has-steel"><span class="chev"></span><label class="node-label" for="sel-steel">Сталь шлифованная</label><span class="edit">✎</span></div>
+          <div class="row-node indent-2"><span class="chev"></span><span class="node-label">Латунь</span><span class="edit">✎</span></div>
+          <div class="row-node indent-1"><span class="chev">▸</span><span class="node-label">Стекло и зеркало</span><span class="count">9</span><button class="plus">＋</button></div>
+          <div class="row-node indent-1"><span class="chev">▾</span><span class="node-label">Световые материалы</span><span class="count">4</span><button class="plus">＋</button></div>
+          <div class="row-node indent-2 has-light"><span class="chev"></span><label class="node-label" for="sel-light">Тёплый излучатель</label><span class="tag light">Light</span></div>
+          <div class="row-node indent-2"><span class="chev"></span><span class="node-label">Холодный излучатель</span><span class="edit">✎</span></div>
+
+          <div class="row-node lib"><span class="chev">▾</span><span class="dot workspace"></span><span class="node-label">Моя мастерская</span><span class="count">6</span><button class="plus">＋</button></div>
+          <div class="row-node indent-1"><span class="chev">▾</span><span class="node-label">Фасады</span><span class="count">3</span><button class="plus">＋</button></div>
+          <div class="row-node indent-2"><span class="chev"></span><span class="node-label">EGGER H1277 Light Oak</span><span class="edit">✎</span></div>
+          <div class="row-node indent-2"><span class="chev">▾</span><span class="node-label">Кромка</span><span class="count">1</span><button class="plus">＋</button></div>
+          <div class="row-node indent-3"><span class="chev"></span><span class="node-label">Кромка дуб 18 мм</span><span class="edit">✎</span></div>
+          <div class="row-node indent-1"><span class="chev">▸</span><span class="node-label">Столешницы</span><span class="count">2</span><button class="plus">＋</button></div>
+
+          <div class="row-node lib"><span class="chev">▾</span><span class="dot external"></span><span class="node-label">Kitchen Set 2026</span><button class="tiny-btn" style="margin-left:auto">Отключить</button></div>
+          <div class="row-node indent-1"><span class="chev"></span><span class="node-label">Камень Terrazzo 01</span><span class="edit">✎</span></div>
+          <div class="row-node indent-1"><span class="chev"></span><span class="node-label">Плёнка Matisse 04</span><span class="edit">✎</span></div>
+        </div>
+
+        <div class="tree tree-textures">
+          <div class="row-node lib"><span class="chev">▾</span><span class="dot embedded"></span><span class="node-label">Стандартная</span><span class="tag">вшита</span><span class="count">12</span><button class="plus" title="Новая папка в «Стандартная»">＋</button></div>
+          <div class="row-node indent-1"><span class="chev">▾</span><span class="node-label">Дерево</span><span class="count">5</span><button class="plus">＋</button></div>
+          <div class="row-node indent-2"><span class="chev"></span><span class="node-label">oak_natural.png</span><span class="tag">декор</span><span class="edit">✎</span></div>
+          <div class="row-node indent-2"><span class="chev"></span><span class="node-label">oak_smoked.png</span><span class="edit">✎</span></div>
+          <div class="row-node indent-2"><span class="chev"></span><span class="node-label">oak_normal.png</span><span class="tag">normal</span><span class="edit">✎</span></div>
+          <div class="row-node indent-1"><span class="chev">▸</span><span class="node-label">Металл</span><span class="count">2</span><button class="plus">＋</button></div>
+          <div class="row-node indent-1"><span class="chev">▸</span><span class="node-label">Обои</span><span class="count">2</span><button class="plus">＋</button></div>
+          <div class="row-node lib"><span class="chev">▾</span><span class="dot workspace"></span><span class="node-label">Моя мастерская</span><span class="count">3</span><button class="plus">＋</button></div>
+          <div class="row-node indent-1"><span class="chev"></span><span class="node-label">workshop_oak.png</span><span class="edit">✎</span></div>
+          <div class="row-node indent-1"><span class="chev"></span><span class="node-label">workshop_mask.png</span><span class="edit">✎</span></div>
+          <div class="row-node lib"><span class="chev">▾</span><span class="dot external"></span><span class="node-label">Kitchen Set 2026</span><button class="tiny-btn" style="margin-left:auto">Отключить</button></div>
+          <div class="row-node indent-1"><span class="chev"></span><span class="node-label">steel_brushed.png</span><span class="edit">✎</span></div>
+        </div>
+
+        <div class="side-foot">
+          <div class="create-panel">
+            <div class="create-target">Создать в: <b>
+              <span class="scope-target for-oak">Стандартная / Дерево и плита / Шпон</span>
+              <span class="scope-target for-steel">Стандартная / Металл</span>
+              <span class="scope-target for-light">Стандартная / Световые материалы</span>
+              <span class="scope-target for-folder">Стандартная / Дерево и плита</span>
+              <span class="scope-target for-textures">Стандартная / Текстуры / Дерево</span>
+            </b></div>
+            <details class="create-asset create-asset-materials" open>
+              <summary class="btn primary wide create-trigger">＋ Создать ассет <span class="caret">▾</span></summary>
+              <div class="asset-menu">
+                <button class="asset-item" title="Создать поверхностный материал"><span class="asset-dot surface"></span><span>Surface</span></button>
+                <button class="asset-item" title="Создать световой материал"><span class="asset-dot light"></span><span>Light</span></button>
+              </div>
+            </details>
+            <details class="create-asset create-asset-textures" open>
+              <summary class="btn primary wide create-trigger">＋ Создать текстуру <span class="caret">▾</span></summary>
+              <div class="asset-menu">
+                <button class="asset-item" title="Создать текстуру из файла или процедурную"><span class="asset-dot texture"></span><span>Текстура</span></button>
+              </div>
+            </details>
+          </div>
+          <button class="btn wide small">＋ Подключить библиотеку</button>
+          <button class="btn wide small">Сохранить библиотеку как…</button>
+        </div>
+      </aside>
+
+      <main class="main">
+        <section class="pane materials">
+          <div class="main-scroll" style="min-height:0; min-width:0;">
+            <section class="mat-view view-oak oak"><div class="mat-head"><div class="mat-title-row"><input class="name-input" value="Дуб натуральный"><span class="badge surface">Surface</span></div><div class="crumbs">Стандартная / Дерево и плита / <b>Шпон</b></div><div class="source-row"><span class="source-pill"><span class="dot embedded"></span>Вшитый стандарт</span><span class="badge modified">изменён</span></div><div class="notice modified">Изменён · сохранён в рабочей библиотеке</div><div class="head-actions"><button class="btn primary">Сохранить</button><button class="btn">Сбросить</button><span class="spacer"></span><button class="btn subtle" title="Дублировать материал">Дублировать</button><button class="btn subtle" title="Ещё">⋯</button></div></div><div class="mat-body"><div class="settings-grid"><section class="prop-card "><div class="card-title">Основа</div><div class="card-body"><div class="row"><span class="lbl">Цвет</span><div class="colour-field"><span class="colour-swatch" style="background:#a77750"></span><input class="field" value="#a77750"></div></div><div class="row"><span class="lbl">Шероховатость</span><div class="num-unit"><input class="field" value="0.58"><input type="range" min="0" max="1" step="0.01" value="0.58"></div></div><div class="row"><span class="lbl">Металличность</span><div class="num-unit"><input class="field" value="0.00"><span class="unit">0..1</span></div></div><div class="row"><span class="lbl" title="Уровень диэлектрических бликов.">Блики</span><div class="num-unit"><input class="field" value="0.00"><span class="unit">0..1</span></div></div><div class="row"><span class="lbl">IOR</span><div class="num-unit"><input class="field" value="1.50"><span class="unit">1..4</span></div></div><div class="row"><span class="lbl">Пропускание</span><div class="num-unit"><input class="field" value="0.00"><span class="unit">0..1</span></div></div><div class="disabled-hint"><div class="row"><span class="lbl" title="Цвет стекла на просвет. Работает при пропускании больше нуля.">Поглощение</span><div class="num-unit"><input class="field" value="0.00" disabled><span class="unit">1/мм</span></div></div></div></div></section><section class="prop-card "><div class="card-title">Декор<button class="help-btn" title="Текстура, плитка, смещение, проекция и ориентация волокна." aria-label="Подробнее: Декор">?</button></div><div class="card-body"><div class="texture-slot"><div class="tiny-thumb" style="background:repeating-linear-gradient(96deg, rgba(55,32,16,.22) 0 2px, transparent 2px 9px), linear-gradient(135deg,#b88962,#8c5d3d 55%,#a77750)"></div><div class="info"><b title="oak_natural.png">oak_natural.png</b></div><div class="slot-actions"><button class="icon-mini pick" title="Выбрать другую текстуру" aria-label="Выбрать другую текстуру"><svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="4" cy="9" r="1.1" fill="currentColor" stroke="none"/><circle cx="9" cy="9" r="1.1" fill="currentColor" stroke="none"/><circle cx="14" cy="9" r="1.1" fill="currentColor" stroke="none"/></svg></button><button class="icon-mini remove" title="Убрать текстуру" aria-label="Убрать текстуру"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3.2 5.2h11.6M7 5.2V3.4h4v1.8M5 5.2l.7 9.2h6.6l.7-9.2M7.6 7.8v4M10.4 7.8v4"/></svg></button></div></div><div class="row"><span class="lbl">Ширина плитки</span><div class="num-unit"><input class="field" value="600"><span class="unit">мм</span></div></div><div class="row"><span class="lbl">Высота плитки</span><div class="num-unit"><input class="field" value="600"><span class="unit">мм</span></div></div><div class="row"><span class="lbl">Смещение X / Y</span><div class="num-unit"><input class="field" value="0"><input class="field" value="0"><span class="unit">мм</span></div></div><div class="row"><span class="lbl">Проекция</span><div class="seg"><span class="on">Плоская</span><span class="">Куб</span></div></div><div class="row"><span class="lbl" title="Угол поворота волокна: 0° — вдоль доски, 90° — поперёк; можно ввести любое значение 0..360°.">Поворот, °</span><div class="num-unit"><input class="field" value="0"><span class="unit">0..360°</span></div></div><div class="row"><span class="lbl" title="Какая ось картинки является волокном: ширина — для горизонтального скана, высота — для портретного.">Ось волокна рисунка</span><div class="seg"><span class="on">Ширина</span><span class="">Высота</span></div></div></div></section><section class="prop-card "><div class="card-title">Шум шероховатости</div><div class="card-body"><div class="switch-row"><span class="lbl">Процедурная вариация</span><span class="switch "></span></div><div class="row"><span class="lbl">Рисунок</span><select class="field"><option>По волокну</option><option>Мелкий</option><option>Шлифованный</option><option>Поры</option><option>Облака</option></select></div><div class="row"><span class="lbl">Сила</span><div class="num-unit"><input class="field" value="0.12"><input type="range" min="0" max="1" step="0.01" value="0.12"></div></div><div class="row"><span class="lbl">Масштаб</span><div class="num-unit"><input class="field" value="8"><span class="unit">мм</span></div></div></div></section><section class="prop-card "><div class="card-title">Рельеф и нормали</div><div class="card-body"><div class="row"><span class="lbl" title="Рельеф поверхности по яркости текстуры декора.">Рельеф</span><div class="num-unit"><input class="field" value="0.20"><input type="range" min="0" max="1" step="0.01" value="0.20"></div></div><div class="texture-slot"><div class="tiny-thumb" style="background:repeating-linear-gradient(135deg, rgba(255,255,255,.10) 0 1px, transparent 1px 5px), linear-gradient(135deg,#7c8fa2,#404a55)"></div><div class="info"><b title="oak_normal.png">oak_normal.png</b></div><div class="slot-actions"><button class="icon-mini pick" title="Выбрать другую текстуру" aria-label="Выбрать другую текстуру"><svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="4" cy="9" r="1.1" fill="currentColor" stroke="none"/><circle cx="9" cy="9" r="1.1" fill="currentColor" stroke="none"/><circle cx="14" cy="9" r="1.1" fill="currentColor" stroke="none"/></svg></button><button class="icon-mini remove" title="Убрать текстуру" aria-label="Убрать текстуру"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3.2 5.2h11.6M7 5.2V3.4h4v1.8M5 5.2l.7 9.2h6.6l.7-9.2M7.6 7.8v4M10.4 7.8v4"/></svg></button></div></div><div class="row"><span class="lbl" title="Насколько карта нормалей отклоняет нормаль поверхности.">Сила карты нормалей</span><div class="num-unit"><input class="field" value="1.00"><span class="unit">0..2</span></div></div></div></section><section class="prop-card "><div class="card-title">Покрытие<button class="help-btn" title="Прозрачный слой над основой: вес, глянец, IOR и оттенок." aria-label="Подробнее: Покрытие">?</button></div><div class="card-body"><div class="switch-row"><span class="lbl" title="Добавляет прозрачный слой над основой: вес, глянец, IOR и оттенок.">Добавить лак / покрытие</span><span class="switch "></span></div><div class="disabled-hint"><div class="row"><span class="lbl" title="Доля поверхности, покрытая слоем.">Вес</span><div class="num-unit"><input class="field" value="1.00" disabled><span class="unit">0..1</span></div></div><div class="row"><span class="lbl" title="Глянец покрытия в процентах: 90 — лак, 40 — сатин.">Глянец</span><div class="num-unit"><input class="field" value="70" disabled><span class="unit">%</span></div></div><div class="row"><span class="lbl">IOR покрытия</span><div class="num-unit"><input class="field" value="1.50" disabled><span class="unit">1..4</span></div></div><div class="row"><span class="lbl" title="Цвет, который умножает отражение покрытия.">Оттенок</span><div class="colour-field"><span class="colour-swatch" style="background:#ffffff"></span><input class="field" value="#ffffff" disabled></div></div></div></div></section></div></div></section>
+            <section class="mat-view view-steel steel"><div class="mat-head"><div class="mat-title-row"><input class="name-input" value="Сталь шлифованная"><span class="badge surface">Surface</span></div><div class="crumbs">Стандартная / <b>Металл</b></div><div class="source-row"><span class="source-pill"><span class="dot embedded"></span>Вшитый стандарт</span></div><div class="notice builtin">Вшитый стандарт · не изменён</div><div class="head-actions"><button class="btn primary" disabled style="opacity:.55">Сохранить</button><button class="btn" disabled style="opacity:.55">Сбросить</button><span class="spacer"></span><button class="btn subtle" title="Дублировать материал">Дублировать</button><button class="btn subtle" title="Ещё">⋯</button></div></div><div class="mat-body"><div class="settings-grid"><section class="prop-card "><div class="card-title">Основа</div><div class="card-body"><div class="row"><span class="lbl">Цвет</span><div class="colour-field"><span class="colour-swatch" style="background:#b8c0c8"></span><input class="field" value="#b8c0c8"></div></div><div class="row"><span class="lbl">Шероховатость</span><div class="num-unit"><input class="field" value="0.28"><input type="range" min="0" max="1" step="0.01" value="0.28"></div></div><div class="row"><span class="lbl">Металличность</span><div class="num-unit"><input class="field" value="1.00"><span class="unit">0..1</span></div></div><div class="row"><span class="lbl" title="Уровень диэлектрических бликов.">Блики</span><div class="num-unit"><input class="field" value="0.00"><span class="unit">0..1</span></div></div><div class="row"><span class="lbl">IOR</span><div class="num-unit"><input class="field" value="2.50"><span class="unit">1..4</span></div></div><div class="row"><span class="lbl">Пропускание</span><div class="num-unit"><input class="field" value="0.00"><span class="unit">0..1</span></div></div><div class="disabled-hint"><div class="row"><span class="lbl" title="Цвет стекла на просвет. Работает при пропускании больше нуля.">Поглощение</span><div class="num-unit"><input class="field" value="0.00" disabled><span class="unit">1/мм</span></div></div></div></div></section><section class="prop-card "><div class="card-title">Декор<button class="help-btn" title="Текстура, плитка, смещение, проекция и ориентация волокна." aria-label="Подробнее: Декор">?</button></div><div class="card-body"><div class="texture-slot"><div class="tiny-thumb" style="background:#20262d;border-style:dashed"></div><div class="info"><b title="Текстура не задана">Текстура не задана</b></div><div class="slot-actions"><button class="icon-mini pick" title="Выбрать текстуру" aria-label="Выбрать текстуру"><svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="4" cy="9" r="1.1" fill="currentColor" stroke="none"/><circle cx="9" cy="9" r="1.1" fill="currentColor" stroke="none"/><circle cx="14" cy="9" r="1.1" fill="currentColor" stroke="none"/></svg></button></div></div></div></section><section class="prop-card "><div class="card-title">Шум шероховатости</div><div class="card-body"><div class="switch-row"><span class="lbl">Процедурная вариация</span><span class="switch on"></span></div><div class="row"><span class="lbl">Рисунок</span><select class="field"><option>Шлифованный</option><option>Мелкий</option><option>По волокну</option><option>Поры</option><option>Облака</option></select></div><div class="row"><span class="lbl">Сила</span><div class="num-unit"><input class="field" value="0.12"><input type="range" min="0" max="1" step="0.01" value="0.12"></div></div><div class="row"><span class="lbl">Масштаб</span><div class="num-unit"><input class="field" value="8"><span class="unit">мм</span></div></div></div></section><section class="prop-card "><div class="card-title">Рельеф и нормали</div><div class="card-body"><div class="row"><span class="lbl" title="Рельеф поверхности по яркости текстуры декора.">Рельеф</span><div class="num-unit"><input class="field" value="0.00"><input type="range" min="0" max="1" step="0.01" value="0.00"></div></div></div></section><section class="prop-card "><div class="card-title">Покрытие<button class="help-btn" title="Прозрачный слой над основой: вес, глянец, IOR и оттенок." aria-label="Подробнее: Покрытие">?</button></div><div class="card-body"><div class="switch-row"><span class="lbl" title="Добавляет прозрачный слой над основой: вес, глянец, IOR и оттенок.">Добавить лак / покрытие</span><span class="switch "></span></div></div></section></div></div></section>
+            <section class="mat-view view-light lightmat"><div class="mat-head"><div class="mat-title-row"><input class="name-input" value="Тёплый излучатель"><span class="badge light">Light</span><button class="help-btn" title="Light — отдельный тип материала: задаётся при создании и не переключается. Назначается панели, шару или другому объекту как излучающая поверхность. Закрытый шар с наружными нормалями светит наружу во все стороны; светильники сцены остаются отдельными объектами." aria-label="Подробнее о Light-материале">?</button></div><div class="crumbs">Стандартная / <b>Световые материалы</b> · тип задан при создании</div><div class="source-row"><span class="source-pill"><span class="dot embedded"></span>Вшитый стандарт</span></div><div class="head-actions"><button class="btn primary" disabled style="opacity:.55">Сохранить</button><button class="btn" disabled style="opacity:.55">Сбросить</button><span class="spacer"></span><button class="btn subtle" title="Дублировать материал">Дублировать</button><button class="btn subtle" title="Ещё">⋯</button></div></div><div class="mat-body"><div class="settings-grid"><section class="prop-card "><div class="card-title">Излучение<button class="help-btn" title="Цвет или температура, интенсивность и излучение с обеих сторон." aria-label="Подробнее: Излучение">?</button></div><div class="card-body"><div class="row"><span class="lbl">Режим цвета</span><div class="seg"><label class="seg-btn" for="lm-color">Цвет</label><label class="seg-btn" for="lm-temp">Температура</label></div></div><div class="color-mode mode-color"><div class="row"><span class="lbl">Цвет</span><div class="colour-field"><span class="colour-swatch" style="background:#ffd59b"></span><input class="field" value="#ffd59b"></div></div></div><div class="color-mode mode-temp"><div class="row"><span class="lbl" title="Цветовая температура источника в кельвинах.">Температура</span><div class="num-unit"><input class="field" value="3200"><span class="unit">K</span></div></div></div><div class="row"><span class="lbl" title="Множитель яркости излучения.">Интенсивность</span><div class="num-unit"><input class="field" value="12"><span class="unit">×</span></div></div><div class="switch-row"><span class="lbl" title="Лицевая и обратная сторона поверхности. Для закрытого шара с наружными нормалями достаточно лицевой: он светит наружу во все стороны. Включайте для тонких плафонов, панелей и открытых оболочек, где должна светить и обратная сторона.">Излучать с обеих сторон</span><span class="switch "></span></div></div></section><section class="prop-card "><div class="card-title">Маска излучения<button class="help-btn" title="Белое — светит, чёрное — не светит. Яркость или альфа маски умножает излучение." aria-label="Подробнее: Маска излучения">?</button></div><div class="card-body"><div class="texture-slot"><div class="tiny-thumb" style="background:repeating-linear-gradient(90deg, #e8e2d8 0 7px, #34312d 7px 14px), repeating-linear-gradient(0deg, rgba(0,0,0,.22) 0 1px, transparent 1px 9px)"></div><div class="info"><b title="mask_grille.png">mask_grille.png</b></div><div class="slot-actions"><button class="icon-mini pick" title="Выбрать другую текстуру" aria-label="Выбрать другую текстуру"><svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="4" cy="9" r="1.1" fill="currentColor" stroke="none"/><circle cx="9" cy="9" r="1.1" fill="currentColor" stroke="none"/><circle cx="14" cy="9" r="1.1" fill="currentColor" stroke="none"/></svg></button><button class="icon-mini remove" title="Убрать текстуру" aria-label="Убрать текстуру"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3.2 5.2h11.6M7 5.2V3.4h4v1.8M5 5.2l.7 9.2h6.6l.7-9.2M7.6 7.8v4M10.4 7.8v4"/></svg></button></div></div></div></section><section class="prop-card "><div class="card-title">Рассеивание и пересвет<button class="help-btn" title="Направленность сужает или расширяет поток. Ближнее затухание гасит пересвет вплотную к источнику." aria-label="Подробнее: Рассеивание и пересвет">?</button></div><div class="card-body"><div class="row"><span class="lbl" title="0 — свет рассеивается во все стороны, 1 — собирается в узкий пучок. Не меняет затухание по расстоянию.">Направленность</span><div class="num-unit"><input class="field" value="0.00"><input type="range" min="0" max="1" step="0.01" value="0"></div></div><div class="switch-row"><span class="lbl" title="Плавно гасит пересвет вплотную к источнику. На расстоянии больше «Конца» свет идёт по обычному обратному квадрату.">Ближнее затухание у источника</span><span class="switch "></span></div><div class="disabled-hint"><div class="row"><span class="lbl">Начало</span><div class="num-unit"><input class="field" value="10" disabled><span class="unit">мм</span></div></div><div class="row"><span class="lbl">Конец</span><div class="num-unit"><input class="field" value="150" disabled><span class="unit">мм</span></div></div></div></div></section></div></div></section>
+            <section class="mat-view view-folder">
+              <div class="mat-head">
+                <div class="mat-title-row"><input class="name-input" value="Дерево и плита"><span class="badge surface">Папка</span></div>
+                <div class="crumbs">Стандартная / <b>Дерево и плита</b> · 18 материалов · 4 вложенные папки</div>
+                <div class="source-row"><span class="source-pill"><span class="dot embedded"></span>Вшитая библиотека</span></div>
+
+                <div class="head-actions"><button class="btn primary">＋ Материал в папку</button><button class="btn">＋ Вложенная папка</button><span class="spacer"></span><button class="btn subtle">Переименовать</button><button class="btn subtle">⋯</button></div>
+              </div>
+              <div class="mat-body">
+
+                <div class="folder-table">
+                  <div class="thead"><span></span><span>Материал</span><span>Тип</span><span>Папка</span><span>Источник</span><span>Статус</span></div>
+                  <label class="trow" for="sel-oak"><span class="tswatch" style="background:repeating-linear-gradient(96deg, rgba(55,32,16,.22) 0 2px, transparent 2px 9px), linear-gradient(135deg,#b88962,#8c5d3d 55%,#a77750)"></span><span class="tname">Дуб натуральный</span><span><span class="badge surface">Surface</span></span><span class="tdim">Шпон</span><span class="tdim">Стандартная</span><span><span class="badge modified">изменён</span></span></label>
+                  <div class="trow"><span class="tswatch" style="background:repeating-linear-gradient(92deg, rgba(30,14,8,.25) 0 2px, transparent 2px 11px), linear-gradient(135deg,#76503b,#4b2f22)"></span><span class="tname">Дуб серый</span><span><span class="badge surface">Surface</span></span><span class="tdim">Шпон</span><span class="tdim">Стандартная</span><span class="tdim">—</span></div>
+                  <div class="trow"><span class="tswatch" style="background:repeating-linear-gradient(92deg, rgba(35,20,12,.25) 0 2px, transparent 2px 11px), linear-gradient(135deg,#a77a56,#765039)"></span><span class="tname">Орех американский</span><span><span class="badge surface">Surface</span></span><span class="tdim">Дерево</span><span class="tdim">Стандартная</span><span class="tdim">—</span></div>
+                  <div class="trow"><span class="tswatch" style="background:linear-gradient(135deg,#c9b08d,#a17f5c)"></span><span class="tname">Дуб морёный</span><span><span class="badge surface">Surface</span></span><span class="tdim">Шпон</span><span class="tdim">Стандартная</span><span class="tdim">—</span></div>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <aside class="preview-side">
+            <div class="preview-set p-oak oak">
+        <div class="preview-head"><span>Превью рендера</span><span class="badge surface">Surface</span></div>
+        <div class="shape-tabs">
+          <label class="shape-tab icon-tab" for="pv-flat" title="Плоская панель / доска" aria-label="Плоская панель"><svg viewBox="0 0 18 18" aria-hidden="true"><rect x="2.2" y="4.5" width="13.6" height="9" rx="1.2"/></svg></label>
+          <label class="shape-tab icon-tab" for="pv-cube" title="Куб: проекция и грани" aria-label="Куб"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 2.1 15.2 5.5v7L9 15.9 2.8 12.5v-7L9 2.1Zm0 0v6.9m0 0 6.2-3.5M9 9 2.8 5.5"/></svg></label>
+          <label class="shape-tab icon-tab" for="pv-sphere" title="Шар: блики и шероховатость" aria-label="Шар"><svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="6.2"/><path d="M2.9 9h12.2M9 2.8c2 1.8 2 10.6 0 12.4M9 2.8c-2 1.8-2 10.6 0 12.4"/></svg></label>
+          <label class="shape-tab icon-tab" for="pv-model" title="Модель: ручка, опора или своя деталь" aria-label="Модель"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3.3 13V10.5c0-2.2 1.3-3.6 3.5-3.6h4.4c2.2 0 3.5 1.4 3.5 3.6V13M5.6 13v2h2v-2m2.8 0v2h2v-2"/></svg></label>
+        </div>
+        <div class="stage">
+          <div class="shape flat"><div class="panel"></div></div>
+          <div class="shape cube"><div class="cube"><div class="face top"></div><div class="face left"></div><div class="face right"></div></div></div>
+          <div class="shape sphere"><div class="ball"></div></div>
+          <div class="shape model"><svg viewBox="0 0 190 142"><path d="M42 104 C42 62 62 34 95 34 C128 34 148 62 148 104 L132 104 C132 70 118 50 95 50 C72 50 58 70 58 104 Z M88 104 L102 104 L102 120 L88 120 Z"/></svg></div>
+        </div>
+        <div class="model-picker">
+          <span class="mp-label">Модель превью</span>
+          <select class="field mp-select"><option>Ручка</option><option>Опора</option><option>Резная накладка</option></select>
+          <button class="btn small" title="Добавить свою модель в список превью">＋ Своя…</button>
+        </div>
+        <div class="preview-toolbar">
+          <div class="env-tabs">
+            <label class="icon-tab" for="env-dark" title="Тёмная студия: низкий ключ, блики и эмиссия" aria-label="Тёмная студия"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M11.9 2.9a6.2 6.2 0 1 0 3.4 10.7 5.2 5.2 0 0 1-3.4-10.7Z"/></svg></label>
+            <label class="icon-tab" for="env-room" title="Студийная комната: софтбоксы, стена и пол" aria-label="Студийная комната"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M2.5 14.5h13M4.5 14.5V6l4.5-2.5L13.5 6v8.5M7 14.5V9h4v5.5"/><path d="M6.2 5.1 7.5 3l1.5 2.1"/></svg></label>
+            <label class="icon-tab" for="env-light" title="Светлая студия: проверка тёмных материалов" aria-label="Светлая студия"><svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="3"/><path d="M9 1.8v2M9 14.2v2M1.8 9h2M14.2 9h2M3.9 3.9l1.4 1.4M12.7 12.7l1.4 1.4M14.1 3.9l-1.4 1.4M5.3 12.7l-1.4 1.4"/></svg></label>
+          </div>
+          <span class="spacer"></span>
+          <button class="icon-tab" title="Сбросить камеру превью" aria-label="Сбросить камеру превью"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M4.2 8.9a4.9 4.9 0 1 1 1.4 3.6M4.2 8.9V5.6m0 3.3h3.3"/></svg></button>
+        </div>
+        <div class="preview-meta"><div class="rowline"><span>Тип</span><b>Surface · декоративный</b></div><div class="rowline"><span>Текстура</span><b>oak_natural.png</b></div><div class="rowline"><span>Используется</span><b>в 3 материалах</b></div></div>
+
+      </div>
+            <div class="preview-set p-steel steel">
+        <div class="preview-head"><span>Превью рендера</span><span class="badge surface">Surface</span></div>
+        <div class="shape-tabs">
+          <label class="shape-tab icon-tab" for="pv-flat" title="Плоская панель / доска" aria-label="Плоская панель"><svg viewBox="0 0 18 18" aria-hidden="true"><rect x="2.2" y="4.5" width="13.6" height="9" rx="1.2"/></svg></label>
+          <label class="shape-tab icon-tab" for="pv-cube" title="Куб: проекция и грани" aria-label="Куб"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 2.1 15.2 5.5v7L9 15.9 2.8 12.5v-7L9 2.1Zm0 0v6.9m0 0 6.2-3.5M9 9 2.8 5.5"/></svg></label>
+          <label class="shape-tab icon-tab" for="pv-sphere" title="Шар: блики и шероховатость" aria-label="Шар"><svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="6.2"/><path d="M2.9 9h12.2M9 2.8c2 1.8 2 10.6 0 12.4M9 2.8c-2 1.8-2 10.6 0 12.4"/></svg></label>
+          <label class="shape-tab icon-tab" for="pv-model" title="Модель: ручка, опора или своя деталь" aria-label="Модель"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3.3 13V10.5c0-2.2 1.3-3.6 3.5-3.6h4.4c2.2 0 3.5 1.4 3.5 3.6V13M5.6 13v2h2v-2m2.8 0v2h2v-2"/></svg></label>
+        </div>
+        <div class="stage">
+          <div class="shape flat"><div class="panel"></div></div>
+          <div class="shape cube"><div class="cube"><div class="face top"></div><div class="face left"></div><div class="face right"></div></div></div>
+          <div class="shape sphere"><div class="ball"></div></div>
+          <div class="shape model"><svg viewBox="0 0 190 142"><path d="M42 104 C42 62 62 34 95 34 C128 34 148 62 148 104 L132 104 C132 70 118 50 95 50 C72 50 58 70 58 104 Z M88 104 L102 104 L102 120 L88 120 Z"/></svg></div>
+        </div>
+        <div class="model-picker">
+          <span class="mp-label">Модель превью</span>
+          <select class="field mp-select"><option>Ручка</option><option>Опора</option><option>Резная накладка</option></select>
+          <button class="btn small" title="Добавить свою модель в список превью">＋ Своя…</button>
+        </div>
+        <div class="preview-toolbar">
+          <div class="env-tabs">
+            <label class="icon-tab" for="env-dark" title="Тёмная студия: низкий ключ, блики и эмиссия" aria-label="Тёмная студия"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M11.9 2.9a6.2 6.2 0 1 0 3.4 10.7 5.2 5.2 0 0 1-3.4-10.7Z"/></svg></label>
+            <label class="icon-tab" for="env-room" title="Студийная комната: софтбоксы, стена и пол" aria-label="Студийная комната"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M2.5 14.5h13M4.5 14.5V6l4.5-2.5L13.5 6v8.5M7 14.5V9h4v5.5"/><path d="M6.2 5.1 7.5 3l1.5 2.1"/></svg></label>
+            <label class="icon-tab" for="env-light" title="Светлая студия: проверка тёмных материалов" aria-label="Светлая студия"><svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="3"/><path d="M9 1.8v2M9 14.2v2M1.8 9h2M14.2 9h2M3.9 3.9l1.4 1.4M12.7 12.7l1.4 1.4M14.1 3.9l-1.4 1.4M5.3 12.7l-1.4 1.4"/></svg></label>
+          </div>
+          <span class="spacer"></span>
+          <button class="icon-tab" title="Сбросить камеру превью" aria-label="Сбросить камеру превью"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M4.2 8.9a4.9 4.9 0 1 1 1.4 3.6M4.2 8.9V5.6m0 3.3h3.3"/></svg></button>
+        </div>
+        <div class="preview-meta"><div class="rowline"><span>Тип</span><b>Surface · металл</b></div><div class="rowline"><span>Шум</span><b>Шлифованный · 0.12</b></div><div class="rowline"><span>Используется</span><b>в 2 материалах</b></div></div>
+
+      </div>
+            <div class="preview-set p-light lightmat">
+        <div class="preview-head"><span>Превью рендера</span><span class="badge light">Light</span></div>
+        <div class="shape-tabs">
+          <label class="shape-tab icon-tab" for="pv-flat" title="Плоская панель / доска" aria-label="Плоская панель"><svg viewBox="0 0 18 18" aria-hidden="true"><rect x="2.2" y="4.5" width="13.6" height="9" rx="1.2"/></svg></label>
+          <label class="shape-tab icon-tab" for="pv-cube" title="Куб: проекция и грани" aria-label="Куб"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 2.1 15.2 5.5v7L9 15.9 2.8 12.5v-7L9 2.1Zm0 0v6.9m0 0 6.2-3.5M9 9 2.8 5.5"/></svg></label>
+          <label class="shape-tab icon-tab" for="pv-sphere" title="Шар: блики и шероховатость" aria-label="Шар"><svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="6.2"/><path d="M2.9 9h12.2M9 2.8c2 1.8 2 10.6 0 12.4M9 2.8c-2 1.8-2 10.6 0 12.4"/></svg></label>
+          <label class="shape-tab icon-tab" for="pv-model" title="Модель: ручка, опора или своя деталь" aria-label="Модель"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3.3 13V10.5c0-2.2 1.3-3.6 3.5-3.6h4.4c2.2 0 3.5 1.4 3.5 3.6V13M5.6 13v2h2v-2m2.8 0v2h2v-2"/></svg></label>
+        </div>
+        <div class="stage">
+          <div class="shape flat"><div class="panel"></div></div>
+          <div class="shape cube"><div class="cube"><div class="face top"></div><div class="face left"></div><div class="face right"></div></div></div>
+          <div class="shape sphere"><div class="ball"></div></div>
+          <div class="shape model"><svg viewBox="0 0 190 142"><path d="M42 104 C42 62 62 34 95 34 C128 34 148 62 148 104 L132 104 C132 70 118 50 95 50 C72 50 58 70 58 104 Z M88 104 L102 104 L102 120 L88 120 Z"/></svg></div>
+        </div>
+        <div class="model-picker">
+          <span class="mp-label">Модель превью</span>
+          <select class="field mp-select"><option>Ручка</option><option>Опора</option><option>Резная накладка</option></select>
+          <button class="btn small" title="Добавить свою модель в список превью">＋ Своя…</button>
+        </div>
+        <div class="preview-toolbar">
+          <div class="env-tabs">
+            <label class="icon-tab" for="env-dark" title="Тёмная студия: низкий ключ, блики и эмиссия" aria-label="Тёмная студия"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M11.9 2.9a6.2 6.2 0 1 0 3.4 10.7 5.2 5.2 0 0 1-3.4-10.7Z"/></svg></label>
+            <label class="icon-tab" for="env-room" title="Студийная комната: софтбоксы, стена и пол" aria-label="Студийная комната"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M2.5 14.5h13M4.5 14.5V6l4.5-2.5L13.5 6v8.5M7 14.5V9h4v5.5"/><path d="M6.2 5.1 7.5 3l1.5 2.1"/></svg></label>
+            <label class="icon-tab" for="env-light" title="Светлая студия: проверка тёмных материалов" aria-label="Светлая студия"><svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="3"/><path d="M9 1.8v2M9 14.2v2M1.8 9h2M14.2 9h2M3.9 3.9l1.4 1.4M12.7 12.7l1.4 1.4M14.1 3.9l-1.4 1.4M5.3 12.7l-1.4 1.4"/></svg></label>
+          </div>
+          <span class="spacer"></span>
+          <button class="icon-tab" title="Сбросить камеру превью" aria-label="Сбросить камеру превью"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M4.2 8.9a4.9 4.9 0 1 1 1.4 3.6M4.2 8.9V5.6m0 3.3h3.3"/></svg></button>
+        </div>
+        <div class="preview-meta"><div class="rowline"><span>Тип</span><b>Light · излучатель</b></div><div class="rowline"><span>Режим цвета</span><b>Температура · 3200 K</b></div><div class="rowline"><span>Интенсивность</span><b>12 ×</b></div></div>
+
+      </div>
+            <div class="preview-set p-folder">
+              <div class="preview-head"><span>Папка</span><span class="badge surface">Категория</span></div>
+              <div class="folder-preview-card"><b>Дерево и плита</b>18 материалов · 4 вложенные папки.<br><br>Слева выбран узел дерева. В центре показан состав папки. Выберите материал — откроются его параметры, а здесь появится превью на плоской панели, кубе, шаре или модели.</div>
+            </div>
+          </aside>
+        </section>
+
+        <section class="pane textures">
+          <div class="center-col">
+            <div class="toolbar">
+              <div class="toolbar-row">
+                <input class="search" placeholder="Поиск текстур и папок…">
+              </div>
+              <div class="toolbar-row">
+                <div class="chips"><span class="chip active">Все</span><span class="chip">Декор</span><span class="chip">Normal</span><span class="chip">Процедурные</span></div>
+                <span class="count-note">12 из 12</span>
+              </div>
+            </div>
+            <div class="grid-wrap">
+              <div class="grid">
+                <div class="card selected"><div class="thumb"><div class="swatch texture"></div></div><div class="meta"><div class="name">oak_natural.png</div><div class="folder">Стандартная / Текстуры / Дерево</div><div class="badges"><span class="badge surface">Декор · 2048²</span></div></div></div>
+                <div class="card"><div class="thumb"><div class="swatch walnut"></div></div><div class="meta"><div class="name">oak_smoked.png</div><div class="folder">Стандартная / Текстуры / Дерево</div><div class="badges"><span class="badge surface">Декор · 2048²</span></div></div></div>
+                <div class="card"><div class="thumb"><div class="swatch steel"></div></div><div class="meta"><div class="name">steel_brushed.png</div><div class="folder">Kitchen Set 2026 / Металл</div><div class="badges"><span class="badge surface">Декор · 1024²</span></div></div></div>
+                <div class="card"><div class="thumb"><div class="swatch" style="background:linear-gradient(135deg,#7c8fa2,#404a55)"></div></div><div class="meta"><div class="name">oak_normal.png</div><div class="folder">Стандартная / Текстуры / Normal</div><div class="badges"><span class="badge surface">Normal · 2048²</span></div></div></div>
+                <div class="card"><div class="thumb"><div class="swatch" style="background:repeating-linear-gradient(45deg,#c0b7a7 0 8px,#a79e8e 8px 16px)"></div></div><div class="meta"><div class="name">stripes_procedural</div><div class="folder">Процедурные / Обои</div><div class="badges"><span class="badge light">Процедурная</span></div></div></div>
+                <div class="card add"><div class="plus">＋</div><div>Новая текстура</div><small>Файл или процедурная</small></div>
+              </div>
+            </div>
+          </div>
+          <div class="tex-inspector">
+            <div class="inspector-head">
+              <div class="inspector-title"><input value="oak_natural.png"></div>
+              <div class="crumbs">Стандартная / Текстуры / <b>Дерево</b></div>
+              <div class="source-row"><span class="source-pill"><span class="dot embedded"></span>Вшитая текстура</span><span class="badge surface">Декор</span></div>
+
+            </div>
+            <div class="texture-stage-wrap">
+              <div class="shape-tabs">
+          <label class="shape-tab icon-tab" for="pv-flat" title="Плоская панель / доска" aria-label="Плоская панель"><svg viewBox="0 0 18 18" aria-hidden="true"><rect x="2.2" y="4.5" width="13.6" height="9" rx="1.2"/></svg></label>
+          <label class="shape-tab icon-tab" for="pv-cube" title="Куб: проекция и грани" aria-label="Куб"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 2.1 15.2 5.5v7L9 15.9 2.8 12.5v-7L9 2.1Zm0 0v6.9m0 0 6.2-3.5M9 9 2.8 5.5"/></svg></label>
+          <label class="shape-tab icon-tab" for="pv-sphere" title="Шар: блики и шероховатость" aria-label="Шар"><svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="6.2"/><path d="M2.9 9h12.2M9 2.8c2 1.8 2 10.6 0 12.4M9 2.8c-2 1.8-2 10.6 0 12.4"/></svg></label>
+          <label class="shape-tab icon-tab" for="pv-model" title="Модель: ручка, опора или своя деталь" aria-label="Модель"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3.3 13V10.5c0-2.2 1.3-3.6 3.5-3.6h4.4c2.2 0 3.5 1.4 3.5 3.6V13M5.6 13v2h2v-2m2.8 0v2h2v-2"/></svg></label>
+        </div>
+              <div class="tex-stage">
+                <div class="shape flat"><div class="panel"></div></div>
+                <div class="shape cube"><div class="cube"><div class="face top"></div><div class="face left"></div><div class="face right"></div></div></div>
+                <div class="shape sphere"><div class="ball"></div></div>
+                <div class="shape model"><svg viewBox="0 0 190 142"><path d="M42 104 C42 62 62 34 95 34 C128 34 148 62 148 104 L132 104 C132 70 118 50 95 50 C72 50 58 70 58 104 Z M88 104 L102 104 L102 120 L88 120 Z"/></svg></div>
+              </div>
+              <div class="preview-toolbar">
+          <div class="env-tabs">
+            <label class="icon-tab" for="env-dark" title="Тёмная студия: низкий ключ, блики и эмиссия" aria-label="Тёмная студия"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M11.9 2.9a6.2 6.2 0 1 0 3.4 10.7 5.2 5.2 0 0 1-3.4-10.7Z"/></svg></label>
+            <label class="icon-tab" for="env-room" title="Студийная комната: софтбоксы, стена и пол" aria-label="Студийная комната"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M2.5 14.5h13M4.5 14.5V6l4.5-2.5L13.5 6v8.5M7 14.5V9h4v5.5"/><path d="M6.2 5.1 7.5 3l1.5 2.1"/></svg></label>
+            <label class="icon-tab" for="env-light" title="Светлая студия: проверка тёмных материалов" aria-label="Светлая студия"><svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="3"/><path d="M9 1.8v2M9 14.2v2M1.8 9h2M14.2 9h2M3.9 3.9l1.4 1.4M12.7 12.7l1.4 1.4M14.1 3.9l-1.4 1.4M5.3 12.7l-1.4 1.4"/></svg></label>
+          </div>
+          <span class="spacer"></span>
+          <button class="icon-tab" title="Сбросить камеру превью" aria-label="Сбросить камеру превью"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M4.2 8.9a4.9 4.9 0 1 1 1.4 3.6M4.2 8.9V5.6m0 3.3h3.3"/></svg></button>
+        </div>
+            </div>
+            <div class="inspector-body">
+              <div class="prop-card">
+                <div class="card-title">Файл</div>
+                <div class="card-body">
+                  <div class="texture-slot">
+            <div class="tiny-thumb" style="background:repeating-linear-gradient(96deg, rgba(55,32,16,.22) 0 2px, transparent 2px 9px), linear-gradient(135deg,#b88962,#8c5d3d 55%,#a77750)"></div>
+            <div class="info"><b>oak_natural.png</b><small>PNG · 2048 × 2048 · 8 бит</small></div>
+            <div class="slot-actions"><button class="tiny-btn">Заменить</button><button class="tiny-btn">Убрать</button></div>
+          </div>
+                  <div class="row"><span class="lbl">Папка</span><input class="field" value="Текстуры / Дерево"></div>
+                  <div class="row"><span class="lbl" title="Цветовое пространство зависит от слота материала: декор — sRGB, карта нормалей — линейное.">Формат</span><input class="field" value="PNG · 2048×2048" disabled></div>
+
+                </div>
+              </div>
+              <div class="prop-card">
+                <div class="card-title" title="При замене файла все материалы, которые ссылаются на этот ассет, получат новую картинку.">Используется в материалах</div>
+                <div class="card-body">
+                  <div class="linked-list"><span class="linked"><span class="dot embedded" style="background:#b88962"></span>Дуб натуральный</span><span class="linked"><span class="dot workspace"></span>EGGER H1277</span><span class="linked"><span class="dot external"></span>Плёнка Matisse 04</span></div>
+
+                </div>
+              </div>
+            </div>
+            <div class="inspector-actor"><button class="btn">Заменить файл…</button><span class="spacer"></span><button class="btn subtle">Дублировать</button><button class="btn subtle">⋯</button></div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div class="foot-status">
+      <span class="pill">Библиотека: Моя мастерская</span>
+      <span>60 материалов · 12 текстур · 2 внешние библиотеки</span>
+      <span class="spacer"></span>
+      <span>Черновик v0.5 · без JavaScript</span>
+    </div>
+  </div>
+</div>
+</body>
+</html>
