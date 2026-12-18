@@ -218,6 +218,8 @@ already says what happened; history before this file is `git log --oneline`.
   name opens; confirming writes one undo entry and Escape cancels without a write (U147).
 
 ### Changed
+- A K3 import no longer keeps a false stored name as a node's identity: where the file's name is machine-like (a group called `81_1`) or contradicts the geometry (a 4 mm back sheet called `Цоколь`, a 38 mm worktop called `Карниз`), the node takes a geometry-derived name — a panel with its millimetres, a group summarizing the panels and parts below it — while the source's own word stays beside it as the `source.name` property, a truthful name is unchanged, and the import report counts the corrections (I8).
+
 - A material record can name a folder, and the material library schema is now 6: a workshop `library.json` from schema 5 no longer opens until it is upgraded through `z3l materials --upgrade` or the material window's *Upgrade library* button, which keeps the old file as `library.json.v5.bak` (U197, ADR 0317).
 
 - The selection outline's width and colour are workspace settings in Settings › Viewport › Selection, with a reset, and a fresh workspace draws the outline thinner at 1.5 pt instead of 2.25 pt (U196).

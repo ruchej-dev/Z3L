@@ -86,23 +86,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **I8** K3 import does not treat a false stored name as the node's identity: it names from geometry and keeps the source name as a recorded alias
-  Why: Owner, 2026-12-16: K3 itself had a bug where stored names were false and the kitchen may
-   contain such names (groups called `81_1`, a countertop whose card looked like a generic
-   object). U182 names only nodes the source left unnamed; a name the file states is kept even
-   when the geometry contradicts it, so a wrong K3 label hides what the node is.
-  Shape: In the K3 reader and the import plan, classify each node from geometry (panel kinds,
-   outline, material, children) and compare with the source name; where the name is empty,
-   machine-like or contradicts the geometry, assign the geometry-derived name and keep the
-   source string as a recorded property/alias; top-level groups named after the source file
-   should summarize their role. Do not invent brand/appliance words and do not rewrite material
-   names; report mismatches in the import report and in the node card. Add a fixture with a
-   misnamed panel/group and check the kitchen scene.
-  Done: Tests: a K3 fixture with a group named `81_1` and a misnamed panel imports with a
-   geometry-derived name and the source name retained beside it; a truthful name is unchanged;
-   report counts corrected names; re-importing the kitchen shows readable identities; cargo
-   xtask ci is green.
-  `files: crates/import/src/plan.rs,crates/import/src/k3,crates/model/src/naming.rs,app/src/document.rs`
 - `[ ]` **Y18** Light material: emission-only type and renderer controls
   Why: The owner clarified on 2026-12-18 that lamps are separate scene light objects/entities,
    never a material; Light is an emission-only material type, created as Light and never
@@ -241,6 +224,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: .pi/skills/material-authoring/SKILL.md,crates/mcp/src/tools.rs,crates/mcp/src/server.rs,app/src/cli/material.rs,crates/materials/src,app/src/main.rs`
 
 ## Done
+
+- `[x]` **I8** K3 import does not treat a false stored name as the node's identity: it names from geometry and keeps the source name as a recorded alias
+  Why: Owner, 2026-12-16: K3 itself had a bug where stored names were false and the kitchen may
+   contain such names (groups called `81_1`, a countertop whose card looked like a generic
+   object). U182 names only nodes the source left unnamed; a name the file states is kept even
+   when the geometry contradicts it, so a wrong K3 label hides what the node is.
+  Shape: In the K3 reader and the import plan, classify each node from geometry (panel kinds,
+   outline, material, children) and compare with the source name; where the name is empty,
+   machine-like or contradicts the geometry, assign the geometry-derived name and keep the
+   source string as a recorded property/alias; top-level groups named after the source file
+   should summarize their role. Do not invent brand/appliance words and do not rewrite material
+   names; report mismatches in the import report and in the node card. Add a fixture with a
+   misnamed panel/group and check the kitchen scene.
+  Done: Tests: a K3 fixture with a group named `81_1` and a misnamed panel imports with a
+   geometry-derived name and the source name retained beside it; a truthful name is unchanged;
+   report counts corrected names; re-importing the kitchen shows readable identities; cargo
+   xtask ci is green.
+  `files: crates/import/src/plan.rs,crates/import/src/k3,crates/model/src/naming.rs,app/src/document.rs` — `0257408`
 
 - `[x]` **U200** Surface material parameters and continuous grain direction
   Why: The parameter audit against V-Ray Generic and the current tracer found missing rendered
