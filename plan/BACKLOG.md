@@ -48,6 +48,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
+- `[~]` **U204** the material window passes an interface audit: wider panes, the draft's layout and icons, and real texture thumbnails
+  Why: The owner asked for a whole interface audit of the material window as a furniture maker
+   uses it: the window is cramped at 960×700, the left and right panes are too narrow, text
+   buttons crowd the tree and texture actions, and the Textures tab lists only names without
+   pictures.
+  Shape: Audit against the HTML draft and V-Ray behaviour: widen the window and side panes,
+   compact action rows with icons where the meaning is unambiguous and keep labels where it is
+   not, group the settings into readable cards with aligned units and a fixed noise-strength
+   label, turn the Textures tab into a thumbnail card grid with an inspector, and fix the
+   missing texture thumbnails by decoding asset pictures in the shell and painting them in the
+   window.
+  Done: The material window draws texture thumbnails in the Textures tab and selected preview,
+   the wider 1216×752 window keeps the left 248 / right 320 panes and cards inside its minimum
+   size in both languages, icon actions keep their accessible names and tests, both ui-design
+   audits are in plan/notes/U204.md, and cargo xtask ci is green.
+  `files: crates/ui/src/material_window.rs,crates/ui/src/theme.rs,app/src/main.rs,app/src/frame_tests.rs,crates/text/src/messages.rs,docs/design/material-manager.html,docs/design/render-assets.md`
+
 ## Bugs
 
 ## Next
@@ -104,16 +121,16 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    architecture and permissively licenced weights (licence file beside the asset, one
    ATTRIBUTION.md row, no copied supplier or non-commercial data); the 74 MB SCUNet prototype
    is not shipped as is. Ship it as an option off by default beside the existing denoise toggle
-   in Settings, the CLI render flags and the render request, with the à-trous filter kept as
-   the fallback; the scene document, file format and off-flag image do not change. Put the
-   control in the Render place's rail beside the Denoise switch: its label from crates/text, a
-   bounded switch drawn with the page's own atoms and no extra explanatory prose, a frame test
-   toggling it, and both ui-design audits recorded in plan/notes/Y20.md before the first edit
-   and before done (AGENTS.md §1.3), with the inventory row added or updated through the
-   place-capability skill when a place or capability row is needed. Refuse an adapter or a tile
-   larger than the limits it can allocate by name (AGENTS.md §4.4). Tests measure 16- and
-   32-sample renders against a 512-sample reference on the two-board fixture and
-   kitchen-studio.z3l.
+   in Settings, the CLI render flags and the render request, and it honours the shared Denoise
+   strength number as the raw-to-filtered blend Y23 adds, with the à-trous filter kept as the
+   fallback; the scene document, file format and off-flag image do not change. Put the control
+   in the Render place's rail beside the Denoise switch: its label from crates/text, a bounded
+   switch drawn with the page's own atoms and no extra explanatory prose, a frame test toggling
+   it, and both ui-design audits recorded in plan/notes/Y20.md before the first edit and before
+   done (AGENTS.md §1.3), with the inventory row added or updated through the place-capability
+   skill when a place or capability row is needed. Refuse an adapter or a tile larger than the
+   limits it can allocate by name (AGENTS.md §4.4). Tests measure 16- and 32-sample renders
+   against a 512-sample reference on the two-board fixture and kitchen-studio.z3l.
   Done: Tests prove: the pass beats the wavelet-only picture on PSNR and SSIM at 16 and 32
    samples and leaves every edge column where the wavelet filter leaves it; two runs are
    identical; the option off gives a picture byte-identical to today's; a render whose adapter
@@ -179,6 +196,39 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    with no extra prose and both ui-design audits are in plan/notes/Y22.md; cargo xtask ci is
    green.
   `files: crates/final/src,crates/final/src/image.rs,crates/final/src/job.rs,app/src/cli/render.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs,docs/decisions,plan/notes`
+- `[ ]` **Y23** The Denoise switch and its strength re-filter the kept picture after a render, without tracing it again
+  Why: The owner asked on 2026-12-18 that the Denoise tick visibly turns the noise on and off
+   after a finished render, without another run, and that the denoiser carry a strength number
+   like Maxwell Render's. Today the tick is read only when a run starts
+   (app/src/render_place.rs passes without_denoise to the worker), so ticking it after a render
+   changes nothing, and the wavelet filter's own blend is fixed by TARGET_RELATIVE_ERROR in
+   crates/final/src/denoise.rs with no user number. The tracer already makes both pictures from
+   one accumulation (Accumulation keeps denoised and raw sums; job::run throws one away) and
+   the place already re-tones a kept linear snapshot on exposure without tracing again (Y6,
+   Y12), so the live switch and the strength are a small step on existing machinery.
+  Shape: In crates/final, job::run hands back both linear pictures of one accumulation (the
+   filtered picture and the samples as they averaged) and the blend gains a strength s in 0..=1
+   (raw + (denoised - raw) * s: 0 is the samples as they are, 1 is today's filtered picture),
+   carried by validated Settings::with_denoise_strength (finite, 0..=1, named refusal) and
+   reachable from the CLI as --denoise-strength in percent (default 100) beside --no-denoise.
+   The shell keeps both full-resolution pictures of a finished run; ticking Denoise or changing
+   its strength rebuilds the shown snapshot and the next Save from the kept pair with the
+   current exposure and traces no sample, the way the exposure re-tone works. In the Render
+   place's light card the strength is one Scrub row with % outside, range 0..=100, live commit,
+   disabled with a reason while Denoise is off, the same rows and order in both checkbox
+   states; labels and the disabled reason are messages in crates/text in both languages with no
+   added prose; pre-flight and post-flight ui-design audits go in plan/notes/Y23.md and the
+   Render place row of .pi/skills/ui-design/references/surfaces.md is updated; a frame test
+   toggles the tick and drives the strength. Defaults (on, 100%) keep today's picture byte for
+   byte; the scene document and file format do not change.
+  Done: Tests prove: after a finished run the Denoise tick and the strength change the shown
+   picture and the saved PNG with no new run and no new sample; off is the raw samples, on at
+   100% is the filtered picture, and 0%, 100% and a midpoint blend exactly; a hostile strength
+   is a named refusal, the field clamps 0..=100 and shows the disabled reason while Denoise is
+   off; labels come from crates/text, no prose is added, both ui-design audits are in
+   plan/notes/Y23.md and surfaces.md is updated; a default run writes the byte-identical
+   picture of today; cargo xtask ci is green.
+  `files: crates/final/src,crates/final/src/job.rs,crates/final/src/gpu/mod.rs,app/src/render_place.rs,app/src/cli/render.rs,crates/ui/src/render_page.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,plan/notes`
 
 ## Done
 
