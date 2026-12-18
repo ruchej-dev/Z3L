@@ -255,18 +255,13 @@ pub fn materials(args: &MaterialsArgs) -> Result<String, CliError> {
 /// its file rather than an empty list.
 pub(crate) fn materials_with(store: Option<&materials::Store>, args: &MaterialsArgs) -> Result<String, CliError> {
     if args.upgrade {
-        let store = store.ok_or_else(|| {
+        let store = store.cloned().ok_or_else(|| {
             CliError::Query("this build has no workshop folder, so the material library cannot be upgraded".to_owned())
         })?;
-        let upgraded = store.upgrade().map_err(|error| CliError::Query(error.to_string()))?;
-        return Ok(format!(
-            "{}: schema {} -> {}, {} record(s); the old file is kept as {}",
-            upgraded.library.display(),
-            upgraded.from,
-            upgraded.to,
-            upgraded.records,
-            upgraded.backup.display()
-        ));
+        let outcome = materials::Workshop::new(Some(store))
+            .execute(&materials::MaterialRequest::Upgrade { dry_run: false })
+            .map_err(|error| CliError::Query(error.to_string()))?;
+        return Ok(outcome.sentence);
     }
     let catalog = materials::Catalog::open(store).map_err(|error| CliError::Query(error.to_string()))?;
     let root = Container::new(

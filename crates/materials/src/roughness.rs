@@ -8,6 +8,8 @@
 //! No picture is needed for this channel: a roughness map would be a second decor, and the renderer
 //! already knows how to evaluate a cheap value noise in the shading frame.
 
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use units::Length;
 
 use crate::material::MaterialError;
@@ -19,7 +21,8 @@ pub const MIN_NOISE_SCALE: Length = Length::from_micrometres(1_000);
 pub const MAX_NOISE_SCALE: Length = Length::from_micrometres(10_000_000);
 
 /// Which procedural noise a roughness variation is built from.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum RoughnessPattern {
     /// Fine isotropic grain: paint, plastic, lacquer.
     #[default]

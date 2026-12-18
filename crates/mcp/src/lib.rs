@@ -68,12 +68,14 @@ pub use preview::{MAX_BYTES, MAX_SIDE, MIN_SIDE, PreviewSize, Previewer};
 pub use reads::MessageDoor;
 pub use report::PLAN_NOTE;
 pub use server::{
-    CommandServer, Door, LIST_BUDGET_BYTES, asking, dispatch, findings, listing, preview, serve_session, undo,
+    CommandServer, Door, LIST_BUDGET_BYTES, asking, dispatch, findings, listing, material_request, preview,
+    serve_session, undo,
 };
 pub use skills::{SKILLS, Skill, system_section as skills_section};
 pub use tools::{
     Answer, BatchRequest, CommandListRequest, FindingsRequest, InspectRequest, PreviewRequest, RunRequest, StepRequest,
-    TOOL_BATCH, TOOL_FINDINGS, TOOL_INSPECT, TOOL_LIST, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_UNDO, UndoRequest,
+    TOOL_BATCH, TOOL_FINDINGS, TOOL_INSPECT, TOOL_LIST, TOOL_MATERIALS, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_UNDO,
+    UndoRequest,
 };
 
 /// Where a served session writes the document a batch changed.

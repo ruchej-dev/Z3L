@@ -48,6 +48,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
+- `[~]` **U204** the material window passes an interface audit: wider panes, the draft's layout and icons, and real texture thumbnails
+  Why: The owner asked for a whole interface audit of the material window as a furniture maker
+   uses it: the window is cramped at 960×700, the left and right panes are too narrow, text
+   buttons crowd the tree and texture actions, and the Textures tab lists only names without
+   pictures.
+  Shape: Audit against the HTML draft and V-Ray behaviour: widen the window and side panes,
+   compact action rows with icons where the meaning is unambiguous and keep labels where it is
+   not, group the settings into readable cards with aligned units and a fixed noise-strength
+   label, turn the Textures tab into a thumbnail card grid with an inspector, and fix the
+   missing texture thumbnails by decoding asset pictures in the shell and painting them in the
+   window.
+  Done: The material window draws texture thumbnails in the Textures tab and selected preview,
+   the wider 1216×752 window keeps the left 248 / right 320 panes and cards inside its minimum
+   size in both languages, icon actions keep their accessible names and tests, both ui-design
+   audits are in plan/notes/U204.md, and cargo xtask ci is green.
+  `files: crates/ui/src/material_window.rs,crates/ui/src/theme.rs,app/src/main.rs,app/src/frame_tests.rs,crates/text/src/messages.rs,docs/design/material-manager.html,docs/design/render-assets.md`
+
 ## Bugs
 
 ## Next
@@ -86,7 +103,136 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **J34** Agent can create and edit render materials through commands, CLI/MCP and a skill
+- `[ ]` **Y20** A learned denoiser runs on the tracer's linear samples and its guide, in our own WGSL, as an optional refinement of a finished render
+  Why: At 16 to 32 samples a plate is grainy and the built-in à-trous filter softens a board's
+   decor, while a 320-sample reference of kitchen-studio.z3l costs 132 s. On 2026-12-18 a
+   headless test of a blind image denoiser (SCUNet color real-PSNR, MIT weights, run outside
+   the tree with onnxruntime) on the 8-bit PNG lifted PSNR/SSIM against that reference from
+   24.7/0.51 (raw 16 spp) to 30.2/0.79 (à-trous + network, 16 spp, ~4 s of GPU inference)
+   without moving an edge; the owner chose this shape as an optional cheap refinement. The
+   network belongs on what the tracer already computes — linear radiance, the guide (albedo,
+   shading normal, distance) and variance — before the filmic curve, not on a finished PNG;
+   DLSS-class SDKs are closed, C++ and NVIDIA-only, and a final render is one still with no
+   temporal history.
+  Shape: Add an ADR and a small neural denoiser evaluated in our own WGSL compute pass on the
+   same wgpu device the tracer borrows, fed the linear radiance and the guide and variance
+   buffers the tracer already keeps, tiled to bound memory, deterministic, before the tone map;
+   a blind network over the PNG is only the prototype reference. Choose a compact guide-aware
+   architecture and permissively licenced weights (licence file beside the asset, one
+   ATTRIBUTION.md row, no copied supplier or non-commercial data); the 74 MB SCUNet prototype
+   is not shipped as is. Ship it as an option off by default beside the existing denoise toggle
+   in Settings, the CLI render flags and the render request, and it honours the shared Denoise
+   strength number as the raw-to-filtered blend Y23 adds, with the à-trous filter kept as the
+   fallback; the scene document, file format and off-flag image do not change. Put the control
+   in the Render place's rail beside the Denoise switch: its label from crates/text, a bounded
+   switch drawn with the page's own atoms and no extra explanatory prose, a frame test toggling
+   it, and both ui-design audits recorded in plan/notes/Y20.md before the first edit and before
+   done (AGENTS.md §1.3), with the inventory row added or updated through the place-capability
+   skill when a place or capability row is needed. Refuse an adapter or a tile larger than the
+   limits it can allocate by name (AGENTS.md §4.4). Tests measure 16- and 32-sample renders
+   against a 512-sample reference on the two-board fixture and kitchen-studio.z3l.
+  Done: Tests prove: the pass beats the wavelet-only picture on PSNR and SSIM at 16 and 32
+   samples and leaves every edge column where the wavelet filter leaves it; two runs are
+   identical; the option off gives a picture byte-identical to today's; a render whose adapter
+   cannot run the pass or whose tile exceeds the limit is a named error, not a black image;
+   weights, licence and provenance are recorded in ATTRIBUTION.md and the ADR exists; cargo
+   xtask ci is green.
+  `files: crates/final/src,app/src/cli/render.rs,app/src/cli.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,docs/decisions,ATTRIBUTION.md`
+- `[ ]` **Y21** A render spends a time budget and cleans direct and indirect light apart, so ten seconds buys the most picture
+  Why: The owner wants the most picture a ten-second render can buy (2026-12-18): today the
+   Render place asks for a fixed sample count, so a run cannot be told to stop at a time
+   budget, and the page presets jump from 32 samples (screen) to 512 (print) while 1600x1200
+   costs 10 s at 16 spp and 132 s at 320 spp. Pixels already retire on their own error bar, but
+   nothing spends saved samples where variance actually lives. Direct and indirect light share
+   one radiance buffer, so the guide filter treats noise on a mirror door and diffuse bounce
+   noise alike and either blurs decor or leaves bounce residue; splitting transport and
+   denoising indirect irradiance before remultiplying albedo is the proven way to keep board
+   texture sharp at low sample counts.
+  Shape: Add a render time budget in seconds (0 = no limit) to the render request, the CLI
+   render flags and the Render place's rail beside the samples field: the tracer spends samples
+   while the budget lasts and retires a pixel when its variance is under the target; a run
+   reaching the budget finishes on the samples it has and reports them, and is still cancelable
+   like today. Split transport so diffuse indirect radiance is denoised apart from direct light
+   (and remultiplied by albedo) with the Y20 pass and the à-trous filter; a fixed sample count
+   with no budget behaves as today byte for byte, and determinism at a fixed count stays. Keep
+   the new controls in the page's own field/atom grammar, labels from crates/text, bounds in
+   the page, no added explanatory prose; record the pre-flight and post-flight ui-design audits
+   in plan/notes/Y21.md and add or update the inventory row through the place-capability skill
+   where a place or capability row changes; a frame test drives the budget field. Tests measure
+   PSNR and SSIM against a 512-sample reference at equal wall clock on the two-board fixture
+   and kitchen-studio.z3l, and prove the albedo/demodulated filter keeps decor contrast a
+   single filter blurs.
+  Done: Tests prove: at an equal wall-clock budget the split denoise beats the single-buffer
+   wavelet on PSNR and SSIM and keeps board decor contrast on the band fixture; a zero-budget
+   run is byte-identical to today's picture at the same sample count; a budget run ends cleanly
+   at its limit with samples taken reported and can be cancelled; the budget field clamps and
+   refuses out-of-range numbers like the samples field; labels come from crates/text, no extra
+   prose is added and both ui-design audits are in plan/notes/Y21.md; cargo xtask ci is green.
+  `files: crates/final/src,app/src/cli/render.rs,app/src/cli.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs,plan/notes`
+- `[ ]` **Y22** A render ends in a filmic curve, a soft glare and a lens look instead of the flat tone map
+  Why: The owner's reference (rendner_diff.jpg, 2026-12-18) shows that much of the perceived
+   photo quality is warmth, contrast, soft highlight glare and lens character, not only noise:
+   the current picture ends in one flat filmic curve and an exposure stop, with no bloom, no
+   white balance and no contrast or saturation trim, and the retained linear snapshot already
+   exists in the render place so a look can re-tone the kept image without tracing again (Y12).
+   Filmic grading, glare and lens effects are cheap post-processing on linear radiance and give
+   the largest visible jump per line of code toward the requested super picture.
+  Shape: Add a look stage on linear radiance after the tracer and before the PNG: reach-based
+   bloom/glare from bright pixels (threshold, radius, strength), a choice between today's curve
+   and a filmic/AgX-like curve, white balance (temperature/tint), a contrast and saturation
+   trim, and optional vignette and subtle chromatic aberration off by default; everything
+   applies to the retained linear snapshot so dragging a look control re-tones the kept picture
+   while no sample is traced again (Y12) and the saved PNG is written from the same look.
+   Controls go in the Render place's rail as one Look section, using the page's existing
+   slider/selector atoms, labels from crates/text, bounds in the page, no added explanatory
+   prose, the same numbers reachable from the CLI render flags; record the matching ADR
+   (curves, bloom parameters and their bounds) and the pre-flight and post-flight ui-design
+   audits in plan/notes/Y22.md; add or update the inventory row through the place-capability
+   skill where a place or capability row changes; a frame test drives the look controls.
+  Done: Tests prove: a look change re-tones the kept picture and traces no sample; the defaults
+   reproduce today's picture byte for byte; bloom does not lift blacks; curve, warmth, trim,
+   bloom and lens numbers are bounded and out-of-range values are refused by name; the
+   displayed snapshot and saved PNG agree at the same settings; labels come from crates/text
+   with no extra prose and both ui-design audits are in plan/notes/Y22.md; cargo xtask ci is
+   green.
+  `files: crates/final/src,crates/final/src/image.rs,crates/final/src/job.rs,app/src/cli/render.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs,docs/decisions,plan/notes`
+- `[ ]` **Y23** The Denoise switch and its strength re-filter the kept picture after a render, without tracing it again
+  Why: The owner asked on 2026-12-18 that the Denoise tick visibly turns the noise on and off
+   after a finished render, without another run, and that the denoiser carry a strength number
+   like Maxwell Render's. Today the tick is read only when a run starts
+   (app/src/render_place.rs passes without_denoise to the worker), so ticking it after a render
+   changes nothing, and the wavelet filter's own blend is fixed by TARGET_RELATIVE_ERROR in
+   crates/final/src/denoise.rs with no user number. The tracer already makes both pictures from
+   one accumulation (Accumulation keeps denoised and raw sums; job::run throws one away) and
+   the place already re-tones a kept linear snapshot on exposure without tracing again (Y6,
+   Y12), so the live switch and the strength are a small step on existing machinery.
+  Shape: In crates/final, job::run hands back both linear pictures of one accumulation (the
+   filtered picture and the samples as they averaged) and the blend gains a strength s in 0..=1
+   (raw + (denoised - raw) * s: 0 is the samples as they are, 1 is today's filtered picture),
+   carried by validated Settings::with_denoise_strength (finite, 0..=1, named refusal) and
+   reachable from the CLI as --denoise-strength in percent (default 100) beside --no-denoise.
+   The shell keeps both full-resolution pictures of a finished run; ticking Denoise or changing
+   its strength rebuilds the shown snapshot and the next Save from the kept pair with the
+   current exposure and traces no sample, the way the exposure re-tone works. In the Render
+   place's light card the strength is one Scrub row with % outside, range 0..=100, live commit,
+   disabled with a reason while Denoise is off, the same rows and order in both checkbox
+   states; labels and the disabled reason are messages in crates/text in both languages with no
+   added prose; pre-flight and post-flight ui-design audits go in plan/notes/Y23.md and the
+   Render place row of .pi/skills/ui-design/references/surfaces.md is updated; a frame test
+   toggles the tick and drives the strength. Defaults (on, 100%) keep today's picture byte for
+   byte; the scene document and file format do not change.
+  Done: Tests prove: after a finished run the Denoise tick and the strength change the shown
+   picture and the saved PNG with no new run and no new sample; off is the raw samples, on at
+   100% is the filtered picture, and 0%, 100% and a midpoint blend exactly; a hostile strength
+   is a named refusal, the field clamps 0..=100 and shows the disabled reason while Denoise is
+   off; labels come from crates/text, no prose is added, both ui-design audits are in
+   plan/notes/Y23.md and surfaces.md is updated; a default run writes the byte-identical
+   picture of today; cargo xtask ci is green.
+  `files: crates/final/src,crates/final/src/job.rs,crates/final/src/gpu/mod.rs,app/src/render_place.rs,app/src/cli/render.rs,crates/ui/src/render_page.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,plan/notes`
+
+## Done
+
+- `[x]` **J34** Agent can create and edit render materials through commands, CLI/MCP and a skill
   Why: The owner requires the assistant to be able to do everything a person can with render
    materials: work with them and create them, with skills and commands for MCP. Today `z3l
    materials` has headless set/preview only; MCP exposes the command registry and query tools
@@ -114,9 +260,7 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    CLI produce identical results and backups; no direct library file mutation; every human
    material act is reachable by the assistant; skill files pass cargo xtask skills; cargo xtask
    ci is green.
-  `files: .pi/skills/material-authoring/SKILL.md,crates/mcp/src/tools.rs,crates/mcp/src/server.rs,app/src/cli/material.rs,crates/materials/src,app/src/main.rs`
-
-## Done
+  `files: .pi/skills/material-authoring/SKILL.md,crates/mcp/src/tools.rs,crates/mcp/src/server.rs,app/src/cli/material.rs,crates/materials/src,app/src/main.rs` — `d1d10f4`
 
 - `[x]` **U201** Material inspector: type-aware fields for Surface and Light with emboss card
   Why: After the asset types (U200/U201), renderer Light controls (Y18) and emboss generator

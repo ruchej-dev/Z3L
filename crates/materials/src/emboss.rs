@@ -29,6 +29,8 @@
 //! [`MaterialError`] naming the field — a hostile record is a sentence, never a generation that
 //! eats the frame. Generation itself cannot fail: every output is finite and clamped where written.
 
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use units::{Degrees, Length};
 
 use crate::material::MaterialError;
@@ -62,7 +64,8 @@ pub const MAX_LINES: u32 = 512;
 /// The codes and classes are the public structure descriptions a workshop reads; the pattern
 /// numbers are calibrated initially against the owner's reference images and finished together
 /// (`docs/design/emboss.md`). No supplier image, map or interface text is copied.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
 pub enum EmbossPreset {
     /// PerfectSense Gloss: a mirror-smooth face, fine lacquer peel only.
     Pg,
@@ -404,7 +407,8 @@ impl EmbossPreset {
 
 /// One knot in a wood-figure pattern: where it sits on the tile, its dent and how far it bends the
 /// grain around itself.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct EmbossKnot {
     /// Position across the tile, `0..=1`.
     pub u: f32,
@@ -453,7 +457,8 @@ impl EmbossKnot {
 /// A built-in preset carries its own row of these; a custom record carries the row a workshop
 /// edited. Lengths are physical millimetres on the 240 mm reference tile — the record's `scale`
 /// stretches the whole pattern to the tile it maps onto. Weights are unitless.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
 pub struct EmbossSettings {
     /// Fine isotropic grain weight (0 = none).
     pub micro: f32,
@@ -511,6 +516,12 @@ pub struct EmbossSettings {
     pub knots: Vec<EmbossKnot>,
     /// The roughness noise weight the map carries across the tile, `0..=1`.
     pub rough_micro: f32,
+}
+
+impl Default for EmbossSettings {
+    fn default() -> Self {
+        Self::FLAT
+    }
 }
 
 impl EmbossSettings {

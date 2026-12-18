@@ -14,7 +14,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use materials::{Catalog, Library, Store};
+use materials::{Catalog, Library, MaterialRequest, Store, Workshop};
 
 use super::{CliError, MaterialPreviewArgs, MaterialSetArgs};
 
@@ -32,76 +32,44 @@ pub fn set(args: &MaterialSetArgs) -> Result<String, CliError> {
 
 /// The same edit over an explicit workshop folder, so a test hands in its own scratch store (U194).
 pub(crate) fn set_with(store: Option<&Store>, args: &MaterialSetArgs) -> Result<String, CliError> {
-    let store = store.ok_or_else(|| {
-        CliError::Material("this build has no workshop folder, so the material library cannot be edited".to_owned())
-    })?;
-    let catalog = Catalog::open(Some(store)).map_err(|error| CliError::Material(error.to_string()))?;
     let id = materials::MaterialId::new(args.id)
         .ok_or_else(|| CliError::Material("material 0 names no material; nothing was written".to_owned()))?;
-    let Some(record) = catalog.get(id) else {
-        return Err(CliError::Material(format!(
-            "{id} is not in the workshop library {}; nothing was written",
-            store.library_path().display()
-        )));
-    };
-    match catalog.source_of(id).map(materials::LibraryInfo::kind) {
-        Some(materials::LibraryKind::Workspace | materials::LibraryKind::Standard) => {}
-        Some(materials::LibraryKind::External { path }) => {
-            let file = Store::at(path).library_path();
-            return Err(CliError::Material(format!(
-                "{id} (`{}`) belongs to the external library {}, which is read-only; nothing was written",
-                record.name(),
-                file.display()
-            )));
-        }
-        Some(materials::LibraryKind::Scene) | None => {
-            return Err(CliError::Material(format!(
-                "{id} is not in the workshop library {}; nothing was written",
-                store.library_path().display()
-            )));
-        }
-    }
-    let edited = args
-        .edit
-        .apply(record)
-        .map_err(|error| CliError::Material(format!("{id} (`{}`): {error}; nothing was written", record.name())))?;
-    let workspace = catalog.workspace_library().ok_or_else(|| {
-        CliError::Material(format!("{} holds no workshop library; nothing was written", store.library_path().display()))
+    let workshop = Workshop::new(store.cloned());
+    let outcome = workshop
+        .execute(&MaterialRequest::Edit { id: args.id, edit: args.edit.clone(), dry_run: args.dry_run })
+        .map_err(|error| CliError::Material(error.to_string()))?;
+    let record = outcome.material.as_ref().ok_or_else(|| {
+        CliError::Material(format!("{id} was written but is not in the workshop library; nothing can be read back"))
     })?;
-    let library = workspace.with_record(edited).map_err(|error| {
-        CliError::Material(format!("{}: {error}; nothing was written", store.library_path().display()))
-    })?;
+    let record_json = materials::record_to_value(record).map_err(|error| CliError::Material(error.to_string()))?;
+    let json = serde_json::to_string(&record_json).map_err(|error| CliError::Material(error.to_string()))?;
     let channels = args.edit.channels().join(", ");
     if args.dry_run {
-        let record = library
-            .get(id)
-            .map(materials::record_to_value)
-            .transpose()
-            .map_err(|error| CliError::Material(error.to_string()))?;
-        let json = record
-            .map(|value| serde_json::to_string(&value).map_err(|error| CliError::Material(error.to_string())))
-            .transpose()?
-            .unwrap_or_else(|| "null".to_owned());
         return Ok(format!(
             "dry run: {id} in {} would change {channels}; nothing was written\n{json}",
-            store.library_path().display()
+            store.map(|store| store.library_path().display().to_string()).unwrap_or_default()
         ));
     }
-    let edited_file = store.write_keeping_backup(&library).map_err(|error| CliError::Material(error.to_string()))?;
-    // The readback comes from the file on disk, so it proves what a later run will read.
-    let written = store.read().map_err(|error| CliError::Material(error.to_string()))?;
-    let Some(written_record) = written.get(id) else {
-        return Err(CliError::Material(format!("{id} was written but is not in {}", edited_file.library.display())));
-    };
-    let json = materials::record_to_value(written_record).map_err(|error| CliError::Material(error.to_string()))?;
-    let json = serde_json::to_string(&json).map_err(|error| CliError::Material(error.to_string()))?;
-    let mut lines =
-        vec![format!("{id} `{}` in {}: changed {channels}", written_record.name(), edited_file.library.display())];
-    if let Some(backup) = &edited_file.backup {
+    let library = outcome.body.get("library").and_then(|value| value.as_str()).map(str::to_owned).unwrap_or_default();
+    let mut lines = vec![format!("{id} `{}` in {library}: changed {channels}", record.name())];
+    if let Some(backup) = &outcome.backup {
         lines.push(format!("backup: {}", backup.display()));
     }
     lines.push(json);
     Ok(lines.join("\n"))
+}
+
+/// Performs one shared material-operation request and prints the same JSON report the MCP tool
+/// answers with (J34).
+pub fn operate(request: &MaterialRequest) -> Result<String, CliError> {
+    let store = if cfg!(test) { None } else { crate::settings_store::SettingsStore::for_workspace().materials() };
+    operate_with(store, request)
+}
+
+/// The same operation over an explicit workshop folder, so a test drives the CLI's own path.
+pub(crate) fn operate_with(store: Option<Store>, request: &MaterialRequest) -> Result<String, CliError> {
+    let outcome = Workshop::new(store).execute(request).map_err(|error| CliError::Material(error.to_string()))?;
+    serde_json::to_string_pretty(&outcome.body).map_err(|error| CliError::Material(error.to_string()))
 }
 
 /// Traces one material record of the library to a PNG, without opening a window (U194).
@@ -348,5 +316,175 @@ mod tests {
         let error = preview_with(Some(&store), &args).expect_err("no record 42").to_string();
         assert!(error.contains("material 42") && error.contains("not in"), "{error}");
         assert!(!out.exists(), "nothing is written for a refused id");
+    }
+
+    #[test]
+    fn the_new_material_subcommands_parse_into_shared_requests() {
+        let parse = |line: &[&str]| {
+            super::super::parse(&line.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>())
+                .expect("the line parses")
+        };
+        let created = parse(&[
+            "materials",
+            "create",
+            "--kind",
+            "light",
+            "--name",
+            "Lamp",
+            "--id",
+            "9",
+            "--dry-run",
+            "--light-temperature",
+            "3000",
+            "--light-intensity",
+            "6",
+            "--light-two-sided",
+            "true",
+        ]);
+        let super::super::Command::MaterialOp(materials::MaterialRequest::Create { id, kind, dry_run, edit, .. }) =
+            created
+        else {
+            panic!("create parses into a MaterialOp");
+        };
+        assert_eq!(id, Some(9));
+        assert_eq!(kind, materials::MaterialKind::Light);
+        assert!(dry_run);
+        let light = edit.light.expect("the light block parses");
+        assert_eq!(light.temperature, Some(3000.0));
+        assert_eq!(light.intensity, Some(6.0));
+        assert_eq!(light.two_sided, Some(true));
+
+        let edited = parse(&[
+            "materials",
+            "edit",
+            "4",
+            "--roughness",
+            "0.4",
+            "--decor-picture",
+            "textures/oak.png",
+            "--decor-angle",
+            "90",
+            "--emboss",
+            "st10",
+            "--emboss-scale-mm",
+            "300",
+            "--light-near-start-mm",
+            "20",
+            "--light-near-end-mm",
+            "200",
+        ]);
+        let super::super::Command::MaterialSet(set) = edited else { panic!("edit parses as a set") };
+        assert_eq!(set.id, 4);
+        let decor = set.edit.decor.expect("decor block");
+        assert_eq!(decor.picture.as_deref(), Some("textures/oak.png"));
+        assert_eq!(
+            decor.direction.map(materials::DecorDirection::degrees),
+            Some(units::Degrees::from_millidegrees(90_000))
+        );
+        let emboss = set.edit.emboss.expect("emboss block");
+        assert_eq!(emboss.preset, Some(materials::EmbossPreset::St10));
+        assert_eq!(emboss.scale, Some(units::Length::from_millimetres(300).expect("a length")));
+
+        let op = parse(&["materials", "texture", "import", "scan.png", "--as", "wood/oak.png", "--dry-run"]);
+        assert!(matches!(
+            op,
+            super::super::Command::MaterialOp(materials::MaterialRequest::TextureImport { dry_run: true, .. })
+        ));
+        let op = parse(&["materials", "package", "export", "look.zip"]);
+        assert!(matches!(op, super::super::Command::MaterialOp(materials::MaterialRequest::ArchiveExport { .. })));
+        let op = parse(&["materials", "library", "connect", "/tmp/shared", "--name", "Shop"]);
+        assert!(matches!(op, super::super::Command::MaterialOp(materials::MaterialRequest::LibraryConnect { .. })));
+    }
+
+    #[test]
+    fn cli_and_mcp_produce_the_same_answer_and_backup() {
+        let store = workspace("cli-materials-mcp-parity");
+        let initial = std::fs::read(store.library_path()).expect("the initial library");
+        let request = materials::MaterialRequest::Edit {
+            id: 1,
+            edit: MaterialEdit {
+                roughness: Some(0.35),
+                decor: Some(materials::DecorEdit {
+                    picture: Some("textures/oak.png".to_owned()),
+                    width: Some(units::Length::from_millimetres(900).expect("a length")),
+                    fibre: Some(materials::FibreAxis::Height),
+                    ..Default::default()
+                }),
+                emboss: Some(materials::EmbossEdit {
+                    preset: Some(materials::EmbossPreset::St28),
+                    ..Default::default()
+                }),
+                ..MaterialEdit::default()
+            },
+            dry_run: false,
+        };
+        let cli = operate_with(Some(store.clone()), &request).expect("the CLI performs the edit");
+        let cli_library = std::fs::read(store.library_path()).expect("the edited library");
+        let cli_backup = std::fs::read(store.root().join("library.json.bak")).expect("the backup");
+        assert_eq!(cli_backup, initial, "the old bytes are kept");
+
+        std::fs::remove_file(store.root().join("library.json.bak")).expect("remove the backup");
+        std::fs::write(store.library_path(), &initial).expect("restore the initial library");
+        let session = crate::scene_build::empty_session().expect("an empty session");
+        let server = mcp::CommandServer::new(std::sync::Arc::new(std::sync::Mutex::new(session)), None, None)
+            .with_workshop(materials::Workshop::new(Some(store.clone())));
+        let answer = server.materials(&request);
+        assert!(!answer.failed(), "the MCP tool performs the edit: {:?}", answer.body());
+        let mcp = serde_json::to_string_pretty(answer.body()).expect("the MCP answer prints as JSON");
+        assert_eq!(cli, mcp, "CLI and MCP answer one body");
+        assert_eq!(std::fs::read(store.library_path()).expect("the edited library"), cli_library);
+        assert_eq!(std::fs::read(store.root().join("library.json.bak")).expect("the backup"), cli_backup);
+        let record = store.read().expect("the library reads").get(id(1)).cloned().expect("the record");
+        assert_eq!(
+            record.base().and_then(materials::Base::decor).map(materials::Decor::width),
+            Some(units::Length::from_millimetres(900).expect("a length"))
+        );
+        assert_eq!(record.emboss().and_then(|emboss| emboss.kind().preset()), Some(materials::EmbossPreset::St28));
+
+        // A dry run from either door validates the same request and writes nothing.
+        let dry = materials::MaterialRequest::Create {
+            id: Some(2),
+            name: "Pine".to_owned(),
+            kind: materials::MaterialKind::Surface,
+            group: None,
+            edit: MaterialEdit { roughness: Some(0.7), ..MaterialEdit::default() },
+            dry_run: true,
+        };
+        let cli_dry = operate_with(Some(store.clone()), &dry).expect("dry run");
+        let answer = server.materials(&dry);
+        assert!(!answer.failed());
+        assert_eq!(cli_dry, serde_json::to_string_pretty(answer.body()).expect("json"));
+        assert!(cli_dry.contains("nothing_written"));
+        assert!(store.read().expect("library").get(id(2)).is_none());
+    }
+
+    #[test]
+    fn the_mcp_material_tool_refuses_an_unknown_action_and_offers_a_preview_no_device_sentence() {
+        let store = workspace("cli-materials-mcp-refusals");
+        let session = crate::scene_build::empty_session().expect("an empty session");
+        let server = mcp::CommandServer::new(std::sync::Arc::new(std::sync::Mutex::new(session)), None, None)
+            .with_workshop(materials::Workshop::new(Some(store)));
+        let tools = mcp::tools::headless_definitions();
+        assert!(tools.iter().any(|tool| tool.name == mcp::TOOL_MATERIALS));
+        let bad = materials::MaterialRequest::Edit {
+            id: 1,
+            edit: MaterialEdit { roughness: Some(1.5), ..MaterialEdit::default() },
+            dry_run: false,
+        };
+        let refusal = server.materials(&bad);
+        assert!(refusal.failed());
+        assert!(
+            refusal.body()["error"].as_str().is_some_and(|sentence| sentence.contains("base roughness")),
+            "{:?}",
+            refusal.body()
+        );
+        let preview = server.materials(&materials::MaterialRequest::Preview {
+            id: 1,
+            width: Some(120),
+            height: Some(90),
+            samples: Some(2),
+        });
+        assert!(preview.failed(), "a server with no device refuses the preview with a sentence");
+        assert!(preview.body()["error"].as_str().is_some_and(|sentence| sentence.contains("no device")));
     }
 }

@@ -93,6 +93,32 @@ usage: z3l                 open the editor
                     [--colour r,g,b] [--metallic <f>] [--ior <f>] [--specular <f>] [--bump <f>]
                     [--coat-ior <f>] [--coat-tint r,g,b] [--name <text>] [--dry-run]
        z3l materials preview <id> --out <path> [--size <w>x<h>] [--samples <n>]
+       z3l materials list [--library <origin>] [--name <text>] [--group <text>] [--id <n>]
+       z3l materials libraries
+       z3l materials textures [--library <origin>] [--name <text>]
+       z3l materials read <id>
+       z3l materials create --kind surface|light --name <text> [--id <n>] [--group <text>] [channels] [--dry-run]
+       z3l materials edit <id> [channels] [--dry-run]
+       z3l materials rename <id> <name> [--dry-run]
+       z3l materials duplicate <id> [--new-id <n>] [--name <text>] [--dry-run]
+       z3l materials delete <id> [--dry-run]
+       z3l materials override <id> [--dry-run]
+       z3l materials reset <id> [--dry-run]
+       z3l materials folder create <path> [--dry-run]
+       z3l materials folder rename <from> <to> [--dry-run]
+       z3l materials texture import <file> [--as <path>] [--dry-run]
+       z3l materials texture replace <path> <file> [--dry-run]
+       z3l materials texture rename <path> <new-name|folder/name.png> [--dry-run]
+       z3l materials texture duplicate <path> [--dry-run]
+       z3l materials texture delete <path> [--dry-run]
+       z3l materials library connect <folder> [--name <text>] [--dry-run]
+       z3l materials library disconnect <path|name> [--dry-run]
+       z3l materials library rename <path|name> <name> [--dry-run]
+       z3l materials package save <folder> [--dry-run]
+       z3l materials package export <archive.zip> [--dry-run]
+       z3l materials package import <archive.zip> [--name <text>] [--dry-run]
+       z3l materials package connect <folder> [--name <text>] [--dry-run]
+       z3l materials upgrade [--dry-run]
 
 export writes an order package from a saved scene without opening a window:
   --out <path>       the package directory for `bundle`, the package file for `single`
@@ -281,6 +307,64 @@ materials preview traces one record to a PNG with the material window's own prev
   --samples <n>      the samples per pixel; 12 by default
   The record may come from any library the workspace reads: standard, workspace, external or the
   scene's own overrides (U194).
+
+materials create, edit, rename, duplicate, delete, override, reset, folder, texture, library,
+package and upgrade perform the same operations the material window and the MCP `materials` tool
+perform (J34), through one shared layer: every write validates the whole library before touching a
+file, keeps the replaced file byte for byte as a backup, logs the write and prints the same JSON
+report the MCP tool answers with. Every mutating command takes `--dry-run` and writes nothing.
+The channel flags of `create` and `edit` are:
+  --name <text>      a new name
+  --group <text>     the folder path; an empty string clears it
+  --colour r,g,b     the base's linear RGB albedo, 0 to 1 per channel
+  --roughness <f>    the base's microfacet roughness, 0 to 1
+  --metallic <f>     the base's metallic level, 0 to 1
+  --ior <f>          the base's index of refraction, 1 to 4
+  --transmission <f> the base's transmission share, 0 to 1
+  --absorption r,g,b the base's absorption per millimetre, linear RGB
+  --specular <f>     the base's dielectric specular level, 0 to 1
+  --emission r,g,b   the base's emission colour (for a Light: its emission colour)
+  --emission-strength <f> the base's emission multiplier (for a Light: its intensity), 0 to 1000
+  --sheen <f>        the base's sheen weight, 0 to 1
+  --sheen-roughness <f> the base's sheen roughness, 0 to 1
+  --sheen-tint r,g,b the base's sheen tint, linear RGB
+  --bump <f>         the base's bump strength, 0 to 1
+  --coat <f>         the coat's weight, 0 to 1; a record without a coat gains one
+  --finish <f>       the coat's gloss percent, 0 to 100; a record without a coat gains one
+  --coat-ior <f>     the coat's own index of refraction, 1 to 4
+  --coat-tint r,g,b  the coat's linear RGB tint
+  --clear-coat       remove the coat
+  --fibre-axis width|height  (alias --decor-fibre) which axis of the decor picture the grain runs along
+  --decor-picture <path>  set the decor picture (`textures/...`)
+  --decor-width-mm <f> -decor-height-mm <f>  one tile's width and height in millimetres
+  --decor-offset-mm x,y  shift the picture along the surface in millimetres
+  --decor-angle <deg>    the continuous grain direction in degrees, 0 to under 360
+  --decor-projection planar|box
+  --clear-decor      remove the decor
+  --normal-picture <path> -normal-strength <f>  set the tangent-space normal map and its strength
+  --clear-normal     remove the normal map
+  --roughness-noise-pattern fine|brushed|grain|pores|cloud
+  --roughness-noise-strength <f> -roughness-noise-scale-mm <f>
+  --clear-roughness-noise  remove the procedural roughness noise
+  --emboss <preset>  set a built-in EGGER-like emboss preset (pg, hg, pm, sm, st2, st15, st9,
+                     st10, st12, st22, st28, st29, st38, st37, st33, st36)
+  --emboss-custom <json|file>  set a custom row of raw generator settings (JSON object or file path)
+  --emboss-copy-to-custom  turn an existing preset's own settings into a custom row
+  --emboss-scale-mm <f> -emboss-depth-mm <f> -emboss-grain-angle <deg> -emboss-seed <n>
+  --emboss-roughness <f> -emboss-contrast <f>
+  --clear-emboss     remove the emboss
+  --light-colour r,g,b  -light-temperature <K>  a Light's colour or blackbody temperature, one at a time
+  --light-intensity <f>  a Light's radiance multiplier, 0 to 1000
+  --light-mask <path>    a Light's emission mask picture
+  --light-spread <f>     a Light's directionality, 0 to 1
+  --light-near-start-mm <f> -light-near-end-mm <f>  a Light's near fade in millimetres
+  --light-two-sided true|false  whether a Light emits from both faces
+A standard record is edited by saving a workspace override under its id; `materials override`
+copies a standard record into the workspace explicitly and `materials reset` removes that override.
+An external library is read-only. `materials texture` operates on the workspace `textures/` folder
+(import, replace, rename, duplicate, delete, list); `materials library` manages external
+connections; `materials package` saves a folder package, exports an archive, imports/connects one;
+`materials upgrade` rewrites an older workshop library schema keeping the old bytes as a backup.
 ";
 
 /// What one run of the program does.
@@ -352,6 +436,9 @@ pub enum Command {
     MaterialSet(MaterialSetArgs),
     /// Trace one render material record to a PNG, with no window (U194).
     MaterialPreview(MaterialPreviewArgs),
+    /// One shared material-library operation (J34), performed by the same layer the window and
+    /// the MCP tool use.
+    MaterialOp(materials::MaterialRequest),
     /// Run the inspector's rules over a saved scene and print what they prove.
     Inspect(InspectArgs),
 }
@@ -1020,11 +1107,301 @@ fn value<'a>(words: &mut std::slice::Iter<'a, String>, flag: &str) -> Result<&'a
     words.next().map(String::as_str).ok_or_else(|| CliError::Usage(format!("`{flag}` needs a value")))
 }
 
-/// Reads the words after `materials`: `set` and `preview` first, otherwise the list and upgrade flags.
+/// One argument list the new material subcommands advance through.
+struct Words<'a> {
+    items: &'a [String],
+    at: usize,
+}
+
+impl<'a> Words<'a> {
+    fn new(items: &'a [String]) -> Self {
+        Self { items, at: 0 }
+    }
+
+    fn peek(&self) -> Option<&'a str> {
+        self.items.get(self.at).map(String::as_str)
+    }
+
+    fn next(&mut self) -> Option<&'a str> {
+        let word = self.peek()?;
+        self.at = self.at.saturating_add(1);
+        Some(word)
+    }
+
+    fn value(&mut self, flag: &str) -> Result<&'a str, CliError> {
+        self.next().ok_or_else(|| CliError::Usage(format!("`{flag}` needs a value")))
+    }
+
+    fn positional(&mut self, command: &str, what: &str) -> Result<&'a str, CliError> {
+        match self.next() {
+            Some(word) if !word.starts_with('-') => Ok(word),
+            _ => Err(CliError::Usage(format!("`{command}` needs {what}"))),
+        }
+    }
+}
+
+fn parse_material_id(text: &str, command: &str) -> Result<u32, CliError> {
+    text.parse::<u32>()
+        .map_err(|_| CliError::Usage(format!("`{command}` takes a whole material id, and `{text}` is not one")))
+}
+
+fn parse_millimetres(text: &str, flag: &str) -> Result<units::Length, CliError> {
+    let value = text
+        .parse::<f64>()
+        .map_err(|_| CliError::Usage(format!("`{flag}` takes a number of millimetres, and `{text}` is not one")))?;
+    if !value.is_finite() || value.abs() > 1_000_000_000.0 {
+        return Err(CliError::Usage(format!("`{flag}` takes a finite millimetre length")));
+    }
+    Ok(units::Length::from_micrometres((value * 1_000.0).round() as i64))
+}
+
+fn parse_degrees(text: &str, flag: &str) -> Result<units::Degrees, CliError> {
+    let value = text
+        .parse::<f64>()
+        .map_err(|_| CliError::Usage(format!("`{flag}` takes a number of degrees, and `{text}` is not one")))?;
+    if !value.is_finite() || value.abs() > 1_000_000.0 {
+        return Err(CliError::Usage(format!("`{flag}` takes a finite degree angle")));
+    }
+    Ok(units::Degrees::from_millidegrees((value * 1_000.0).round() as i64))
+}
+
+fn parse_fibre(text: &str) -> Result<materials::FibreAxis, CliError> {
+    if text.eq_ignore_ascii_case("width") {
+        Ok(materials::FibreAxis::Width)
+    } else if text.eq_ignore_ascii_case("height") {
+        Ok(materials::FibreAxis::Height)
+    } else {
+        Err(CliError::Usage(format!("`{text}` is not a fibre axis; name `width` or `height`")))
+    }
+}
+
+fn parse_bool(text: &str, flag: &str) -> Result<bool, CliError> {
+    match text.to_ascii_lowercase().as_str() {
+        "true" | "yes" | "on" | "1" => Ok(true),
+        "false" | "no" | "off" | "0" => Ok(false),
+        _ => Err(CliError::Usage(format!("`{flag}` takes true or false, and `{text}` is not one"))),
+    }
+}
+
+fn parse_preset(text: &str) -> Result<materials::EmbossPreset, CliError> {
+    materials::EmbossPreset::from_code(text).ok_or_else(|| {
+        CliError::Usage(format!(
+            "`{text}` is not an emboss preset code; the built-in codes are pg, hg, pm, sm, st2, st15, st9, st10, st12, st22, st28, st29, st38, st37, st33 and st36"
+        ))
+    })
+}
+
+fn parse_emboss_settings(text: &str) -> Result<materials::EmbossSettings, CliError> {
+    let trimmed = text.trim();
+    let body = if trimmed.starts_with('{') {
+        trimmed.to_owned()
+    } else {
+        std::fs::read_to_string(trimmed)
+            .map_err(|error| CliError::Usage(format!("`--emboss-custom` cannot read `{trimmed}`: {error}")))?
+    };
+    serde_json::from_str(&body)
+        .map_err(|error| CliError::Usage(format!("`--emboss-custom` is not an emboss settings JSON row: {error}")))
+}
+
+fn parse_pattern(text: &str) -> Result<materials::RoughnessPattern, CliError> {
+    match text.to_ascii_lowercase().as_str() {
+        "fine" => Ok(materials::RoughnessPattern::Fine),
+        "brushed" => Ok(materials::RoughnessPattern::Brushed),
+        "grain" => Ok(materials::RoughnessPattern::Grain),
+        "pores" => Ok(materials::RoughnessPattern::Pores),
+        "cloud" => Ok(materials::RoughnessPattern::Cloud),
+        _ => Err(CliError::Usage(format!(
+            "`{text}` is not a roughness noise pattern; name fine, brushed, grain, pores or cloud"
+        ))),
+    }
+}
+
+/// Parses one channel flag of a material edit; `Ok(false)` means the word is not an edit flag.
+fn edit_flag(word: &str, words: &mut Words<'_>, edit: &mut materials::MaterialEdit) -> Result<bool, CliError> {
+    match word {
+        "--name" => edit.name = Some(words.value("--name")?.to_owned()),
+        "--group" => edit.group = Some(words.value("--group")?.to_owned()),
+        "--colour" => edit.colour = Some(set_colour(words, "--colour")?),
+        "--roughness" => edit.roughness = Some(set_number(words, "--roughness")?),
+        "--metallic" => edit.metallic = Some(set_number(words, "--metallic")?),
+        "--ior" => edit.ior = Some(set_number(words, "--ior")?),
+        "--transmission" => edit.transmission = Some(set_number(words, "--transmission")?),
+        "--absorption" => edit.absorption = Some(set_colour(words, "--absorption")?),
+        "--specular" => edit.specular = Some(set_number(words, "--specular")?),
+        "--emission" => edit.emission = Some(set_colour(words, "--emission")?),
+        "--emission-strength" => edit.emission_strength = Some(set_number(words, "--emission-strength")?),
+        "--sheen" => edit.sheen = Some(set_number(words, "--sheen")?),
+        "--sheen-roughness" => edit.sheen_roughness = Some(set_number(words, "--sheen-roughness")?),
+        "--sheen-tint" => edit.sheen_tint = Some(set_colour(words, "--sheen-tint")?),
+        "--bump" => edit.bump = Some(set_number(words, "--bump")?),
+        "--coat" => edit.coat_weight = Some(set_number(words, "--coat")?),
+        "--finish" => edit.coat_gloss = Some(set_number(words, "--finish")?),
+        "--coat-ior" => edit.coat_ior = Some(set_number(words, "--coat-ior")?),
+        "--coat-tint" => edit.coat_tint = Some(set_colour(words, "--coat-tint")?),
+        "--clear-coat" => edit.clear_coat = true,
+        "--fibre-axis" | "--decor-fibre" => edit.fibre_axis = Some(parse_fibre(words.value(word)?)?),
+        "--decor-picture" => {
+            edit.decor.get_or_insert_with(Default::default).picture = Some(words.value("--decor-picture")?.to_owned());
+        }
+        "--decor-width-mm" => {
+            edit.decor.get_or_insert_with(Default::default).width =
+                Some(parse_millimetres(words.value("--decor-width-mm")?, "--decor-width-mm")?);
+        }
+        "--decor-height-mm" => {
+            edit.decor.get_or_insert_with(Default::default).height =
+                Some(parse_millimetres(words.value("--decor-height-mm")?, "--decor-height-mm")?);
+        }
+        "--decor-offset-mm" => {
+            let text = words.value("--decor-offset-mm")?;
+            let parts: Vec<&str> = text.split(',').map(str::trim).collect();
+            if parts.len() != 2 {
+                return Err(CliError::Usage(format!(
+                    "`--decor-offset-mm` takes two numbers x,y, and `{text}` is not two"
+                )));
+            }
+            let x = parse_millimetres(parts[0], "--decor-offset-mm")?;
+            let y = parse_millimetres(parts[1], "--decor-offset-mm")?;
+            edit.decor.get_or_insert_with(Default::default).offset = Some([x, y]);
+        }
+        "--decor-angle" => {
+            let degrees = parse_degrees(words.value("--decor-angle")?, "--decor-angle")?;
+            let direction = materials::DecorDirection::angle(degrees)
+                .map_err(|error| CliError::Usage(format!("`--decor-angle`: {error}")))?;
+            edit.decor.get_or_insert_with(Default::default).direction = Some(direction);
+        }
+        "--decor-projection" => {
+            let text = words.value("--decor-projection")?;
+            let projection = match text.to_ascii_lowercase().as_str() {
+                "planar" => materials::DecorProjection::Planar,
+                "box" => materials::DecorProjection::Box,
+                _ => {
+                    return Err(CliError::Usage(format!("`{text}` is not a decor projection; name `planar` or `box`")));
+                }
+            };
+            edit.decor.get_or_insert_with(Default::default).projection = Some(projection);
+        }
+        "--clear-decor" => edit.clear_decor = true,
+        "--normal-picture" => {
+            edit.normal.get_or_insert_with(Default::default).picture =
+                Some(words.value("--normal-picture")?.to_owned());
+        }
+        "--normal-strength" => {
+            edit.normal.get_or_insert_with(Default::default).strength = Some(set_number(words, "--normal-strength")?);
+        }
+        "--clear-normal" => edit.clear_normal = true,
+        "--roughness-noise-pattern" => {
+            let pattern = parse_pattern(words.value("--roughness-noise-pattern")?)?;
+            edit.roughness_noise.get_or_insert_with(Default::default).pattern = Some(pattern);
+        }
+        "--roughness-noise-strength" => {
+            edit.roughness_noise.get_or_insert_with(Default::default).strength =
+                Some(set_number(words, "--roughness-noise-strength")?);
+        }
+        "--roughness-noise-scale-mm" => {
+            edit.roughness_noise.get_or_insert_with(Default::default).scale =
+                Some(parse_millimetres(words.value("--roughness-noise-scale-mm")?, "--roughness-noise-scale-mm")?);
+        }
+        "--clear-roughness-noise" => edit.clear_roughness_noise = true,
+        "--emboss" => {
+            edit.emboss.get_or_insert_with(Default::default).preset = Some(parse_preset(words.value("--emboss")?)?);
+        }
+        "--emboss-custom" => {
+            edit.emboss.get_or_insert_with(Default::default).custom =
+                Some(parse_emboss_settings(words.value("--emboss-custom")?)?);
+        }
+        "--emboss-copy-to-custom" => edit.emboss.get_or_insert_with(Default::default).copy_to_custom = true,
+        "--emboss-scale-mm" => {
+            edit.emboss.get_or_insert_with(Default::default).scale =
+                Some(parse_millimetres(words.value("--emboss-scale-mm")?, "--emboss-scale-mm")?);
+        }
+        "--emboss-depth-mm" => {
+            edit.emboss.get_or_insert_with(Default::default).depth =
+                Some(parse_millimetres(words.value("--emboss-depth-mm")?, "--emboss-depth-mm")?);
+        }
+        "--emboss-grain-angle" => {
+            edit.emboss.get_or_insert_with(Default::default).grain_angle =
+                Some(parse_degrees(words.value("--emboss-grain-angle")?, "--emboss-grain-angle")?);
+        }
+        "--emboss-seed" => {
+            let text = words.value("--emboss-seed")?;
+            let seed = text.parse::<u32>().map_err(|_| {
+                CliError::Usage(format!("`--emboss-seed` takes a whole number, and `{text}` is not one"))
+            })?;
+            edit.emboss.get_or_insert_with(Default::default).seed = Some(seed);
+        }
+        "--emboss-roughness" => {
+            edit.emboss.get_or_insert_with(Default::default).roughness = Some(set_number(words, "--emboss-roughness")?);
+        }
+        "--emboss-contrast" => {
+            edit.emboss.get_or_insert_with(Default::default).contrast = Some(set_number(words, "--emboss-contrast")?);
+        }
+        "--clear-emboss" => edit.clear_emboss = true,
+        "--light-colour" => {
+            edit.light.get_or_insert_with(Default::default).colour = Some(set_colour(words, "--light-colour")?);
+        }
+        "--light-temperature" => {
+            edit.light.get_or_insert_with(Default::default).temperature =
+                Some(set_number(words, "--light-temperature")?);
+        }
+        "--light-intensity" => {
+            edit.light.get_or_insert_with(Default::default).intensity = Some(set_number(words, "--light-intensity")?);
+        }
+        "--light-mask" => {
+            edit.light.get_or_insert_with(Default::default).mask = Some(words.value("--light-mask")?.to_owned());
+        }
+        "--light-spread" => {
+            edit.light.get_or_insert_with(Default::default).spread = Some(set_number(words, "--light-spread")?);
+        }
+        "--light-near-start-mm" => {
+            let start = parse_millimetres(words.value("--light-near-start-mm")?, "--light-near-start-mm")?;
+            let light = edit.light.get_or_insert_with(Default::default);
+            let end = light.near_fade.map(|fade| fade[1]).unwrap_or(units::Length::ZERO);
+            light.near_fade = Some([start, end]);
+        }
+        "--light-near-end-mm" => {
+            let end = parse_millimetres(words.value("--light-near-end-mm")?, "--light-near-end-mm")?;
+            let light = edit.light.get_or_insert_with(Default::default);
+            let start = light.near_fade.map(|fade| fade[0]).unwrap_or(units::Length::ZERO);
+            light.near_fade = Some([start, end]);
+        }
+        "--light-two-sided" => {
+            edit.light.get_or_insert_with(Default::default).two_sided =
+                Some(parse_bool(words.value("--light-two-sided")?, "--light-two-sided")?);
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+fn parse_kind(text: &str) -> Result<materials::MaterialKind, CliError> {
+    match text.to_ascii_lowercase().as_str() {
+        "surface" => Ok(materials::MaterialKind::Surface),
+        "light" => Ok(materials::MaterialKind::Light),
+        _ => Err(CliError::Usage(format!("`{text}` is not an asset kind; name `surface` or `light`"))),
+    }
+}
+
+/// Reads the words after `materials`: the subcommands first, otherwise the list and upgrade flags.
 fn materials_args(args: &[String]) -> Result<Command, CliError> {
     match args.first().map(String::as_str) {
-        Some("set") => return materials_set_args(&args[1..]),
+        Some("set" | "edit") => return materials_set_args(&args[1..]),
         Some("preview") => return materials_preview_args(&args[1..]),
+        Some("create") => return materials_create_args(&args[1..]),
+        Some("rename") => return materials_rename_args(&args[1..]),
+        Some("duplicate") => return materials_duplicate_args(&args[1..]),
+        Some("delete") => return materials_delete_args(&args[1..]),
+        Some("override") => return materials_override_args(&args[1..]),
+        Some("reset") => return materials_reset_args(&args[1..]),
+        Some("list") => return materials_list_args(&args[1..]),
+        Some("libraries") => return materials_libraries_args(&args[1..]),
+        Some("textures") => return materials_textures_args(&args[1..]),
+        Some("read" | "show") => return materials_read_args(&args[1..]),
+        Some("folder" | "create-folder" | "rename-folder") => return materials_folder_args(args),
+        Some("texture") => return materials_texture_args(&args[1..]),
+        Some("library") => return materials_library_args(&args[1..]),
+        Some("package") => return materials_package_args(&args[1..]),
+        Some("archive") => return materials_archive_args(&args[1..]),
+        Some("upgrade") => return materials_upgrade_args(&args[1..]),
         _ => {}
     }
     let mut request = MaterialsArgs::default();
@@ -1067,14 +1444,14 @@ fn materials_args(args: &[String]) -> Result<Command, CliError> {
 }
 
 /// One float a `materials set` flag names.
-fn set_number(words: &mut std::slice::Iter<'_, String>, flag: &str) -> Result<f32, CliError> {
-    let text = value(words, flag)?;
+fn set_number(words: &mut Words<'_>, flag: &str) -> Result<f32, CliError> {
+    let text = words.value(flag)?;
     text.parse::<f32>().map_err(|_| CliError::Usage(format!("`{flag}` takes a number, and `{text}` is not one")))
 }
 
 /// Three comma-separated floats `r,g,b` one `materials set` flag names.
-fn set_colour(words: &mut std::slice::Iter<'_, String>, flag: &str) -> Result<[f32; 3], CliError> {
-    let text = value(words, flag)?;
+fn set_colour(words: &mut Words<'_>, flag: &str) -> Result<[f32; 3], CliError> {
+    let text = words.value(flag)?;
     let parts: Vec<&str> = text.split(',').map(str::trim).collect();
     let numbers: Vec<f32> = parts.iter().filter_map(|part| part.parse::<f32>().ok()).collect();
     if parts.len() != 3 || numbers.len() != 3 {
@@ -1085,11 +1462,11 @@ fn set_colour(words: &mut std::slice::Iter<'_, String>, flag: &str) -> Result<[f
 
 /// Reads the words after `materials set`: one id and the channels to change (U194).
 fn materials_set_args(args: &[String]) -> Result<Command, CliError> {
-    let mut words = args.iter();
+    let mut words = Words::new(args);
     let first = words.next().ok_or_else(|| {
         CliError::Usage("`materials set` needs a material id: `z3l materials set <id> --roughness 0.35`".to_owned())
     })?;
-    if matches!(first.as_str(), "-h" | "--help") {
+    if matches!(first, "-h" | "--help") {
         return Ok(Command::Help(USAGE));
     }
     let id = first
@@ -1098,34 +1475,15 @@ fn materials_set_args(args: &[String]) -> Result<Command, CliError> {
     let mut edit = materials::MaterialEdit::default();
     let mut dry_run = false;
     while let Some(word) = words.next() {
-        match word.as_str() {
+        match word {
             "-h" | "--help" => return Ok(Command::Help(USAGE)),
             "--dry-run" => dry_run = true,
-            "--name" => edit.name = Some(value(&mut words, "--name")?.to_owned()),
-            "--colour" => edit.colour = Some(set_colour(&mut words, "--colour")?),
-            "--roughness" => edit.roughness = Some(set_number(&mut words, "--roughness")?),
-            "--metallic" => edit.metallic = Some(set_number(&mut words, "--metallic")?),
-            "--ior" => edit.ior = Some(set_number(&mut words, "--ior")?),
-            "--specular" => edit.specular = Some(set_number(&mut words, "--specular")?),
-            "--bump" => edit.bump = Some(set_number(&mut words, "--bump")?),
-            "--coat" => edit.coat_weight = Some(set_number(&mut words, "--coat")?),
-            "--finish" => edit.coat_gloss = Some(set_number(&mut words, "--finish")?),
-            "--coat-ior" => edit.coat_ior = Some(set_number(&mut words, "--coat-ior")?),
-            "--coat-tint" => edit.coat_tint = Some(set_colour(&mut words, "--coat-tint")?),
-            "--fibre-axis" => {
-                let text = value(&mut words, "--fibre-axis")?;
-                edit.fibre_axis = Some(if text.eq_ignore_ascii_case("width") {
-                    materials::FibreAxis::Width
-                } else if text.eq_ignore_ascii_case("height") {
-                    materials::FibreAxis::Height
-                } else {
-                    return Err(CliError::Usage(format!("`{text}` is not a fibre axis; name `width` or `height`")));
-                });
-            }
             other => {
-                return Err(CliError::Usage(format!(
-                    "`{other}` is not an option of `materials set`; run `z3l --help`"
-                )));
+                if !edit_flag(other, &mut words, &mut edit)? {
+                    return Err(CliError::Usage(format!(
+                        "`{other}` is not an option of `materials set`; run `z3l --help`"
+                    )));
+                }
             }
         }
     }
@@ -1137,6 +1495,421 @@ fn materials_set_args(args: &[String]) -> Result<Command, CliError> {
         ));
     }
     Ok(Command::MaterialSet(MaterialSetArgs { id, edit, dry_run }))
+}
+
+/// Reads `materials create`: an explicit kind and name, an optional id and group, and channels.
+fn materials_create_args(args: &[String]) -> Result<Command, CliError> {
+    let mut words = Words::new(args);
+    let mut id = None;
+    let mut name = None;
+    let mut kind = None;
+    let mut group = None;
+    let mut edit = materials::MaterialEdit::default();
+    let mut dry_run = false;
+    // The two-word positional form (`materials create surface Oak`) is a convenience beside flags.
+    if let Some(first) = words.peek()
+        && !first.starts_with('-')
+        && matches!(first.to_ascii_lowercase().as_str(), "surface" | "light")
+    {
+        let value = words.next().unwrap_or_default();
+        kind = Some(parse_kind(value)?);
+        if let Some(second) = words.peek()
+            && !second.starts_with('-')
+        {
+            name = Some(words.next().unwrap_or_default().to_owned());
+        }
+    }
+    while let Some(word) = words.next() {
+        match word {
+            "-h" | "--help" => return Ok(Command::Help(USAGE)),
+            "--dry-run" => dry_run = true,
+            "--kind" => kind = Some(parse_kind(words.value("--kind")?)?),
+            "--name" => name = Some(words.value("--name")?.to_owned()),
+            "--id" => id = Some(parse_material_id(words.value("--id")?, "materials create")?),
+            "--group" => group = Some(words.value("--group")?.to_owned()),
+            other => {
+                if !edit_flag(other, &mut words, &mut edit)? {
+                    return Err(CliError::Usage(format!(
+                        "`{other}` is not an option of `materials create`; run `z3l --help`"
+                    )));
+                }
+            }
+        }
+    }
+    let kind = kind.ok_or_else(|| CliError::Usage("`materials create` needs `--kind surface|light`".to_owned()))?;
+    let name = name.ok_or_else(|| CliError::Usage("`materials create` needs `--name <text>`".to_owned()))?;
+    Ok(Command::MaterialOp(materials::MaterialRequest::Create { id, name, kind, group, edit, dry_run }))
+}
+
+fn materials_rename_args(args: &[String]) -> Result<Command, CliError> {
+    let mut words = Words::new(args);
+    let id = parse_material_id(words.positional("materials rename", "a material id")?, "materials rename")?;
+    let name = words.positional("materials rename", "a new name")?.to_owned();
+    let dry_run = parse_tail_flag(&mut words, "materials rename")?;
+    Ok(Command::MaterialOp(materials::MaterialRequest::Rename { id, name, dry_run }))
+}
+
+fn materials_duplicate_args(args: &[String]) -> Result<Command, CliError> {
+    let mut words = Words::new(args);
+    let id = parse_material_id(words.positional("materials duplicate", "a material id")?, "materials duplicate")?;
+    let mut new_id = None;
+    let mut name = None;
+    let mut dry_run = false;
+    while let Some(word) = words.next() {
+        match word {
+            "--dry-run" => dry_run = true,
+            "--new-id" | "--id" => new_id = Some(parse_material_id(words.value(word)?, "materials duplicate")?),
+            "--name" => name = Some(words.value("--name")?.to_owned()),
+            "-h" | "--help" => return Ok(Command::Help(USAGE)),
+            other => {
+                return Err(CliError::Usage(format!(
+                    "`{other}` is not an option of `materials duplicate`; run `z3l --help`"
+                )));
+            }
+        }
+    }
+    Ok(Command::MaterialOp(materials::MaterialRequest::Duplicate { id, new_id, name, dry_run }))
+}
+
+fn parse_tail_flag(words: &mut Words<'_>, command: &str) -> Result<bool, CliError> {
+    let mut dry_run = false;
+    while let Some(word) = words.next() {
+        match word {
+            "--dry-run" => dry_run = true,
+            other => {
+                return Err(CliError::Usage(format!("`{other}` is not an option of `{command}`; run `z3l --help`")));
+            }
+        }
+    }
+    Ok(dry_run)
+}
+
+fn materials_delete_args(args: &[String]) -> Result<Command, CliError> {
+    let mut words = Words::new(args);
+    let id = parse_material_id(words.positional("materials delete", "a material id")?, "materials delete")?;
+    let dry_run = parse_tail_flag(&mut words, "materials delete")?;
+    Ok(Command::MaterialOp(materials::MaterialRequest::Delete { id, dry_run }))
+}
+
+fn materials_override_args(args: &[String]) -> Result<Command, CliError> {
+    let mut words = Words::new(args);
+    let id = parse_material_id(words.positional("materials override", "a material id")?, "materials override")?;
+    let dry_run = parse_tail_flag(&mut words, "materials override")?;
+    Ok(Command::MaterialOp(materials::MaterialRequest::OverrideStandard { id, dry_run }))
+}
+
+fn materials_reset_args(args: &[String]) -> Result<Command, CliError> {
+    let mut words = Words::new(args);
+    let id = parse_material_id(words.positional("materials reset", "a material id")?, "materials reset")?;
+    let dry_run = parse_tail_flag(&mut words, "materials reset")?;
+    Ok(Command::MaterialOp(materials::MaterialRequest::ResetStandard { id, dry_run }))
+}
+
+fn materials_list_args(args: &[String]) -> Result<Command, CliError> {
+    let mut words = Words::new(args);
+    let mut library = None;
+    let mut name = None;
+    let mut group = None;
+    let mut id = None;
+    while let Some(word) = words.next() {
+        match word {
+            "--library" => library = Some(words.value("--library")?.to_owned()),
+            "--name" => name = Some(words.value("--name")?.to_owned()),
+            "--group" => group = Some(words.value("--group")?.to_owned()),
+            "--id" => id = Some(parse_material_id(words.value("--id")?, "materials list")?),
+            "-h" | "--help" => return Ok(Command::Help(USAGE)),
+            other => {
+                return Err(CliError::Usage(format!(
+                    "`{other}` is not an option of `materials list`; run `z3l --help`"
+                )));
+            }
+        }
+    }
+    Ok(Command::MaterialOp(materials::MaterialRequest::List { library, name, group, id }))
+}
+
+fn materials_libraries_args(args: &[String]) -> Result<Command, CliError> {
+    let mut words = Words::new(args);
+    if let Some(word) = words.next() {
+        return Err(CliError::Usage(format!("`materials libraries` takes no argument, not `{word}`")));
+    }
+    Ok(Command::MaterialOp(materials::MaterialRequest::Libraries))
+}
+
+fn materials_textures_args(args: &[String]) -> Result<Command, CliError> {
+    let mut words = Words::new(args);
+    let mut library = None;
+    let mut name = None;
+    while let Some(word) = words.next() {
+        match word {
+            "--library" => library = Some(words.value("--library")?.to_owned()),
+            "--name" => name = Some(words.value("--name")?.to_owned()),
+            "-h" | "--help" => return Ok(Command::Help(USAGE)),
+            other => {
+                return Err(CliError::Usage(format!(
+                    "`{other}` is not an option of `materials textures`; run `z3l --help`"
+                )));
+            }
+        }
+    }
+    Ok(Command::MaterialOp(materials::MaterialRequest::Textures { library, name }))
+}
+
+fn materials_read_args(args: &[String]) -> Result<Command, CliError> {
+    let mut words = Words::new(args);
+    let id = parse_material_id(words.positional("materials read", "a material id")?, "materials read")?;
+    if words.peek().is_some() {
+        return Err(CliError::Usage("`materials read` takes one material id".to_owned()));
+    }
+    Ok(Command::MaterialOp(materials::MaterialRequest::Read { id }))
+}
+
+fn materials_folder_args(args: &[String]) -> Result<Command, CliError> {
+    let Some(first) = args.first().map(String::as_str) else {
+        return Err(CliError::Usage("`materials folder` needs `create` or `rename`".to_owned()));
+    };
+    let rest = &args[1..];
+    match first {
+        "create" => materials_folder_create_args(rest),
+        "rename" => materials_folder_rename_args(rest),
+        "create-folder" => materials_folder_create_args(rest),
+        "rename-folder" => materials_folder_rename_args(rest),
+        other => {
+            Err(CliError::Usage(format!("`materials folder {other}` is not a folder command; name create or rename")))
+        }
+    }
+}
+
+fn materials_folder_create_args(args: &[String]) -> Result<Command, CliError> {
+    let mut words = Words::new(args);
+    let path = words.positional("materials folder create", "a folder path")?.to_owned();
+    let dry_run = parse_tail_flag(&mut words, "materials folder create")?;
+    Ok(Command::MaterialOp(materials::MaterialRequest::FolderCreate { path, dry_run }))
+}
+
+fn materials_folder_rename_args(args: &[String]) -> Result<Command, CliError> {
+    let mut words = Words::new(args);
+    let from = words.positional("materials folder rename", "the old folder path")?.to_owned();
+    let to = words.positional("materials folder rename", "the new folder path")?.to_owned();
+    let dry_run = parse_tail_flag(&mut words, "materials folder rename")?;
+    Ok(Command::MaterialOp(materials::MaterialRequest::FolderRename { from, to, dry_run }))
+}
+
+fn materials_texture_args(args: &[String]) -> Result<Command, CliError> {
+    let Some(first) = args.first().map(String::as_str) else {
+        return Err(CliError::Usage(
+            "`materials texture` needs import, replace, rename, duplicate, delete or list".to_owned(),
+        ));
+    };
+    let rest = &args[1..];
+    let mut words = Words::new(rest);
+    match first {
+        "import" | "create" => {
+            let from = words.positional("materials texture import", "a source PNG file")?.to_owned();
+            let mut target = None;
+            let mut dry_run = false;
+            while let Some(word) = words.next() {
+                match word {
+                    "--as" | "--target" => target = Some(words.value(word)?.to_owned()),
+                    "--dry-run" => dry_run = true,
+                    "-h" | "--help" => return Ok(Command::Help(USAGE)),
+                    other => {
+                        return Err(CliError::Usage(format!(
+                            "`{other}` is not an option of `materials texture import`; run `z3l --help`"
+                        )));
+                    }
+                }
+            }
+            Ok(Command::MaterialOp(materials::MaterialRequest::TextureImport { from, target, dry_run }))
+        }
+        "replace" => {
+            let path = words.positional("materials texture replace", "a texture path")?.to_owned();
+            let from = words.positional("materials texture replace", "a PNG file")?.to_owned();
+            let dry_run = parse_tail_flag(&mut words, "materials texture replace")?;
+            Ok(Command::MaterialOp(materials::MaterialRequest::TextureReplace { path, from, dry_run }))
+        }
+        "rename" | "move" => {
+            let path = words.positional("materials texture rename", "a texture path")?.to_owned();
+            let target = words.positional("materials texture rename", "a new name or folder/name.png")?.to_owned();
+            let dry_run = parse_tail_flag(&mut words, "materials texture rename")?;
+            Ok(Command::MaterialOp(materials::MaterialRequest::TextureRename { path, target, dry_run }))
+        }
+        "duplicate" => {
+            let path = words.positional("materials texture duplicate", "a texture path")?.to_owned();
+            let dry_run = parse_tail_flag(&mut words, "materials texture duplicate")?;
+            Ok(Command::MaterialOp(materials::MaterialRequest::TextureDuplicate { path, dry_run }))
+        }
+        "delete" => {
+            let path = words.positional("materials texture delete", "a texture path")?.to_owned();
+            let dry_run = parse_tail_flag(&mut words, "materials texture delete")?;
+            Ok(Command::MaterialOp(materials::MaterialRequest::TextureDelete { path, dry_run }))
+        }
+        "list" => materials_textures_args(rest),
+        other => Err(CliError::Usage(format!(
+            "`materials texture {other}` is not a texture command; name import, replace, rename, duplicate, delete or list"
+        ))),
+    }
+}
+
+fn materials_library_args(args: &[String]) -> Result<Command, CliError> {
+    let Some(first) = args.first().map(String::as_str) else {
+        return Err(CliError::Usage("`materials library` needs connect, disconnect, rename or list".to_owned()));
+    };
+    let rest = &args[1..];
+    let mut words = Words::new(rest);
+    match first {
+        "connect" | "import" => {
+            let path = words.positional("materials library connect", "a library folder")?.to_owned();
+            let mut name = None;
+            let mut dry_run = false;
+            while let Some(word) = words.next() {
+                match word {
+                    "--name" => name = Some(words.value("--name")?.to_owned()),
+                    "--dry-run" => dry_run = true,
+                    "-h" | "--help" => return Ok(Command::Help(USAGE)),
+                    other => {
+                        return Err(CliError::Usage(format!(
+                            "`{other}` is not an option of `materials library connect`; run `z3l --help`"
+                        )));
+                    }
+                }
+            }
+            Ok(Command::MaterialOp(materials::MaterialRequest::LibraryConnect { path, name, dry_run }))
+        }
+        "disconnect" => {
+            let path = words.positional("materials library disconnect", "a connected library path or name")?.to_owned();
+            let dry_run = parse_tail_flag(&mut words, "materials library disconnect")?;
+            Ok(Command::MaterialOp(materials::MaterialRequest::LibraryDisconnect { path, dry_run }))
+        }
+        "rename" => {
+            let path = words.positional("materials library rename", "a connected library path or name")?.to_owned();
+            let name = words.positional("materials library rename", "a new display name")?.to_owned();
+            let dry_run = parse_tail_flag(&mut words, "materials library rename")?;
+            Ok(Command::MaterialOp(materials::MaterialRequest::LibraryRename { path, name, dry_run }))
+        }
+        "list" => materials_libraries_args(rest),
+        other => Err(CliError::Usage(format!(
+            "`materials library {other}` is not a library command; name connect, disconnect, rename or list"
+        ))),
+    }
+}
+
+fn materials_package_args(args: &[String]) -> Result<Command, CliError> {
+    let Some(first) = args.first().map(String::as_str) else {
+        return Err(CliError::Usage("`materials package` needs save, export, import or connect".to_owned()));
+    };
+    let mut words = Words::new(&args[1..]);
+    let mut dry_run = false;
+    let mut name = None;
+    match first {
+        "save" => {
+            let target = words.positional("materials package save", "a target folder")?.to_owned();
+            while let Some(word) = words.next() {
+                match word {
+                    "--dry-run" => dry_run = true,
+                    "-h" | "--help" => return Ok(Command::Help(USAGE)),
+                    other => {
+                        return Err(CliError::Usage(format!(
+                            "`{other}` is not an option of `materials package save`; run `z3l --help`"
+                        )));
+                    }
+                }
+            }
+            Ok(Command::MaterialOp(materials::MaterialRequest::PackageSave { target, dry_run }))
+        }
+        "export" => {
+            let target = words.positional("materials package export", "an archive path")?.to_owned();
+            while let Some(word) = words.next() {
+                match word {
+                    "--dry-run" => dry_run = true,
+                    "-h" | "--help" => return Ok(Command::Help(USAGE)),
+                    other => {
+                        return Err(CliError::Usage(format!(
+                            "`{other}` is not an option of `materials package export`; run `z3l --help`"
+                        )));
+                    }
+                }
+            }
+            Ok(Command::MaterialOp(materials::MaterialRequest::ArchiveExport { target, dry_run }))
+        }
+        "import" => {
+            let archive = words.positional("materials package import", "an archive path")?.to_owned();
+            while let Some(word) = words.next() {
+                match word {
+                    "--dry-run" => dry_run = true,
+                    "--name" => name = Some(words.value("--name")?.to_owned()),
+                    "-h" | "--help" => return Ok(Command::Help(USAGE)),
+                    other => {
+                        return Err(CliError::Usage(format!(
+                            "`{other}` is not an option of `materials package import`; run `z3l --help`"
+                        )));
+                    }
+                }
+            }
+            Ok(Command::MaterialOp(materials::MaterialRequest::ArchiveImport { archive, name, dry_run }))
+        }
+        "connect" => {
+            let folder = words.positional("materials package connect", "a library folder")?.to_owned();
+            while let Some(word) = words.next() {
+                match word {
+                    "--dry-run" => dry_run = true,
+                    "--name" => name = Some(words.value("--name")?.to_owned()),
+                    "-h" | "--help" => return Ok(Command::Help(USAGE)),
+                    other => {
+                        return Err(CliError::Usage(format!(
+                            "`{other}` is not an option of `materials package connect`; run `z3l --help`"
+                        )));
+                    }
+                }
+            }
+            Ok(Command::MaterialOp(materials::MaterialRequest::PackageImport { folder, name, dry_run }))
+        }
+        other => Err(CliError::Usage(format!(
+            "`materials package {other}` is not a package command; name save, export, import or connect"
+        ))),
+    }
+}
+
+fn materials_archive_args(args: &[String]) -> Result<Command, CliError> {
+    let Some(first) = args.first().map(String::as_str) else {
+        return Err(CliError::Usage("`materials archive` needs export or import".to_owned()));
+    };
+    let rest = &args[1..];
+    match first {
+        "export" => {
+            let mut words = Words::new(rest);
+            let target = words.positional("materials archive export", "an archive path")?.to_owned();
+            let dry_run = parse_tail_flag(&mut words, "materials archive export")?;
+            Ok(Command::MaterialOp(materials::MaterialRequest::ArchiveExport { target, dry_run }))
+        }
+        "import" => {
+            let mut words = Words::new(rest);
+            let archive = words.positional("materials archive import", "an archive path")?.to_owned();
+            let mut name = None;
+            let mut dry_run = false;
+            while let Some(word) = words.next() {
+                match word {
+                    "--dry-run" => dry_run = true,
+                    "--name" => name = Some(words.value("--name")?.to_owned()),
+                    other => {
+                        return Err(CliError::Usage(format!(
+                            "`{other}` is not an option of `materials archive import`; run `z3l --help`"
+                        )));
+                    }
+                }
+            }
+            Ok(Command::MaterialOp(materials::MaterialRequest::ArchiveImport { archive, name, dry_run }))
+        }
+        other => Err(CliError::Usage(format!(
+            "`materials archive {other}` is not an archive command; name export or import"
+        ))),
+    }
+}
+
+fn materials_upgrade_args(args: &[String]) -> Result<Command, CliError> {
+    let mut words = Words::new(args);
+    let dry_run = parse_tail_flag(&mut words, "materials upgrade")?;
+    Ok(Command::MaterialOp(materials::MaterialRequest::Upgrade { dry_run }))
 }
 
 /// Reads the words after `materials preview`: one id, an output path, and optional size and samples.
@@ -1695,6 +2468,10 @@ pub fn run(command: &Command) -> Option<i32> {
             Err(error) => fail(&error, EXIT_FAILED),
         }),
         Command::MaterialPreview(args) => Some(match material::preview(args) {
+            Ok(report) => print_stdout(&(report + "\n")),
+            Err(error) => fail(&error, EXIT_FAILED),
+        }),
+        Command::MaterialOp(request) => Some(match material::operate(request) {
             Ok(report) => print_stdout(&(report + "\n")),
             Err(error) => fail(&error, EXIT_FAILED),
         }),

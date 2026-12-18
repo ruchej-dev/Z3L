@@ -48,6 +48,7 @@ mod id;
 mod library;
 mod light;
 mod material;
+mod ops;
 mod package;
 mod picture;
 mod roughness;
@@ -60,7 +61,7 @@ pub use catalog::{
     Catalog, Connection, FIRST_EXTERNAL_BASE, LIBRARIES_FILE, LIBRARIES_VERSION, LIBRARY_STRIDE, LibraryInfo,
     LibraryKind, MAX_CONNECTIONS, PictureSource, STANDARD_BASE, STANDARD_NAME, is_standard_id, next_connection_base,
 };
-pub use edit::{EditError, MaterialEdit};
+pub use edit::{DecorEdit, EditError, EmbossEdit, LightEdit, MaterialEdit, NormalEdit, RoughnessNoiseEdit};
 pub use emboss::{
     Emboss, EmbossKind, EmbossKnot, EmbossMaps, EmbossPreset, EmbossSettings, MAP_SIDE, MAX_DEPTH, MAX_KNOTS,
     MAX_SCALE, MIN_SCALE, REFERENCE_TILE_MM,
@@ -76,6 +77,7 @@ pub use material::{
     MAX_EMISSION_STRENGTH, MAX_GROUP_CHARS, MAX_IOR, MAX_NAME_CHARS, MAX_NORMAL_STRENGTH, MAX_PICTURE_CHARS, Material,
     MaterialError, MaterialKind, NormalMap, Turns,
 };
+pub use ops::{MaterialRequest, OpError, Outcome, PREVIEW_HEIGHT, PREVIEW_SAMPLES, PREVIEW_WIDTH, Workshop};
 pub use package::{ARCHIVE_EXTENSION, MAX_ARCHIVE_BYTES, MAX_ARCHIVE_ENTRIES, PackageError, Packaged};
 pub use picture::{MAX_PICTURE_SIDE, Picture, PictureError};
 pub use roughness::{MAX_NOISE_SCALE, MIN_NOISE_SCALE, RoughnessNoise, RoughnessPattern};

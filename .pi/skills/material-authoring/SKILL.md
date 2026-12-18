@@ -89,8 +89,11 @@ worked starting points are in `references/recipes.md`.
 
 The material window is explicit: edit the draft, **Save** writes it, **Reset** discards a workspace
 draft or restores a standard record by removing its workspace override. Standard records are edited
-as overrides under the same id and marked with `*`; Reset removes the override. The shell writes
-through `Store::write_keeping_backup`, so a save keeps the previous file as `library.json.bak`.
+as overrides under the same id and marked with `*`; Reset removes the override. Every door — the
+window, the CLI and the MCP `materials` tool — writes through the same operation layer
+(`crates/materials/src/ops.rs`): it validates the whole library before touching a file, keeps the
+replaced file byte for byte as `library.json.bak` (then `.2.bak`, …), logs the write and returns the
+same JSON body. Never edit `library.json`, `libraries.json` or `textures/` directly.
 
 1. Look at the 3D preview: orbit by dragging, zoom with the wheel, Reset view for the starting
    three-quarter view. Check the sphere (grazing reflection), cube (box projection) and plane (tile
@@ -99,13 +102,38 @@ through `Store::write_keeping_backup`, so a save keeps the previous file as `lib
    a scan means the base colour is white and the chip fell back to colour — the list needs the decor
    thumbnail loaded.
 3. Trace a small render of the real scene, not only the preview:
-   `z3l materials preview --id <id> --out <png>` or the Render place. Judge grain direction, sheen,
-   denoise noise and coat highlights at the size the person sees.
+   `z3l materials preview <id> --out look.png --size 360x250 --samples 12`, or the MCP `materials`
+   action `preview`, or the Render place. Judge grain direction, sheen, noise and coat highlights at
+   the size the person sees.
 4. After a save, re-read the channels to prove what landed:
-   `z3l materials --id <id>` lists the record; `z3l materials --name <text> --short` finds it.
-   The headless editor is `z3l materials set --id <id> --field <channel> <value>`.
+   `z3l materials read <id>`, `z3l materials list --name <text>`, or the MCP `materials` actions
+   `read` and `list`; `z3l query <scene.z3l> render_materials` reads the same channels from a scene.
+   The headless editor is `z3l materials edit <id> <channels>` (alias `set`), with `--dry-run` to
+   validate and write nothing. `create`, `rename`, `duplicate`, `delete`, `override` and `reset`
+   cover the record's lifecycle; `texture`, `folder`, `library` and `package` cover the assets and
+   libraries; see `.pi/skills/material-library/SKILL.md`. The owner's skills and the CLI stay in
+   step because both call the one layer.
+5. A refusal is a sentence naming the field, the record, the library or the read-only external file;
+   nothing was written and no backup was made. Treat a `dry_run` answer as the plan to repeat
+   without it once the channels are right.
 
-## 6. Reference values and further reading
+## 6. The assistant's surface
+
+- MCP `materials` takes one JSON object with `action`: `list`, `libraries`, `textures`, `read`,
+  `create`, `edit`, `rename`, `duplicate`, `delete`, `override_standard`, `reset_standard`,
+  `folder_create`, `folder_rename`, `texture_import`, `texture_replace`, `texture_rename`,
+  `texture_duplicate`, `texture_delete`, `library_connect`, `library_disconnect`,
+  `library_rename`, `package_save`, `archive_export`, `archive_import`, `package_import`,
+  `upgrade` and `preview`. Name `command_list` for `node.material.set` when a node must wear the
+  record; the materials tool never edits the scene.
+- An asset's `kind` (`surface` or `light`) is chosen at creation and never switched. A Light has
+  `light` controls (colour or temperature, intensity, mask, spread, near fade, two-sided) and no
+  base, coat or emboss; a Surface carries the base, coat, decor, normal map, roughness noise and
+  emboss. Refusals name the record when the wrong kind's channel is asked for.
+- Every mutation accepts `dry_run`; an invalid name, id, range, missing picture, duplicate name,
+  read-only external library or in-use texture is refused before any file changes.
+
+## 7. Reference values and further reading
 
 - `references/values.md` — measured ranges by family: F0 metal colours, dielectric IOR, roughness,
   absorption, sheen and tile sizes.

@@ -62,7 +62,14 @@ pub(super) fn perform(args: &McpArgs) -> Result<(), CliError> {
             None => "a document that is not written".to_owned(),
         }
     );
-    mcp::serve_stdio(mcp::serve_session(session, sink, previewer())).map_err(|error| CliError::Mcp(error.to_string()))
+    mcp::serve_stdio(mcp::serve_session(session, sink, previewer()).with_workshop(workshop()))
+        .map_err(|error| CliError::Mcp(error.to_string()))
+}
+
+/// The workshop material library beside the settings file, or an empty workshop when this build
+/// knows no config folder (J34).
+fn workshop() -> materials::Workshop {
+    materials::Workshop::new(crate::settings_store::SettingsStore::for_workspace().materials())
 }
 
 /// Carries this process's standard streams into the open window's control channel and back.
@@ -90,6 +97,7 @@ pub(super) fn bridge() -> Result<(), CliError> {
 fn attach(args: &McpArgs) -> Result<(), CliError> {
     let (mut session, sink) = open(args)?;
     let previewer = previewer();
+    let workshop = workshop();
     let folder = crate::settings_store::config_dir()
         .ok_or_else(|| CliError::Mcp("the settings folder is not known, so no token can be published".to_owned()))?;
     let (channel, mut mailbox) = mcp::Channel::open(&folder).map_err(|error| CliError::Mcp(error.to_string()))?;
@@ -133,6 +141,7 @@ fn attach(args: &McpArgs) -> Result<(), CliError> {
                 mcp::Call::Preview(request) => mcp::preview(&session, request, previewer.as_deref()),
                 mcp::Call::Undo => mcp::undo(&mut session),
                 mcp::Call::Inspect => mcp::Answer::refused(NO_WINDOW),
+                mcp::Call::Materials(request) => mcp::material_request(request, &workshop, previewer.as_deref()),
             };
             pending.answer(answer);
         }

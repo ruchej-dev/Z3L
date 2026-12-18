@@ -22,3 +22,9 @@ The render material library and its window have a design record of their own:
 [`docs/design/render-assets.md`](../design/render-assets.md) — typed Surface/Light assets, the asset
 editor layout, parameter audit and preview controls (ADR 0319); and
 [`docs/design/emboss.md`](../design/emboss.md) — procedural emboss generation (ADR 0320).
+
+The library's operations have one shared layer, `materials::Workshop` (`crates/materials/src/ops.rs`):
+the material window, `z3l materials` and the MCP `materials` tool all open the catalog, validate the
+whole library, keep the byte-for-byte backup, log the write and answer the same JSON report. The
+assistant never edits `library.json`, `libraries.json` or `textures/` directly; its workflows are in
+`.pi/skills/material-authoring/SKILL.md` and `.pi/skills/material-library/SKILL.md` (J34, ADR 0323).

@@ -495,6 +495,31 @@ impl Store {
         write_atomically(&path, text.as_bytes())
     }
 
+    /// Writes the connected-libraries file after keeping the old bytes beside it (J34).
+    ///
+    /// The same backup rule a library write keeps: `libraries.json.bak`, then `.2.bak`, … before
+    /// the new file lands atomically. A folder with no connections file yet writes one with no
+    /// backup, because there is nothing to keep.
+    pub fn write_connections_keeping_backup(&self, connections: &[Connection]) -> Result<Edited, SaveError> {
+        let path = self.connections_path();
+        let old = match fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(SaveError::Read { path, reason: error.to_string() }),
+        };
+        let backup = match old {
+            Some(bytes) => {
+                let backup =
+                    free_edit_backup_path(&path).ok_or_else(|| SaveError::BackupFull { path: path.clone() })?;
+                write_atomically(&backup, &bytes)?;
+                Some(backup)
+            }
+            None => None,
+        };
+        self.write_connections(connections)?;
+        Ok(Edited { library: path, backup })
+    }
+
     /// Reads one whole library, or the sentence that refused it.
     ///
     /// A missing file is an empty library: a workshop that has named no material still opens a
@@ -512,6 +537,12 @@ impl Store {
         Ok(library)
     }
 
+    /// Checks that every picture a library's records name is a file this build can start to read,
+    /// without writing anything (the check a dry run and a real write both make).
+    pub(crate) fn validate_library(&self, library: &Library) -> Result<(), LoadError> {
+        self.check_pictures(library, &self.library_path())
+    }
+
     /// That every picture a record names is a file this build can start to read.
     ///
     /// Only the file's presence is checked here, not its texels: a library of thirty decors must not
@@ -527,7 +558,9 @@ impl Store {
                     .base()
                     .and_then(Base::normal_map)
                     .map(|normal| (material.id(), normal.picture().to_owned()));
-                decor.into_iter().chain(normal)
+                let mask =
+                    material.light_block().and_then(crate::Light::mask).map(|mask| (material.id(), mask.to_owned()));
+                decor.into_iter().chain(normal).chain(mask)
             })
             .collect();
         picture_names.sort();
@@ -705,7 +738,7 @@ impl Store {
 ///
 /// The extension is the one this crate reads whatever the person typed: the filter offered `png`,
 /// the decoder has already accepted the bytes, and a record's path should read as the picture it is.
-fn picture_name(from: &Path) -> Result<String, ImportError> {
+pub(crate) fn picture_name(from: &Path) -> Result<String, ImportError> {
     let Some(name) = from.file_name().and_then(|name| name.to_str()) else {
         return Err(ImportError::Name { path: from.to_path_buf() });
     };
@@ -722,7 +755,7 @@ fn picture_name(from: &Path) -> Result<String, ImportError> {
 ///
 /// Copying a file onto itself opens it for writing and empties it, which is the one trap this
 /// function exists to close.
-fn inside(folder: &Path, file: &Path) -> bool {
+pub(crate) fn inside(folder: &Path, file: &Path) -> bool {
     match (fs::canonicalize(folder), fs::canonicalize(file)) {
         (Ok(folder), Ok(file)) => file.parent() == Some(folder.as_path()),
         _ => false,
@@ -730,7 +763,7 @@ fn inside(folder: &Path, file: &Path) -> bool {
 }
 
 /// The first name of `name`'s family the folder does not hold: `oak.png`, `oak-2.png`, `oak-3.png`.
-fn free_picture_name(folder: &Path, name: &str) -> Result<String, ImportError> {
+pub(crate) fn free_picture_name(folder: &Path, name: &str) -> Result<String, ImportError> {
     let path = Path::new(name);
     let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("picture");
     let extension = path.extension().and_then(|extension| extension.to_str()).unwrap_or("png");

@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- The assistant and the command line can now do every render-material act the window can: create Surface and Light assets with an immutable type, edit every rendered channel including emboss presets or custom rows and Light colour, temperature, mask, directionality, near fade and two-sided controls, manage textures, folders, external libraries and library packages, trace a material preview and read every channel back through the query — all through one shared, validated, backed-up layer that never writes the library files directly (J34, ADR 0323).
+
 - The material window's inspector follows the asset type: a Light shows its own emission controls — temperature mode (kelvin) or colour, intensity, directionality, near fade start and end, a two-sided switch and an emission mask picture — and no Surface card; a Surface gains an Emboss card that switches the procedural relief on or off, picks a built-in pattern or a custom row, and edits depth, tile size, grain angle, seed, ridge roughness, valley contrast and the generator's own settings (U201, ADR 0332).
 
 - The material window's preview draws one chosen shape at a time — a flat board, a cube, a sphere or a model (built-in handle, support and carving, or your own STL/glTF file) — in one of three studios (dark, studio room with softboxes, light), with Live/Paused, Render once, a 512/1024/2048 px preview size, a pin that holds the shown material and Reset camera, all view state that never touches the scene (U203, ADR 0331).

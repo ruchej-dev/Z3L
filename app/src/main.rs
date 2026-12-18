@@ -906,32 +906,63 @@ impl App {
         }
     }
 
-    /// Files one record into the workspace library: one atomic write, then every tab draws with it.
+    /// The workshop material layer, over the folder beside the settings file (J34).
+    fn material_workshop(&self) -> materials::Workshop {
+        materials::Workshop::new(self.settings_store.materials())
+    }
+
+    /// Installs a fresh catalog snapshot after a shared operation changed the library, or reports
+    /// the operation's refusal in the window.
+    fn material_outcome(
+        &mut self,
+        outcome: Result<materials::Outcome, materials::OpError>,
+    ) -> Option<materials::Outcome> {
+        match outcome {
+            Ok(outcome) => {
+                if outcome.changed && !outcome.dry_run {
+                    let Some(store) = self.settings_store.materials() else { return Some(outcome) };
+                    match materials::Catalog::open(Some(&store)) {
+                        Ok(catalog) => {
+                            self.install_materials(Arc::new(catalog));
+                        }
+                        Err(refusal) => {
+                            self.material_window.refused(refusal.to_string());
+                            return None;
+                        }
+                    }
+                }
+                Some(outcome)
+            }
+            Err(refusal) => {
+                self.material_window.refused(refusal.to_string());
+                None
+            }
+        }
+    }
+
+    /// Files one record into the workspace library through the shared operation layer (J34).
     fn file_material(&mut self, material: materials::Material) {
         if !self.tabs.active().session.materials().is_editable(material.id()) {
             self.material_window
                 .refused(text::Message::MaterialsReadOnly.text(self.settings.appearance.language.lang()));
             return;
         }
-        let records = self.workspace_records_except(material.id());
-        let mut records = records;
-        records.push(material.clone());
-        if self.write_materials(records).is_some() {
+        let workshop = self.material_workshop();
+        let outcome = workshop.save_record(&material, false);
+        if self.material_outcome(outcome).is_some() {
             self.material_window.filed(material.id());
         }
     }
 
     /// Removes the workspace override of a standard record and selects the embedded default again.
-    ///
-    /// The file keeps its backup through the store's own write; a refusal leaves the override and
-    /// the draft as they were and reports the sentence in the window.
     fn reset_standard_material(&mut self, material: materials::MaterialId) {
-        let library = self.tabs.active().session.materials_shared();
-        if !library.overridden(material) {
+        if !self.tabs.active().session.materials().overridden(material) {
             return;
         }
-        let records = self.workspace_records_except(material);
-        if self.write_materials(records).is_some() {
+        let workshop = self.material_workshop();
+        let outcome =
+            workshop.execute(&materials::MaterialRequest::ResetStandard { id: material.get(), dry_run: false });
+        if self.material_outcome(outcome).is_some() {
             let library = self.tabs.active().session.materials_shared();
             if let Some(record) = library.get(material).cloned() {
                 self.material_window.select(&record);
@@ -945,86 +976,33 @@ impl App {
         if !self.tabs.active().session.materials().is_editable(material) {
             return;
         }
-        let records = self.workspace_records_except(material);
-        if self.write_materials(records).is_some() {
+        let workshop = self.material_workshop();
+        let mut outcome = workshop.execute(&materials::MaterialRequest::Delete { id: material.get(), dry_run: false });
+        if matches!(outcome, Err(materials::OpError::Missing { .. })) {
+            // A session snapshot that has not reached disk yet (a headless or test window) still
+            // deletes through the same validated write, using the snapshot the window shows.
+            let session_workspace =
+                self.tabs.active().session.materials().workspace_library().cloned().unwrap_or_default();
+            if session_workspace.get(material).is_some() {
+                outcome = workshop.save_workspace_library(&session_workspace.without_record(material), false);
+            }
+        }
+        if self.material_outcome(outcome).is_some() {
             self.material_window.forget(material);
             self.material_preview = None;
         }
     }
 
-    /// The workspace records other than `except`, in their own order.
-    fn workspace_records_except(&self, except: materials::MaterialId) -> Vec<materials::Material> {
-        self.tabs
-            .active()
-            .session
-            .materials()
-            .workspace_library()
-            .into_iter()
-            .flat_map(|library| library.records())
-            .filter(|record| record.id() != except)
-            .cloned()
-            .collect()
-    }
-
-    /// Writes the workspace library and swaps a fresh catalog into every tab, or says why.
-    ///
-    /// The whole library is validated before anything is written, so a second record named `Oak` or
-    /// an id two records claim leaves the file exactly as it was; the write itself is the store's
-    /// atomic one, so a crash during it cannot leave half a library behind.
-    fn write_materials(&mut self, records: Vec<materials::Material>) -> Option<Arc<materials::Catalog>> {
-        let folders = self
-            .tabs
-            .active()
-            .session
-            .materials()
-            .workspace_library()
-            .map(|library| library.folders().to_vec())
-            .unwrap_or_default();
-        let library = match materials::Library::new(records).and_then(|library| library.with_folders(folders)) {
-            Ok(library) => library,
-            Err(refusal) => {
-                self.material_window.refused(refusal.to_string());
-                return None;
-            }
-        };
-        self.write_library(library)
-    }
-
-    /// Writes one already validated workspace library, swapping the fresh catalog into every tab.
-    fn write_library(&mut self, library: materials::Library) -> Option<Arc<materials::Catalog>> {
-        let Some(store) = self.settings_store.materials() else {
-            let lang = self.settings.appearance.language.lang();
-            self.material_window.refused(text::Message::MaterialsNoFolder.text(lang));
-            return None;
-        };
-        if let Err(refusal) = store.write_keeping_backup(&library) {
-            self.material_window.refused(refusal.to_string());
-            return None;
-        }
-        let catalog = match materials::Catalog::open(Some(&store)) {
-            Ok(catalog) => Arc::new(catalog),
-            Err(refusal) => {
-                self.material_window.refused(refusal.to_string());
-                return None;
-            }
-        };
-        self.install_materials(catalog)
-    }
-
     /// Lists a new folder path in the workspace library, scoped to the selected node (ADR 0319).
     fn create_material_folder(&mut self, parent: &str, name: &str) {
-        let current = self.tabs.active().session.materials().workspace_library().cloned().unwrap_or_default();
         let path = if parent.trim().is_empty() {
             name.trim().to_owned()
         } else {
             format!("{}/{}", parent.trim_end_matches('/'), name.trim())
         };
-        match current.with_folder(&path) {
-            Ok(library) => {
-                self.write_library(library);
-            }
-            Err(refusal) => self.material_window.refused(refusal.to_string()),
-        }
+        let workshop = self.material_workshop();
+        let outcome = workshop.execute(&materials::MaterialRequest::FolderCreate { path, dry_run: false });
+        let _ = self.material_outcome(outcome);
     }
 
     /// Hands one validated catalog snapshot to every open tab and answers it.
@@ -1095,41 +1073,37 @@ impl App {
     /// Copies one workspace texture under a fresh name in its own folder and selects the copy (U202).
     fn duplicate_material_texture(&mut self, path: &str) {
         let lang = self.settings.appearance.language.lang();
-        let Some(store) = self.settings_store.materials() else {
-            self.material_window.refused(text::Message::MaterialsNoFolder.text(lang));
-            return;
-        };
-        match store.duplicate_texture(path) {
-            Ok(copy) => {
-                self.reload_materials();
-                self.material_window.texture_added(copy.clone());
-                self.material_window.informed(text::Message::MaterialsTextureDuplicated.with(lang, [copy]));
-            }
-            Err(refusal) => self.material_window.refused(refusal.to_string()),
+        let workshop = self.material_workshop();
+        let outcome =
+            workshop.execute(&materials::MaterialRequest::TextureDuplicate { path: path.to_owned(), dry_run: false });
+        if let Some(outcome) = self.material_outcome(outcome)
+            && let Some(copy) = outcome.texture
+        {
+            self.material_window.texture_added(copy.clone());
+            self.material_window.informed(text::Message::MaterialsTextureDuplicated.with(lang, [copy]));
         }
     }
 
     /// Deletes one unreferenced workspace texture, keeping its bytes as a backup (U202).
     fn delete_material_texture(&mut self, path: &str) {
         let lang = self.settings.appearance.language.lang();
-        let Some(store) = self.settings_store.materials() else {
-            self.material_window.refused(text::Message::MaterialsNoFolder.text(lang));
-            return;
-        };
         let catalog = self.tabs.active().session.materials_shared();
         if catalog.texture_assets().iter().any(|asset| asset.path() == path && !asset.links().is_empty()) {
             self.material_window.refused(text::Message::MaterialsTextureDeleteInUse.text(lang).to_owned());
             return;
         }
-        let workspace = catalog.workspace_library().cloned().unwrap_or_default();
-        match store.delete_texture(&workspace, path) {
-            Ok(backup) => {
-                let name = backup.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-                self.reload_materials();
-                self.material_window.texture_removed(path);
-                self.material_window.informed(text::Message::MaterialsTextureDeleted.with(lang, [name]));
-            }
-            Err(refusal) => self.material_window.refused(refusal.to_string()),
+        let workshop = self.material_workshop();
+        let outcome =
+            workshop.execute(&materials::MaterialRequest::TextureDelete { path: path.to_owned(), dry_run: false });
+        if let Some(outcome) = self.material_outcome(outcome) {
+            let name = outcome
+                .backup
+                .as_ref()
+                .and_then(|backup| backup.file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            self.material_window.texture_removed(path);
+            self.material_window.informed(text::Message::MaterialsTextureDeleted.with(lang, [name]));
         }
     }
 
@@ -1184,36 +1158,43 @@ impl App {
 
     /// Copies the picture the person chose beside the library and names it on the record.
     fn take_material_picture(&mut self, path: std::path::PathBuf) {
-        let Some(store) = self.settings_store.materials() else {
-            return;
-        };
         if let Some(target) = self.pick_texture_replace.take() {
             let lang = self.settings.appearance.language.lang();
-            match store.replace_texture(&target, &path) {
-                Ok(backup) => {
-                    let name = backup.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-                    self.reload_materials();
-                    self.material_window.texture_added(target);
-                    self.material_window.informed(text::Message::MaterialsTextureReplaced.with(lang, [name]));
-                }
-                Err(refusal) => self.material_window.refused(refusal.to_string()),
+            let workshop = self.material_workshop();
+            let outcome = workshop.execute(&materials::MaterialRequest::TextureReplace {
+                path: target.clone(),
+                from: path.display().to_string(),
+                dry_run: false,
+            });
+            if let Some(outcome) = self.material_outcome(outcome) {
+                let name = outcome
+                    .backup
+                    .as_ref()
+                    .and_then(|backup| backup.file_name())
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.material_window.texture_added(target);
+                self.material_window.informed(text::Message::MaterialsTextureReplaced.with(lang, [name]));
             }
             return;
         }
-        match store.import_picture(&path) {
-            Ok(named) => {
-                if std::mem::take(&mut self.pick_texture) {
-                    self.material_window.texture_added(named);
-                } else if std::mem::take(&mut self.pick_normal) {
-                    self.material_window.normal_picture(named);
-                } else if std::mem::take(&mut self.pick_mask) {
-                    self.material_window.mask_picture(named);
-                } else {
-                    self.material_preview = None;
-                    self.material_window.picture(named);
-                }
-            }
-            Err(refusal) => self.material_window.refused(refusal.to_string()),
+        let workshop = self.material_workshop();
+        let outcome = workshop.execute(&materials::MaterialRequest::TextureImport {
+            from: path.display().to_string(),
+            target: None,
+            dry_run: false,
+        });
+        let Some(outcome) = self.material_outcome(outcome) else { return };
+        let Some(named) = outcome.texture else { return };
+        if std::mem::take(&mut self.pick_texture) {
+            self.material_window.texture_added(named);
+        } else if std::mem::take(&mut self.pick_normal) {
+            self.material_window.normal_picture(named);
+        } else if std::mem::take(&mut self.pick_mask) {
+            self.material_window.mask_picture(named);
+        } else {
+            self.material_preview = None;
+            self.material_window.picture(named);
         }
     }
 
@@ -1223,59 +1204,14 @@ impl App {
     }
 
     /// Connects one folder with `library.json` + `textures/` as an external read-only library.
-    ///
-    /// `libraries.json` gets a stable id base; the folder is validated as a whole library before
-    /// the manifest is written. Returns `true` when the connection was written and the catalog
-    /// reloaded, so a caller such as archive import can report success or clean a fresh folder.
     fn connect_material_library_folder(&mut self, path: &Path) -> bool {
-        let Some(workspace) = self.settings_store.materials() else {
-            self.material_window
-                .refused(text::Message::MaterialsNoFolder.text(self.settings.appearance.language.lang()));
-            return false;
-        };
-        let external = materials::Store::at(path);
-        if !external.has_library_file() {
-            self.material_window.refused(format!("{} has no library.json", path.display()));
-            return false;
-        }
-        if let Err(refusal) = external.read() {
-            self.material_window.refused(refusal.to_string());
-            return false;
-        }
-        let mut connections = match workspace.read_connections() {
-            Ok(connections) => connections,
-            Err(refusal) => {
-                self.material_window.refused(refusal.to_string());
-                return false;
-            }
-        };
-        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        if connections.iter().any(|connection| connection.path() == canonical || connection.path() == path) {
-            self.material_window.refused(format!("{} is already connected", path.display()));
-            return false;
-        }
-        let name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or("Library")
-            .to_owned();
-        let Some(base) = materials::next_connection_base(&connections) else {
-            self.material_window
-                .refused(text::Message::MaterialNoFreeId.text(self.settings.appearance.language.lang()));
-            return false;
-        };
-        let Some(connection) = materials::Connection::new(name, canonical, base) else {
-            self.material_window.refused(format!("{} cannot be connected", path.display()));
-            return false;
-        };
-        connections.push(connection);
-        if let Err(refusal) = workspace.write_connections(&connections) {
-            self.material_window.refused(refusal.to_string());
-            return false;
-        }
-        self.reload_materials();
-        true
+        let workshop = self.material_workshop();
+        let outcome = workshop.execute(&materials::MaterialRequest::LibraryConnect {
+            path: path.display().to_string(),
+            name: None,
+            dry_run: false,
+        });
+        self.material_outcome(outcome).is_some()
     }
 
     /// Asks the system file manager for a folder to write the workspace library package into.
@@ -1312,83 +1248,41 @@ impl App {
     /// Writes the workspace library as a self-contained folder package at `target`.
     fn save_material_library_as(&mut self, target: PathBuf) {
         let lang = self.settings.appearance.language.lang();
-        let Some(store) = self.settings_store.materials() else {
-            self.material_window.refused(text::Message::MaterialsNoFolder.text(lang));
-            return;
-        };
-        let catalog = self.tabs.active().session.materials_shared();
-        let Some(library) = catalog.workspace_library().cloned() else {
-            self.material_window.refused(text::Message::MaterialsNoFolder.text(lang));
-            return;
-        };
-        match store.save_package_as(&library, &target) {
-            Ok(packaged) => {
-                self.material_window
-                    .informed(text::Message::MaterialsPackageWritten.with(lang, [packaged.path.display().to_string()]));
-            }
-            Err(refusal) => self.material_window.refused(refusal.to_string()),
+        let workshop = self.material_workshop();
+        let outcome = workshop
+            .execute(&materials::MaterialRequest::PackageSave { target: target.display().to_string(), dry_run: false });
+        if let Some(outcome) = self.material_outcome(outcome) {
+            let path = outcome.path.map(|path| path.display().to_string()).unwrap_or_default();
+            self.material_window.informed(text::Message::MaterialsPackageWritten.with(lang, [path]));
         }
     }
 
     /// Packs the workspace library and its pictures into one stored ZIP archive at `target`.
     fn export_material_archive(&mut self, target: PathBuf) {
         let lang = self.settings.appearance.language.lang();
-        let Some(store) = self.settings_store.materials() else {
-            self.material_window.refused(text::Message::MaterialsNoFolder.text(lang));
-            return;
-        };
-        let catalog = self.tabs.active().session.materials_shared();
-        let Some(library) = catalog.workspace_library().cloned() else {
-            self.material_window.refused(text::Message::MaterialsNoFolder.text(lang));
-            return;
-        };
-        match store.export_archive(&library, &target) {
-            Ok(packaged) => {
-                self.material_window.informed(
-                    text::Message::MaterialsArchiveExported.with(lang, [packaged.path.display().to_string()]),
-                );
-            }
-            Err(refusal) => self.material_window.refused(refusal.to_string()),
+        let workshop = self.material_workshop();
+        let outcome = workshop.execute(&materials::MaterialRequest::ArchiveExport {
+            target: target.display().to_string(),
+            dry_run: false,
+        });
+        if let Some(outcome) = self.material_outcome(outcome) {
+            let path = outcome.path.map(|path| path.display().to_string()).unwrap_or_default();
+            self.material_window.informed(text::Message::MaterialsArchiveExported.with(lang, [path]));
         }
     }
 
     /// Extracts a library archive under the workspace folder and connects it read-only.
     fn import_material_archive(&mut self, archive: PathBuf) {
         let lang = self.settings.appearance.language.lang();
-        let Some(workspace) = self.settings_store.materials() else {
-            self.material_window.refused(text::Message::MaterialsNoFolder.text(lang));
-            return;
-        };
-        let imported_root = workspace.root().join("imported");
-        let stem = archive.file_stem().and_then(|stem| stem.to_str()).unwrap_or("library");
-        let base_name: String = stem
-            .chars()
-            .map(|character| {
-                if character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | ' ') { character } else { '-' }
-            })
-            .collect::<String>()
-            .trim()
-            .to_owned();
-        let base_name = if base_name.is_empty() { "library".to_owned() } else { base_name };
-        let mut target = imported_root.join(&base_name);
-        let mut suffix: usize = 2;
-        while target.exists() && suffix < 10_000 {
-            target = imported_root.join(format!("{base_name}-{suffix}"));
-            suffix = suffix.saturating_add(1);
-        }
-        let (_, library) = match materials::Store::extract_archive(&archive, &target) {
-            Ok(extracted) => extracted,
-            Err(refusal) => {
-                self.material_window.refused(refusal.to_string());
-                return;
-            }
-        };
-        if self.connect_material_library_folder(&target) {
-            let _ = library;
-            self.material_window
-                .informed(text::Message::MaterialsArchiveImported.with(lang, [target.display().to_string()]));
-        } else {
-            let _ = std::fs::remove_dir_all(&target);
+        let workshop = self.material_workshop();
+        let outcome = workshop.execute(&materials::MaterialRequest::ArchiveImport {
+            archive: archive.display().to_string(),
+            name: None,
+            dry_run: false,
+        });
+        if let Some(outcome) = self.material_outcome(outcome) {
+            let path = outcome.path.map(|path| path.display().to_string()).unwrap_or_default();
+            self.material_window.informed(text::Message::MaterialsArchiveImported.with(lang, [path]));
         }
     }
 
@@ -1400,35 +1294,33 @@ impl App {
             .sources()
             .find(|info| info.index() == library_index)
             .is_some_and(|info| *info.kind() == materials::LibraryKind::Workspace);
-        let Some(workspace) = catalog.workspace_library().cloned().filter(|_| is_workspace) else {
+        if !is_workspace {
             self.material_window.refused(text::Message::MaterialsRenameUnavailable.text(lang).to_owned());
             return;
-        };
-        match workspace.rename_folder(from, to) {
-            Ok(renamed) => {
-                if self.write_library(renamed).is_some() {
-                    self.material_window.folder_renamed(library_index, from, to);
-                    self.material_window.informed(text::Message::MaterialsFolderRenamed.with(lang, [to.to_owned()]));
-                }
-            }
-            Err(refusal) => self.material_window.refused(refusal.to_string()),
+        }
+        let workshop = self.material_workshop();
+        let outcome = workshop.execute(&materials::MaterialRequest::FolderRename {
+            from: from.to_owned(),
+            to: to.to_owned(),
+            dry_run: false,
+        });
+        if self.material_outcome(outcome).is_some() {
+            self.material_window.folder_renamed(library_index, from, to);
+            self.material_window.informed(text::Message::MaterialsFolderRenamed.with(lang, [to.to_owned()]));
         }
     }
 
     /// Renames a connected external library's display name in `libraries.json`.
     fn rename_material_library(&mut self, path: &Path, name: &str) {
         let lang = self.settings.appearance.language.lang();
-        let Some(store) = self.settings_store.materials() else {
-            self.material_window.refused(text::Message::MaterialsNoFolder.text(lang));
-            return;
-        };
-        match store.rename_connection(path, name) {
-            Ok(_) => {
-                self.reload_materials();
-                self.material_window
-                    .informed(text::Message::MaterialsLibraryRenamed.with(lang, [name.trim().to_owned()]));
-            }
-            Err(refusal) => self.material_window.refused(refusal.to_string()),
+        let workshop = self.material_workshop();
+        let outcome = workshop.execute(&materials::MaterialRequest::LibraryRename {
+            path: path.display().to_string(),
+            name: name.to_owned(),
+            dry_run: false,
+        });
+        if self.material_outcome(outcome).is_some() {
+            self.material_window.informed(text::Message::MaterialsLibraryRenamed.with(lang, [name.trim().to_owned()]));
         }
     }
 
@@ -1445,28 +1337,13 @@ impl App {
             self.material_window.refused(text::Message::MaterialsRenameUnavailable.text(lang).to_owned());
             return;
         }
-        let Some(record) = catalog.get(id).cloned() else {
-            return;
-        };
-        let Some(workspace) = catalog.workspace_library().cloned() else {
-            self.material_window.refused(text::Message::MaterialsRenameUnavailable.text(lang).to_owned());
-            return;
-        };
-        let renamed = match record.with_name(name) {
-            Ok(record) => record,
-            Err(refusal) => {
-                self.material_window.refused(refusal.to_string());
-                return;
-            }
-        };
-        let updated = match workspace.with_record(renamed) {
-            Ok(library) => library,
-            Err(refusal) => {
-                self.material_window.refused(refusal.to_string());
-                return;
-            }
-        };
-        if self.write_library(updated).is_some() {
+        let workshop = self.material_workshop();
+        let outcome = workshop.execute(&materials::MaterialRequest::Rename {
+            id: id.get(),
+            name: name.to_owned(),
+            dry_run: false,
+        });
+        if self.material_outcome(outcome).is_some() {
             let catalog = self.tabs.active().session.materials_shared();
             if let Some(record) = catalog.get(id).cloned() {
                 self.material_window.material_renamed(&record);
@@ -1478,107 +1355,46 @@ impl App {
     /// Renames or moves one workspace texture file and rewrites records that name it.
     fn rename_material_texture(&mut self, from: &str, name: &str) {
         let lang = self.settings.appearance.language.lang();
-        let Some(store) = self.settings_store.materials() else {
-            self.material_window.refused(text::Message::MaterialsNoFolder.text(lang));
-            return;
-        };
-        let relative = from.strip_prefix("textures/").unwrap_or("");
-        if relative.is_empty() || !store.textures().join(relative).is_file() {
-            self.material_window.refused(text::Message::MaterialsTextureNoFile.text(lang).to_owned());
-            return;
-        }
-        let catalog = self.tabs.active().session.materials_shared();
-        let shared_outside =
-            catalog.sources().filter(|info| *info.kind() != materials::LibraryKind::Workspace).any(|info| {
-                catalog.records_of(info.index()).any(|record| {
-                    record.base().is_some_and(|base| {
-                        base.decor().is_some_and(|decor| decor.picture() == from)
-                            || base.normal_map().is_some_and(|normal| normal.picture() == from)
-                    })
-                })
-            });
-        if shared_outside {
-            self.material_window.refused(text::Message::MaterialsTextureShared.text(lang).to_owned());
-            return;
-        }
-        let Some(workspace) = catalog.workspace_library().cloned() else {
-            self.material_window.refused(text::Message::MaterialsTextureNoFile.text(lang).to_owned());
-            return;
-        };
-        match store.rename_texture(&workspace, from, name) {
-            Ok((renamed_path, _, _)) => {
-                let moved = renamed_path.rsplit_once('/').map(|(folder, _)| folder)
-                    != from.rsplit_once('/').map(|(folder, _)| folder);
-                self.reload_materials();
-                self.material_window.texture_renamed(&renamed_path);
-                let message =
-                    if moved { text::Message::MaterialsTextureMoved } else { text::Message::MaterialsTextureRenamed };
-                self.material_window.informed(message.with(lang, [renamed_path]));
-            }
-            Err(refusal) => self.material_window.refused(refusal.to_string()),
+        let workshop = self.material_workshop();
+        let outcome = workshop.execute(&materials::MaterialRequest::TextureRename {
+            path: from.to_owned(),
+            target: name.to_owned(),
+            dry_run: false,
+        });
+        if let Some(outcome) = self.material_outcome(outcome)
+            && let Some(renamed_path) = outcome.texture
+        {
+            let moved = renamed_path.rsplit_once('/').map(|(folder, _)| folder)
+                != from.rsplit_once('/').map(|(folder, _)| folder);
+            self.material_window.texture_renamed(&renamed_path);
+            let message =
+                if moved { text::Message::MaterialsTextureMoved } else { text::Message::MaterialsTextureRenamed };
+            self.material_window.informed(message.with(lang, [renamed_path]));
         }
     }
 
     /// Removes one external connection from the workspace manifest.
     fn disconnect_library(&mut self, path: &Path) {
-        let Some(workspace) = self.settings_store.materials() else {
-            return;
-        };
-        let mut connections = match workspace.read_connections() {
-            Ok(connections) => connections,
-            Err(refusal) => {
-                self.material_window.refused(refusal.to_string());
-                return;
-            }
-        };
-        let before = connections.len();
-        connections.retain(|connection| connection.path() != path);
-        if connections.len() == before {
-            return;
-        }
-        if let Err(refusal) = workspace.write_connections(&connections) {
-            self.material_window.refused(refusal.to_string());
-            return;
-        }
-        self.reload_materials();
+        let workshop = self.material_workshop();
+        let outcome = workshop.execute(&materials::MaterialRequest::LibraryDisconnect {
+            path: path.display().to_string(),
+            dry_run: false,
+        });
+        let _ = self.material_outcome(outcome);
     }
 
     /// Copies a read-only record into the workspace under a fresh id and selects the copy.
     fn duplicate_material(&mut self, source: materials::MaterialId) {
-        let library = self.tabs.active().session.materials_shared();
-        let Some(record) = library.get(source).cloned() else {
-            return;
-        };
-        let Some(id) = library.next_id() else {
-            self.material_window
-                .refused(text::Message::MaterialNoFreeId.text(self.settings.appearance.language.lang()));
-            return;
-        };
-        let mut name = format!("{} copy", record.name());
-        if let Some(workspace) = library.workspace_library() {
-            let taken: Vec<String> = workspace.records().map(|record| record.name().trim().to_lowercase()).collect();
-            let mut suffix: usize = 2;
-            while taken.contains(&name.trim().to_lowercase()) {
-                name = format!("{} copy {}", record.name(), suffix);
-                suffix = suffix.saturating_add(1);
-                if suffix > 10_000 {
-                    break;
-                }
-            }
-        }
-        let copy = match materials::Material::new(id, name, record.base().cloned(), record.coat().copied())
-            .and_then(|copy| copy.with_kind(record.kind()))
-            .and_then(|copy| copy.with_group(record.group().unwrap_or("")))
+        let workshop = self.material_workshop();
+        let outcome = workshop.execute(&materials::MaterialRequest::Duplicate {
+            id: source.get(),
+            new_id: None,
+            name: None,
+            dry_run: false,
+        });
+        if let Some(outcome) = self.material_outcome(outcome)
+            && let Some(copy) = outcome.material
         {
-            Ok(copy) => copy,
-            Err(refusal) => {
-                self.material_window.refused(refusal.to_string());
-                return;
-            }
-        };
-        let mut records = self.workspace_records_except(source);
-        records.push(copy.clone());
-        if self.write_materials(records).is_some() {
             self.material_window.select(&copy);
         }
     }
@@ -1586,41 +1402,40 @@ impl App {
     /// Rewrites the workshop's own material library in the schema this build reads, after the
     /// store keeps the old file byte for byte as a backup, then swaps the records back into every
     /// tab (ADR 0306, U181).
-    ///
-    /// The upgrade is the person's explicit act from the material window's own button: nothing
-    /// here runs on startup or on a reload, and a refusal writes nothing and leaves the sentence in
-    /// the window.
-    fn upgrade_library(&mut self, ctx: &egui::Context) {
-        let lang = ui::language(ctx);
-        let Some(store) = self.settings_store.materials() else {
-            self.material_window.refused(text::Message::MaterialsNoFolder.text(lang));
-            return;
+    fn upgrade_library(&mut self, _ctx: &egui::Context) {
+        let workshop = self.material_workshop();
+        let outcome = workshop.execute(&materials::MaterialRequest::Upgrade { dry_run: false });
+        let Some(outcome) = self.material_outcome(outcome) else { return };
+        let field = |key: &str| -> String {
+            outcome
+                .body
+                .get(key)
+                .map(|value| match value {
+                    serde_json::Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                })
+                .unwrap_or_default()
         };
-        match store.upgrade() {
-            Ok(upgraded) => {
-                log::info!(
-                    target: "z3l::shell",
-                    "the workshop material library was upgraded from schema {} to {} ({} records); the old file is kept as {}",
-                    upgraded.from,
-                    upgraded.to,
-                    upgraded.records,
-                    upgraded.backup.display()
-                );
-                self.material_window.library_loaded();
-                let lang = self.settings.appearance.language.lang();
-                let sentence = text::Message::MaterialsUpgradeNeedsAct.text(lang);
-                for (_, document) in self.tabs.iter_mut() {
-                    if document.last_error.as_deref() == Some(sentence) {
-                        document.last_error = None;
-                    }
-                }
-                self.reload_materials();
+        log::info!(
+            target: "z3l::shell",
+            "the workshop material library was upgraded from schema {} to {} ({} records); the old file is kept as {}",
+            field("from"),
+            field("to"),
+            field("records"),
+            outcome.backup.as_ref().map(|path| path.display().to_string()).unwrap_or_default()
+        );
+        self.material_window.library_loaded();
+        let lang = self.settings.appearance.language.lang();
+        let sentence = text::Message::MaterialsUpgradeNeedsAct.text(lang);
+        for (_, document) in self.tabs.iter_mut() {
+            if document.last_error.as_deref() == Some(sentence) {
+                document.last_error = None;
             }
-            Err(error) => self.material_window.refused(error.to_string()),
         }
     }
 
     /// Re-reads the workspace catalog after a connection changed and swaps it into every tab.
+    #[cfg(test)]
     fn reload_materials(&mut self) {
         let Some(store) = self.settings_store.materials() else {
             return;
@@ -2270,6 +2085,11 @@ impl App {
                 // (ADR 0228).
                 let previewer = self.render_state.clone().map(preview::ScenePreview::new);
                 mcp::preview(&self.tabs.active().session, request, previewer.as_ref().map(|p| p as &dyn mcp::Previewer))
+            }
+            mcp::Call::Materials(request) => {
+                let workshop = materials::Workshop::new(self.settings_store.materials());
+                let previewer = self.render_state.clone().map(preview::ScenePreview::new);
+                mcp::material_request(request, &workshop, previewer.as_ref().map(|p| p as &dyn mcp::Previewer))
             }
             mcp::Call::Dispatch(request) => {
                 // A batch that arrives while a chat turn is open lands in the turn's own edit scope,

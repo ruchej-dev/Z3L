@@ -11,7 +11,11 @@ workspace = true
 [dependencies]
 engine = { workspace = true }
 model = { workspace = true }
+# The workshop material library operations the assistant shares with the window and the CLI (J34).
+materials = { workspace = true }
 text = { workspace = true }
+# The vertex-less tool arguments are plain JSON schemas; units are already a workspace crate.
+units = { workspace = true }
 # The protocol and the runtime it needs: this crate is the only one in the tree allowed to depend
 # on either (ADR 0186), so `engine`, `ui` and the shell stay synchronous.
 rmcp = { workspace = true }

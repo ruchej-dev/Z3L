@@ -17,6 +17,7 @@
 use std::sync::Arc;
 
 use engine::Query;
+use materials::MaterialRequest;
 use model::Id;
 use rmcp::model::{JsonObject, Tool};
 use schemars::JsonSchema;
@@ -40,6 +41,8 @@ pub const TOOL_FINDINGS: &str = "inspect";
 pub const TOOL_INSPECT: &str = "ui_inspect";
 /// The tool that draws the scene and answers the picture, which only a process with a device can.
 pub const TOOL_PREVIEW: &str = "render_preview";
+/// The tool that performs the material-library operations the window and the CLI share (J34).
+pub const TOOL_MATERIALS: &str = "materials";
 
 /// The arguments of `render_preview`: the size of the picture.
 ///
@@ -481,6 +484,30 @@ pub fn headless_definitions() -> Vec<Tool> {
              built. The call writes nothing and moves no revision.",
             object_schema::<PreviewRequest>(),
         ),
+        Tool::new(
+            TOOL_MATERIALS,
+            "Work the workshop's render-material library the way the material window and `z3l \
+             materials` do: one request whose `action` names the act. `list`, `libraries`, \
+             `textures` and `read` write nothing. `create` makes a Surface or Light asset with its \
+             explicit immutable `kind` and returns its full record (a channel alias for every \
+             rendered channel lives in the schema; `emboss` is a preset code or a custom row, \
+             `light` is the Light's colour/temperature, intensity, mask, spread, near fade and \
+             two-sided flag). `edit` changes only the channels it names, `rename`, `duplicate`, \
+             `delete`, `override_standard` and `reset_standard` follow the window's own rules, \
+             including workspace overrides of standard records. `folder_create` and `folder_rename` \
+             manage material folders; `texture_import`, `texture_replace`, `texture_rename`, \
+             `texture_duplicate` and `texture_delete` manage the workspace `textures/` assets; \
+             `library_connect`, `library_disconnect` and `library_rename` manage external read-only \
+             libraries; `package_save`, `archive_export`, `archive_import` and `package_import` \
+             move a whole library package; `upgrade` converts an older library schema; `preview` \
+             traces one record to a PNG image block. Every write validates before touching a file, \
+             keeps the old file byte for byte as a backup and returns the same JSON body the CLI \
+             prints; `dry_run` validates and writes nothing. The assistant never edits \
+             `library.json`, `libraries.json` or `textures/` directly. To assign a material to a \
+             node dispatch `node.material.set` with `command_run`, and read records back with \
+             `query` (`render_materials`) or this tool's `read`/`list`.",
+            object_schema::<MaterialRequest>(),
+        ),
     ]
 }
 
@@ -579,12 +606,25 @@ mod tests {
         }
         let headless = headless_definitions();
         let names: Vec<&str> = headless.iter().map(|tool| tool.name.as_ref()).collect();
-        assert_eq!(names, vec![TOOL_LIST, TOOL_RUN, TOOL_BATCH, TOOL_UNDO, TOOL_QUERY, TOOL_FINDINGS, TOOL_PREVIEW]);
+        assert_eq!(
+            names,
+            vec![TOOL_LIST, TOOL_RUN, TOOL_BATCH, TOOL_UNDO, TOOL_QUERY, TOOL_FINDINGS, TOOL_PREVIEW, TOOL_MATERIALS]
+        );
         let offered = attached_definitions();
         let attached: Vec<&str> = offered.iter().map(|tool| tool.name.as_ref()).collect();
         assert_eq!(
             attached,
-            vec![TOOL_LIST, TOOL_RUN, TOOL_BATCH, TOOL_UNDO, TOOL_QUERY, TOOL_FINDINGS, TOOL_PREVIEW, TOOL_INSPECT],
+            vec![
+                TOOL_LIST,
+                TOOL_RUN,
+                TOOL_BATCH,
+                TOOL_UNDO,
+                TOOL_QUERY,
+                TOOL_FINDINGS,
+                TOOL_PREVIEW,
+                TOOL_MATERIALS,
+                TOOL_INSPECT,
+            ],
             "an attached channel adds the window's own report to the same tools"
         );
     }
