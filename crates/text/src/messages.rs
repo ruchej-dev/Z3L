@@ -1447,6 +1447,7 @@ messages! {
     ],
     MaterialName = ["Name", "Название"],
     MaterialId = ["material {}", "материал {}"],
+    MaterialNumber = ["#{}", "#{}"],
     MaterialGroup = ["Folder", "Папка"],
     MaterialGroupHint = [
         "The folder this record is grouped under in the list",

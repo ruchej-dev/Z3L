@@ -673,6 +673,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- The material window's tree names stay readable: each record shows its compact `#number` beside a truncated name instead of the long localized id, and the record header keeps clear space between the Surface/Light badge and its id (U198).
+
 - The material window keeps the size it opens at while the pointer moves and frames repaint: the upgrade banner no longer asks for more room than the border leaves, the list and field columns are measured rather than echoing the window width, and dragging the corner still resizes the window both ways (X164).
 - The material window opens by itself when the workshop's material library is written by an older version, showing an *Upgrade library* / *Keep the standard set* banner instead of leaving a raw refusal in the status bar; the library list scrolls through every standard, workspace and external record in a bounded scroll, the editor fields have their own independent scroll, long names and folders truncate with the full text on hover instead of overlapping, and the window fits its minimum size (X163, ADR 0318).
 

@@ -1667,9 +1667,9 @@ fn record_row(
     painter.rect_stroke(chip, 2, Stroke::new(1.0, theme::line(ui)), StrokeKind::Inside);
     let modified = library.overridden(record.id());
     let number = if modified {
-        format!("{} *", Message::MaterialId.with(lang, [record.id().get()]))
+        format!("{} *", Message::MaterialNumber.with(lang, [record.id().get()]))
     } else {
-        Message::MaterialId.with(lang, [record.id().get()])
+        Message::MaterialNumber.with(lang, [record.id().get()])
     };
     let number_colour = if modified { theme::accent(ui) } else { theme::text_dim(ui) };
     let number_galley = painter.layout_no_wrap(number, FontId::proportional(10.5), number_colour);
@@ -2136,6 +2136,7 @@ fn record_settings(
         if editing.kind == MaterialKind::Light {
             help_button(ui, lang, Message::MaterialHelpLight);
         }
+        ui.add_space(4.0);
         ui.label(RichText::new(Message::MaterialId.with(lang, [editing.id.get()])).small().color(theme::text_dim(ui)));
         let modified = library.overridden(editing.id);
         if modified {
@@ -3800,7 +3801,7 @@ mod tests {
                 shot.texts.iter().any(|(_, text)| text.starts_with(Message::MaterialsCreateAsset.text(lang))),
                 "the minimum window draws the Create asset menu in {lang:?}"
             );
-            let number = Message::MaterialId.with(lang, [1]);
+            let number = Message::MaterialNumber.with(lang, [1]);
             let number_rect = shot.rect(&number).unwrap_or_else(|| panic!("the id `{number}` is drawn"));
             let name_rect = shot
                 .texts
