@@ -22,6 +22,12 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A finished render now ends in a look you can grade without tracing again: a choice between today's filmic curve and an AgX-like one, white balance, soft glare, contrast and saturation, vignette and chromatic aberration, whose neutral defaults keep today's picture and whose controls re-tone the kept picture and the next Save (Y22, ADR 0334).
+
+- An optional learned denoiser refines the filtered picture on the linear samples and their guide in our own WGSL, off by default beside Denoise and selectable with `--neural-denoise`, beating the wavelet filter on 16- and 32-sample renders while leaving edges where it drew them (Y20, ADR 0335).
+
+- A render can be given a time budget in seconds (`--time-budget` or the Frame card), so it finishes on the samples it has and reports how many it took, and a budget run filters the direct and diffuse indirect light apart with the indirect part demodulated by albedo to keep board decor sharp (Y21, ADR 0336).
+
 - The render materials window gains a Procedural maps tab that manages the sixteen built-in relief structures and named workspace maps with generated previews, Use on material and Delete, and the Emboss card replaces its seed number with a four-tile Variation picker and a Save as map recipe that is stored with a backup; a materials library written before schema 11 no longer opens directly: Upgrade library (or `z3l materials --upgrade`) converts it explicitly, copying a decor's placement onto its normal map, and keeps the old `library.json` as a backup (U205, ADR 0333).
 
 - A normal map has its own placement like V-Ray's per-map UVW transform — tile width and height, offset X and Y, grain angle and projection — so it renders without a decor and no longer inherits the decor's tiling; the material window also gives the preview an exposure control (0.25–4.0×), 4/12/32 sample buttons, three direct 512/1024/2048 px resolution buttons, closer wheel zoom and the owner's Pozitano facade as the default reference model, turned so its carved face meets the camera and key light (U205, ADR 0333).
