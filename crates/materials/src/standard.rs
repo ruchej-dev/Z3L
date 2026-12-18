@@ -74,6 +74,23 @@ pub(crate) fn has_picture(name: &str) -> bool {
     TEXTURES.iter().any(|(known, _)| *known == name)
 }
 
+/// Every picture path the embedded library carries, in the order the table lists them (U202).
+pub(crate) fn texture_names() -> impl Iterator<Item = &'static str> {
+    TEXTURES.iter().map(|(name, _)| *name)
+}
+
+/// The picture `name` the embedded library carries, decoded, or a refusal naming the texture (U202).
+pub(crate) fn texture_picture(name: &str) -> Result<Picture, LoadError> {
+    let Some((_, bytes)) = TEXTURES.iter().find(|(known, _)| *known == name) else {
+        return Err(LoadError::Texture {
+            path: Path::new(name).to_path_buf(),
+            reason: "is not a picture the built-in standard library carries".to_owned(),
+        });
+    };
+    Picture::from_bytes(bytes, Path::new(name))
+        .map_err(|error| LoadError::Texture { path: Path::new(name).to_path_buf(), reason: error.to_string() })
+}
+
 /// The decor picture `name` of a record of the embedded library.
 pub(crate) fn picture(material: &Material, name: &str) -> Result<Option<Picture>, LoadError> {
     decode(material.id(), name)

@@ -1307,12 +1307,50 @@ messages! {
     MaterialsTextureRenamed = ["Texture renamed to {}.", "Текстура переименована в {}."],
     MaterialsLibraryRenamed = ["Library renamed to {}.", "Библиотека переименована в {}."],
     MaterialsRenameBlank = ["Type a name before renaming.", "Введите имя перед переименованием."],
-    MaterialsTextureRename = ["Rename texture…", "Переименовать текстуру…"],
+    MaterialsTextureRename = ["Rename or move…", "Переименовать или переместить…"],
     MaterialsTextureRenameHint = [
-        "Rename the selected workspace texture and rewrite the records that name it",
-        "Переименовать выбранную текстуру рабочей области и обновить называющие её записи"
+        "Rename the selected workspace texture, or type a folder/name.png path under textures/ to move it; the records that name it follow",
+        "Переименовать выбранную текстуру рабочей области или указать путь папка/имя.png внутри textures/, чтобы переместить её; называющие её записи обновятся"
     ],
-    MaterialsTextureRenameIn = ["Rename texture: {}", "Переименовать текстуру: {}"],
+    MaterialsTextureRenameIn = ["Rename or move texture: {}", "Переименовать или переместить текстуру: {}"],
+    MaterialsTextureRenameField = ["Name or folder/name.png", "Имя или папка/имя.png"],
+    MaterialsTextureReplace = ["Replace file…", "Заменить файл…"],
+    MaterialsTextureReplaceHint = [
+        "Choose a new PNG for this texture; the old picture is kept as a backup beside it",
+        "Выбрать новый PNG для этой текстуры; старая картинка сохранится рядом как резервная копия"
+    ],
+    MaterialsTextureDuplicate = ["Duplicate", "Дублировать"],
+    MaterialsTextureDuplicateHint = [
+        "Copy this texture under a new name in its own folder",
+        "Скопировать текстуру под новым именем в её папке"
+    ],
+    MaterialsTextureDelete = ["Delete texture", "Удалить текстуру"],
+    MaterialsTextureDeleteHint = [
+        "Remove this texture; its bytes are kept as a backup beside it",
+        "Удалить текстуру; её байты сохранятся рядом как резервная копия"
+    ],
+    MaterialsTextureDeleteInUse = [
+        "A material still names this texture; clear its slot first",
+        "Эту текстуру всё ещё использует материал; сначала очистите его слот"
+    ],
+    MaterialsTexturesHeading = ["Texture assets", "Текстуры библиотеки"],
+    MaterialsTextureSelect = [
+        "Select a texture in the list to see its picture and the materials that name it.",
+        "Выберите текстуру в списке, чтобы увидеть её картинку и использующие её материалы."
+    ],
+    MaterialsTextureLibrary = ["Library: {}", "Библиотека: {}"],
+    MaterialsTextureUnused = [
+        "No material names this texture yet.",
+        "Пока ни один материал не использует эту текстуру."
+    ],
+    MaterialsTextureSlotMask = ["emission mask", "маска свечения"],
+    MaterialsTextureReplaced = [
+        "Texture replaced; the old picture is kept as {}.",
+        "Текстура заменена; старая картинка сохранена как {}. "
+    ],
+    MaterialsTextureDuplicated = ["Texture copied to {}.", "Текстура скопирована в {}."],
+    MaterialsTextureDeleted = ["Texture deleted; its bytes are kept as {}.", "Текстура удалена; её байты сохранены как {}."],
+    MaterialsTextureMoved = ["Texture moved to {}.", "Текстура перемещена в {}."],
     MaterialsTextureShared = [
         "The texture is also named outside the workspace library; rename it there first.",
         "Текстура также используется вне библиотеки рабочей области; сначала переименуйте её там."

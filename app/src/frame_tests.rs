@@ -11160,6 +11160,85 @@ fn a_texture_is_renamed_from_the_textures_tab_and_records_follow() {
 }
 
 #[test]
+fn a_texture_is_created_duplicated_moved_replaced_and_deleted_from_the_textures_tab() {
+    // U202: the Textures tab is an asset list over the library's `textures/` folder: a texture is
+    // created (imported), duplicated, moved between folders, replaced in place and deleted while
+    // unreferenced, with the records that name a moved file following it.
+    let mut harness = Harness::new("frame-materials-texture-ops");
+    let store = library_with_nested_folder(&mut harness);
+    let revision = harness.revision();
+    harness.app.material_window.open();
+    harness.settle();
+    harness.click(material_point(&harness, Message::MaterialsTabTextures.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.drew("oak.png"), "the workspace texture is listed: {:?}", harness.drawn);
+    harness.click(material_point(&harness, "oak.png"), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.drew(Message::MaterialsTextureReplace.text(Lang::En)), "the details draw the actions");
+
+    // Create: an imported picture is listed as a new asset the moment the store copies it.
+    let scan = testkit::scratch_dir("frame-materials-texture-ops-scan").join("stripes.png");
+    write_scan(&scan, [9, 8, 7, 255]);
+    harness.app.pick_texture = true;
+    harness.app.take_material_picture(scan);
+    harness.settle();
+    assert!(store.textures().join("stripes.png").is_file(), "the imported picture lands in textures/");
+    assert_eq!(harness.app.material_window.texture_selected(), Some("textures/stripes.png"), "and is selected");
+
+    // Duplicate: a copy under a fresh name in the same folder, selected next.
+    harness.click(
+        material_point(&harness, Message::MaterialsTextureDuplicate.text(Lang::En)),
+        egui::PointerButton::Primary,
+    );
+    harness.settle();
+    assert!(store.textures().join("stripes-copy.png").is_file(), "the copy is written");
+    assert_eq!(harness.app.material_window.texture_selected(), Some("textures/stripes-copy.png"));
+
+    // Move between folders: the inline rename row takes a `folder/name.png` path under textures/.
+    harness
+        .click(material_point(&harness, Message::MaterialsTextureRename.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    replace_focused_text(&mut harness, "stripes-copy.png".chars().count(), "wallpaper/stripes-copy");
+    harness
+        .click(material_point(&harness, Message::MaterialsRenameConfirm.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(store.textures().join("wallpaper/stripes-copy.png").is_file(), "the file moved into the new folder");
+    assert!(!store.textures().join("stripes-copy.png").exists(), "and left its old one");
+    assert_eq!(harness.app.material_window.texture_selected(), Some("textures/wallpaper/stripes-copy.png"));
+
+    // Replace: the same path keeps its links and the bytes change, with the old picture kept.
+    let newer = testkit::scratch_dir("frame-materials-texture-ops-newer").join("newer.png");
+    write_scan(&newer, [200, 150, 100, 255]);
+    harness.app.pick_texture_replace = Some("textures/wallpaper/stripes-copy.png".to_owned());
+    harness.app.take_material_picture(newer.clone());
+    harness.settle();
+    assert_eq!(
+        std::fs::read(store.textures().join("wallpaper/stripes-copy.png")).expect("the replaced picture"),
+        std::fs::read(&newer).expect("the source"),
+        "the picture's bytes are replaced in place"
+    );
+    assert!(
+        store.textures().join("wallpaper/stripes-copy.png.bak").is_file(),
+        "the old picture is kept as a backup beside the file"
+    );
+
+    // Delete: the unreferenced copy is removed from the listing and its bytes kept as a backup.
+    harness
+        .click(material_point(&harness, Message::MaterialsTextureDelete.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(harness.app.material_window.texture_selected(), None, "the deleted texture leaves the selection");
+    assert!(!store.textures().join("wallpaper/stripes-copy.png").exists(), "the file is gone from the listing");
+    assert!(
+        store.textures().join("wallpaper/stripes-copy.png.2.bak").is_file(),
+        "the deleted bytes are kept as a backup: {:?}",
+        std::fs::read_dir(store.textures().join("wallpaper"))
+            .ok()
+            .map(|entries| entries.flatten().map(|e| e.file_name()).collect::<Vec<_>>())
+    );
+    assert_eq!(harness.revision(), revision, "no texture operation moves the document");
+}
+
+#[test]
 fn the_material_window_keeps_the_size_it_opens_at() {
     // X164, the owner's report: the material window widened by itself on every mouse move until it
     // filled the screen. A resizable egui window follows its content (`desired_size.max(last_content_size)`),

@@ -22,6 +22,7 @@ use crate::material::{Base, ComposeError, Material};
 use crate::picture::Picture;
 use crate::standard;
 use crate::store::{LoadError, Revision, Store};
+use crate::textures::TextureAsset;
 
 /// The file beside `library.json` that lists connected external libraries.
 pub const LIBRARIES_FILE: &str = "libraries.json";
@@ -652,6 +653,48 @@ impl Catalog {
             reason: error.to_string(),
         })?;
         Ok(Some(decoded))
+    }
+
+    /// Every texture asset the catalog's libraries hold, in source and path order (U202).
+    ///
+    /// Each source contributes its own pictures — the embedded standard set, the workspace's
+    /// `textures/` folder and every connected external library's — whether or not a record names
+    /// them yet, each with the links that name it and the slot each link is in.
+    pub fn texture_assets(&self) -> Vec<TextureAsset> {
+        let records: Vec<(&Material, &str)> = self
+            .sources
+            .iter()
+            .flat_map(|source| source.library.records().map(move |record| (record, source.info.name())))
+            .collect();
+        let mut assets = Vec::new();
+        for source in &self.sources {
+            if matches!(source.info.kind, LibraryKind::Scene) {
+                continue;
+            }
+            let paths: Vec<String> = match &source.store {
+                SourceStore::Embedded => standard::texture_names().map(str::to_owned).collect(),
+                SourceStore::Folder(store) => store.texture_files(),
+                SourceStore::None => Vec::new(),
+            };
+            for path in paths {
+                let links = crate::textures::links_of(records.iter().copied(), &path);
+                assets.push(TextureAsset::new(&path, &source.info, links));
+            }
+        }
+        assets.sort_by(|a, b| (a.source(), a.path()).cmp(&(b.source(), b.path())));
+        assets
+    }
+
+    /// The picture a texture asset holds, decoded from the library that owns it (U202).
+    pub fn texture_picture(&self, source: usize, path: &str) -> Result<Option<Picture>, LoadError> {
+        let Some(entry) = self.sources.get(source) else {
+            return Ok(None);
+        };
+        match &entry.store {
+            SourceStore::Embedded => standard::texture_picture(path).map(Some),
+            SourceStore::Folder(store) => store.texture_picture(path).map(Some),
+            SourceStore::None => Ok(None),
+        }
     }
 
     /// Looks a record up in its source, keeping the local record for the file's own refusal.

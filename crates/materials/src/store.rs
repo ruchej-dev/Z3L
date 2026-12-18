@@ -89,6 +89,14 @@ pub enum LoadError {
         /// What is wrong with the picture.
         reason: String,
     },
+    /// A texture file is not a picture this build reads.
+    #[error("the texture {path} is not a picture this build reads: {reason}")]
+    Texture {
+        /// The texture file that was read.
+        path: PathBuf,
+        /// What is wrong with it.
+        reason: String,
+    },
     /// The connected-libraries file is not one this build reads.
     #[error("{path} is not a material connections file this build reads: {reason}")]
     Connections {
@@ -637,6 +645,18 @@ impl Store {
             return Ok(None);
         };
         self.read_picture(material.id(), normal.picture())
+    }
+
+    /// Every `.png` file under this library's `textures/` folder, relative to the library root
+    /// (`textures/…`), sorted; a library with no folder or no file answers an empty list (U202).
+    pub fn texture_files(&self) -> Vec<String> {
+        crate::textures::files_in(self.root())
+    }
+
+    /// The picture a texture file holds, decoded, or an error naming the file (U202).
+    pub fn texture_picture(&self, path: &str) -> Result<Picture, LoadError> {
+        let file = self.root().join(path);
+        Picture::read(&file).map_err(|error| LoadError::Texture { path: file, reason: error.to_string() })
     }
 
     /// The emission mask picture a Light record names, or `None` when it names none (Y18).

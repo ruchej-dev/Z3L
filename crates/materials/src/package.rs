@@ -347,67 +347,34 @@ impl Store {
 
     /// Renames or moves a texture file inside `textures/` and rewrites every record path that named it.
     ///
-    /// `new_name` is a bare file name (no folders); `wood2` gains `.png` and any other extension is
-    /// refused. The file is copied under the new name first, the library is written over the old
-    /// one with its byte-for-byte backup pointing at the new path, and only then is the old file
-    /// removed, so a refusal leaves both the file and the library as they were.
+    /// `target` is a bare file name (the file stays in its folder) or a relative path under
+    /// `textures/` (`wallpaper/stripes.png`, moving the file into that folder, created on the way);
+    /// `wood2` gains `.png` and any other extension is refused. The file is written under the new
+    /// path first, the library is written over the old one with its byte-for-byte backup pointing
+    /// at the new path, and only then is the old file removed, so a refusal leaves both the file
+    /// and the library as they were (U202).
     pub fn rename_texture(
         &self,
         library: &Library,
         old_path: &str,
-        new_name: &str,
+        target: &str,
     ) -> Result<(String, Library, Edited), PackageError> {
-        let old_relative = old_path.trim();
-        let Some(old_safe) = safe_relative(old_relative) else {
-            return Err(PackageError::Invalid {
-                path: self.root().to_path_buf(),
-                reason: format!("`{old_path}` is not a relative texture path"),
-            });
-        };
-        if !old_relative.starts_with(&format!("{TEXTURES_DIR}/")) {
-            return Err(PackageError::Invalid {
-                path: self.root().to_path_buf(),
-                reason: format!("`{old_path}` is not under {TEXTURES_DIR}/"),
-            });
-        }
-        let old_file = self.root().join(old_safe);
-        if !old_file.is_file() {
-            return Err(PackageError::Invalid { path: old_file, reason: "the texture file is not there".to_owned() });
-        }
-        let trimmed = new_name.trim();
-        if trimmed.is_empty() || trimmed.contains(['/', '\\']) {
-            return Err(PackageError::Invalid {
-                path: self.root().to_path_buf(),
-                reason: format!("`{new_name}` is not a bare file name"),
-            });
-        }
-        let file_name = if trimmed.to_ascii_lowercase().ends_with(".png") {
-            trimmed.to_owned()
-        } else if !trimmed.contains('.') {
-            format!("{trimmed}.png")
-        } else {
-            return Err(PackageError::Invalid {
-                path: self.root().to_path_buf(),
-                reason: format!("`{new_name}` must be a PNG file name"),
-            });
-        };
-        if file_name.chars().count() > crate::material::MAX_PICTURE_CHARS {
-            return Err(PackageError::Invalid {
-                path: self.root().to_path_buf(),
-                reason: format!("`{file_name}` is a longer picture name than a record may carry"),
-            });
-        }
-        let new_relative = format!("{TEXTURES_DIR}/{file_name}");
+        let old_relative = self.existing_texture(old_path)?;
+        let new_relative = self.texture_target(&old_relative, target)?;
         let rewritten = library
-            .retarget_picture(old_relative, &new_relative)
+            .retarget_picture(&old_relative, &new_relative)
             .map_err(|error| PackageError::Invalid { path: self.root().to_path_buf(), reason: error.to_string() })?;
         if new_relative == old_relative {
             let edited = self.write_keeping_backup(&rewritten)?;
             return Ok((new_relative, rewritten, edited));
         }
+        let old_file = self.root().join(&old_relative);
         let new_file = self.root().join(&new_relative);
         if new_file.exists() {
             return Err(PackageError::Conflict { path: new_file, what: "a texture with that name already".to_owned() });
+        }
+        if let Some(parent) = new_file.parent() {
+            fs::create_dir_all(parent).map_err(|error| PackageError::io("create", parent, &error))?;
         }
         let bytes = fs::read(&old_file).map_err(|error| PackageError::io("read", &old_file, &error))?;
         write_atomically(&new_file, &bytes)?;
@@ -421,6 +388,171 @@ impl Store {
         let _ = fs::remove_file(&old_file);
         Ok((new_relative, rewritten, edited))
     }
+
+    /// Replaces a texture's bytes in place, keeping the old picture as a sibling backup (U202).
+    ///
+    /// The path a record names does not move, so every link stays readable and the library file is
+    /// not rewritten. The new file must decode as a picture before anything is written; the old
+    /// bytes are kept beside it as `<name>.bak` (then `.2.bak`, …) and the write is atomic.
+    pub fn replace_texture(&self, path: &str, from: &Path) -> Result<PathBuf, PackageError> {
+        let relative = self.existing_texture(path)?;
+        let target = self.root().join(&relative);
+        crate::picture::Picture::read(from).map_err(|error| PackageError::Invalid {
+            path: from.to_path_buf(),
+            reason: format!("is not a picture this build reads: {error}"),
+        })?;
+        let bytes = fs::read(from).map_err(|error| PackageError::io("read", from, &error))?;
+        let backup = self.keep_texture_backup(&target)?;
+        write_atomically(&target, &bytes)?;
+        Ok(backup)
+    }
+
+    /// Copies a texture under the next free name in its own folder and answers the new path (U202).
+    ///
+    /// No record names the copy yet: it is a new asset a person may assign or move afterwards.
+    pub fn duplicate_texture(&self, path: &str) -> Result<String, PackageError> {
+        let relative = self.existing_texture(path)?;
+        let source = self.root().join(&relative);
+        let (folder, name) = match relative.rsplit_once('/') {
+            Some((folder, name)) => (folder.to_owned(), name.to_owned()),
+            None => (String::new(), relative.clone()),
+        };
+        let bytes = fs::read(&source).map_err(|error| PackageError::io("read", &source, &error))?;
+        let free = free_texture_name(&self.root().join(&folder), &name)
+            .map_err(|reason| PackageError::Invalid { path: self.root().to_path_buf(), reason })?;
+        let new_relative = format!("{folder}/{free}");
+        let target = self.root().join(&new_relative);
+        write_atomically(&target, &bytes)?;
+        Ok(new_relative)
+    }
+
+    /// Removes a texture no record of `library` names, keeping its bytes as a sibling backup (U202).
+    ///
+    /// A texture a record still names is refused with the record's id and name, so deleting never
+    /// leaves a dead link; the file is moved aside as `<name>.bak` rather than destroyed, which
+    /// takes it out of the listing (only `.png` files are listed) and keeps it recoverable.
+    pub fn delete_texture(&self, library: &Library, path: &str) -> Result<PathBuf, PackageError> {
+        let relative = self.existing_texture(path)?;
+        for record in library.records() {
+            let named = record.base().is_some_and(|base| {
+                base.decor().is_some_and(|decor| decor.picture() == relative)
+                    || base.normal_map().is_some_and(|normal| normal.picture() == relative)
+            }) || record.light_block().and_then(crate::Light::mask) == Some(relative.as_str());
+            if named {
+                return Err(PackageError::Invalid {
+                    path: self.library_path(),
+                    reason: format!(
+                        "material {} (`{}`) names the texture `{relative}`; clear its slot before deleting it",
+                        record.id(),
+                        record.name()
+                    ),
+                });
+            }
+        }
+        let target = self.root().join(&relative);
+        let backup = self.keep_texture_backup(&target)?;
+        fs::rename(&target, &backup).map_err(|error| PackageError::io("move", &target, &error))?;
+        Ok(backup)
+    }
+
+    /// The library-relative path of an existing texture file, refused when it is not one (U202).
+    fn existing_texture(&self, path: &str) -> Result<String, PackageError> {
+        let trimmed = path.trim();
+        let Some(safe) = safe_relative(trimmed) else {
+            return Err(PackageError::Invalid {
+                path: self.root().to_path_buf(),
+                reason: format!("`{path}` is not a relative texture path"),
+            });
+        };
+        if !trimmed.starts_with(&format!("{TEXTURES_DIR}/")) {
+            return Err(PackageError::Invalid {
+                path: self.root().to_path_buf(),
+                reason: format!("`{path}` is not under {TEXTURES_DIR}/"),
+            });
+        }
+        if !self.root().join(safe).is_file() {
+            return Err(PackageError::Invalid {
+                path: self.root().join(safe),
+                reason: "the texture file is not there".to_owned(),
+            });
+        }
+        Ok(trimmed.to_owned())
+    }
+
+    /// The `textures/…` path `target` names for the file at `old_relative`: a bare name stays in the
+    /// old folder (`wood2` → `.png`), a `folder/name.png` path moves it under that folder (U202).
+    fn texture_target(&self, old_relative: &str, target: &str) -> Result<String, PackageError> {
+        let trimmed = target.trim();
+        let invalid = |reason: String| PackageError::Invalid { path: self.root().to_path_buf(), reason };
+        if trimmed.is_empty() || trimmed.contains(['\\', '\0']) || trimmed.starts_with('/') {
+            return Err(invalid(format!("`{target}` is not a file name or a folder path under {TEXTURES_DIR}/")));
+        }
+        let (folder, name) = match trimmed.rsplit_once('/') {
+            Some((folder, name)) => (Some(folder), name),
+            None => (None, trimmed),
+        };
+        if name.is_empty() || name == "." || name == ".." {
+            return Err(invalid(format!("`{target}` names no file")));
+        }
+        let file_name = if name.to_ascii_lowercase().ends_with(".png") {
+            name.to_owned()
+        } else if !name.contains('.') {
+            format!("{name}.png")
+        } else {
+            return Err(invalid(format!("`{target}` must be a PNG file name")));
+        };
+        let new_folder = match folder {
+            Some(folder) => {
+                if folder.split('/').any(|part| part.is_empty() || part == "." || part == ".." || part != part.trim()) {
+                    return Err(invalid(format!("`{target}` is not a clean folder path under {TEXTURES_DIR}/")));
+                }
+                format!("{TEXTURES_DIR}/{folder}")
+            }
+            None => old_relative.rsplit_once('/').map(|(folder, _)| folder.to_owned()).unwrap_or_default(),
+        };
+        let new_relative = format!("{new_folder}/{file_name}");
+        if new_relative.chars().count() > crate::material::MAX_PICTURE_CHARS {
+            return Err(invalid(format!("`{new_relative}` is a longer picture path than a record may carry")));
+        }
+        Ok(new_relative)
+    }
+
+    /// Moves the current bytes of `target` into the next free sibling backup name and answers it.
+    fn keep_texture_backup(&self, target: &Path) -> Result<PathBuf, PackageError> {
+        let bytes = fs::read(target).map_err(|error| PackageError::io("read", target, &error))?;
+        let parent = target.parent().unwrap_or(self.root());
+        let name = target.file_name().and_then(|name| name.to_str()).unwrap_or("texture.png");
+        let stem = Path::new(name).file_stem().and_then(|stem| stem.to_str()).unwrap_or("texture");
+        let extension = Path::new(name).extension().and_then(|extension| extension.to_str()).unwrap_or("png");
+        for copy in 1..=crate::store::MAX_PICTURE_COPIES {
+            let backup_name =
+                if copy == 1 { format!("{stem}.{extension}.bak") } else { format!("{stem}.{extension}.{copy}.bak") };
+            let candidate = parent.join(backup_name);
+            if !candidate.exists() {
+                write_atomically(&candidate, &bytes)?;
+                return Ok(candidate);
+            }
+        }
+        Err(PackageError::Invalid {
+            path: parent.to_path_buf(),
+            reason: format!("{stem}.{extension} already has the most backups this build writes beside it"),
+        })
+    }
+}
+
+/// The next free copy name of `name` in `folder`: `oak.png`, `oak-2.png`, `oak-3.png` (U202).
+fn free_texture_name(folder: &Path, name: &str) -> Result<String, String> {
+    let path = Path::new(name);
+    let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("texture");
+    let extension = path.extension().and_then(|extension| extension.to_str()).unwrap_or("png");
+    for copy in 1..=crate::store::MAX_PICTURE_COPIES {
+        let candidate =
+            if copy == 1 { format!("{stem}-copy.{extension}") } else { format!("{stem}-copy-{copy}.{extension}") };
+        if !folder.join(&candidate).exists() {
+            return Ok(candidate);
+        }
+    }
+    Err(format!("{folder:?} already holds the most copies of {name} this build writes"))
 }
 
 /// Removes the files a failed package wrote, ignoring a removal failure.
@@ -594,8 +726,11 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use crate::catalog::{Catalog, Connection, LibraryInfo, LibraryKind};
     use crate::id::MaterialId;
+    use crate::light::Light;
     use crate::material::{Base, Decor, Material, MaterialError, Turns};
+    use crate::textures::TextureSlot;
     use units::Length;
 
     fn millimetres(value: i64) -> Length {
@@ -776,8 +911,144 @@ mod tests {
             .expect_err("an existing file is refused");
         assert!(matches!(conflict, PackageError::Conflict { .. }), "{conflict}");
         assert!(store.textures().join("oak-dark.png").is_file(), "the old file stays after a refusal");
-        assert!(store.rename_texture(&rewritten, "textures/oak-dark.png", "a/b.png").is_err());
+        assert!(store.rename_texture(&rewritten, "textures/oak-dark.png", "../oak.png").is_err());
+        // A relative path under `textures/` moves the file into that folder, creating it.
+        let (moved, moved_library, _) =
+            store.rename_texture(&rewritten, "textures/oak-dark.png", "wallpaper/oak-fine").expect("a move");
+        assert_eq!(moved, "textures/wallpaper/oak-fine.png");
+        assert!(store.textures().join("wallpaper/oak-fine.png").is_file());
+        assert!(!store.textures().join("oak-dark.png").exists());
+        assert_eq!(
+            moved_library.get(id(1)).and_then(Material::base).and_then(Base::decor).map(Decor::picture),
+            Some("textures/wallpaper/oak-fine.png"),
+            "the record follows the move"
+        );
+        assert!(store.rename_texture(&moved_library, "textures/wallpaper/oak-fine.png", "x.jpg").is_err());
         assert!(store.rename_texture(&rewritten, "textures/oak-dark.png", "x.jpg").is_err());
+    }
+
+    #[test]
+    fn replace_duplicate_and_delete_textures_keep_links_and_bytes_recoverable() {
+        let (store, library) = store_with_board("texture-ops");
+        let target = store.textures().join("oak.png");
+        let original = fs::read(&target).expect("the old picture");
+        let fresh = testkit::scratch_dir("materials-replace-source").join("stripes.png");
+        write_png(&fresh, [9, 8, 7, 255]);
+
+        // Replacing keeps the old bytes beside the file and leaves the record's path readable.
+        let backup = store.replace_texture("textures/oak.png", &fresh).expect("the replace succeeds");
+        assert_eq!(fs::read(&backup).expect("the backup"), original, "the old picture is kept byte for byte");
+        assert_eq!(fs::read(&target).expect("the new picture"), fs::read(&fresh).expect("the source"));
+        assert_eq!(
+            library.get(id(1)).and_then(Material::base).and_then(Base::decor).map(Decor::picture),
+            Some("textures/oak.png")
+        );
+        assert!(
+            !store.texture_files().iter().any(|path| path.ends_with(".bak")),
+            "a backup is not listed as a texture"
+        );
+        let not_png = testkit::scratch_dir("materials-replace-bad").join("bad.png");
+        fs::write(&not_png, b"not a png").expect("a bogus file");
+        assert!(store.replace_texture("textures/oak.png", &not_png).is_err(), "a non-picture is refused");
+        assert_eq!(fs::read(&target).expect("untouched after a refusal"), fs::read(&fresh).expect("source"));
+
+        // Duplicating copies under the next free name; nothing names the copy yet.
+        let copy = store.duplicate_texture("textures/oak.png").expect("a duplicate");
+        assert_eq!(copy, "textures/oak-copy.png");
+        assert_eq!(
+            fs::read(store.textures().join("oak-copy.png")).expect("the copy"),
+            fs::read(&target).expect("source")
+        );
+        let second = store.duplicate_texture("textures/oak.png").expect("a second duplicate");
+        assert_ne!(second, copy, "each duplicate takes a fresh name");
+
+        // Deleting a texture a record names is refused with the record named; an unreferenced copy is
+        // removed from the listing and kept as a backup.
+        let refusal = store.delete_texture(&library, "textures/oak.png").expect_err("still named");
+        assert!(refusal.to_string().contains("material 1"), "{refusal}");
+        assert!(target.is_file(), "the refused delete leaves the file");
+        let kept = store.delete_texture(&library, &copy).expect("the copy is unreferenced");
+        assert!(kept.is_file(), "the bytes stay recoverable as a backup");
+        assert!(!store.textures().join("oak-copy.png").exists(), "the copy is gone from the listing");
+    }
+
+    #[test]
+    fn the_catalog_indexes_textures_of_every_library_with_their_linked_slots() {
+        let (store, _) = store_with_board("texture-assets");
+        let external = testkit::scratch_dir("materials-textures-external").join("set");
+        fs::create_dir_all(external.join("textures/veneer")).expect("the external textures folder");
+        let decor = Decor::new("textures/oak.png", Length::from_millimetres(600).expect("a length"), Turns::ALONG)
+            .expect("a decor");
+        let base = Base::new([0.5, 0.4, 0.3], Some(decor), 1.0, 0.0, 1.5, 0.0, [0.0; 3])
+            .expect("a board")
+            .with_normal_map("textures/oak.png", 1.0)
+            .expect("the same picture as a normal map");
+        let record = Material::of_base(id(1), "Oak", base).expect("a record");
+        let light = Light::colour([1.0, 1.0, 1.0], 2.0)
+            .expect("a light")
+            .with_mask(Some("textures/emblem.png"))
+            .expect("a mask");
+        let lamp = Material::light(id(2), "Lamp", light).expect("a Light record");
+        let library = Library::new([record, lamp]).expect("two records");
+        store.write(&library).expect("the library");
+        write_png(&store.textures().join("emblem.png"), [255, 255, 255, 255]);
+        write_png(&store.textures().join("loose.png"), [1, 2, 3, 255]);
+        let external_store = Store::at(&external);
+        external_store
+            .write(&Library::new(Vec::<Material>::new()).expect("an empty library"))
+            .expect("the external file");
+        write_png(&external.join("textures/veneer/rift.png"), [4, 5, 6, 255]);
+        fs::create_dir_all(external.join("textures")).expect("the folder");
+        write_png(&external.join("textures/veneer/rift.png"), [4, 5, 6, 255]);
+        store
+            .write_connections(&[Connection::new("Oak set", &external, 2_000_000).expect("a connection")])
+            .expect("the connections");
+        let catalog = Catalog::open(Some(&store)).expect("the catalog opens");
+        let assets = catalog.texture_assets();
+        let workspace = assets
+            .iter()
+            .find(|asset| asset.path() == "textures/oak.png" && asset.kind() == &LibraryKind::Workspace)
+            .expect("the workspace oak");
+        assert!(workspace.editable(), "the workshop's own texture is editable");
+        let decor_link = workspace.links().iter().find(|link| link.slot == TextureSlot::Decor).expect("a decor link");
+        let normal_link =
+            workspace.links().iter().find(|link| link.slot == TextureSlot::Normal).expect("a normal link");
+        assert_eq!(decor_link.material, id(1), "the same picture is a decor and a normal map by slot");
+        assert_eq!(normal_link.material, id(1));
+        let mask = assets
+            .iter()
+            .find(|asset| asset.path() == "textures/emblem.png" && asset.kind() == &LibraryKind::Workspace)
+            .expect("the Light's mask");
+        assert!(mask.links().iter().any(|link| link.slot == TextureSlot::Mask && link.material == id(2)));
+        let loose = assets
+            .iter()
+            .find(|asset| asset.path() == "textures/loose.png" && asset.kind() == &LibraryKind::Workspace)
+            .expect("an unreferenced picture is still an asset");
+        assert!(loose.links().is_empty(), "and carries no role of its own");
+        let veneer = assets
+            .iter()
+            .find(|asset| {
+                asset.path() == "textures/veneer/rift.png"
+                    && asset.kind() == &LibraryKind::External { path: external.clone() }
+            })
+            .expect("a texture in an external subfolder");
+        assert_eq!((veneer.folder(), veneer.name()), ("veneer", "rift.png"));
+        assert!(!veneer.editable(), "an external library's textures are read-only");
+        assert!(assets.iter().any(|asset| asset.kind() == &LibraryKind::Standard), "the embedded pictures are listed");
+        let picture = catalog
+            .texture_picture(veener_source(&catalog), "textures/veneer/rift.png")
+            .expect("the picture decodes")
+            .expect("a picture");
+        assert_eq!((picture.width(), picture.height()), (1, 1));
+    }
+
+    /// The source index of the first external library, for a test that decodes one of its pictures.
+    fn veener_source(catalog: &Catalog) -> usize {
+        catalog
+            .sources()
+            .find(|info| matches!(info.kind(), LibraryKind::External { .. }))
+            .map(LibraryInfo::index)
+            .unwrap_or(0)
     }
 
     #[test]
