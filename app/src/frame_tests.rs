@@ -10877,6 +10877,75 @@ fn panel_colour(harness: &Harness, panel: Id) -> [f32; 4] {
 }
 
 #[test]
+fn the_material_window_keeps_the_size_it_opens_at() {
+    // X164, the owner's report: the material window widened by itself on every mouse move until it
+    // filled the screen. A resizable egui window follows its content (`desired_size.max(last_content_size)`),
+    // so any row/column that asks for the window's available size plus its sibling spacing or a
+    // frame's stroke asks for more room on every repaint. The whole rect must stay put over 100
+    // pointer frames, in both languages, with the standard catalog, the schema-5 upgrade banner and
+    // an external library header, while a real corner drag still resizes the window both ways.
+    let window_id = egui::Id::unique("material_window");
+    let old = r#"{ "version": 5, "materials": [ { "id": 1, "name": "EGGER H1277 ST9 Light Oak", "base": { "colour": [0.62, 0.45, 0.26], "roughness": 0.55 } } ] }"#;
+    for state in ["standard", "banner", "external"] {
+        for lang in [ui::settings::Language::English, ui::settings::Language::Russian] {
+            let name = format!("frame-materials-size-{state}-{lang:?}");
+            let mut harness = if state == "banner" {
+                Harness::in_folder(&name, crate::scene_build::demo_session().expect("the sample session"), |folder| {
+                    std::fs::write(folder.join("library.json"), old).expect("the old library");
+                })
+            } else {
+                Harness::new(&name)
+            };
+            harness.app.settings.appearance.language = lang;
+            if state != "banner" {
+                harness.app.material_window.open();
+            }
+            if state == "external" {
+                let folder = harness.path.parent().expect("the workspace folder").join("external");
+                let store = materials::Store::at(&folder);
+                store
+                    .write(
+                        &materials::Library::new([board(1, "External oak", [0.45, 0.30, 0.15])]).expect("one record"),
+                    )
+                    .expect("the external library");
+                harness.app.take_material_library(folder);
+                harness.settle();
+            }
+            harness.frame();
+            let opened = harness.ctx.memory(|m| m.area_rect(window_id)).expect("the material window drew");
+            for frame in 0..100 {
+                let phase = frame as f32 * 0.13;
+                let at = opened.min
+                    + egui::vec2(
+                        opened.width() * (0.5 + 0.42 * phase.sin()),
+                        opened.height() * (0.5 + 0.42 * (phase * 1.7).cos()),
+                    );
+                harness.run(vec![egui::Event::PointerMoved(at)]);
+                let rect = harness.ctx.memory(|m| m.area_rect(window_id)).expect("the material window drew");
+                assert_eq!(
+                    rect, opened,
+                    "{lang:?}, state={state}, frame {frame}: the window keeps the rect it opened at"
+                );
+            }
+            let grab = opened.right_bottom() - egui::vec2(4.0, 4.0);
+            harness.drag(grab, egui::vec2(-80.0, -60.0), egui::PointerButton::Primary);
+            let smaller = harness.ctx.memory(|m| m.area_rect(window_id)).expect("the material window drew");
+            assert!(
+                smaller.width() < opened.width() - 40.0 && smaller.height() < opened.height() - 30.0,
+                "{lang:?}, state={state}: the corner drag shrinks the window: opened {opened:?}, smaller {smaller:?}"
+            );
+            let grab = smaller.right_bottom() - egui::vec2(4.0, 4.0);
+            harness.drag(grab, egui::vec2(80.0, 60.0), egui::PointerButton::Primary);
+            let grown = harness.ctx.memory(|m| m.area_rect(window_id)).expect("the material window drew");
+            assert!(
+                grown.width() > smaller.width() + 40.0 && grown.height() > smaller.height() + 30.0,
+                "{lang:?}, state={state}: the corner drag grows it back: smaller {smaller:?}, grown {grown:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn the_render_menu_opens_the_material_window() {
     // The Render menu carries the third door to the material window, beside the render itself and
     // the render place's rail.

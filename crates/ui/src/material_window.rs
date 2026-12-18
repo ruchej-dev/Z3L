@@ -480,24 +480,19 @@ pub fn show(
                 ui.add_space(theme::STEP);
                 ui.separator();
             }
-            let height = ui.available_height().max(0.0);
+            // A resizable egui window follows its content (`desired_size.max(last_content_size)`),
+            // so neither column asks for the available width as its minimum: the left column is
+            // the measured LIST_WIDTH and the right editor takes its natural content width; the
+            // bounded ScrollAreas below fill the remaining height on their own.
             ui.horizontal_top(|ui| {
-                ui.allocate_ui_with_layout(
-                    egui::vec2(LIST_WIDTH, height),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.set_width(LIST_WIDTH);
-                        ui.set_min_width(LIST_WIDTH);
-                        ui.set_max_width(LIST_WIDTH);
-                        list(ui, window, library, used, &mut act);
-                    },
-                );
+                ui.vertical(|ui| {
+                    ui.set_width(LIST_WIDTH);
+                    ui.set_min_width(LIST_WIDTH);
+                    ui.set_max_width(LIST_WIDTH);
+                    list(ui, window, library, used, &mut act);
+                });
                 ui.separator();
                 ui.vertical(|ui| {
-                    let width = ui.available_width().max(0.0);
-                    ui.set_width(width);
-                    ui.set_min_width(width);
-                    ui.set_max_width(width);
                     editor(ui, window, library, used, preview, &mut act);
                 });
             });
@@ -519,14 +514,12 @@ fn upgrade_banner(ui: &mut Ui, window: &mut MaterialWindow, lang: Lang, act: &mu
     let Some(offer) = window.upgrade.clone() else {
         return;
     };
-    let width = ui.available_width().max(0.0);
     egui::Frame::new()
         .fill(theme::panel(ui))
         .stroke(Stroke::new(1.0, theme::line(ui)))
         .corner_radius(egui::CornerRadius::same(theme::RADIUS))
         .inner_margin(egui::Margin::same(8))
         .show(ui, |ui| {
-            ui.set_width((width - 16.0).max(0.0));
             ui.label(RichText::new(Message::MaterialsUpgradeHeading.text(lang)).strong().color(theme::warn(ui)));
             ui.add(egui::Label::new(RichText::new(offer.sentence(lang)).small().color(theme::text_dim(ui))).wrap());
             ui.horizontal_wrapped(|ui| {
@@ -605,9 +598,7 @@ fn list(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, used: &Use,
     } else if matching == 0 {
         ui.label(RichText::new(Message::MaterialPickerNoMatch.text(lang)).small().color(theme::text_dim(ui)));
     }
-    let room = ui.available_height().max(ROW_HEIGHT);
-    egui::ScrollArea::vertical().id_salt("material.list").max_height(room).auto_shrink([false, false]).show(ui, |ui| {
-        ui.set_width(ui.available_width());
+    egui::ScrollArea::vertical().id_salt("material.list").auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         for &missing in &used.missing {
             if library.get(missing).is_some() {
@@ -662,7 +653,8 @@ fn list(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, used: &Use,
                     LibraryKind::External { .. } => info.name().to_owned(),
                 };
                 let label_text = format!("{title} ({})", records.len());
-                let label_width = (ui.available_width() - disconnect_width).max(0.0);
+                let gap = if external_path.is_some() { ui.spacing().item_spacing.x } else { 0.0 };
+                let label_width = (ui.available_width() - disconnect_width - gap).max(0.0);
                 let label = ui.add_sized(
                     egui::vec2(label_width, ROW_HEIGHT),
                     egui::Button::new(RichText::new(label_text).strong().small().color(theme::text_dim(ui)))
@@ -953,278 +945,256 @@ fn editor(
     }
     // The fields have a scroll of their own: the preview and Save/Reset stay put above it and the
     // library list's scroll is an independent one in the left column.
-    let fields_height = ui.available_height().max(0.0);
-    egui::ScrollArea::vertical().id_salt("material.fields").max_height(fields_height).auto_shrink([false, false]).show(
-        ui,
-        |ui| {
-            ui.set_width(ui.available_width());
-            ui.add_enabled_ui(editing.editable, |ui| {
-                if ui.checkbox(&mut editing.base, Message::MaterialBase.text(lang)).changed() {
-                    flags.switched(ui);
-                }
-                if editing.base {
-                    egui::Grid::new("material.base").num_columns(2).spacing([theme::STEP * 3.0, theme::STEP]).show(
-                        ui,
-                        |ui| {
-                            ui.label(Message::MaterialColour.text(lang));
-                            ui.horizontal(|ui| {
-                                for channel in &mut editing.colour {
-                                    if number(ui, channel, 0.0..=1.0, "").changed() {
-                                        flags.typed(ui);
-                                    }
+    egui::ScrollArea::vertical().id_salt("material.fields").auto_shrink([false, false]).show(ui, |ui| {
+        ui.add_enabled_ui(editing.editable, |ui| {
+            if ui.checkbox(&mut editing.base, Message::MaterialBase.text(lang)).changed() {
+                flags.switched(ui);
+            }
+            if editing.base {
+                egui::Grid::new("material.base").num_columns(2).spacing([theme::STEP * 3.0, theme::STEP]).show(
+                    ui,
+                    |ui| {
+                        ui.label(Message::MaterialColour.text(lang));
+                        ui.horizontal(|ui| {
+                            for channel in &mut editing.colour {
+                                if number(ui, channel, 0.0..=1.0, "").changed() {
+                                    flags.typed(ui);
                                 }
-                            });
+                            }
+                        });
+                        ui.end_row();
+                        field_row(
+                            ui,
+                            &mut flags,
+                            lang,
+                            Message::MaterialRoughness,
+                            &mut editing.roughness,
+                            0.0..=1.0,
+                            "",
+                        );
+                        ui.label(Message::MaterialRoughnessNoise.text(lang));
+                        if ui.checkbox(&mut editing.roughness_noise, "").changed() {
+                            flags.switched(ui);
+                        }
+                        ui.end_row();
+                        if editing.roughness_noise {
+                            ui.label(Message::MaterialRoughnessPattern.text(lang));
+                            egui::ComboBox::from_id_salt("material.roughness_pattern")
+                                .selected_text(noise_pattern_name(editing.roughness_pattern, lang))
+                                .show_ui(ui, |ui| {
+                                    for pattern in [
+                                        RoughnessPattern::Fine,
+                                        RoughnessPattern::Brushed,
+                                        RoughnessPattern::Grain,
+                                        RoughnessPattern::Pores,
+                                        RoughnessPattern::Cloud,
+                                    ] {
+                                        if ui
+                                            .selectable_value(
+                                                &mut editing.roughness_pattern,
+                                                pattern,
+                                                noise_pattern_name(pattern, lang),
+                                            )
+                                            .changed()
+                                        {
+                                            flags.typed(ui);
+                                        }
+                                    }
+                                });
                             ui.end_row();
                             field_row(
                                 ui,
                                 &mut flags,
                                 lang,
                                 Message::MaterialRoughness,
-                                &mut editing.roughness,
+                                &mut editing.roughness_strength,
                                 0.0..=1.0,
                                 "",
                             );
-                            ui.label(Message::MaterialRoughnessNoise.text(lang));
-                            if ui.checkbox(&mut editing.roughness_noise, "").changed() {
-                                flags.switched(ui);
+                            length_row(
+                                ui,
+                                &mut flags,
+                                lang,
+                                Message::MaterialNoiseScale,
+                                &mut editing.roughness_scale_mm,
+                                1.0..=10_000.0,
+                            );
+                        }
+                        field_row(
+                            ui,
+                            &mut flags,
+                            lang,
+                            Message::MaterialMetallic,
+                            &mut editing.metallic,
+                            0.0..=1.0,
+                            "",
+                        );
+                        field_row(ui, &mut flags, lang, Message::MaterialIor, &mut editing.ior, 1.0..=MAX_IOR, "");
+                        field_row(
+                            ui,
+                            &mut flags,
+                            lang,
+                            Message::MaterialTransmission,
+                            &mut editing.transmission,
+                            0.0..=1.0,
+                            "",
+                        );
+                        field_row(
+                            ui,
+                            &mut flags,
+                            lang,
+                            Message::MaterialSpecular,
+                            &mut editing.specular,
+                            0.0..=1.0,
+                            "",
+                        );
+                        field_row(ui, &mut flags, lang, Message::MaterialBump, &mut editing.bump, 0.0..=1.0, "");
+                        ui.label(Message::MaterialAbsorption.text(lang));
+                        ui.horizontal(|ui| {
+                            for channel in &mut editing.absorption {
+                                if number(ui, channel, 0.0..=MAX_ABSORPTION, "").changed() {
+                                    flags.typed(ui);
+                                }
                             }
-                            ui.end_row();
-                            if editing.roughness_noise {
-                                ui.label(Message::MaterialRoughnessPattern.text(lang));
-                                egui::ComboBox::from_id_salt("material.roughness_pattern")
-                                    .selected_text(noise_pattern_name(editing.roughness_pattern, lang))
-                                    .show_ui(ui, |ui| {
-                                        for pattern in [
-                                            RoughnessPattern::Fine,
-                                            RoughnessPattern::Brushed,
-                                            RoughnessPattern::Grain,
-                                            RoughnessPattern::Pores,
-                                            RoughnessPattern::Cloud,
-                                        ] {
-                                            if ui
-                                                .selectable_value(
-                                                    &mut editing.roughness_pattern,
-                                                    pattern,
-                                                    noise_pattern_name(pattern, lang),
-                                                )
-                                                .changed()
-                                            {
-                                                flags.typed(ui);
-                                            }
-                                        }
-                                    });
-                                ui.end_row();
-                                field_row(
-                                    ui,
-                                    &mut flags,
-                                    lang,
-                                    Message::MaterialRoughness,
-                                    &mut editing.roughness_strength,
-                                    0.0..=1.0,
-                                    "",
-                                );
-                                length_row(
-                                    ui,
-                                    &mut flags,
-                                    lang,
-                                    Message::MaterialNoiseScale,
-                                    &mut editing.roughness_scale_mm,
-                                    1.0..=10_000.0,
-                                );
+                        });
+                        ui.end_row();
+                        ui.label(Message::MaterialEmissionColour.text(lang));
+                        ui.horizontal(|ui| {
+                            for channel in &mut editing.emission {
+                                if number(ui, channel, 0.0..=1.0, "").changed() {
+                                    flags.typed(ui);
+                                }
                             }
-                            field_row(
-                                ui,
-                                &mut flags,
-                                lang,
-                                Message::MaterialMetallic,
-                                &mut editing.metallic,
-                                0.0..=1.0,
-                                "",
-                            );
-                            field_row(ui, &mut flags, lang, Message::MaterialIor, &mut editing.ior, 1.0..=MAX_IOR, "");
-                            field_row(
-                                ui,
-                                &mut flags,
-                                lang,
-                                Message::MaterialTransmission,
-                                &mut editing.transmission,
-                                0.0..=1.0,
-                                "",
-                            );
-                            field_row(
-                                ui,
-                                &mut flags,
-                                lang,
-                                Message::MaterialSpecular,
-                                &mut editing.specular,
-                                0.0..=1.0,
-                                "",
-                            );
-                            field_row(ui, &mut flags, lang, Message::MaterialBump, &mut editing.bump, 0.0..=1.0, "");
-                            ui.label(Message::MaterialAbsorption.text(lang));
-                            ui.horizontal(|ui| {
-                                for channel in &mut editing.absorption {
-                                    if number(ui, channel, 0.0..=MAX_ABSORPTION, "").changed() {
-                                        flags.typed(ui);
-                                    }
+                        });
+                        ui.end_row();
+                        field_row(
+                            ui,
+                            &mut flags,
+                            lang,
+                            Message::MaterialEmissionStrength,
+                            &mut editing.emission_strength,
+                            0.0..=MAX_EMISSION_STRENGTH,
+                            "",
+                        );
+                        field_row(ui, &mut flags, lang, Message::MaterialSheen, &mut editing.sheen, 0.0..=1.0, "");
+                        field_row(
+                            ui,
+                            &mut flags,
+                            lang,
+                            Message::MaterialSheenRoughness,
+                            &mut editing.sheen_roughness,
+                            0.0..=1.0,
+                            "",
+                        );
+                        ui.label(Message::MaterialSheenTint.text(lang));
+                        ui.horizontal(|ui| {
+                            for channel in &mut editing.sheen_tint {
+                                if number(ui, channel, 0.0..=1.0, "").changed() {
+                                    flags.typed(ui);
                                 }
-                            });
-                            ui.end_row();
-                            ui.label(Message::MaterialEmissionColour.text(lang));
-                            ui.horizontal(|ui| {
-                                for channel in &mut editing.emission {
-                                    if number(ui, channel, 0.0..=1.0, "").changed() {
-                                        flags.typed(ui);
-                                    }
-                                }
-                            });
-                            ui.end_row();
-                            field_row(
-                                ui,
-                                &mut flags,
-                                lang,
-                                Message::MaterialEmissionStrength,
-                                &mut editing.emission_strength,
-                                0.0..=MAX_EMISSION_STRENGTH,
-                                "",
-                            );
-                            field_row(ui, &mut flags, lang, Message::MaterialSheen, &mut editing.sheen, 0.0..=1.0, "");
-                            field_row(
-                                ui,
-                                &mut flags,
-                                lang,
-                                Message::MaterialSheenRoughness,
-                                &mut editing.sheen_roughness,
-                                0.0..=1.0,
-                                "",
-                            );
-                            ui.label(Message::MaterialSheenTint.text(lang));
-                            ui.horizontal(|ui| {
-                                for channel in &mut editing.sheen_tint {
-                                    if number(ui, channel, 0.0..=1.0, "").changed() {
-                                        flags.typed(ui);
-                                    }
-                                }
-                            });
-                            ui.end_row();
-                        },
-                    );
-                    ui.add_space(theme::STEP);
-                    ui.horizontal(|ui| {
-                        if ui.checkbox(&mut editing.decor, Message::MaterialDecor.text(lang)).changed() {
-                            flags.switched(ui);
-                        }
-                        let picture =
-                            ui.add_enabled(editing.decor, egui::Button::new(Message::MaterialPicture.text(lang)));
-                        let picture =
-                            crate::icons::hinted(picture, Message::RefusalMaterialDecorOff.text(lang), editing.decor);
-                        if picture.clicked() {
-                            *act = Some(Act::Pick(editing.id));
-                        }
-                        if editing.decor && editing.picture.trim().is_empty() {
-                            ui.label(RichText::new(Message::MaterialPictureNone.text(lang)).color(theme::text_dim(ui)));
-                        } else if editing.decor {
-                            let picture = editing.picture.clone();
-                            let label = ui.add(
-                                egui::Label::new(RichText::new(picture.as_str()).color(theme::text_dim(ui))).truncate(),
-                            );
-                            let _ = label.on_hover_text(picture);
-                        }
-                    });
-                    decor_fields(ui, &mut flags, lang, &mut editing);
-                    ui.add_space(theme::STEP);
-                    ui.horizontal(|ui| {
-                        ui.label(Message::MaterialNormalMap.text(lang));
-                        if ui.button(Message::MaterialNormalPicture.text(lang)).clicked() {
-                            *act = Some(Act::PickNormal(editing.id));
-                        }
-                        if !editing.normal_picture.trim().is_empty()
-                            && ui.button(Message::MaterialNormalClear.text(lang)).clicked()
-                        {
-                            editing.normal_picture.clear();
-                            flags.switched(ui);
-                        }
-                        if editing.normal_picture.trim().is_empty() {
-                            ui.label(RichText::new(Message::MaterialNormalNone.text(lang)).color(theme::text_dim(ui)));
-                        } else {
-                            let picture = editing.normal_picture.clone();
-                            let label = ui.add(
-                                egui::Label::new(RichText::new(picture.as_str()).color(theme::text_dim(ui))).truncate(),
-                            );
-                            let _ = label.on_hover_text(picture);
-                        }
-                    });
-                    if !editing.normal_picture.trim().is_empty() {
-                        egui::Grid::new("material.normal")
-                            .num_columns(2)
-                            .spacing([theme::STEP * 3.0, theme::STEP])
-                            .show(ui, |ui| {
-                                field_row(
-                                    ui,
-                                    &mut flags,
-                                    lang,
-                                    Message::MaterialNormalStrength,
-                                    &mut editing.normal_strength,
-                                    0.0..=MAX_NORMAL_STRENGTH,
-                                    "",
-                                );
-                            });
-                    }
-                }
+                            }
+                        });
+                        ui.end_row();
+                    },
+                );
                 ui.add_space(theme::STEP);
-                if ui.checkbox(&mut editing.coat, Message::MaterialCoat.text(lang)).changed() {
-                    flags.switched(ui);
-                }
-                if editing.coat {
-                    egui::Grid::new("material.coat").num_columns(2).spacing([theme::STEP * 3.0, theme::STEP]).show(
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut editing.decor, Message::MaterialDecor.text(lang)).changed() {
+                        flags.switched(ui);
+                    }
+                    let picture = ui.add_enabled(editing.decor, egui::Button::new(Message::MaterialPicture.text(lang)));
+                    let picture =
+                        crate::icons::hinted(picture, Message::RefusalMaterialDecorOff.text(lang), editing.decor);
+                    if picture.clicked() {
+                        *act = Some(Act::Pick(editing.id));
+                    }
+                    if editing.decor && editing.picture.trim().is_empty() {
+                        ui.label(RichText::new(Message::MaterialPictureNone.text(lang)).color(theme::text_dim(ui)));
+                    } else if editing.decor {
+                        let picture = editing.picture.clone();
+                        let label = ui.add(
+                            egui::Label::new(RichText::new(picture.as_str()).color(theme::text_dim(ui))).truncate(),
+                        );
+                        let _ = label.on_hover_text(picture);
+                    }
+                });
+                decor_fields(ui, &mut flags, lang, &mut editing);
+                ui.add_space(theme::STEP);
+                ui.horizontal(|ui| {
+                    ui.label(Message::MaterialNormalMap.text(lang));
+                    if ui.button(Message::MaterialNormalPicture.text(lang)).clicked() {
+                        *act = Some(Act::PickNormal(editing.id));
+                    }
+                    if !editing.normal_picture.trim().is_empty()
+                        && ui.button(Message::MaterialNormalClear.text(lang)).clicked()
+                    {
+                        editing.normal_picture.clear();
+                        flags.switched(ui);
+                    }
+                    if editing.normal_picture.trim().is_empty() {
+                        ui.label(RichText::new(Message::MaterialNormalNone.text(lang)).color(theme::text_dim(ui)));
+                    } else {
+                        let picture = editing.normal_picture.clone();
+                        let label = ui.add(
+                            egui::Label::new(RichText::new(picture.as_str()).color(theme::text_dim(ui))).truncate(),
+                        );
+                        let _ = label.on_hover_text(picture);
+                    }
+                });
+                if !editing.normal_picture.trim().is_empty() {
+                    egui::Grid::new("material.normal").num_columns(2).spacing([theme::STEP * 3.0, theme::STEP]).show(
                         ui,
                         |ui| {
                             field_row(
                                 ui,
                                 &mut flags,
                                 lang,
-                                Message::MaterialWeight,
-                                &mut editing.weight,
-                                0.0..=1.0,
+                                Message::MaterialNormalStrength,
+                                &mut editing.normal_strength,
+                                0.0..=MAX_NORMAL_STRENGTH,
                                 "",
                             );
-                            field_row(
-                                ui,
-                                &mut flags,
-                                lang,
-                                Message::MaterialGloss,
-                                &mut editing.gloss,
-                                0.0..=100.0,
-                                "%",
-                            );
-                            field_row(
-                                ui,
-                                &mut flags,
-                                lang,
-                                Message::MaterialCoatIor,
-                                &mut editing.coat_ior,
-                                1.0..=MAX_IOR,
-                                "",
-                            );
-                            ui.label(Message::MaterialCoatTint.text(lang));
-                            ui.horizontal(|ui| {
-                                for channel in &mut editing.coat_tint {
-                                    if number(ui, channel, 0.0..=1.0, "").changed() {
-                                        flags.typed(ui);
-                                    }
-                                }
-                            });
-                            ui.end_row();
                         },
                     );
                 }
-                if let Some(notice) = window.notice.as_deref() {
-                    ui.add_space(theme::STEP);
-                    ui.label(RichText::new(notice).color(theme::danger(ui)));
-                }
-            });
-        },
-    );
+            }
+            ui.add_space(theme::STEP);
+            if ui.checkbox(&mut editing.coat, Message::MaterialCoat.text(lang)).changed() {
+                flags.switched(ui);
+            }
+            if editing.coat {
+                egui::Grid::new("material.coat").num_columns(2).spacing([theme::STEP * 3.0, theme::STEP]).show(
+                    ui,
+                    |ui| {
+                        field_row(ui, &mut flags, lang, Message::MaterialWeight, &mut editing.weight, 0.0..=1.0, "");
+                        field_row(ui, &mut flags, lang, Message::MaterialGloss, &mut editing.gloss, 0.0..=100.0, "%");
+                        field_row(
+                            ui,
+                            &mut flags,
+                            lang,
+                            Message::MaterialCoatIor,
+                            &mut editing.coat_ior,
+                            1.0..=MAX_IOR,
+                            "",
+                        );
+                        ui.label(Message::MaterialCoatTint.text(lang));
+                        ui.horizontal(|ui| {
+                            for channel in &mut editing.coat_tint {
+                                if number(ui, channel, 0.0..=1.0, "").changed() {
+                                    flags.typed(ui);
+                                }
+                            }
+                        });
+                        ui.end_row();
+                    },
+                );
+            }
+            if let Some(notice) = window.notice.as_deref() {
+                ui.add_space(theme::STEP);
+                ui.label(RichText::new(notice).color(theme::danger(ui)));
+            }
+        });
+    });
     window.absorbed(flags);
     window.editing = Some(editing);
 }
@@ -2266,6 +2236,51 @@ mod tests {
         }
         assert!(shot.drew("Sheen tint"), "the field scroll reaches the lower channels");
         assert!(shot.drew("Lacquer satin 40"), "the list keeps its own position while the fields scroll");
+    }
+
+    #[test]
+    fn the_window_never_grows_by_itself_on_a_large_screen() {
+        // X164: an egui window follows `desired_size.max(last_content_size)`, so a frame caused by
+        // pointer motion must not raise the content minimum by even one point. The screen leaves
+        // room around the default 920 × 760 window so both width and height can be seen to drift.
+        let id = Id::unique("material_window");
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1400.0, 1000.0));
+        for lang in Lang::ALL {
+            for banner in [false, true] {
+                let context = test_context(lang);
+                let library = Catalog::standard().expect("the standard library");
+                let mut window = MaterialWindow::new();
+                window.open();
+                if banner {
+                    window.offer_upgrade(UpgradeOffer {
+                        path: PathBuf::from("/tmp/library.json"),
+                        found: 5,
+                        expected: 6,
+                        backup: PathBuf::from("/tmp/library.json.v5.bak"),
+                    });
+                }
+                let _ = show_frame(&context, &mut window, &library, screen, Vec::new());
+                let opened = context.memory(|memory| memory.area_rect(id)).expect("the window drew");
+                assert!(
+                    opened.width() < screen.width() - 100.0 && opened.height() < screen.height() - 100.0,
+                    "{lang:?}, banner={banner}: the window has room to grow around it: {opened:?}"
+                );
+                for frame in 0..100 {
+                    let phase = frame as f32 * 0.13;
+                    let at = opened.min
+                        + egui::vec2(
+                            opened.width() * (0.5 + 0.42 * phase.sin()),
+                            opened.height() * (0.5 + 0.42 * (phase * 1.7).cos()),
+                        );
+                    let _ = show_frame(&context, &mut window, &library, screen, vec![egui::Event::PointerMoved(at)]);
+                    let rect = context.memory(|memory| memory.area_rect(id)).expect("the window drew");
+                    assert_eq!(
+                        rect, opened,
+                        "{lang:?}, banner={banner}, frame {frame}: the window keeps the rect it opened at"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
