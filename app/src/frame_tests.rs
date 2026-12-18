@@ -11160,6 +11160,37 @@ fn a_texture_is_renamed_from_the_textures_tab_and_records_follow() {
 }
 
 #[test]
+fn the_emboss_card_turns_relief_on_in_the_draft_and_never_writes_by_itself() {
+    // U201: the Surface inspector's Emboss card edits the draft (preset, depth, tile, angle, seed,
+    // roughness, contrast, custom settings); nothing is written until Save.
+    let mut harness = Harness::new("frame-material-emboss-card");
+    let _store = library_with_nested_folder(&mut harness);
+    let revision = harness.revision();
+    harness.app.material_window.open();
+    harness.settle();
+    collapse_standard_library(&mut harness);
+    harness.click(material_point(&harness, "Oak"), egui::PointerButton::Primary);
+    harness.settle();
+    // The Emboss card sits under the base, decor, relief and coat cards: scroll the field column
+    // to its end (the scroll is bounded and the pointer stays over the fields).
+    let over_fields = material_point(&harness, Message::MaterialDecor.text(Lang::En));
+    for _ in 0..8 {
+        harness.run(vec![egui::Event::PointerMoved(over_fields), wheel(-600.0)]);
+        harness.settle();
+    }
+    assert!(harness.drew(Message::MaterialEmboss.text(Lang::En)), "the Emboss card is drawn: {:?}", harness.drawn);
+    assert!(!harness.drew(Message::MaterialEmbossPattern.text(Lang::En)), "the emboss is off at first");
+    harness.click(material_point(&harness, Message::MaterialEmboss.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    let draft = harness.app.material_window.draft().expect("the draft is valid");
+    let emboss = draft.emboss().expect("turning the checkbox on gives the record an emboss");
+    assert_eq!(emboss.kind().preset(), Some(materials::EmbossPreset::St10), "it starts from a built-in preset");
+    assert!(harness.drew(Message::MaterialEmbossPattern.text(Lang::En)), "the pattern row appears");
+    assert!(harness.drew("ST10"), "the preset is named: {:?}", harness.drawn);
+    assert_eq!(harness.revision(), revision, "the emboss card edits the draft and moves no document");
+}
+
+#[test]
 fn the_preview_swatch_controls_are_view_state_and_move_no_document() {
     // U203: Live/Paused, Render once and the preview resolution are the window's own view state;
     // clicking them traces or defers the swatch and leaves the document's revision alone.

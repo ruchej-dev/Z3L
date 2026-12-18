@@ -25,9 +25,9 @@ use egui::{
     Color32, Context, FontId, Id, Rect, Response, RichText, Sense, Stroke, StrokeKind, TextureHandle, Ui, Window, pos2,
 };
 use materials::{
-    Base, Catalog, Coat, Decor, DecorDirection, DecorProjection, FibreAxis, LibraryKind, MAX_ABSORPTION,
-    MAX_EMISSION_STRENGTH, MAX_IOR, MAX_NORMAL_STRENGTH, Material, MaterialError, MaterialId, MaterialKind,
-    RoughnessPattern, TextureAsset, TextureSlot,
+    Base, Catalog, Coat, Decor, DecorDirection, DecorProjection, Emboss, EmbossKind, EmbossPreset, FibreAxis,
+    LibraryKind, MAX_ABSORPTION, MAX_EMISSION_STRENGTH, MAX_IOR, MAX_NEAR_FADE, MAX_NORMAL_STRENGTH, MAX_TEMPERATURE,
+    MIN_TEMPERATURE, Material, MaterialError, MaterialId, MaterialKind, RoughnessPattern, TextureAsset, TextureSlot,
 };
 use text::{Lang, Message};
 use units::Length;
@@ -98,6 +98,8 @@ pub enum Act {
     Pick(MaterialId),
     /// Ask the person for a normal map picture, copied into the same library folder.
     PickNormal(MaterialId),
+    /// Ask the person for an emission mask picture for a Light record (U201).
+    PickMask(MaterialId),
     /// Ask the person for an external library folder to connect.
     ConnectLibrary,
     /// Disconnect the external library in this folder.
@@ -675,6 +677,15 @@ impl MaterialWindow {
             return;
         };
         editing.normal_picture = path.into();
+        self.dirty = true;
+    }
+
+    /// The emission mask picture the shell copied into the library's folder (U201).
+    pub fn mask_picture(&mut self, path: impl Into<String>) {
+        let Some(editing) = self.editing.as_mut() else {
+            return;
+        };
+        editing.light_mask = path.into();
         self.dirty = true;
     }
 
@@ -2586,19 +2597,39 @@ fn record_settings(
     egui::ScrollArea::vertical().id_salt("material.fields").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_enabled_ui(editing.editable, |ui| {
             if editing.kind == MaterialKind::Light {
-                card_caption(ui, lang, Message::MaterialEmission, Some(Message::MaterialHelpEmission));
+                // A Light is emission-only: colour or temperature, intensity, a mask picture,
+                // directionality, a near fade and two-sided emission — and nothing a Surface has
+                // (U201, ADR 0319).
+                card_caption(ui, lang, Message::MaterialEmission, Some(Message::MaterialHelpEmissionControls));
                 egui::Grid::new("material.light").num_columns(2).spacing([theme::STEP * 3.0, theme::STEP]).show(
                     ui,
                     |ui| {
-                        ui.label(Message::MaterialEmissionColour.text(lang));
-                        ui.horizontal(|ui| {
-                            for channel in &mut editing.emission {
-                                if number(ui, channel, 0.0..=1.0, "").changed() {
-                                    flags.typed(ui);
-                                }
-                            }
-                        });
+                        ui.label(Message::MaterialEmissionTemperatureMode.text(lang));
+                        if ui.checkbox(&mut editing.light_temperature, "").changed() {
+                            flags.switched(ui);
+                        }
                         ui.end_row();
+                        if editing.light_temperature {
+                            field_row(
+                                ui,
+                                flags,
+                                lang,
+                                Message::MaterialEmissionKelvin,
+                                &mut editing.light_kelvin,
+                                MIN_TEMPERATURE..=MAX_TEMPERATURE,
+                                "K",
+                            );
+                        } else {
+                            ui.label(Message::MaterialEmissionColour.text(lang));
+                            ui.horizontal(|ui| {
+                                for channel in &mut editing.emission {
+                                    if number(ui, channel, 0.0..=1.0, "").changed() {
+                                        flags.typed(ui);
+                                    }
+                                }
+                            });
+                            ui.end_row();
+                        }
                         field_row(
                             ui,
                             flags,
@@ -2608,8 +2639,61 @@ fn record_settings(
                             0.0..=MAX_EMISSION_STRENGTH,
                             "",
                         );
+                        field_row(
+                            ui,
+                            flags,
+                            lang,
+                            Message::MaterialEmissionDirectionality,
+                            &mut editing.light_spread,
+                            0.0..=1.0,
+                            "",
+                        );
+                        let near_max = MAX_NEAR_FADE.millimetres_f64();
+                        length_row(
+                            ui,
+                            flags,
+                            lang,
+                            Message::MaterialEmissionNearStart,
+                            &mut editing.light_near_start_mm,
+                            0.0..=near_max,
+                        );
+                        length_row(
+                            ui,
+                            flags,
+                            lang,
+                            Message::MaterialEmissionNearEnd,
+                            &mut editing.light_near_end_mm,
+                            0.0..=near_max,
+                        );
+                        ui.label(Message::MaterialEmissionTwoSided.text(lang));
+                        if ui.checkbox(&mut editing.light_two_sided, "").changed() {
+                            flags.switched(ui);
+                        }
+                        ui.end_row();
                     },
                 );
+                ui.add_space(theme::STEP);
+                ui.label(RichText::new(Message::MaterialEmissionMask.text(lang)).strong().small());
+                let mask = editing.light_mask.clone();
+                let mask_thumb =
+                    (!mask.trim().is_empty()).then(|| window.thumbnail_texture(ui.ctx(), id, &mask)).flatten();
+                let slot = map_slot(
+                    ui,
+                    lang,
+                    &mask,
+                    Message::MaterialEmissionMaskNone,
+                    mask_thumb.as_ref(),
+                    editing.editable,
+                    Message::MaterialsReadOnly,
+                );
+                match slot {
+                    SlotAction::Pick => *act = Some(Act::PickMask(id)),
+                    SlotAction::Clear => {
+                        editing.light_mask.clear();
+                        flags.switched(ui);
+                    }
+                    SlotAction::None => {}
+                }
             } else {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
@@ -2830,9 +2914,262 @@ fn record_settings(
                         },
                     );
                 }
+                // The Emboss card (U201, Y19): a preset or a custom generator row, depth, tile
+                // size, grain angle, seed, ridge roughness and valley contrast — every control a
+                // field of the emboss descriptor the renderer reads.
+                emboss_card(ui, flags, lang, editing);
             }
         });
     });
+}
+
+/// The Surface's Emboss card: the checkbox that turns the relief on, the descriptor's own fields
+/// and, for a custom pattern, the raw generator settings (U201, Y19).
+fn emboss_card(ui: &mut Ui, flags: &mut Flags, lang: Lang, editing: &mut Editing) {
+    ui.add_space(theme::STEP);
+    let mut emboss = editing.emboss.clone();
+    let mut on = emboss.is_some();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        if ui.checkbox(&mut on, Message::MaterialEmboss.text(lang)).changed() {
+            flags.switched(ui);
+            if on {
+                emboss = Emboss::preset(EmbossPreset::St10).ok();
+            } else {
+                emboss = None;
+            }
+            editing.emboss = emboss.clone();
+        }
+        help_button(ui, lang, Message::MaterialHelpEmboss);
+    });
+    let Some(current) = emboss else {
+        return;
+    };
+    let mut preset = current.kind().preset();
+    let selected_label = match preset {
+        Some(found) => emboss_preset_name(found),
+        None => Message::MaterialEmbossCustom.text(lang).to_owned(),
+    };
+    let mut scale_mm = current.scale().millimetres_f64();
+    let mut depth_mm = current.depth().millimetres_f64();
+    let mut angle = current.grain_angle().millidegrees() as f64 / 1000.0;
+    let mut seed = f64::from(current.seed());
+    let mut roughness = current.roughness();
+    let mut contrast = current.contrast();
+    let mut settings = current.kind().settings();
+    let mut chosen: Option<EmbossKind> = None;
+    let mut any_edit = false;
+    egui::Grid::new("material.emboss").num_columns(2).spacing([theme::STEP * 3.0, theme::STEP]).show(ui, |ui| {
+        ui.label(Message::MaterialEmbossPattern.text(lang));
+        egui::ComboBox::from_id_salt("material.emboss_pattern").selected_text(selected_label).show_ui(ui, |ui| {
+            // Custom first so a workshop's own row is one click from any preset.
+            if ui.selectable_label(preset.is_none(), Message::MaterialEmbossCustom.text(lang)).clicked()
+                && preset.is_some()
+            {
+                preset = None;
+                chosen = Some(EmbossKind::Custom(Box::new(settings.clone())));
+            }
+            for option in EmbossPreset::ALL {
+                if ui.selectable_label(preset == Some(option), emboss_preset_name(option)).clicked()
+                    && preset != Some(option)
+                {
+                    preset = Some(option);
+                    chosen = Some(EmbossKind::Preset(option));
+                }
+            }
+        });
+        ui.end_row();
+        let mut changed = false;
+        length_row(ui, flags, lang, Message::MaterialEmbossDepth, &mut depth_mm, 0.0..=2.0);
+        length_row(ui, flags, lang, Message::MaterialEmbossScale, &mut scale_mm, 10.0..=2000.0);
+        ui.label(Message::MaterialEmbossGrainAngle.text(lang));
+        ui.horizontal(|ui| {
+            let field = Scrub::new(&mut angle).decimals(1).speed(1.0).range(0.0..=359.9).width(FIELD_WIDTH).unit("°");
+            if ui.add(field).changed() {
+                changed = true;
+            }
+        });
+        ui.end_row();
+        ui.label(Message::MaterialEmbossSeed.text(lang));
+        ui.horizontal(|ui| {
+            let field = Scrub::new(&mut seed).decimals(0).speed(1.0).range(0.0..=4_000_000_000.0).width(FIELD_WIDTH);
+            if ui.add(field).changed() {
+                changed = true;
+            }
+        });
+        ui.end_row();
+        ui.label(Message::MaterialEmbossRoughness.text(lang));
+        if number(ui, &mut roughness, 0.0..=1.0, "").changed() {
+            changed = true;
+        }
+        ui.end_row();
+        ui.label(Message::MaterialEmbossContrast.text(lang));
+        if number(ui, &mut contrast, 0.0..=1.0, "").changed() {
+            changed = true;
+        }
+        ui.end_row();
+        any_edit |= changed;
+    });
+    if preset.is_none() {
+        ui.label(RichText::new(Message::MaterialEmbossSettings.text(lang)).small().color(theme::text_dim(ui)));
+        let mut edits = false;
+        egui::Grid::new("material.emboss_settings").num_columns(2).spacing([theme::STEP * 3.0, theme::STEP]).show(
+            ui,
+            |ui| {
+                emboss_row(ui, lang, Message::MaterialEmbossMicro, &mut settings.micro, 0.0..=4.0, &mut edits);
+                emboss_row(ui, lang, Message::MaterialEmbossFilm, &mut settings.film, 0.0..=4.0, &mut edits);
+                emboss_row(ui, lang, Message::MaterialEmbossPebble, &mut settings.pebble, 0.0..=4.0, &mut edits);
+                count_row(ui, lang, Message::MaterialEmbossBands, &mut settings.bands, 0.0..=512.0, &mut edits);
+                count_row(ui, lang, Message::MaterialEmbossFineLines, &mut settings.fine, 0.0..=512.0, &mut edits);
+                emboss_row(ui, lang, Message::MaterialEmbossWarp, &mut settings.warp, 0.0..=4.0, &mut edits);
+                emboss_row(ui, lang, Message::MaterialEmbossBandWeight, &mut settings.band, 0.0..=4.0, &mut edits);
+                emboss_row(
+                    ui,
+                    lang,
+                    Message::MaterialEmbossFineWeight,
+                    &mut settings.fine_weight,
+                    0.0..=4.0,
+                    &mut edits,
+                );
+                emboss_row(ui, lang, Message::MaterialEmbossBreaks, &mut settings.breaks, 0.0..=1.0, &mut edits);
+                emboss_row(ui, lang, Message::MaterialEmbossBandShape, &mut settings.band_shape, 0.2..=4.0, &mut edits);
+                emboss_row(ui, lang, Message::MaterialEmbossValley, &mut settings.valley, 0.0..=4.0, &mut edits);
+                emboss_row(ui, lang, Message::MaterialEmbossFibre, &mut settings.fibre, 0.0..=4.0, &mut edits);
+                emboss_row(
+                    ui,
+                    lang,
+                    Message::MaterialEmbossFibreStretch,
+                    &mut settings.fibre_stretch,
+                    1.0..=64.0,
+                    &mut edits,
+                );
+                emboss_row(
+                    ui,
+                    lang,
+                    Message::MaterialEmbossFibreWarp,
+                    &mut settings.fibre_warp,
+                    0.0..=64.0,
+                    &mut edits,
+                );
+                emboss_row(
+                    ui,
+                    lang,
+                    Message::MaterialEmbossFibreShape,
+                    &mut settings.fibre_shape,
+                    1.0..=3.0,
+                    &mut edits,
+                );
+                count_row(ui, lang, Message::MaterialEmbossPores, &mut settings.pores, 0.0..=4096.0, &mut edits);
+                let mut pore_length = settings.pore_length.millimetres_f64();
+                let mut pore_width = settings.pore_width.millimetres_f64();
+                let mut crack_length = settings.crack_length.millimetres_f64();
+                let mut crack_width = settings.crack_width.millimetres_f64();
+                length_row(ui, flags, lang, Message::MaterialEmbossPoreLength, &mut pore_length, 0.1..=60.0);
+                length_row(ui, flags, lang, Message::MaterialEmbossPoreWidth, &mut pore_width, 0.05..=30.0);
+                settings.pore_length = mm_length(pore_length);
+                settings.pore_width = mm_length(pore_width);
+                emboss_row(ui, lang, Message::MaterialEmbossPoreDepth, &mut settings.pore_depth, 0.0..=4.0, &mut edits);
+                emboss_row(
+                    ui,
+                    lang,
+                    Message::MaterialEmbossPoreJitter,
+                    &mut settings.pore_jitter,
+                    0.0..=1.5,
+                    &mut edits,
+                );
+                emboss_row(ui, lang, Message::MaterialEmbossPoreShape, &mut settings.pore_shape, 1.0..=6.0, &mut edits);
+                count_row(ui, lang, Message::MaterialEmbossCracks, &mut settings.cracks, 0.0..=4096.0, &mut edits);
+                length_row(ui, flags, lang, Message::MaterialEmbossCrackLength, &mut crack_length, 0.5..=120.0);
+                length_row(ui, flags, lang, Message::MaterialEmbossCrackWidth, &mut crack_width, 0.05..=30.0);
+                settings.crack_length = mm_length(crack_length);
+                settings.crack_width = mm_length(crack_width);
+                emboss_row(
+                    ui,
+                    lang,
+                    Message::MaterialEmbossCrackDepth,
+                    &mut settings.crack_depth,
+                    0.0..=4.0,
+                    &mut edits,
+                );
+                emboss_row(
+                    ui,
+                    lang,
+                    Message::MaterialEmbossRoughNoise,
+                    &mut settings.rough_micro,
+                    0.0..=1.0,
+                    &mut edits,
+                );
+            },
+        );
+        any_edit |= edits;
+    }
+    let rebuilt = match chosen {
+        Some(kind) => current.clone().with_kind(kind),
+        None => {
+            let kind = match preset {
+                Some(found) => EmbossKind::Preset(found),
+                None => EmbossKind::Custom(Box::new(settings)),
+            };
+            current
+                .clone()
+                .replacing_kind(kind)
+                .and_then(|emboss| emboss.with_scale(mm_length(scale_mm)))
+                .and_then(|emboss| emboss.with_depth(mm_length(depth_mm)))
+                .and_then(|emboss| {
+                    emboss.with_grain_angle(units::Degrees::from_millidegrees((angle * 1000.0).round() as i64))
+                })
+                .map(|emboss| emboss.with_seed(seed.round().clamp(0.0, f64::from(u32::MAX)) as u32))
+                .and_then(|emboss| emboss.with_roughness(roughness))
+                .and_then(|emboss| emboss.with_contrast(contrast))
+        }
+    };
+    match rebuilt {
+        Ok(next) if next != current => {
+            editing.emboss = Some(next);
+            if any_edit {
+                flags.typed(ui);
+            }
+        }
+        Ok(_) => {}
+        Err(refusal) => {
+            editing.emboss = Some(current);
+            ui.label(RichText::new(refusal.to_string()).small().color(theme::danger(ui)));
+        }
+    }
+}
+
+/// One real-valued generator setting of a custom emboss row (U201).
+fn emboss_row(ui: &mut Ui, lang: Lang, label: Message, value: &mut f32, range: RangeInclusive<f32>, edited: &mut bool) {
+    ui.label(label.text(lang));
+    if number(ui, value, range, "").changed() {
+        *edited = true;
+    }
+    ui.end_row();
+}
+
+/// A whole-number generator setting through the one scrubbing field (U201).
+fn count_row(ui: &mut Ui, lang: Lang, label: Message, value: &mut u32, range: RangeInclusive<f32>, edited: &mut bool) {
+    ui.label(label.text(lang));
+    let mut number_value = *value as f32;
+    if number(ui, &mut number_value, range, "").changed() {
+        *value = number_value.round().clamp(0.0, u32::MAX as f32) as u32;
+        *edited = true;
+    }
+    ui.end_row();
+}
+
+/// A length from millimetres, rounded to the micrometre a record stores.
+fn mm_length(millimetres: f64) -> Length {
+    if !millimetres.is_finite() {
+        return Length::ZERO;
+    }
+    Length::from_micrometres((millimetres * 1000.0).round() as i64)
+}
+
+/// The label of a built-in emboss preset: its stable structure code, which a workshop reads as
+/// the class name (PG, HG, ST10, ST28 …).
+fn emboss_preset_name(preset: EmbossPreset) -> String {
+    preset.code().to_ascii_uppercase()
 }
 
 /// The right column: the preview header, shape and environment icons, the swatch and its toolbar.
@@ -4336,6 +4673,237 @@ mod tests {
         store.write(&Library::new([record]).expect("one record")).expect("the library writes");
         let library = Catalog::open(Some(&store)).expect("the catalog opens");
         (store, library)
+    }
+
+    #[test]
+    fn every_light_and_emboss_control_round_trips_through_the_draft_record() {
+        // U201: every visible control maps to a record field and back — a Light's colour or
+        // temperature, intensity, mask, directionality, near fade and two-sided switch; a Surface's
+        // emboss preset, depth, scale, grain angle, seed, ridge roughness, valley contrast and a
+        // custom row's raw generator settings.
+        let mm = |value: i64| Length::from_millimetres(value).expect("a length");
+        let light = materials::Light::temperature(3000.0, 7.0)
+            .expect("a lamp")
+            .with_mask(Some("textures/emblem.png"))
+            .expect("a mask")
+            .with_spread(0.4)
+            .expect("a directionality")
+            .with_near_fade(mm(30), mm(300))
+            .expect("a near fade")
+            .with_two_sided(true);
+        let lamp = Material::light(id(1), "Warm lamp", light.clone()).expect("a Light record");
+        let editing = Editing::of(&lamp, true);
+        assert_eq!(editing.record().expect("a record"), lamp, "a Light's fields round-trip");
+        assert!(editing.light_temperature && editing.light_kelvin == 3000.0);
+        assert_eq!((editing.light_spread, editing.light_near_start_mm, editing.light_near_end_mm), (0.4, 30.0, 300.0));
+        assert!(editing.light_two_sided);
+        assert_eq!(editing.light_mask, "textures/emblem.png");
+        let colour_lamp =
+            Material::light(id(1), "Plain lamp", materials::Light::colour([0.9, 0.8, 0.6], 2.0).expect("a light"))
+                .expect("a Light record");
+        assert_eq!(Editing::of(&colour_lamp, true).record().expect("a record"), colour_lamp);
+
+        let base = Base::matte([0.6, 0.45, 0.25]).expect("a board");
+        for preset in EmbossPreset::ALL {
+            let emboss = Emboss::preset(preset)
+                .expect("a preset")
+                .with_scale(mm(300))
+                .expect("a scale")
+                .with_depth(mm(1))
+                .expect("a depth")
+                .with_grain_angle(units::Degrees::from_millidegrees(37_500))
+                .expect("an angle")
+                .with_seed(4242)
+                .with_roughness(0.61)
+                .expect("a roughness")
+                .with_contrast(0.33)
+                .expect("a contrast");
+            let record = Material::of_base(id(2), "Embossed", base.clone())
+                .expect("a record")
+                .with_emboss(Some(emboss.clone()))
+                .expect("an emboss");
+            let editing = Editing::of(&record, true);
+            assert_eq!(editing.record().expect("a record"), record, "the {preset:?} emboss round-trips");
+            assert_eq!(editing.record().expect("a record").emboss(), Some(&emboss));
+        }
+        // A custom row's every scalar setting is an editable field and survives the draft.
+        let mut settings = EmbossPreset::St28.settings();
+        settings.micro = 0.31;
+        settings.micro_size = 1.25;
+        settings.film = 0.42;
+        settings.pebble = 0.17;
+        settings.bands = 27;
+        settings.fine = 63;
+        settings.warp = 0.44;
+        settings.band = 0.51;
+        settings.fine_weight = 0.22;
+        settings.breaks = 0.61;
+        settings.band_shape = 1.4;
+        settings.valley = 0.12;
+        settings.fibre = 0.35;
+        settings.fibre_stretch = 12.0;
+        settings.fibre_warp = 15.0;
+        settings.fibre_shape = 1.7;
+        settings.pores = 77;
+        settings.pore_length = mm(11);
+        settings.pore_width = mm(2);
+        settings.pore_depth = 0.29;
+        settings.pore_jitter = 0.33;
+        settings.pore_shape = 2.6;
+        settings.cracks = 18;
+        settings.crack_length = mm(40);
+        settings.crack_width = mm(2);
+        settings.crack_depth = 0.47;
+        settings.rough_micro = 0.14;
+        let custom = Emboss::custom(settings.clone()).expect("a custom emboss");
+        let record = Material::of_base(id(3), "Custom", base)
+            .expect("a record")
+            .with_emboss(Some(custom.clone()))
+            .expect("an emboss");
+        let editing = Editing::of(&record, true);
+        let back = editing.record().expect("a record");
+        assert_eq!(back, record, "a custom emboss row round-trips through the draft");
+        assert_eq!(back.emboss().expect("an emboss").kind().settings(), settings);
+    }
+
+    #[test]
+    fn the_light_inspector_shows_only_its_controls_and_the_surface_its_emboss_card() {
+        // U201: a Light's inspector shows emission controls only (colour or temperature, intensity,
+        // mask, directionality, near fade, two-sided) with no type switch and none of a Surface's
+        // cards; a Surface shows its base, decor, relief, coat and the Emboss card, and the Emboss
+        // pattern picker switches to a custom row's generator settings.
+        let mm = |value: i64| Length::from_millimetres(value).expect("a length");
+        let light = materials::Light::colour([1.0, 0.9, 0.75], 5.0)
+            .expect("a lamp")
+            .with_spread(0.3)
+            .expect("a directionality")
+            .with_near_fade(mm(20), mm(200))
+            .expect("a near fade");
+        let lamp = Material::light(id(1), "Lamp", light).expect("a Light record");
+        let base = Base::matte([0.6, 0.45, 0.25]).expect("a board");
+        let embossed = Material::of_base(id(2), "Embossed", base)
+            .expect("a record")
+            .with_emboss(Some(Emboss::preset(EmbossPreset::St10).expect("a preset")))
+            .expect("an emboss");
+        let library = Catalog::from(Library::new([lamp.clone(), embossed.clone()]).expect("two records"));
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(MIN_WIDTH, MIN_HEIGHT));
+        for lang in Lang::ALL {
+            let context = test_context(lang);
+            let mut window = MaterialWindow::new();
+            window.open();
+            window.select(&lamp);
+            for _ in 0..2 {
+                let _ = show_frame(&context, &mut window, &library, screen, Vec::new());
+            }
+            let shot = show_frame(&context, &mut window, &library, screen, Vec::new());
+            for wanted in [
+                Message::MaterialEmission.text(lang),
+                Message::MaterialEmissionTemperatureMode.text(lang),
+                Message::MaterialEmissionColour.text(lang),
+                Message::MaterialEmissionStrength.text(lang),
+                Message::MaterialEmissionDirectionality.text(lang),
+                Message::MaterialEmissionNearStart.text(lang),
+                Message::MaterialEmissionNearEnd.text(lang),
+                Message::MaterialEmissionTwoSided.text(lang),
+                Message::MaterialEmissionMask.text(lang),
+            ] {
+                assert!(shot.drew(wanted), "the Light inspector draws `{wanted}` in {lang:?}");
+            }
+            for absent in [
+                Message::MaterialBase.text(lang),
+                Message::MaterialCoat.text(lang),
+                Message::MaterialDecor.text(lang),
+                Message::MaterialEmboss.text(lang),
+                Message::SectionSurface.text(lang),
+            ] {
+                assert!(
+                    !shot.drew(absent),
+                    "the Light inspector does not draw `{absent}` in {lang:?}: {:?}",
+                    shot.texts
+                );
+            }
+            for (rect, text) in &shot.texts {
+                assert!(
+                    rect.max.x <= screen.right() + 0.5 && rect.max.y <= screen.bottom() + 0.5,
+                    "the Light inspector text `{text}` fits the minimum window in {lang:?}: {rect:?}"
+                );
+            }
+            // Switching the mode to temperature shows the kelvin field instead of the colour row.
+            if let Some(editing) = window.editing.as_mut() {
+                editing.light_temperature = true;
+                editing.light_kelvin = 3200.0;
+            }
+            let warm = show_frame(&context, &mut window, &library, screen, Vec::new());
+            assert!(warm.drew(Message::MaterialEmissionKelvin.text(lang)), "temperature mode shows kelvin in {lang:?}");
+            assert!(!warm.drew(Message::MaterialEmissionColour.text(lang)), "one colour field at a time");
+            assert_eq!(
+                window.draft().and_then(|draft| draft.light_block().map(|block| block.colour_mode().kelvin())),
+                Some(Some(3200.0)),
+                "the draft carries the temperature mode"
+            );
+        }
+        // A Surface with an emboss preset shows the Emboss card and its descriptor fields.
+        let context = test_context(Lang::En);
+        let mut window = MaterialWindow::new();
+        window.open();
+        window.select(&embossed);
+        // Hide the base block and keep a coat so the Emboss card is inside the minimum-height
+        // field scroll without dragging it (the draft is still a valid coat-only record).
+        if let Some(editing) = window.editing.as_mut() {
+            editing.base = false;
+            editing.coat = true;
+        }
+        for _ in 0..2 {
+            let _ = show_frame(&context, &mut window, &library, screen, Vec::new());
+        }
+        let shot = show_frame(&context, &mut window, &library, screen, Vec::new());
+        for wanted in [
+            Message::MaterialBase.text(Lang::En),
+            Message::MaterialCoat.text(Lang::En),
+            Message::MaterialEmboss.text(Lang::En),
+            Message::MaterialEmbossPattern.text(Lang::En),
+            Message::MaterialEmbossDepth.text(Lang::En),
+            Message::MaterialEmbossScale.text(Lang::En),
+            Message::MaterialEmbossGrainAngle.text(Lang::En),
+            Message::MaterialEmbossSeed.text(Lang::En),
+            Message::MaterialEmbossRoughness.text(Lang::En),
+            Message::MaterialEmbossContrast.text(Lang::En),
+            "ST10",
+        ] {
+            assert!(shot.drew(wanted), "the surface Emboss card draws `{wanted}`: {:?}", shot.texts);
+        }
+        for absent in [
+            Message::MaterialEmission.text(Lang::En),
+            Message::MaterialEmissionDirectionality.text(Lang::En),
+            Message::MaterialEmbossBands.text(Lang::En),
+        ] {
+            assert!(!shot.drew(absent), "the surface inspector does not draw `{absent}`: {:?}", shot.texts);
+        }
+        // Picking Custom from the pattern list switches the card to the raw generator settings.
+        assert!(click_window_text(&context, &mut window, &library, "ST10").is_none());
+        let custom = click_window_text(&context, &mut window, &library, Message::MaterialEmbossCustom.text(Lang::En));
+        assert!(custom.is_none(), "choosing Custom is an edit of the draft, not a shell act");
+        let draft = window.draft().expect("the draft is valid");
+        assert_eq!(draft.emboss().map(|emboss| emboss.kind().preset()), Some(None), "the draft is a custom row");
+        let custom_shot = show_frame(&context, &mut window, &library, screen, Vec::new());
+        for wanted in [
+            Message::MaterialEmbossSettings.text(Lang::En),
+            Message::MaterialEmbossMicro.text(Lang::En),
+            Message::MaterialEmbossFilm.text(Lang::En),
+            Message::MaterialEmbossPebble.text(Lang::En),
+        ] {
+            assert!(
+                custom_shot.drew(wanted),
+                "the custom row draws its generator setting `{wanted}`: {:?}",
+                custom_shot.texts
+            );
+        }
+        let settings = draft.emboss().expect("an emboss").kind().settings();
+        assert_eq!(
+            settings.bands,
+            EmbossPreset::St10.settings().bands,
+            "the custom row starts from the preset's settings"
+        );
     }
 
     #[test]

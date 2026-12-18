@@ -420,6 +420,8 @@ struct App {
     /// Whether the picture picker in flight is asking for a normal map rather than a decor.
     pick_normal: bool,
     pick_texture: bool,
+    /// Whether the picture picker in flight is asking for a Light's emission mask (U201).
+    pick_mask: bool,
 }
 
 impl App {
@@ -639,6 +641,7 @@ impl App {
             material_preview_3d: material_preview::Preview::new(),
             pick_normal: false,
             pick_texture: false,
+            pick_mask: false,
         })
     }
 
@@ -733,6 +736,7 @@ impl App {
             Some(ui::material_window::Act::Remove(material)) => self.remove_material(material),
             Some(ui::material_window::Act::Pick(_)) => self.ask_for_picture(ctx, false),
             Some(ui::material_window::Act::PickNormal(_)) => self.ask_for_picture(ctx, true),
+            Some(ui::material_window::Act::PickMask(_)) => self.ask_for_mask(ctx),
             Some(ui::material_window::Act::ImportTexture) => self.ask_for_texture(ctx),
             Some(ui::material_window::Act::ReplaceTexture { path }) => self.ask_for_texture_replace(ctx, &path),
             Some(ui::material_window::Act::DuplicateTexture { path }) => self.duplicate_material_texture(&path),
@@ -801,24 +805,31 @@ impl App {
     /// base colour alone.
     fn refresh_material_thumbnails(&mut self, library: &materials::Catalog) {
         for record in library.records() {
-            let Some(decor) = record.base().and_then(materials::Base::decor) else {
-                continue;
-            };
-            let path = decor.picture().to_owned();
-            let key = (record.id().get(), path.clone());
-            if self.material_thumbnails.contains_key(&key) {
-                continue;
+            // The decor picture of a Surface and the emission mask picture of a Light (U201).
+            let mut wanted: Vec<(String, bool)> = Vec::new();
+            if let Some(decor) = record.base().and_then(materials::Base::decor) {
+                wanted.push((decor.picture().to_owned(), false));
             }
-            match library.picture(record) {
-                Ok(Some(decoded)) => {
-                    let size = [decoded.width() as usize, decoded.height() as usize];
-                    let full = egui::ColorImage::from_rgba_unmultiplied(size, decoded.rgba8());
-                    let small = material_preview::thumbnail(&full, 24);
-                    self.material_window.thumbnail(record.id(), &path, small.clone());
-                    self.material_thumbnails.insert(key, small);
+            if let Some(mask) = record.light_block().and_then(materials::Light::mask) {
+                wanted.push((mask.to_owned(), true));
+            }
+            for (path, mask) in wanted {
+                let key = (record.id().get(), path.clone());
+                if self.material_thumbnails.contains_key(&key) {
+                    continue;
                 }
-                Ok(None) => {}
-                Err(refusal) => log::warn!("the decor of material {} could not be read: {refusal}", record.id()),
+                let decoded = if mask { library.mask_picture(record) } else { library.picture(record) };
+                match decoded {
+                    Ok(Some(decoded)) => {
+                        let size = [decoded.width() as usize, decoded.height() as usize];
+                        let full = egui::ColorImage::from_rgba_unmultiplied(size, decoded.rgba8());
+                        let small = material_preview::thumbnail(&full, 24);
+                        self.material_window.thumbnail(record.id(), &path, small.clone());
+                        self.material_thumbnails.insert(key, small);
+                    }
+                    Ok(None) => {}
+                    Err(refusal) => log::warn!("the picture of material {} could not be read: {refusal}", record.id()),
+                }
             }
         }
     }
@@ -1034,7 +1045,22 @@ impl App {
         let order = file_picker::Order { mode: PickMode::Picture, folder, name: None, lang };
         self.pick_normal = normal;
         self.pick_texture = false;
+        self.pick_mask = false;
         if let Err(error) = self.picker.start(ctx, order) {
+            self.material_window.refused(error);
+        }
+    }
+
+    /// Asks the system file manager for an emission mask picture for a Light record (U201).
+    fn ask_for_mask(&mut self, ctx: &egui::Context) {
+        let lang = ui::language(ctx);
+        let folder = self.settings_store.materials().map(|store| store.textures());
+        let order = file_picker::Order { mode: PickMode::Picture, folder, name: None, lang };
+        self.pick_normal = false;
+        self.pick_texture = false;
+        self.pick_mask = true;
+        if let Err(error) = self.picker.start(ctx, order) {
+            self.pick_mask = false;
             self.material_window.refused(error);
         }
     }
@@ -1046,6 +1072,7 @@ impl App {
         let order = file_picker::Order { mode: PickMode::Picture, folder, name: None, lang };
         self.pick_normal = false;
         self.pick_texture = true;
+        self.pick_mask = false;
         if let Err(error) = self.picker.start(ctx, order) {
             self.material_window.refused(error);
         }
@@ -1179,6 +1206,8 @@ impl App {
                     self.material_window.texture_added(named);
                 } else if std::mem::take(&mut self.pick_normal) {
                     self.material_window.normal_picture(named);
+                } else if std::mem::take(&mut self.pick_mask) {
+                    self.material_window.mask_picture(named);
                 } else {
                     self.material_preview = None;
                     self.material_window.picture(named);
