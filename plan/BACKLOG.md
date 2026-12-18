@@ -106,6 +106,27 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **X164** the material window never grows on its own while the mouse moves or frames repaint
+  Why: Owner report, 2026-12-18: after X163 the material window opened on the schema-5 upgrade
+   offer and widened itself on every mouse move until it filled the screen. Measured: the
+   window content asks the resizable Window for its own available width/height (right editor
+   column, banner, headers), and egui resize follows content with
+   desired_size.max(last_content_size), so each repaint raises the minimum width and height by
+   a constant step; the repaint a moving mouse causes makes the ratchet visible.
+  Shape: Remove every available-size feedback loop in material_window.rs: size the columns from
+   measured constants (LIST_WIDTH, SWATCH, field widths), let bounded ScrollAreas take the
+   remaining height with auto_shrink([false,false]) and no available-derived max_height, and
+   never set a child min/max width to ui.available_width() inside the resizable Window. Add a
+   frame-level regression test that opens the material window in both languages and both states
+   (standard catalog and schema-5 upgrade banner), moves the pointer over rows/fields/buttons
+   for many frames and asserts the window rect never moves or grows; also assert a user drag
+   still resizes the window in both directions.
+  Done: Tests: the material window keeps the exact rect it opened at over 100 frames of pointer
+   motion in en and ru, with and without the upgrade banner; a resize drag still changes the
+   window in both directions at both ends; existing material window tests pass; cargo xtask ci
+   green.
+  `files: crates/ui/src/material_window.rs,app/src/frame_tests.rs` — `5459958`
+
 - `[x]` **X163** Material window: the schema-5 upgrade blocks the start, the standard-material list does not scroll, and the layout is poor
   Why: Owner report, 2026-12-18: after U197 the material window is still unusable in practice.
    Starting with the owner's existing ~/.config/z3l/library.json (schema 5) shows the raw
