@@ -46,6 +46,7 @@ pub struct Settings {
     exposure: f32,
     environment: f32,
     denoise: bool,
+    denoise_strength: f32,
 }
 
 impl Settings {
@@ -59,7 +60,7 @@ impl Settings {
         if !exposure.is_finite() || exposure <= 0.0 {
             return Err(FinalError::Exposure { exposure });
         }
-        Ok(Self { request, exposure, environment: 0.0, denoise: true })
+        Ok(Self { request, exposure, environment: 0.0, denoise: true, denoise_strength: 1.0 })
     }
 
     /// The same render with the noise left in: the samples' own average and no filter over it.
@@ -76,6 +77,25 @@ impl Settings {
     /// Whether the finished image is filtered.
     pub fn denoises(&self) -> bool {
         self.denoise
+    }
+
+    /// The same render with a share of the filter's picture between zero and one (Y23).
+    ///
+    /// The blend is `raw + (filtered - raw) * strength`, so zero is the samples as they averaged,
+    /// one is the filter's own picture and a midpoint is the share the page asked for. A value that
+    /// is not finite or outside zero to one is refused here by name instead of producing a picture
+    /// nobody asked for. The number has no effect while [`Settings::without_denoise`] holds.
+    pub fn with_denoise_strength(mut self, strength: f32) -> Result<Self, FinalError> {
+        if !strength.is_finite() || !(0.0..=1.0).contains(&strength) {
+            return Err(FinalError::DenoiseStrength { strength });
+        }
+        self.denoise_strength = strength;
+        Ok(self)
+    }
+
+    /// How much of the filter's picture is blended into the samples, in zero to one.
+    pub fn denoise_strength(&self) -> f32 {
+        self.denoise_strength
     }
 
     /// A render at one stop, which is what a surface starts with.
@@ -142,7 +162,7 @@ pub fn run(
     settings: &Settings,
     progress: &Progress,
     snapshots: &Snapshots,
-) -> Result<Image, FinalError> {
+) -> Result<Pictures, FinalError> {
     let request = settings.request;
     if progress.total() != request.samples() {
         return Err(FinalError::Progress { total: progress.total(), samples: request.samples() });
@@ -157,11 +177,64 @@ pub fn run(
     if progress.cancelled() {
         return Err(FinalError::Cancelled { samples: progress.done(), total: progress.total() });
     }
-    let image = if settings.denoise { accumulation.into_image()? } else { accumulation.raw_image()? };
+    // Both linear pictures of the one accumulation travel back: the shell keeps them so ticking
+    // Denoise or moving its strength re-blends the kept picture without tracing a sample again (Y23).
+    let raw = accumulation.raw_image()?;
+    let filtered = accumulation.into_image()?;
+    let pictures = Pictures::new(raw, filtered)?;
+    let image = pictures.finished(settings)?;
     // The finished picture is published as the run's last checkpoint: a surface that keeps the
     // newest snapshot keeps the image the caller is handed, not a picture beside it (Y6).
     snapshots.publish(Snapshot::of(&image, request.samples())?);
-    Ok(image)
+    Ok(pictures)
+}
+
+/// The two linear pictures one finished render yields: the samples as they averaged, and the
+/// filter's picture of them (Y23).
+///
+/// Both are kept by size together, so a caller cannot blend two pictures that do not belong to one
+/// render, and both are full resolution: a save writes the blend the page shows now and the shell
+/// keeps the pair across a Denoise tick.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pictures {
+    raw: Image,
+    filtered: Image,
+}
+
+impl Pictures {
+    /// One render's pair of pictures, refused when their sizes differ.
+    pub fn new(raw: Image, filtered: Image) -> Result<Self, FinalError> {
+        if (raw.width(), raw.height()) != (filtered.width(), filtered.height()) {
+            return Err(FinalError::MismatchedPictures {
+                width: raw.width(),
+                height: raw.height(),
+                other_width: filtered.width(),
+                other_height: filtered.height(),
+            });
+        }
+        Ok(Self { raw, filtered })
+    }
+
+    /// The samples as they averaged, before any filter touched them.
+    pub fn raw(&self) -> &Image {
+        &self.raw
+    }
+
+    /// The filter's picture of those samples.
+    pub fn filtered(&self) -> &Image {
+        &self.filtered
+    }
+
+    /// The blend of the pair at `strength` in zero to one: zero is the raw samples, one the filter.
+    pub fn blend(&self, strength: f32) -> Result<Image, FinalError> {
+        crate::image::blend(&self.raw, &self.filtered, strength)
+    }
+
+    /// The picture `settings` ask for: the raw samples when the filter is off, else the blend at the
+    /// settings' strength.
+    pub fn finished(&self, settings: &Settings) -> Result<Image, FinalError> {
+        if settings.denoise { self.blend(settings.denoise_strength) } else { Ok(self.raw.clone()) }
+    }
 }
 
 /// The camera a final render starts from, so a caller does not have to remember the default distance.
@@ -208,6 +281,41 @@ mod tests {
             assert!(matches!(error, FinalError::Environment { .. }), "{hostile} was accepted");
             assert!(error.to_string().contains("studio"), "the sentence names the field: {error}");
         }
+    }
+
+    #[test]
+    fn a_denoise_strength_is_a_validated_share_between_zero_and_one() {
+        let request = Request::new(64, 64, 1).expect("a small request");
+        let defaults = Settings::default_for(request).expect("a setting");
+        assert!(defaults.denoises(), "the filter starts on");
+        assert_eq!(defaults.denoise_strength(), 1.0, "and asks for the whole filtered picture");
+        for good in [0.0, 0.5, 1.0] {
+            let settings = defaults.clone().with_denoise_strength(good).expect("a share");
+            assert_eq!(settings.denoise_strength(), good);
+        }
+        for hostile in [-0.1, 1.1, f32::NAN, f32::INFINITY] {
+            let error = defaults.clone().with_denoise_strength(hostile).expect_err("a hostile strength is refused");
+            assert!(matches!(error, FinalError::DenoiseStrength { .. }), "{hostile} was accepted");
+            assert!(error.to_string().contains("denoise"), "the sentence names the field: {error}");
+        }
+        let raw = Image::from_linear(1, 1, &[[0.2, 0.2, 0.2]]).expect("a raw picture");
+        let filtered = Image::from_linear(1, 1, &[[0.6, 0.6, 0.6]]).expect("a filtered picture");
+        let pictures = Pictures::new(raw.clone(), filtered.clone()).expect("one size");
+        let off = Settings::default_for(request)
+            .expect("a setting")
+            .with_denoise_strength(0.5)
+            .expect("a share")
+            .without_denoise();
+        assert_eq!(
+            pictures.finished(&off).expect("the raw picture"),
+            raw,
+            "off is the samples whatever the strength says"
+        );
+        let half = Settings::default_for(request).expect("a setting").with_denoise_strength(0.5).expect("a share");
+        let blended = pictures.finished(&half).expect("half").radiance_at(0, 0).expect("a pixel");
+        assert!(blended.iter().all(|channel| (channel - 0.4).abs() < 1.0e-6), "{blended:?}");
+        let whole = Settings::default_for(request).expect("a setting");
+        assert_eq!(pictures.finished(&whole).expect("the filtered picture"), filtered, "the default is the filter");
     }
 
     #[test]

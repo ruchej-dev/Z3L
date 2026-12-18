@@ -254,6 +254,29 @@ impl<'a, N: Numeric> Scrub<'a, N> {
         // The space is reserved without a widget: an allocation with `Sense::hover` would tell egui
         // this id cannot take the focus, and egui would drop the focus it had just given it.
         let (id, rect) = ui.allocate_space(vec2(width, FIELD_HEIGHT));
+        // A disabled field shows its number and takes no edit: the caller draws it inside
+        // `ui.add_enabled_ui`, so the response stays disabled and its hover can carry the reason.
+        if !ui.is_enabled() {
+            let shown = number_text(value.to_f64(), decimals);
+            let response = ui.interact(rect, id, Sense::hover());
+            let inactive = *ui.style().noninteractive();
+            let weak = ui.visuals().weak_text_color();
+            ui.painter().rect_filled(rect, FIELD_RADIUS, inactive.weak_bg_fill);
+            ui.painter().rect_stroke(rect, FIELD_RADIUS, inactive.bg_stroke, StrokeKind::Inside);
+            ui.painter().text(
+                pos2(rect.right() - 5.0, rect.center().y),
+                Align2::RIGHT_CENTER,
+                &shown,
+                monospace(ui),
+                inactive.fg_stroke.color,
+            );
+            if !unit.is_empty() {
+                ui.add_space(2.0);
+                ui.label(RichText::new(unit).small().color(weak));
+            }
+            response.widget_info(|| egui::WidgetInfo::drag_value(false, value.to_f64()));
+            return FieldOutcome { response, commit: false, submit: false, scope: None, cancelled: None, error: None };
+        }
         ui.memory_mut(|memory| memory.interested_in_focus(id, ui.layer_id()));
         if focus {
             ui.memory_mut(|memory| memory.request_focus(id));
@@ -911,6 +934,30 @@ mod tests {
 
     fn edit_session() -> engine::Session {
         engine::Session::new(testkit::sample_project())
+    }
+
+    #[test]
+    fn a_disabled_field_shows_its_number_and_takes_no_edit() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(pos2(100.0, 100.0), vec2(100.0, 20.0));
+        let mut value = 100u32;
+        let at = pos2(150.0, 110.0);
+        let mut enabled = true;
+        for events in
+            [moved(at), vec![button(at, true)], moved(pos2(190.0, 110.0)), vec![button(pos2(190.0, 110.0), false)]]
+        {
+            let output = ctx.run_ui(input(events), |ui| {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                    ui.add_enabled_ui(false, |ui| {
+                        let outcome = Scrub::new(&mut value).speed(1.0).range(0..=1000).decimals(0).show(ui);
+                        enabled = outcome.response.enabled();
+                    });
+                });
+            });
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(value, 100, "a disabled field takes no drag");
+        assert!(!enabled, "and reports itself disabled so a hover can carry the reason");
     }
 
     #[test]

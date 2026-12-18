@@ -55,8 +55,8 @@ pub mod view;
 pub use bvh::Bvh;
 pub use denoise::{Frame, Guide, Sample};
 pub use gpu::{Accumulation, Progress, Snapshot, Snapshots, Tracer, Watch};
-pub use image::{ContactCell, Image, compose_cells, contact_sheet, encode_rgba8, fit_cell, save, save_rgba8};
-pub use job::{Input, RENDER_FINAL_ID, Settings, run};
+pub use image::{ContactCell, Image, blend, compose_cells, contact_sheet, encode_rgba8, fit_cell, save, save_rgba8};
+pub use job::{Input, Pictures, RENDER_FINAL_ID, Settings, run};
 pub use ray::{Hit, Ray, Triangle};
 pub use soup::{Face, MAX_TRIANGLES, faces_of};
 
@@ -385,6 +385,24 @@ pub enum FinalError {
     Exposure {
         /// The value the request carried.
         exposure: f32,
+    },
+    /// A denoise strength outside zero to one, or not a number.
+    #[error("a denoise strength is between 0 and 1, and {strength} was asked for")]
+    DenoiseStrength {
+        /// The value the request carried.
+        strength: f32,
+    },
+    /// Two pictures a blend was asked to mix that are not the same size.
+    #[error("a blend takes two pictures of one size, and {width} by {height} met {other_width} by {other_height}")]
+    MismatchedPictures {
+        /// The first picture's width.
+        width: u32,
+        /// The first picture's height.
+        height: u32,
+        /// The second picture's width.
+        other_width: u32,
+        /// The second picture's height.
+        other_height: u32,
     },
     /// A progress counter that belongs to another request's sample count.
     #[error("this render takes {samples} samples and its counter carries {total}; one progress bar, one render")]

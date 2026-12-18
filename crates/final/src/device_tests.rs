@@ -158,7 +158,7 @@ fn a_checkpoint_shows_the_whole_frame_and_the_last_picture_is_the_written_file()
         });
         let mut tracer = Tracer::new(&device).expect("the integrator compiles");
         let progress = Progress::new(request.samples());
-        let image = run(
+        let pictures = run(
             &mut tracer,
             &device,
             &queue,
@@ -168,6 +168,7 @@ fn a_checkpoint_shows_the_whole_frame_and_the_last_picture_is_the_written_file()
             &snapshots,
         )
         .expect("the fixture renders");
+        let image = pictures.finished(&settings).expect("the pair blends");
         finished.store(true, std::sync::atomic::Ordering::Relaxed);
         let mut seen = reader.join().expect("the reader finishes");
         if let Some(last) = snapshots.take() {
@@ -223,7 +224,7 @@ fn a_pixel_is_lit_where_the_viewport_projects_the_panel_it_sees() {
     let settings = Settings::default_for(request).expect("a render setting");
     let mut tracer = Tracer::new(&device).expect("the integrator compiles");
     let progress = Progress::new(request.samples());
-    let image = run(
+    let pictures = run(
         &mut tracer,
         &device,
         &queue,
@@ -233,6 +234,7 @@ fn a_pixel_is_lit_where_the_viewport_projects_the_panel_it_sees() {
         &Snapshots::new(),
     )
     .expect("the fixture renders");
+    let image = pictures.finished(&settings).expect("the pair blends");
     crate::image::save(&image, settings.exposure(), &path).expect("the image is saved");
 
     let (width, height, pixels) = read_png(&path);
@@ -278,7 +280,7 @@ fn the_entry_point_hands_back_the_image_and_the_save_writes_it() {
     assert!(matches!(refusal, FinalError::Device { .. }), "{refusal}");
 
     let progress = Progress::new(request.samples());
-    let image = run(
+    let pictures = run(
         &mut tracer,
         &device,
         &queue,
@@ -288,6 +290,7 @@ fn the_entry_point_hands_back_the_image_and_the_save_writes_it() {
         &Snapshots::new(),
     )
     .expect("the fixture renders");
+    let image = pictures.finished(&settings).expect("the pair blends");
     // The run's own answer: the picture, at the size that was asked for and nothing on disk yet.
     assert_eq!((image.width(), image.height()), (48, 32));
     assert!(!path.exists(), "a run writes no file: where it lands is the save's own act");
@@ -347,7 +350,7 @@ fn a_cancelled_render_writes_nothing_and_leaves_the_old_file() {
 
     // The session starts again: the cancel is a value, not a broken tracer.
     let fresh = Progress::new(request.samples());
-    let image = run(
+    let pictures = run(
         &mut tracer,
         &device,
         &queue,
@@ -357,6 +360,7 @@ fn a_cancelled_render_writes_nothing_and_leaves_the_old_file() {
         &Snapshots::new(),
     )
     .expect("a second attempt after a cancel renders");
+    let image = pictures.finished(&settings).expect("the pair blends");
     crate::image::save(&image, settings.exposure(), &path).expect("the image is saved");
     assert_ne!(std::fs::read(&path).expect("the new picture"), previous, "the new image replaced it");
     assert_eq!(fresh.done(), request.samples());
@@ -1131,7 +1135,7 @@ fn the_studio_is_the_render_settings_and_not_the_frames() {
         let settings =
             Settings::default_for(request).expect("a render setting").with_environment(studio).expect("a studio");
         let progress = Progress::new(request.samples());
-        let image = run(
+        let pictures = run(
             &mut tracer,
             &device,
             &queue,
@@ -1141,6 +1145,7 @@ fn the_studio_is_the_render_settings_and_not_the_frames() {
             &Snapshots::new(),
         )
         .expect("the frame renders");
+        let image = pictures.finished(&settings).expect("the pair blends");
         crate::image::save(&image, settings.exposure(), &path).expect("the image is saved");
         let (width, _height, pixels) = read_png(&path);
         pixels.get((8 * width + 8) as usize).copied().expect("the centre pixel")
