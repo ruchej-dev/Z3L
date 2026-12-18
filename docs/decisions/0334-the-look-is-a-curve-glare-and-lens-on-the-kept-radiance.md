@@ -1,4 +1,4 @@
-# 0333. The look is a curve, glare and a lens on the kept linear radiance
+# 0334. The look is a curve, glare and a lens on the kept linear radiance
 
 - Status: Accepted; implements Y22
 - Date: 2026-12-18

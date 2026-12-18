@@ -23,5 +23,5 @@ this repository or of this asset).  The exact run is deterministic:
     cargo run -p final --release --example train_denoiser
 
 The output layer is shrunk by 0.7 after training, as the trainer records, to keep the structural
-similarity on the board fixture while preserving the kitchen gains.  See `docs/decisions/0334` and
+similarity on the board fixture while preserving the kitchen gains.  See `docs/decisions/0335` and
 `plan/notes/Y20.md` for the architecture, measurements and reasoning.

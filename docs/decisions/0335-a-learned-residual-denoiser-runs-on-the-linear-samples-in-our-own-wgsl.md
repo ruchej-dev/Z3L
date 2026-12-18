@@ -1,4 +1,4 @@
-# 0334. A learned residual denoiser runs on the linear samples in our own WGSL
+# 0335. A learned residual denoiser runs on the linear samples in our own WGSL
 
 - Status: Accepted; implements Y20
 - Date: 2026-12-18

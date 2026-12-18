@@ -1,4 +1,4 @@
-# 0335. A time budget splits direct and indirect light and stops on its limit
+# 0336. A time budget splits direct and indirect light and stops on its limit
 
 - Status: Accepted; implements Y21
 - Date: 2026-12-18
