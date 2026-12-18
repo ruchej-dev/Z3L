@@ -223,6 +223,20 @@ impl<'a> FrameMaterials<'a> {
         })
     }
 
+    /// The generated relief map a node's Surface emboss names, generated once per library revision
+    /// (Y19). The map is a pure function of the record's descriptor, so a rebuild of the same
+    /// library generation pays nothing for it.
+    fn emboss_of(&mut self, reference: Option<MaterialRef>) -> Option<scene::EmbossMap> {
+        let reference = reference?;
+        let record = self.record(reference)?;
+        let emboss = record.emboss()?.clone();
+        self.decors.emboss(u64::from(reference.get()), || {
+            let maps = emboss.generate();
+            let image = DecorImage::from_rgba8(maps.side, maps.side, &maps.rgba()).ok()?;
+            Some((Arc::new(image), emboss.scale()))
+        })
+    }
+
     /// The normal map a node's material names, decoded once per library revision.
     fn normal_of(&mut self, reference: Option<MaterialRef>) -> Option<NormalMap> {
         let reference = reference?;
@@ -1391,6 +1405,7 @@ impl<'a> Evaluation<'a> {
         let decor = self.materials.decor_of(reference);
         let normal = self.materials.normal_of(reference);
         let mask = self.materials.mask_of(reference);
+        let emboss = self.materials.emboss_of(reference);
         let mapping = panel.decor();
         let mut bounds = Bounds::empty();
         if let Some(body) = evaluated.body() {
@@ -1412,6 +1427,10 @@ impl<'a> Evaluation<'a> {
                 Some(mask) => drawable.with_emission_mask(mask.clone()),
                 None => drawable,
             };
+            let drawable = match emboss.as_ref() {
+                Some(emboss) => drawable.with_emboss(emboss.clone()),
+                None => drawable,
+            };
             self.frame.push(with_cached_edges(drawable, evaluated.body_edges(), evaluated.body_all_edges()));
         }
         for (index, mesh) in evaluated.bands().iter().enumerate() {
@@ -1429,6 +1448,10 @@ impl<'a> Evaluation<'a> {
             };
             let drawable = match mask.as_ref() {
                 Some(mask) => drawable.with_emission_mask(mask.clone()),
+                None => drawable,
+            };
+            let drawable = match emboss.as_ref() {
+                Some(emboss) => drawable.with_emboss(emboss.clone()),
                 None => drawable,
             };
             self.frame.push(with_cached_edges(
@@ -1508,6 +1531,7 @@ impl<'a> Evaluation<'a> {
             let decor = self.materials.decor_of(object.render_material());
             let normal = self.materials.normal_of(object.render_material());
             let mask = self.materials.mask_of(object.render_material());
+            let emboss = self.materials.emboss_of(object.render_material());
             let drawable = Drawable::with_box(pick, Arc::clone(mesh), transform, color, evaluated.body_bounds())
                 .with_surface(surface);
             let drawable = faced(drawable, decor.as_ref(), object.decor(), None);
@@ -1517,6 +1541,10 @@ impl<'a> Evaluation<'a> {
             };
             let drawable = match mask {
                 Some(mask) => drawable.with_emission_mask(mask),
+                None => drawable,
+            };
+            let drawable = match emboss {
+                Some(emboss) => drawable.with_emboss(emboss),
                 None => drawable,
             };
             self.frame.push(with_cached_edges(drawable, evaluated.body_edges(), evaluated.body_all_edges()));
@@ -3545,6 +3573,56 @@ mod tests {
         assert!(drawable.surface.emission_two_sided, "the both-sides switch reaches the frame");
         let mask = drawable.emission_mask.as_ref().expect("the mask picture reaches the frame");
         assert!(mask.id().get() > 0, "the mask is a picture with its own id");
+    }
+
+    #[test]
+    fn an_emboss_record_generates_one_relief_map_per_library_revision() {
+        // Y19: a Surface record's emboss reaches the frame as a generated relief map, generated once
+        // per material revision — a rebuild of the same library generation reuses the map and a
+        // changed record generates a new one.
+        let emboss = materials::Emboss::preset(materials::EmbossPreset::St28).expect("a preset");
+        let store = Store::at(testkit::scratch_dir("scene-build-emboss"));
+        let base = materials::Base::matte([0.62, 0.47, 0.32]).expect("a board");
+        let record = Material::of_base(MaterialId::new(1).expect("an id"), "Embossed oak", base)
+            .expect("a record")
+            .with_emboss(Some(emboss.clone()))
+            .expect("an emboss");
+        let library = Library::new([record.clone()]).expect("one record");
+        store.write(&library).expect("the library file");
+        let mut session = shelf_session(Some(material(1)), library);
+        let mut cache = EvaluationCache::new();
+        let mut kernel = TruckKernel::new();
+        let mut decors = Decors::new();
+        decors.follow(session.materials_version());
+        let paint_once =
+            |session: &Session, cache: &mut EvaluationCache, kernel: &mut TruckKernel, decors: &mut Decors| {
+                let materials = FrameMaterials::new(session.materials(), Some(&store as &dyn PictureSource), decors);
+                evaluate_with(cache, kernel, session, &ViewFlags::default(), None, materials).expect("a frame")
+            };
+        let first = paint_once(&session, &mut cache, &mut kernel, &mut decors);
+        let drawable = first.frame.drawables.first().expect("the shelf draws");
+        let map = drawable.emboss.as_ref().expect("the record's emboss reaches the frame");
+        assert!(map.id().get() > 0, "the generated map has its own picture id");
+        assert_eq!(map.covers(), emboss.scale(), "the frame carries the map's tile size");
+        assert_eq!(
+            (map.image().width(), map.image().height()),
+            (materials::MAP_SIDE as u32, materials::MAP_SIDE as u32),
+            "the generated map is the tile's square"
+        );
+        let again = paint_once(&session, &mut cache, &mut kernel, &mut decors);
+        let same = again.frame.drawables.first().expect("the shelf draws").emboss.as_ref().expect("a map");
+        assert_eq!(same.id(), map.id(), "one rebuild of the same library revision reuses the map");
+
+        // A newer material revision clears the cache: the frame gets a fresh map of the new relief.
+        let deeper = emboss.clone().with_depth(Length::from_micrometres(1_000)).expect("a deeper emboss");
+        let changed = record.with_emboss(Some(deeper)).expect("a changed record");
+        let newer = Library::new([changed]).expect("one record");
+        store.write(&newer).expect("the library file");
+        session.set_materials(Arc::new(Catalog::from(newer)));
+        decors.follow(session.materials_version());
+        let third = paint_once(&session, &mut cache, &mut kernel, &mut decors);
+        let fresh = third.frame.drawables.first().expect("the shelf draws").emboss.as_ref().expect("a map");
+        assert_ne!(fresh.id(), map.id(), "a material revision regenerates the relief map");
     }
 
     #[test]

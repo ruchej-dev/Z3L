@@ -15,8 +15,9 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use units::Length;
+use units::{Degrees, Length};
 
+use crate::emboss::{Emboss, EmbossKind, EmbossKnot, EmbossPreset, EmbossSettings};
 use crate::id::MaterialId;
 use crate::library::Library;
 use crate::light::Light;
@@ -31,7 +32,9 @@ use crate::store::LoadError;
 ///
 /// Schema 9 adds the Light asset's own emission controls (`light`: colour or temperature, intensity,
 /// mask, directionality, near fade, two-sided), so a Light record carries no base (Y18, ADR 0319).
-pub const LIBRARY_VERSION: u32 = 9;
+/// Schema 10 adds a Surface record's procedural emboss (`emboss`: a built-in preset or a custom row
+/// of raw generator settings, Y19, ADR 0320).
+pub const LIBRARY_VERSION: u32 = 10;
 
 /// The roughness a record that names none is: the tracer's matte, not a number invented here.
 const MATTE_ROUGHNESS: f32 = 1.0;
@@ -76,6 +79,149 @@ pub(crate) struct MaterialWire {
     /// The emission controls of a Light asset, or nothing for a shaded Surface (schema 9, Y18).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) light: Option<LightWire>,
+    /// The procedural emboss of a Surface record (schema 10, Y19).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) emboss: Option<EmbossWire>,
+}
+
+/// A procedural emboss, as the file holds it (schema 10, Y19).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EmbossWire {
+    /// A built-in preset's code (`pg`, `hg`, `st10`, …) or `custom`.
+    pub(crate) kind: String,
+    /// The raw generator settings of a custom emboss; absent while a preset is named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) settings: Option<EmbossSettingsWire>,
+    /// How many millimetres of surface one map tile covers.
+    pub(crate) scale_um: i64,
+    /// The physical relief depth in micrometres.
+    pub(crate) depth_um: i64,
+    /// The rotation of the pattern in the surface plane, in millidegrees.
+    #[serde(default)]
+    pub(crate) grain_angle: Degrees,
+    /// The generator seed.
+    #[serde(default)]
+    pub(crate) seed: u32,
+    /// The roughness the relief's ridges have.
+    pub(crate) roughness: f32,
+    /// The ridge-to-valley roughness contrast.
+    #[serde(default)]
+    pub(crate) contrast: f32,
+}
+
+/// A custom emboss's raw generator settings, as the file holds them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EmbossSettingsWire {
+    #[serde(default)]
+    pub(crate) micro: f32,
+    #[serde(default = "unit_micro_size")]
+    pub(crate) micro_size: f32,
+    #[serde(default)]
+    pub(crate) film: f32,
+    #[serde(default)]
+    pub(crate) pebble: f32,
+    #[serde(default)]
+    pub(crate) bands: u32,
+    #[serde(default)]
+    pub(crate) fine: u32,
+    #[serde(default)]
+    pub(crate) warp: f32,
+    #[serde(default)]
+    pub(crate) band: f32,
+    #[serde(default)]
+    pub(crate) fine_weight: f32,
+    #[serde(default)]
+    pub(crate) breaks: f32,
+    #[serde(default = "unit_band_shape")]
+    pub(crate) band_shape: f32,
+    #[serde(default)]
+    pub(crate) valley: f32,
+    #[serde(default)]
+    pub(crate) fibre: f32,
+    #[serde(default = "default_fibre_stretch")]
+    pub(crate) fibre_stretch: f32,
+    #[serde(default = "default_fibre_warp")]
+    pub(crate) fibre_warp: f32,
+    #[serde(default = "unit_band_shape")]
+    pub(crate) fibre_shape: f32,
+    #[serde(default)]
+    pub(crate) pores: u32,
+    #[serde(default = "default_pore_length")]
+    pub(crate) pore_length_um: i64,
+    #[serde(default = "default_pore_width")]
+    pub(crate) pore_width_um: i64,
+    #[serde(default)]
+    pub(crate) pore_depth: f32,
+    #[serde(default = "default_jitter")]
+    pub(crate) pore_jitter: f32,
+    #[serde(default = "default_pore_shape")]
+    pub(crate) pore_shape: f32,
+    #[serde(default)]
+    pub(crate) cracks: u32,
+    #[serde(default = "default_crack_length")]
+    pub(crate) crack_length_um: i64,
+    #[serde(default = "default_pore_width")]
+    pub(crate) crack_width_um: i64,
+    #[serde(default)]
+    pub(crate) crack_depth: f32,
+    #[serde(default)]
+    pub(crate) knots: Vec<EmbossKnotWire>,
+    #[serde(default = "default_rough_micro")]
+    pub(crate) rough_micro: f32,
+}
+
+/// One knot of a custom emboss row, as the file holds it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EmbossKnotWire {
+    pub(crate) u: f32,
+    pub(crate) v: f32,
+    pub(crate) radius_um: i64,
+    pub(crate) depth: f32,
+    pub(crate) swirl: f32,
+    pub(crate) rings: f32,
+}
+
+fn unit_micro_size() -> f32 {
+    0.65
+}
+
+fn unit_band_shape() -> f32 {
+    1.0
+}
+
+fn default_fibre_stretch() -> f32 {
+    4.0
+}
+
+fn default_fibre_warp() -> f32 {
+    8.0
+}
+
+fn default_pore_length() -> i64 {
+    9_000
+}
+
+fn default_pore_width() -> i64 {
+    1_000
+}
+
+fn default_jitter() -> f32 {
+    0.2
+}
+
+fn default_pore_shape() -> f32 {
+    2.0
+}
+
+fn default_crack_length() -> i64 {
+    30_000
+}
+
+fn default_rough_micro() -> f32 {
+    0.025
 }
 
 /// A Light asset's emission controls, as its file holds them (Y18, ADR 0319).
@@ -401,10 +547,10 @@ pub(crate) fn parse_library_text(text: &str, path: &Path) -> Result<Library, Loa
 /// schema-2 layout field for field (ADR 0306, ADR 0314, ADR 0319). Schema 8 replaced the quarter
 /// turns and optional direction with one continuous grain direction `0..360°` (U200). Schema 9 adds
 /// the Light asset's own emission controls and moves a Light record's emission out of its base
-/// (Y18).
+/// (Y18). Schema 10 adds the Surface record's optional emboss (Y19).
 /// Schema 1 renamed `covers_um` to `width_um` and is not readable by this build, so it is refused
 /// rather than guessed.
-pub(crate) const UPGRADABLE: &[u32] = &[2, 3, 4, 5, 6, 7, 8];
+pub(crate) const UPGRADABLE: &[u32] = &[2, 3, 4, 5, 6, 7, 8, 9];
 
 /// Whether `version` is an older schema this build can convert into the one it reads.
 pub(crate) fn upgradable(version: u32) -> bool {
@@ -483,12 +629,148 @@ impl MaterialWire {
             (MaterialKind::Surface, None) => {
                 let base = self.base.map(BaseWire::into_base).transpose()?;
                 let coat = self.coat.map(CoatWire::into_coat).transpose()?;
-                Material::new(self.id, self.name, base, coat)?
+                let emboss = self.emboss.map(EmbossWire::into_emboss).transpose()?;
+                Material::new(self.id, self.name, base, coat)?.with_emboss(emboss)?
             }
         };
-        match self.group {
-            Some(group) => material.with_group(group),
-            None => Ok(material),
+        let material = match self.group {
+            Some(group) => material.with_group(group)?,
+            None => material,
+        };
+        Ok(material)
+    }
+}
+
+impl EmbossWire {
+    /// The emboss this wire describes, validated.
+    fn into_emboss(self) -> Result<Emboss, MaterialError> {
+        let kind = if self.kind.eq_ignore_ascii_case("custom") {
+            let settings = self.settings.ok_or(MaterialError::EmbossSettingsMissing)?;
+            // A placeholder refusal is replaced below by the settings' own validation.
+            EmbossKind::Custom(Box::new(settings.into_settings()))
+        } else {
+            if self.settings.is_some() {
+                // A preset carries its own row; a custom row beside a preset code is a mistake.
+                return Err(MaterialError::EmbossKindConflict);
+            }
+            let preset = EmbossPreset::from_code(&self.kind).ok_or(MaterialError::EmbossKind { code: self.kind })?;
+            EmbossKind::Preset(preset)
+        };
+        let emboss = Emboss::new(kind)?
+            .with_scale(Length::from_micrometres(self.scale_um))?
+            .with_depth(Length::from_micrometres(self.depth_um))?
+            .with_grain_angle(self.grain_angle)?
+            .with_roughness(self.roughness)?
+            .with_contrast(self.contrast)?
+            .with_seed(self.seed);
+        Ok(emboss)
+    }
+
+    fn of(emboss: &Emboss) -> Self {
+        let (kind, settings) = match emboss.kind() {
+            EmbossKind::Preset(preset) => (preset.code().to_owned(), None),
+            EmbossKind::Custom(row) => ("custom".to_owned(), Some(EmbossSettingsWire::of(row))),
+        };
+        Self {
+            kind,
+            settings,
+            scale_um: emboss.scale().micrometres(),
+            depth_um: emboss.depth().micrometres(),
+            grain_angle: emboss.grain_angle(),
+            seed: emboss.seed(),
+            roughness: emboss.roughness(),
+            contrast: emboss.contrast(),
+        }
+    }
+}
+
+impl EmbossSettingsWire {
+    fn into_settings(self) -> EmbossSettings {
+        let length = |um: i64| Length::from_micrometres(um);
+        EmbossSettings {
+            micro: self.micro,
+            micro_size: self.micro_size,
+            film: self.film,
+            pebble: self.pebble,
+            bands: self.bands,
+            fine: self.fine,
+            warp: self.warp,
+            band: self.band,
+            fine_weight: self.fine_weight,
+            breaks: self.breaks,
+            band_shape: self.band_shape,
+            valley: self.valley,
+            fibre: self.fibre,
+            fibre_stretch: self.fibre_stretch,
+            fibre_warp: self.fibre_warp,
+            fibre_shape: self.fibre_shape,
+            pores: self.pores,
+            pore_length: length(self.pore_length_um),
+            pore_width: length(self.pore_width_um),
+            pore_depth: self.pore_depth,
+            pore_jitter: self.pore_jitter,
+            pore_shape: self.pore_shape,
+            cracks: self.cracks,
+            crack_length: length(self.crack_length_um),
+            crack_width: length(self.crack_width_um),
+            crack_depth: self.crack_depth,
+            knots: self
+                .knots
+                .into_iter()
+                .map(|knot| EmbossKnot {
+                    u: knot.u,
+                    v: knot.v,
+                    radius: length(knot.radius_um),
+                    depth: knot.depth,
+                    swirl: knot.swirl,
+                    rings: knot.rings,
+                })
+                .collect(),
+            rough_micro: self.rough_micro,
+        }
+    }
+
+    fn of(row: &EmbossSettings) -> Self {
+        Self {
+            micro: row.micro,
+            micro_size: row.micro_size,
+            film: row.film,
+            pebble: row.pebble,
+            bands: row.bands,
+            fine: row.fine,
+            warp: row.warp,
+            band: row.band,
+            fine_weight: row.fine_weight,
+            breaks: row.breaks,
+            band_shape: row.band_shape,
+            valley: row.valley,
+            fibre: row.fibre,
+            fibre_stretch: row.fibre_stretch,
+            fibre_warp: row.fibre_warp,
+            fibre_shape: row.fibre_shape,
+            pores: row.pores,
+            pore_length_um: row.pore_length.micrometres(),
+            pore_width_um: row.pore_width.micrometres(),
+            pore_depth: row.pore_depth,
+            pore_jitter: row.pore_jitter,
+            pore_shape: row.pore_shape,
+            cracks: row.cracks,
+            crack_length_um: row.crack_length.micrometres(),
+            crack_width_um: row.crack_width.micrometres(),
+            crack_depth: row.crack_depth,
+            knots: row
+                .knots
+                .iter()
+                .map(|knot| EmbossKnotWire {
+                    u: knot.u,
+                    v: knot.v,
+                    radius_um: knot.radius.micrometres(),
+                    depth: knot.depth,
+                    swirl: knot.swirl,
+                    rings: knot.rings,
+                })
+                .collect(),
+            rough_micro: row.rough_micro,
         }
     }
 }
@@ -504,6 +786,7 @@ impl Material {
             base: self.base().map(BaseWire::of),
             coat: self.coat().map(CoatWire::of),
             light: self.light_block().map(LightWire::of),
+            emboss: self.emboss().map(EmbossWire::of),
         }
     }
 }
@@ -723,6 +1006,7 @@ mod tests {
             }),
             coat: None,
             light: None,
+            emboss: None,
         })
         .expect("a board");
         let base = material.base().expect("a base");
@@ -872,6 +1156,55 @@ mod tests {
         assert!(!text.contains("\"turns\""), "{text}");
         let read: MaterialWire = serde_json::from_str(&text).expect("parse");
         assert_eq!(read.into_material().expect("a record"), record);
+    }
+
+    #[test]
+    fn an_emboss_preset_and_a_custom_row_round_trip_and_a_bad_one_is_refused_by_name() {
+        let base = Base::matte([0.6, 0.45, 0.25]).expect("a board");
+        let preset = Material::of_base(id(1), "Oak ST10", base.clone())
+            .expect("a record")
+            .with_emboss(Some(
+                Emboss::preset(EmbossPreset::St10)
+                    .expect("a preset")
+                    .with_grain_angle(Degrees::from_millidegrees(45_000))
+                    .expect("an angle"),
+            ))
+            .expect("an emboss");
+        let text = serde_json::to_string(&preset.to_wire()).expect("serialise");
+        assert!(text.contains("\"kind\":\"st10\""), "{text}");
+        assert!(text.contains("\"scale_um\":240000"), "{text}");
+        assert!(text.contains("\"depth_um\":400"), "{text}");
+        assert!(text.contains("\"grain_angle\":45000"), "{text}");
+        let read: MaterialWire = serde_json::from_str(&text).expect("parse");
+        assert_eq!(read.into_material().expect("a record"), preset, "the preset emboss round-trips");
+
+        let settings = EmbossPreset::St28.settings();
+        let custom = Material::of_base(id(2), "Oak custom", base)
+            .expect("a record")
+            .with_emboss(Some(Emboss::custom(settings.clone()).expect("a custom emboss")))
+            .expect("an emboss");
+        let text = serde_json::to_string(&custom.to_wire()).expect("serialise");
+        assert!(text.contains("\"kind\":\"custom\""), "{text}");
+        assert!(text.contains("\"bands\":44"), "{text}");
+        assert!(text.contains("\"knots\":"), "{text}");
+        let read: MaterialWire = serde_json::from_str(&text).expect("parse");
+        let back = read.into_material().expect("a record");
+        assert_eq!(back, custom, "the custom row round-trips");
+        assert_eq!(back.emboss().expect("an emboss").kind().settings().bands, 44);
+
+        let unknown = r#"{ "id": 3, "name": "Bad", "base": { "colour": [0.5, 0.4, 0.3] }, "emboss": { "kind": "st99", "scale_um": 240000, "depth_um": 100, "roughness": 0.5 } }"#;
+        let refusal = record_from_value(serde_json::from_str(unknown).expect("a value")).expect_err("no such code");
+        assert!(refusal.to_string().contains("st99"), "{refusal}");
+        let both = r#"{ "id": 3, "name": "Bad", "base": { "colour": [0.5, 0.4, 0.3] }, "emboss": { "kind": "st10", "settings": { "bands": 4 }, "scale_um": 240000, "depth_um": 100, "roughness": 0.5 } }"#;
+        assert!(record_from_value(serde_json::from_str(both).expect("a value")).is_err(), "preset and settings");
+        let missing = r#"{ "id": 3, "name": "Bad", "base": { "colour": [0.5, 0.4, 0.3] }, "emboss": { "kind": "custom", "scale_um": 240000, "depth_um": 100, "roughness": 0.5 } }"#;
+        assert!(record_from_value(serde_json::from_str(missing).expect("a value")).is_err(), "custom without a row");
+        let range = r#"{ "id": 3, "name": "Bad", "base": { "colour": [0.5, 0.4, 0.3] }, "emboss": { "kind": "custom", "settings": { "band_shape": 12.0 }, "scale_um": 240000, "depth_um": 100, "roughness": 0.5 } }"#;
+        let refusal = record_from_value(serde_json::from_str(range).expect("a value")).expect_err("bad setting");
+        assert!(refusal.to_string().contains("band shape"), "{refusal}");
+        // A Light refuses an emboss: it emits and does not shade.
+        let light = Material::light(id(4), "Lamp", Light::warm()).expect("a Light");
+        assert!(light.with_emboss(Some(Emboss::custom(EmbossSettings::FLAT).expect("flat"))).is_err());
     }
 
     #[test]

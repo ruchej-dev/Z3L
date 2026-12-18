@@ -52,6 +52,10 @@ pub struct Face {
     pub normal_map: Option<u32>,
     /// Which emission mask of [`Soup::decors`] multiplies the face's emission, or `None` (Y18).
     pub emission_mask: Option<u32>,
+    /// Which generated emboss map of [`Soup::decors`] clothes the face, or `None` (Y19).
+    pub emboss: Option<u32>,
+    /// The emboss map's coordinate at each of the three corners, in the map's own tiles.
+    pub emboss_uv: [[f32; 2]; 3],
     /// How strongly the normal map bends the normal, `0..=2`.
     pub normal_strength: f32,
     /// The shading normal at each of the three corners, in world space, straight from the mesh.
@@ -73,6 +77,8 @@ impl Face {
             decor: None,
             normal_map: None,
             emission_mask: None,
+            emboss: None,
+            emboss_uv: [[0.0; 2]; 3],
             normal_strength: 0.0,
             normals: [[0.0; 3]; 3],
         }
@@ -130,6 +136,7 @@ fn flatten(frame: &SceneFrame, max: usize) -> Result<Soup, FinalError> {
         let decor = decor_index(&mut decors, drawable.decor.as_ref());
         let normal_map = normal_index(&mut decors, drawable.normal_map.as_ref());
         let emission_mask = mask_index(&mut decors, drawable.emission_mask.as_ref());
+        let emboss = emboss_index(&mut decors, drawable.emboss.as_ref());
         let normal_strength = drawable.normal_map.as_ref().map_or(0.0, scene::NormalMap::strength);
         let remainder = mesh.indices.len() % 3;
         if remainder != 0 {
@@ -140,6 +147,7 @@ fn flatten(frame: &SceneFrame, max: usize) -> Result<Soup, FinalError> {
             let mut locals = [DVec3::ZERO; 3];
             let mut local_normals = [DVec3::Z; 3];
             let mut uv = [[0.0f32; 2]; 3];
+            let mut emboss_uv = [[0.0f32; 2]; 3];
             let mut normals = [[0.0f32; 3]; 3];
             for (offset, point) in points.iter_mut().enumerate() {
                 let Some(index) = mesh.indices.get(corner.saturating_add(offset)).copied() else {
@@ -180,6 +188,12 @@ fn flatten(frame: &SceneFrame, max: usize) -> Result<Soup, FinalError> {
                 } else {
                     [0.0, 0.0]
                 };
+                // The emboss map has its own tile size and its own coordinate (Y19).
+                if let Some(emboss) = drawable.emboss.as_ref()
+                    && let Some(slot) = emboss_uv.get_mut(offset)
+                {
+                    *slot = emboss.uv(locals[offset], local_normal);
+                }
             }
             triangles.push(Face {
                 triangle: Triangle::new(points[0], points[1], points[2]),
@@ -189,6 +203,8 @@ fn flatten(frame: &SceneFrame, max: usize) -> Result<Soup, FinalError> {
                 decor,
                 normal_map,
                 emission_mask,
+                emboss,
+                emboss_uv,
                 normal_strength,
                 normals,
             });
@@ -235,6 +251,22 @@ fn mask_index(decors: &mut Vec<Decor>, mask: Option<&scene::EmissionMask>) -> Op
     }
     let millimetres = units::Length::from_micrometres(1_000_000);
     let decor = Decor::new(mask.id(), std::sync::Arc::clone(mask.image()), millimetres, scene::Turns::ALONG).ok()?;
+    decors.push(decor);
+    u32::try_from(decors.len().saturating_sub(1)).ok()
+}
+
+/// The index of a generated emboss map in `decors`, adding it the first time a face names it.
+///
+/// The shader's picture table serves every image the tracer reads; an emboss map only needs its
+/// texels and dimensions, so its synthetic decor's tile size is never read as a decor.
+fn emboss_index(decors: &mut Vec<Decor>, emboss: Option<&scene::EmbossMap>) -> Option<u32> {
+    let emboss = emboss?;
+    if let Some(found) = decors.iter().position(|known| known.id() == emboss.id()) {
+        return u32::try_from(found).ok();
+    }
+    let millimetres = units::Length::from_micrometres(1_000_000);
+    let decor =
+        Decor::new(emboss.id(), std::sync::Arc::clone(emboss.image()), millimetres, scene::Turns::ALONG).ok()?;
     decors.push(decor);
     u32::try_from(decors.len().saturating_sub(1)).ok()
 }

@@ -1,9 +1,10 @@
 # Procedural emboss for furniture surfaces
 
-Status: design draft with a Python prototype in `target/design/emboss/` (not product code; the port
-to Rust is task Y19). The reference boards' public descriptions in the EGGER structure list were
-used only to understand the classes of relief; no EGGER scans, pixels, normal maps or interface
-text are copied.
+Status: built (Y19, ADR 0329). The Python prototype in `target/design/emboss/` was the reference
+for the port; the product generator is `crates/materials/src/emboss.rs` and the record carries the
+`emboss` descriptor described below under "As built". The reference boards' public descriptions in
+the EGGER structure list were used only to understand the classes of relief; no EGGER scans,
+pixels, normal maps or interface text are copied.
 
 ## Why
 
@@ -73,3 +74,44 @@ descriptions; the owner reviews the previews and finishes tuning the presets tog
 - The desktop prototype in `target/design/emboss/emboss_generator.py` produced the visual
   reference `target/design/emboss/contact-sheet.png`; parameters are calibrated against public
   descriptions and must be tuned against physical samples/macro photos for a specific board.
+
+## As built (Y19)
+
+The generator is a pure function of the descriptor in `crates/materials/src/emboss.rs`: no file,
+no GPU and no clock. One tile is `MAP_SIDE = 256` texels square, and every noise field is
+synthesised in the frequency domain (a radix-2 FFT on the 256 square, SplitMix64 white noise
+shaped by a power-law filter with stretch and angle), so the tile repeats seamlessly; pores,
+cracks and knots are wrapped windows on the same tile.
+
+The record's descriptor (`materials::Emboss`, wire schema 10):
+
+| Field | Meaning | Range |
+|---|---|---|
+| `kind` | a built-in preset code (`pg`, `hg`, `pm`, `sm`, `st2`, `st15`, `st9`, `st10`, `st12`, `st22`, `st28`, `st29`, `st38`, `st37`, `st33`, `st36`) or `custom` with a row of raw settings | — |
+| `scale` | how many millimetres of surface one tile covers | 10 mm .. 2 m (default 240 mm) |
+| `depth` | the physical relief depth; it sets the normal slope (`depth / scale`) | 0 .. 2 mm |
+| `grain_angle` | the rotation of the whole pattern in the surface plane | `0..<360°` |
+| `seed` | the generator seed; one descriptor generates one map | any `u32` |
+| `roughness` | the roughness the ridges have, written into the map's alpha | 0 .. 1 |
+| `contrast` | how much rougher a valley is than its ridge (`roughness + contrast·valley`) | 0 .. 1 |
+
+A custom row's editable settings (`EmbossSettings`) are the prototype's knobs: `micro` and
+`micro_size`, `film`, `pebble`, wood figure `bands`/`fine`/`warp`/`band`/`fine_weight`/`breaks`/
+`band_shape`/`valley`, fibre `fibre`/`fibre_stretch`/`fibre_warp`/`fibre_shape`, pores (`pores` count,
+`pore_length`, `pore_width`, `pore_depth`, `pore_jitter`, `pore_shape`), cracks (`cracks`,
+`crack_length`, `crack_width`, `crack_depth`), up to four `knots` (`u`, `v`, `radius`, `depth`,
+`swirl`, `rings`) and `rough_micro` for the roughness noise. Lengths in the row are physical
+millimetres on the 240 mm reference tile: the generator works in tile units (feature physical size
+= setting × `scale / 240 mm`) and the normal slope is physical (`depth / scale`).
+
+The map is RGBA: RGB is the tangent-space normal encoded `0.5 + 0.5·n` (winding-consistent with the
+surface's own tangent frame built from the emboss coordinate) and A is the finished roughness. The
+tracer reads it as a picture in the decor table (`scene::EmbossMap` on the drawable, sampled at the
+surface's own local coordinate divided by `scale`), tilts the shading normal and replaces the
+scalar roughness with the alpha; the preview reads the same generated map.
+
+The generator is cached per material revision in the frame's `scene::Decors` set: one library
+generation generates one map per record and a newer revision clears it. Built-in presets are the
+table above transcribed into `EmbossSettings` values (with the prototype's seeds, depths and
+roughness pairs); the owner reviews the previews and finishes calibration of those numbers against
+physical samples.

@@ -11,6 +11,7 @@
 use serde::{Deserialize, Serialize};
 use units::{Degrees, Length};
 
+use crate::emboss::Emboss;
 use crate::id::MaterialId;
 use crate::light::Light;
 use crate::roughness::{RoughnessNoise, RoughnessPattern};
@@ -212,6 +213,47 @@ pub enum MaterialError {
         start: Length,
         /// The end distance the record named.
         end: Length,
+    },
+    /// An emboss on a Light, which emits and does not shade.
+    #[error("a Light material is emission-only and carries no emboss")]
+    EmbossOnLight,
+    /// An emboss preset code this build does not know.
+    #[error("`{code}` is not an emboss preset code this build knows")]
+    EmbossKind {
+        /// The code the record named.
+        code: String,
+    },
+    /// An emboss that names a preset and carries custom settings at once.
+    #[error("an emboss names a preset or custom settings: it is one or the other")]
+    EmbossKindConflict,
+    /// A custom emboss with no generator settings row.
+    #[error("a custom emboss needs its generator settings row")]
+    EmbossSettingsMissing,
+    /// An emboss tile outside the accepted size.
+    #[error("an emboss tile of {scale} is outside the accepted range 10 mm to 2 m")]
+    EmbossScale {
+        /// The tile size the record named.
+        scale: Length,
+    },
+    /// An emboss relief depth outside the accepted range.
+    #[error("an emboss depth of {depth} is outside the accepted range 0 to 2 mm")]
+    EmbossDepth {
+        /// The relief depth the record named.
+        depth: Length,
+    },
+    /// More knots than an emboss pattern may carry.
+    #[error("an emboss names {count} knots: at most four are accepted")]
+    EmbossKnots {
+        /// How many knots were named.
+        count: usize,
+    },
+    /// One emboss setting outside its range.
+    #[error("the emboss setting `{field}` is {value}, outside the accepted range")]
+    EmbossSetting {
+        /// The setting's name.
+        field: &'static str,
+        /// The length it carried.
+        value: Length,
     },
     /// A Light naming both a colour and a temperature.
     #[error("a Light names a colour or a temperature, one at a time, not both")]
@@ -943,6 +985,7 @@ pub struct Material {
     base: Option<Base>,
     coat: Option<Coat>,
     light: Option<Light>,
+    emboss: Option<Emboss>,
 }
 
 impl Material {
@@ -968,7 +1011,7 @@ impl Material {
         if base.is_none() && coat.is_none() {
             return Err(MaterialError::NoSurface);
         }
-        Ok(Self { id, name, kind: MaterialKind::Surface, group: None, base, coat, light: None })
+        Ok(Self { id, name, kind: MaterialKind::Surface, group: None, base, coat, light: None, emboss: None })
     }
 
     /// A Light asset under `name`: an emission-only material carrying `light` and no base or coat
@@ -982,7 +1025,34 @@ impl Material {
         if trimmed.chars().count() > MAX_NAME_CHARS {
             return Err(MaterialError::NameTooLong { name });
         }
-        Ok(Self { id, name, kind: MaterialKind::Light, group: None, base: None, coat: None, light: Some(light) })
+        Ok(Self {
+            id,
+            name,
+            kind: MaterialKind::Light,
+            group: None,
+            base: None,
+            coat: None,
+            light: Some(light),
+            emboss: None,
+        })
+    }
+
+    /// The procedural emboss the record's surface carries, or `None` (Y19).
+    pub const fn emboss(&self) -> Option<&Emboss> {
+        self.emboss.as_ref()
+    }
+
+    /// The same record with `emboss` over its surface, or without one when `None`; a Light refuses
+    /// an emboss because it emits and does not shade (Y19).
+    pub fn with_emboss(mut self, emboss: Option<Emboss>) -> Result<Self, MaterialError> {
+        if emboss.is_some() && self.is_light() {
+            return Err(MaterialError::EmbossOnLight);
+        }
+        if let Some(emboss) = &emboss {
+            emboss.validated()?;
+        }
+        self.emboss = emboss;
+        Ok(self)
     }
 
     /// The emission controls of a Light asset, or `None` for a shaded Surface.

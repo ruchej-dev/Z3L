@@ -299,6 +299,13 @@ fn scene_of(material: &Material, catalog: Option<&Catalog>) -> Result<SceneFrame
         let image = DecorImage::from_rgba8(record.width(), record.height(), record.rgba8()).ok()?;
         Some(NormalMap::new(DecorId::new(2)?, Arc::new(image), normal.strength()))
     });
+    // The generated emboss relief of a Surface is built here from the same descriptor the render
+    // reads, so the swatch shows the pores, grain and knots the board will (Y19).
+    let emboss = material.emboss().and_then(|emboss| {
+        let maps = emboss.generate();
+        let image = DecorImage::from_rgba8(maps.side, maps.side, &maps.rgba()).ok()?;
+        Some(scene::EmbossMap::new(DecorId::new(4)?, Arc::new(image), emboss.scale()))
+    });
     let mask = material.light_block().and_then(materials::Light::mask).and_then(|_| {
         let catalog = catalog?;
         let record = catalog.mask_picture(material).ok().flatten()?;
@@ -340,6 +347,9 @@ fn scene_of(material: &Material, catalog: Option<&Catalog>) -> Result<SceneFrame
         }
         if let Some(mask) = mask.as_ref() {
             drawable = drawable.with_emission_mask(mask.clone());
+        }
+        if let Some(emboss) = emboss.as_ref() {
+            drawable = drawable.with_emboss(emboss.clone());
         }
         frame.push(drawable);
     }
@@ -551,6 +561,56 @@ mod tests {
         let floor =
             frame.drawables().iter().find(|drawable| drawable.id == id(1).expect("the floor")).expect("the floor");
         assert_eq!(floor.surface.emission_strength, 0.0, "the studio floor is not painted with the Light");
+    }
+
+    #[test]
+    fn every_emboss_field_changes_the_traced_preview_picture() {
+        // Y19: the preview reads the generated relief map the way the render does, so every field
+        // of the descriptor — kind, depth, scale, grain angle, seed and contrast — moves the picture.
+        let Ok(state) = crate::preview::render_state() else {
+            println!("this machine has no GPU adapter, so an embossed preview cannot be traced here");
+            return;
+        };
+        // A satin film, not a bare matte board: roughness only shows where there is a reflection
+        // to break up, which is why the contrast field is measured on a specular base.
+        let base = Base::new([0.62, 0.47, 0.32], None, 0.5, 0.0, 1.5, 0.0, [0.0; 3])
+            .expect("a satin board")
+            .with_specular(0.6)
+            .expect("a dielectric specular level");
+        let trace = |emboss: materials::Emboss| -> Vec<u8> {
+            let record = Material::of_base(MaterialId::new(1).expect("an id"), "Embossed", base.clone())
+                .expect("a record")
+                .with_emboss(Some(emboss))
+                .expect("an emboss");
+            let image = render_with(&state.device, &state.queue, &record, None, 72, 48, 2).expect("the preview traces");
+            image.pixels.iter().flat_map(|pixel| [pixel.r(), pixel.g(), pixel.b()]).collect()
+        };
+        let preset = materials::Emboss::preset(materials::EmbossPreset::St10).expect("a preset");
+        let reference = trace(preset.clone());
+        let peak = |other: &[u8]| -> i32 {
+            reference.iter().zip(other.iter()).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap_or(0)
+        };
+        let mm = |value: i64| units::Length::from_millimetres(value).expect("a length");
+        let variants: [(&str, materials::Emboss); 6] = [
+            (
+                "kind",
+                preset.clone().with_kind(materials::EmbossKind::Preset(materials::EmbossPreset::St38)).expect("kind"),
+            ),
+            ("depth", preset.clone().with_depth(mm(1)).expect("depth")),
+            ("scale", preset.clone().with_scale(mm(480)).expect("scale")),
+            ("grain angle", preset.clone().with_grain_angle(units::Degrees::from_millidegrees(45_000)).expect("angle")),
+            ("seed", preset.clone().with_seed(99)),
+            ("contrast", preset.clone().with_contrast(0.9).expect("contrast")),
+        ];
+        for (name, variant) in variants {
+            let picture = trace(variant);
+            assert_eq!(picture.len(), reference.len(), "{name} traces the same size");
+            assert!(
+                peak(&picture) >= 2,
+                "changing the emboss {name} changes the traced picture: peak {}",
+                peak(&picture)
+            );
+        }
     }
 
     #[test]

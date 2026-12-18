@@ -85,7 +85,8 @@ struct Face {
     // The third corner's coordinate in xy; z: the coat's index of refraction.
     uv_b: vec4<f32>,
     // x: the picture's index plus one, or zero for a surface with no decor; y: the normal map's;
-    // z: the procedural roughness pattern code, zero for none.
+    // z: the procedural roughness pattern code, zero for none; w: the generated emboss map's index
+    // plus one, or zero for none (Y19).
     decor: vec4<u32>,
     // rgb: emission colour; w: emission strength.
     emission: vec4<f32>,
@@ -100,6 +101,10 @@ struct Face {
     light: vec4<f32>,
     // x: the emission mask picture's index plus one, or zero; y: the emitter slot plus one, or zero.
     emitter: vec4<u32>,
+    // The generated emboss map's coordinate at the first two corners: xy the first, zw the second.
+    emboss_uv_a: vec4<f32>,
+    // The third corner's emboss coordinate in xy.
+    emboss_uv_b: vec4<f32>,
 };
 
 // One picture: where its texels start in `decor_texels`, and how many wide and high it is.
@@ -568,20 +573,22 @@ fn decor_sample(index: u32, uv: vec2<f32>) -> vec3<f32> {
 
 // One texel of a picture as raw bytes in 0..=1, without the sRGB transfer: a normal map stores
 // vectors in its channels and must not be decoded as colour.
-fn decor_texel_raw(entry: Decor, x: u32, y: u32) -> vec3<f32> {
+fn decor_texel_raw(entry: Decor, x: u32, y: u32) -> vec4<f32> {
     let width = max(entry.info.y, 1u);
     let height = max(entry.info.z, 1u);
     let packed = decor_texels[entry.info.x + (y % height) * width + (x % width)];
     let red = f32(packed & 255u) / 255.0;
     let green = f32((packed >> 8u) & 255u) / 255.0;
     let blue = f32((packed >> 16u) & 255u) / 255.0;
-    return vec3<f32>(red, green, blue);
+    let alpha = f32((packed >> 24u) & 255u) / 255.0;
+    return vec4<f32>(red, green, blue, alpha);
 }
 
-// The picture at `uv`, filtered bilinearly and repeated, as raw bytes in 0..=1.
-fn decor_sample_raw(index: u32, uv: vec2<f32>) -> vec3<f32> {
+// The picture at `uv`, filtered bilinearly and repeated, as raw bytes in 0..=1; its alpha is the
+// roughness a generated emboss map carries (Y19).
+fn decor_sample_raw(index: u32, uv: vec2<f32>) -> vec4<f32> {
     if (index >= arrayLength(&decor_entries)) {
-        return vec3<f32>(0.5, 0.5, 1.0);
+        return vec4<f32>(0.5, 0.5, 1.0, 0.5);
     }
     let entry = decor_entries[index];
     let width = max(entry.info.y, 1u);
@@ -626,29 +633,38 @@ fn decor_uv(face: Face, point: vec3<f32>) -> vec2<f32> {
     return first * face.uv_a.xy + second * face.uv_a.zw + third * face.uv_b.xy;
 }
 
-// The shading normal of a hit: the geometric or interpolated normal bent by the material's normal
-// map and bump. Both read the same decor coordinate and the tangent frame derived from the triangle
-// and its UVs, so a normal map is tangent-space and a bump is the decor's own luminance gradient.
-fn shading_normal(face: Face, point: vec3<f32>, normal: vec3<f32>, material: Material) -> vec3<f32> {
-    let base = safe_normalize(normal);
-    let wants_map = material.normal_map > 0u && material.normal_strength > 0.0;
-    let wants_bump = material.bump > 0.0 && face.decor.x > 0u;
-    if ((!wants_map && !wants_bump) || face.decor.x == 0u) {
-        return base;
-    }
+// The emboss map's coordinate interpolated where the ray met the face, the same barycentric
+// weights as `decor_uv` over the face's own relief coordinate (Y19).
+fn emboss_uv(face: Face, point: vec3<f32>) -> vec2<f32> {
     let a = face.a.xyz;
-    let b = face.b.xyz;
-    let c = face.c.xyz;
-    let uv0 = face.uv_a.xy;
-    let uv1 = face.uv_a.zw;
-    let uv2 = face.uv_b.xy;
-    let edge1 = b - a;
-    let edge2 = c - a;
+    let edge0 = face.b.xyz - a;
+    let edge1 = face.c.xyz - a;
+    let offset = point - a;
+    let d00 = dot(edge0, edge0);
+    let d01 = dot(edge0, edge1);
+    let d11 = dot(edge1, edge1);
+    let d20 = dot(offset, edge0);
+    let d21 = dot(offset, edge1);
+    let denominator = d00 * d11 - d01 * d01;
+    if (abs(denominator) < 1.0e-12) {
+        return face.emboss_uv_a.xy;
+    }
+    let second = (d11 * d20 - d01 * d21) / denominator;
+    let third = (d00 * d21 - d01 * d20) / denominator;
+    let first = 1.0 - second - third;
+    return first * face.emboss_uv_a.xy + second * face.emboss_uv_a.zw + third * face.emboss_uv_b.xy;
+}
+
+// The surface's tangent frame (tangent, bitangent, base normal) from a face's own UVs. A degenerate
+// frame answers zero columns, which the caller reads as "no map".
+fn tangent_frame(face: Face, uv0: vec2<f32>, uv1: vec2<f32>, uv2: vec2<f32>, base: vec3<f32>) -> mat3x3<f32> {
+    let edge1 = face.b.xyz - face.a.xyz;
+    let edge2 = face.c.xyz - face.a.xyz;
     let duv1 = uv1 - uv0;
     let duv2 = uv2 - uv0;
     let det = duv1.x * duv2.y - duv1.y * duv2.x;
     if (abs(det) < 1.0e-12) {
-        return base;
+        return mat3x3<f32>(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
     }
     var tangent = (edge1 * duv2.y - edge2 * duv1.y) / det;
     var bitangent = (edge2 * duv1.x - edge1 * duv2.x) / det;
@@ -657,25 +673,53 @@ fn shading_normal(face: Face, point: vec3<f32>, normal: vec3<f32>, material: Mat
     let tangent_length = length(tangent);
     let bitangent_length = length(bitangent);
     if (tangent_length < 1.0e-9 || bitangent_length < 1.0e-9) {
-        return base;
+        return mat3x3<f32>(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
     }
-    tangent = tangent / tangent_length;
-    bitangent = bitangent / bitangent_length;
-    let uv = decor_uv(face, point);
+    return mat3x3<f32>(tangent / tangent_length, bitangent / bitangent_length, base);
+}
+
+// The shading normal of a hit: the geometric or interpolated normal bent by the material's normal
+// map, its bump and its generated emboss relief. Each reads the tangent frame derived from the
+// triangle and its own UVs, so a normal map, a bump and an emboss are all tangent-space.
+fn shading_normal(face: Face, point: vec3<f32>, normal: vec3<f32>, material: Material) -> vec3<f32> {
+    let base = safe_normalize(normal);
+    let wants_map = material.normal_map > 0u && material.normal_strength > 0.0;
+    let wants_bump = material.bump > 0.0 && face.decor.x > 0u;
+    let wants_emboss = face.decor.w > 0u;
     var result = base;
-    if (wants_map) {
-        let raw = decor_sample_raw(material.normal_map - 1u, uv) * 2.0 - vec3<f32>(1.0);
-        let mapped = vec3<f32>(raw.x * material.normal_strength, raw.y * material.normal_strength, max(raw.z, 0.05));
-        result = safe_normalize(tangent * mapped.x + bitangent * mapped.y + base * mapped.z);
+    if ((wants_map || wants_bump) && face.decor.x > 0u) {
+        let frame = tangent_frame(face, face.uv_a.xy, face.uv_a.zw, face.uv_b.xy, base);
+        let tangent = frame[0];
+        let bitangent = frame[1];
+        if (dot(tangent, tangent) > 0.5) {
+            let uv = decor_uv(face, point);
+            if (wants_map) {
+                let raw = decor_sample_raw(material.normal_map - 1u, uv).rgb * 2.0 - vec3<f32>(1.0);
+                let mapped = vec3<f32>(raw.x * material.normal_strength, raw.y * material.normal_strength, max(raw.z, 0.05));
+                result = safe_normalize(tangent * mapped.x + bitangent * mapped.y + base * mapped.z);
+            }
+            if (wants_bump) {
+                let step = 0.001;
+                let decor = face.decor.x - 1u;
+                let h0 = luminance(decor_sample(decor, uv));
+                let hu = luminance(decor_sample(decor, uv + vec2<f32>(step, 0.0)));
+                let hv = luminance(decor_sample(decor, uv + vec2<f32>(0.0, step)));
+                let scale = material.bump * 0.1 / step;
+                result = safe_normalize(result - (tangent * (hu - h0) + bitangent * (hv - h0)) * scale);
+            }
+        }
     }
-    if (wants_bump) {
-        let step = 0.001;
-        let decor = face.decor.x - 1u;
-        let h0 = luminance(decor_sample(decor, uv));
-        let hu = luminance(decor_sample(decor, uv + vec2<f32>(step, 0.0)));
-        let hv = luminance(decor_sample(decor, uv + vec2<f32>(0.0, step)));
-        let scale = material.bump * 0.1 / step;
-        result = safe_normalize(result - (tangent * (hu - h0) + bitangent * (hv - h0)) * scale);
+    if (wants_emboss) {
+        let frame = tangent_frame(face, face.emboss_uv_a.xy, face.emboss_uv_a.zw, face.emboss_uv_b.xy, base);
+        let tangent = frame[0];
+        let bitangent = frame[1];
+        if (dot(tangent, tangent) > 0.5) {
+            let uv = emboss_uv(face, point);
+            let map = decor_sample_raw(face.decor.w - 1u, uv).rgb;
+            let encoded = map * 2.0 - vec3<f32>(1.0);
+            let tilted = tangent * encoded.x + bitangent * encoded.y + base * max(encoded.z, 0.05);
+            result = safe_normalize(tilted);
+        }
     }
     return result;
 }
@@ -738,6 +782,12 @@ fn roughness_noise_value(pattern: u32, p: vec3<f32>) -> f32 {
 }
 
 fn apply_roughness_noise(face: Face, point: vec3<f32>, roughness: f32) -> f32 {
+    // A generated emboss map carries the finished roughness in its alpha (Y19): ridges and the
+    // valleys between them, so the map's value replaces the scalar.
+    if (face.decor.w > 0u) {
+        let mapped = decor_sample_raw(face.decor.w - 1u, emboss_uv(face, point)).a;
+        return clamp(mapped, 0.02, 0.98);
+    }
     let pattern = face.decor.z;
     let strength = clamp(face.coat_tint.w, 0.0, 1.0);
     if (pattern == 0u || strength <= 0.0) {
