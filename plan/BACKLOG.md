@@ -86,7 +86,42 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **Y20** A learned denoiser runs on the tracer's linear samples and its guide, in our own WGSL, as an optional refinement of a finished render
+
+## Done
+
+- `[x]` **Y21** A render spends a time budget and cleans direct and indirect light apart, so ten seconds buys the most picture
+  Why: The owner wants the most picture a ten-second render can buy (2026-12-18): today the
+   Render place asks for a fixed sample count, so a run cannot be told to stop at a time
+   budget, and the page presets jump from 32 samples (screen) to 512 (print) while 1600x1200
+   costs 10 s at 16 spp and 132 s at 320 spp. Pixels already retire on their own error bar, but
+   nothing spends saved samples where variance actually lives. Direct and indirect light share
+   one radiance buffer, so the guide filter treats noise on a mirror door and diffuse bounce
+   noise alike and either blurs decor or leaves bounce residue; splitting transport and
+   denoising indirect irradiance before remultiplying albedo is the proven way to keep board
+   texture sharp at low sample counts.
+  Shape: Add a render time budget in seconds (0 = no limit) to the render request, the CLI
+   render flags and the Render place's rail beside the samples field: the tracer spends samples
+   while the budget lasts and retires a pixel when its variance is under the target; a run
+   reaching the budget finishes on the samples it has and reports them, and is still cancelable
+   like today. Split transport so diffuse indirect radiance is denoised apart from direct light
+   (and remultiplied by albedo) with the Y20 pass and the à-trous filter; a fixed sample count
+   with no budget behaves as today byte for byte, and determinism at a fixed count stays. Keep
+   the new controls in the page's own field/atom grammar, labels from crates/text, bounds in
+   the page, no added explanatory prose; record the pre-flight and post-flight ui-design audits
+   in plan/notes/Y21.md and add or update the inventory row through the place-capability skill
+   where a place or capability row changes; a frame test drives the budget field. Tests measure
+   PSNR and SSIM against a 512-sample reference at equal wall clock on the two-board fixture
+   and kitchen-studio.z3l, and prove the albedo/demodulated filter keeps decor contrast a
+   single filter blurs.
+  Done: Tests prove: at an equal wall-clock budget the split denoise beats the single-buffer
+   wavelet on PSNR and SSIM and keeps board decor contrast on the band fixture; a zero-budget
+   run is byte-identical to today's picture at the same sample count; a budget run ends cleanly
+   at its limit with samples taken reported and can be cancelled; the budget field clamps and
+   refuses out-of-range numbers like the samples field; labels come from crates/text, no extra
+   prose is added and both ui-design audits are in plan/notes/Y21.md; cargo xtask ci is green.
+  `files: crates/final/src,app/src/cli/render.rs,app/src/cli.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs,plan/notes` — `e775c21`
+
+- `[x]` **Y20** A learned denoiser runs on the tracer's linear samples and its guide, in our own WGSL, as an optional refinement of a finished render
   Why: At 16 to 32 samples a plate is grainy and the built-in à-trous filter softens a board's
    decor, while a 320-sample reference of kitchen-studio.z3l costs 132 s. On 2026-12-18 a
    headless test of a blind image denoiser (SCUNet color real-PSNR, MIT weights, run outside
@@ -120,39 +155,9 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    cannot run the pass or whose tile exceeds the limit is a named error, not a black image;
    weights, licence and provenance are recorded in ATTRIBUTION.md and the ADR exists; cargo
    xtask ci is green.
-  `files: crates/final/src,app/src/cli/render.rs,app/src/cli.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,docs/decisions,ATTRIBUTION.md`
-- `[ ]` **Y21** A render spends a time budget and cleans direct and indirect light apart, so ten seconds buys the most picture
-  Why: The owner wants the most picture a ten-second render can buy (2026-12-18): today the
-   Render place asks for a fixed sample count, so a run cannot be told to stop at a time
-   budget, and the page presets jump from 32 samples (screen) to 512 (print) while 1600x1200
-   costs 10 s at 16 spp and 132 s at 320 spp. Pixels already retire on their own error bar, but
-   nothing spends saved samples where variance actually lives. Direct and indirect light share
-   one radiance buffer, so the guide filter treats noise on a mirror door and diffuse bounce
-   noise alike and either blurs decor or leaves bounce residue; splitting transport and
-   denoising indirect irradiance before remultiplying albedo is the proven way to keep board
-   texture sharp at low sample counts.
-  Shape: Add a render time budget in seconds (0 = no limit) to the render request, the CLI
-   render flags and the Render place's rail beside the samples field: the tracer spends samples
-   while the budget lasts and retires a pixel when its variance is under the target; a run
-   reaching the budget finishes on the samples it has and reports them, and is still cancelable
-   like today. Split transport so diffuse indirect radiance is denoised apart from direct light
-   (and remultiplied by albedo) with the Y20 pass and the à-trous filter; a fixed sample count
-   with no budget behaves as today byte for byte, and determinism at a fixed count stays. Keep
-   the new controls in the page's own field/atom grammar, labels from crates/text, bounds in
-   the page, no added explanatory prose; record the pre-flight and post-flight ui-design audits
-   in plan/notes/Y21.md and add or update the inventory row through the place-capability skill
-   where a place or capability row changes; a frame test drives the budget field. Tests measure
-   PSNR and SSIM against a 512-sample reference at equal wall clock on the two-board fixture
-   and kitchen-studio.z3l, and prove the albedo/demodulated filter keeps decor contrast a
-   single filter blurs.
-  Done: Tests prove: at an equal wall-clock budget the split denoise beats the single-buffer
-   wavelet on PSNR and SSIM and keeps board decor contrast on the band fixture; a zero-budget
-   run is byte-identical to today's picture at the same sample count; a budget run ends cleanly
-   at its limit with samples taken reported and can be cancelled; the budget field clamps and
-   refuses out-of-range numbers like the samples field; labels come from crates/text, no extra
-   prose is added and both ui-design audits are in plan/notes/Y21.md; cargo xtask ci is green.
-  `files: crates/final/src,app/src/cli/render.rs,app/src/cli.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs,plan/notes`
-- `[ ]` **Y22** A render ends in a filmic curve, a soft glare and a lens look instead of the flat tone map
+  `files: crates/final/src,app/src/cli/render.rs,app/src/cli.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,docs/decisions,ATTRIBUTION.md` — `0d1fe8a`
+
+- `[x]` **Y22** A render ends in a filmic curve, a soft glare and a lens look instead of the flat tone map
   Why: The owner's reference (rendner_diff.jpg, 2026-12-18) shows that much of the perceived
    photo quality is warmth, contrast, soft highlight glare and lens character, not only noise:
    the current picture ends in one flat filmic curve and an exposure stop, with no bloom, no
@@ -178,9 +183,7 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    displayed snapshot and saved PNG agree at the same settings; labels come from crates/text
    with no extra prose and both ui-design audits are in plan/notes/Y22.md; cargo xtask ci is
    green.
-  `files: crates/final/src,crates/final/src/image.rs,crates/final/src/job.rs,app/src/cli/render.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs,docs/decisions,plan/notes`
-
-## Done
+  `files: crates/final/src,crates/final/src/image.rs,crates/final/src/job.rs,app/src/cli/render.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs,docs/decisions,plan/notes` — `3790a00`
 
 - `[x]` **U205** the material window finishes its second audit: preview, layout, emboss maps, tree gestures and the ui-design retro
   Why: The owner's second audit found the U204 material window still unprofessional: dead
