@@ -285,6 +285,7 @@ fn render_one(
         .and_then(|settings| settings.with_denoise_strength(args.denoise_strength / 100.0))
         .map(|settings| if args.no_denoise { settings.without_denoise() } else { settings })
         .map(|settings| if args.neural_denoise { settings.with_neural_denoise() } else { settings })
+        .and_then(|settings| settings.with_time_budget(args.time_budget))
         .map_err(describe)?;
     let progress = Progress::new(request.samples());
     // The command line shows a percentage, not a picture: a run publishes into a mailbox nobody
@@ -306,11 +307,12 @@ fn render_one(
         result
     });
     let pictures = progress_lines.map_err(describe)?;
+    let taken = pictures.samples_taken();
     let mut image = pictures.finished(&settings).map_err(describe)?;
     if let Some((x, y, rect)) = plan.inner {
         image = image.crop(x, y, rect.width, rect.height).map_err(describe)?;
     }
-    Ok((image, request.samples()))
+    Ok((image, taken))
 }
 
 /// Renders a saved scene to one PNG and returns the lines to print.
@@ -413,6 +415,7 @@ fn perform_batch_with(args: &RenderBatchArgs, store: Option<&Store>) -> Result<V
             "no_denoise": variant_args.no_denoise,
             "neural_denoise": variant_args.neural_denoise,
             "denoise_strength": variant_args.denoise_strength,
+            "time_budget": variant_args.time_budget,
             "look_curve": variant_args.look.curve().name(),
             "temperature": variant_args.look.temperature(),
             "tint": variant_args.look.tint(),
@@ -502,6 +505,10 @@ fn apply_sweep_value(args: &mut RenderArgs, key: &str, value: &str) -> Result<()
 
 /// Applies one explicit variant override (a sweep key or `no_denoise`).
 fn apply_override(args: &mut RenderArgs, key: &str, value: &str) -> Result<(), CliError> {
+    if key == "time_budget" {
+        args.time_budget = super::parse_time_budget(value)?;
+        return Ok(());
+    }
     if key == "no_denoise" || key == "neural_denoise" {
         let flag = match value {
             "true" => true,
@@ -582,6 +589,11 @@ fn apply_manifest_base(base: &mut RenderArgs, key: &str, value: &Value) -> Resul
             base.neural_denoise = flag;
             Ok(())
         }
+        "time_budget" => {
+            let text = manifest_text(key, value)?;
+            base.time_budget = super::parse_time_budget(&text)?;
+            Ok(())
+        }
         "only" => {
             base.only = Some(manifest_id(value, "only")?);
             Ok(())
@@ -629,6 +641,11 @@ fn manifest_variants(items: &[Value]) -> Result<Vec<Vec<(String, String)>>, CliE
                     })?;
                     overrides.push((key.clone(), flag.to_string()));
                 }
+                "time_budget" => {
+                    let text = manifest_text(key, value)?;
+                    super::parse_time_budget(&text)?;
+                    overrides.push((key.clone(), text));
+                }
                 other => {
                     return Err(CliError::Usage(format!(
                         "manifest variant {} names `{other}`, which is not a render parameter (size, samples, \
@@ -657,6 +674,7 @@ fn expand_batch(batch: &RenderBatchArgs) -> Result<Vec<Variant>, CliError> {
         no_denoise: batch.no_denoise,
         denoise_strength: batch.denoise_strength,
         neural_denoise: batch.neural_denoise,
+        time_budget: batch.time_budget,
         look: batch.look,
         only: batch.only,
         hide: batch.hide.clone(),
@@ -986,6 +1004,7 @@ mod tests {
             no_denoise: true,
             denoise_strength: 100.0,
             neural_denoise: false,
+            time_budget: 0.0,
             look: r#final::Look::new(),
             only: None,
             hide: vec![missing],
@@ -1058,6 +1077,7 @@ mod tests {
                 no_denoise: true,
                 denoise_strength: 100.0,
                 neural_denoise: false,
+                time_budget: 0.0,
                 look: r#final::Look::new(),
                 only,
                 hide: Vec::new(),
@@ -1106,6 +1126,7 @@ mod tests {
             no_denoise: false,
             denoise_strength: 100.0,
             neural_denoise: false,
+            time_budget: 0.0,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1205,6 +1226,7 @@ mod tests {
             no_denoise: true,
             denoise_strength: 100.0,
             neural_denoise: false,
+            time_budget: 0.0,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1318,6 +1340,7 @@ mod tests {
             no_denoise: true,
             denoise_strength: 100.0,
             neural_denoise: false,
+            time_budget: 0.0,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1362,6 +1385,7 @@ mod tests {
             no_denoise: true,
             denoise_strength: 100.0,
             neural_denoise: false,
+            time_budget: 0.0,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1420,6 +1444,7 @@ mod tests {
             no_denoise: true,
             denoise_strength: 100.0,
             neural_denoise: false,
+            time_budget: 0.0,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1472,6 +1497,7 @@ mod tests {
             no_denoise: true,
             denoise_strength: 100.0,
             neural_denoise: false,
+            time_budget: 0.0,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1529,6 +1555,7 @@ mod tests {
             no_denoise: true,
             denoise_strength: 100.0,
             neural_denoise: false,
+            time_budget: 0.0,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1567,6 +1594,7 @@ mod tests {
             no_denoise: false,
             denoise_strength: 100.0,
             neural_denoise: false,
+            time_budget: 0.0,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1618,6 +1646,7 @@ mod tests {
             no_denoise: false,
             denoise_strength: 100.0,
             neural_denoise: false,
+            time_budget: 0.0,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1640,7 +1669,13 @@ mod tests {
                     camera,
                     &prepared.evaluated.frame.lighting,
                     request,
-                    r#final::Watch { progress: &progress, snapshots: &snapshots, neural: false, keep_frames: keep },
+                    r#final::Watch {
+                        progress: &progress,
+                        snapshots: &snapshots,
+                        neural: false,
+                        keep_frames: keep,
+                        budget: None,
+                    },
                 )
                 .expect("the scene renders")
         };
@@ -1736,6 +1771,7 @@ mod tests {
             no_denoise: false,
             denoise_strength: 100.0,
             neural_denoise: false,
+            time_budget: 0.0,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1757,7 +1793,13 @@ mod tests {
                     camera,
                     &prepared.evaluated.frame.lighting,
                     request,
-                    r#final::Watch { progress: &progress, snapshots: &snapshots, neural: false, keep_frames: keep },
+                    r#final::Watch {
+                        progress: &progress,
+                        snapshots: &snapshots,
+                        neural: false,
+                        keep_frames: keep,
+                        budget: None,
+                    },
                 )
                 .expect("the scene renders")
         };
@@ -1822,6 +1864,99 @@ mod tests {
             );
             assert!(learned_psnr > wavelet_psnr, "{samples} spp: learned PSNR {learned_psnr:.3} vs {wavelet_psnr:.3}");
             assert!(learned_ssim > wavelet_ssim, "{samples} spp: learned SSIM {learned_ssim:.4} vs {wavelet_ssim:.4}");
+            // Y21: the split direct/indirect filter on the same scene and camera, against the same
+            // reference, compared with the single-buffer wavelet of the same accumulation.
+            let progress = Progress::new(samples);
+            let snapshots = Snapshots::new();
+            let request = Request::new(width, height, samples).expect("a small request");
+            let accumulation = tracer
+                .render(
+                    &device,
+                    &queue,
+                    camera,
+                    &prepared.evaluated.frame.lighting,
+                    request,
+                    r#final::Watch {
+                        progress: &progress,
+                        snapshots: &snapshots,
+                        neural: false,
+                        keep_frames: false,
+                        budget: Some(std::time::Duration::from_secs(3600)),
+                    },
+                )
+                .expect("the split run renders");
+            let single = accumulation.single().expect("the split run keeps the single picture");
+            let split = accumulation.denoised();
+            let display_psnr_ssim = |picture: &[[f32; 3]]| -> (f64, f64) {
+                let codes: Vec<[f64; 3]> = picture
+                    .iter()
+                    .zip(&reference)
+                    .map(|(pixel, reference)| {
+                        let mapped = r#final::image::tone_map(*pixel, 1.0);
+                        let reference_mapped = r#final::image::tone_map(*reference, 1.0);
+                        [
+                            f64::from((mapped[0] * 255.0).round().clamp(0.0, 255.0))
+                                - f64::from((reference_mapped[0] * 255.0).round().clamp(0.0, 255.0)),
+                            f64::from((mapped[1] * 255.0).round().clamp(0.0, 255.0))
+                                - f64::from((reference_mapped[1] * 255.0).round().clamp(0.0, 255.0)),
+                            f64::from((mapped[2] * 255.0).round().clamp(0.0, 255.0))
+                                - f64::from((reference_mapped[2] * 255.0).round().clamp(0.0, 255.0)),
+                        ]
+                    })
+                    .collect();
+                let squared: f64 =
+                    codes.iter().flat_map(|difference| difference.iter()).map(|value| value * value).sum();
+                let mse = squared / (codes.len() * 3).max(1) as f64;
+                let psnr = if mse <= 0.0 { 99.0 } else { 10.0 * (255.0 * 255.0 / mse).log10() };
+                // SSIM on the display code values with non-overlapping 8 by 8 windows.
+                let code_of = |linear: &[f32; 3]| -> [f64; 3] {
+                    let mapped = r#final::image::tone_map(*linear, 1.0);
+                    [
+                        f64::from((mapped[0] * 255.0).round().clamp(0.0, 255.0)),
+                        f64::from((mapped[1] * 255.0).round().clamp(0.0, 255.0)),
+                        f64::from((mapped[2] * 255.0).round().clamp(0.0, 255.0)),
+                    ]
+                };
+                let luminance = |pixel: &[f64; 3]| 0.2126 * pixel[0] + 0.7152 * pixel[1] + 0.0722 * pixel[2];
+                let (w, h) = (width as usize, height as usize);
+                let (c1, c2) = ((0.01 * 255.0f64).powi(2), (0.03 * 255.0f64).powi(2));
+                let (mut total, mut blocks) = (0.0f64, 0.0f64);
+                let mut top = 0usize;
+                while top + 8 <= h {
+                    let mut left = 0usize;
+                    while left + 8 <= w {
+                        let (mut sa, mut sb, mut saa, mut sbb, mut sab) = (0.0, 0.0, 0.0, 0.0, 0.0);
+                        for y in top..top + 8 {
+                            for x in left..left + 8 {
+                                let a = luminance(&code_of(&picture[y * w + x]));
+                                let b = luminance(&code_of(&reference[y * w + x]));
+                                sa += a;
+                                sb += b;
+                                saa += a * a;
+                                sbb += b * b;
+                                sab += a * b;
+                            }
+                        }
+                        let n = 64.0;
+                        let (ma, mb) = (sa / n, sb / n);
+                        let (va, vb, cov) = (saa / n - ma * ma, sbb / n - mb * mb, sab / n - ma * mb);
+                        total +=
+                            ((2.0 * ma * mb + c1) * (2.0 * cov + c2)) / ((ma * ma + mb * mb + c1) * (va + vb + c2));
+                        blocks += 1.0;
+                        left += 8;
+                    }
+                    top += 8;
+                }
+                (psnr, total / blocks.max(1.0))
+            };
+            let (single_psnr, single_ssim) = display_psnr_ssim(single);
+            let (split_psnr, split_ssim) = display_psnr_ssim(split);
+            println!(
+                "kitchen-photo {samples} spp split: single PSNR {single_psnr:.3} SSIM {single_ssim:.4}; split PSNR \
+                 {split_psnr:.3} SSIM {split_ssim:.4}"
+            );
+            assert!(split_psnr > single_psnr, "{samples} spp: split PSNR {split_psnr:.3} vs {single_psnr:.3}");
+            assert!(split_ssim > single_ssim, "{samples} spp: split SSIM {split_ssim:.4} vs {single_ssim:.4}");
         }
     }
 }

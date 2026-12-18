@@ -62,6 +62,13 @@ pub const MIN_SAMPLES: u32 = 32;
 /// tracer stops tracing it: one threshold, one meaning, two savings.
 pub const TARGET_RELATIVE_ERROR: f32 = 0.002;
 
+/// The brightness-stop sigma of the demodulated diffuse-indirect filter (Y21).
+///
+/// The demodulated irradiance is smooth in expectation, so the relative signal stop that protects a
+/// reflection on glass is widened to let its noise average; the guide's geometry stops still protect
+/// every fold and every distance step.
+pub const DEMODULATED_SIGNAL_SIGMA: f32 = 3.0;
+
 /// The relative error at which a pixel stops being traced, before the filter blend's own target.
 ///
 /// The blend target is a twentieth of a code value, which almost no pixel reaches at the sample
@@ -243,6 +250,13 @@ impl Frame {
     /// These are what the à-trous levels produce on their own; [`Frame::denoise`] is the value a
     /// picture is made of.
     pub fn filtered(&self) -> Vec<[f32; 3]> {
+        self.filtered_with_signal(SIGMA_RADIANCE)
+    }
+
+    /// The same à-trous filter with the brightness stop's own sigma (Y21): the demodulated indirect
+    /// irradiance is smooth in expectation, so a wider stop lets its noise average instead of being
+    /// frozen by the relative signal test a combined radiance picture needs.
+    pub fn filtered_with_signal(&self, signal_sigma: f32) -> Vec<[f32; 3]> {
         let mut source: Vec<[f32; 3]> = self.pixels.iter().map(|pixel| finite(pixel.mean)).collect();
         // A caustic through glass can land a whole sample on a bright face once in a thousand draws:
         // a bright speck survives every average and the filter spreads it into a stain. A three-by-
@@ -303,7 +317,7 @@ impl Frame {
                 for (row, line) in chunk.chunks_mut(width).enumerate() {
                     let Some(y) = u32::try_from(first + row).ok().filter(|y| *y < rows) else { continue };
                     for (x, slot) in line.iter_mut().enumerate() {
-                        *slot = self.filter_at(source_now, &normals, x as u32, y, step);
+                        *slot = self.filter_at(source_now, &normals, x as u32, y, step, signal_sigma);
                     }
                 }
             };
@@ -322,13 +336,68 @@ impl Frame {
         source
     }
 
+    /// The frame split by albedo for a demodulated diffuse-indirect filter, and the albedo itself.
+    ///
+    /// Each sample's mean and variance are divided by the primary hit's albedo channel by channel
+    /// (the albedo is a clamped reflectance in 0.02..=1), and the guide's albedo is flattened so the
+    /// filter stops only on geometry, not on the picture painted on the board. Filtering the
+    /// irradiance and multiplying the albedo back afterwards keeps a decor's contrast while the
+    /// noise on it is smoothed (`Frame::denoise_demodulated`, Y21).
+    pub fn demodulate(&self) -> (Frame, Vec<[f32; 3]>) {
+        let mut pixels = Vec::with_capacity(self.pixels.len());
+        let mut albedo = Vec::with_capacity(self.pixels.len());
+        let mut guides = self.guides.clone();
+        for (index, sample) in self.pixels.iter().enumerate() {
+            let guide = self.guides.get(index).copied().unwrap_or_default();
+            let reflectance = guide.albedo.map(|value| if value.is_finite() { value.clamp(0.02, 1.0) } else { 1.0 });
+            let divide = |value: f32, by: f32| if value.is_finite() { (value / by).max(0.0) } else { 0.0 };
+            pixels.push(Sample {
+                mean: [
+                    divide(sample.mean[0], reflectance[0]),
+                    divide(sample.mean[1], reflectance[1]),
+                    divide(sample.mean[2], reflectance[2]),
+                ],
+                variance: [
+                    divide(sample.variance[0], reflectance[0] * reflectance[0]),
+                    divide(sample.variance[1], reflectance[1] * reflectance[1]),
+                    divide(sample.variance[2], reflectance[2] * reflectance[2]),
+                ],
+                count: sample.count,
+            });
+            albedo.push(reflectance);
+            if let Some(guide) = guides.get_mut(index) {
+                guide.albedo = [0.5, 0.5, 0.5];
+            }
+        }
+        let frame = Frame { width: self.width, height: self.height, pixels, guides };
+        (frame, albedo)
+    }
+
+    /// The demodulated filter: irradiance filtered with the guide, radiance restored by the albedo.
+    pub fn denoise_demodulated(&self) -> Vec<[f32; 3]> {
+        let (frame, albedo) = self.demodulate();
+        let irradiance = frame.denoise_with_signal_sigma(DEMODULATED_SIGNAL_SIGMA);
+        irradiance
+            .iter()
+            .zip(&albedo)
+            .map(|(light, reflectance)| {
+                [light[0] * reflectance[0], light[1] * reflectance[1], light[2] * reflectance[2]]
+            })
+            .collect()
+    }
+
     /// The radiance of every pixel after the filter and the blend: the picture the render writes.
     ///
     /// The blend is the pixel's own error bar against [`TARGET_RELATIVE_ERROR`]: a converged pixel is
     /// left exactly as it was traced, so the filter adds no blur of its own to an image that did not
     /// need it.
     pub fn denoise(&self) -> Vec<[f32; 3]> {
-        let filtered = self.filtered();
+        self.denoise_with_signal_sigma(SIGMA_RADIANCE)
+    }
+
+    /// The filter and blend with a chosen brightness-stop sigma (Y21), for a demodulated part.
+    pub fn denoise_with_signal_sigma(&self, signal_sigma: f32) -> Vec<[f32; 3]> {
+        let filtered = self.filtered_with_signal(signal_sigma);
         self.pixels
             .iter()
             .zip(filtered)
@@ -353,7 +422,15 @@ impl Frame {
     }
 
     /// One pixel of one à-trous level: the guide-stopped weighted mean of its neighbourhood.
-    fn filter_at(&self, source: &[[f32; 3]], normals: &[[f32; 3]], x: u32, y: u32, step: i32) -> [f32; 3] {
+    fn filter_at(
+        &self,
+        source: &[[f32; 3]],
+        normals: &[[f32; 3]],
+        x: u32,
+        y: u32,
+        step: i32,
+        signal_sigma: f32,
+    ) -> [f32; 3] {
         let Some(centre_at) = self.index(x, y) else { return [0.0; 3] };
         let centre = self.guides.get(centre_at).copied().unwrap_or_default();
         let centre_normal = normals.get(centre_at).copied().unwrap_or([0.0, 0.0, 1.0]);
@@ -401,7 +478,7 @@ impl Frame {
                     let centre_light = luminance(raw);
                     let other_light = luminance(value);
                     let scale = centre_light.max(other_light).max(RADIANCE_FLOOR);
-                    let step = (other_light - centre_light).abs() / (scale * SIGMA_RADIANCE);
+                    let step = (other_light - centre_light).abs() / (scale * signal_sigma);
                     weight *= 1.0 / (1.0 + step * step);
                 }
                 // A weight that is zero or not a number is a tap that is not there.
@@ -927,5 +1004,79 @@ mod tests {
         assert!(bright > 0.70, "the reflection keeps its brightness: {bright}");
         assert!(dark < 0.32, "and the glass beside it stays dark: {dark}");
         assert!(bright - dark > 0.5, "the reflection's edge survives the filter: {bright} against {dark}");
+    }
+
+    #[test]
+    fn the_demodulated_filter_keeps_a_decor_contrast_the_single_filter_blurs() {
+        // Y21: a board whose albedo alternates by a small step (below the guide's grain stop) under
+        // a smooth irradiance. The single-buffer filter averages the radiance across the grain and
+        // flattens the pattern; the demodulated filter divides the albedo out, smooths the
+        // irradiance and multiplies the board back, so the pattern keeps its contrast.
+        let (width, height) = (32u32, 16u32);
+        let mut seed = 0x1234_5678u64;
+        let irradiance = 0.6f32;
+        let mut pixels = Vec::new();
+        let mut guides = Vec::new();
+        let mut truth = Vec::new();
+        for _y in 0..height {
+            for x in 0..width {
+                let band = (x / 4) % 2;
+                let albedo = if band == 0 { 0.50 } else { 0.52 };
+                let true_radiance = albedo * irradiance;
+                // Noise on the sample mean, a tenth of the radiance: enough to make the filter act.
+                let jitter = 0.12 * noise(&mut seed);
+                let mean = true_radiance * (1.0 + jitter);
+                pixels.push(Sample {
+                    mean: [mean, mean, mean],
+                    variance: [(0.12 * true_radiance).powi(2); 3],
+                    count: 32,
+                });
+                let mut guide = flat(albedo, 2000.0);
+                guide.albedo = [albedo, albedo, albedo];
+                guides.push(guide);
+                truth.push([true_radiance; 3]);
+            }
+        }
+        let frame = Frame::new(width, height, pixels, guides).expect("a bound frame");
+        let single = frame.denoise();
+        let demodulated = frame.denoise_demodulated();
+        let contrast = |picture: &[[f32; 3]]| -> f32 {
+            let (mut bright, mut dark, mut bright_n, mut dark_n) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+            for y in 2..height - 2 {
+                for x in 2..width - 2 {
+                    let pixel = picture[(y * width + x) as usize][0];
+                    if (x / 4) % 2 == 1 {
+                        bright += pixel;
+                        bright_n += 1.0;
+                    } else {
+                        dark += pixel;
+                        dark_n += 1.0;
+                    }
+                }
+            }
+            bright / bright_n.max(1.0) - dark / dark_n.max(1.0)
+        };
+        let expected = contrast(&truth);
+        let single_contrast = contrast(&single);
+        let demodulated_contrast = contrast(&demodulated);
+        let rms = |picture: &[[f32; 3]]| -> f32 {
+            let sum: f32 =
+                picture.iter().zip(&truth).map(|(pixel, true_pixel)| (pixel[0] - true_pixel[0]).powi(2)).sum();
+            (sum / picture.len() as f32).sqrt()
+        };
+        println!(
+            "decor contrast {expected:.4}: single {single_contrast:.4} (rms {:.4}), demodulated {demodulated_contrast:.4} (rms {:.4})",
+            rms(&single),
+            rms(&demodulated)
+        );
+        assert!(
+            demodulated_contrast > single_contrast * 1.10,
+            "the demodulated filter keeps more of the decor: {demodulated_contrast} against {single_contrast}"
+        );
+        assert!(
+            demodulated_contrast > expected * 0.85,
+            "and stays near the board's own contrast: {demodulated_contrast} of {expected}"
+        );
+        assert!(rms(&demodulated) < rms(&single), "and it is closer to the true radiance");
     }
 }

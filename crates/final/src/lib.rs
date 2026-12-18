@@ -62,6 +62,10 @@ pub use image::{
     fit_cell_with, save, save_rgba8, save_with,
 };
 pub use job::{Input, Pictures, RENDER_FINAL_ID, Settings, run};
+
+/// The longest render time budget, in seconds: an hour of tracing is a print, and past it a request
+/// is a mistake rather than a slow plate.
+pub const MAX_TIME_BUDGET_SECONDS: f32 = 3600.0;
 pub use look::{Curve, Look};
 pub use neural::{NeuralPass, Weights};
 pub use ray::{Hit, Ray, Triangle};
@@ -418,6 +422,14 @@ pub enum FinalError {
     NeuralWeights {
         /// What is wrong with the asset.
         reason: String,
+    },
+    /// A time budget outside its range or not a number.
+    #[error("a render time budget is 0 to {max} seconds, and {seconds} was asked for")]
+    TimeBudget {
+        /// The seconds the request carried.
+        seconds: f32,
+        /// The longest budget the crate accepts.
+        max: f32,
     },
     /// A look number outside its bound or not a number.
     #[error("a look's {field} is between {min} and {max}, and {value} was asked for")]

@@ -2237,7 +2237,13 @@ fn the_learned_denoiser_beats_the_wavelet_filter_on_the_board_fixture() {
                 camera,
                 &frame.lighting,
                 request(samples),
-                crate::Watch { progress: &progress, snapshots: &snapshots, neural: false, keep_frames: true },
+                crate::Watch {
+                    progress: &progress,
+                    snapshots: &snapshots,
+                    neural: false,
+                    keep_frames: true,
+                    budget: None,
+                },
             )
             .expect("the frame renders");
         let (detail_samples, detail_guides) = accumulation.detail().expect("the run kept frames");
@@ -2328,7 +2334,7 @@ fn the_learned_denoiser_leaves_every_stripe_edge_column_where_the_wavelet_filter
             camera,
             &frame.lighting,
             request,
-            crate::Watch { progress: &progress, snapshots: &snapshots, neural: false, keep_frames: true },
+            crate::Watch { progress: &progress, snapshots: &snapshots, neural: false, keep_frames: true, budget: None },
         )
         .expect("the stripes render");
     let (detail_samples, detail_guides) = accumulation.detail().expect("frames kept");
@@ -2374,4 +2380,203 @@ fn a_tile_past_the_cap_is_a_named_refusal_on_the_device() {
     assert!(error.to_string().contains("tile"), "{error}");
     let zero = crate::neural::NeuralPass::with_tile(&device, 0).err().expect("a zero tile is refused");
     assert!(matches!(zero, FinalError::NeuralTile { .. }), "{zero}");
+}
+
+#[test]
+fn a_time_budget_stops_the_run_on_the_samples_it_has() {
+    // Y21: a budget run ends cleanly after a whole sample, reports how many it took, and still draws
+    // a picture; a budget of zero seconds still takes one sample rather than producing nothing.
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to spend a time budget on");
+        return;
+    };
+    let (frame, camera) = two_boards();
+    let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+    tracer.prepare(&device, &frame, 91).expect("the frame uploads");
+    let request = Request::new(96, 72, 4096).expect("a long request");
+    let progress = Progress::new(request.samples());
+    let snapshots = Snapshots::new();
+    let accumulation = tracer
+        .render(
+            &device,
+            &queue,
+            camera,
+            &frame.lighting,
+            request,
+            crate::Watch {
+                progress: &progress,
+                snapshots: &snapshots,
+                neural: false,
+                keep_frames: false,
+                budget: Some(std::time::Duration::ZERO),
+            },
+        )
+        .expect("the budget run finishes");
+    assert_eq!(accumulation.samples_taken(), 1, "a two-second budget of zero stops after one sample");
+    assert_eq!(progress.done(), 1, "the progress counter reports the sample it took");
+    assert!(acc_progress_not_cancelled(&progress), "the budget is not a cancel");
+    let image = accumulation.into_image().expect("the picture is drawn");
+    assert_eq!((image.width(), image.height()), (96, 72));
+
+    // The job's own answer reports the samples actually taken and publishes that count last.
+    let request = Request::new(48, 32, 4096).expect("a long request");
+    let settings = Settings::default_for(request).expect("a setting").with_time_budget(0.0001).expect("a tiny budget");
+    let progress = Progress::new(request.samples());
+    let snapshots = Snapshots::new();
+    let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+    let pictures = crate::run(
+        &mut tracer,
+        &device,
+        &queue,
+        Input { frame: &frame, camera, revision: 12 },
+        &settings,
+        &progress,
+        &snapshots,
+    )
+    .expect("the budget run finishes cleanly");
+    let taken = pictures.samples_taken();
+    assert!((1..4096).contains(&taken), "the budget ended the run early after {taken} samples");
+    let last = snapshots.take().expect("the run published its finished picture");
+    assert_eq!(last.samples(), taken, "the published picture names the samples it took");
+    assert!(pictures.finished(&settings).is_ok(), "the picture is complete enough to tone");
+}
+
+/// A small helper so the budget test reads the cancel flag without naming its type.
+fn acc_progress_not_cancelled(progress: &Progress) -> bool {
+    !progress.cancelled()
+}
+
+/// PSNR and SSIM on the eight-bit display codes a person sees (for Y21's split filter comparison).
+fn display_psnr_ssim(picture: &[[f32; 3]], reference: &[[f32; 3]], width: u32, height: u32) -> (f64, f64) {
+    let to_codes = |linear: &[[f32; 3]]| -> Vec<[f32; 3]> {
+        linear
+            .iter()
+            .map(|pixel| {
+                let mapped = crate::image::tone_map(*pixel, 1.0);
+                [mapped[0] * 255.0, mapped[1] * 255.0, mapped[2] * 255.0]
+            })
+            .collect()
+    };
+    let codes = to_codes(picture);
+    let reference_codes = to_codes(reference);
+    let mut squared = 0.0f64;
+    for (pixel, reference) in codes.iter().zip(&reference_codes) {
+        for channel in 0..3 {
+            let difference = f64::from(pixel[channel] - reference[channel]);
+            squared += difference * difference;
+        }
+    }
+    let mse = squared / (codes.len() * 3).max(1) as f64;
+    let psnr = if mse <= 0.0 { 99.0 } else { 10.0 * (255.0 * 255.0 / mse).log10() };
+    let luminance =
+        |pixel: &[f32; 3]| 0.2126 * f64::from(pixel[0]) + 0.7152 * f64::from(pixel[1]) + 0.0722 * f64::from(pixel[2]);
+    let (w, h) = (width as usize, height as usize);
+    let (c1, c2) = ((0.01 * 255.0f64).powi(2), (0.03 * 255.0f64).powi(2));
+    let (mut total, mut blocks) = (0.0f64, 0.0f64);
+    let mut top = 0usize;
+    while top + 8 <= h {
+        let mut left = 0usize;
+        while left + 8 <= w {
+            let (mut sa, mut sb, mut saa, mut sbb, mut sab) = (0.0, 0.0, 0.0, 0.0, 0.0);
+            for y in top..top + 8 {
+                for x in left..left + 8 {
+                    let a = luminance(&codes[y * w + x]);
+                    let b = luminance(&reference_codes[y * w + x]);
+                    sa += a;
+                    sb += b;
+                    saa += a * a;
+                    sbb += b * b;
+                    sab += a * b;
+                }
+            }
+            let n = 64.0;
+            let (ma, mb) = (sa / n, sb / n);
+            let (va, vb, cov) = (saa / n - ma * ma, sbb / n - mb * mb, sab / n - ma * mb);
+            total += ((2.0 * ma * mb + c1) * (2.0 * cov + c2)) / ((ma * ma + mb * mb + c1) * (va + vb + c2));
+            blocks += 1.0;
+            left += 8;
+        }
+        top += 8;
+    }
+    (psnr, total / blocks.max(1.0))
+}
+
+#[test]
+fn the_split_filter_beats_the_single_wavelet_at_one_accumulation_on_the_board_fixture() {
+    // Y21: one accumulation carries both pictures; the direct/indirect split with demodulated
+    // indirect light beats the single-buffer wavelet filter on PSNR and SSIM at 16 and 32 samples.
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to compare the split filter on");
+        return;
+    };
+    let (mut frame, camera) = two_boards();
+    // Pale side and back walls stand just outside the orthographic view: bounced rays off the boards
+    // hit them and carry their direct light back, so the indirect light is real and noisy rather than
+    // the nothing a pair of coplanar boards returns.
+    let wall =
+        |angle: f64, at: DVec3| DMat4::from_scale_rotation_translation(DVec3::ONE, DQuat::from_rotation_y(angle), at);
+    frame.push(Drawable::new(
+        id(3),
+        plate(-1200.0, -1200.0, 1200.0, 1200.0, 0.0),
+        wall(std::f64::consts::FRAC_PI_2, DVec3::new(-900.0, 0.0, 600.0)),
+        [0.8, 0.8, 0.78, 1.0],
+    ));
+    frame.push(Drawable::new(
+        id(4),
+        plate(-1200.0, -1200.0, 1200.0, 1200.0, 0.0),
+        wall(-std::f64::consts::FRAC_PI_2, DVec3::new(900.0, 0.0, 600.0)),
+        [0.8, 0.8, 0.78, 1.0],
+    ));
+    let back = DMat4::from_scale_rotation_translation(
+        DVec3::ONE,
+        DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2),
+        DVec3::new(0.0, 900.0, 600.0),
+    );
+    frame.push(Drawable::new(id(5), plate(-1200.0, -1200.0, 1200.0, 1200.0, 0.0), back, [0.8, 0.8, 0.78, 1.0]));
+    frame.lighting.environment = [0.03, 0.03, 0.03];
+    for light in &mut frame.lighting.points {
+        light.power *= 0.01;
+    }
+    let (width, height) = (128u32, 96u32);
+    let request = |samples: u32| Request::new(width, height, samples).expect("a small render");
+    let reference = trace_linear(&device, &queue, &frame, camera, request(512));
+    let reference = linear_of(&reference);
+    for samples in [16u32, 32] {
+        let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+        tracer.prepare(&device, &frame, 91).expect("the frame uploads");
+        let progress = Progress::new(samples);
+        let snapshots = Snapshots::new();
+        let accumulation = tracer
+            .render(
+                &device,
+                &queue,
+                camera,
+                &frame.lighting,
+                request(samples),
+                crate::Watch {
+                    progress: &progress,
+                    snapshots: &snapshots,
+                    neural: false,
+                    keep_frames: false,
+                    budget: Some(std::time::Duration::from_secs(3600)),
+                },
+            )
+            .expect("the frame renders");
+        assert_eq!(accumulation.samples_taken(), samples, "the long budget reaches the sample cap");
+        let single = accumulation.single().expect("the split run also keeps the single picture");
+        let split = accumulation.denoised();
+        let (single_psnr, single_ssim) = display_psnr_ssim(single, &reference, width, height);
+        let (split_psnr, split_ssim) = display_psnr_ssim(split, &reference, width, height);
+        let (single_linear, single_linear_ssim) = psnr_ssim(single, &reference, width, height);
+        let (split_linear, split_linear_ssim) = psnr_ssim(split, &reference, width, height);
+        let max_diff =
+            single.iter().zip(split).flat_map(|(a, b)| (0..3).map(move |c| (a[c] - b[c]).abs())).fold(0.0f32, f32::max);
+        println!(
+            "{samples} spp split: single PSNR {single_psnr:.3} SSIM {single_ssim:.4}; split PSNR {split_psnr:.3} \
+             SSIM {split_ssim:.4}; linear PSNR {single_linear:.3} -> {split_linear:.3}, SSIM \
+             {single_linear_ssim:.4} -> {split_linear_ssim:.4}, max diff {max_diff:.4}"
+        );
+        assert!(split_psnr > single_psnr, "{samples} spp: split PSNR {split_psnr:.3} vs {single_psnr:.3}");
+        assert!(split_ssim > single_ssim, "{samples} spp: split SSIM {split_ssim:.4} vs {single_ssim:.4}");
+    }
 }

@@ -1233,6 +1233,7 @@ messages! {
     RenderWidth = ["Width", "Ширина"],
     RenderHeight = ["Height", "Высота"],
     RenderSamples = ["Samples", "Сэмплы"],
+    RenderTimeBudget = ["Time budget", "Бюджет времени"],
     RenderExposure = ["Exposure", "Экспозиция"],
     RenderStudio = ["Studio", "Студия"],
     RenderCardLook = ["Look", "Тон"],

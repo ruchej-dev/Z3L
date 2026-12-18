@@ -324,7 +324,7 @@ fn trace(
             shot.camera,
             &shot.frame.lighting,
             request,
-            Watch { progress: &progress, snapshots: &snapshots, neural: false, keep_frames },
+            Watch { progress: &progress, snapshots: &snapshots, neural: false, keep_frames, budget: None },
         )
         .map_err(|error| error.to_string())
 }

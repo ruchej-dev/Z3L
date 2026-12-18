@@ -44,11 +44,11 @@ use crate::{Bvh, FinalError, Request};
 
 /// The most pixels one accumulator buffer holds.
 ///
-/// A device's largest storage binding is 128 MB by default and the accumulator is sixty-four bytes per
-/// pixel — its sums, its second moment and the guide the filter reads — so a million pixels is a band
-/// that fits on any device the editor runs on. The image is traced in bands of whole rows, which keeps
+/// A device's largest storage binding is 128 MB by default and the accumulator is 128 bytes per
+/// pixel — its sums, its second moment, the guide and the split direct/indirect light (Y21) — so half
+/// a million pixels is a band that fits on any device the editor runs on. The image is traced in bands of whole rows, which keeps
 /// the cap on the operator's paper rather than the binding.
-const MAX_STRIP_PIXELS: u64 = 1_000_000;
+const MAX_STRIP_PIXELS: u64 = 500_000;
 
 /// The longest side of a snapshot, in pixels.
 ///
@@ -435,10 +435,12 @@ impl Tracer {
         };
         let accumulators = self.accumulate(device, uploaded, request)?;
         self.trace(device, queue, uploaded, &accumulators, camera, lighting, request, watch)?;
+        let split = watch.budget.is_some();
         let neural_pass = if watch.neural { Some(crate::neural::NeuralPass::new(device)?) } else { None };
         let mut sums = vec![[0.0f32; 4]; capacity];
         let mut denoised = vec![[0.0f32; 3]; capacity];
         let mut wavelet = neural_pass.as_ref().map(|_| vec![[0.0f32; 3]; capacity]);
+        let mut single = split.then(|| vec![[0.0f32; 3]; capacity]);
         let mut detail_samples = watch.keep_frames.then(|| vec![crate::denoise::Sample::default(); capacity]);
         let mut detail_guides = watch.keep_frames.then(|| vec![crate::denoise::Guide::default(); capacity]);
         for band in &accumulators.bands {
@@ -465,8 +467,45 @@ impl Tracer {
                 Some(pass) => pass.refine(device, queue, &frame, &plain)?,
                 None => plain,
             };
+            if let Some(single) = single.as_mut()
+                && let Some(target) = single.get_mut(into..into.saturating_add(length))
+                && let Some(raw) = refined.get(from..to)
+            {
+                target.copy_from_slice(raw);
+            }
+            let chosen = if split {
+                // Y21: the budget run filters the direct light and the diffuse indirect light apart,
+                // the indirect one demodulated by albedo and multiplied back after the filter.
+                let direct = split_frame(request.width(), rows, &traced, true)?;
+                let indirect = split_frame(request.width(), rows, &traced, false)?;
+                let direct_plain = direct.denoise();
+                let direct_final = match &neural_pass {
+                    Some(pass) => pass.refine(device, queue, &direct, &direct_plain)?,
+                    None => direct_plain,
+                };
+                let (demodulated, albedo) = indirect.demodulate();
+                let indirect_plain = demodulated.denoise_with_signal_sigma(crate::denoise::DEMODULATED_SIGNAL_SIGMA);
+                let indirect_final = match &neural_pass {
+                    Some(pass) => pass.refine(device, queue, &demodulated, &indirect_plain)?,
+                    None => indirect_plain,
+                };
+                direct_final
+                    .iter()
+                    .zip(&indirect_final)
+                    .zip(&albedo)
+                    .map(|((direct, indirect), albedo)| {
+                        [
+                            direct[0] + indirect[0] * albedo[0],
+                            direct[1] + indirect[1] * albedo[1],
+                            direct[2] + indirect[2] * albedo[2],
+                        ]
+                    })
+                    .collect()
+            } else {
+                refined
+            };
             if let (Some(target), Some(raw)) =
-                (denoised.get_mut(into..into.saturating_add(length)), refined.get(from..to))
+                (denoised.get_mut(into..into.saturating_add(length)), chosen.get(from..to))
             {
                 target.copy_from_slice(raw);
                 if let Some(sums) = sums.get_mut(into..into.saturating_add(length)) {
@@ -493,12 +532,14 @@ impl Tracer {
                 }
             }
         }
+        let taken = watch.progress.done().max(1);
         Ok(Accumulation {
             width: request.width(),
             height: request.height(),
-            samples: request.samples(),
+            samples: taken,
             sums,
             denoised,
+            single,
             wavelet,
             detail_samples,
             detail_guides,
@@ -610,6 +651,7 @@ impl Tracer {
     ) -> Result<(), FinalError> {
         let counts = (uploaded.face_count, uploaded.node_count);
         let mut checkpoints = Checkpoints::new(request.samples());
+        let started = Instant::now();
         for sample in 0..request.samples() {
             if watch.progress.cancelled() {
                 return Err(watch.progress.refusal());
@@ -643,6 +685,13 @@ impl Tracer {
             watch.progress.advance();
             if checkpoints.due(watch.progress.done(), watch.progress.total()) {
                 self.publish(device, queue, accumulators, watch.progress.done(), watch.snapshots)?;
+            }
+            // A time budget stops the run after a whole sample, on the picture it has (Y21). After
+            // at least one sample, so a budget shorter than one sample still draws something.
+            if let Some(budget) = watch.budget
+                && started.elapsed() >= budget
+            {
+                break;
             }
         }
         Ok(())
@@ -743,12 +792,15 @@ pub struct Watch<'a> {
     pub neural: bool,
     /// Whether the run keeps every pixel's sample and guide for a trainer or a measurement.
     pub keep_frames: bool,
+    /// The time budget of a run, when it has one: positive seconds after which the run stops on the
+    /// samples it has (Y21). None is a fixed sample count with the picture of before.
+    pub budget: Option<Duration>,
 }
 
 impl<'a> Watch<'a> {
     /// The ordinary watch: progress and pictures, no learned pass and no kept frames.
     pub fn new(progress: &'a Progress, snapshots: &'a Snapshots) -> Self {
-        Self { progress, snapshots, neural: false, keep_frames: false }
+        Self { progress, snapshots, neural: false, keep_frames: false, budget: None }
     }
 }
 
@@ -893,6 +945,19 @@ fn strip_buffer(device: &wgpu::Device, pixels: u64) -> wgpu::Buffer {
 /// them; this function is the one place a band's rows become that frame.
 fn denoise_frame(width: u32, height: u32, traced: &[layout::GpuPixel]) -> Result<crate::denoise::Frame, FinalError> {
     let pixels: Vec<crate::denoise::Sample> = traced.iter().map(layout::GpuPixel::sample).collect();
+    let guides: Vec<crate::denoise::Guide> = traced.iter().map(layout::GpuPixel::guide).collect();
+    crate::denoise::Frame::new(width, height, pixels, guides)
+}
+
+/// One band's direct or diffuse indirect part as a frame of its own (Y21).
+fn split_frame(
+    width: u32,
+    height: u32,
+    traced: &[layout::GpuPixel],
+    direct: bool,
+) -> Result<crate::denoise::Frame, FinalError> {
+    let pixels: Vec<crate::denoise::Sample> =
+        traced.iter().map(|pixel| if direct { pixel.direct_sample() } else { pixel.indirect_sample() }).collect();
     let guides: Vec<crate::denoise::Guide> = traced.iter().map(layout::GpuPixel::guide).collect();
     crate::denoise::Frame::new(width, height, pixels, guides)
 }
@@ -1085,6 +1150,7 @@ pub struct Accumulation {
     samples: u32,
     sums: Vec<[f32; 4]>,
     denoised: Vec<[f32; 3]>,
+    single: Option<Vec<[f32; 3]>>,
     wavelet: Option<Vec<[f32; 3]>>,
     detail_samples: Option<Vec<crate::denoise::Sample>>,
     detail_guides: Option<Vec<crate::denoise::Guide>>,
@@ -1112,6 +1178,17 @@ impl Accumulation {
     /// The denoised radiance, per pixel, row-major from the top.
     pub fn denoised(&self) -> &[[f32; 3]] {
         &self.denoised
+    }
+
+    /// The single-buffer picture of the same accumulation when the split direct/indirect filter ran
+    /// (Y21), so a test can compare the two at one sample count and one wall clock.
+    pub fn single(&self) -> Option<&[[f32; 3]]> {
+        self.single.as_deref()
+    }
+
+    /// How many samples the run actually took: the request's count, or fewer when the budget ended it.
+    pub fn samples_taken(&self) -> u32 {
+        self.samples
     }
 
     /// The à-trous picture beside the learned one, when the learned pass ran (Y20).

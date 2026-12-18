@@ -145,6 +145,10 @@ render draws the final image of a saved scene and writes it as a PNG, with no wi
                      and a board's own texture stays as sharp as the sample count allows
   --neural-denoise   refine the filtered picture with the learned network (off by default; keeps the
                      wavelet filter as the fallback)
+  --time-budget <seconds>
+                     spend samples until this many seconds have passed, then finish on the samples
+                     taken; 0 (the default) is no limit, and a budget run filters the direct and
+                     diffuse indirect light apart
   --denoise-strength <percent>
                      how much of the filter's picture is blended into the samples, 0 to 100; 100 by
                      default, 0 is the samples as they are even with the filter on
@@ -635,6 +639,8 @@ pub struct RenderArgs {
     pub denoise_strength: f32,
     /// Whether the learned pass refines the filtered picture (Y20).
     pub neural_denoise: bool,
+    /// The time budget in seconds (Y21): zero is no limit.
+    pub time_budget: f32,
     /// The look the finished picture is toned with (Y22).
     pub look: Look,
     /// Show only this node and its descendants, framing its bounds (U179).
@@ -698,6 +704,8 @@ pub struct RenderBatchArgs {
     pub denoise_strength: f32,
     /// Whether the learned pass refines the filtered picture for the base variant (Y20).
     pub neural_denoise: bool,
+    /// The time budget in seconds for the base variant (Y21): zero is no limit.
+    pub time_budget: f32,
     /// The look the finished picture is toned with (Y22).
     pub look: Look,
     /// Show only this node and its descendants for every variant.
@@ -965,6 +973,7 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
     let mut no_denoise = false;
     let mut denoise_strength = 100.0f32;
     let mut neural_denoise = false;
+    let mut time_budget = 0.0f32;
     let mut look = Look::new();
     let mut only = None;
     let mut hide = Vec::new();
@@ -986,6 +995,7 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
             "--camera" => camera = CameraChoice::parse(value(&mut words, "--camera")?)?,
             "--no-denoise" => no_denoise = true,
             "--neural-denoise" => neural_denoise = true,
+            "--time-budget" => time_budget = parse_time_budget(value(&mut words, "--time-budget")?)?,
             "--denoise-strength" => {
                 denoise_strength = denoise_percent(value(&mut words, "--denoise-strength")?)?;
             }
@@ -1020,6 +1030,7 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
         no_denoise,
         denoise_strength,
         neural_denoise,
+        time_budget,
         look,
         only,
         hide,
@@ -1043,6 +1054,7 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
     let mut no_denoise = false;
     let mut denoise_strength = 100.0f32;
     let mut neural_denoise = false;
+    let mut time_budget = 0.0f32;
     let mut look = Look::new();
     let mut only = None;
     let mut hide = Vec::new();
@@ -1072,6 +1084,7 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
             "--camera" => camera = CameraChoice::parse(value(&mut words, "--camera")?)?,
             "--no-denoise" => no_denoise = true,
             "--neural-denoise" => neural_denoise = true,
+            "--time-budget" => time_budget = parse_time_budget(value(&mut words, "--time-budget")?)?,
             "--denoise-strength" => {
                 denoise_strength = denoise_percent(value(&mut words, "--denoise-strength")?)?;
             }
@@ -1116,6 +1129,7 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
         no_denoise,
         denoise_strength,
         neural_denoise,
+        time_budget,
         look,
         only,
         hide,
@@ -1203,6 +1217,18 @@ fn denoise_percent(text: &str) -> Result<f32, CliError> {
         text.parse().map_err(|_| CliError::Usage(format!("`{text}` is not a denoise strength in percent")))?;
     if !value.is_finite() || !(0.0..=100.0).contains(&value) {
         return Err(CliError::Usage(format!("`{text}` is not a denoise strength between 0 and 100 percent")));
+    }
+    Ok(value)
+}
+
+/// A render time budget the flag carries, in seconds from zero to the tracer's cap.
+pub(crate) fn parse_time_budget(text: &str) -> Result<f32, CliError> {
+    let value: f32 = text.parse().map_err(|_| CliError::Usage(format!("`{text}` is not a time budget in seconds")))?;
+    if !value.is_finite() || !(0.0..=r#final::MAX_TIME_BUDGET_SECONDS).contains(&value) {
+        return Err(CliError::Usage(format!(
+            "`{text}` is not a time budget between 0 and {} seconds",
+            r#final::MAX_TIME_BUDGET_SECONDS
+        )));
     }
     Ok(value)
 }
@@ -3257,6 +3283,37 @@ mod tests {
     }
 
     #[test]
+    fn a_time_budget_is_read_in_seconds_and_refused_out_of_range() {
+        // Y21: zero by default, a bounded number of seconds from the line, and the same flag on
+        // render-batch; a hostile value is refused by name before any scene is read.
+        let defaults = parse(&words(&["render", "scene.z3l", "--out", "plate.png"])).expect("a render");
+        let Command::Render(defaults) = defaults else { panic!("a render") };
+        assert_eq!(defaults.time_budget, 0.0, "a render starts with no time limit");
+        let timed = parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--time-budget", "12.5"]))
+            .expect("a timed render");
+        let Command::Render(timed) = timed else { panic!("a render") };
+        assert_eq!(timed.time_budget, 12.5);
+        for hostile in ["-1", "3601", "nan", "abc", "inf"] {
+            let error = parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--time-budget", hostile]))
+                .expect_err("a hostile budget is refused");
+            assert!(error.to_string().contains("budget"), "{hostile}: {error}");
+        }
+        let batch = parse(&words(&[
+            "render-batch",
+            "scene.z3l",
+            "--out",
+            "out",
+            "--sweep",
+            "samples=1,2",
+            "--time-budget",
+            "7",
+        ]))
+        .expect("a batch");
+        let Command::RenderBatch(batch) = batch else { panic!("a batch") };
+        assert_eq!(batch.time_budget, 7.0);
+    }
+
+    #[test]
     fn render_reads_a_size_a_count_a_stop_and_a_camera_or_the_defaults() {
         let defaults = parse(&words(&["render", "scene.z3l", "--out", "plate.png"])).expect("a render");
         assert_eq!(
@@ -3273,6 +3330,7 @@ mod tests {
                 no_denoise: false,
                 denoise_strength: 100.0,
                 neural_denoise: false,
+                time_budget: 0.0,
                 look: r#final::Look::new(),
                 only: None,
                 hide: Vec::new(),
@@ -3312,6 +3370,7 @@ mod tests {
                 no_denoise: true,
                 denoise_strength: 100.0,
                 neural_denoise: false,
+                time_budget: 0.0,
                 look: r#final::Look::new(),
                 only: None,
                 hide: Vec::new(),
@@ -3336,6 +3395,7 @@ mod tests {
                 no_denoise: false,
                 denoise_strength: 100.0,
                 neural_denoise: false,
+                time_budget: 0.0,
                 look: r#final::Look::new(),
                 only: Some(Id::new(5).expect("an id")),
                 hide: vec![Id::new(7).expect("an id"), Id::new(8).expect("an id")],

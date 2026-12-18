@@ -466,6 +466,7 @@ impl RenderPlace {
             .and_then(|settings| settings.with_denoise_strength(self.noise_look().strength))
             .map(|settings| if self.settings.denoise { settings } else { settings.without_denoise() })
             .map(|settings| if self.settings.neural { settings.with_neural_denoise() } else { settings })
+            .and_then(|settings| settings.with_time_budget(self.settings.budget_seconds as f32))
             .map_err(|error| error.to_string())
     }
 
@@ -597,7 +598,7 @@ impl RenderPlace {
                 let run = Run {
                     width: pictures.raw().width(),
                     height: pictures.raw().height(),
-                    done: job.total,
+                    done: pictures.samples_taken(),
                     total: job.total,
                     elapsed: job.started.elapsed(),
                     estimate: None,
@@ -1112,7 +1113,7 @@ mod tests {
     fn hold(place: &mut RenderPlace) {
         let image = Image::new(8, 8).expect("a small image");
         place.kept = Some(Kept {
-            pictures: r#final::Pictures::new(image.clone(), image.clone()).expect("one size"),
+            pictures: r#final::Pictures::new(image.clone(), image.clone(), 1).expect("one size"),
             display_raw: image.clone(),
             display_filtered: image,
         });
@@ -1372,6 +1373,20 @@ mod tests {
     }
 
     #[test]
+    fn the_time_budget_is_a_setting_of_the_next_run_and_starts_at_no_limit() {
+        // Y21: zero is no limit; a number of seconds reaches the tracer's render settings.
+        let mut place = RenderPlace::new();
+        assert_eq!(place.settings.budget_seconds, 0, "the place opens with no time limit");
+        let request = r#final::Request::new(64, 64, 1).expect("a small request");
+        assert_eq!(place.render_settings(request).expect("the settings build").time_budget(), 0.0);
+        place.settings.budget_seconds = 12;
+        assert_eq!(place.render_settings(request).expect("the settings build").time_budget(), 12.0);
+        place.settings.budget_seconds = 99_999;
+        place.settings.clamp(RenderPlace::bounds());
+        assert_eq!(place.settings.budget_seconds, ui::render_page::MAX_TIME_BUDGET_SECONDS);
+    }
+
+    #[test]
     fn the_learned_denoise_switch_is_off_by_default_and_reaches_the_render_settings() {
         // Y20: the learned pass is an option of the next run, off unless the page ticked it.
         let mut place = RenderPlace::new();
@@ -1465,6 +1480,33 @@ mod tests {
         assert_eq!(page::MAX_SATURATION_PERCENT, r#final::look::MAX_SATURATION_PERCENT);
         assert_eq!(page::MAX_VIGNETTE_PERCENT, r#final::look::MAX_VIGNETTE_PERCENT);
         assert_eq!(page::MAX_ABERRATION_PERCENT, r#final::look::MAX_ABERRATION_PERCENT);
+        assert_eq!(page::MAX_TIME_BUDGET_SECONDS as f32, r#final::MAX_TIME_BUDGET_SECONDS);
+    }
+
+    #[test]
+    fn a_finished_run_reports_the_samples_it_took_even_when_the_budget_ends_it_early() {
+        // Y21: take_finished reads the pictures' sample count into the done reading, so a run a time
+        // budget ended early says how many samples it took instead of claiming its cap.
+        let mut place = RenderPlace::new();
+        let image = Image::new(8, 8).expect("a small image");
+        let pictures = r#final::Pictures::new(image.clone(), image, 3).expect("one size");
+        let progress = Arc::new(Progress::new(512));
+        let snapshots = Arc::new(Snapshots::new());
+        let thread = std::thread::spawn(move || Ok(pictures));
+        place.job = Some(Job { progress, snapshots, thread, width: 8, height: 8, total: 512, started: Instant::now() });
+        while place.job.as_ref().is_some_and(|job| !job.thread.is_finished()) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let _ = place.take_finished(None);
+        match place.stage() {
+            Stage::Done(run) => {
+                assert_eq!(run.done, 3, "the status row reports the samples actually taken");
+                assert_eq!(run.total, 512, "against the cap the request named");
+            }
+            other => panic!("the finish reported {other:?}"),
+        }
+        assert!(place.kept.is_some(), "the picture is kept for a save");
+        assert!(!place.is_running());
     }
 
     #[test]

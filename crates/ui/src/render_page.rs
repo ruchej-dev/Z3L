@@ -137,6 +137,8 @@ pub const MAX_SATURATION_PERCENT: f32 = 200.0;
 pub const MAX_VIGNETTE_PERCENT: f32 = 100.0;
 /// The largest chromatic aberration, in percent.
 pub const MAX_ABERRATION_PERCENT: f32 = 100.0;
+/// The longest render time budget the Frame card offers, in seconds (Y21); zero is no limit.
+pub const MAX_TIME_BUDGET_SECONDS: u32 = 3600;
 
 /// The longest side a window-following draft takes, so a very large display still renders in seconds
 /// and the picture is shown one pixel per pixel rather than stretched (`fitted` never enlarges it).
@@ -321,6 +323,9 @@ pub struct Settings {
     /// Whether the learned pass refines the filtered picture (Y20); off by default, ignored while
     /// `denoise` is off.
     pub neural: bool,
+    /// The time budget of a run in seconds (Y21): zero is no limit, the run spends samples until
+    /// the budget is gone and finishes on the samples it has.
+    pub budget_seconds: u32,
     /// Whether the draft's size follows the picture's room on the display instead of standing at a
     /// fixed number. A draft that matches the window is shown one pixel per pixel and can never be a
     /// small picture stretched across a large screen; editing a size or choosing Print turns it off.
@@ -360,6 +365,7 @@ impl Settings {
             denoise: true,
             denoise_strength: 100.0,
             neural: false,
+            budget_seconds: 0,
             auto_size: true,
             look_curve: LookCurve::Filmic,
             temperature: NEUTRAL_TEMPERATURE,
@@ -431,6 +437,7 @@ impl Settings {
         self.saturation = finite_or(self.saturation, 100.0).clamp(0.0, MAX_SATURATION_PERCENT);
         self.vignette = finite_or(self.vignette, 0.0).clamp(0.0, MAX_VIGNETTE_PERCENT);
         self.aberration = finite_or(self.aberration, 0.0).clamp(0.0, MAX_ABERRATION_PERCENT);
+        self.budget_seconds = self.budget_seconds.min(MAX_TIME_BUDGET_SECONDS);
     }
 
     /// Why this render cannot start, if it cannot.
@@ -1383,18 +1390,24 @@ fn frame_card(
     ui.add_space(theme::STEP);
     let typed_before = (settings.width, settings.height);
     egui::Grid::new("render.numbers").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(ui, |ui| {
-        let number = |ui: &mut Ui, name: Message, value: &mut u32, range: core::ops::RangeInclusive<u32>| {
-            ui.label(name.text(lang));
-            ui.horizontal(|ui| {
-                Scrub::new(value).decimals(0).speed(2.0).range(range).policy(CommitPolicy::Live).show(ui);
-            });
-            ui.end_row();
-        };
+        let number =
+            |ui: &mut Ui, name: Message, value: &mut u32, range: core::ops::RangeInclusive<u32>, unit: &str| {
+                ui.label(name.text(lang));
+                ui.horizontal(|ui| {
+                    let mut scrub = Scrub::new(value).decimals(0).speed(2.0).range(range).policy(CommitPolicy::Live);
+                    if !unit.is_empty() {
+                        scrub = scrub.unit(unit);
+                    }
+                    scrub.show(ui);
+                });
+                ui.end_row();
+            };
         let widest = bounds.widest(settings.height);
-        number(ui, Message::RenderWidth, &mut settings.width, bounds.min_side..=widest);
+        number(ui, Message::RenderWidth, &mut settings.width, bounds.min_side..=widest, "");
         let tallest = bounds.widest(settings.width);
-        number(ui, Message::RenderHeight, &mut settings.height, bounds.min_side..=tallest);
-        number(ui, Message::RenderSamples, &mut settings.samples, bounds.min_samples..=bounds.max_samples);
+        number(ui, Message::RenderHeight, &mut settings.height, bounds.min_side..=tallest, "");
+        number(ui, Message::RenderSamples, &mut settings.samples, bounds.min_samples..=bounds.max_samples, "");
+        number(ui, Message::RenderTimeBudget, &mut settings.budget_seconds, 0..=MAX_TIME_BUDGET_SECONDS, "s");
     });
     // A size a person typed is theirs: the draft stops following the window.
     if (settings.width, settings.height) != typed_before {
@@ -2337,10 +2350,63 @@ mod tests {
     }
 
     #[test]
+    fn the_time_budget_field_is_beside_the_samples_and_clamps_its_range() {
+        // Y21: one Scrub row beside Samples in the Frame card, unit s outside, 0..=3600, default 0,
+        // typed into the shared field and clamped in Settings::clamp.
+        let mut page = PageRun::new(Stage::Idle, false);
+        page.screen = egui::vec2(1400.0, 1300.0);
+        assert_eq!(page.settings.budget_seconds, 0, "a draft opens with no time limit");
+        let label = Message::RenderTimeBudget.text(text::Lang::En);
+        let (_, output) = page.frame(Vec::new());
+        let at = text_center_where(&output, |text| text == label).expect("the time budget row is drawn");
+        let field = text_center_near(&output, "0", at.y).expect("the budget field starts at zero");
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let enter = || egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let type_into = |page: &mut PageRun, field: egui::Pos2, text: &str| {
+            let _ = page.frame(vec![egui::Event::PointerMoved(field)]);
+            let _ = page.frame(vec![press(field, true)]);
+            let _ = page.frame(vec![press(field, false)]);
+            let _ = page.frame(vec![egui::Event::Text(text.to_owned())]);
+            let _ = page.frame(vec![enter()]);
+        };
+        type_into(&mut page, field, "12");
+        assert_eq!(page.settings.budget_seconds, 12, "the typed seconds are the budget");
+        let (_, output) = page.frame(Vec::new());
+        let label_at = text_center_where(&output, |text| text == label).expect("the label stays");
+        let field = text_center_near(&output, "12", label_at.y).expect("the field shows the typed budget");
+        type_into(&mut page, field, "99999");
+        assert_eq!(
+            page.settings.budget_seconds, MAX_TIME_BUDGET_SECONDS,
+            "a value past the cap clamps to the page's bound"
+        );
+        let mut settings = Settings::draft();
+        settings.budget_seconds = u32::MAX;
+        settings.clamp(bounds());
+        assert_eq!(settings.budget_seconds, MAX_TIME_BUDGET_SECONDS);
+        assert_eq!(settings.budget_seconds, 3600, "the cap is one hour of tracing");
+        // A preset keeps the budget.
+        settings.budget_seconds = 30;
+        settings.apply(Preset::Print);
+        assert_eq!(settings.budget_seconds, 30, "a preset is not a time budget");
+    }
+
+    #[test]
     fn the_learned_denoise_switch_is_one_row_of_the_light_card_and_takes_no_edit_while_off() {
         // Y20: one checkbox row under Denoise, off by default, turned on by a press and disabled with
         // a reason while Denoise is off; the rows and their order stay the same in both states.
         let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        page.screen = egui::vec2(1400.0, 1400.0);
         assert!(!page.settings.neural, "the learned filter opens off");
         let label = Message::RenderNeural.text(text::Lang::En);
         let reason = Message::RenderNeuralOff.text(text::Lang::En);
