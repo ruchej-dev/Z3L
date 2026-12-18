@@ -86,32 +86,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **Y19** Procedural emboss: generated height, normal and roughness from EGGER-like presets
-  Why: Furniture boards need visible relief without supplier normal maps: the owner supplied
-   public examples of ST10, ST28, ST29, ST38 and ST36 and asked for a generator that captures
-   the wood figure, not just parallel strokes. The owner confirmed on 2026-12-18: ship
-   EGGER-like structures as built-in presets, expose raw generator settings so custom
-   structures can be authored manually, calibrate initially against the owner's reference
-   images and review/tune together later. The prototype and contact sheet are in
-   target/design/emboss/ and docs/design/emboss.md; the tracer currently reads only decor
-   luminance bump, normal map images and five roughness-noise patterns. ADR 0320 and 0324
-   record the decision.
-  Shape: Port the prototype to Rust: add an `Emboss` descriptor to the material record (`kind`
-   built-in preset or custom, `scale_mm`, `depth_mm`, `grain_angle`, `seed`, optional
-   ridge/valley roughness contrast, plus editable generator settings for
-   bands/fine/warp/pores/cracks/knots); generate a periodic height field in millimetres
-   (spectral noise, stream-function wood grain with knot deflections, aligned pores, cracks,
-   knots), derive normal and roughness from it, cache generated maps by material revision, and
-   make the tracer/preview read them. Ship built-in presets for the public EGGER-like
-   structures (PG/HG/PM/SM/ST2/ST15/ST9/ST10/ST12/ST22/ST28/ST29/ST38/ST37/ST33/ST36)
-   calibrated initially against the owner's reference images and public descriptions, with
-   every descriptor field affecting the rendered result; no supplier images/maps are copied.
-   The owner reviews the previews and finishes calibration together.
-  Done: Tests: each preset produces a deterministic tileable normal/roughness map whose visual
-   preview matches the class (pores/grain/knots/cracks); changing kind, depth, scale, grain
-   angle, seed or contrast changes the traced picture; render cache invalidates on material
-   revision; cargo xtask ci is green.
-  `files: crates/materials/src,crates/final/src,crates/scene/src,app/src/material_preview.rs,docs/design/emboss.md`
 - `[ ]` **U201** Material inspector: type-aware fields for Surface and Light with emboss card
   Why: After the asset types (U200/U201), renderer Light controls (Y18) and emboss generator
    (Y19) exist, the window needs type-aware inspectors: Surface shows base, decor with
@@ -202,6 +176,33 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: .pi/skills/material-authoring/SKILL.md,crates/mcp/src/tools.rs,crates/mcp/src/server.rs,app/src/cli/material.rs,crates/materials/src,app/src/main.rs`
 
 ## Done
+
+- `[x]` **Y19** Procedural emboss: generated height, normal and roughness from EGGER-like presets
+  Why: Furniture boards need visible relief without supplier normal maps: the owner supplied
+   public examples of ST10, ST28, ST29, ST38 and ST36 and asked for a generator that captures
+   the wood figure, not just parallel strokes. The owner confirmed on 2026-12-18: ship
+   EGGER-like structures as built-in presets, expose raw generator settings so custom
+   structures can be authored manually, calibrate initially against the owner's reference
+   images and review/tune together later. The prototype and contact sheet are in
+   target/design/emboss/ and docs/design/emboss.md; the tracer currently reads only decor
+   luminance bump, normal map images and five roughness-noise patterns. ADR 0320 and 0324
+   record the decision.
+  Shape: Port the prototype to Rust: add an `Emboss` descriptor to the material record (`kind`
+   built-in preset or custom, `scale_mm`, `depth_mm`, `grain_angle`, `seed`, optional
+   ridge/valley roughness contrast, plus editable generator settings for
+   bands/fine/warp/pores/cracks/knots); generate a periodic height field in millimetres
+   (spectral noise, stream-function wood grain with knot deflections, aligned pores, cracks,
+   knots), derive normal and roughness from it, cache generated maps by material revision, and
+   make the tracer/preview read them. Ship built-in presets for the public EGGER-like
+   structures (PG/HG/PM/SM/ST2/ST15/ST9/ST10/ST12/ST22/ST28/ST29/ST38/ST37/ST33/ST36)
+   calibrated initially against the owner's reference images and public descriptions, with
+   every descriptor field affecting the rendered result; no supplier images/maps are copied.
+   The owner reviews the previews and finishes calibration together.
+  Done: Tests: each preset produces a deterministic tileable normal/roughness map whose visual
+   preview matches the class (pores/grain/knots/cracks); changing kind, depth, scale, grain
+   angle, seed or contrast changes the traced picture; render cache invalidates on material
+   revision; cargo xtask ci is green.
+  `files: crates/materials/src,crates/final/src,crates/scene/src,app/src/material_preview.rs,docs/design/emboss.md` — `ecc19b6`
 
 - `[x]` **Y18** Light material: emission-only type and renderer controls
   Why: The owner clarified on 2026-12-18 that lamps are separate scene light objects/entities,
