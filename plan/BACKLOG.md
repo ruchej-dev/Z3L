@@ -48,26 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-## Bugs
-- `[ ]` **X165** A viewport picture and the final render of the same scene agree on exposure and light
-  Why: Observation: owner report, 2026-12-19 on kitchen-photo: `render_preview`
-   (`work/after-preview.png`) and `z3l viewport` wash every surface to flat white or line art
-   while `z3l render` (`work/after-64.png`) shows marble, oak, walnut and tile correctly from
-   the same saved scene, reproduced after the material revisions 7221-7222. Expectation: the
-   viewport raster drawing and the final tracer agree on material albedo, lighting and exposure
-   within a measured tolerance, and a picture saved from the viewport is not overexposed.
-   Suspected cause: not measured yet — the viewport path may apply its own lighting/exposure or
-   drop the material response; measure both paths before editing.
-  Shape: Reproduce on the kitchen scene and a small fixture with the same camera: compare lit
-   values, exposure and tone constants, and how `scene_build` maps paint, authored lights and
-   the environment into the viewport frame against `final`'s lighting `Uniform`, then fix the
-   path that disagrees without changing the correct one. Put the comparison in a headless probe
-   or test that draws one scene through both paths and fails on the old behaviour.
-  Done: A headless test or probe compares the viewport preview path and the final render path
-   on one fixture and asserts exposure and lighting parity within a stated tolerance; the
-   kitchen preview picture is no longer washed out while the final render is unchanged; cargo
-   xtask ci is green.
-  `files: app/src/scene_build.rs,app/src/preview.rs,app/src/cli/viewport.rs,crates/render/src,crates/final/src/gpu/mod.rs`
 - `[ ]` **X166** An edge band draws with its own catalogue record's render appearance, not the panel body's
   Why: Observation: measured in `app/src/scene_build.rs::collect_panel_in` during the
    2026-12-19 kitchen session: each band drawable takes `band_color =
@@ -103,6 +83,8 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    000..=10 000 000 µm range named (or the same values in a clearly named unit); the material
    operation documentation states linear RGB and the length unit; cargo xtask ci is green.
   `files: crates/materials/src/roughness.rs,crates/materials/src/material.rs,crates/materials/src/edit.rs`
+
+## Bugs
 
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
@@ -373,6 +355,26 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: .pi/skills,crates/mcp/src/skills.rs,AGENTS.md`
 
 ## Done
+
+- `[x]` **X165** A viewport picture and the final render of the same scene agree on exposure and light
+  Why: Observation: owner report, 2026-12-19 on kitchen-photo: `render_preview`
+   (`work/after-preview.png`) and `z3l viewport` wash every surface to flat white or line art
+   while `z3l render` (`work/after-64.png`) shows marble, oak, walnut and tile correctly from
+   the same saved scene, reproduced after the material revisions 7221-7222. Expectation: the
+   viewport raster drawing and the final tracer agree on material albedo, lighting and exposure
+   within a measured tolerance, and a picture saved from the viewport is not overexposed.
+   Suspected cause: not measured yet — the viewport path may apply its own lighting/exposure or
+   drop the material response; measure both paths before editing.
+  Shape: Reproduce on the kitchen scene and a small fixture with the same camera: compare lit
+   values, exposure and tone constants, and how `scene_build` maps paint, authored lights and
+   the environment into the viewport frame against `final`'s lighting `Uniform`, then fix the
+   path that disagrees without changing the correct one. Put the comparison in a headless probe
+   or test that draws one scene through both paths and fails on the old behaviour.
+  Done: A headless test or probe compares the viewport preview path and the final render path
+   on one fixture and asserts exposure and lighting parity within a stated tolerance; the
+   kitchen preview picture is no longer washed out while the final render is unchanged; cargo
+   xtask ci is green.
+  `files: app/src/scene_build.rs,app/src/preview.rs,app/src/cli/viewport.rs,crates/render/src,crates/final/src/gpu/mod.rs` — `3003597`
 
 - `[x]` **Y25** A diffuse irradiance cache computes indirect wall light once for clean 32-sample renders
   Why: At 32 samples without Denoise the noise is mostly diffuse indirect light: direct light
