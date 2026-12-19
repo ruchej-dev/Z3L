@@ -29,11 +29,13 @@ mod contour_edit;
 mod contour_frames;
 mod decor;
 mod drilling;
+mod environment;
 #[cfg(test)]
 mod fixtures;
 mod footprint;
 mod frame;
 mod ids;
+mod ies;
 mod instance;
 mod light;
 mod mesh;
@@ -79,9 +81,17 @@ pub use decor::{
 pub use drilling::{
     Bore, BoreDepth, DrillingError, DrillingSegment, DrillingSpec, MAX_BORE_DEPTH, MAX_BORE_DIAMETER, MAX_LINE_LENGTH,
 };
+pub use environment::{
+    Environment, EnvironmentError, HdriEnvironment, MAX_ENVIRONMENT_INTENSITY, MAX_HDRI_PATH,
+    MAX_SUN_ELEVATION_MILLIDEGREES, MAX_TURBIDITY, MIN_SUN_ELEVATION_MILLIDEGREES, MIN_TURBIDITY, SkyEnvironment,
+};
 pub use footprint::{Footprint, FootprintError};
 pub use frame::{Anchored, FrameAnchor, FrameError, Rebased, rebase_origin_at};
 pub use ids::{ContourSegmentId, EdgeId, Id, ItemId, ItemIdError, MachiningId, MaterialRef, Revision, VertexId};
+pub use ies::{
+    IesError, IesProfile, MAX_IES_BYTES, MAX_IES_CANDELA, MAX_IES_HORIZONTAL_ANGLES, MAX_IES_VALUES,
+    MAX_IES_VERTICAL_ANGLES,
+};
 pub use instance::{Bounds, BoundsError, Instance, MAX_BOUNDS_COORDINATE};
 pub use light::{LightDraft, LightError, LightKind, LightNode, LightSize, LightSpec};
 pub use mesh::{

@@ -399,6 +399,8 @@ static COMMANDS: &[CommandSpec] = &[
     scene_cmds::CAMERA_LENS_SET,
     scene_cmds::CAMERA_SIZE_SET,
     scene_cmds::SCENE_ROOM_CREATE,
+    scene_cmds::SCENE_ENVIRONMENT_SET,
+    scene_cmds::LIGHT_IES_SET,
     scene_cmds::LIGHT_PARAMS_SET,
     connection_cmds::CONNECTION_CREATE,
     connection_cmds::CONNECTION_JOIN,
@@ -1063,7 +1065,12 @@ mod tests {
         // placeholders or an explicit list (U182).
         let name = registry.get("node.name.auto").expect("node.name.auto is registered");
         assert_eq!(name.label().text(Lang::En), "Name by geometry");
-        assert_eq!(registry.specs().len(), 106);
+        // The scene's own environment and a lamp's photometric profile are document data (Y32).
+        let environment = registry.get("scene.environment.set").expect("scene.environment.set is registered");
+        assert_eq!(environment.label().text(Lang::En), "Set scene environment");
+        let ies = registry.get("light.ies.set").expect("light.ies.set is registered");
+        assert_eq!(ies.label().text(Lang::En), "Set light photometry");
+        assert_eq!(registry.specs().len(), 108);
     }
 
     #[test]

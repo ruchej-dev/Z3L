@@ -46,6 +46,12 @@ pub enum ProjectError {
     /// An authored light could not be built.
     #[error(transparent)]
     Light(#[from] LightError),
+    /// The lighting environment record is malformed.
+    #[error(transparent)]
+    Environment(#[from] EnvironmentError),
+    /// A light's photometric profile is malformed.
+    #[error(transparent)]
+    Ies(#[from] IesError),
     /// The requested node is not an authored camera.
     #[error("camera {id} not found")]
     CameraNotFound {

@@ -1219,6 +1219,20 @@ pub const ROWS: &[Row] = &[
         applies: Applies::Context(ActsOn::Light),
         icon: None,
     },
+    Row {
+        id: "light.ies.set",
+        label: Message::CmdSetLightIes,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Light),
+        icon: None,
+    },
+    Row {
+        id: "scene.environment.set",
+        label: Message::CmdSetSceneEnvironment,
+        places: &[Place::Card],
+        applies: Applies::Always,
+        icon: None,
+    },
     // The atoms: the last rows are the mechanisms a surface draws with no command behind them, so
     // neither has an id in the engine registry and neither writes an undo entry (ADR 0118). The
     // ruler is two clicks and a length; the niche is the empty space the pointer holds, which the

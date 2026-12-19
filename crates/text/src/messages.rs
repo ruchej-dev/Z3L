@@ -2898,6 +2898,8 @@ messages! {
         "У ортогонального вида нет фокусного расстояния и диафрагмы."
     ],
     CmdSetLightParameters = ["Set light parameters", "Задать параметры света"],
+    CmdSetLightIes = ["Set light photometry", "Задать фотометрию света"],
+    CmdSetSceneEnvironment = ["Set scene environment", "Задать окружение сцены"],
     CmdCreateAssembly = ["Create assembly", "Создать сборку"],
     CmdCreateProduct = ["Create product frame", "Создать каркас изделия"],
     CreationNeedsProduct = ["Create a product first.", "Сначала создайте изделие."],
