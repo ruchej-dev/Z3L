@@ -366,8 +366,10 @@ mod tests {
             "90",
             "--emboss",
             "st10",
-            "--emboss-scale-mm",
-            "300",
+            "--emboss-length-mm",
+            "2800",
+            "--emboss-width-mm",
+            "1200",
             "--light-near-start-mm",
             "20",
             "--light-near-end-mm",
@@ -383,7 +385,8 @@ mod tests {
         );
         let emboss = set.edit.emboss.expect("emboss block");
         assert_eq!(emboss.preset, Some(materials::EmbossPreset::St10));
-        assert_eq!(emboss.scale, Some(units::Length::from_millimetres(300).expect("a length")));
+        assert_eq!(emboss.length, Some(units::Length::from_millimetres(2800).expect("a length")));
+        assert_eq!(emboss.width, Some(units::Length::from_millimetres(1200).expect("a length")));
 
         let op = parse(&["materials", "texture", "import", "scan.png", "--as", "wood/oak.png", "--dry-run"]);
         assert!(matches!(

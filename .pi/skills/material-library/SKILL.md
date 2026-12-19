@@ -66,7 +66,7 @@ Default Surface: `colour [0.6,0.6,0.6]`, roughness 1, metallic 0, ior 1.5, trans
 | Decor | `--decor-picture textures/x.png --decor-width-mm f --decor-height-mm f --decor-offset-mm x,y --decor-angle deg --decor-projection planar|box --fibre-axis width|height --clear-decor` | `decor { picture,width,height,offset,direction,projection,fibre }`, `clear_decor` |
 | Normal map | `--normal-picture textures/n.png --normal-strength 0..2 --clear-normal` | `normal { picture,strength }`, `clear_normal` |
 | Roughness noise | `--roughness-noise-pattern fine|brushed|grain|pores|cloud --roughness-noise-strength 0..1 --roughness-noise-scale-mm f --clear-roughness-noise` | `roughness_noise`, `clear_roughness_noise` |
-| Emboss | `--emboss st10 --emboss-scale-mm f --emboss-depth-mm 0..2 --emboss-grain-angle deg --emboss-seed n --emboss-roughness 0..1 --emboss-contrast 0..1 --emboss-copy-to-custom --emboss-custom <json|file> --clear-emboss` | `emboss { preset,custom,copy_to_custom,scale,depth,grain_angle,seed,roughness,contrast }`, `clear_emboss` |
+| Emboss | `--emboss st10 --emboss-length-mm f --emboss-width-mm f --emboss-depth-mm 0..2 --emboss-grain-angle deg --emboss-seed n --emboss-roughness 0..1 --emboss-contrast 0..1 --emboss-copy-to-custom --emboss-custom <json|file> --clear-emboss` | `emboss { preset,custom,copy_to_custom,length,width,depth,grain_angle,seed,roughness,contrast }`, `clear_emboss` |
 | Light | `--light-colour r,g,b | --light-temperature 1700..25000 --light-intensity 0..1000 --light-mask textures/m.png --light-spread 0..1 --light-near-start-mm 0..10000 --light-near-end-mm 0..10000 --light-two-sided true|false` | `light { colour,temperature,intensity,mask,spread,near_fade,two_sided }` |
 
 `--group <path>` files the record under a folder (`""` clears it); `--name` renames it. Lengths in
@@ -76,7 +76,7 @@ On a Light, `--emission` and `--emission-strength` are accepted as aliases for i
 intensity when the `light` block does not name them; colour and temperature are refused together.
 The ranges are the crate's own: colour/tint/sheen/transmission/specular/bump/roughness 0..1, ior
 1..4, absorption 0..4096 per mm, emission strength/intensity 0..1000, normal strength 0..2,
-temperature 1700..25000 K, near fade 0..10 m with start before end, emboss scale 10 mm..2 m, depth
+temperature 1700..25000 K, near fade 0..10 m with start before end, emboss board length and width 10 mm..6 m each, depth
 0..2 mm. Out-of-range values name the field and the range and write nothing.
 
 ## 4. Emboss presets and custom patterns
@@ -84,19 +84,21 @@ temperature 1700..25000 K, near fade 0..10 m with start before end, emboss scale
 A Surface can carry one procedural emboss (`Emboss`): a built-in EGGER-like preset (`pg`, `hg`, `pm`,
 `sm`, `st2`, `st15`, `st9`, `st10`, `st12`, `st22`, `st28`, `st29`, `st38`, `st37`, `st33`, `st36`)
 or a custom row of raw generator settings (`EmbossSettings`: band/fibre/pore/crack/knot weights and
-lengths on a 240 mm reference tile, plus `scale`, `depth`, `grain_angle`, `seed`, `roughness`,
-`contrast`). Start from a preset, tune `scale`/`depth`/`roughness`/`contrast`, or copy it to a custom
-row and edit the generator fields:
+lengths on a 240 mm reference tile, plus `length`, `width`, `depth`, `grain_angle`, `seed`,
+`roughness`, `contrast`). Start from a preset, tune `length`/`width`/`depth`/`roughness`/`contrast`,
+or copy it to a custom row and edit the generator fields:
 
 ```sh
-z3l materials edit 40 --emboss st28 --emboss-scale-mm 300 --emboss-depth-mm 0.25
+z3l materials edit 40 --emboss st22 --emboss-length-mm 2800 --emboss-width-mm 1300 --emboss-depth-mm 0.24
 z3l materials edit 40 --emboss-copy-to-custom --emboss-roughness 0.52
 # or supply a full custom row from JSON or a file:
 z3l materials edit 40 --emboss-custom '{"bands":44,"fine":112,"warp":0.17,"band":0.2,"pores":65}'
 ```
 
-A Light refuses an emboss (it emits and does not shade). `--clear-emboss` removes it. See
-`docs/design/emboss.md` for the presets and calibration.
+A Light refuses an emboss (it emits and does not shade). `--clear-emboss` removes it. Pattern cells
+are physical millimetres at the 240 mm reference tile's scale, so a 2800 × 1300 mm emboss matches
+an EGGER 1300 × 2800 mm decor scan's grain spacing. See `docs/design/emboss.md` for the presets and
+calibration.
 
 ## 5. Textures and folders
 

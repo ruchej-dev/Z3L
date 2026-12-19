@@ -1631,8 +1631,8 @@ messages! {
     ],
     MaterialEmboss = ["Emboss", "Тиснение"],
     MaterialHelpEmboss = [
-        "Tick Emboss to give the surface a generated relief. Pick a structure, choose a visual variation, then tune depth, tile size, grain angle, ridge roughness and valley contrast. Save as map stores the current settings in the Procedural tab for another material; Generator settings are the raw recipe of a custom row.",
-        "Включите «Тиснение», чтобы поверхность получила сгенерированный рельеф. Выберите структуру и видимый вариант, затем настройте глубину, размер плитки, угол волокна, шероховатость гребня и контраст впадин. «Сохранить как карту» сохраняет текущие настройки на вкладке «Процедурные» для другого материала; «Настройки генератора» — исходный рецепт своего варианта."
+        "Tick Emboss to give the surface a generated relief. Pick a structure, choose a visual variation, then tune depth, board length and width, grain angle, grain stretch along the grain, ridge roughness and valley contrast. Save as map stores the current settings in the Procedural tab for another material; Generator settings are the raw recipe of a custom row.",
+        "Включите «Тиснение», чтобы поверхность получила сгенерированный рельеф. Выберите структуру и видимый вариант, затем настройте глубину, длину и ширину доски, угол волокна, вытягивание волокна по длине, шероховатость гребня и контраст впадин. «Сохранить как карту» сохраняет текущие настройки на вкладке «Процедурные» для другого материала; «Настройки генератора» — исходный рецепт своего варианта."
     ],
     MaterialEmbossPattern = ["Pattern", "Узор"],
     MaterialEmbossPresetPg = ["Gloss lacquer", "Глянцевый лак"],
@@ -1653,7 +1653,8 @@ messages! {
     MaterialEmbossPresetSt36 = ["Rough grain", "Грубое волокно"],
     MaterialEmbossCustom = ["Custom", "Свой"],
     MaterialEmbossDepth = ["Depth", "Глубина"],
-    MaterialEmbossScale = ["Tile size", "Размер плитки"],
+    MaterialEmbossLength = ["Board length", "Длина доски"],
+    MaterialEmbossWidth = ["Board width", "Ширина доски"],
     MaterialEmbossGrainAngle = ["Grain angle", "Угол волокна"],
     MaterialEmbossSeed = ["Seed", "Код узора"],
     MaterialEmbossRoughness = ["Ridge roughness", "Шероховатость гребня"],
@@ -1671,7 +1672,7 @@ messages! {
     MaterialEmbossBandShape = ["Band shape", "Форма полос"],
     MaterialEmbossValley = ["Valleys", "Впадины"],
     MaterialEmbossFibre = ["Fibre", "Волокно"],
-    MaterialEmbossFibreStretch = ["Fibre stretch", "Растяжение волокна"],
+    MaterialEmbossFibreStretch = ["Grain stretch", "Вытягивание по длине"],
     MaterialEmbossFibreWarp = ["Fibre warp", "Искажение волокна"],
     MaterialEmbossFibreShape = ["Fibre shape", "Форма волокна"],
     MaterialEmbossPores = ["Pores", "Поры"],

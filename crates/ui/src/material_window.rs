@@ -133,6 +133,10 @@ const TEXTURE_CARD_THUMB: f32 = 88.0;
 /// The largest side the shell scales a texture thumbnail to before the window uploads it.
 pub const TEXTURE_THUMBNAIL_SIDE: usize = 192;
 
+/// The picture side the material window's channel preview tiles and map slots upload, in texels
+/// (U207): large enough for the 170 pt tiles at a 2x display without upscaling visible pixels.
+pub const PICTURE_PREVIEW_SIDE: usize = 512;
+
 /// What the window asks the shell to do, once per act.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
@@ -598,6 +602,11 @@ pub struct MaterialWindow {
     thumbnails: HashMap<(u32, String), egui::ColorImage>,
     /// The uploaded chip textures, keyed the same way.
     thumbnail_textures: HashMap<(u32, String), TextureHandle>,
+    /// The larger pictures the shell decoded for the channel preview tiles and map slots, keyed
+    /// by record and path (U207).
+    preview_pictures: HashMap<(u32, String), egui::ColorImage>,
+    /// The uploaded preview-tile textures, keyed the same way.
+    preview_picture_textures: HashMap<(u32, String), TextureHandle>,
     /// The small pictures of texture assets the shell decoded for the Textures tab gallery.
     texture_thumbnails: HashMap<(usize, String), egui::ColorImage>,
     /// The uploaded gallery pictures, keyed by library source and texture path.
@@ -1056,6 +1065,27 @@ impl MaterialWindow {
         Some(texture)
     }
 
+    /// Offers one larger picture for the material window's channel preview tiles and map slots,
+    /// beside the small list chip (U207).
+    pub fn preview_picture(&mut self, material: MaterialId, path: &str, image: egui::ColorImage) {
+        let key = (material.get(), path.to_owned());
+        self.preview_picture_textures.remove(&key);
+        self.preview_pictures.insert(key, image);
+    }
+
+    /// The uploaded preview-tile texture for a record and picture path, if the shell offered one.
+    fn preview_picture_texture(&mut self, ctx: &Context, material: MaterialId, path: &str) -> Option<TextureHandle> {
+        let key = (material.get(), path.to_owned());
+        if let Some(texture) = self.preview_picture_textures.get(&key) {
+            return Some(texture.clone());
+        }
+        let image = self.preview_pictures.get(&key)?.clone();
+        let texture =
+            ctx.load_texture(format!("material-picture-{}-{}", key.0, path), image, egui::TextureOptions::LINEAR);
+        self.preview_picture_textures.insert(key, texture.clone());
+        Some(texture)
+    }
+
     /// Offers one small picture of a texture asset for the Textures tab gallery (U204).
     ///
     /// The shell decodes the asset once and hands the thumbnail over; the window uploads it when the
@@ -1125,10 +1155,13 @@ impl MaterialWindow {
         Some(texture)
     }
 
-    /// Clears the uploaded chip textures after a catalog revision or a picture replacement (U205).
+    /// Clears the uploaded chip and preview-tile textures after a catalog revision or a picture
+    /// replacement (U205, U207).
     pub fn clear_material_thumbnails(&mut self) {
         self.thumbnails.clear();
         self.thumbnail_textures.clear();
+        self.preview_pictures.clear();
+        self.preview_picture_textures.clear();
     }
 
     /// The generated relief preview for `key`, regenerating the texture only when the emboss
@@ -2763,8 +2796,12 @@ fn procedural_card(ui: &mut Ui, window: &mut MaterialWindow, entry: &ProceduralE
     let kind_galley = egui::WidgetText::from(RichText::new(kind.as_str()).size(10.5).color(theme::text_dim(ui)))
         .into_galley(ui, Some(egui::TextWrapMode::Truncate), max_width, egui::TextStyle::Small);
     painter.galley(pos2(left, kind_y), kind_galley, theme::text_dim(ui));
-    let params =
-        format!("{:.1} mm · {:.0} mm", entry.emboss.depth().millimetres_f64(), entry.emboss.scale().millimetres_f64());
+    let params = format!(
+        "{:.0} × {:.0} mm · {:.1} mm",
+        entry.emboss.length().millimetres_f64(),
+        entry.emboss.width().millimetres_f64(),
+        entry.emboss.depth().millimetres_f64()
+    );
     let params_galley = egui::WidgetText::from(RichText::new(params).size(10.5).color(theme::text_dim(ui)))
         .into_galley(ui, Some(egui::TextWrapMode::Truncate), max_width, egui::TextStyle::Small);
     painter.galley(pos2(left, title_y + 34.0), params_galley, theme::text_dim(ui));
@@ -2861,7 +2898,8 @@ fn procedural_preview(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalo
     ui.add_space(theme::STEP);
     let rows = [
         (Message::MaterialEmbossDepth, format!("{:.2} mm", entry.emboss.depth().millimetres_f64())),
-        (Message::MaterialEmbossScale, format!("{:.0} mm", entry.emboss.scale().millimetres_f64())),
+        (Message::MaterialEmbossLength, format!("{:.0} mm", entry.emboss.length().millimetres_f64())),
+        (Message::MaterialEmbossWidth, format!("{:.0} mm", entry.emboss.width().millimetres_f64())),
         (
             Message::MaterialEmbossGrainAngle,
             format!("{:.0}°", entry.emboss.grain_angle().millidegrees() as f64 / 1000.0),
@@ -3211,11 +3249,12 @@ fn map_slot(
 /// raking light, with a little roughness modulation, row-major RGBA (U205).
 fn emboss_preview_image(emboss: &Emboss) -> egui::ColorImage {
     let maps = emboss.generate();
-    let side = maps.side.max(1) as usize;
+    let width = maps.width.max(1) as usize;
+    let height = maps.height.max(1) as usize;
     let light = [-0.45f32, -0.55, 0.70];
     let length = (light[0] * light[0] + light[1] * light[1] + light[2] * light[2]).sqrt().max(1.0e-6);
     let light = [light[0] / length, light[1] / length, light[2] / length];
-    let mut rgba = Vec::with_capacity(side.saturating_mul(side).saturating_mul(4));
+    let mut rgba = Vec::with_capacity(width.saturating_mul(height).saturating_mul(4));
     for texel in &maps.texels {
         let normal =
             [f32::from(texel[0]) / 127.5 - 1.0, f32::from(texel[1]) / 127.5 - 1.0, f32::from(texel[2]) / 127.5 - 1.0];
@@ -3225,7 +3264,7 @@ fn emboss_preview_image(emboss: &Emboss) -> egui::ColorImage {
         let byte = (value * 255.0).round() as u8;
         rgba.extend_from_slice(&[byte, byte, byte, 255]);
     }
-    egui::ColorImage::from_rgba_unmultiplied([side, side], &rgba)
+    egui::ColorImage::from_rgba_unmultiplied([width, height], &rgba)
 }
 
 /// Paints a generated relief texture into `rect` as a cover crop (U205).
@@ -3565,9 +3604,10 @@ fn record_settings(
     let id = editing.id;
     let picture = editing.picture.clone();
     let normal_picture = editing.normal_picture.clone();
-    let thumb = (!picture.trim().is_empty()).then(|| window.thumbnail_texture(ui.ctx(), id, &picture)).flatten();
-    let normal_thumb =
-        (!normal_picture.trim().is_empty()).then(|| window.thumbnail_texture(ui.ctx(), id, &normal_picture)).flatten();
+    let thumb = (!picture.trim().is_empty()).then(|| window.preview_picture_texture(ui.ctx(), id, &picture)).flatten();
+    let normal_thumb = (!normal_picture.trim().is_empty())
+        .then(|| window.preview_picture_texture(ui.ctx(), id, &normal_picture))
+        .flatten();
     let preview = SurfacePreview::of(editing);
     let picture_ink = theme::picture(ui);
     let text_ink = theme::text(ui);
@@ -4101,7 +4141,8 @@ fn light_mask_card(
     material_card(ui, |ui| {
         card_caption(ui, lang, Message::MaterialEmissionMask, None);
         let mask = editing.light_mask.clone();
-        let mask_thumb = (!mask.trim().is_empty()).then(|| window.thumbnail_texture(ui.ctx(), id, &mask)).flatten();
+        let mask_thumb =
+            (!mask.trim().is_empty()).then(|| window.preview_picture_texture(ui.ctx(), id, &mask)).flatten();
         let slot = map_slot(
             ui,
             lang,
@@ -4401,7 +4442,8 @@ fn emboss_card_body(
         Some(found) => emboss_preset_choice(found, lang),
         None => Message::MaterialEmbossCustom.text(lang).to_owned(),
     };
-    let mut scale_mm = current.scale().millimetres_f64();
+    let mut length_mm = current.length().millimetres_f64();
+    let mut width_mm = current.width().millimetres_f64();
     let mut depth_mm = current.depth().millimetres_f64();
     let mut angle = current.grain_angle().millidegrees() as f64 / 1000.0;
     let current_seed = current.seed();
@@ -4411,6 +4453,7 @@ fn emboss_card_body(
     let mut chosen: Option<EmbossKind> = None;
     let mut chosen_seed: Option<u32> = None;
     let mut any_edit = false;
+    let mut stretch_edited = false;
     let avail = ui.available_width();
     let preview_side = if avail >= 420.0 {
         EMBOSS_PREVIEW_SIDE
@@ -4470,7 +4513,8 @@ fn emboss_card_body(
                         );
                         ui.end_row();
                         length_row(ui, flags, lang, Message::MaterialEmbossDepth, &mut depth_mm, 0.0..=2.0);
-                        length_row(ui, flags, lang, Message::MaterialEmbossScale, &mut scale_mm, 10.0..=2000.0);
+                        length_row(ui, flags, lang, Message::MaterialEmbossLength, &mut length_mm, 10.0..=6000.0);
+                        length_row(ui, flags, lang, Message::MaterialEmbossWidth, &mut width_mm, 10.0..=6000.0);
                         row_label(ui, lang, Message::MaterialEmbossGrainAngle);
                         ui.horizontal(|ui| {
                             let field = Scrub::new(&mut angle)
@@ -4481,6 +4525,18 @@ fn emboss_card_body(
                                 .unit("°");
                             if ui.add(field).changed() {
                                 any_edit = true;
+                            }
+                        });
+                        ui.end_row();
+                        row_label(ui, lang, Message::MaterialEmbossFibreStretch);
+                        ui.horizontal(|ui| {
+                            let field = Scrub::new(&mut settings.fibre_stretch)
+                                .decimals(1)
+                                .speed(0.1)
+                                .range(1.0..=64.0)
+                                .width(FIELD_WIDTH);
+                            if ui.add(field).changed() {
+                                stretch_edited = true;
                             }
                         });
                         ui.end_row();
@@ -4611,14 +4667,6 @@ fn emboss_card_body(
                                     Message::MaterialEmbossFibre,
                                     &mut settings.fibre,
                                     0.0..=4.0,
-                                    &mut edits,
-                                );
-                                emboss_row(
-                                    ui,
-                                    lang,
-                                    Message::MaterialEmbossFibreStretch,
-                                    &mut settings.fibre_stretch,
-                                    1.0..=64.0,
                                     &mut edits,
                                 );
                                 emboss_row(
@@ -4815,6 +4863,11 @@ fn emboss_card_body(
         }
         return;
     }
+    if stretch_edited {
+        any_edit = true;
+        preset = None;
+        chosen = Some(EmbossKind::Custom(Box::new(settings.clone())));
+    }
     let rebuilt = match chosen {
         Some(kind) => current.clone().with_kind(kind),
         None => {
@@ -4825,7 +4878,8 @@ fn emboss_card_body(
             current
                 .clone()
                 .replacing_kind(kind)
-                .and_then(|emboss| emboss.with_scale(mm_length(scale_mm)))
+                .and_then(|emboss| emboss.with_length(mm_length(length_mm)))
+                .and_then(|emboss| emboss.with_width(mm_length(width_mm)))
                 .and_then(|emboss| emboss.with_depth(mm_length(depth_mm)))
                 .and_then(|emboss| {
                     emboss.with_grain_angle(units::Degrees::from_millidegrees((angle * 1000.0).round() as i64))
@@ -6489,6 +6543,51 @@ mod tests {
     }
 
     #[test]
+    fn ticking_emboss_turns_it_on_in_the_draft_and_draws_the_relief_preview() {
+        let context = test_context(Lang::En);
+        let base = Base::matte([0.6, 0.45, 0.25]).expect("a board");
+        let record = Material::of_base(id(1), "Oak", base).expect("a record");
+        let library = Catalog::from(Library::new([record.clone()]).expect("one record"));
+        let mut window = MaterialWindow::new();
+        window.open();
+        window.select(&record);
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1200.0, 900.0));
+        let mut shot = Shot { act: None, texts: Vec::new() };
+        for _ in 0..2 {
+            shot = show_frame(&context, &mut window, &library, screen, Vec::new());
+        }
+        let point = shot.rect("Roughness").expect("a field in the centre scroll").center();
+        for _ in 0..80 {
+            if shot.drew(Message::MaterialEmboss.text(Lang::En)) {
+                break;
+            }
+            shot = show_frame(
+                &context,
+                &mut window,
+                &library,
+                screen,
+                vec![egui::Event::PointerMoved(point), wheel(-60.0)],
+            );
+        }
+        assert!(shot.drew(Message::MaterialEmboss.text(Lang::En)), "the Emboss card scrolled into view");
+        assert!(window.draft().expect("a draft").emboss().is_none(), "the record starts without emboss");
+        let act = click_window_text(&context, &mut window, &library, Message::MaterialEmboss.text(Lang::En));
+        assert!(act.is_none(), "ticking Emboss edits the draft and writes nothing");
+        let draft = window.draft().expect("the draft is valid");
+        assert_eq!(
+            draft.emboss().and_then(|emboss| emboss.kind().preset()),
+            Some(EmbossPreset::St10),
+            "the checkbox turns on the default ST10 emboss"
+        );
+        let after = show_frame(&context, &mut window, &library, screen, Vec::new());
+        assert!(
+            after.drew(Message::MaterialEmbossPreview.text(Lang::En)),
+            "the relief preview appears once Emboss is on: {:?}",
+            after.texts
+        );
+    }
+
+    #[test]
     fn the_roughness_preview_is_a_smooth_patterned_field() {
         for pattern in [
             RoughnessPattern::Fine,
@@ -6956,8 +7055,8 @@ mod tests {
         for preset in EmbossPreset::ALL {
             let emboss = Emboss::preset(preset)
                 .expect("a preset")
-                .with_scale(mm(300))
-                .expect("a scale")
+                .with_board(mm(900), mm(600))
+                .expect("a board")
                 .with_depth(mm(1))
                 .expect("a depth")
                 .with_grain_angle(units::Degrees::from_millidegrees(37_500))
@@ -7109,7 +7208,7 @@ mod tests {
         assert!(shot.drew(Message::MaterialBase.text(Lang::En)), "the Base card is at the top of the scroll");
         let field_point = shot.rect("Roughness").expect("a visible field in the scroll").center();
         for _ in 0..80 {
-            if shot.drew(Message::MaterialEmbossVariation.text(Lang::En)) {
+            if shot.drew(Message::MaterialEmbossContrast.text(Lang::En)) {
                 break;
             }
             shot = show_frame(
@@ -7124,8 +7223,10 @@ mod tests {
             Message::MaterialEmboss.text(Lang::En),
             Message::MaterialEmbossPattern.text(Lang::En),
             Message::MaterialEmbossDepth.text(Lang::En),
-            Message::MaterialEmbossScale.text(Lang::En),
+            Message::MaterialEmbossLength.text(Lang::En),
+            Message::MaterialEmbossWidth.text(Lang::En),
             Message::MaterialEmbossGrainAngle.text(Lang::En),
+            Message::MaterialEmbossFibreStretch.text(Lang::En),
             Message::MaterialEmbossVariation.text(Lang::En),
             Message::MaterialEmbossRoughness.text(Lang::En),
             Message::MaterialEmbossContrast.text(Lang::En),
@@ -7460,6 +7561,43 @@ mod tests {
         assert!(
             window.thumbnail_textures.contains_key(&(record.id().get(), "textures/oak.png".to_owned())),
             "the list uploaded the offered decor picture for its chip"
+        );
+    }
+
+    #[test]
+    fn the_channel_preview_uploads_the_large_picture_not_the_list_chip() {
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let base = Base::matte([1.0, 1.0, 1.0]).expect("a white board");
+        let decor = Decor::new("textures/oak.png", Length::from_millimetres(600).expect("a length"), Turns::ALONG)
+            .expect("a decor");
+        let base = base.with_decor(Some(decor));
+        let record = Material::of_base(id(1), "EGGER H1277", base).expect("a record");
+        let library = Catalog::from(Library::new([record.clone()]).expect("one record"));
+        let mut window = MaterialWindow::new();
+        window.open();
+        window.select(&record);
+        window.thumbnail(record.id(), "textures/oak.png", egui::ColorImage::filled([2, 2], Color32::WHITE));
+        window.preview_picture(
+            record.id(),
+            "textures/oak.png",
+            egui::ColorImage::filled([PICTURE_PREVIEW_SIDE, PICTURE_PREVIEW_SIDE], Color32::from_rgb(180, 130, 80)),
+        );
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1200.0, 900.0));
+        for _ in 0..2 {
+            let output = context.run_pass(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
+                let _ = show(ctx, &mut window, &library, &Use::default(), None, None);
+            });
+            output.drop_without_applying_deltas();
+        }
+        let key = (record.id().get(), "textures/oak.png".to_owned());
+        let chip = window.thumbnail_textures.get(&key).expect("the list uploaded its small chip");
+        let preview = window.preview_picture_textures.get(&key).expect("the channel tile uploaded the large picture");
+        assert!((chip.size_vec2().x - 2.0).abs() < 0.5, "the chip stays small: {:?}", chip.size_vec2());
+        assert!(
+            preview.size_vec2().x >= PICTURE_PREVIEW_SIDE as f32 - 0.5,
+            "the channel preview keeps the sharp picture: {:?}",
+            preview.size_vec2()
         );
     }
 

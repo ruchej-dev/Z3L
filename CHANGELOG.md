@@ -241,6 +241,11 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Procedural emboss now keeps the grain spacing of a real 1300 × 2800 mm EGGER decor scan on every board size: wood presets draw finer bands and lines with gentler warp, fibre pores are physical millimetres, preset relief depths are calibrated so ST22 is linear deep pores rather than coarse grooves, and the existing EGGER materials in the workshop library carry their matching board-sized emboss (U210, ADR 0341).
+- Procedural emboss now covers the whole board once instead of repeating a 240 mm tile: the Emboss card carries Board length and Board width (default 2800 × 1200 mm), the generator builds one non-periodic map at about 1 mm per texel with the long side capped at 2048, and wood figures stretch across the full board without a frequent repeat; an older workshop library (schema 11) must be upgraded to schema 12, and `--emboss-length-mm`/`--emboss-width-mm` replace `--emboss-scale-mm` (U209, ADR 0340).
+
+- Emboss wood structures now run in long, flat-sawn grain: the Emboss card shows a Grain stretch control for every pattern, the wood presets carry values from 16 to 22 for long straight fibres and cathedral arches, and editing the stretch on a preset turns the draft into a custom row (U208, ADR 0339).
+
 - The Learned denoise checkbox now says `next render` and its tooltip explains it refines the filtered picture on the next render, most visibly at 8–32 samples, because it needs the linear samples and cannot re-blend a kept picture live (Y20).
 
 - The material window's 3D preview pans with a right or middle drag (Reset view clears it), the coat tile shows a labelled base and coat cross-section, an empty normal map says so without the yellow circles or a generic placeholder icon, roughness variation draws a smooth pattern, emboss wood figures flow in long grain with cathedral arches around knots, and the built-in Support preview model is named Bracket (U206, ADR 0337).
@@ -707,6 +712,10 @@ already says what happened; history before this file is `git log --oneline`.
   record's numbers stay (O2, ADR 0259).
 
 ### Fixed
+
+- The material window's channel previews (Base, Decor, Normal map and map slots) now draw a sharp 512 px picture instead of the 24 px list chip, and the 3D preview frames a 520 × 390 mm sample board under a raking dark-studio key so decor grain and an enabled Emboss relief are visible (U207, ADR 0338).
+
+- Rotating the camera in the render place keeps the tracer between draft previews, so each move reuses the compiled pipeline and the scene's BVH instead of rebuilding both, and a draft no longer waits behind a cancelled full render (U167).
 
 - Turning the render camera in Camera mode stays fast again: each 480-pixel draft preview keeps the page's exposure, studio and wavelet Denoise but no longer runs the learned denoiser or the time budget, and waits for a cancelled full render to leave the GPU first (Y20, Y21).
 

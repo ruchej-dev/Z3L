@@ -106,9 +106,12 @@ pub struct EmbossEdit {
     /// Turn an existing preset's own row into an editable custom row, keeping its descriptor.
     #[serde(default)]
     pub copy_to_custom: bool,
-    /// How many millimetres of surface one map tile covers.
+    /// How many millimetres of board along the grain the map covers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scale: Option<Length>,
+    pub length: Option<Length>,
+    /// How many millimetres of board across the grain the map covers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<Length>,
     /// The physical relief depth.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub depth: Option<Length>,
@@ -381,7 +384,8 @@ impl EmbossEdit {
         self.preset.is_some()
             || self.custom.is_some()
             || self.copy_to_custom
-            || self.scale.is_some()
+            || self.length.is_some()
+            || self.width.is_some()
             || self.depth.is_some()
             || self.grain_angle.is_some()
             || self.seed.is_some()
@@ -795,7 +799,7 @@ impl MaterialEdit {
             if edit.copy_to_custom && old.kind().preset().is_some() {
                 let settings = old.kind().settings();
                 Emboss::custom(settings)?
-                    .with_scale(old.scale())?
+                    .with_board(old.length(), old.width())?
                     .with_depth(old.depth())?
                     .with_grain_angle(old.grain_angle())?
                     .with_seed(old.seed())
@@ -805,8 +809,11 @@ impl MaterialEdit {
                 old
             }
         };
-        if let Some(scale) = edit.scale {
-            emboss = emboss.with_scale(scale)?;
+        if let Some(length) = edit.length {
+            emboss = emboss.with_length(length)?;
+        }
+        if let Some(width) = edit.width {
+            emboss = emboss.with_width(width)?;
         }
         if let Some(depth) = edit.depth {
             emboss = emboss.with_depth(depth)?;
@@ -1052,7 +1059,8 @@ mod tests {
             group: Some("Wood/Oak".to_owned()),
             emboss: Some(EmbossEdit {
                 preset: Some(EmbossPreset::St10),
-                scale: Some(Length::from_millimetres(300).expect("a length")),
+                length: Some(Length::from_millimetres(2800).expect("a length")),
+                width: Some(Length::from_millimetres(1200).expect("a length")),
                 ..EmbossEdit::default()
             }),
             ..MaterialEdit::default()
@@ -1070,8 +1078,12 @@ mod tests {
         assert_eq!(record.group(), Some("Wood/Oak"));
         assert_eq!(record.emboss().and_then(|emboss| emboss.kind().preset()), Some(EmbossPreset::St10));
         assert_eq!(
-            record.emboss().map(|emboss| emboss.scale()),
-            Some(Length::from_millimetres(300).expect("a length"))
+            record.emboss().map(|emboss| emboss.length()),
+            Some(Length::from_millimetres(2800).expect("a length"))
+        );
+        assert_eq!(
+            record.emboss().map(|emboss| emboss.width()),
+            Some(Length::from_millimetres(1200).expect("a length"))
         );
     }
 

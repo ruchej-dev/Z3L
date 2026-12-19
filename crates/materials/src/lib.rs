@@ -63,8 +63,8 @@ pub use catalog::{
 };
 pub use edit::{DecorEdit, EditError, EmbossEdit, LightEdit, MaterialEdit, NormalEdit, RoughnessNoiseEdit};
 pub use emboss::{
-    Emboss, EmbossKind, EmbossKnot, EmbossMaps, EmbossPreset, EmbossSettings, MAP_SIDE, MAX_DEPTH, MAX_KNOTS,
-    MAX_SCALE, MIN_SCALE, REFERENCE_TILE_MM,
+    DEFAULT_BOARD_LENGTH, DEFAULT_BOARD_WIDTH, Emboss, EmbossKind, EmbossKnot, EmbossMaps, EmbossPreset,
+    EmbossSettings, MAX_BOARD, MAX_DEPTH, MAX_KNOTS, MAX_MAP_SIDE, MAX_MAP_TEXELS, MIN_BOARD, REFERENCE_TILE_MM,
 };
 pub use id::MaterialId;
 pub use library::{Composition, Library, ProceduralMap};

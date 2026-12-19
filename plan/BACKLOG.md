@@ -89,6 +89,66 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **U210** emboss scale matches the 1300 × 2800 decor scans
+  Why: The board-sized emboss still normalises its wood figure to the board width and floors
+   micro/fibre cells to the map grid, so its grain is several times coarser than the EGGER 72
+   dpi decor scans (H3078_ST22, H1278…H1713) and the library records carry no emboss.
+  Shape: Keep the non-periodic board map; evaluate every pattern cell at the 240 mm reference
+   physical scale, tune ST22/ST9/ST10 wood presets to the scans' grain spacing and waviness,
+   render proofs with the actual decors, and write matching emboss records into the workshop
+   material library.
+  Done: Every wood preset's grain spacing and waviness matches the 1300 × 2800 mm scans; ST22,
+   ST9 and ST10 records for the six existing EGGER materials carry calibrated board-sized
+   emboss; preview and full-board proofs show the grain at texture scale; cargo xtask ci is
+   green.
+  `files: crates/materials/src/emboss.rs,crates/ui/src/material_window.rs,docs/design/emboss.md,CHANGELOG.md` — `b80874a`
+
+- `[x]` **U209** procedural emboss covers the whole board once
+  Why: Owner request, 2026-12-19: the emboss should not repeat a small 240 mm/256 px tile
+   across a panel but cover the board itself, for example 2800 x 1200 mm, so the grain appears
+   once at the board's scale.
+  Shape: Replace the Emboss square scale with board length and width (default 2800 x 1200 mm,
+   schema 12), generate one non-periodic analytic-noise map over the whole rectangle at about 1
+   texel/mm capped at 2048 long side and 2,097,152 texels, map that board once across a
+   surface, upgrade schema-11 emboss scale_um to a square board, and update UI, CLI, MCP edit
+   fields, docs and tests.
+  Done: The default board generates a unique 2048 x 878 map covering 2800 x 1200 mm; a custom
+   board length/width changes the map and mapping; no 240 mm tile repeats inside the board;
+   schema 11 upgrades its scale_um to a square board and schema 12 round-trips length/width;
+   old MapSide tile tests are replaced by board-sized tests; cargo xtask ci is clean.
+  `files: crates/materials/src/emboss.rs,crates/materials/src/wire.rs,crates/materials/src/edit.rs,crates/materials/src/material.rs,crates/materials/src/lib.rs,crates/scene/src/lib.rs,crates/scene/src/decor.rs,app/src/material_preview.rs,app/src/scene_build.rs,app/src/cli.rs,crates/ui/src/material_window.rs,crates/text/src/messages.rs` — `206f972`
+
+- `[x]` **U208** the wood emboss stretches into a real oak figure
+  Why: Owner report, 2026-12-19: the wood emboss presets still do not resemble the real oak
+   board reference, and there is no visible parameter for stretching the waves along the length
+   of the grain.
+  Shape: Make the existing fibre_stretch setting the grain-stretch control of the wood figure
+   (warp, breaks and cathedral arches all elongate along the grain), expose that stretch as a
+   visible Emboss card row labelled Grain stretch, retune the wood presets with long straight
+   grain and elongated cathedral arches like flat-sawn oak, and generate a tall-board wood
+   demonstration picture proving the result.
+  Done: A custom wood emboss with a larger Grain stretch visibly elongates the waves along the
+   grain; the wood presets generate long flowing grain and elongated cathedral arches close to
+   the owner's oak reference; the Emboss card shows the Grain stretch row for every emboss and
+   round-trips it; a comparison picture of plain oak versus the embossed oak board is generated
+   and inspected; cargo xtask ci is clean.
+  `files: crates/materials/src/emboss.rs,crates/materials/src/wire.rs,crates/ui/src/material_window.rs,crates/text/src/messages.rs,app/src/material_preview.rs` — `c1a4a7b`
+
+- `[x]` **U207** material preview pictures are sharp and emboss is visible
+  Why: Owner report, 2026-12-19: the material window's channel pictures are upscaled 24 px
+   chips, and ticking Emboss does not visibly change the 3D preview because the flat board
+   fills the frame with a 240 mm tile downsampled to about 50 px under frontal light.
+  Shape: Keep a 512 px picture preview beside the 24 px list chip and draw it in the
+   Base/Decor/Normal/map-slot tiles; frame the flat preview board closer at about 520 x 390 mm
+   with a scaled camera that still fits every shape and model; make the dark studio key raking
+   so relief and grain read; add tests for the preview picture upload and visible emboss
+   difference.
+  Done: Tests prove the preview tile receives the larger picture rather than the chip, all
+   preview shapes fit the closer camera, an embossed flat board differs visibly from a plain
+   one in the preview trace, the UI toggle puts Emboss on the draft and shows its relief
+   preview, and cargo xtask ci is clean.
+  `files: crates/ui/src/material_window.rs,app/src/main.rs,app/src/material_preview.rs,crates/text/src/messages.rs` — `34cab4b`
+
 - `[x]` **U206** material window audit fixes
   Why: Owner audit of the material window (2026-12-19): fractional fields lose the decimal
    point, a texture picked from the library folder records a missing -2.png copy, the 3D

@@ -571,24 +571,26 @@ impl Surface {
 /// The generated relief picture an embossed face carries: RGB is the tangent-space normal encoded
 /// as `0.5 + 0.5·n` and A is the generated roughness `0..1` (Y19, ADR 0320).
 ///
-/// The map is the product of the material's procedural emboss; one tile covers `covers` millimetres
-/// of the surface, so the frame carries the picture and its tile size together and every surface
-/// reads the same relief at the same physical scale.
+/// The map is the product of the material's procedural emboss; one board rectangle of `length` by
+/// `width` millimetres carries the whole picture, so the frame carries the picture and its board
+/// size together and every surface reads the same relief at the same physical scale.
 #[derive(Clone, Debug)]
 pub struct EmbossMap {
     id: DecorId,
     image: Arc<DecorImage>,
-    covers: Length,
+    length: Length,
+    width: Length,
 }
 
 impl EmbossMap {
-    /// The relief map `id` drawn from `image`, one tile covering `covers` millimetres of surface.
+    /// The relief map `id` drawn from `image` over a board `length` by `width` millimetres.
     ///
-    /// A tile that covers nothing is refused, so a hostile record cannot divide a coordinate by
-    /// zero; the frame keeps the smallest tile instead.
-    pub fn new(id: DecorId, image: Arc<DecorImage>, covers: Length) -> Self {
-        let covers = if covers.micrometres() > 0 { covers } else { Length::from_micrometres(240_000) };
-        Self { id, image, covers }
+    /// A side that covers nothing is refused, so a hostile record cannot divide a coordinate by
+    /// zero; the frame keeps a default board instead.
+    pub fn new(id: DecorId, image: Arc<DecorImage>, length: Length, width: Length) -> Self {
+        let length = if length.micrometres() > 0 { length } else { Length::from_micrometres(2_800_000) };
+        let width = if width.micrometres() > 0 { width } else { Length::from_micrometres(1_200_000) };
+        Self { id, image, length, width }
     }
 
     /// The map's stable name.
@@ -601,14 +603,19 @@ impl EmbossMap {
         &self.image
     }
 
-    /// How many millimetres of surface one tile covers.
-    pub const fn covers(&self) -> Length {
-        self.covers
+    /// The board length along the grain the map covers.
+    pub const fn length(&self) -> Length {
+        self.length
     }
 
-    /// The relief coordinate of `local` in the surface's own frame, in tiles.
+    /// The board width across the grain the map covers.
+    pub const fn width(&self) -> Length {
+        self.width
+    }
+
+    /// The relief coordinate of `local` in the surface's own frame, in boards.
     pub fn uv(&self, local: DVec3, normal: DVec3) -> [f32; 2] {
-        decor::tile_uv(local, normal, self.covers.millimetres_f64())
+        decor::board_uv(local, normal, self.length.millimetres_f64(), self.width.millimetres_f64())
     }
 }
 
