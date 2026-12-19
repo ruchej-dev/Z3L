@@ -61,7 +61,7 @@ pub use image::{
     ContactCell, Image, blend, compose_cells, contact_sheet, encode_png, encode_png_with, encode_rgba8, fit_cell,
     fit_cell_with, save, save_rgba8, save_with,
 };
-pub use job::{Input, Pictures, RENDER_FINAL_ID, Settings, run};
+pub use job::{Input, LightIds, MixFactor, Pictures, RENDER_FINAL_ID, Settings, run};
 
 /// The longest render time budget, in seconds: an hour of tracing is a print, and past it a request
 /// is a mistake rather than a slow plate.
@@ -140,6 +140,22 @@ pub const MAX_PHOTON_RESOLUTION: u32 = 32;
 
 /// The grid resolution a photon-map render starts with.
 pub const DEFAULT_PHOTON_RESOLUTION: u32 = 16;
+
+/// The most scene lights one light-mix render keeps a channel for (Y27).
+///
+/// A channel is one `vec4` per pixel on the device and one linear triple per pixel on the host,
+/// beside the guide; eight lights plus the world channel is what a mixed picture's memory cap
+/// carries at a screen plate. A frame with more live scene lights refuses the mix by name instead
+/// of silently folding one light into another.
+pub const MAX_LIGHT_MIX_LIGHTS: u32 = 8;
+
+/// The most memory a light mix may keep, device and host pictures together, in bytes (Y27).
+///
+/// Counted as `pixels × (channels × 28 + 44)`: per channel a device `vec4` (16 bytes) and a host
+/// linear triple (12 bytes), plus the guide, the kept variance and the sample count per pixel
+/// (44 bytes). Past it a mixed request is refused by name rather than allocating an unbounded
+/// per-light picture.
+pub const MAX_LIGHT_MIX_BYTES: u64 = 1_536 * 1024 * 1024;
 
 /// How many pixels beyond a cropped window the denoise filter reads.
 ///
@@ -565,6 +581,37 @@ pub enum FinalError {
         /// How many the request asked for.
         total: u32,
     },
+    /// A frame with more live scene lights than one mixed render keeps channels for.
+    #[error("a light mix keeps {max} scene lights and this frame carries {lights}")]
+    LightMixTooMany {
+        /// How many live scene lights the frame carries.
+        lights: usize,
+        /// The most lights a mix keeps.
+        max: u32,
+    },
+    /// A light mix whose kept per-light pictures would exceed the memory cap.
+    #[error("a light mix of this image needs {bytes} bytes and keeps at most {max}")]
+    LightMixMemory {
+        /// The bytes the mixed picture would hold.
+        bytes: u64,
+        /// The most bytes a mix keeps.
+        max: u64,
+    },
+    /// A light mix that cannot share a run with another render setting.
+    #[error("a light mix cannot run with {feature}: the mix recombines the kept per-light pictures")]
+    LightMixIncompatible {
+        /// The setting that has no per-light channel.
+        feature: &'static str,
+    },
+    /// A per-light mix factor that is not a finite non-negative number.
+    #[error("a light mix factor is zero or a positive number, and {value} was asked for")]
+    MixScale {
+        /// The value the factor carried.
+        value: f32,
+    },
+    /// A recombination asked of pictures that kept no per-light channels.
+    #[error("this render kept no light mix; render with the light mix switched on to recombine it")]
+    LightMixMissing,
 }
 
 impl FinalError {

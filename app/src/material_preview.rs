@@ -319,7 +319,7 @@ pub(crate) fn render_with_spec(
         &mut tracer,
         device,
         queue,
-        Input { frame: &frame, camera, revision: 1 },
+        Input { frame: &frame, camera, revision: 1, light_ids: &r#final::LightIds::default() },
         &settings,
         &progress,
         &snapshots,

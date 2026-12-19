@@ -442,7 +442,12 @@ mod tests {
             &mut tracer,
             &state.device,
             &state.queue,
-            r#final::Input { frame: &frame, camera, revision: session.project().revision().get() },
+            r#final::Input {
+                frame: &frame,
+                camera,
+                revision: session.project().revision().get(),
+                light_ids: &r#final::LightIds::default(),
+            },
             &settings,
             &progress,
             &snapshots,

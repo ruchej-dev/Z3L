@@ -162,7 +162,7 @@ fn a_checkpoint_shows_the_whole_frame_and_the_last_picture_is_the_written_file()
             &mut tracer,
             &device,
             &queue,
-            Input { frame: &frame, camera, revision: 9 },
+            Input { frame: &frame, camera, revision: 9, light_ids: &crate::LightIds::default() },
             &settings,
             &progress,
             &snapshots,
@@ -228,7 +228,7 @@ fn a_pixel_is_lit_where_the_viewport_projects_the_panel_it_sees() {
         &mut tracer,
         &device,
         &queue,
-        Input { frame: &frame, camera, revision: 3 },
+        Input { frame: &frame, camera, revision: 3, light_ids: &crate::LightIds::default() },
         &settings,
         &progress,
         &Snapshots::new(),
@@ -277,7 +277,7 @@ fn the_entry_point_hands_back_the_image_and_the_save_writes_it() {
         &mut tracer,
         &device,
         &queue,
-        Input { frame: &frame, camera, revision: 1 },
+        Input { frame: &frame, camera, revision: 1, light_ids: &crate::LightIds::default() },
         &settings,
         &progress,
         &Snapshots::new(),
@@ -300,7 +300,7 @@ fn the_entry_point_hands_back_the_image_and_the_save_writes_it() {
         &mut tracer,
         &device,
         &queue,
-        Input { frame: &frame, camera, revision: 1 },
+        Input { frame: &frame, camera, revision: 1, light_ids: &crate::LightIds::default() },
         &settings,
         &second,
         &Snapshots::new(),
@@ -330,7 +330,7 @@ fn a_cancelled_render_writes_nothing_and_leaves_the_old_file() {
         &mut tracer,
         &device,
         &queue,
-        Input { frame: &frame, camera, revision: 2 },
+        Input { frame: &frame, camera, revision: 2, light_ids: &crate::LightIds::default() },
         &settings,
         &progress,
         &Snapshots::new(),
@@ -347,7 +347,7 @@ fn a_cancelled_render_writes_nothing_and_leaves_the_old_file() {
         &mut tracer,
         &device,
         &queue,
-        Input { frame: &frame, camera, revision: 2 },
+        Input { frame: &frame, camera, revision: 2, light_ids: &crate::LightIds::default() },
         &settings,
         &fresh,
         &Snapshots::new(),
@@ -497,6 +497,8 @@ fn a_bounce_limit_changes_the_picture_and_a_clamp_bounds_every_sample() {
                     photon_count: crate::DEFAULT_PHOTON_COUNT,
                     photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
                     environment_map: None,
+                    light_mix: false,
+                    light_ids: &crate::LightIds::default(),
                 },
             )
             .expect("the frame renders");
@@ -1205,7 +1207,7 @@ fn the_studio_is_the_render_settings_and_not_the_frames() {
             &mut tracer,
             &device,
             &queue,
-            Input { frame: &frame, camera, revision: 5 },
+            Input { frame: &frame, camera, revision: 5, light_ids: &crate::LightIds::default() },
             &settings,
             &progress,
             &Snapshots::new(),
@@ -1247,7 +1249,7 @@ fn global_light_is_the_builtin_key_and_the_studio_and_never_an_authored_sun() {
             &mut tracer,
             &device,
             &queue,
-            Input { frame, camera, revision: 7 },
+            Input { frame, camera, revision: 7, light_ids: &crate::LightIds::default() },
             &settings,
             &progress,
             &Snapshots::new(),
@@ -2529,6 +2531,8 @@ fn the_learned_denoiser_beats_the_wavelet_filter_on_the_board_fixture() {
                     photon_count: crate::DEFAULT_PHOTON_COUNT,
                     photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
                     environment_map: None,
+                    light_mix: false,
+                    light_ids: &crate::LightIds::default(),
                 },
             )
             .expect("the frame renders");
@@ -2634,6 +2638,8 @@ fn the_learned_denoiser_leaves_every_stripe_edge_column_where_the_wavelet_filter
                 photon_count: crate::DEFAULT_PHOTON_COUNT,
                 photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
                 environment_map: None,
+                light_mix: false,
+                light_ids: &crate::LightIds::default(),
             },
         )
         .expect("the stripes render");
@@ -2722,6 +2728,8 @@ fn a_time_budget_stops_the_run_on_the_samples_it_has() {
                 photon_count: crate::DEFAULT_PHOTON_COUNT,
                 photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
                 environment_map: None,
+                light_mix: false,
+                light_ids: &crate::LightIds::default(),
             },
         )
         .expect("the budget run finishes");
@@ -2741,7 +2749,7 @@ fn a_time_budget_stops_the_run_on_the_samples_it_has() {
         &mut tracer,
         &device,
         &queue,
-        Input { frame: &frame, camera, revision: 12 },
+        Input { frame: &frame, camera, revision: 12, light_ids: &crate::LightIds::default() },
         &settings,
         &progress,
         &snapshots,
@@ -2878,6 +2886,8 @@ fn the_split_filter_beats_the_single_wavelet_at_one_accumulation_on_the_board_fi
                     photon_count: crate::DEFAULT_PHOTON_COUNT,
                     photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
                     environment_map: None,
+                    light_mix: false,
+                    light_ids: &crate::LightIds::default(),
                 },
             )
             .expect("the frame renders");
@@ -3012,6 +3022,8 @@ fn render_with_photons(
                 photon_count: photons.photon_count,
                 photon_resolution: photons.photon_resolution,
                 environment_map: None,
+                light_mix: false,
+                light_ids: &crate::LightIds::default(),
             },
         )
         .expect("the frame renders")
@@ -3396,7 +3408,7 @@ fn a_render_without_an_environment_map_or_sky_is_the_old_picture_byte_for_byte()
             &mut tracer,
             &device,
             &queue,
-            Input { frame: &frame, camera, revision: 77 },
+            Input { frame: &frame, camera, revision: 77, light_ids: &crate::LightIds::default() },
             &settings,
             &progress,
             &Snapshots::new(),
@@ -3426,4 +3438,230 @@ fn a_render_without_an_environment_map_or_sky_is_the_old_picture_byte_for_byte()
     broken.lighting.point_ies_frames = vec![Some(DQuat::IDENTITY)];
     let error = crate::gpu::layout::scene_tables(&base, &broken.lighting, None).expect_err("a broken table is refused");
     assert!(error.to_string().contains("IES"), "{error}");
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Y27: the light mix keeps one channel per scene light and recombines it without tracing.
+// ---------------------------------------------------------------------------------------------------
+
+/// A small room with an authored sun, two pendant lamps and a rectangular window, each named, so a
+/// mixed render has four distinct channels (the world plus three lights) that all light the boards.
+fn mixed_kitchen() -> (SceneFrame, Camera, crate::LightIds) {
+    let mut frame = SceneFrame::default();
+    // The floor, the back wall and a board in front of the wall.
+    frame.push(Drawable::new(
+        id(1),
+        plate(-1500.0, -1500.0, 1500.0, 1500.0, 0.0),
+        DMat4::IDENTITY,
+        [0.72, 0.7, 0.65, 1.0],
+    ));
+    let back = DMat4::from_scale_rotation_translation(
+        DVec3::ONE,
+        DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2),
+        DVec3::new(-1200.0, 1500.0, 0.0),
+    );
+    frame.push(Drawable::new(id(2), quad(2400.0), back, [0.82, 0.8, 0.75, 1.0]));
+    frame.push(Drawable::new(
+        id(3),
+        plate(-300.0, -150.0, 300.0, 950.0, 650.0),
+        DMat4::IDENTITY,
+        [0.55, 0.42, 0.3, 1.0],
+    ));
+    frame.lighting.key_direction = DVec3::new(0.3, -0.45, 0.8).try_normalize().unwrap_or(DVec3::Z);
+    frame.lighting.key_color = [0.7, 0.68, 0.64];
+    frame.lighting.key_is_default = false;
+    frame.lighting.points.push(scene::PointLight {
+        position: DVec3::new(-500.0, 150.0, 1400.0),
+        color: [1.0, 0.9, 0.8],
+        power: 1800.0,
+        proxy: false,
+    });
+    frame.lighting.points.push(scene::PointLight {
+        position: DVec3::new(550.0, -100.0, 1200.0),
+        color: [0.8, 0.9, 1.0],
+        power: 1200.0,
+        proxy: false,
+    });
+    frame.lighting.areas.push(scene::AreaLight {
+        origin: DVec3::new(0.0, 600.0, 1500.0),
+        half_width: DVec3::new(400.0, 0.0, 0.0),
+        half_height: DVec3::new(0.0, 300.0, 0.0),
+        color: [1.0, 0.97, 0.92],
+        power: 900.0,
+        portal: None,
+    });
+    // A proxy point for the window exists in the viewport's list but never becomes a mix channel.
+    frame.lighting.points.push(scene::PointLight {
+        position: DVec3::new(0.0, 600.0, 1500.0),
+        color: [1.0, 0.97, 0.92],
+        power: 900.0,
+        proxy: true,
+    });
+    frame.lighting.point_ies = vec![None, None, None];
+    frame.lighting.point_ies_frames = vec![None, None, None];
+    frame.lighting.area_ies = vec![None];
+    let eye = DVec3::new(0.0, -2400.0, 950.0);
+    let target = DVec3::new(0.0, 500.0, 450.0);
+    let camera = look_at(eye, target, DVec3::Z);
+    let ids = crate::LightIds { key: Some(101), points: vec![Some(102), Some(103), None], areas: vec![Some(104)] };
+    (frame, camera, ids)
+}
+
+/// Renders one mixed or plain picture through the one entry point.
+fn kitchen_pictures(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    frame: &SceneFrame,
+    camera: Camera,
+    light_ids: &crate::LightIds,
+    settings: &Settings,
+    request: Request,
+) -> crate::Pictures {
+    let mut tracer = Tracer::new(device).expect("the integrator compiles");
+    let progress = Progress::new(request.samples());
+    let snapshots = Snapshots::new();
+    run(&mut tracer, device, queue, Input { frame, camera, revision: 201, light_ids }, settings, &progress, &snapshots)
+        .expect("the kitchen renders")
+}
+
+#[test]
+fn a_light_mix_recombines_a_switched_light_without_tracing_and_keeps_the_all_on_picture() {
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to recombine a light mix on");
+        return;
+    };
+    let (frame, camera, ids) = mixed_kitchen();
+    let request = Request::new(48, 36, 192).expect("a small kitchen render");
+    let plain = Settings::default_for(request).expect("a render setting");
+    let mixed = plain.clone().with_light_mix(true);
+    // Mix off and all-on are the same picture, byte for byte: the default path is unchanged.
+    let off = kitchen_pictures(&device, &queue, &frame, camera, &ids, &plain, request);
+    let on = kitchen_pictures(&device, &queue, &frame, camera, &ids, &mixed, request);
+    assert_eq!(off.raw().linear(), on.raw().linear(), "mix off and all-on agree byte for byte");
+    assert_eq!(off.filtered().linear(), on.filtered().linear(), "and so does the filtered picture");
+    assert!(on.has_mix(), "the mixed run kept per-light channels");
+    assert_eq!(on.mix_ids(), &[101, 102, 103, 104], "the key, the point lights and the window in frame order");
+    assert!(!off.has_mix(), "a plain render keeps no mix");
+
+    // The identity factors return the exact pictures the run made.
+    let identity: Vec<crate::MixFactor> =
+        on.mix_ids().iter().map(|id| crate::MixFactor { id: *id, scale: [1.0; 3] }).collect();
+    let same = on.with_mix(&identity).expect("the identity mix recombines");
+    assert_eq!(same.raw().linear(), on.raw().linear(), "the identity mix is the all-on picture");
+    assert_eq!(same.filtered().linear(), on.filtered().linear(), "byte for byte, filtered too");
+
+    // Switch the second pendant lamp (id 103) off in the mix: the recombined picture must match a
+    // render of the same frame with that light absent, within Monte Carlo tolerance.
+    let off_factors = vec![crate::MixFactor { id: 103, scale: [0.0, 0.0, 0.0] }];
+    let switched = on.with_mix(&off_factors).expect("the switched-off light recombines");
+    assert_eq!(switched.mix_ids(), on.mix_ids(), "the kept channels survive a recombination");
+    let mut without = frame.clone();
+    without.lighting.points.retain(|light| (light.position.x - 550.0).abs() > 1.0);
+    // Keep the proxy entry at the end: the retained list has the first lamp and the proxy.
+    let mut without_ids = ids.clone();
+    without_ids.points = vec![Some(102), None];
+    let reference = kitchen_pictures(&device, &queue, &without, camera, &without_ids, &plain, request);
+    let (raw_error, raw_rms) = compare(switched.raw().linear(), reference.raw().linear());
+    let (filtered_error, filtered_rms) = compare(switched.filtered().linear(), reference.filtered().linear());
+    println!(
+        "switched off 103: raw rmse {raw_error:.6} of rms {raw_rms:.6} ({:.2}%), filtered rmse \
+         {filtered_error:.6} of rms {filtered_rms:.6} ({:.2}%)",
+        raw_error / raw_rms.max(f64::MIN_POSITIVE) * 100.0,
+        filtered_error / filtered_rms.max(f64::MIN_POSITIVE) * 100.0
+    );
+    assert!(raw_rms > 0.01, "the kitchen is lit: {raw_rms}");
+    assert!(
+        raw_error < raw_rms * 0.05,
+        "the recombined raw picture is the light-off render: {raw_error} against {raw_rms}"
+    );
+    assert!(
+        filtered_error < filtered_rms * 0.05,
+        "the recombined filtered picture is the light-off render: {filtered_error} against {filtered_rms}"
+    );
+
+    // Strength and colour scale the kept channel linearly: doubling the window's strength and
+    // tinting the second lamp green must match a frame traced with those emissions.
+    let changed = on
+        .with_mix(&[
+            crate::MixFactor { id: 102, scale: [1.6, 1.6, 0.8] },
+            crate::MixFactor { id: 104, scale: [0.5, 0.5, 0.5] },
+        ])
+        .expect("strength and colour recombine");
+    let mut tinted = frame.clone();
+    tinted.lighting.points[0].power = 1800.0 * 2.0;
+    tinted.lighting.points[0].color = [1.0 * 0.8, 0.9 * 0.8, 0.8 * 0.4];
+    tinted.lighting.areas[0].power = 900.0 * 0.5;
+    let tinted_reference = kitchen_pictures(&device, &queue, &tinted, camera, &ids, &plain, request);
+    let (scaled_error, scaled_rms) = compare(changed.raw().linear(), tinted_reference.raw().linear());
+    let (scaled_filtered, scaled_filtered_rms) =
+        compare(changed.filtered().linear(), tinted_reference.filtered().linear());
+    println!(
+        "strength and colour: raw rmse {scaled_error:.6} of rms {scaled_rms:.6} ({:.2}%), filtered \
+         rmse {scaled_filtered:.6} of rms {scaled_filtered_rms:.6} ({:.2}%)",
+        scaled_error / scaled_rms.max(f64::MIN_POSITIVE) * 100.0,
+        scaled_filtered / scaled_filtered_rms.max(f64::MIN_POSITIVE) * 100.0
+    );
+    assert!(
+        scaled_error < scaled_rms * 0.05,
+        "strength and colour recombine to the retraced picture: {scaled_error} against {scaled_rms}"
+    );
+    assert!(
+        scaled_filtered < scaled_filtered_rms * 0.05,
+        "and the filtered picture follows: {scaled_filtered} against {scaled_filtered_rms}"
+    );
+}
+
+#[test]
+fn a_light_mix_refuses_its_caps_and_incompatible_settings_by_name() {
+    // Caps are computed before any device allocation: more named lights than the channel cap, and a
+    // per-light picture past the memory cap, each a named refusal with its numbers in the sentence.
+    let (frame, _camera, _ids) = mixed_kitchen();
+    let mut crowded = frame.lighting.clone();
+    for index in 0..6 {
+        crowded.points.push(scene::PointLight {
+            position: DVec3::new(index as f64 * 100.0, 100.0, 900.0),
+            color: [1.0, 1.0, 1.0],
+            power: 1000.0,
+            proxy: false,
+        });
+    }
+    let lighting = &crowded;
+    let too_many =
+        crate::LightIds { key: Some(1), points: (0..8).map(|index| Some(2 + index)).collect(), areas: vec![Some(11)] };
+    let error = crate::gpu::layout::mix_layout(lighting, &too_many, 64 * 64, true).expect_err("past the cap");
+    assert!(matches!(error, FinalError::LightMixTooMany { .. }), "{error:?}");
+    assert!(error.to_string().contains(&crate::MAX_LIGHT_MIX_LIGHTS.to_string()), "{error}");
+    let big = crate::gpu::layout::mix_layout(lighting, &_ids, 20_000_000, true).expect_err("past memory");
+    assert!(matches!(big, FinalError::LightMixMemory { .. }), "{big:?}");
+    assert!(big.to_string().contains(&crate::MAX_LIGHT_MIX_BYTES.to_string()), "{big}");
+    // Off is the zero layout and reads nothing, whatever the frame carries.
+    let off = crate::gpu::layout::mix_layout(lighting, &too_many, 20_000_000, false).expect("off is free");
+    assert_eq!(off.channels, 0);
+
+    // The settings that have no per-light channel are refused in the entry point before tracing.
+    let request = Request::new(32, 24, 1).expect("a small render");
+    let base = Settings::default_for(request).expect("a setting").with_light_mix(true);
+    for (settings, feature) in [
+        (base.clone().with_photon_map(true), "photon map"),
+        (base.clone().with_time_budget(5.0).expect("a budget"), "time budget"),
+        (base.clone().with_neural_denoise(), "learned denoiser"),
+    ] {
+        let Some((device, queue)) = gpu_device() else {
+            return;
+        };
+        let mut tracer = Tracer::new(&device).expect("the tracer");
+        let progress = Progress::new(request.samples());
+        let error = run(
+            &mut tracer,
+            &device,
+            &queue,
+            Input { frame: &frame, camera: _camera, revision: 5, light_ids: &_ids },
+            &settings,
+            &progress,
+            &Snapshots::new(),
+        )
+        .expect_err("incompatible settings refuse the mix");
+        assert!(matches!(error, FinalError::LightMixIncompatible { .. }), "{error:?}");
+        assert!(error.to_string().contains(feature), "{error}");
+    }
 }

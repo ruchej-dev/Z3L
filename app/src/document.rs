@@ -8348,6 +8348,95 @@ mod tests {
     }
 
     #[test]
+    fn a_light_mix_switch_keeps_the_documents_lights_and_session_visibility() {
+        // Y27: the mix lives in the render place. Switching a light off in the kept mix recomposes
+        // the kept picture only: the document's light records, its revision and the session's
+        // visibility flags all stay as they were.
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to switch a light mix on");
+            return;
+        };
+        let mut project = sample_project();
+        let root = project.root().id();
+        let key = project
+            .add_light(
+                root,
+                "Key",
+                Placement::new(DVec3::new(0.0, 300.0, 2200.0), DQuat::IDENTITY).expect("a placement"),
+                LightSpec::point([1.0; 3], 1400.0),
+            )
+            .expect("a light");
+        let fill = project
+            .add_light(
+                root,
+                "Fill",
+                Placement::new(DVec3::new(600.0, 200.0, 1800.0), DQuat::IDENTITY).expect("a placement"),
+                LightSpec::point([0.9, 0.9, 1.0], 900.0),
+            )
+            .expect("a second light");
+        let session = engine::Session::with_directory(project, testkit::sample_catalog());
+        let settings = Settings::default();
+        let shell = Shell::default();
+        let mut document =
+            Document::new(None, &settings, &shell, session, PreservedSections::new(), None).expect("a document");
+        let ctx = eframe::egui::Context::default();
+        let revision = document.session.project().revision();
+        let specs = (
+            document.session.project().light(key).expect("key").color(),
+            document.session.project().light(key).expect("key").intensity(),
+            document.session.project().light(fill).expect("fill").color(),
+            document.session.project().light(fill).expect("fill").intensity(),
+        );
+        let lighting_before = document.drawn_frame().lighting.clone();
+        let slots =
+            crate::scene_build::authored_lighting_slots(document.session.project(), document.editor.flags(), None)
+                .map(|(_, slots)| slots.to_final())
+                .unwrap_or_default();
+        let bases: Vec<(u64, [f32; 3])> = document
+            .session
+            .project()
+            .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Light))
+            .into_iter()
+            .filter_map(|id| document.session.project().light(id).map(|light| (id.get(), light.color())))
+            .collect();
+        document.render_place.set_light_ids(slots);
+        document.render_place.set_light_bases(bases);
+        {
+            let (settings, _, _, _) = document.render_place.page_parts();
+            settings.width = 32;
+            settings.height = 24;
+            settings.samples = 48;
+            settings.light_mix = true;
+        }
+        let frame = document.drawn_frame().clone();
+        let camera = document.camera();
+        document.render_place.start(&ctx, Some(&state), frame, camera, revision.get()).expect("the mixed run starts");
+        document.render_place.wait(&ctx, Some(&state));
+        assert!(matches!(document.render_place.stage(), ui::render_page::Stage::Done(_)), "the run finished");
+        assert!(document.render_place.mix_option(fill).is_some(), "the fill lamp has a kept-mix row");
+
+        // Switch the fill lamp off in the kept mix: the shell state changes, nothing else does.
+        assert!(
+            document.render_place.edit_mix(Some(&state), crate::render_place::MixEdit::Switch { id: fill, on: false })
+        );
+        assert!(!document.render_place.mix_option(fill).expect("row").on);
+        assert!(!document.render_place.is_running(), "a mix switch traces nothing");
+        assert_eq!(document.session.project().revision(), revision, "no document edit");
+        assert!(!document.editor.flags().is_hidden(fill), "the session's light is still visible");
+        assert_eq!(
+            (
+                document.session.project().light(key).expect("key").color(),
+                document.session.project().light(key).expect("key").intensity(),
+                document.session.project().light(fill).expect("fill").color(),
+                document.session.project().light(fill).expect("fill").intensity(),
+            ),
+            specs,
+            "the lights keep their own colour and strength"
+        );
+        assert_eq!(document.drawn_frame().lighting, lighting_before, "the frame's lighting is untouched");
+    }
+
+    #[test]
     fn a_typed_move_distance_pins_the_gap_to_the_next_surface() {
         // Two 600 mm pieces stand 400 mm apart: the probe finds the right wall and nothing on the
         // left, so one field is live and one is disabled.

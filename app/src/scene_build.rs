@@ -747,18 +747,53 @@ pub fn authored_lighting(project: &Project) -> Option<Lighting> {
 /// it lets a sun direction and a point light position follow the pointer before the command that
 /// commits the drag.
 pub fn authored_lighting_with(project: &Project, previewed: &[(Id, Placement)], flags: &ViewFlags) -> Option<Lighting> {
-    authored_lighting_matching(project, previewed, flags, None)
+    authored_lighting_and_slots(project, previewed, flags, None).map(|(lighting, _)| lighting)
+}
+
+/// The scene light node each frame-light slot came from (Y27), aligned with the lighting's own
+/// tables: a proxy point or a light past the frame's cap has no slot, and `key` names the authored
+/// sun that became the key light. It is the mapping a light mix turns into final's numeric ids.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LightSlots {
+    /// The authored sun that became the frame's key light.
+    pub key: Option<Id>,
+    /// One optional id per entry of the frame's point-light table.
+    pub points: Vec<Option<Id>>,
+    /// One optional id per entry of the frame's rectangular-light table.
+    pub areas: Vec<Option<Id>>,
+}
+
+impl LightSlots {
+    /// The same mapping as the plain ids a final render's light mix takes (Y27).
+    pub fn to_final(&self) -> r#final::LightIds {
+        r#final::LightIds {
+            key: self.key.map(Id::get),
+            points: self.points.iter().map(|id| id.map(Id::get)).collect(),
+            areas: self.areas.iter().map(|id| id.map(Id::get)).collect(),
+        }
+    }
+}
+
+/// The frame lighting and the scene-light identity of each of its slots (Y27), for the light mix
+/// of a render from `project` through `flags` and an optional frame selection.
+pub fn authored_lighting_slots(
+    project: &Project,
+    flags: &ViewFlags,
+    selection: Option<&FrameSelection>,
+) -> Option<(Lighting, LightSlots)> {
+    authored_lighting_and_slots(project, &[], flags, selection)
 }
 
 /// The frame lighting from the authored lights the selection also shows: `--hide` and `--only`
 /// filter the lights beside the geometry, so a hidden lamp cannot still illuminate the picture.
-fn authored_lighting_matching(
+fn authored_lighting_and_slots(
     project: &Project,
     previewed: &[(Id, Placement)],
     flags: &ViewFlags,
     selection: Option<&FrameSelection>,
-) -> Option<Lighting> {
+) -> Option<(Lighting, LightSlots)> {
     let mut lighting = Lighting::default();
+    let mut slots = LightSlots::default();
     if let model::Environment::Sky(sky) = project.environment() {
         lighting.sky = Some(scene_sky(sky));
     }
@@ -787,6 +822,7 @@ fn authored_lighting_matching(
                 lighting.key_direction = direction;
                 lighting.key_color = [color[0] * intensity, color[1] * intensity, color[2] * intensity];
                 lighting.key_is_default = false;
+                slots.key = Some(id);
                 key_set = true;
                 any_authored = true;
             }
@@ -801,6 +837,7 @@ fn authored_lighting_matching(
                     });
                     lighting.point_ies.push(light.ies().map(scene_ies));
                     lighting.point_ies_frames.push(light.ies().map(|_| world.rotation()));
+                    slots.points.push(Some(id));
                 }
                 any_authored = true;
             }
@@ -821,6 +858,7 @@ fn authored_lighting_matching(
                         portal: None,
                     });
                     lighting.area_ies.push(light.ies().map(scene_ies));
+                    slots.areas.push(Some(id));
                 }
                 // A viewport shades from points, so a window lights it from the middle of its face:
                 // an approximation of the softness and never of the power, which keeps a room the
@@ -836,12 +874,13 @@ fn authored_lighting_matching(
                     // carries no photometric profile.
                     lighting.point_ies.push(None);
                     lighting.point_ies_frames.push(None);
+                    slots.points.push(None);
                 }
                 any_authored = true;
             }
         }
     }
-    (any_authored || has_sky).then_some(lighting)
+    (any_authored || has_sky).then_some((lighting, slots))
 }
 
 /// The document's sky record as the renderer-facing analytic sky (Y32).
@@ -2007,8 +2046,9 @@ pub fn filter_frame(project: &Project, frame: &mut SceneFrame, selection: &Frame
     frame.product_envelopes.retain(|envelope| selection.shows(project, envelope.id));
     // A lamp outside `--only` or under `--hide` is no light the picture can see: rebuild the
     // lighting from the same selection so a hidden window really stops lighting the render.
-    frame.lighting =
-        authored_lighting_matching(project, &[], &ViewFlags::default(), Some(selection)).unwrap_or_default();
+    frame.lighting = authored_lighting_and_slots(project, &[], &ViewFlags::default(), Some(selection))
+        .map(|(lighting, _)| lighting)
+        .unwrap_or_default();
     attach_portals(frame);
 }
 

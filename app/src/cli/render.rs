@@ -328,13 +328,20 @@ fn render_one(
     // takes, which is exactly the case the replace rule is for (Y6).
     let snapshots = Snapshots::new();
     let stop = AtomicBool::new(false);
+    let light_ids = crate::scene_build::authored_lighting_slots(
+        prepared.session.project(),
+        &ViewFlags::default(),
+        Some(&prepared.selection),
+    )
+    .map(|(_, slots)| slots.to_final())
+    .unwrap_or_default();
     let progress_lines = std::thread::scope(|scope| {
         scope.spawn(|| watch(&progress, &stop));
         let result = run(
             tracer,
             device,
             queue,
-            Input { frame: &prepared.evaluated.frame, camera, revision: prepared.revision },
+            Input { frame: &prepared.evaluated.frame, camera, revision: prepared.revision, light_ids: &light_ids },
             &settings,
             &progress,
             &snapshots,
@@ -1416,7 +1423,12 @@ mod tests {
             &mut tracer,
             &device,
             &queue,
-            Input { frame: &evaluated.frame, camera, revision: session.project().revision().get() },
+            Input {
+                frame: &evaluated.frame,
+                camera,
+                revision: session.project().revision().get(),
+                light_ids: &r#final::LightIds::default(),
+            },
             &settings,
             &progress,
             &snapshots,
@@ -1858,8 +1870,9 @@ mod tests {
                         photon_map: false,
                         photon_count: r#final::DEFAULT_PHOTON_COUNT,
                         photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
-
                         environment_map: None,
+                        light_mix: false,
+                        light_ids: &r#final::LightIds::default(),
                     },
                 )
                 .expect("the scene renders")
@@ -2008,8 +2021,9 @@ mod tests {
                         photon_map: false,
                         photon_count: r#final::DEFAULT_PHOTON_COUNT,
                         photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
-
                         environment_map: None,
+                        light_mix: false,
+                        light_ids: &r#final::LightIds::default(),
                     },
                 )
                 .expect("the scene renders")
@@ -2099,8 +2113,9 @@ mod tests {
                         photon_map: false,
                         photon_count: r#final::DEFAULT_PHOTON_COUNT,
                         photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
-
                         environment_map: None,
+                        light_mix: false,
+                        light_ids: &r#final::LightIds::default(),
                     },
                 )
                 .expect("the split run renders");

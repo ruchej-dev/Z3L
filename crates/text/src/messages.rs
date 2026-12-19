@@ -1239,6 +1239,21 @@ messages! {
     RenderLightSun = ["Sun", "Солнце"],
     RenderLightPoint = ["Point", "Точка"],
     RenderLightArea = ["Area", "Площадь"],
+    RenderLightMix = ["Light mix", "Смесь света"],
+    RenderLightMixHint = [
+        "The next render keeps each scene light separately, so the switches, strength and colour below recompose the kept picture without tracing again; the scene's lights are unchanged",
+        "Следующий рендер сохраняет каждый источник отдельно: переключатели, сила и цвет ниже заново собирают готовое изображение без расчёта; источники сцены не меняются"
+    ],
+    RenderLightMixActive = [
+        "Editing the kept picture's light mix; the scene's lights are unchanged",
+        "Правка смеси света готового изображения; источники сцены не меняются"
+    ],
+    RenderLightMixRowHint = ["Switch this light in the kept mix", "Включить или выключить источник в смеси"],
+    RenderLightMixStrengthHint = [
+        "Strength of this light in the kept mix (%)",
+        "Сила этого источника в смеси (%)"
+    ],
+    RenderLightMixColourHint = ["Colour of this light in the kept mix", "Цвет этого источника в смеси"],
     RenderAtmosphere = ["Atmosphere", "Атмосфера"],
     RenderAtmosphereNone = ["None", "Нет"],
     RenderAtmosphereSoft = ["Soft studio", "Мягкая студия"],

@@ -54,6 +54,11 @@ const MAX_BOUNCE_LIMIT: u32 = 2048u;
 const DIMENSIONS: u32 = 8u;
 // The energy table's resolution, which is `bsdf::ENERGY_STEPS`.
 const ENERGY_STEPS: u32 = 16u;
+// The static tables buffer (Y27): the energy table's words first, then the Sobol directions.
+const ENERGY_BASE: u32 = 0u;
+const SOBOL_BASE: u32 = 288u;
+// The most light-mix channels one sample carries: the world plus eight scene lights (Y27).
+const MIX_CHANNELS: u32 = 9u;
 // The smallest roughness the lobes are evaluated at, which is `bsdf::MIN_ROUGHNESS`.
 const MIN_ROUGHNESS: f32 = 1.0e-3;
 // The light index that means "no point light", which the alias table never produces.
@@ -241,16 +246,21 @@ struct Uniform {
     area_ies: vec4<u32>,
     // xyzw local-to-world unit quaternion of each point light (IES frame).
     point_ies_frame: array<vec4<f32>, 8>,
+    // Light mix (Y27): x channel count (zero when off), y the key light's channel (zero folds
+    // it into the world channel), z and w unused.
+    mix: vec4<u32>,
+    // The channel of each compacted point light, zero for a light folded into the world.
+    point_mix: array<vec4<u32>, 2>,
+    // The channel of each compacted rectangular light, zero for a light folded into the world.
+    area_mix: vec4<u32>,
 };
 
 @group(0) @binding(0) var<uniform> camera: Uniform;
 @group(0) @binding(1) var<storage, read> faces: array<Face>;
 @group(0) @binding(2) var<storage, read> nodes: array<Node>;
-// Sobol's direction numbers, four dimensions of thirty-two words, from `sampler::direction_numbers`.
-@group(0) @binding(3) var<storage, read> sobol: array<u32>;
-// The single-scattering directional albedo table, row-major by roughness, then one average per row,
-// from `bsdf::EnergyTable`.
-@group(0) @binding(4) var<storage, read> energy: array<f32>;
+// The static tables (Y27): the single-scattering albedo table's words first, then Sobol's
+// direction numbers, four dimensions of thirty-two words.
+@group(0) @binding(3) var<storage, read> tables: array<u32>;
 // The board a face is cut from: its picture, packed one texel per word, and the table that finds it.
 // A storage buffer and not a sampled texture, for the reason the Sobol directions are: the shader
 // wraps and filters the coordinate itself, so the viewport and the tracer read one picture with the
@@ -266,6 +276,9 @@ struct Uniform {
 @group(0) @binding(7) var<storage, read> emitters: array<vec4<u32>>;
 // One strip's pixels: their sums, their second moment and their guide, in one buffer.
 @group(1) @binding(0) var<storage, read_write> pixels: array<Pixel>;
+// Light mix (Y27): per pixel, `camera.mix.x` consecutive vec4 sums — the world channel first,
+// then each named scene light's channel in frame order.
+@group(1) @binding(1) var<storage, read_write> light_mix: array<vec4<f32>>;
 
 struct Ray {
     origin: vec3<f32>,
@@ -372,7 +385,7 @@ fn scramble(x: u32, seed: u32) -> u32 {
 }
 
 fn direction(dimension: u32, bit: u32) -> u32 {
-    return sobol[(dimension % DIMENSIONS) * 32u + bit];
+    return tables[SOBOL_BASE + (dimension % DIMENSIONS) * 32u + bit];
 }
 
 // The direction-number word of one dimension at one index, read along the index's Gray code.
@@ -1179,9 +1192,13 @@ fn steps_of(value: f32) -> Steps {
     return result;
 }
 
+fn energy_at(index: u32) -> f32 {
+    return bitcast<f32>(tables[ENERGY_BASE + min(index, 287u)]);
+}
+
 fn energy_cell(row: u32, column: u32) -> f32 {
     let index = min(row, ENERGY_STEPS - 1u) * ENERGY_STEPS + min(column, ENERGY_STEPS - 1u);
-    return max(energy[index], 0.0);
+    return max(energy_at(index), 0.0);
 }
 
 fn energy_directional(cos: f32, roughness: f32) -> f32 {
@@ -1195,8 +1212,8 @@ fn energy_directional(cos: f32, roughness: f32) -> f32 {
 fn energy_average(roughness: f32) -> f32 {
     let rows = steps_of(roughness);
     let base = ENERGY_STEPS * ENERGY_STEPS;
-    let near = max(energy[min(base + rows.low, base + ENERGY_STEPS - 1u)], 0.0);
-    let far = max(energy[min(base + rows.high, base + ENERGY_STEPS - 1u)], 0.0);
+    let near = max(energy_at(min(base + rows.low, base + ENERGY_STEPS - 1u)), 0.0);
+    let far = max(energy_at(min(base + rows.high, base + ENERGY_STEPS - 1u)), 0.0);
     return clamp(mix(near, far, rows.between), 0.0, 1.0);
 }
 
@@ -2369,6 +2386,25 @@ fn emitter_light(
     return value * local.z * emitted * (mis / pdf);
 }
 
+// The five parts of one vertex's direct light (Y27), kept apart so the light-mix path can tag
+// each contribution by the scene light that sent it. Together they add in the same order the
+// single sum had before: `((((0 + key) + point) + area) + emitter) + environment`.
+struct DirectLight {
+    key: vec3<f32>,
+    point: vec3<f32>,
+    area: vec3<f32>,
+    emitter: vec3<f32>,
+    environment: vec3<f32>,
+};
+
+// Adds one contribution to a light-mix channel when the mix is on (Y27); `channel` zero is the
+// world channel, and a channel past the fixed array is ignored rather than out of bounds.
+fn mix_add(mix: ptr<function, array<vec3<f32>, MIX_CHANNELS>>, channel: u32, value: vec3<f32>) {
+    if (channel < MIX_CHANNELS) {
+        (*mix)[channel] = (*mix)[channel] + value;
+    }
+}
+
 // The direct light one vertex receives from the key light, one point light drawn by emitted power,
 // one rectangle drawn by emitted power and sampled by solid angle, and one emitting face drawn by
 // emitted power.
@@ -2386,8 +2422,8 @@ fn direct_light(
     env_pick: vec2<f32>,
     env_uv: vec2<f32>,
     inside: bool,
-) -> vec3<f32> {
-    var radiance = vec3<f32>(0.0);
+) -> DirectLight {
+    var key_term = vec3<f32>(0.0);
     // The sun: a delta emitter, traced at every vertex, with no share to divide by.
     if (camera.key.w > 0.5) {
         let local = to_local(frame, camera.key_direction.xyz);
@@ -2395,10 +2431,11 @@ fn direct_light(
             let value = bsdf_eval(material, wo, local, inside);
             let origin = position + frame.normal * SURFACE_BIAS;
             if (!occluded(origin, camera.key_direction.xyz, 1.0e7)) {
-                radiance = radiance + value * local.z * camera.key.xyz;
+                key_term = value * local.z * camera.key.xyz;
             }
         }
     }
+    var point_term = vec3<f32>(0.0);
     // One point light, drawn by emitted power. Every way out of this block is a *continue*, not a
     // return: the rectangles below are a second strategy and must run whatever the draw landed on.
     let picked = pick_point_light(u);
@@ -2422,13 +2459,17 @@ fn direct_light(
                     / (4.0 * PI * distance_squared);
                 let ies = point_ies_weight(picked, -direction);
                 let mis = balance(1.0 / share, 0.0);
-                radiance = radiance + value * local.z * camera.point_colour[picked].rgb * irradiance * ies * (mis / share);
+                point_term = value * local.z * camera.point_colour[picked].rgb * irradiance * ies * (mis / share);
             }
         }
     }
-    return radiance + area_light(material, frame, wo, position, pick, across_down, portal_uv, inside)
-        + emitter_light(material, frame, wo, position, emitter_pick, emitter_corners, inside)
-        + environment_light(material, frame, wo, position, env_pick, env_uv, inside);
+    return DirectLight(
+        key_term,
+        point_term,
+        area_light(material, frame, wo, position, pick, across_down, portal_uv, inside),
+        emitter_light(material, frame, wo, position, emitter_pick, emitter_corners, inside),
+        environment_light(material, frame, wo, position, env_pick, env_uv, inside),
+    );
 }
 
 // The light one rectangular emitter gives a vertex: a point on its face, the shadow ray to it, and
@@ -2976,6 +3017,20 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     var direct_sum = vec3<f32>(0.0);
     var indirect_sum = vec3<f32>(0.0);
     var indirect_path = false;
+    // The light mix (Y27): one sum per channel, channel zero the world; never read when
+    // `camera.mix.x` is zero, which is the byte-for-byte path of before.
+    let mix_count = min(camera.mix.x, MIX_CHANNELS);
+    var mix_sums = array<vec3<f32>, MIX_CHANNELS>(
+        vec3<f32>(0.0),
+        vec3<f32>(0.0),
+        vec3<f32>(0.0),
+        vec3<f32>(0.0),
+        vec3<f32>(0.0),
+        vec3<f32>(0.0),
+        vec3<f32>(0.0),
+        vec3<f32>(0.0),
+        vec3<f32>(0.0),
+    );
     // The medium the ray travels in, as its extinction per millimetre: air outside a pane, the
     // material's own tint inside it.
     var extinction = vec3<f32>(0.0);
@@ -3009,6 +3064,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             let term = throughput * camera.area_radiance[index].rgb * LIGHT_EXPOSURE * ies * weight;
             radiance = radiance + term;
             if (indirect_path) { indirect_sum = indirect_sum + term; } else { direct_sum = direct_sum + term; }
+            if (mix_count > 0u) {
+                mix_add(&mix_sums, camera.area_mix[index], term);
+            }
             break;
         }
         if (hit.t <= 0.0) {
@@ -3026,6 +3084,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             let term = throughput * environment_radiance(ray.direction) * env_weight;
             radiance = radiance + term;
             if (indirect_path) { indirect_sum = indirect_sum + term; } else { direct_sum = direct_sum + term; }
+            if (mix_count > 0u) {
+                mix_add(&mix_sums, 0u, term);
+            }
             break;
         }
         // Beer and Lambert: the beam lost this much on the way to the surface it just met.
@@ -3039,12 +3100,18 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             let term = throughput * emitted_radiance(face, position, -ray.direction, FAR_AWAY);
             radiance = radiance + term;
             if (indirect_path) { indirect_sum = indirect_sum + term; } else { direct_sum = direct_sum + term; }
+            if (mix_count > 0u) {
+                mix_add(&mix_sums, 0u, term);
+            }
         } else {
             let emission = emitted_radiance(face, position, -ray.direction, hit.t);
             let light_pdf = emitter_pdf(face, position, ray.origin);
             let term = throughput * emission * balance(previous_pdf, light_pdf);
             radiance = radiance + term;
             if (indirect_path) { indirect_sum = indirect_sum + term; } else { direct_sum = direct_sum + term; }
+            if (mix_count > 0u) {
+                mix_add(&mix_sums, 0u, term);
+            }
         }
         let shading = shading_normal(face, position, hit.normal, material);
         let frame = frame_of(shading);
@@ -3076,7 +3143,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             env_pick = sample_pair(0u, sample, env_seed);
             env_uv = sample_pair(1u, sample, env_seed);
         }
-        let direct = throughput * direct_light(
+        let direct_light_parts = direct_light(
             material,
             frame,
             wo,
@@ -3091,8 +3158,32 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             env_uv,
             inside,
         );
+        let direct_unscaled = ((((vec3<f32>(0.0) + direct_light_parts.key) + direct_light_parts.point)
+            + direct_light_parts.area) + direct_light_parts.emitter) + direct_light_parts.environment;
+        let direct = throughput * direct_unscaled;
         radiance = radiance + direct;
         if (indirect_path) { indirect_sum = indirect_sum + direct; } else { direct_sum = direct_sum + direct; }
+        if (mix_count > 0u) {
+            mix_add(&mix_sums, camera.mix.y, throughput * direct_light_parts.key);
+            let point_picked = pick_point_light(u);
+            if (point_picked != NO_LIGHT && point_picked < camera.counts.w) {
+                mix_add(
+                    &mix_sums,
+                    camera.point_mix[point_picked / 4u][point_picked % 4u],
+                    throughput * direct_light_parts.point,
+                );
+            } else {
+                mix_add(&mix_sums, 0u, throughput * direct_light_parts.point);
+            }
+            let area_picked = pick_area_light(area_pick);
+            if (area_picked != NO_LIGHT && area_picked < min(camera.area_count.x, MAX_AREA_LIGHTS)) {
+                mix_add(&mix_sums, camera.area_mix[area_picked % 4u], throughput * direct_light_parts.area);
+            } else {
+                mix_add(&mix_sums, 0u, throughput * direct_light_parts.area);
+            }
+            mix_add(&mix_sums, 0u, throughput * direct_light_parts.emitter);
+            mix_add(&mix_sums, 0u, throughput * direct_light_parts.environment);
+        }
         // The photon map carries the diffuse indirect light: direct NEE stays as it was, then the
         // gather of the frozen photon grid replaces the diffuse continuation and ends the path, so
         // glossy metal and glass still scatter and see the photon-mapped diffuse surfaces (Y26).
@@ -3101,6 +3192,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             let term = throughput * diffuse_radiance_factor(material, wo.z) * gather;
             radiance = radiance + term;
             indirect_sum = indirect_sum + term;
+            if (mix_count > 0u) {
+                mix_add(&mix_sums, 0u, term);
+            }
             break;
         }
         last_normal = frame.normal;
@@ -3148,4 +3242,13 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     pixels[pixel].indirect = pixels[pixel].indirect + vec4<f32>(indirect_radiance, 1.0);
     pixels[pixel].indirect_squares =
         pixels[pixel].indirect_squares + vec4<f32>(indirect_radiance * indirect_radiance, 0.0);
+    // The per-light sums of this sample (Y27). Each channel is bounded by the same ceiling the
+    // combined sample is clamped to, and a mix-off run stores nothing here.
+    if (mix_count > 0u) {
+        let base = pixel * mix_count;
+        for (var channel = 0u; channel < mix_count; channel = channel + 1u) {
+            let value = clamp(mix_sums[channel], vec3<f32>(0.0), vec3<f32>(sample_ceiling));
+            light_mix[base + channel] = light_mix[base + channel] + vec4<f32>(value, 0.0);
+        }
+    }
 }

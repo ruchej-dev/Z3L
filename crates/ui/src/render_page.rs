@@ -139,6 +139,9 @@ pub const MAX_VIGNETTE_PERCENT: f32 = 100.0;
 pub const MAX_ABERRATION_PERCENT: f32 = 100.0;
 /// The longest render time budget the Frame card offers, in seconds (Y21); zero is no limit.
 pub const MAX_TIME_BUDGET_SECONDS: u32 = 3600;
+/// The strongest one light may be scaled in a kept light mix, in percent (Y27): 400 % is a lamp
+/// boosted four times, past which a picture blows out and a re-render is the honest tool.
+pub const MAX_MIX_STRENGTH_PERCENT: f32 = 400.0;
 
 /// The longest side a window-following draft takes, so a very large display still renders in seconds
 /// and the picture is shown one pixel per pixel rather than stretched (`fitted` never enlarges it).
@@ -478,6 +481,9 @@ pub struct Settings {
     pub vignette: f32,
     /// Chromatic aberration, in percent.
     pub aberration: f32,
+    /// Whether the next run keeps one radiance channel per scene light (Y27), off by default;
+    /// the kept picture's Scene lights rows then switch and scale a light without tracing again.
+    pub light_mix: bool,
     /// The scene environment draft the Render place edits (Y32).
     pub environment: EnvironmentEdit,
     /// Why the last environment edit was refused, if one was.
@@ -512,6 +518,7 @@ impl Settings {
             saturation: 100.0,
             vignette: 0.0,
             aberration: 0.0,
+            light_mix: false,
             environment: EnvironmentEdit::from_environment(&model::Environment::None),
             environment_error: None,
         }
@@ -728,6 +735,20 @@ pub struct LightOption {
     pub on: bool,
     /// Whether an ancestor hides it, so its own switch cannot turn it on.
     pub blocked: bool,
+    /// The light's row in the kept light mix, when the place holds a mixed picture for it (Y27):
+    /// the row then switches and scales the kept picture instead of the scene's visibility.
+    pub mix: Option<MixOption>,
+}
+
+/// One light's kept-mix controls in the Scene lights card (Y27).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MixOption {
+    /// Whether the light contributes to the kept mix.
+    pub on: bool,
+    /// Its strength in percent of the light as traced, `0..=MAX_MIX_STRENGTH_PERCENT`.
+    pub strength: f32,
+    /// Its linear RGB colour in the kept mix.
+    pub colour: [f32; 3],
 }
 
 /// How the finished picture is shown: its zoom and its pan inside the picture's room.
@@ -917,6 +938,27 @@ pub enum Action {
         id: model::Id,
         /// Whether it should contribute to the frame.
         on: bool,
+    },
+    /// Switch one light on or off in the kept light mix, without touching the scene (Y27).
+    SetMixLight {
+        /// The light node to switch.
+        id: model::Id,
+        /// Whether it contributes to the kept picture.
+        on: bool,
+    },
+    /// Set one light's strength in the kept light mix, in percent (Y27).
+    SetMixStrength {
+        /// The light node to scale.
+        id: model::Id,
+        /// The strength in percent of the light as traced.
+        percent: f32,
+    },
+    /// Set one light's colour in the kept light mix, in linear RGB (Y27).
+    SetMixColour {
+        /// The light node to tint.
+        id: model::Id,
+        /// The chosen linear RGB colour.
+        colour: [f32; 3],
     },
     /// Reset the picture's width and height to the chosen camera's own frame.
     UseCameraSize(model::CameraSize),
@@ -1879,25 +1921,77 @@ fn scene_lights_card(
         );
     }
     ui.add_space(theme::STEP);
+    ui.checkbox(&mut settings.light_mix, Message::RenderLightMix.text(lang))
+        .on_hover_text(Message::RenderLightMixHint.text(lang));
+    if lights.iter().any(|light| light.mix.is_some()) {
+        ui.add(
+            egui::Label::new(
+                RichText::new(Message::RenderLightMixActive.text(lang)).small().color(theme::text_dim(ui)),
+            )
+            .wrap_mode(egui::TextWrapMode::Wrap),
+        );
+    }
+    ui.add_space(theme::STEP);
     if lights.is_empty() {
         ui.label(RichText::new(Message::RenderSceneLightsEmpty.text(lang)).small().color(theme::text_dim(ui)));
     } else {
         for light in lights {
-            ui.horizontal(|ui| {
-                let mut on = light.on;
-                let text = short_label(&light.name, 30);
-                let response = ui
-                    .add_enabled(!light.blocked, egui::Checkbox::new(&mut on, text))
-                    .on_hover_text(format!("{} · {}", light.name, light_kind_label(light.kind, lang)));
-                let response = if light.blocked {
-                    response.on_disabled_hover_text(Message::RenderLightParentHidden.text(lang))
-                } else {
-                    response
-                };
-                if response.changed() {
-                    *action = Some(Action::SetLight { id: light.id, on });
-                }
-            });
+            if let Some(mix) = &light.mix {
+                let mut on = mix.on;
+                let mut strength = mix.strength;
+                let mut colour = mix.colour;
+                let text = short_label(&light.name, 22);
+                let hint = format!(
+                    "{} · {}\n{}",
+                    light.name,
+                    light_kind_label(light.kind, lang),
+                    Message::RenderLightMixRowHint.text(lang)
+                );
+                ui.horizontal(|ui| {
+                    let response = ui.add(egui::Checkbox::new(&mut on, text)).on_hover_text(hint);
+                    if response.changed() {
+                        *action = Some(Action::SetMixLight { id: light.id, on });
+                    }
+                });
+                ui.indent(("render.light.mix", light.id.get()), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        let outcome = Scrub::new(&mut strength)
+                            .decimals(0)
+                            .speed(1.0)
+                            .range(0.0..=MAX_MIX_STRENGTH_PERCENT)
+                            .policy(CommitPolicy::Live)
+                            .unit("%")
+                            .show(ui);
+                        let _ = outcome.response.on_hover_text(Message::RenderLightMixStrengthHint.text(lang));
+                        if outcome.commit {
+                            *action = Some(Action::SetMixStrength { id: light.id, percent: strength });
+                        }
+                        let well = ui
+                            .color_edit_button_rgb(&mut colour)
+                            .on_hover_text(Message::RenderLightMixColourHint.text(lang));
+                        if well.changed() {
+                            *action = Some(Action::SetMixColour { id: light.id, colour });
+                        }
+                    });
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    let mut on = light.on;
+                    let text = short_label(&light.name, 22);
+                    let response = ui
+                        .add_enabled(!light.blocked, egui::Checkbox::new(&mut on, text))
+                        .on_hover_text(format!("{} · {}", light.name, light_kind_label(light.kind, lang)));
+                    let response = if light.blocked {
+                        response.on_disabled_hover_text(Message::RenderLightParentHidden.text(lang))
+                    } else {
+                        response
+                    };
+                    if response.changed() {
+                        *action = Some(Action::SetLight { id: light.id, on });
+                    }
+                });
+            }
         }
     }
 }
@@ -2614,12 +2708,17 @@ mod tests {
         // The render place shows the scene's own lamps with one switch each; the built-in global
         // light is off at start, and its switch turns the atmosphere and studio rows back on.
         let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
-        page.screen = egui::vec2(1400.0, 1500.0);
+        page.screen = egui::vec2(1400.0, 1600.0);
         let sun = model::Id::new(6909).expect("a light id");
         let lamp = model::Id::new(6911).expect("a light id");
         page.lights = vec![
             LightOption {
-                id: sun, name: "Солнце".to_owned(), kind: model::LightKind::Sun, on: true, blocked: false
+                id: sun,
+                name: "Солнце".to_owned(),
+                kind: model::LightKind::Sun,
+                on: true,
+                blocked: false,
+                mix: None,
             },
             LightOption {
                 id: lamp,
@@ -2627,6 +2726,7 @@ mod tests {
                 kind: model::LightKind::Point,
                 on: false,
                 blocked: false,
+                mix: None,
             },
         ];
         assert!(!page.settings.global_light, "global light starts off");
@@ -2650,6 +2750,144 @@ mod tests {
         page.lights[1].blocked = true;
         page.lights[1].on = false;
         assert_eq!(page.click("Потолочный свет"), None, "a blocked light row is disabled");
+    }
+
+    #[test]
+    fn the_light_mix_switch_and_the_scene_light_rows_edit_the_kept_mix() {
+        // Y27: the Light mix tick is the next render's opt-in; once a mixed picture is kept, a
+        // light row's switch and its strength edit the kept mix instead of session visibility.
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        page.screen = egui::vec2(1400.0, 1800.0);
+        let sun = model::Id::new(6909).expect("a light id");
+        let lamp = model::Id::new(6911).expect("a light id");
+        page.lights = vec![
+            LightOption {
+                id: sun,
+                name: "Солнце".to_owned(),
+                kind: model::LightKind::Sun,
+                on: true,
+                blocked: false,
+                mix: None,
+            },
+            LightOption {
+                id: lamp,
+                name: "Лампа".to_owned(),
+                kind: model::LightKind::Point,
+                on: true,
+                blocked: false,
+                mix: Some(MixOption { on: true, strength: 100.0, colour: [1.0, 0.9, 0.8] }),
+            },
+        ];
+        assert!(!page.settings.light_mix, "the light mix starts off");
+        assert_eq!(
+            page.click(Message::RenderLightMix.text(text::Lang::En)),
+            None,
+            "the Light mix tick changes the next run's setting, not a document fact"
+        );
+        assert!(page.settings.light_mix, "the tick bends the render setting");
+        let (_, output) = page.frame(Vec::new());
+        assert!(
+            text_center_where(&output, |text| text == Message::RenderLightMixActive.text(text::Lang::En)).is_some(),
+            "the card says the rows edit the kept mix, not the scene's lights"
+        );
+        assert_eq!(page.click("Солнце"), Some(Action::SetLight { id: sun, on: false }));
+        assert_eq!(page.click("Лампа"), Some(Action::SetMixLight { id: lamp, on: false }));
+
+        // The strength field sits under the mixed light's name, shows 100 %, and a typed 40 asks
+        // the shell for a strength of 40 percent of the light as traced.
+        let (_, output) = page.frame(Vec::new());
+        let lamp_at = text_center_where(&output, |text| text == "Лампа").expect("the mix light row");
+        let field = text_center_near(&output, "100", lamp_at.y).expect("the strength field");
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let enter = || egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = page.frame(vec![egui::Event::PointerMoved(field)]);
+        let _ = page.frame(vec![press(field, true)]);
+        let _ = page.frame(vec![press(field, false)]);
+        let _ = page.frame(vec![egui::Event::Text("40".to_owned())]);
+        let action = page.frame(vec![enter()]).0;
+        assert_eq!(action, Some(Action::SetMixStrength { id: lamp, percent: 40.0 }));
+        // The page never mutates a panel or a light: the action names only the shell edit.
+        assert!(matches!(action, Some(Action::SetMixStrength { .. })));
+    }
+
+    #[test]
+    fn the_mix_rows_keep_inside_the_narrowest_rail_in_both_languages() {
+        // Y27: a mixed light row adds the strength field and the colour well under its name; the
+        // longest real name and the widest value still stay inside the 640-point window's rail.
+        for screen in [egui::vec2(900.0, 640.0), egui::vec2(640.0, 480.0)] {
+            for lang in [crate::Lang::En, crate::Lang::Ru] {
+                let ctx = egui::Context::default();
+                crate::set_language(&ctx, lang);
+                let mut settings = Settings::draft();
+                settings.light_mix = true;
+                let mut view = PictureView::default();
+                let stage = Stage::Done(run(512, 512));
+                let lamp = model::Id::new(6911).expect("a light id");
+                let lights = [LightOption {
+                    id: lamp,
+                    name: "Очень длинное имя потолочного светильника над обеденным столом".to_owned(),
+                    kind: model::LightKind::Point,
+                    on: true,
+                    blocked: false,
+                    mix: Some(MixOption { on: true, strength: MAX_MIX_STRENGTH_PERCENT, colour: [1.0, 0.5, 0.2] }),
+                }];
+                let cameras = [CameraOption { choice: CameraChoice::View, name: "Вид".to_owned() }];
+                let area = egui::Rect::from_min_size(egui::Pos2::ZERO, screen);
+                let input = egui::RawInput { screen_rect: Some(area), ..Default::default() };
+                let mut output = ctx.run_ui(input, |ui| {
+                    show(
+                        ui,
+                        Page {
+                            scene: "Кухня.z3l",
+                            cameras: &cameras,
+                            lights: &lights,
+                            camera_selected: CameraChoice::View,
+                            camera_size: None,
+                            camera_free: false,
+                            environment: &model::Environment::None,
+                            settings: &mut settings,
+                            bounds: bounds(),
+                            stage: &stage,
+                            picture: None,
+                            has_image: false,
+                            saved: None,
+                            mode: PictureMode::View,
+                            view: &mut view,
+                            draft: false,
+                        },
+                    );
+                });
+                output.textures_delta.clear();
+                let mut right = f32::MIN;
+                fn walk(shape: &egui::Shape, right: &mut f32) {
+                    match shape {
+                        egui::Shape::Text(text) => *right = right.max(text.pos.x + text.galley.size().x),
+                        egui::Shape::Rect(rect) => *right = right.max(rect.rect.right()),
+                        egui::Shape::Vec(shapes) => {
+                            for shape in shapes {
+                                walk(shape, right);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                for clipped in &output.shapes {
+                    walk(&clipped.shape, &mut right);
+                }
+                assert!(right <= screen.x + 0.5, "mix row painted to {right} past {} in {lang:?}", screen.x);
+            }
+        }
     }
 
     #[test]
