@@ -16,7 +16,7 @@
 //! Changes when: a scene gains a piece of derived state (a cache, a frame, a renderer target) or a
 //! tool that acts on it; not when a panel or a card gains a field.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -477,21 +477,121 @@ struct PanelPlan<'a> {
 }
 
 /// One open scene and everything derived from it.
-/// The form edges of one picked drawable, kept from the frame the renderer uploaded.
+/// One form edge of a picked drawable with the normals of the faces that meet on it.
 ///
-/// The renderer draws these edges as one-pixel lines in the drawable's own ink; the shell repeats
-/// them as a screen-space outline, because a `LineList` cannot be widened (X161). The edges stay in
-/// the mesh's own space with the world transform the frame applied, so a drag preview and its
-/// outline agree, exactly as [`Document::selected_chains`] does for a path.
+/// The topology is stored in the mesh's own frame, where it stays true while the drawable moves;
+/// only which candidate is a silhouette depends on the camera. A boundary edge has one face and
+/// always reads as part of the contour; a fold has two and reads when one face looks at the viewer
+/// and the other looks away (X168).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct OutlineEdge {
+    /// The first endpoint of the edge in the mesh's own frame.
+    pub(crate) a: DVec3,
+    /// The second endpoint of the edge in the mesh's own frame.
+    pub(crate) b: DVec3,
+    /// The outward normal of the first triangle that uses the edge.
+    pub(crate) first: DVec3,
+    /// The outward normal of the second triangle, or `None` when the edge is a boundary.
+    pub(crate) second: Option<DVec3>,
+}
+
+/// A picked drawable's silhouette topology, kept from the frame the renderer uploaded.
+///
+/// The renderer leaves the form edges in the frame's own ink; the shell still paints the pick as a
+/// screen-space contour around the object, widened and cased because a `LineList` cannot be widened
+/// (X161, X168). The topology stays in the mesh's own space with the world transform the frame
+/// applied, so a drag preview and its outline agree, exactly as [`Document::selected_chains`] does
+/// for a path.
 pub(crate) struct SelectedEdges {
-    /// The mesh the edge indices name.
-    pub(crate) mesh: Arc<MeshData>,
-    /// Boundary and crease edges of `mesh`, two vertex indices per edge.
-    pub(crate) edges: Arc<[u32]>,
+    /// The mesh the topology was derived from, kept so a drag preview reuses it.
+    mesh: Arc<MeshData>,
+    /// The form-edge list the topology was derived from, paired with the mesh.
+    form_edges: Arc<[u32]>,
+    /// The boundary and crease edges whose two faces can meet at a silhouette.
+    pub(crate) edges: Arc<[OutlineEdge]>,
     /// The rigid local-to-world transform the frame gave the drawable.
     pub(crate) world_transform: DMat4,
-    /// The ink the frame gave the edges: selection cyan, or an armed boolean's base ink.
+    /// The ink the pick gave the outline: selection cyan, or an armed boolean's base ink.
     pub(crate) color: [f32; 4],
+}
+
+/// Builds the silhouette candidates of one mesh from its form edges.
+///
+/// Vertices are matched by position at one micrometre, the rule [`mesh::mesh_edges`] used when it
+/// derived the list, so a flat-shaded mesh that stores one vertex per face still pairs the faces of
+/// one fold. A malformed edge or degenerate triangle contributes nothing; a form edge with no
+/// traced face is dropped rather than trusted.
+fn outline_topology(mesh: &MeshData, form_edges: &[u32]) -> Vec<OutlineEdge> {
+    fn position(mesh: &MeshData, index: u32) -> Option<DVec3> {
+        let position = *mesh.positions.get(usize::try_from(index).ok()?)?;
+        let point = DVec3::new(f64::from(position[0]), f64::from(position[1]), f64::from(position[2]));
+        point.is_finite().then_some(point)
+    }
+    fn key(point: DVec3) -> Option<[i64; 3]> {
+        let mut key = [0i64; 3];
+        for (slot, value) in key.iter_mut().zip([point.x, point.y, point.z]) {
+            let scaled = value * 1000.0;
+            if !scaled.is_finite() || !(-9.0e18..=9.0e18).contains(&scaled) {
+                return None;
+            }
+            *slot = scaled.round() as i64;
+        }
+        Some(key)
+    }
+    let pair = |a: [i64; 3], b: [i64; 3]| if a <= b { (a, b) } else { (b, a) };
+
+    let mut lookup: HashMap<([i64; 3], [i64; 3]), usize> = HashMap::with_capacity(form_edges.len() / 2);
+    let mut candidates: Vec<(DVec3, DVec3, Option<DVec3>, Option<DVec3>)> = Vec::with_capacity(form_edges.len() / 2);
+    for edge in form_edges.as_chunks::<2>().0 {
+        let (Some(a), Some(b)) = (position(mesh, edge[0]), position(mesh, edge[1])) else {
+            continue;
+        };
+        let (Some(ka), Some(kb)) = (key(a), key(b)) else {
+            continue;
+        };
+        if ka == kb {
+            continue;
+        }
+        let edge_key = pair(ka, kb);
+        if lookup.contains_key(&edge_key) {
+            continue;
+        }
+        lookup.insert(edge_key, candidates.len());
+        candidates.push((a, b, None, None));
+    }
+    for triangle in mesh.indices.as_chunks::<3>().0 {
+        let (Some(a), Some(b), Some(c)) =
+            (position(mesh, triangle[0]), position(mesh, triangle[1]), position(mesh, triangle[2]))
+        else {
+            continue;
+        };
+        let Some(normal) = (b - a).cross(c - a).try_normalize() else {
+            continue;
+        };
+        for (from, to) in [(a, b), (b, c), (c, a)] {
+            let (Some(from_key), Some(to_key)) = (key(from), key(to)) else {
+                continue;
+            };
+            if from_key == to_key {
+                continue;
+            }
+            let Some(&index) = lookup.get(&pair(from_key, to_key)) else {
+                continue;
+            };
+            let Some(candidate) = candidates.get_mut(index) else {
+                continue;
+            };
+            if candidate.2.is_none() {
+                candidate.2 = Some(normal);
+            } else if candidate.3.is_none() {
+                candidate.3 = Some(normal);
+            }
+        }
+    }
+    candidates
+        .into_iter()
+        .filter_map(|(a, b, first, second)| Some(OutlineEdge { a, b, first: first?, second }))
+        .collect()
 }
 
 /// The lines of one picked product envelope, kept from the frame the renderer uploaded.
@@ -706,7 +806,7 @@ pub(crate) struct Document {
     /// The selected line chains of the frame last uploaded, already carrying any drag preview, so
     /// the screen-space outline follows a moved path without a frame of lag.
     selected_chains: Vec<Polyline>,
-    /// The picked drawables' form edges of the frame last uploaded, for the same reason.
+    /// The picked drawables' silhouette topology of the frame last uploaded, for the same reason.
     selected_edges: Vec<SelectedEdges>,
     /// The picked product envelopes of the frame last uploaded, for the screen-space outline.
     selected_envelopes: Vec<SelectedEnvelope>,
@@ -2519,7 +2619,7 @@ impl Document {
         &self.selected_chains
     }
 
-    /// The picked drawables' edges of the frame the last upload built, each with its ink.
+    /// The picked drawables' silhouette topology of the frame the last upload built, each with its ink.
     #[cfg(test)]
     pub(crate) fn highlighted_edges(&self) -> &[SelectedEdges] {
         &self.selected_edges
@@ -2694,7 +2794,7 @@ impl Document {
     }
 
     /// Installs the workspace's selection ink and outline width: the frame is re-uploaded so a
-    /// picked shape's edges and tint take the new ink at once (U196).
+    /// picked shape's silhouette and tint take the new ink at once (U196).
     pub(crate) fn set_selection(&mut self, selection: SelectionSettings) {
         self.selection = selection;
         if let Err(error) = self.upload_scene() {
@@ -3135,20 +3235,30 @@ impl Document {
             .cloned()
             .collect();
         // The drawables the picks marked carry the ink of their role in the frame, so the same
-        // marker names them and the edge list the renderer built its lines from — including the
-        // full triangulation while the diagnostic style is on.
-        self.selected_edges.clear();
+        // marker names them and the silhouette topology the shell projects. A preview re-upload
+        // keeps the topology of an unchanged mesh and only gives it the drag's new transform.
+        let previous_edges = std::mem::take(&mut self.selected_edges);
         for drawable in frame.drawables() {
-            let Some(color) = drawable.edge_color else {
+            let Some(color) = drawable.outline_color else {
                 continue;
             };
-            let list = if frame.all_edges { drawable.all_edges.as_ref() } else { drawable.edges.as_ref() };
-            let Some(edges) = list else {
+            let Some(form_edges) = drawable.edges.as_ref() else {
                 continue;
+            };
+            let (mesh, form_edges, edges) = match previous_edges
+                .iter()
+                .find(|old| Arc::ptr_eq(&old.mesh, &drawable.mesh) && Arc::ptr_eq(&old.form_edges, form_edges))
+            {
+                Some(old) => (Arc::clone(&old.mesh), Arc::clone(&old.form_edges), Arc::clone(&old.edges)),
+                None => {
+                    let edges: Arc<[OutlineEdge]> = outline_topology(&drawable.mesh, form_edges).into();
+                    (Arc::clone(&drawable.mesh), Arc::clone(form_edges), edges)
+                }
             };
             self.selected_edges.push(SelectedEdges {
-                mesh: Arc::clone(&drawable.mesh),
-                edges: Arc::clone(edges),
+                mesh,
+                form_edges,
+                edges,
                 world_transform: drawable.world_transform,
                 color,
             });
@@ -7163,10 +7273,11 @@ impl Document {
     /// Paints the picked line chains over the viewport image as a screen-space outline.
     ///
     /// The renderer draws a chain as a one-pixel `LineList`, which wgpu cannot widen, so a picked
-    /// chain is repeated here: a dark underlay first, then the bright stroke. The chains come from
-    /// the frame last uploaded, so a drag preview and its outline agree — and so the stroke takes
-    /// the ink the frame gave the chain, which is the base ink on an armed boolean's target and the
-    /// selection ink on every operand (X99).
+    /// chain is repeated here: a dark underlay first, then the bright stroke. The drawables' picks
+    /// add their silhouettes the same way, so a box shows its outer contour rather than every form
+    /// edge (X168). The shapes come from the frame last uploaded, so a drag preview and its outline
+    /// agree — and so the stroke takes the ink the frame gave the shape, which is the base ink on an
+    /// armed boolean's target and the selection ink on every operand (X99).
     fn paint_selection_outline(&self, ui: &mut egui::Ui, rect: egui::Rect) {
         if self.selected_chains.is_empty() && self.selected_edges.is_empty() && self.selected_envelopes.is_empty() {
             return;
@@ -8035,30 +8146,47 @@ fn project_polyline(
     outlines
 }
 
-/// Projects the picked drawables' form edges into viewport-space polylines, two points per edge.
+/// Projects the picked drawables' silhouettes into viewport-space segments, two points per
+/// edge.
 ///
-/// An edge with an endpoint behind the camera is dropped, the way [`selection_outline`] cuts a
-/// chain; an index the mesh does not hold or a non-finite point is skipped rather than trusted.
-/// The function reads only the mesh, the edge list and the transform the upload carried, so a test
-/// can call it without a GPU and the overlay lands where the renderer's own edge pass does.
+/// A fold is part of the silhouette when its two faces lie on opposite sides of the view: the
+/// viewer vector is taken from the edge to the eye in a perspective view and along the view axis in
+/// an orthographic one, so a box shows its outer contour and never its twelve form edges (X168).
+/// A boundary edge belongs to the contour. An edge with an endpoint behind the camera is dropped,
+/// the way [`selection_outline`] cuts a chain; a non-finite transform or point contributes nothing.
+/// The function reads only the stored topology and transform, so a test can call it without a GPU
+/// and a drag preview and its outline agree.
 fn selection_edges_outline(camera: Camera, viewport: egui::Rect, selected: &[SelectedEdges]) -> Vec<Vec<egui::Pos2>> {
+    let orthographic = matches!(camera.projection(), Projection::Orthographic { .. });
     let mut outlines = Vec::new();
     for picked in selected {
-        let world = |index: u32| -> Option<DVec3> {
-            let position = picked.mesh.positions.get(usize::try_from(index).ok()?)?;
-            let point = picked.world_transform.transform_point3(DVec3::new(
-                f64::from(position[0]),
-                f64::from(position[1]),
-                f64::from(position[2]),
-            ));
-            point.is_finite().then_some(point)
-        };
-        for edge in picked.edges.as_chunks::<2>().0 {
-            let (Some(a), Some(b)) = (world(edge[0]), world(edge[1])) else {
-                continue;
+        let inverse = picked.world_transform.inverse();
+        if !inverse.is_finite() {
+            continue;
+        }
+        let eye = inverse.transform_point3(camera.eye());
+        let forward = inverse.transform_vector3(camera.forward());
+        for edge in picked.edges.iter() {
+            let silhouette = match edge.second {
+                None => true,
+                Some(second) => {
+                    let (first_side, second_side) = if orthographic {
+                        (edge.first.dot(-forward), second.dot(-forward))
+                    } else {
+                        let midpoint = (edge.a + edge.b) * 0.5;
+                        let to_eye = eye - midpoint;
+                        (edge.first.dot(to_eye), second.dot(to_eye))
+                    };
+                    (first_side > 0.0) != (second_side > 0.0)
+                }
             };
+            if !silhouette {
+                continue;
+            }
+            let start = picked.world_transform.transform_point3(edge.a);
+            let end = picked.world_transform.transform_point3(edge.b);
             let (Some(start), Some(end)) =
-                (gizmo_math::screen_point(camera, viewport, a), gizmo_math::screen_point(camera, viewport, b))
+                (gizmo_math::screen_point(camera, viewport, start), gizmo_math::screen_point(camera, viewport, end))
             else {
                 continue;
             };
@@ -8822,46 +8950,121 @@ mod tests {
         assert_eq!(outlines[1].len(), 2);
     }
 
+    fn selected_outline(mesh: MeshData, form_edges: Vec<u32>, transform: DMat4) -> SelectedEdges {
+        let mesh = Arc::new(mesh);
+        let form_edges: Arc<[u32]> = form_edges.into();
+        let edges: Arc<[OutlineEdge]> = outline_topology(&mesh, &form_edges).into();
+        SelectedEdges { mesh, form_edges, edges, world_transform: transform, color: scene::SELECTION_LINE_COLOR }
+    }
+
     fn selected_square(transform: DMat4) -> SelectedEdges {
-        SelectedEdges {
-            mesh: Arc::new(MeshData {
+        selected_outline(
+            MeshData {
                 positions: vec![[-50.0, -50.0, 0.0], [50.0, -50.0, 0.0], [50.0, 50.0, 0.0], [-50.0, 50.0, 0.0]],
                 normals: vec![[0.0, 0.0, 1.0]; 4],
                 indices: vec![0, 1, 2, 0, 2, 3],
-            }),
-            edges: Arc::from(vec![0, 1, 1, 2, 2, 3, 3, 0]),
-            world_transform: transform,
-            color: scene::SELECTION_LINE_COLOR,
+            },
+            vec![0, 1, 1, 2, 2, 3, 3, 0],
+            transform,
+        )
+    }
+
+    fn cube_mesh() -> MeshData {
+        let side = 50.0;
+        MeshData {
+            positions: vec![
+                [-side, -side, -side],
+                [side, -side, -side],
+                [side, side, -side],
+                [-side, side, -side],
+                [-side, -side, side],
+                [side, -side, side],
+                [side, side, side],
+                [-side, side, side],
+            ],
+            normals: vec![[0.0, 0.0, 1.0]; 8],
+            indices: vec![
+                4, 5, 6, 4, 6, 7, // +Z
+                1, 0, 3, 1, 3, 2, // -Z
+                1, 2, 6, 1, 6, 5, // +X
+                0, 4, 7, 0, 7, 3, // -X
+                3, 7, 6, 3, 6, 2, // +Y
+                0, 1, 5, 0, 5, 4, // -Y
+            ],
         }
     }
 
     #[test]
-    fn selection_edges_project_every_form_edge_at_the_drawable_s_place() {
-        // X161: the screen-space outline of a picked panel is its own form edges projected where
-        // the uploaded frame put it, so it lands on the lines the renderer draws.
+    fn selection_edges_project_the_silhouette_at_the_drawable_s_place() {
+        // X168: a picked drawable is outlined by its silhouette, not by every form edge. A flat
+        // boundary square shows its four boundary edges wherever the uploaded frame put it.
         let camera = Camera::default();
         let viewport = outline_viewport();
         let still = selected_square(DMat4::IDENTITY);
         let outlines = selection_edges_outline(camera, viewport, std::slice::from_ref(&still));
-        assert_eq!(outlines.len(), 4, "a square has four form edges");
+        assert_eq!(outlines.len(), 4, "a square has four boundary edges");
         assert!(outlines.iter().all(|edge| edge.len() == 2 && edge.iter().all(|p| viewport.contains(*p))));
 
         let moved = selected_square(DMat4::from_translation(DVec3::new(0.0, 40.0, 0.0)));
         let moved_outlines = selection_edges_outline(camera, viewport, std::slice::from_ref(&moved));
         assert_ne!(moved_outlines, outlines, "the outline reads the drawable's world transform");
-
-        // An edge with an endpoint behind the camera is dropped, not drawn through the viewer; an
-        // edge that names a vertex the mesh does not hold is skipped, never a panic.
-        let behind = camera.eye() - camera.forward() * 100.0;
-        let mut hidden = selected_square(DMat4::IDENTITY);
-        hidden.mesh = Arc::new(MeshData {
-            positions: vec![[-50.0, -50.0, 0.0], [behind.x as f32, behind.y as f32, behind.z as f32]],
-            normals: vec![[0.0, 0.0, 1.0]; 2],
-            indices: vec![],
-        });
-        hidden.edges = Arc::from(vec![0, 1, 0, 99]);
-        assert!(selection_edges_outline(camera, viewport, &[hidden]).is_empty());
     }
+
+    #[test]
+    fn a_selected_box_outlines_its_silhouette_and_not_all_twelve_edges() {
+        let mesh = cube_mesh();
+        let form_edges = mesh::mesh_edges(&mesh);
+        assert_eq!(form_edges.len(), 24, "a cube has twelve form edges");
+        let picked = selected_outline(cube_mesh(), form_edges, DMat4::IDENTITY);
+        let viewport = outline_viewport();
+
+        let outlines = selection_edges_outline(Camera::default(), viewport, std::slice::from_ref(&picked));
+        assert_eq!(outlines.len(), 6, "a box seen at an angle has six contour edges, not twelve");
+        assert!(outlines.iter().all(|edge| edge.len() == 2 && edge.iter().all(|p| viewport.contains(*p))));
+
+        // Straight on, the outer face's four edges outline the box; an edge-on view of the sides
+        // must not add any of the edges behind the front face.
+        let camera = Camera::default().with_projection(Projection::Orthographic { height: 500.0 }).looked_from(
+            DVec3::new(0.0, 0.0, 1000.0),
+            DVec3::X,
+            DVec3::Y,
+            -DVec3::Z,
+        );
+        let outlines = selection_edges_outline(camera, viewport, std::slice::from_ref(&picked));
+        assert_eq!(outlines.len(), 4, "a box viewed along its axis has four silhouette edges");
+    }
+
+    #[test]
+    fn a_silhouette_edge_behind_the_camera_is_dropped_not_drawn_through_it() {
+        let camera = Camera::default();
+        let viewport = outline_viewport();
+        let behind = camera.eye() - camera.forward() * 100.0;
+        let mesh = MeshData {
+            positions: vec![
+                [-50.0, -50.0, 0.0],
+                [behind.x as f32, behind.y as f32, behind.z as f32],
+                [50.0, -50.0, 0.0],
+            ],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            indices: vec![0, 1, 2],
+        };
+        let picked = selected_outline(mesh, vec![0, 1, 1, 2, 2, 0, 0, 99], DMat4::IDENTITY);
+        let outlines = selection_edges_outline(camera, viewport, std::slice::from_ref(&picked));
+        assert_eq!(outlines.len(), 1, "an edge with an endpoint behind the camera is dropped");
+        assert_eq!(outlines[0].len(), 2);
+
+        // A hostile transform or an edge naming no vertex is skipped, never a panic.
+        let mut broken = selected_square(DMat4::IDENTITY);
+        broken.world_transform = DMat4::from_translation(DVec3::new(f64::INFINITY, 0.0, 0.0));
+        assert!(selection_edges_outline(camera, viewport, &[broken]).is_empty());
+        let empty = selected_outline(
+            MeshData { positions: vec![], normals: vec![], indices: vec![] },
+            vec![0, 1, 0, 99],
+            DMat4::IDENTITY,
+        );
+        assert!(selection_edges_outline(camera, viewport, &[empty]).is_empty());
+    }
+
     /// A drag that started somewhere else and then met a lock is refused at the commit, with the
     /// node named, so no dispatch path can move a locked node.
     #[test]

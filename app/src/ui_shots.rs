@@ -582,8 +582,8 @@ fn the_box_tool_gesture_is_painted_offscreen() {
     println!("the box tool is in {}", path.display());
 }
 
-/// Draws a picked panel in both theme variants: its form edges in the selection ink and the
-/// screen-space outline over the shaded board (X161).
+/// Draws a picked panel in both theme variants: its silhouette in the selection ink and the
+/// screen-space outline over the shaded board (X161, X168).
 ///
 /// The rectangles cannot answer whether a pick reads: the face tint alone was almost invisible on a
 /// board, so the picture is what says the edges now show.
@@ -621,7 +621,11 @@ fn a_picked_panel_is_painted_offscreen_in_both_themes() {
         let panel = model::Id::new(2).expect("the sample panel");
         app.tabs.active_mut().editor.select_nodes(vec![panel]);
         let jobs = settle(&mut app, &ctx, &render_state, screen);
-        assert_eq!(app.tabs.active().highlighted_edges().len(), 1, "the picked panel's edges are kept for the outline");
+        assert_eq!(
+            app.tabs.active().highlighted_edges().len(),
+            1,
+            "the picked panel's silhouette is kept for the outline"
+        );
         let pixels_per_point = ctx.pixels_per_point();
         let size = [
             (WINDOW.x * pixels_per_point).round().max(1.0) as u32,

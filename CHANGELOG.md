@@ -253,6 +253,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- A selected object is outlined by its silhouette — the outer contour seen from the current view — instead of every form edge lighting up in the selection colour, and the outline follows the camera as it turns (X168).
+
 - Procedural emboss now keeps the grain spacing of a real 1300 × 2800 mm EGGER decor scan on every board size: wood presets draw finer bands and lines with gentler warp, fibre pores are physical millimetres, preset relief depths are calibrated so ST22 is linear deep pores rather than coarse grooves, and the existing EGGER materials in the workshop library carry their matching board-sized emboss (U210, ADR 0341).
 - Procedural emboss now covers the whole board once instead of repeating a 240 mm tile: the Emboss card carries Board length and Board width (default 2800 × 1200 mm), the generator builds one non-periodic map at about 1 mm per texel with the long side capped at 2048, and wood figures stretch across the full board without a frequent repeat; an older workshop library (schema 11) must be upgraded to schema 12, and `--emboss-length-mm`/`--emboss-width-mm` replace `--emboss-scale-mm` (U209, ADR 0340).
 

@@ -849,13 +849,13 @@ pub struct Drawable {
     pub local_bounds: Option<Aabb>,
     /// How the viewport draws the faces: lit like a body, or as a source.
     pub faces: FaceShading,
-    /// The ink this drawable's edge pass is built in, or `None` for the frame's own edge ink.
+    /// The ink the shell draws this picked drawable's silhouette in, or `None` when it is not
+    /// picked.
     ///
-    /// A picked drawable takes the selection ink (and the armed boolean's target its base ink), so
-    /// its form lines read as picked even on a board whose face colour sits close to the tint
-    /// (X161). The shell repeats the same edges as a screen-space outline, because a line emerges
-    /// one pixel wide from the line pass.
-    pub edge_color: Option<[f32; 4]>,
+    /// The renderer leaves the form edges in the frame's own ink: a pick is marked by the outer
+    /// contour of the shape, never by painting every edge of it (X168). The shell derives that
+    /// silhouette from the mesh, the camera and this ink.
+    pub outline_color: Option<[f32; 4]>,
 }
 
 impl Drawable {
@@ -897,7 +897,7 @@ impl Drawable {
             decor_direction: None,
             local_bounds,
             faces: FaceShading::Lit,
-            edge_color: None,
+            outline_color: None,
         }
     }
 
@@ -1018,12 +1018,12 @@ impl Drawable {
         self
     }
 
-    /// Draws this drawable's edges in `color` instead of the frame's own edge ink.
+    /// Marks this drawable as picked, with `color` as the ink of its silhouette outline.
     ///
-    /// The colour is gamma-space, like the frame's ink it replaces; a frame whose picks are applied
-    /// by [`SceneFrame::apply_picks`] sets it to the selection ink or the boolean base ink.
-    pub fn with_edge_color(mut self, color: [f32; 4]) -> Self {
-        self.edge_color = Some(color);
+    /// The colour is gamma-space, like every ink in the frame; a frame whose picks are applied by
+    /// [`SceneFrame::apply_picks`] sets it to the selection ink or the boolean base ink.
+    pub fn with_outline_color(mut self, color: [f32; 4]) -> Self {
+        self.outline_color = Some(color);
         self
     }
 }
@@ -1610,8 +1610,9 @@ impl SceneFrame {
 
     /// Applies the picks to this frame in place, for the shell that already holds a working copy.
     ///
-    /// A picked body is tinted and its form edges take the selection ink; the base of an armed
-    /// boolean takes the base ink on both, whether or not it is still selected (X99, X161).
+    /// A picked body is tinted and marked for a silhouette outline in the selection ink; the base
+    /// of an armed boolean takes the base ink on both, whether or not it is still selected (X99,
+    /// X168). The form edges keep the frame's own ink, so a pick never colours every edge of a box.
     pub fn apply_picks(&mut self, selected: &[Id], base: Option<Id>) {
         if selected.is_empty() && base.is_none() {
             return;
@@ -1621,10 +1622,10 @@ impl SceneFrame {
         for drawable in &mut self.drawables {
             if Some(drawable.id) == base {
                 tint(&mut drawable.color, boolean_base, SELECTION_MIX);
-                drawable.edge_color = Some(boolean_base);
+                drawable.outline_color = Some(boolean_base);
             } else if selected.contains(&drawable.id) {
                 tint(&mut drawable.color, selection, SELECTION_MIX);
-                drawable.edge_color = Some(selection);
+                drawable.outline_color = Some(selection);
             }
         }
         for polyline in &mut self.polylines {
@@ -3481,31 +3482,31 @@ mod tests {
     }
 
     #[test]
-    fn a_picked_drawable_carries_the_selection_ink_on_its_edges() {
-        // X161: the tint alone was almost invisible on a board; the form edges now take an explicit
-        // ink, the selection cyan, and the armed boolean's base its own rose.
+    fn a_picked_drawable_carries_the_selection_ink_on_its_outline() {
+        // X168: the outline is the silhouette the shell derives, so the frame marks which drawable
+        // is picked and in which ink; the renderer's form edges keep the frame's own ink.
         let selected = Id::new(2).expect("id");
         let other = Id::new(3).expect("id");
         let mut frame = SceneFrame::default();
         frame.push(Drawable::new(selected, quad_mesh(), DMat4::IDENTITY, [0.5, 0.5, 0.5, 1.0]));
         frame.push(Drawable::new(other, quad_mesh(), DMat4::IDENTITY, [0.5, 0.5, 0.5, 1.0]));
-        assert_eq!(frame.drawables[0].edge_color, None, "an unpicked frame keeps the frame's own ink");
+        assert_eq!(frame.drawables[0].outline_color, None, "an unpicked frame carries no outline ink");
 
         let highlighted = frame.with_selection_highlight(&[selected]);
-        assert_eq!(highlighted.drawables[0].edge_color, Some(SELECTION_LINE_COLOR));
-        assert_eq!(highlighted.drawables[1].edge_color, None, "an unpicked neighbour is untouched");
-        assert_eq!(frame.drawables[0].edge_color, None, "the base frame keeps no ink of its own");
+        assert_eq!(highlighted.drawables[0].outline_color, Some(SELECTION_LINE_COLOR));
+        assert_eq!(highlighted.drawables[1].outline_color, None, "an unpicked neighbour is untouched");
+        assert_eq!(frame.drawables[0].outline_color, None, "the base frame keeps no ink of its own");
 
         let base_ink = frame.boolean_base;
         let armed = frame.with_picks(&[selected], Some(other));
-        assert_eq!(armed.drawables[0].edge_color, Some(SELECTION_LINE_COLOR));
-        assert_eq!(armed.drawables[1].edge_color, Some(base_ink));
+        assert_eq!(armed.drawables[0].outline_color, Some(SELECTION_LINE_COLOR));
+        assert_eq!(armed.drawables[1].outline_color, Some(base_ink));
         assert_ne!(Some(base_ink), Some(SELECTION_LINE_COLOR), "the base reads apart from the operand");
     }
 
     #[test]
-    fn the_frames_selection_colour_paints_the_picked_edges_and_chains() {
-        // U196: the workspace's chosen colour reaches the picked edges, the picked chains and the
+    fn the_frames_selection_colour_paints_the_picked_outlines_and_chains() {
+        // U196: the workspace's chosen colour reaches the picked outline, the picked chains and the
         // face tint, so the renderer and the shell cannot disagree about what is picked.
         let selected = Id::new(2).expect("id");
         let custom = [0.9, 0.2, 0.3, 1.0];
@@ -3526,7 +3527,7 @@ mod tests {
         ));
 
         let highlighted = frame.with_selection_highlight(&[selected]);
-        assert_eq!(highlighted.drawables[0].edge_color, Some(custom));
+        assert_eq!(highlighted.drawables[0].outline_color, Some(custom));
         assert_eq!(highlighted.polylines()[0].color, Some(custom));
         assert_eq!(highlighted.product_envelopes()[0].color, Some(custom), "a picked frame's dashes take the ink");
         assert_eq!(frame.product_envelopes()[0].color, None, "the base frame keeps no ink of its own");
@@ -3535,11 +3536,11 @@ mod tests {
         // The base keeps its own ink whatever the selection colour is, and a hostile colour falls
         // back to the default instead of tinting a board with NaN.
         let armed = frame.with_picks(&[selected], Some(selected));
-        assert_eq!(armed.drawables[0].edge_color, Some(frame.boolean_base));
+        assert_eq!(armed.drawables[0].outline_color, Some(frame.boolean_base));
         let mut broken = frame.clone();
         broken.selection_color = [f32::NAN, 0.2, 0.3, 1.0];
         let fallback = broken.with_selection_highlight(&[selected]);
-        assert_eq!(fallback.drawables[0].edge_color, Some(SELECTION_LINE_COLOR));
+        assert_eq!(fallback.drawables[0].outline_color, Some(SELECTION_LINE_COLOR));
     }
 
     /// One drawable whose extent is exactly the box the test names.

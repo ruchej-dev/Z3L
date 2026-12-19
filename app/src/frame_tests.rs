@@ -8075,11 +8075,9 @@ fn chain_inks(harness: &Harness) -> Vec<(Id, Option<[f32; 4]>)> {
 }
 
 #[test]
-fn a_picked_panel_carries_the_selection_ink_on_its_edges() {
-    // X161: selecting a panel showed almost nothing — the tint alone, its edges kept the frame's
-    // black ink and the screen-space outline knew line chains only. The uploaded frame now marks the
-    // picked drawable's edges with the selection ink and the shell keeps its form edges for the
-    // outline, so the picture says what is picked.
+fn a_picked_panel_carries_the_selection_ink_on_its_silhouette() {
+    // X161, X168: selecting a panel marks it for a screen-space outline, and that outline is the
+    // silhouette of the shape under the current camera rather than every form edge of it.
     let (session, shelf) = a_shelf_at(1234, 456, 789);
     let mut harness = Harness::with_session("frame-panel-pick", session);
     harness.settle();
@@ -8087,9 +8085,9 @@ fn a_picked_panel_carries_the_selection_ink_on_its_edges() {
     harness.app.tabs.active_mut().editor.select_nodes(vec![shelf]);
     harness.settle();
     let edges = harness.app.tabs.active().highlighted_edges();
-    assert_eq!(edges.len(), 1, "the picked panel's form edges are kept for the outline");
-    assert_eq!(edges[0].color, scene::SELECTION_LINE_COLOR, "and take the selection ink");
-    assert!(!edges[0].edges.is_empty(), "the panel has form edges to draw");
+    assert_eq!(edges.len(), 1, "the picked panel's silhouette is kept for the outline");
+    assert_eq!(edges[0].color, scene::SELECTION_LINE_COLOR, "and takes the selection ink");
+    assert!(!edges[0].edges.is_empty(), "the panel has fold and boundary edges to read a silhouette from");
     let placed = edges[0].world_transform.transform_point3(geom::DVec3::ZERO);
     let matrix = harness.app.tabs.active().session.project().world_matrix(shelf).expect("the shelf's transform");
     assert_eq!(
@@ -9040,9 +9038,9 @@ fn a_closed_frame_selects_everything_inside_it() {
 }
 
 #[test]
-fn the_workspace_selection_colour_reaches_every_open_tabs_picked_edges() {
+fn the_workspace_selection_colour_reaches_every_open_tabs_picked_outlines() {
     // U196: a selection colour chosen in the workspace is drawn by both the renderer and the shell
-    // over every open tab, so a change reaches each document and its picked edges take the ink.
+    // over every open tab, so a change reaches each document and its picked outline takes the ink.
     let (session, shelf) = a_shelf_at(1234, 456, 789);
     let mut harness = Harness::with_session("frame-selection-settings", session);
     harness.settle();
@@ -9062,7 +9060,7 @@ fn the_workspace_selection_colour_reaches_every_open_tabs_picked_edges() {
     assert_eq!(
         harness.app.tabs.active().highlighted_edges()[0].color,
         [1.0, 32.0 / 255.0, 48.0 / 255.0, 1.0],
-        "the chosen colour reaches the picked panel's edges"
+        "the chosen colour reaches the picked panel's silhouette"
     );
     assert_eq!(harness.app.tabs.active().highlighted_chains().len(), 0, "the shelf is a body and carries no chain");
 }
