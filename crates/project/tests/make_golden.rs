@@ -141,8 +141,8 @@ fn scene() -> SceneFile {
                 id(18),
                 "Plinth",
                 Placement::IDENTITY,
-                Geometry::Profile(
-                    ProfileMember::new(
+                Geometry::Profile({
+                    let mut member = ProfileMember::new(
                         Path::rectangle([Length::ZERO, Length::ZERO], [millimetres(40), millimetres(20)])
                             .expect("a section"),
                         None,
@@ -164,8 +164,10 @@ fn scene() -> SceneFile {
                             },
                         },
                     )
-                    .expect("a profile member"),
-                ),
+                    .expect("a profile member");
+                    member.set_orientation(Degrees::from_millidegrees(15_000)).expect("a tilted section plane");
+                    member
+                }),
             )
             .into(),
             // A swept constructive body carries its guide stations, tangent orientation, end

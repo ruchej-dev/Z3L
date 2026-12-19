@@ -2278,6 +2278,13 @@ fn the_profile_card_is_painted_offscreen_in_both_themes() {
             let object = project
                 .add_object(root, "Plinth", model::Placement::IDENTITY, model::Geometry::Profile(member))
                 .expect("the profile object");
+            project
+                .set_property(
+                    object,
+                    model::SYSTEM_CLASS,
+                    model::PropertyValue::class("20.02".parse().expect("the plinth class")),
+                )
+                .expect("the plinth class");
             let mut session = engine::Session::with_directory(project, testkit::sample_catalog());
             let mut editor = ui::Editor::new();
             editor.select_node(Some(object));

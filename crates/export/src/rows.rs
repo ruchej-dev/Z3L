@@ -782,9 +782,11 @@ fn edge_length(panel: &Panel, edge: EdgeRef) -> Option<Length> {
 /// the record's cut multiple, and a record that names none is charged as asked (`§11`, ADR 0267).
 fn linear_row(project: &Project, catalog: &Catalogue, context: &mut Context, id: Id, class: ClassCode) {
     let product_id = project.product_of(id).map_or(0, Id::get);
-    // A profile member has no instance record: its length is its developed guide length and its
-    // section the smaller side of its own section contour (N42, ADR 0349). Its optional catalogue
-    // profile record supplies the purchase unit and the price exactly as an instance's does.
+    // A profile member has no instance record: the furniture profile compiles onto the shared
+    // sweep (N44, ADR 0354), so its length is the sweep-derived developed length of its trimmed
+    // guide and its section the smaller side of its own section contour (N42, ADR 0349). Its
+    // optional catalogue profile record supplies the purchase unit and the price exactly as an
+    // instance's does.
     let (length, section, item) =
         if let Some(member) = project.object(id).and_then(|object| object.geometry().as_profile()) {
             let length = member.developed_length().micrometres().max(0);

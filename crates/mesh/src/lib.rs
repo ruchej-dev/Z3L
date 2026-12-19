@@ -108,9 +108,14 @@ pub fn evaluate_profile_member(member: &ProfileMember) -> Result<Mesh, MeshError
     Ok(build_profile_member_mesh(member)?)
 }
 
-/// Evaluates a profile linear member into flat-shaded render triangles.
+/// Evaluates a profile linear member into render triangles with smooth normals where the surface
+/// is curved and sharp normals across a section corner.
+///
+/// The member compiles onto the shared sweep (N44, ADR 0354), so a bent guide and a round section
+/// are curved bodies: the same per-corner smoothing a parametric primitive gets keeps an arc round
+/// while a rectangular section keeps its four sharp corners.
 pub fn profile_member_mesh(member: &ProfileMember) -> Result<MeshData, MeshError> {
-    object_mesh(&evaluate_profile_member(member)?)
+    smooth_mesh(&evaluate_profile_member(member)?)
 }
 
 /// Evaluates a parametric primitive into its document mesh.

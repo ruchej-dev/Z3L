@@ -15,7 +15,7 @@ use model::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use units::Length;
+use units::{Degrees, Length};
 
 use crate::commands::{CommandError, CommandOutcome, CommandSpec, Deps};
 use crate::node_cmds::{parse, validate_name};
@@ -49,6 +49,12 @@ pub const OBJECT_PROFILE_CONTOUR_SET_LABEL: Message = Message::CmdSetProfileCont
 /// Stable id of the end treatment replacement command.
 pub const OBJECT_PROFILE_ENDS_SET_ID: &str = "object.profile.ends.set";
 
+/// Stable id of the tangent orientation replacement command.
+pub const OBJECT_PROFILE_ORIENTATION_SET_ID: &str = "object.profile.orientation.set";
+
+/// User-facing label of the tangent orientation replacement command.
+pub const OBJECT_PROFILE_ORIENTATION_SET_LABEL: Message = Message::CmdSetProfileOrientation;
+
 /// User-facing label of the end treatment replacement command.
 pub const OBJECT_PROFILE_ENDS_SET_LABEL: Message = Message::CmdSetProfileEnds;
 
@@ -77,6 +83,9 @@ pub struct ObjectProfileCreate {
     /// Where the section stands in its own plane; mirrors, turn and offset all zero when absent.
     #[serde(default)]
     pub section_placement: SectionPlacement,
+    /// Fixed angle of the section plane to the guide tangent; perpendicular when absent.
+    #[serde(default)]
+    pub orientation: Degrees,
     /// Trims and end cuts; both ends square and untrimmed when absent.
     #[serde(default)]
     pub ends: ProfileEnds,
@@ -125,7 +134,24 @@ fn object_profile_create_enabled(session: &Session, params: &Value) -> bool {
     let Ok((section, record)) = resolve_section(params.section.as_ref(), params.record, session.catalogue()) else {
         return false;
     };
-    ProfileMember::new(section, record, params.guide, params.section_placement, params.ends).is_ok()
+    build_member(section, record, &params).is_ok()
+}
+
+/// Builds the member a create request describes, validating the orientation with the rest.
+fn build_member(
+    section: Path,
+    record: Option<ItemId>,
+    params: &ObjectProfileCreate,
+) -> Result<ProfileMember, crate::CommandError> {
+    let mut member =
+        ProfileMember::new(section, record, params.guide, params.section_placement, params.ends).map_err(|error| {
+            crate::CommandError::InvalidParams { command: OBJECT_PROFILE_CREATE_ID, message: error.to_string() }
+        })?;
+    member.set_orientation(params.orientation).map_err(|error| crate::CommandError::InvalidParams {
+        command: OBJECT_PROFILE_CREATE_ID,
+        message: error.to_string(),
+    })?;
+    Ok(member)
 }
 
 fn object_profile_create_run(
@@ -140,8 +166,7 @@ fn object_profile_create_run(
     }
     let invalid = |message: String| CommandError::InvalidParams { command: OBJECT_PROFILE_CREATE_ID, message };
     let (section, record) = resolve_section(params.section.as_ref(), params.record, deps.catalogue).map_err(invalid)?;
-    let member = ProfileMember::new(section, record, params.guide, params.section_placement, params.ends)
-        .map_err(|error| invalid(error.to_string()))?;
+    let member = build_member(section, record, &params)?;
     let id = project.add_object(params.parent, params.name, params.placement, Geometry::Profile(member))?;
     Ok(CommandOutcome::created(id))
 }
@@ -273,6 +298,44 @@ fn object_profile_contour_set_run(
     Ok(CommandOutcome::changed())
 }
 
+/// Parameters for `object.profile.orientation.set`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectProfileOrientationSet {
+    /// The profile member whose tangent orientation changes.
+    pub object: Id,
+    /// Fixed angle of the section plane to the guide tangent, within ±89°.
+    pub orientation: Degrees,
+}
+
+/// The `object.profile.orientation.set` command.
+pub(crate) const OBJECT_PROFILE_ORIENTATION_SET: CommandSpec = CommandSpec::new::<ObjectProfileOrientationSet>(
+    OBJECT_PROFILE_ORIENTATION_SET_ID,
+    OBJECT_PROFILE_ORIENTATION_SET_LABEL,
+    object_profile_orientation_set_enabled,
+    object_profile_orientation_set_run,
+);
+
+fn object_profile_orientation_set_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<ObjectProfileOrientationSet>(params, OBJECT_PROFILE_ORIENTATION_SET_ID) else {
+        return false;
+    };
+    session.project().object_profile(params.object).is_ok_and(|member| {
+        let mut updated = member.clone();
+        updated.set_orientation(params.orientation).is_ok()
+    })
+}
+
+fn object_profile_orientation_set_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<ObjectProfileOrientationSet>(params, OBJECT_PROFILE_ORIENTATION_SET_ID)?;
+    project.set_object_profile_orientation(params.object, params.orientation)?;
+    Ok(CommandOutcome::changed())
+}
+
 /// Parameters for `object.profile.ends.set`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -335,6 +398,7 @@ mod tests {
             record: None,
             guide,
             section_placement: SectionPlacement::IDENTITY,
+            orientation: Degrees::ZERO,
             ends: ProfileEnds::NONE,
         })
         .expect("params serialize")
@@ -385,6 +449,7 @@ mod tests {
             record: Some(item),
             guide: ProfileGuide::straight(millimetres(300)).expect("a straight guide"),
             section_placement: SectionPlacement::IDENTITY,
+            orientation: Degrees::ZERO,
             ends: ProfileEnds::NONE,
         })
         .expect("params serialize");
@@ -417,6 +482,25 @@ mod tests {
         let registry = CommandRegistry::new();
         let guide_spec = registry.get(OBJECT_PROFILE_GUIDE_SET_ID).expect("registered");
         let section_spec = registry.get(OBJECT_PROFILE_SECTION_SET_ID).expect("registered");
+        let orientation_spec = registry.get(OBJECT_PROFILE_ORIENTATION_SET_ID).expect("registered");
+        let orientation = Degrees::from_millidegrees(20_000);
+        let orientation_params =
+            serde_json::to_value(ObjectProfileOrientationSet { object: id, orientation }).expect("params");
+        assert!(orientation_spec.enabled(&session, &orientation_params));
+        let before_orientation = session.project().revision();
+        session.dispatch(OBJECT_PROFILE_ORIENTATION_SET_ID, &orientation_params).expect("tilt the section plane");
+        assert_eq!(session.project().revision(), before_orientation.checked_next().expect("one revision"));
+        assert_eq!(session.project().object_profile(id).expect("profile").orientation(), orientation);
+        session.undo().expect("one undo restores the perpendicular section");
+        assert_eq!(session.project().object_profile(id).expect("profile").orientation(), Degrees::ZERO);
+        let right_angle = serde_json::to_value(ObjectProfileOrientationSet {
+            object: id,
+            orientation: Degrees::from_millidegrees(90_000),
+        })
+        .expect("params");
+        assert!(!orientation_spec.enabled(&session, &right_angle), "a right angle is refused");
+        assert!(session.dispatch(OBJECT_PROFILE_ORIENTATION_SET_ID, &right_angle).is_err());
+
         let ends_spec = registry.get(OBJECT_PROFILE_ENDS_SET_ID).expect("registered");
 
         let bent = ProfileGuide::bent(millimetres(300), millimetres(100), Length::from_micrometres(-40_000))

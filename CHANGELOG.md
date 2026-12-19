@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A furniture profile is one body for every linear purpose — plinth, cornice, edge profile, hanging rail, filler and sliding-door profile — the purpose coming from its class row: the profile card now shows K3's Parameters, Generatrix and end treatment, and Finishes groups, adds the section's angle to the guide tangent (`object.profile.orientation.set`), compiles onto the shared sweep, and draws a bent or round profile with smooth normals (N44, ADR 0354). A scene file written before schema 58 no longer opens directly.
+
 - A section can now be swept along a 3D guide with a taper and a twist: the Model tab gains a Sweep cell and the command palette the same entry, one press arms a flame-like teardrop preview that follows the pointer on the work plane, its card edits the section's angle to the guide tangent, and Enter or a click stores it in one undo entry; `object.sweep.create` and the section, guide, station scale, twist, orientation and end commands edit the parametric body, which the kernel cuts and measures beside its mesh (F1, ADR 0353). A scene file written before schema 57 no longer opens directly.
 
 - The final render can be lit by an HDRI environment or a physical sun and sky, and a point or rectangular lamp can carry an IES photometric profile: the Render place gains an Environment card and the Light card a Photometry section, both editing the scene in one undo entry, while the CLI carries the scene's environment and a missing field leaves the old picture byte-identical (Y32, ADR 0352). A scene file written before schema 56 no longer opens directly.

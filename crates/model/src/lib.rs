@@ -132,7 +132,7 @@ pub use profile::{
 };
 pub use profile_member::{
     EndCut, EndTreatment, MAX_CUT_MILLIDEGREES, MAX_SECTION_POINTS, MemberError, ProfileEnds, ProfileGuide,
-    ProfileMember, SECTION_TOLERANCE_UM, SectionPlacement,
+    ProfileMember, SECTION_TOLERANCE_UM, SectionPlacement, guide_stations, member_frames, placed_section_mm,
 };
 pub use project::{
     AxisPanel, Capture, DEGENERATE_EXTRUSION_HEIGHT_MM, DEGENERATE_PATH_MM, DEGENERATE_PATH_SIDE_MM, DrillingAt,

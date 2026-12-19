@@ -35,21 +35,21 @@ use engine::object_cmds::{
 };
 use engine::profile_cmds::{
     OBJECT_PROFILE_CONTOUR_SET_ID, OBJECT_PROFILE_ENDS_SET_ID, OBJECT_PROFILE_GUIDE_SET_ID,
-    OBJECT_PROFILE_SECTION_SET_ID,
+    OBJECT_PROFILE_ORIENTATION_SET_ID, OBJECT_PROFILE_SECTION_SET_ID,
 };
 use engine::{
     EditScope, NodeMaterialSet, ObjectBooleanRemove, ObjectCollapse, ObjectContourReplace, ObjectExtrudeHeightSet,
     ObjectPathReplace, ObjectPrimitiveReplace, ObjectProfileContourSet, ObjectProfileEndsSet, ObjectProfileGuideSet,
-    ObjectProfileSectionSet, ObjectToolSet, Session,
+    ObjectProfileOrientationSet, ObjectProfileSectionSet, ObjectToolSet, Session,
 };
 use model::{
-    Contour, ContourEditError, ContourSegment, ContourSegmentId, EndCut, EndTreatment, Geometry, Id, ItemId, MAX_BANDS,
-    MAX_CUT_MILLIDEGREES, MAX_POLYGON_SIDES, MAX_PRIMITIVE_SIZE, MAX_SEGMENTS, MIN_BANDS, MIN_POLYGON_SIDES,
+    ClassCode, Contour, ContourEditError, ContourSegment, ContourSegmentId, EndCut, EndTreatment, Geometry, Id, ItemId,
+    MAX_BANDS, MAX_CUT_MILLIDEGREES, MAX_POLYGON_SIDES, MAX_PRIMITIVE_SIZE, MAX_SEGMENTS, MIN_BANDS, MIN_POLYGON_SIDES,
     MIN_PRIMITIVE_SIZE, MIN_SEGMENTS, NodeQuery, Path, PathShape, Primitive, PrimitiveShape, ProfileEnds, ProfileGuide,
     ProfileMember, Project, SectionPlacement,
 };
 use text::{Lang, Message};
-use units::Length;
+use units::{Degrees, Length};
 
 use crate::command::{dispatch, dispatch_in, json};
 use crate::form;
@@ -214,6 +214,7 @@ enum ProfileCutKind {
 enum ProfileEdit {
     Guide(ProfileGuide),
     Section(SectionPlacement),
+    Orientation(Degrees),
     Contour { section: Option<Path>, record: Option<ItemId> },
     Ends(ProfileEnds),
 }
@@ -235,6 +236,7 @@ struct ProfileDraft {
     turn: f64,
     offset_x: f64,
     offset_y: f64,
+    orientation: f64,
     start_trim: f64,
     end_trim: f64,
     start_cut: ProfileCutKind,
@@ -281,6 +283,7 @@ impl ProfileDraft {
             turn: placement.turn.degrees_f64(),
             offset_x: placement.offset_x.millimetres_f64(),
             offset_y: placement.offset_y.millimetres_f64(),
+            orientation: member.orientation().degrees_f64(),
             start_trim: ends.start.trim.millimetres_f64(),
             end_trim: ends.end.trim.millimetres_f64(),
             start_cut,
@@ -316,6 +319,15 @@ impl ProfileDraft {
             offset_x: length(self.offset_x)?,
             offset_y: length(self.offset_y)?,
         })
+    }
+
+    fn parse_orientation(&self, lang: Lang) -> Result<Degrees, String> {
+        let refused = |text: String| Message::ProfileRefused.with(lang, [text]);
+        let limit = MAX_CUT_MILLIDEGREES as f64 / 1000.0;
+        if !self.orientation.is_finite() || self.orientation.abs() > limit {
+            return Err(refused(Message::LengthErrorOutOfRange.text(lang).to_owned()));
+        }
+        scrub::degrees(self.orientation).ok_or_else(|| refused(Message::LengthErrorOutOfRange.text(lang).to_owned()))
     }
 
     fn parse_ends(&self, lang: Lang) -> Result<ProfileEnds, String> {
@@ -744,14 +756,19 @@ impl ObjectCard {
         // The record every surface of the body wears stands between the head and the numbers: the
         // catalogue material is the panel card's row, this one is the render's, and assigning it is
         // one command and one undo entry (ADR 0245, U129).
-        let (slot, finish) = session
-            .project()
-            .object(object_id)
-            .map_or((None, None), |object| (object.render_material(), object.render_finish()));
-        if let Some(material) = crate::material_slot::row(ui, session, object_id, slot)
-            && let Ok(params) = json(&NodeMaterialSet { node: object_id, material, finish: material.and(finish) })
-        {
-            self.error = dispatch(session, NODE_MATERIAL_SET_ID, &params).err();
+        // A profile shows its finishes in its own third group — the class purpose and the render
+        // record — so the generic slot row is drawn only for the objects that have no Profile
+        // section (N44).
+        if summary.profile.is_none() {
+            let (slot, finish) = session
+                .project()
+                .object(object_id)
+                .map_or((None, None), |object| (object.render_material(), object.render_finish()));
+            if let Some(material) = crate::material_slot::row(ui, session, object_id, slot)
+                && let Ok(params) = json(&NodeMaterialSet { node: object_id, material, finish: material.and(finish) })
+            {
+                self.error = dispatch(session, NODE_MATERIAL_SET_ID, &params).err();
+            }
         }
         let placed = crate::decor_mapping::section(
             ui,
@@ -1113,7 +1130,7 @@ impl ObjectCard {
     fn profile_fields(
         &mut self,
         ui: &mut Ui,
-        session: &Session,
+        session: &mut Session,
         summary: &ObjectSummary,
         fresh: EditScope,
     ) -> ProfileFrame {
@@ -1122,212 +1139,247 @@ impl ObjectCard {
             return frame;
         }
         let lang = crate::language(ui.ctx());
-        let Some(draft) = self.profile_draft.as_mut() else {
+        let Some(object_id) = self.profile_draft.as_ref().map(|draft| draft.object) else {
             return frame;
         };
-        ui.separator();
-        ui.label(RichText::new(Message::ProfileGroupGuide.text(lang)).strong());
-        let mut guide_report = FieldReport::default();
-        let mut guide_switched = false;
-        ui.horizontal(|ui| {
-            guide_switched |= ui
-                .selectable_value(
-                    &mut draft.guide_kind,
-                    ProfileGuideKind::Straight,
-                    Message::ProfileStraight.text(lang),
-                )
-                .changed();
-            guide_switched |= ui
-                .selectable_value(&mut draft.guide_kind, ProfileGuideKind::Bent, Message::ProfileBent.text(lang))
-                .changed();
-        });
-        if guide_switched {
-            if draft.guide_kind == ProfileGuideKind::Bent && draft.radius == 0.0 {
-                draft.radius = (draft.length_x.abs() * 0.5).max(1.0);
-            }
-            guide_report.committed = true;
-            guide_report.scope = None;
-        }
-        let signed_min = -MAX_PRIMITIVE_SIZE.millimetres_f64();
-        let positive_min = MIN_PRIMITIVE_SIZE.millimetres_f64();
-        guide_report.absorb(length_row_from(
-            ui,
-            Message::ProfileLengthX.text(lang),
-            &mut draft.length_x,
-            positive_min,
-            fresh,
-        ));
-        if draft.guide_kind == ProfileGuideKind::Bent {
-            guide_report.absorb(length_row_from(
-                ui,
-                Message::ProfileLengthY.text(lang),
-                &mut draft.length_y,
-                0.0,
-                fresh,
-            ));
-            guide_report.absorb(profile_length_row(
-                ui,
-                Message::BendRadius.text(lang),
-                &mut draft.radius,
-                signed_min,
-                fresh,
-            ));
-        }
-
-        ui.label(RichText::new(Message::ProfileGroupSection.text(lang)).strong());
-        let mut section_report = FieldReport::default();
         let mut contour_edit: Option<ProfileEdit> = None;
-        let current_section = section_label(session, &draft.base);
-        form::labeled(ui, Message::ProfileContour.text(lang), |ui| {
-            egui::ComboBox::from_id_salt(("profile_contour", draft.object.get()))
-                .selected_text(current_section)
-                .width(170.0)
-                .show_ui(ui, |ui| {
-                    ui.add(
-                        TextEdit::singleline(&mut draft.section_filter)
-                            .hint_text(Message::ProfileContourSearch.text(lang)),
-                    );
-                    egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-                        let filter = draft.section_filter.trim().to_lowercase();
-                        let mut any = false;
-                        let profiles: Vec<_> = session
-                            .catalogue()
-                            .profiles()
-                            .filter(|profile| filter.is_empty() || profile.name.to_lowercase().contains(&filter))
-                            .take(60)
-                            .collect();
-                        if !profiles.is_empty() {
-                            any = true;
-                            ui.label(RichText::new(Message::ProfileContourCatalogue.text(lang)).strong());
-                            for profile in profiles {
-                                let text = match profile.thickness {
-                                    Some(depth) => format!("{} · {} × {}", profile.name, profile.width, depth),
-                                    None => format!("{} · {}", profile.name, profile.width),
-                                };
-                                if ui.selectable_label(false, text).clicked() {
-                                    contour_edit =
-                                        Some(ProfileEdit::Contour { section: None, record: Some(profile.id) });
-                                    ui.close();
-                                }
-                            }
-                        }
-                        let mut scene: Vec<(String, Path)> = Vec::new();
-                        for id in session.project().query(&NodeQuery::any()) {
-                            let Some(object) = session.project().object(id) else {
-                                continue;
-                            };
-                            let Some(path) = object.geometry().profile() else {
-                                continue;
-                            };
-                            if !path.is_closed() || path.to_contour().is_err() {
-                                continue;
-                            }
-                            if filter.is_empty() || object.name().to_lowercase().contains(&filter) {
-                                scene.push((object.name().to_owned(), path.clone()));
-                            }
-                        }
-                        if !scene.is_empty() {
-                            any = true;
-                            ui.label(RichText::new(Message::ProfileContourScene.text(lang)).strong());
-                            for (name, path) in scene.into_iter().take(60) {
-                                if ui.selectable_label(false, name).clicked() {
-                                    contour_edit = Some(ProfileEdit::Contour { section: Some(path), record: None });
-                                    ui.close();
-                                }
-                            }
-                        }
-                        if !any {
-                            ui.label(Message::ProfileContourNone.text(lang));
-                        }
-                    });
-                });
-        });
-        profile_section_preview(ui, &draft.base);
-        ui.checkbox(&mut draft.mirror_x, Message::ProfileMirrorX.text(lang));
-        if draft.base.placement().mirror_x != draft.mirror_x {
-            section_report.committed = true;
-            section_report.scope = None;
-        }
-        ui.checkbox(&mut draft.mirror_y, Message::ProfileMirrorY.text(lang));
-        if draft.base.placement().mirror_y != draft.mirror_y {
-            section_report.committed = true;
-            section_report.scope = None;
-        }
-        section_report.absorb(profile_angle_row(
-            ui,
-            Message::ProfileSectionTurn.text(lang),
-            &mut draft.turn,
-            -360.0,
-            fresh,
-        ));
-        section_report.absorb(profile_length_row(
-            ui,
-            Message::ProfileOffsetX.text(lang),
-            &mut draft.offset_x,
-            signed_min,
-            fresh,
-        ));
-        section_report.absorb(profile_length_row(
-            ui,
-            Message::ProfileOffsetY.text(lang),
-            &mut draft.offset_y,
-            signed_min,
-            fresh,
-        ));
-
-        ui.label(RichText::new(Message::ProfileGroupEnds.text(lang)).strong());
-        let mut ends_report = FieldReport::default();
-        let cut_limit = MAX_CUT_MILLIDEGREES as f64 / 1000.0;
-        for (index, (caption, trim, kind, angle)) in [
-            (Message::ProfileStart, &mut draft.start_trim, &mut draft.start_cut, &mut draft.start_angle),
-            (Message::ProfileEnd, &mut draft.end_trim, &mut draft.end_cut, &mut draft.end_angle),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            ui.label(RichText::new(caption.text(lang)).strong());
-            ends_report.absorb(profile_length_row(ui, Message::ProfileTrim.text(lang), trim, signed_min, fresh));
-            let mut changed = false;
-            let selected = match *kind {
-                ProfileCutKind::None => Message::ProfileCutNone,
-                ProfileCutKind::Width => Message::ProfileCutWidth,
-                ProfileCutKind::Height => Message::ProfileCutHeight,
+        let (guide_report, section_report, orientation_report, ends_report) = {
+            let Some(draft) = self.profile_draft.as_mut() else {
+                return frame;
             };
-            form::labeled(ui, Message::ProfileCutType.text(lang), |ui| {
-                egui::ComboBox::from_id_salt(("profile_cut", draft.object.get(), index))
-                    .selected_text(selected.text(lang))
+            ui.separator();
+            // The three groups are K3's three profile tabs: Parameters carry the section contour
+            // and the guide, the Generatrix group carries where the section stands, the tangent
+            // angle and the end treatment, and Finishes carries the class purpose and the finish.
+            ui.label(RichText::new(Message::ProfileGroupParameters.text(lang)).strong());
+            let mut section_report = FieldReport::default();
+            let mut guide_report = FieldReport::default();
+            let current_section = section_label(session, &draft.base);
+            form::labeled(ui, Message::ProfileContour.text(lang), |ui| {
+                egui::ComboBox::from_id_salt(("profile_contour", draft.object.get()))
+                    .selected_text(current_section)
                     .width(170.0)
                     .show_ui(ui, |ui| {
-                        changed |= ui
-                            .selectable_value(kind, ProfileCutKind::None, Message::ProfileCutNone.text(lang))
-                            .changed();
-                        changed |= ui
-                            .selectable_value(kind, ProfileCutKind::Width, Message::ProfileCutWidth.text(lang))
-                            .changed();
-                        changed |= ui
-                            .selectable_value(kind, ProfileCutKind::Height, Message::ProfileCutHeight.text(lang))
-                            .changed();
+                        ui.add(
+                            TextEdit::singleline(&mut draft.section_filter)
+                                .hint_text(Message::ProfileContourSearch.text(lang)),
+                        );
+                        egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                            let filter = draft.section_filter.trim().to_lowercase();
+                            let mut any = false;
+                            let profiles: Vec<_> = session
+                                .catalogue()
+                                .profiles()
+                                .filter(|profile| filter.is_empty() || profile.name.to_lowercase().contains(&filter))
+                                .take(60)
+                                .collect();
+                            if !profiles.is_empty() {
+                                any = true;
+                                ui.label(RichText::new(Message::ProfileContourCatalogue.text(lang)).strong());
+                                for profile in profiles {
+                                    let text = match profile.thickness {
+                                        Some(depth) => format!("{} · {} × {}", profile.name, profile.width, depth),
+                                        None => format!("{} · {}", profile.name, profile.width),
+                                    };
+                                    if ui.selectable_label(false, text).clicked() {
+                                        contour_edit =
+                                            Some(ProfileEdit::Contour { section: None, record: Some(profile.id) });
+                                        ui.close();
+                                    }
+                                }
+                            }
+                            let mut scene: Vec<(String, Path)> = Vec::new();
+                            for id in session.project().query(&NodeQuery::any()) {
+                                let Some(object) = session.project().object(id) else {
+                                    continue;
+                                };
+                                let Some(path) = object.geometry().profile() else {
+                                    continue;
+                                };
+                                if !path.is_closed() || path.to_contour().is_err() {
+                                    continue;
+                                }
+                                if filter.is_empty() || object.name().to_lowercase().contains(&filter) {
+                                    scene.push((object.name().to_owned(), path.clone()));
+                                }
+                            }
+                            if !scene.is_empty() {
+                                any = true;
+                                ui.label(RichText::new(Message::ProfileContourScene.text(lang)).strong());
+                                for (name, path) in scene.into_iter().take(60) {
+                                    if ui.selectable_label(false, name).clicked() {
+                                        contour_edit = Some(ProfileEdit::Contour { section: Some(path), record: None });
+                                        ui.close();
+                                    }
+                                }
+                            }
+                            if !any {
+                                ui.label(Message::ProfileContourNone.text(lang));
+                            }
+                        });
                     });
             });
-            if changed {
-                ends_report.committed = true;
-                ends_report.scope = None;
+            profile_section_preview(ui, &draft.base);
+            let mut guide_switched = false;
+            ui.horizontal(|ui| {
+                guide_switched |= ui
+                    .selectable_value(
+                        &mut draft.guide_kind,
+                        ProfileGuideKind::Straight,
+                        Message::ProfileStraight.text(lang),
+                    )
+                    .changed();
+                guide_switched |= ui
+                    .selectable_value(&mut draft.guide_kind, ProfileGuideKind::Bent, Message::ProfileBent.text(lang))
+                    .changed();
+            });
+            if guide_switched {
+                if draft.guide_kind == ProfileGuideKind::Bent && draft.radius == 0.0 {
+                    draft.radius = (draft.length_x.abs() * 0.5).max(1.0);
+                }
+                guide_report.committed = true;
+                guide_report.scope = None;
             }
-            if *kind != ProfileCutKind::None {
-                ends_report.absorb(profile_angle_row(
+            let signed_min = -MAX_PRIMITIVE_SIZE.millimetres_f64();
+            let positive_min = MIN_PRIMITIVE_SIZE.millimetres_f64();
+            guide_report.absorb(length_row_from(
+                ui,
+                Message::ProfileLengthX.text(lang),
+                &mut draft.length_x,
+                positive_min,
+                fresh,
+            ));
+            if draft.guide_kind == ProfileGuideKind::Bent {
+                guide_report.absorb(length_row_from(
                     ui,
-                    Message::ProfileCutAngle.text(lang),
-                    angle,
-                    -cut_limit,
+                    Message::ProfileLengthY.text(lang),
+                    &mut draft.length_y,
+                    0.0,
+                    fresh,
+                ));
+                guide_report.absorb(profile_length_row(
+                    ui,
+                    Message::BendRadius.text(lang),
+                    &mut draft.radius,
+                    signed_min,
                     fresh,
                 ));
             }
+
+            ui.label(RichText::new(Message::ProfileGroupGeneratrix.text(lang)).strong());
+            ui.checkbox(&mut draft.mirror_x, Message::ProfileMirrorX.text(lang));
+            if draft.base.placement().mirror_x != draft.mirror_x {
+                section_report.committed = true;
+                section_report.scope = None;
+            }
+            ui.checkbox(&mut draft.mirror_y, Message::ProfileMirrorY.text(lang));
+            if draft.base.placement().mirror_y != draft.mirror_y {
+                section_report.committed = true;
+                section_report.scope = None;
+            }
+            section_report.absorb(profile_angle_row(
+                ui,
+                Message::ProfileSectionTurn.text(lang),
+                &mut draft.turn,
+                -360.0,
+                fresh,
+            ));
+            section_report.absorb(profile_length_row(
+                ui,
+                Message::ProfileOffsetX.text(lang),
+                &mut draft.offset_x,
+                signed_min,
+                fresh,
+            ));
+            section_report.absorb(profile_length_row(
+                ui,
+                Message::ProfileOffsetY.text(lang),
+                &mut draft.offset_y,
+                signed_min,
+                fresh,
+            ));
+            let cut_limit = MAX_CUT_MILLIDEGREES as f64 / 1000.0;
+            let mut orientation_report = FieldReport::default();
+            orientation_report.absorb(profile_angle_row(
+                ui,
+                Message::ProfileOrientation.text(lang),
+                &mut draft.orientation,
+                cut_limit,
+                fresh,
+            ));
+            let mut ends_report = FieldReport::default();
+            for (index, (caption, trim, kind, angle)) in [
+                (Message::ProfileStart, &mut draft.start_trim, &mut draft.start_cut, &mut draft.start_angle),
+                (Message::ProfileEnd, &mut draft.end_trim, &mut draft.end_cut, &mut draft.end_angle),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                ui.label(RichText::new(caption.text(lang)).strong());
+                ends_report.absorb(profile_length_row(ui, Message::ProfileTrim.text(lang), trim, signed_min, fresh));
+                let mut changed = false;
+                let selected = match *kind {
+                    ProfileCutKind::None => Message::ProfileCutNone,
+                    ProfileCutKind::Width => Message::ProfileCutWidth,
+                    ProfileCutKind::Height => Message::ProfileCutHeight,
+                };
+                form::labeled(ui, Message::ProfileCutType.text(lang), |ui| {
+                    egui::ComboBox::from_id_salt(("profile_cut", draft.object.get(), index))
+                        .selected_text(selected.text(lang))
+                        .width(170.0)
+                        .show_ui(ui, |ui| {
+                            changed |= ui
+                                .selectable_value(kind, ProfileCutKind::None, Message::ProfileCutNone.text(lang))
+                                .changed();
+                            changed |= ui
+                                .selectable_value(kind, ProfileCutKind::Width, Message::ProfileCutWidth.text(lang))
+                                .changed();
+                            changed |= ui
+                                .selectable_value(kind, ProfileCutKind::Height, Message::ProfileCutHeight.text(lang))
+                                .changed();
+                        });
+                });
+                if changed {
+                    ends_report.committed = true;
+                    ends_report.scope = None;
+                }
+                if *kind != ProfileCutKind::None {
+                    ends_report.absorb(profile_angle_row(
+                        ui,
+                        Message::ProfileCutAngle.text(lang),
+                        angle,
+                        -cut_limit,
+                        fresh,
+                    ));
+                }
+            }
+            (guide_report, section_report, orientation_report, ends_report)
+        };
+
+        // Finishes: the class purpose lives in the class row — one furniture profile entity serves
+        // plinths, cornices, edge profiles, fillers, rails and sliding-door profiles — and the
+        // render record is the same material slot every object wears (N44, ADR 0354).
+        ui.label(RichText::new(Message::ProfileGroupFinishes.text(lang)).strong());
+        let class = session.project().class(object_id).unwrap_or(ClassCode::UNCLASSIFIED);
+        form::labeled(ui, Message::PropertyKindClass.text(lang), |ui| {
+            ui.label(class_caption(class, lang));
+        });
+        let (slot, finish) = session
+            .project()
+            .object(object_id)
+            .map_or((None, None), |object| (object.render_material(), object.render_finish()));
+        if let Some(material) = crate::material_slot::row(ui, session, object_id, slot)
+            && let Ok(params) = json(&NodeMaterialSet { node: object_id, material, finish: material.and(finish) })
+        {
+            self.error = dispatch(session, NODE_MATERIAL_SET_ID, &params).err();
         }
 
         if let Some(edit) = contour_edit {
             frame.edits.push((edit, None));
         }
-        for (report, parse) in [(guide_report, 0u8), (section_report, 1u8), (ends_report, 2u8)] {
+        for (report, parse) in
+            [(guide_report, 0u8), (section_report, 1u8), (orientation_report, 3u8), (ends_report, 2u8)]
+        {
             frame.cancelled.extend(report.cancelled);
             if let Some(refused) = report.refused {
                 frame.refused = Some(refused.text(lang).to_owned());
@@ -1336,9 +1388,10 @@ impl ObjectCard {
                 continue;
             }
             let edit = match parse {
-                0 => draft.parse_guide(lang).map(ProfileEdit::Guide),
-                1 => draft.parse_section(lang).map(ProfileEdit::Section),
-                _ => draft.parse_ends(lang).map(ProfileEdit::Ends),
+                0 => draft_parse_guide(&self.profile_draft, lang),
+                1 => draft_parse_section(&self.profile_draft, lang),
+                3 => draft_parse_orientation(&self.profile_draft, lang),
+                _ => draft_parse_ends(&self.profile_draft, lang),
             };
             match edit {
                 Ok(edit) => frame.edits.push((edit, report.scope)),
@@ -1855,6 +1908,47 @@ fn section_label(session: &Session, member: &ProfileMember) -> String {
     format!("{} × {} mm", width.millimetres_text(), height.millimetres_text())
 }
 
+/// Parses the guide the profile draft holds, or the sentence saying why it is refused.
+fn draft_parse_guide(draft: &Option<ProfileDraft>, lang: Lang) -> Result<ProfileEdit, String> {
+    draft
+        .as_ref()
+        .ok_or_else(|| Message::ProfileRefused.text(lang).to_owned())?
+        .parse_guide(lang)
+        .map(ProfileEdit::Guide)
+}
+
+fn draft_parse_section(draft: &Option<ProfileDraft>, lang: Lang) -> Result<ProfileEdit, String> {
+    draft
+        .as_ref()
+        .ok_or_else(|| Message::ProfileRefused.text(lang).to_owned())?
+        .parse_section(lang)
+        .map(ProfileEdit::Section)
+}
+
+fn draft_parse_orientation(draft: &Option<ProfileDraft>, lang: Lang) -> Result<ProfileEdit, String> {
+    draft
+        .as_ref()
+        .ok_or_else(|| Message::ProfileRefused.text(lang).to_owned())?
+        .parse_orientation(lang)
+        .map(ProfileEdit::Orientation)
+}
+
+fn draft_parse_ends(draft: &Option<ProfileDraft>, lang: Lang) -> Result<ProfileEdit, String> {
+    draft.as_ref().ok_or_else(|| Message::ProfileRefused.text(lang).to_owned())?.parse_ends(lang).map(ProfileEdit::Ends)
+}
+
+/// The class purpose a node carries, worded like the properties card's class row: the registry's
+/// label and the code, or the unclassified word.
+fn class_caption(class: ClassCode, lang: Lang) -> String {
+    if class.is_unclassified() {
+        return Message::Unclassified.text(lang).to_owned();
+    }
+    match class.row() {
+        Some(row) => format!("{}   {class}", row.label().text(lang)),
+        None => format!("{class} — {}", Message::ClassPickerNotInRegistry.text(lang)),
+    }
+}
+
 /// Stores one accepted profile edit under its own command, folding a scrub into its scope.
 fn replace_profile(
     session: &mut Session,
@@ -1870,6 +1964,10 @@ fn replace_profile(
         ProfileEdit::Section(placement) => {
             let params = json(&ObjectProfileSectionSet { object, placement })?;
             dispatch_in(scope, session, OBJECT_PROFILE_SECTION_SET_ID, &params).map(|_| ())
+        }
+        ProfileEdit::Orientation(orientation) => {
+            let params = json(&ObjectProfileOrientationSet { object, orientation })?;
+            dispatch_in(scope, session, OBJECT_PROFILE_ORIENTATION_SET_ID, &params).map(|_| ())
         }
         ProfileEdit::Contour { section, record } => {
             let params = json(&ObjectProfileContourSet { object, section, record })?;
@@ -2797,20 +2895,20 @@ mod tests {
         let before = session.project().revision();
         let texts = drew_card(&mut session, id);
         for label in [
-            "Guide",
+            "Parameters",
+            "Contour",
             "Straight",
             "Bent",
             "Length X",
             "Length Y",
             "Bend radius",
-            "Section",
-            "Contour",
+            "Generatrix and end treatment",
             "Mirror X",
             "Mirror Y",
             "Turn",
             "Offset X",
             "Offset Y",
-            "Ends",
+            "Tangent angle",
             "Start",
             "End",
             "Trim",
@@ -2818,6 +2916,9 @@ mod tests {
             "No cut",
             "Width cut",
             "Cut angle",
+            "Finishes",
+            "Class",
+            "Surface",
         ] {
             assert!(drew(&texts, label), "the profile card is missing {label}: {texts:?}");
         }
@@ -2844,6 +2945,8 @@ mod tests {
         assert_eq!(draft.parse_guide(Lang::En), Ok(member.guide()));
         assert_eq!(draft.parse_section(Lang::En), Ok(member.placement()));
         assert_eq!(draft.parse_ends(Lang::En), Ok(member.ends()));
+        assert_eq!(draft.parse_orientation(Lang::En), Ok(member.orientation()));
+        draft.orientation = 30.0;
         draft.length_y = 150.0;
         draft.turn = 90.0;
         draft.mirror_y = true;
@@ -2858,6 +2961,47 @@ mod tests {
         let ends = draft.parse_ends(Lang::En).expect("ends");
         assert_eq!(ends.end.trim, millimetres(25));
         assert_eq!(ends.end.cut, EndCut::Height { angle: Degrees::from_millidegrees(-30_000) });
+        assert_eq!(draft.parse_orientation(Lang::En), Ok(Degrees::from_millidegrees(30_000)));
+        draft.orientation = 90.0;
+        assert!(draft.parse_orientation(Lang::En).is_err(), "a tangent angle at 90° is refused");
+    }
+
+    #[test]
+    fn the_tangent_angle_is_one_undo_entry_through_its_own_command() {
+        let (mut session, id) = profile_session();
+        let original = session.project().object_profile(id).expect("profile").orientation();
+        let turned = Degrees::from_millidegrees(25_000);
+        replace_profile(&mut session, id, ProfileEdit::Orientation(turned), None).expect("set the tangent angle");
+        assert_eq!(session.project().object_profile(id).expect("profile").orientation(), turned);
+        let straight = session.project().object_profile(id).expect("profile").orientation();
+        session.undo().expect("one undo");
+        assert_eq!(session.project().object_profile(id).expect("profile").orientation(), original);
+        let before = session.project().revision();
+        let refused =
+            replace_profile(&mut session, id, ProfileEdit::Orientation(Degrees::from_millidegrees(90_000)), None);
+        assert!(refused.is_err(), "a right angle is refused");
+        assert_eq!(session.project().revision(), before, "a refusal writes nothing");
+        let current = session.project().object_profile(id).expect("profile").orientation();
+        assert_eq!(current, original);
+        assert_ne!(straight, original);
+    }
+
+    #[test]
+    fn the_profile_card_carries_k3s_three_groups_in_russian_too() {
+        let (mut session, id) = profile_session();
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        crate::set_language(&ctx, Lang::Ru);
+        let mut card = ObjectCard::default();
+        let output = ctx.run_ui(Default::default(), |ui| {
+            card.show(ui, &mut session, id, None, false, true);
+        });
+        let texts = drawn_text(&output.shapes);
+        output.drop_without_applying_deltas();
+        for label in ["Параметры", "Параметры", "Образующая и обработка концов", "Угол наклона", "Отделка", "Класс"]
+        {
+            assert!(drew(&texts, label), "the Russian profile card is missing {label}: {texts:?}");
+        }
     }
 
     #[test]

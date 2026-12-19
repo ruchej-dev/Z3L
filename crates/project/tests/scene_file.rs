@@ -209,6 +209,7 @@ fn the_golden_file_carries_every_node_kind() {
     assert!(member.placement().mirror_x);
     assert_eq!(member.ends().start.trim, Length::from_millimetres(10).expect("a trim"));
     assert!(matches!(member.ends().end.cut, model::EndCut::Height { .. }), "the end cut survives");
+    assert_eq!(member.orientation(), Degrees::from_millidegrees(15_000), "the tangent angle survives the file");
 
     let flame = document.object(id(19)).expect("the swept body loads");
     let swept = flame.geometry().as_constructive().expect("a constructive payload");

@@ -275,13 +275,21 @@ impl ProfileEnds {
     }
 }
 
-/// A profile long member: one closed section contour and the guide it is swept along.
+/// A profile long member: one closed section contour and the guide it is swept along (N44, ADR 0354).
+///
+/// The member is Z3L's furniture profile: its section is the contour in its own `XY` plane with a
+/// placement, its guide is straight or K3's bent form, its `orientation` is the one fixed angle of
+/// the section plane to the guide tangent (`0°` is perpendicular, refused at ±90°) and its ends
+/// carry a trim and a cut plane. `param` compiles all of it into one sweep of the shared F1 sweep.
+///
+/// [ADR 0354]: ../docs/decisions/0354-a-furniture-profile-compiles-onto-the-shared-sweep.md
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProfileMember {
     section: Path,
     record: Option<ItemId>,
     guide: ProfileGuide,
     placement: SectionPlacement,
+    orientation: Degrees,
     ends: ProfileEnds,
 }
 
@@ -295,6 +303,8 @@ struct ProfileMemberWire {
     guide: ProfileGuide,
     #[serde(default)]
     placement: SectionPlacement,
+    #[serde(default)]
+    orientation: Degrees,
     #[serde(default)]
     ends: ProfileEnds,
 }
@@ -367,6 +377,16 @@ pub enum MemberError {
         /// The rejected angle.
         angle: Degrees,
     },
+    /// The section's tangent orientation reaches a right angle, where the section plane contains
+    /// the guide tangent and the body has no thickness.
+    #[error("a profile's tangent angle must be within ±89°, got {angle}")]
+    OrientationOutOfRange {
+        /// The rejected angle.
+        angle: Degrees,
+    },
+    /// The guide itself cannot be swept: a refusal of the sweep's own frame rule.
+    #[error(transparent)]
+    Guide(#[from] geom::sweep::SweepError),
     /// The two trims leave no length for the body.
     #[error("the trims {trim_start} and {trim_end} leave no length of the {guide} guide")]
     NoDevelopedLength {
@@ -392,7 +412,7 @@ impl ProfileMember {
         placement.validate()?;
         validate_section(&section)?;
         ends.validate(guide.developed_mm())?;
-        Ok(Self { section, record, guide, placement, ends })
+        Ok(Self { section, record, guide, placement, orientation: Degrees::ZERO, ends })
     }
 
     /// The closed section contour in its own `XY` plane, before the section placement.
@@ -413,6 +433,11 @@ impl ProfileMember {
     /// Where the section stands in the local `XY` plane.
     pub const fn placement(&self) -> SectionPlacement {
         self.placement
+    }
+
+    /// The fixed angle of the section plane to the guide tangent; zero is perpendicular.
+    pub const fn orientation(&self) -> Degrees {
+        self.orientation
     }
 
     /// The treatment of the two ends.
@@ -448,6 +473,15 @@ impl ProfileMember {
         Ok(())
     }
 
+    /// Replaces the fixed angle of the section plane to the guide tangent, refusing ±90° and past.
+    pub fn set_orientation(&mut self, orientation: Degrees) -> Result<(), MemberError> {
+        if orientation.millidegrees().abs() > MAX_CUT_MILLIDEGREES {
+            return Err(MemberError::OrientationOutOfRange { angle: orientation });
+        }
+        self.orientation = orientation;
+        Ok(())
+    }
+
     /// Replaces the treatment of both ends, validating the trims against the guide.
     pub fn set_ends(&mut self, ends: ProfileEnds) -> Result<(), MemberError> {
         ends.validate(self.guide.developed_mm())?;
@@ -468,7 +502,9 @@ impl TryFrom<ProfileMemberWire> for ProfileMember {
     type Error = MemberError;
 
     fn try_from(wire: ProfileMemberWire) -> Result<Self, Self::Error> {
-        Self::new(wire.section, wire.record, wire.guide, wire.placement, wire.ends)
+        let mut member = Self::new(wire.section, wire.record, wire.guide, wire.placement, wire.ends)?;
+        member.set_orientation(wire.orientation)?;
+        Ok(member)
     }
 }
 
@@ -479,6 +515,7 @@ impl Serialize for ProfileMember {
             record: self.record,
             guide: self.guide,
             placement: self.placement,
+            orientation: self.orientation,
             ends: self.ends,
         }
         .serialize(serializer)
@@ -519,61 +556,64 @@ fn validate_section(section: &Path) -> Result<(), MemberError> {
     Ok(())
 }
 
-/// The guide's local frame at a station in millimetres: its origin and its three axes.
+/// The guide's stations in the geometry layer's millimetre form: a straight run is two stations,
+/// the bent guide is the line, the quarter arc through its middle point and the second run.
 ///
-/// This is the one place the guide's shape is stated as numbers: the mesh builder in `param` and
-/// the measured box in `model` both answer their question from this formula (ADR 0349). A station
-/// outside the guide continues straight along the start or end tangent.
-pub(crate) fn guide_frame(
-    guide: ProfileGuide,
-    station_mm: f64,
-) -> (geom::DVec3, geom::DVec3, geom::DVec3, geom::DVec3) {
-    let x_identity = geom::DVec3::new(1.0, 0.0, 0.0);
-    let y_identity = geom::DVec3::new(0.0, 1.0, 0.0);
-    let z_identity = geom::DVec3::new(0.0, 0.0, 1.0);
+/// One definition of the member's guide: the measured box and the mesh both read it (ADR 0354).
+pub fn guide_stations(guide: ProfileGuide) -> Result<Vec<geom::sweep::SweepStation>, MemberError> {
+    use geom::DVec3;
+    use geom::sweep::{GuideLeg, SweepStation};
+    let mm = |value: Length| value.millimetres_f64();
+    let point = |x: Length, y: Length, z: Length| DVec3::new(mm(x), mm(y), mm(z));
+    let station = |at: DVec3| SweepStation { at, scale: 1.0, twist: 0.0, leg: None };
+    let mut stations: Vec<SweepStation> = Vec::new();
+    let mut push = |at: DVec3, via: Option<DVec3>| {
+        if let Some(last) = stations.last_mut() {
+            last.leg = Some(match via {
+                Some(via) => GuideLeg::Arc { via },
+                None => GuideLeg::Line,
+            });
+        }
+        stations.push(station(at));
+    };
     match guide {
-        ProfileGuide::Straight { .. } => (geom::DVec3::new(0.0, 0.0, station_mm), x_identity, y_identity, z_identity),
+        ProfileGuide::Straight { length } => {
+            push(point(Length::ZERO, Length::ZERO, Length::ZERO), None);
+            push(point(Length::ZERO, Length::ZERO, length), None);
+        }
         ProfileGuide::Bent { length_x, length_y, radius } => {
-            let first = length_x.millimetres_f64();
-            let second = length_y.millimetres_f64();
-            let signed = radius.millimetres_f64();
-            let magnitude = signed.abs();
-            let sign = if signed < 0.0 { -1.0 } else { 1.0 };
-            let arc = magnitude * std::f64::consts::FRAC_PI_2;
-            let arc_end = first + arc;
-            let total = arc_end + second;
-            let (origin, phi) = if station_mm <= first {
-                (geom::DVec3::new(0.0, 0.0, station_mm), 0.0)
-            } else if station_mm <= arc_end && magnitude > 0.0 {
-                let theta = (station_mm - first) / magnitude;
-                let phi = sign * theta;
-                (geom::DVec3::new(sign * magnitude * (1.0 - theta.cos()), 0.0, first + magnitude * theta.sin()), phi)
-            } else {
-                let phi = sign * std::f64::consts::FRAC_PI_2;
-                let end = geom::DVec3::new(sign * magnitude, 0.0, first + magnitude);
-                let tangent = geom::DVec3::new(sign, 0.0, 0.0);
-                let extra = if station_mm > total {
-                    station_mm - total
-                } else if station_mm > arc_end {
-                    station_mm - arc_end
-                } else {
-                    0.0
-                };
-                (end + tangent * extra, phi)
-            };
-            let (sin, cos) = phi.sin_cos();
-            let x_axis = geom::DVec3::new(cos, 0.0, -sin);
-            let y_axis = y_identity;
-            let z_axis = geom::DVec3::new(sin, 0.0, cos);
-            (origin, x_axis, y_axis, z_axis)
+            let magnitude = radius.micrometres().abs();
+            let sign: i64 = if radius.micrometres() < 0 { -1 } else { 1 };
+            let diagonal = (magnitude as f64 * std::f64::consts::FRAC_1_SQRT_2).round() as i64;
+            let signed = Length::from_micrometres(sign.saturating_mul(magnitude));
+            let arc_z = Length::from_micrometres(length_x.micrometres().saturating_add(magnitude));
+            push(point(Length::ZERO, Length::ZERO, Length::ZERO), None);
+            push(point(Length::ZERO, Length::ZERO, length_x), None);
+            let middle = point(
+                Length::from_micrometres(sign.saturating_mul(magnitude.saturating_sub(diagonal))),
+                Length::ZERO,
+                Length::from_micrometres(length_x.micrometres().saturating_add(diagonal)),
+            );
+            push(point(signed, Length::ZERO, arc_z), Some(middle));
+            if length_y.is_positive() {
+                let end_x = signed.micrometres().saturating_add(sign.saturating_mul(length_y.micrometres()));
+                push(point(Length::from_micrometres(end_x), Length::ZERO, arc_z), None);
+            }
         }
     }
+    Ok(stations)
 }
 
-/// The section points after the placement, in millimetres.
-pub(crate) fn placed_section_mm(member: &ProfileMember) -> Option<Vec<(f64, f64)>> {
-    let contour = member.section().to_contour().ok()?;
-    let points = contour.sampled_points(SECTION_TOLERANCE_UM).ok()?;
+/// The placed section points in millimetres, after mirroring, turning and the section offset.
+///
+/// The one definition of the section placement: `param` builds its profile from this list and the
+/// measured box reads the same points (ADR 0354).
+pub fn placed_section_mm(member: &ProfileMember) -> Result<Vec<(f64, f64)>, MemberError> {
+    let contour =
+        member.section().to_contour().map_err(|error| MemberError::SectionInvalid { reason: error.to_string() })?;
+    let points = contour
+        .sampled_points(SECTION_TOLERANCE_UM)
+        .map_err(|error| MemberError::SectionInvalid { reason: error.to_string() })?;
     let placement = member.placement();
     let turn = placement.turn.radians_f64();
     let (sin, cos) = turn.sin_cos();
@@ -590,52 +630,61 @@ pub(crate) fn placed_section_mm(member: &ProfileMember) -> Option<Vec<(f64, f64)
         let rotated = (x * cos - y * sin, x * sin + y * cos);
         out.push((rotated.0 + placement.offset_x.millimetres_f64(), rotated.1 + placement.offset_y.millimetres_f64()));
     }
-    Some(out)
+    Ok(out)
+}
+
+/// The sweep frames of the member's trimmed guide in geometry millimetres, with each end's cut
+/// plane applied to its own frame.
+///
+/// This is the one description of the member as a sweep: the measured box and `param`'s mesh
+/// builder both read it, and an end cut shears the end frame's `x` or `y` along its normal so the
+/// cap plane tilts by the cut angle (ADR 0354).
+pub fn member_frames(member: &ProfileMember) -> Result<Vec<geom::sweep::SweepFrame>, MemberError> {
+    let total = member.guide().developed_mm();
+    let start = member.ends().start.trim.millimetres_f64();
+    let end = total - member.ends().end.trim.millimetres_f64();
+    let stations = guide_stations(member.guide())?;
+    let mut frames = geom::sweep::sweep_frames(
+        &stations,
+        member.orientation().radians_f64(),
+        Some((start, end)),
+        geom::sweep::SweepEnds::default(),
+    )?;
+    if let Some(first) = frames.first_mut() {
+        apply_end_cut(first, member.ends().start.cut);
+    }
+    if let Some(last) = frames.last_mut() {
+        apply_end_cut(last, member.ends().end.cut);
+    }
+    Ok(frames)
+}
+
+/// Tilts one end frame's section plane by the cut angle.
+fn apply_end_cut(frame: &mut geom::sweep::SweepFrame, cut: EndCut) {
+    let normal = frame.x.cross(frame.y);
+    match cut {
+        EndCut::None => {}
+        EndCut::Width { angle } => frame.y += normal * angle.radians_f64().tan(),
+        EndCut::Height { angle } => frame.x -= normal * angle.radians_f64().tan(),
+    }
 }
 
 impl ProfileMember {
-    /// The measured local box of the swept body, in millimetres, or `None` when the section cannot
-    /// be sampled.
+    /// The measured local box of the swept body, in millimetres, or `None` when the section or the
+    /// guide cannot be sampled.
     pub(crate) fn bounds_mm(&self) -> Option<(geom::DVec3, geom::DVec3)> {
-        let section = placed_section_mm(self)?;
-        let total = self.guide.developed_mm();
-        let start = self.ends.start.trim.millimetres_f64();
-        let end = total - self.ends.end.trim.millimetres_f64();
-        if end <= start {
-            return None;
-        }
+        let section = placed_section_mm(self).ok()?;
+        let frames = member_frames(self).ok()?;
         let mut min = geom::DVec3::splat(f64::INFINITY);
         let mut max = geom::DVec3::splat(f64::NEG_INFINITY);
-        let mut include = |station: f64, cut: EndCut| {
-            let (origin, x_axis, y_axis, z_axis) = guide_frame(self.guide, station);
+        for frame in &frames {
             for &(u, v) in &section {
-                let w = match cut {
-                    EndCut::None => 0.0,
-                    EndCut::Width { angle } => v * angle.radians_f64().tan(),
-                    EndCut::Height { angle } => -u * angle.radians_f64().tan(),
-                };
-                let point = origin + x_axis * u + y_axis * v + z_axis * w;
+                let point = frame.section_point(u, v);
                 min = min.min(point);
                 max = max.max(point);
             }
-        };
-        include(start, self.ends.start.cut);
-        include(end, self.ends.end.cut);
-        // Interior stations of the arc: a straight run's extremes are its ends, while a quarter arc
-        // bends the section through stations between them.
-        if let ProfileGuide::Bent { length_x, radius, .. } = self.guide {
-            let first = length_x.millimetres_f64();
-            let magnitude = radius.millimetres_f64().abs();
-            let arc_end = first + magnitude * std::f64::consts::FRAC_PI_2;
-            let stations = 64;
-            for index in 1..stations {
-                let station = first + (arc_end - first) * index as f64 / stations as f64;
-                if station > start && station < end {
-                    include(station, EndCut::None);
-                }
-            }
         }
-        Some((min, max))
+        (min.is_finite() && max.is_finite()).then_some((min, max))
     }
 }
 

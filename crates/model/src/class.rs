@@ -1483,6 +1483,23 @@ const REGISTRY: &[ClassRow] = &[
         ),
         &[ClassPrefix::of(100101, 6), ClassPrefix::of(100102, 6), ClassPrefix::of(100103, 6)],
     ),
+    ClassRow::class(
+        200_800,
+        "sliding-door-profile",
+        Message::ClassSlidingDoorProfile,
+        traits(
+            Level::Part,
+            Supply::MadeFromLinear,
+            Measure::Length,
+            Nesting::Never,
+            Extent::LengthOnly,
+            &[Operation::Contour],
+            None,
+            None,
+            None,
+        ),
+        &[],
+    ),
     // 30 — surfaces
     ClassRow::family(300_000, "surfaces", Message::ClassFamilySurfaces),
     ClassRow::class(
@@ -2319,7 +2336,11 @@ mod tests {
             }
             without.push(row.slug());
         }
-        assert_eq!(without, ["edge-profile", "hanging-rail"], "every other part is a board and takes a cutout");
+        assert_eq!(
+            without,
+            ["edge-profile", "hanging-rail", "sliding-door-profile"],
+            "every other part is a board and takes a cutout"
+        );
     }
 
     #[test]

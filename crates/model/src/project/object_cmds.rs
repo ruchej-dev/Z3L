@@ -465,6 +465,11 @@ impl Project {
         self.change_profile_member(id, |member| member.set_section(section, record))
     }
 
+    /// Replaces a profile member's fixed tangent orientation and bumps the revision once.
+    pub fn set_object_profile_orientation(&mut self, id: Id, orientation: Degrees) -> Result<Revision, ProjectError> {
+        self.change_profile_member(id, |member| member.set_orientation(orientation))
+    }
+
     /// Replaces a profile member's section placement and bumps the revision once.
     pub fn set_object_profile_section(
         &mut self,

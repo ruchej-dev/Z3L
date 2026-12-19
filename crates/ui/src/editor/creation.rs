@@ -428,6 +428,7 @@ pub(crate) fn default_profile_create(parent: Id, name: String) -> Result<ObjectP
         record: None,
         guide,
         section_placement: SectionPlacement::IDENTITY,
+        orientation: units::Degrees::ZERO,
         ends: ProfileEnds::NONE,
     })
 }

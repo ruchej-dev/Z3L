@@ -1024,6 +1024,13 @@ pub const ROWS: &[Row] = &[
         icon: None,
     },
     Row {
+        id: "object.profile.orientation.set",
+        label: Message::CmdSetProfileOrientation,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
         id: "object.sweep.create",
         label: Message::CmdCreateSweep,
         places: &[Place::Ribbon, Place::ToolCard, Place::Palette],
