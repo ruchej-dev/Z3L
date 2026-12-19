@@ -33,16 +33,19 @@ use engine::object_cmds::{
     OBJECT_BOOLEAN_REMOVE_ID, OBJECT_COLLAPSE_ID, OBJECT_CONTOUR_REPLACE_ID, OBJECT_EXTRUDE_HEIGHT_SET_ID,
     OBJECT_PATH_REPLACE_ID, OBJECT_PRIMITIVE_REPLACE_ID, OBJECT_TOOL_SET_ID,
 };
-use engine::profile_cmds::{OBJECT_PROFILE_ENDS_SET_ID, OBJECT_PROFILE_GUIDE_SET_ID, OBJECT_PROFILE_SECTION_SET_ID};
+use engine::profile_cmds::{
+    OBJECT_PROFILE_CONTOUR_SET_ID, OBJECT_PROFILE_ENDS_SET_ID, OBJECT_PROFILE_GUIDE_SET_ID,
+    OBJECT_PROFILE_SECTION_SET_ID,
+};
 use engine::{
     EditScope, NodeMaterialSet, ObjectBooleanRemove, ObjectCollapse, ObjectContourReplace, ObjectExtrudeHeightSet,
-    ObjectPathReplace, ObjectPrimitiveReplace, ObjectProfileEndsSet, ObjectProfileGuideSet, ObjectProfileSectionSet,
-    ObjectToolSet, Session,
+    ObjectPathReplace, ObjectPrimitiveReplace, ObjectProfileContourSet, ObjectProfileEndsSet, ObjectProfileGuideSet,
+    ObjectProfileSectionSet, ObjectToolSet, Session,
 };
 use model::{
-    Contour, ContourEditError, ContourSegment, ContourSegmentId, EndCut, EndTreatment, Geometry, Id, MAX_BANDS,
+    Contour, ContourEditError, ContourSegment, ContourSegmentId, EndCut, EndTreatment, Geometry, Id, ItemId, MAX_BANDS,
     MAX_CUT_MILLIDEGREES, MAX_POLYGON_SIDES, MAX_PRIMITIVE_SIZE, MAX_SEGMENTS, MIN_BANDS, MIN_POLYGON_SIDES,
-    MIN_PRIMITIVE_SIZE, MIN_SEGMENTS, Path, PathShape, Primitive, PrimitiveShape, ProfileEnds, ProfileGuide,
+    MIN_PRIMITIVE_SIZE, MIN_SEGMENTS, NodeQuery, Path, PathShape, Primitive, PrimitiveShape, ProfileEnds, ProfileGuide,
     ProfileMember, Project, SectionPlacement,
 };
 use text::{Lang, Message};
@@ -207,10 +210,11 @@ enum ProfileCutKind {
 }
 
 /// One accepted profile edit and the command that stores it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum ProfileEdit {
     Guide(ProfileGuide),
     Section(SectionPlacement),
+    Contour { section: Option<Path>, record: Option<ItemId> },
     Ends(ProfileEnds),
 }
 
@@ -237,6 +241,7 @@ struct ProfileDraft {
     start_angle: f64,
     end_cut: ProfileCutKind,
     end_angle: f64,
+    section_filter: String,
 }
 
 impl ProfileCutKind {
@@ -282,6 +287,7 @@ impl ProfileDraft {
             end_cut,
             start_angle,
             end_angle,
+            section_filter: String::new(),
         }
     }
 
@@ -770,7 +776,7 @@ impl ObjectCard {
         // The viewport owns the working copy while the mode is live; a number replacement or a
         // collapse would silently make that copy stale.
         let (primitive_result, primitive_report) = self.primitive_fields(ui, &summary, fresh);
-        let profile_frame = self.profile_fields(ui, &summary, fresh);
+        let profile_frame = self.profile_fields(ui, session, &summary, fresh);
         let contour_result =
             if contour_editing || self.figure_draft.is_some() { None } else { self.contour_text(ui, &summary) };
         let row = self.action_row(ui, object_id, &summary, mesh_edit, contour_editing, single_selection);
@@ -1104,7 +1110,13 @@ impl ObjectCard {
 
     /// Draws the profile member's three groups — guide, section placement and end treatment — and
     /// returns the edits its fields accepted this frame (N42, ADR 0349).
-    fn profile_fields(&mut self, ui: &mut Ui, summary: &ObjectSummary, fresh: EditScope) -> ProfileFrame {
+    fn profile_fields(
+        &mut self,
+        ui: &mut Ui,
+        session: &Session,
+        summary: &ObjectSummary,
+        fresh: EditScope,
+    ) -> ProfileFrame {
         let mut frame = ProfileFrame::default();
         if summary.profile.is_none() {
             return frame;
@@ -1164,16 +1176,83 @@ impl ObjectCard {
 
         ui.label(RichText::new(Message::ProfileGroupSection.text(lang)).strong());
         let mut section_report = FieldReport::default();
-        ui.horizontal(|ui| {
-            if ui.checkbox(&mut draft.mirror_x, Message::ProfileMirrorX.text(lang)).changed() {
-                section_report.committed = true;
-                section_report.scope = None;
-            }
-            if ui.checkbox(&mut draft.mirror_y, Message::ProfileMirrorY.text(lang)).changed() {
-                section_report.committed = true;
-                section_report.scope = None;
-            }
+        let mut contour_edit: Option<ProfileEdit> = None;
+        let current_section = section_label(session, &draft.base);
+        form::labeled(ui, Message::ProfileContour.text(lang), |ui| {
+            egui::ComboBox::from_id_salt(("profile_contour", draft.object.get()))
+                .selected_text(current_section)
+                .width(170.0)
+                .show_ui(ui, |ui| {
+                    ui.add(
+                        TextEdit::singleline(&mut draft.section_filter)
+                            .hint_text(Message::ProfileContourSearch.text(lang)),
+                    );
+                    egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                        let filter = draft.section_filter.trim().to_lowercase();
+                        let mut any = false;
+                        let profiles: Vec<_> = session
+                            .catalogue()
+                            .profiles()
+                            .filter(|profile| filter.is_empty() || profile.name.to_lowercase().contains(&filter))
+                            .take(60)
+                            .collect();
+                        if !profiles.is_empty() {
+                            any = true;
+                            ui.label(RichText::new(Message::ProfileContourCatalogue.text(lang)).strong());
+                            for profile in profiles {
+                                let text = match profile.thickness {
+                                    Some(depth) => format!("{} · {} × {}", profile.name, profile.width, depth),
+                                    None => format!("{} · {}", profile.name, profile.width),
+                                };
+                                if ui.selectable_label(false, text).clicked() {
+                                    contour_edit =
+                                        Some(ProfileEdit::Contour { section: None, record: Some(profile.id) });
+                                    ui.close();
+                                }
+                            }
+                        }
+                        let mut scene: Vec<(String, Path)> = Vec::new();
+                        for id in session.project().query(&NodeQuery::any()) {
+                            let Some(object) = session.project().object(id) else {
+                                continue;
+                            };
+                            let Some(path) = object.geometry().profile() else {
+                                continue;
+                            };
+                            if !path.is_closed() || path.to_contour().is_err() {
+                                continue;
+                            }
+                            if filter.is_empty() || object.name().to_lowercase().contains(&filter) {
+                                scene.push((object.name().to_owned(), path.clone()));
+                            }
+                        }
+                        if !scene.is_empty() {
+                            any = true;
+                            ui.label(RichText::new(Message::ProfileContourScene.text(lang)).strong());
+                            for (name, path) in scene.into_iter().take(60) {
+                                if ui.selectable_label(false, name).clicked() {
+                                    contour_edit = Some(ProfileEdit::Contour { section: Some(path), record: None });
+                                    ui.close();
+                                }
+                            }
+                        }
+                        if !any {
+                            ui.label(Message::ProfileContourNone.text(lang));
+                        }
+                    });
+                });
         });
+        profile_section_preview(ui, &draft.base);
+        ui.checkbox(&mut draft.mirror_x, Message::ProfileMirrorX.text(lang));
+        if draft.base.placement().mirror_x != draft.mirror_x {
+            section_report.committed = true;
+            section_report.scope = None;
+        }
+        ui.checkbox(&mut draft.mirror_y, Message::ProfileMirrorY.text(lang));
+        if draft.base.placement().mirror_y != draft.mirror_y {
+            section_report.committed = true;
+            section_report.scope = None;
+        }
         section_report.absorb(profile_angle_row(
             ui,
             Message::ProfileSectionTurn.text(lang),
@@ -1199,20 +1278,36 @@ impl ObjectCard {
         ui.label(RichText::new(Message::ProfileGroupEnds.text(lang)).strong());
         let mut ends_report = FieldReport::default();
         let cut_limit = MAX_CUT_MILLIDEGREES as f64 / 1000.0;
-        for (caption, trim, kind, angle) in [
+        for (index, (caption, trim, kind, angle)) in [
             (Message::ProfileStart, &mut draft.start_trim, &mut draft.start_cut, &mut draft.start_angle),
             (Message::ProfileEnd, &mut draft.end_trim, &mut draft.end_cut, &mut draft.end_angle),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             ui.label(RichText::new(caption.text(lang)).strong());
             ends_report.absorb(profile_length_row(ui, Message::ProfileTrim.text(lang), trim, signed_min, fresh));
             let mut changed = false;
-            ui.horizontal(|ui| {
-                changed |=
-                    ui.selectable_value(kind, ProfileCutKind::None, Message::ProfileCutNone.text(lang)).changed();
-                changed |=
-                    ui.selectable_value(kind, ProfileCutKind::Width, Message::ProfileCutWidth.text(lang)).changed();
-                changed |=
-                    ui.selectable_value(kind, ProfileCutKind::Height, Message::ProfileCutHeight.text(lang)).changed();
+            let selected = match *kind {
+                ProfileCutKind::None => Message::ProfileCutNone,
+                ProfileCutKind::Width => Message::ProfileCutWidth,
+                ProfileCutKind::Height => Message::ProfileCutHeight,
+            };
+            form::labeled(ui, Message::ProfileCutType.text(lang), |ui| {
+                egui::ComboBox::from_id_salt(("profile_cut", draft.object.get(), index))
+                    .selected_text(selected.text(lang))
+                    .width(170.0)
+                    .show_ui(ui, |ui| {
+                        changed |= ui
+                            .selectable_value(kind, ProfileCutKind::None, Message::ProfileCutNone.text(lang))
+                            .changed();
+                        changed |= ui
+                            .selectable_value(kind, ProfileCutKind::Width, Message::ProfileCutWidth.text(lang))
+                            .changed();
+                        changed |= ui
+                            .selectable_value(kind, ProfileCutKind::Height, Message::ProfileCutHeight.text(lang))
+                            .changed();
+                    });
             });
             if changed {
                 ends_report.committed = true;
@@ -1229,6 +1324,9 @@ impl ObjectCard {
             }
         }
 
+        if let Some(edit) = contour_edit {
+            frame.edits.push((edit, None));
+        }
         for (report, parse) in [(guide_report, 0u8), (section_report, 1u8), (ends_report, 2u8)] {
             frame.cancelled.extend(report.cancelled);
             if let Some(refused) = report.refused {
@@ -1710,6 +1808,53 @@ fn replace_body_height(
     dispatch_in(scope, session, OBJECT_EXTRUDE_HEIGHT_SET_ID, &params).map(|_| ())
 }
 
+/// Draws the chosen section contour, scaled to fit a small well beside the section row.
+fn profile_section_preview(ui: &mut Ui, member: &ProfileMember) {
+    let Ok(contour) = member.section().to_contour() else {
+        return;
+    };
+    let Ok(points) = contour.sampled_points(model::SECTION_TOLERANCE_UM) else {
+        return;
+    };
+    let (min, max) = contour.bounds_micrometres();
+    let width = (max[0].saturating_sub(min[0])).max(1) as f32 / 1000.0;
+    let height = (max[1].saturating_sub(min[1])).max(1) as f32 / 1000.0;
+    let size = egui::vec2(72.0, 44.0);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0.0, theme::surface(ui));
+    painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, theme::line(ui)), egui::StrokeKind::Inside);
+    let scale = ((rect.width() - 10.0) / width).min((rect.height() - 10.0) / height).max(0.0001);
+    let centre_x = (min[0] + max[0]) as f32 * 0.0005;
+    let centre_y = (min[1] + max[1]) as f32 * 0.0005;
+    let outline: Vec<egui::Pos2> = points
+        .iter()
+        .map(|point| {
+            let x = point[0].micrometres() as f32 * 0.001;
+            let y = point[1].micrometres() as f32 * 0.001;
+            egui::pos2(rect.center().x + (x - centre_x) * scale, rect.center().y - (y - centre_y) * scale)
+        })
+        .collect();
+    if outline.len() >= 3 {
+        let mut closed = outline;
+        if let Some(first) = closed.first().copied() {
+            closed.push(first);
+        }
+        painter.add(egui::Shape::line(closed, egui::Stroke::new(1.5, theme::line(ui))));
+    }
+}
+
+/// The text the section chooser shows: the catalogue record's name or the contour's section size.
+fn section_label(session: &Session, member: &ProfileMember) -> String {
+    if let Some(name) = member.record().and_then(|record| session.catalogue().profile(record)).map(|p| p.name) {
+        return name;
+    }
+    let (min, max) = member.section().bounds_micrometres();
+    let width = Length::from_micrometres(max[0].saturating_sub(min[0]));
+    let height = Length::from_micrometres(max[1].saturating_sub(min[1]));
+    format!("{} × {} mm", width.millimetres_text(), height.millimetres_text())
+}
+
 /// Stores one accepted profile edit under its own command, folding a scrub into its scope.
 fn replace_profile(
     session: &mut Session,
@@ -1725,6 +1870,10 @@ fn replace_profile(
         ProfileEdit::Section(placement) => {
             let params = json(&ObjectProfileSectionSet { object, placement })?;
             dispatch_in(scope, session, OBJECT_PROFILE_SECTION_SET_ID, &params).map(|_| ())
+        }
+        ProfileEdit::Contour { section, record } => {
+            let params = json(&ObjectProfileContourSet { object, section, record })?;
+            dispatch_in(scope, session, OBJECT_PROFILE_CONTOUR_SET_ID, &params).map(|_| ())
         }
         ProfileEdit::Ends(ends) => {
             let params = json(&ObjectProfileEndsSet { object, ends })?;
@@ -2655,6 +2804,7 @@ mod tests {
             "Length Y",
             "Bend radius",
             "Section",
+            "Contour",
             "Mirror X",
             "Mirror Y",
             "Turn",
@@ -2664,14 +2814,26 @@ mod tests {
             "Start",
             "End",
             "Trim",
+            "Cut",
             "No cut",
             "Width cut",
-            "Height cut",
             "Cut angle",
         ] {
             assert!(drew(&texts, label), "the profile card is missing {label}: {texts:?}");
         }
         assert_eq!(session.project().revision(), before, "drawing the card moves nothing");
+    }
+
+    #[test]
+    fn the_section_contour_is_replaced_through_its_own_command_in_one_undo_entry() {
+        let (mut session, id) = profile_session();
+        let original = session.project().object_profile(id).expect("profile").section().clone();
+        let round = Path::circle([Length::ZERO, Length::ZERO], millimetres(12)).expect("a round section");
+        replace_profile(&mut session, id, ProfileEdit::Contour { section: Some(round.clone()), record: None }, None)
+            .expect("replace the section contour");
+        assert_eq!(session.project().object_profile(id).expect("profile").section(), &round);
+        session.undo().expect("one undo restores the section");
+        assert_eq!(session.project().object_profile(id).expect("profile").section(), &original);
     }
 
     #[test]

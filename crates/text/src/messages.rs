@@ -548,6 +548,12 @@ messages! {
     ProfileCutWidth = ["Width cut", "Срез по ширине"],
     ProfileCutHeight = ["Height cut", "Срез по высоте"],
     ProfileCutAngle = ["Cut angle", "Угол среза"],
+    ProfileCutType = ["Cut", "Срез"],
+    ProfileContour = ["Contour", "Контур"],
+    ProfileContourSearch = ["Search contours", "Поиск контуров"],
+    ProfileContourScene = ["Scene contours", "Контуры сцены"],
+    ProfileContourCatalogue = ["Catalogue profiles", "Профили каталога"],
+    ProfileContourNone = ["No closed contour or profile record found", "Замкнутых контуров и профилей каталога нет"],
 
     // ── Panel card ──────────────────────────────────────────────────────────
     PanelEditingInViewport = [
@@ -2984,6 +2990,7 @@ messages! {
     CmdCreateProfile = ["Create profile", "Создать профиль"],
     CmdSetProfileGuide = ["Set profile guide", "Задать направляющую профиля"],
     CmdSetProfileSection = ["Set section placement", "Задать положение сечения"],
+    CmdSetProfileContour = ["Set section contour", "Задать контур сечения"],
     CmdSetProfileEnds = ["Set end treatment", "Задать обработку концов"],
     CmdCreateExtrusion = ["Create extrusion", "Создать выдавливание"],
     CmdReplaceContour = ["Replace contour", "Заменить контур"],

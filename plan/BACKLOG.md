@@ -47,6 +47,90 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[~]` **X170** A profile card fits both languages and chooses its section contour
+  Why: Observation: the N42 profile card was audited only on English offscreen shots, so the
+   Russian worst case was never seen: «Симметрия по X»/«Симметрия по Y» and the three end-cut
+   choices «Без подрезки / Срез по ширине / Срез по высоте» overflow the inspector column, and
+   the card has no control at all to choose or replace the section contour — the section is
+   only an inline rectangle or a catalogue record chosen at creation.
+  Shape: Fix the Profile section layout for the Russian worst case (one checkbox per row or a
+   fitting pair, end-cut choice that fits the column with short labels or a vertical choice,
+   every field measured in both languages and both themes), add a section row that shows the
+   current contour and its bounds and lets the maker pick a closed contour object from the
+   scene or a catalogue profile record (searchable bounded list, contour preview), backed by
+   one new validated command replacing the section contour and record in one revision and one
+   undo entry; keep the three-group reading order, update the inventory and messages, and
+   record the pre-flight and post-flight audits with both-language offscreen shots.
+  Done: The Profile card fits the 300 pt inspector column with the longest Russian labels
+   (checked in dark and light offscreen shots in both languages), the section row shows the
+   contour size and replaces it from a scene closed contour or a catalogue profile record
+   through one command and one undo entry, a bad or open contour is a named refusal, tests
+   cover the picker command and the layout texts, and cargo xtask ci is green.
+  `files: crates/ui/src/object_card.rs,crates/engine/src/profile_cmds.rs,crates/model/src/project/object_cmds.rs,crates/model/src/profile_member.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs`
+
+- `[ ]` **F1** A section is swept along a 3D path with per-station scale and twist, as a parametric body
+  Why: Observation: the Create group lists `model.create.sweep` as a planned cell
+   (`crates/ui/src/toolbars/spec.rs`) and `plan/questions.md` notes the kernel has no sweep
+   feature beyond straight extrusion; the current toolkit can only extrude a flat contour along
+   local Z. The owner asked for realistic flame tongues and similar objects after the
+   2026-12-19 kitchen scene used 18 cones; D9 is a bend applied to a panel and N42 is a
+   furniture profile linear member along a straight or bent guide, so neither gives a reusable
+   geometry-body sweep with a varying section. A flame tongue is one closed section (teardrop)
+   swept along an S-shaped spine with taper and twist, and the same operation covers curved
+   trim, pipe runs and extruded profiles.
+  Shape: Add a `Feature::Sweep` to a constructive body in `crates/model/src/object.rs`: a
+   closed planar section contour with stable segment ids, an ordered 3D guide path (line and
+   arc segments in millimetres; straight or curved, open), per-station section scale and twist,
+   and a section orientation to the guide tangent — perpendicular by default, or one fixed
+   angle to the tangent applied to every station (an oblique sweep, refused at or past 90°
+   where the section degenerates) — and an optional end cap/start-end collapse, and a frame
+   rule that carries the section along the guide without flipping. Extend the kernel port and
+   truck adapter with the sweep (and the straight case as the same operation), build the mesh
+   in `crates/param`, carry revision/cache inputs in `crates/mesh`, add create and edit
+   commands (`object.sweep.create` and section/guide/scale/twist/orientation edit commands, one
+   undo entry each), query/export of the feature, and a tool plus parameter card behind the
+   planned `model.create.sweep` cell with live preview, Enter/Escape and the design-operation
+   rules. Record the section-frame, tangent-orientation and degenerate-section rules in an ADR
+   before the first edit. N44 furniture profiles (and N43's plinth) build on this same sweep
+   geometry rather than a second one.
+  Done: Tests sweep a closed section along a straight and a curved 3D guide and assert bounds,
+   volume and closed caps; changing a station scale tapers the body and changing twist turns
+   the section; sweeping with the default orientation stays perpendicular to the tangent while
+   a fixed tangent angle keeps the section oblique along the whole curve; zero-length or
+   self-crossing guides, non-closed or empty sections, a tangent angle at or past 90° and a
+   section that cannot be swept are named refusals; a sweep round-trips in the scene file, an
+   edit rebuilds only that mesh cache entry, undo/redo restores the prior sweep, and the
+   viewport and final tracer draw the same solid; a flame-like teardrop sweep is previewed in
+   the UI; cargo xtask ci is green.
+  `files: crates/model/src/object.rs,crates/kernel/src/lib.rs,crates/kernel-truck/src/lib.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/engine/src,crates/ui/src/draw.rs,crates/ui/src/toolbars/spec.rs`
+- `[ ]` **N44** A furniture profile is built on the shared sweep, chooses its section contour and fits its card
+  Why: Owner decision, 2026-12-19: the N42 profile member is the K3 furniture profile
+   (мебельный профиль) and belongs on one shared sweep rather than its own quarter-arc sweep.
+   K3 builds plinths, cornices, edge profiles, fillers, rails and sliding-door/drawer profiles
+   from one section contour chosen from a catalogue profile record and a guide that is straight
+   or bent; in both cases the construction is one sweep of the section along a trajectory. F1
+   delivers that sweep tool, so the profile must compile its section, guide, orientation and
+   end treatments onto it and expose the section choice in the card.
+  Shape: Turn ProfileMember into the furniture profile entity on the shared sweep from F1: the
+   section comes from a closed scene contour or a catalogue profile record (kept as a record id
+   and a contour), the section has a placement (mirror X/Y, in-plane turn, offset) and an
+   orientation relative to the guide tangent (perpendicular by default, or one fixed angle,
+   clamped away from 90 degrees), the guide is straight or bent through the same sweep (length
+   X; length X/Y and signed radius, later an arbitrary drawn guide), end trims and width/height
+   cut planes stay document data, and the parameter builder compiles the member into one sweep
+   call with no second geometry implementation. The profile card shows K3's three tabs as
+   fitting groups — Parameters (section chooser with contour preview and size, guide form),
+   Generatrix and end treatment (placement, tangent angle, trims and cuts), Finishes — and
+   carries the class purpose (plinth, cornice, edge profile, filler, rail, sliding-door
+   profile) through the class row rather than a separate type per variant. Update the
+   order-package linear row and the smoothed/curved display to read the sweep-derived body.
+  Done: Straight and bent furniture profiles compile to the same sweep and keep their section
+   chooser, placement, tangent angle, trims and cuts; a section from a catalogue record or a
+   scene contour is one undo entry and a missing record is a named refusal; the card fits the
+   longest Russian labels and shows the section preview; tests cover straight/bent on the
+   shared sweep, tangent-angle sweep (perpendicular and oblique), end cuts and trims, scene and
+   order-package round trips, and cargo xtask ci is green.
+  `files: crates/model/src/profile_member.rs,crates/model/src/object.rs,crates/param/src/profile_member.rs,crates/engine/src/profile_cmds.rs,crates/ui/src/object_card.rs,crates/ui/src/inventory.rs,crates/ui/src/toolbars/spec.rs,docs/domain/classes.md`
 - `[ ]` **N43** A plinth is built as K3 builds it: panel or profile type, along contact lines, free or bent
   Why: Observation: K3 wiki «Построение цоколя» and «Параметры профильных длинномеров»: a
    plinth is a linear member whose type is panel (heights 100, 120 or 150 mm) or profile (a
@@ -60,46 +144,16 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   Shape: Add plinth creation commands and a tool that build along selected facade lower edges
    (the contact line), across all floor-standing products, or between two points in free mode
    with an optional bent flag and radius; a panel-type plinth is a panel of the K3 heights
-   (100/120/150 mm), a profile-type plinth is a profile linear member (N42) whose catalogue
-   section is the chosen plastic plinth; adjacent runs join into one plinth, each construction
-   is one undo entry, and the card carries the type switch and the K3 linear-member tabs;
-   record the construction in an ADR before the first edit.
+   (100/120/150 mm), a profile-type plinth is a furniture profile (N44) whose catalogue section
+   is the chosen plastic plinth; adjacent runs join into one plinth, each construction is one
+   undo entry, and the card carries the type switch and the K3 linear-member tabs; record the
+   construction in an ADR before the first edit.
   Done: Tests build a plinth along a cabinet's facade lower edges, one automatically across two
    floor-standing cabinets, one free straight and one free bent with a radius, and assert the
    panel or profile entity, length, joined runs, one undo entry per build and that the bent
    plinth follows its arc; changing the type swaps the entity and card as K3 does; a missing or
    unfilled contact edge is a named refusal; cargo xtask ci is green.
   `files: crates/engine/src,crates/model/src,crates/ui/src,crates/param/src`
-- `[ ]` **F1** A section is swept along a 3D path with per-station scale and twist, as a parametric body
-  Why: Observation: the Create group lists `model.create.sweep` as a planned cell
-   (`crates/ui/src/toolbars/spec.rs`) and `plan/questions.md` notes the kernel has no sweep
-   feature beyond straight extrusion; the current toolkit can only extrude a flat contour along
-   local Z. The owner asked for realistic flame tongues and similar objects after the
-   2026-12-19 kitchen scene used 18 cones; D9 is a bend applied to a panel and N42 is a
-   furniture profile linear member along a straight or bent guide, so neither gives a reusable
-   geometry-body sweep with a varying section. A flame tongue is one closed section (teardrop)
-   swept along an S-shaped spine with taper and twist, and the same operation covers curved
-   trim, pipe runs and extruded profiles.
-  Shape: Add a `Feature::Sweep` to a constructive body in `crates/model/src/object.rs`: a
-   closed planar section contour with stable segment ids, an ordered 3D guide path (line and
-   arc segments in millimetres; straight or curved, open), per-station section scale and twist
-   (and an optional end cap/start-end collapse), and a frame rule that carries the section
-   along the guide without flipping. Extend the kernel port and truck adapter with the sweep
-   (and the straight case as the same operation), build the mesh in `crates/param`, carry
-   revision/cache inputs in `crates/mesh`, add create and edit commands (`object.sweep.create`
-   and section/guide/scale/twist edit commands, one undo entry each), query/export of the
-   feature, and a tool plus parameter card behind the planned `model.create.sweep` cell with
-   live preview, Enter/Escape and the design-operation rules. Record the section-frame and
-   degenerate-section rules in an ADR before the first edit. N42 can then build its profile
-   linear member on the same kernel sweep rather than a second one.
-  Done: Tests sweep a closed section along a straight and a curved 3D guide and assert bounds,
-   volume and closed caps; changing a station scale tapers the body and changing twist turns
-   the section; zero-length or self-crossing guides, non-closed or empty sections and a section
-   that cannot be swept are named refusals; a sweep round-trips in the scene file, an edit
-   rebuilds only that mesh cache entry, undo/redo restores the prior sweep, and the viewport
-   and final tracer draw the same solid; a flame-like teardrop sweep is previewed in the UI;
-   cargo xtask ci is green.
-  `files: crates/model/src/object.rs,crates/kernel/src/lib.rs,crates/kernel-truck/src/lib.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/engine/src,crates/ui/src/draw.rs,crates/ui/src/toolbars/spec.rs`
 - `[ ]` **F2** A solid is lofted through two or more ordered closed planar sections, with caps and editable section data
   Why: Observation: `model.create.loft` is a planned cell in the Create group and U102 kept the
    selection order in the session explicitly so "a loft through several sections needs to know

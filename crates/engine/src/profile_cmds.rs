@@ -40,6 +40,12 @@ pub const OBJECT_PROFILE_SECTION_SET_ID: &str = "object.profile.section.set";
 /// User-facing label of the section placement replacement command.
 pub const OBJECT_PROFILE_SECTION_SET_LABEL: Message = Message::CmdSetProfileSection;
 
+/// Stable id of the section contour replacement command.
+pub const OBJECT_PROFILE_CONTOUR_SET_ID: &str = "object.profile.contour.set";
+
+/// User-facing label of the section contour replacement command.
+pub const OBJECT_PROFILE_CONTOUR_SET_LABEL: Message = Message::CmdSetProfileContour;
+
 /// Stable id of the end treatment replacement command.
 pub const OBJECT_PROFILE_ENDS_SET_ID: &str = "object.profile.ends.set";
 
@@ -213,6 +219,57 @@ fn object_profile_section_set_run(
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ObjectProfileSectionSet>(params, OBJECT_PROFILE_SECTION_SET_ID)?;
     project.set_object_profile_section(params.object, params.placement)?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Parameters for `object.profile.contour.set`.
+///
+/// The new section comes as an inline closed contour or a catalogue profile record, exactly one of
+/// the two, as at creation. Replacing the section keeps the guide, the section placement and the
+/// ends of the member.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectProfileContourSet {
+    /// The profile member whose section contour changes.
+    pub object: Id,
+    /// Closed section contour in the profile's local `XY` plane, before the section placement.
+    #[serde(default)]
+    pub section: Option<Path>,
+    /// Catalogue profile record whose section rectangle builds the contour.
+    #[serde(default)]
+    pub record: Option<ItemId>,
+}
+
+/// The `object.profile.contour.set` command.
+pub(crate) const OBJECT_PROFILE_CONTOUR_SET: CommandSpec = CommandSpec::new::<ObjectProfileContourSet>(
+    OBJECT_PROFILE_CONTOUR_SET_ID,
+    OBJECT_PROFILE_CONTOUR_SET_LABEL,
+    object_profile_contour_set_enabled,
+    object_profile_contour_set_run,
+);
+
+fn object_profile_contour_set_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<ObjectProfileContourSet>(params, OBJECT_PROFILE_CONTOUR_SET_ID) else {
+        return false;
+    };
+    let Ok((section, record)) = resolve_section(params.section.as_ref(), params.record, session.catalogue()) else {
+        return false;
+    };
+    session.project().object_profile(params.object).is_ok_and(|member| {
+        let mut updated = member.clone();
+        updated.set_section(section, record).is_ok()
+    })
+}
+
+fn object_profile_contour_set_run(
+    project: &mut Project,
+    deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<ObjectProfileContourSet>(params, OBJECT_PROFILE_CONTOUR_SET_ID)?;
+    let invalid = |message: String| CommandError::InvalidParams { command: OBJECT_PROFILE_CONTOUR_SET_ID, message };
+    let (section, record) = resolve_section(params.section.as_ref(), params.record, deps.catalogue).map_err(invalid)?;
+    project.set_object_profile_contour(params.object, section, record)?;
     Ok(CommandOutcome::changed())
 }
 
@@ -439,5 +496,63 @@ mod tests {
         assert!(!spec.enabled(&session, &params));
         assert!(session.dispatch(OBJECT_PROFILE_GUIDE_SET_ID, &params).is_err());
         assert!(session.project().object_profile(panel).is_err(), "a panel is not a profile member");
+    }
+    #[test]
+    fn a_section_contour_is_replaced_from_a_scene_path_or_a_catalogue_record_in_one_undo_entry() {
+        let mut session = Session::with_directory(sample_project(), sample_catalog());
+        let id = session
+            .dispatch(
+                OBJECT_PROFILE_CREATE_ID,
+                &create_params(&session, "Plinth run", ProfileGuide::straight(millimetres(600)).expect("guide")),
+            )
+            .expect("create")
+            .created_id()
+            .expect("id");
+        let original = session.project().object_profile(id).expect("profile").section().clone();
+        let spec = CommandRegistry::new().get(OBJECT_PROFILE_CONTOUR_SET_ID).expect("registered");
+        let round = Path::circle([Length::ZERO, Length::ZERO], millimetres(15)).expect("a round section");
+        let params =
+            serde_json::to_value(ObjectProfileContourSet { object: id, section: Some(round.clone()), record: None })
+                .expect("params");
+        assert!(spec.enabled(&session, &params));
+        let before = session.project().revision();
+        session.dispatch(OBJECT_PROFILE_CONTOUR_SET_ID, &params).expect("replace the contour");
+        assert_eq!(session.project().revision(), before.checked_next().expect("one revision"));
+        assert_eq!(session.project().object_profile(id).expect("profile").section(), &round);
+        session.undo().expect("one undo restores the section");
+        assert_eq!(session.project().object_profile(id).expect("profile").section(), &original);
+
+        let catalog = Starter::new()
+            .profile(103, "Oak cornice", millimetres(2780), millimetres(40), millimetres(20))
+            .currency(Currency::new("RUB", 100).ok())
+            .catalogue()
+            .expect("the package builds");
+        let mut session = Session::with_directory(sample_project(), catalog);
+        let item = ItemId::new(1, 103).expect("a record");
+        let id = session
+            .dispatch(
+                OBJECT_PROFILE_CREATE_ID,
+                &create_params(&session, "Plinth run", ProfileGuide::straight(millimetres(600)).expect("guide")),
+            )
+            .expect("create")
+            .created_id()
+            .expect("id");
+        let record_params =
+            serde_json::to_value(ObjectProfileContourSet { object: id, section: None, record: Some(item) })
+                .expect("params");
+        session.dispatch(OBJECT_PROFILE_CONTOUR_SET_ID, &record_params).expect("replace from the record");
+        let stored = session.project().object_profile(id).expect("profile");
+        assert_eq!(stored.record(), Some(item));
+        let (min, max) = stored.section().bounds_micrometres();
+        assert_eq!((max[0] - min[0], max[1] - min[1]), (40_000, 20_000));
+
+        let open =
+            Path::polyline(vec![[Length::ZERO, Length::ZERO], [millimetres(10), Length::ZERO]], false).expect("open");
+        let bad = serde_json::to_value(ObjectProfileContourSet { object: id, section: Some(open), record: None })
+            .expect("params");
+        let spec = CommandRegistry::new().get(OBJECT_PROFILE_CONTOUR_SET_ID).expect("registered");
+        assert!(!spec.enabled(&session, &bad), "an open section cannot sweep");
+        assert!(session.dispatch(OBJECT_PROFILE_CONTOUR_SET_ID, &bad).is_err());
+        assert_eq!(session.project().object_profile(id).expect("profile").record(), Some(item), "nothing written");
     }
 }

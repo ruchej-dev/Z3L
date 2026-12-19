@@ -2099,45 +2099,53 @@ fn the_profile_card_is_painted_offscreen_in_both_themes() {
     };
     let directory = testkit::ui_shots_dir().expect("the shots directory is created");
     let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, CARD_CANVAS);
-    for (preference, name) in [(egui::ThemePreference::Dark, "dark"), (egui::ThemePreference::Light, "light")] {
-        let mut project = testkit::sample_project();
-        let root = project.root().id();
-        let member = model::ProfileMember::new(
-            model::Path::rectangle(
-                [units::Length::ZERO, units::Length::ZERO],
-                [testkit::millimetres(40), testkit::millimetres(20)],
-            )
-            .expect("a section"),
-            None,
-            model::ProfileGuide::bent(testkit::millimetres(300), testkit::millimetres(120), testkit::millimetres(-40))
+    for (preference, theme_name) in [(egui::ThemePreference::Dark, "dark"), (egui::ThemePreference::Light, "light")] {
+        for (lang, lang_name) in [(ui::Lang::En, "en"), (ui::Lang::Ru, "ru")] {
+            let mut project = testkit::sample_project();
+            let root = project.root().id();
+            let member = model::ProfileMember::new(
+                model::Path::rectangle(
+                    [units::Length::ZERO, units::Length::ZERO],
+                    [testkit::millimetres(40), testkit::millimetres(20)],
+                )
+                .expect("a section"),
+                None,
+                model::ProfileGuide::bent(
+                    testkit::millimetres(300),
+                    testkit::millimetres(120),
+                    testkit::millimetres(-40),
+                )
                 .expect("a bent guide"),
-            model::SectionPlacement {
-                mirror_x: true,
-                turn: units::Degrees::from_millidegrees(45_000),
-                ..model::SectionPlacement::IDENTITY
-            },
-            model::ProfileEnds {
-                start: model::EndTreatment {
-                    trim: testkit::millimetres(10),
-                    cut: model::EndCut::Width { angle: units::Degrees::from_millidegrees(30_000) },
+                model::SectionPlacement {
+                    mirror_x: true,
+                    turn: units::Degrees::from_millidegrees(45_000),
+                    ..model::SectionPlacement::IDENTITY
                 },
-                end: model::EndTreatment::default(),
-            },
-        )
-        .expect("a profile member");
-        let object = project
-            .add_object(root, "Plinth", model::Placement::IDENTITY, model::Geometry::Profile(member))
-            .expect("the profile object");
-        let mut session = engine::Session::with_directory(project, testkit::sample_catalog());
-        let mut editor = ui::Editor::new();
-        editor.select_node(Some(object));
-        let ctx = egui::Context::default();
-        ui::theme::install_with(&ctx, preference, ThemePreset::GraphiteCopper, None);
-        ui::set_language(&ctx, ui::Lang::En);
-        let path = directory.join(format!("card-profile-{name}.png"));
-        let picture = paint_card(&render_state, &ctx, canvas, &mut editor, &mut session, &path);
-        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
-        println!("the profile card is in {}", path.display());
+                model::ProfileEnds {
+                    start: model::EndTreatment {
+                        trim: testkit::millimetres(10),
+                        cut: model::EndCut::Width { angle: units::Degrees::from_millidegrees(30_000) },
+                    },
+                    end: model::EndTreatment::default(),
+                },
+            )
+            .expect("a profile member");
+            let object = project
+                .add_object(root, "Plinth", model::Placement::IDENTITY, model::Geometry::Profile(member))
+                .expect("the profile object");
+            let mut session = engine::Session::with_directory(project, testkit::sample_catalog());
+            let mut editor = ui::Editor::new();
+            editor.select_node(Some(object));
+            let ctx = egui::Context::default();
+            ui::theme::install_with(&ctx, preference, ThemePreset::GraphiteCopper, None);
+            ui::set_language(&ctx, lang);
+            let path = directory.join(format!("card-profile-{lang_name}-{theme_name}.png"));
+            // The narrowest inspector column is the worst case for a segmented row.
+            let column = if lang == ui::Lang::Ru { ui::settings::MIN_PANEL_WIDTH as f32 } else { CARD_COLUMN };
+            let picture = paint_card_at(&render_state, &ctx, canvas, &mut editor, &mut session, &path, column);
+            assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+            println!("the profile card is in {}", path.display());
+        }
     }
 }
 
@@ -2151,10 +2159,23 @@ fn paint_card(
     session: &mut engine::Session,
     path: &Path,
 ) -> Picture {
+    paint_card_at(render_state, ctx, canvas, editor, session, path, CARD_COLUMN)
+}
+
+/// Draws the card column at `column` points wide, so a card can be checked at the narrowest panel.
+fn paint_card_at(
+    render_state: &egui_wgpu::RenderState,
+    ctx: &egui::Context,
+    canvas: egui::Rect,
+    editor: &mut ui::Editor,
+    session: &mut engine::Session,
+    path: &Path,
+    column: f32,
+) -> Picture {
     let mut jobs = Vec::new();
     for _ in 0..SETTLE_FRAMES {
         let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(canvas), ..Default::default() }, |ui| {
-            draw_card_column(ui, canvas, editor, session);
+            draw_card_column_at(ui, canvas, editor, session, column);
         });
         let mut delta = std::mem::take(&mut output.textures_delta);
         {
@@ -2249,12 +2270,18 @@ const CARD_COLUMN: f32 = ui::settings::DEFAULT_PANEL_WIDTH as f32;
 const CARD_MARGIN: f32 = 8.0;
 
 /// Draws one inspector column on the canvas: the chrome behind it, then the card the selection owns.
-fn draw_card_column(ui: &mut egui::Ui, canvas: egui::Rect, editor: &mut ui::Editor, session: &mut engine::Session) {
+fn draw_card_column_at(
+    ui: &mut egui::Ui,
+    canvas: egui::Rect,
+    editor: &mut ui::Editor,
+    session: &mut engine::Session,
+    column: f32,
+) {
     let corner = egui::CornerRadius::same(ui::theme::RADIUS);
     ui.painter().rect_filled(canvas, corner, ui::theme::chrome(ui));
     let column = egui::Rect::from_min_size(
         canvas.min + egui::vec2(CARD_MARGIN, CARD_MARGIN),
-        egui::vec2(CARD_COLUMN, canvas.height() - 2.0 * CARD_MARGIN),
+        egui::vec2(column, canvas.height() - 2.0 * CARD_MARGIN),
     );
     ui.painter().rect_filled(column, corner, ui::theme::panel(ui));
     ui.scope_builder(egui::UiBuilder::new().max_rect(column.shrink(CARD_MARGIN)), |ui| {

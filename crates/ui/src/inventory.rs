@@ -1010,6 +1010,13 @@ pub const ROWS: &[Row] = &[
         icon: None,
     },
     Row {
+        id: "object.profile.contour.set",
+        label: Message::CmdSetProfileContour,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
         id: "object.profile.ends.set",
         label: Message::CmdSetProfileEnds,
         places: &[Place::Card],

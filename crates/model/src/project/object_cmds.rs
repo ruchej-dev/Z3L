@@ -380,6 +380,16 @@ impl Project {
         self.change_profile_member(id, |member| member.set_guide(guide))
     }
 
+    /// Replaces a profile member's section contour and catalogue record and bumps the revision once.
+    pub fn set_object_profile_contour(
+        &mut self,
+        id: Id,
+        section: Path,
+        record: Option<ItemId>,
+    ) -> Result<Revision, ProjectError> {
+        self.change_profile_member(id, |member| member.set_section(section, record))
+    }
+
     /// Replaces a profile member's section placement and bumps the revision once.
     pub fn set_object_profile_section(
         &mut self,

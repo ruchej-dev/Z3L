@@ -731,6 +731,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- The profile card now fits the narrowest inspector column in Russian, and a profile's section contour can be chosen from a catalogue profile record or a closed scene contour with a small preview; replacing it is one undo entry (`object.profile.contour.set`) (X170).
+
 - An edge band now draws in the material its catalogue record names — its own base and finish, decor, normal map and relief — instead of borrowing the board's surface; a band record with no appearance keeps the neutral band ink (X166).
 - A refused length on a render material now names the value and bounds in micrometres — the unit the `materials` JSON request and MCP tool speak — and the materials help states that lengths are micrometres on the wire and colours are linear RGB, so `scale: 400` reads as 400 µm rather than 400 mm (X167).
 - The viewport and the saved viewport/agent preview show the scene's materials and tones as the final render does: decor pictures reach the preview again and the viewport uses the tracer's light scale and film curve, so the kitchen is no longer washed out white (X165, ADR 0347).

@@ -382,6 +382,7 @@ static COMMANDS: &[CommandSpec] = &[
     object_cmds::OBJECT_CONSTRUCTIVE_CREATE,
     profile_cmds::OBJECT_PROFILE_CREATE,
     profile_cmds::OBJECT_PROFILE_GUIDE_SET,
+    profile_cmds::OBJECT_PROFILE_CONTOUR_SET,
     profile_cmds::OBJECT_PROFILE_SECTION_SET,
     profile_cmds::OBJECT_PROFILE_ENDS_SET,
     area_cmds::OBJECT_AREA_EXTRUDE,
@@ -1068,7 +1069,7 @@ mod tests {
         // placeholders or an explicit list (U182).
         let name = registry.get("node.name.auto").expect("node.name.auto is registered");
         assert_eq!(name.label().text(Lang::En), "Name by geometry");
-        assert_eq!(registry.specs().len(), 110);
+        assert_eq!(registry.specs().len(), 111);
     }
 
     #[test]

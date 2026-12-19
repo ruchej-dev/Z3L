@@ -108,10 +108,11 @@ pub use parts::{
 pub use preview::Preview;
 pub use product_cmds::{ProductCreate, ProductEnvelopeSet};
 pub use profile_cmds::{
-    OBJECT_PROFILE_CREATE_ID, OBJECT_PROFILE_CREATE_LABEL, OBJECT_PROFILE_ENDS_SET_ID, OBJECT_PROFILE_ENDS_SET_LABEL,
+    OBJECT_PROFILE_CONTOUR_SET_ID, OBJECT_PROFILE_CONTOUR_SET_LABEL, OBJECT_PROFILE_CREATE_ID,
+    OBJECT_PROFILE_CREATE_LABEL, OBJECT_PROFILE_ENDS_SET_ID, OBJECT_PROFILE_ENDS_SET_LABEL,
     OBJECT_PROFILE_GUIDE_SET_ID, OBJECT_PROFILE_GUIDE_SET_LABEL, OBJECT_PROFILE_SECTION_SET_ID,
-    OBJECT_PROFILE_SECTION_SET_LABEL, ObjectProfileCreate, ObjectProfileEndsSet, ObjectProfileGuideSet,
-    ObjectProfileSectionSet,
+    OBJECT_PROFILE_SECTION_SET_LABEL, ObjectProfileContourSet, ObjectProfileCreate, ObjectProfileEndsSet,
+    ObjectProfileGuideSet, ObjectProfileSectionSet,
 };
 pub use read::{
     BoundsFilter, DEFAULT_NODE_LIMIT, FrameSelection, MAX_NODE_LIMIT, MaterialLibrary, NearFilter, NodeFilter, Query,
