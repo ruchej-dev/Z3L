@@ -65,12 +65,14 @@ usage: z3l                 open the editor
        z3l render <scene.z3l> --out <path> [--size <w>x<h>] [--samples <n>] [--exposure <stops>]
                     [--studio <percent>] [--global-light] [--camera scene|fit] [--no-denoise]
                     [--bounces <n>] [--clamp <radiance>] [--denoise-strength <percent>]
+                    [--photon-map] [--photon-count <n>] [--photon-resolution <cells>]
                     [--only <node>] [--hide <node>]...
                     [--crop x,y,w,h | --region <node>]
        z3l render-batch <scene.z3l> --out <dir> [--sweep <key>=<v1>,<v2>...]... [--manifest <json>]
                     [--size <w>x<h>] [--samples <n>] [--exposure <stops>] [--studio <percent>]
                     [--global-light] [--camera scene|fit] [--no-denoise] [--bounces <n>]
                     [--clamp <radiance>] [--denoise-strength <percent>]
+                    [--photon-map] [--photon-count <n>] [--photon-resolution <cells>]
                     [--only <node>] [--hide <node>]... [--crop x,y,w,h | --region <node>]
        z3l viewport <scene.z3l> --out <path> [--size <w>x<h>]
        z3l guide           print the domain guide a caller reads before it builds
@@ -149,6 +151,13 @@ render draws the final image of a saved scene and writes it as a PNG, with no wi
                      depth earlier renders traced
   --clamp <radiance> ceiling on one sample's linear radiance, 0 (off) to 1000000; 0 by default, and
                      a lower number tames bright fireflies from specular metal and glass
+  --photon-map       trace a photon pass before the image and gather its diffuse estimate, so glass
+                     caustics and glossy paths are carried by photons instead of rare path draws;
+                     off by default, which is the tracer of before byte for byte
+  --photon-count <n> photons the pass emits, 1024 to 1048576; 131072 by default
+  --photon-resolution <cells>
+                     cells along the frame's longest side of the world-space photon grid, 4 to 32;
+                     16 by default, which bounds the grid at 512 KB
   --neural-denoise   refine the filtered picture with the learned network (off by default; keeps the
                      wavelet filter as the fallback)
   --time-budget <seconds>
@@ -656,6 +665,12 @@ pub struct RenderArgs {
     pub bounces: u32,
     /// Ceiling on one sample's linear radiance; zero is off.
     pub clamp: f32,
+    /// Whether the photon pass runs and the diffuse gather replaces the diffuse continuation (Y26).
+    pub photon_map: bool,
+    /// How many photons the pass emits when the map is on.
+    pub photon_count: u32,
+    /// How many cells the photon grid has along the frame's longest side.
+    pub photon_resolution: u32,
     /// The look the finished picture is toned with (Y22).
     pub look: Look,
     /// Show only this node and its descendants, framing its bounds (U179).
@@ -727,6 +742,12 @@ pub struct RenderBatchArgs {
     pub bounces: u32,
     /// Ceiling on one sample's linear radiance for the base variant; zero is off.
     pub clamp: f32,
+    /// Whether the photon pass runs for the base variant (Y26).
+    pub photon_map: bool,
+    /// How many photons the pass emits for the base variant.
+    pub photon_count: u32,
+    /// How many cells the photon grid has along the frame's longest side for the base variant.
+    pub photon_resolution: u32,
     /// The look the finished picture is toned with (Y22).
     pub look: Look,
     /// Show only this node and its descendants for every variant.
@@ -998,6 +1019,9 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
     let mut time_budget = 0.0f32;
     let mut bounces = r#final::DEFAULT_BOUNCES;
     let mut clamp = 0.0f32;
+    let mut photon_map = false;
+    let mut photon_count = r#final::DEFAULT_PHOTON_COUNT;
+    let mut photon_resolution = r#final::DEFAULT_PHOTON_RESOLUTION;
     let mut look = Look::new();
     let mut only = None;
     let mut hide = Vec::new();
@@ -1023,6 +1047,11 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
             "--time-budget" => time_budget = parse_time_budget(value(&mut words, "--time-budget")?)?,
             "--bounces" => bounces = render::parse_bounces(value(&mut words, "--bounces")?)?,
             "--clamp" => clamp = render::parse_sample_clamp(value(&mut words, "--clamp")?)?,
+            "--photon-map" => photon_map = true,
+            "--photon-count" => photon_count = parse_photon_count(value(&mut words, "--photon-count")?)?,
+            "--photon-resolution" => {
+                photon_resolution = parse_photon_resolution(value(&mut words, "--photon-resolution")?)?;
+            }
             "--denoise-strength" => {
                 denoise_strength = denoise_percent(value(&mut words, "--denoise-strength")?)?;
             }
@@ -1061,6 +1090,9 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
         time_budget,
         bounces,
         clamp,
+        photon_map,
+        photon_count,
+        photon_resolution,
         look,
         only,
         hide,
@@ -1088,6 +1120,9 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
     let mut time_budget = 0.0f32;
     let mut bounces = r#final::DEFAULT_BOUNCES;
     let mut clamp = 0.0f32;
+    let mut photon_map = false;
+    let mut photon_count = r#final::DEFAULT_PHOTON_COUNT;
+    let mut photon_resolution = r#final::DEFAULT_PHOTON_RESOLUTION;
     let mut look = Look::new();
     let mut only = None;
     let mut hide = Vec::new();
@@ -1121,6 +1156,11 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
             "--time-budget" => time_budget = parse_time_budget(value(&mut words, "--time-budget")?)?,
             "--bounces" => bounces = render::parse_bounces(value(&mut words, "--bounces")?)?,
             "--clamp" => clamp = render::parse_sample_clamp(value(&mut words, "--clamp")?)?,
+            "--photon-map" => photon_map = true,
+            "--photon-count" => photon_count = parse_photon_count(value(&mut words, "--photon-count")?)?,
+            "--photon-resolution" => {
+                photon_resolution = parse_photon_resolution(value(&mut words, "--photon-resolution")?)?;
+            }
             "--denoise-strength" => {
                 denoise_strength = denoise_percent(value(&mut words, "--denoise-strength")?)?;
             }
@@ -1169,6 +1209,9 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
         time_budget,
         bounces,
         clamp,
+        photon_map,
+        photon_count,
+        photon_resolution,
         look,
         only,
         hide,
@@ -1267,6 +1310,33 @@ pub(crate) fn parse_time_budget(text: &str) -> Result<f32, CliError> {
         return Err(CliError::Usage(format!(
             "`{text}` is not a time budget between 0 and {} seconds",
             r#final::MAX_TIME_BUDGET_SECONDS
+        )));
+    }
+    Ok(value)
+}
+
+/// A photon count the flag carries, in the tracer's own range (Y26).
+pub(crate) fn parse_photon_count(text: &str) -> Result<u32, CliError> {
+    let value: u32 = text.parse().map_err(|_| CliError::Usage(format!("`{text}` is not a whole number of photons")))?;
+    if !(r#final::MIN_PHOTON_COUNT..=r#final::MAX_PHOTON_COUNT).contains(&value) {
+        return Err(CliError::Usage(format!(
+            "`{text}` is not between {} and {} photons",
+            r#final::MIN_PHOTON_COUNT,
+            r#final::MAX_PHOTON_COUNT
+        )));
+    }
+    Ok(value)
+}
+
+/// A photon grid resolution the flag carries, in cells along the frame's longest side.
+pub(crate) fn parse_photon_resolution(text: &str) -> Result<u32, CliError> {
+    let value: u32 =
+        text.parse().map_err(|_| CliError::Usage(format!("`{text}` is not a whole number of photon grid cells")))?;
+    if !(r#final::MIN_PHOTON_RESOLUTION..=r#final::MAX_PHOTON_RESOLUTION).contains(&value) {
+        return Err(CliError::Usage(format!(
+            "`{text}` is not between {} and {} photon grid cells",
+            r#final::MIN_PHOTON_RESOLUTION,
+            r#final::MAX_PHOTON_RESOLUTION
         )));
     }
     Ok(value)
@@ -3326,6 +3396,59 @@ mod tests {
     }
 
     #[test]
+    fn the_photon_map_switch_count_and_resolution_are_read_and_bounded() {
+        let defaults = parse(&words(&["render", "scene.z3l", "--out", "plate.png"])).expect("a render");
+        let Command::Render(defaults) = defaults else { panic!("a render") };
+        assert!(!defaults.photon_map, "the photon map starts off");
+        assert_eq!(defaults.photon_count, r#final::DEFAULT_PHOTON_COUNT);
+        assert_eq!(defaults.photon_resolution, r#final::DEFAULT_PHOTON_RESOLUTION);
+        let named = parse(&words(&[
+            "render",
+            "scene.z3l",
+            "--out",
+            "plate.png",
+            "--photon-map",
+            "--photon-count",
+            "65536",
+            "--photon-resolution",
+            "24",
+        ]))
+        .expect("a named render");
+        let Command::Render(named) = named else { panic!("a render") };
+        assert!(named.photon_map);
+        assert_eq!(named.photon_count, 65_536);
+        assert_eq!(named.photon_resolution, 24);
+        let batch = parse(&words(&[
+            "render-batch",
+            "scene.z3l",
+            "--out",
+            "out",
+            "--sweep",
+            "samples=1,2",
+            "--photon-map",
+            "--photon-count",
+            "4096",
+            "--photon-resolution",
+            "8",
+        ]))
+        .expect("a batch");
+        let Command::RenderBatch(batch) = batch else { panic!("a batch") };
+        assert!(batch.photon_map);
+        assert_eq!(batch.photon_count, 4096);
+        assert_eq!(batch.photon_resolution, 8);
+        for hostile in ["0", "1023", "1048577", "many"] {
+            let error = parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--photon-count", hostile]))
+                .expect_err("a photon count out of range is refused");
+            assert!(error.to_string().contains("photon"), "{hostile}: {error}");
+        }
+        for hostile in ["0", "3", "33", "many"] {
+            let error = parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--photon-resolution", hostile]))
+                .expect_err("a photon resolution out of range is refused");
+            assert!(error.to_string().contains("photon"), "{hostile}: {error}");
+        }
+    }
+
+    #[test]
     fn bounces_and_a_sample_clamp_are_read_and_refused_out_of_range() {
         let defaults = parse(&words(&["render", "scene.z3l", "--out", "plate.png"])).expect("a render");
         let Command::Render(defaults) = defaults else { panic!("a render") };
@@ -3407,6 +3530,9 @@ mod tests {
                 time_budget: 0.0,
                 bounces: 24,
                 clamp: 0.0,
+                photon_map: false,
+                photon_count: r#final::DEFAULT_PHOTON_COUNT,
+                photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
                 look: r#final::Look::new(),
                 only: None,
                 hide: Vec::new(),
@@ -3451,6 +3577,9 @@ mod tests {
                 time_budget: 0.0,
                 bounces: 24,
                 clamp: 0.0,
+                photon_map: false,
+                photon_count: r#final::DEFAULT_PHOTON_COUNT,
+                photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
                 look: r#final::Look::new(),
                 only: None,
                 hide: Vec::new(),
@@ -3479,6 +3608,9 @@ mod tests {
                 time_budget: 0.0,
                 bounces: 24,
                 clamp: 0.0,
+                photon_map: false,
+                photon_count: r#final::DEFAULT_PHOTON_COUNT,
+                photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
                 look: r#final::Look::new(),
                 only: Some(Id::new(5).expect("an id")),
                 hide: vec![Id::new(7).expect("an id"), Id::new(8).expect("an id")],

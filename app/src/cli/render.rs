@@ -315,6 +315,9 @@ fn render_one(
         .and_then(|settings| settings.with_time_budget(args.time_budget))
         .and_then(|settings| settings.with_bounces(args.bounces))
         .and_then(|settings| settings.with_sample_clamp(args.clamp))
+        .map(|settings| settings.with_photon_map(args.photon_map))
+        .and_then(|settings| settings.with_photon_count(args.photon_count))
+        .and_then(|settings| settings.with_photon_resolution(args.photon_resolution))
         .map_err(describe)?;
     let progress = Progress::new(request.samples());
     // The command line shows a percentage, not a picture: a run publishes into a mailbox nobody
@@ -448,6 +451,9 @@ fn perform_batch_with(args: &RenderBatchArgs, store: Option<&Store>) -> Result<V
             "time_budget": variant_args.time_budget,
             "bounces": variant_args.bounces,
             "clamp": variant_args.clamp,
+            "photon_map": variant_args.photon_map,
+            "photon_count": variant_args.photon_count,
+            "photon_resolution": variant_args.photon_resolution,
             "look_curve": variant_args.look.curve().name(),
             "temperature": variant_args.look.temperature(),
             "tint": variant_args.look.tint(),
@@ -555,7 +561,15 @@ fn apply_override(args: &mut RenderArgs, key: &str, value: &str) -> Result<(), C
         args.clamp = parse_sample_clamp(value)?;
         return Ok(());
     }
-    if key == "no_denoise" || key == "neural_denoise" || key == "global_light" {
+    if key == "photon_count" {
+        args.photon_count = super::parse_photon_count(value)?;
+        return Ok(());
+    }
+    if key == "photon_resolution" {
+        args.photon_resolution = super::parse_photon_resolution(value)?;
+        return Ok(());
+    }
+    if key == "no_denoise" || key == "neural_denoise" || key == "global_light" || key == "photon_map" {
         let flag = match value {
             "true" => true,
             "false" => false,
@@ -566,6 +580,7 @@ fn apply_override(args: &mut RenderArgs, key: &str, value: &str) -> Result<(), C
         match key {
             "no_denoise" => args.no_denoise = flag,
             "neural_denoise" => args.neural_denoise = flag,
+            "photon_map" => args.photon_map = flag,
             _ => args.global_light = flag,
         }
         return Ok(());
@@ -647,6 +662,22 @@ fn apply_manifest_base(base: &mut RenderArgs, key: &str, value: &Value) -> Resul
             base.time_budget = super::parse_time_budget(&text)?;
             Ok(())
         }
+        "photon_map" => {
+            let flag =
+                value.as_bool().ok_or_else(|| CliError::Usage("manifest `photon_map` is true or false".to_owned()))?;
+            base.photon_map = flag;
+            Ok(())
+        }
+        "photon_count" => {
+            let text = manifest_text(key, value)?;
+            base.photon_count = super::parse_photon_count(&text)?;
+            Ok(())
+        }
+        "photon_resolution" => {
+            let text = manifest_text(key, value)?;
+            base.photon_resolution = super::parse_photon_resolution(&text)?;
+            Ok(())
+        }
         "only" => {
             base.only = Some(manifest_id(value, "only")?);
             Ok(())
@@ -699,6 +730,22 @@ fn manifest_variants(items: &[Value]) -> Result<Vec<Vec<(String, String)>>, CliE
                     super::parse_time_budget(&text)?;
                     overrides.push((key.clone(), text));
                 }
+                "photon_map" => {
+                    let flag = value.as_bool().ok_or_else(|| {
+                        CliError::Usage(format!("manifest variant {} `{key}` is true or false", index + 1))
+                    })?;
+                    overrides.push((key.clone(), flag.to_string()));
+                }
+                "photon_count" => {
+                    let text = manifest_text(key, value)?;
+                    super::parse_photon_count(&text)?;
+                    overrides.push((key.clone(), text));
+                }
+                "photon_resolution" => {
+                    let text = manifest_text(key, value)?;
+                    super::parse_photon_resolution(&text)?;
+                    overrides.push((key.clone(), text));
+                }
                 other => {
                     return Err(CliError::Usage(format!(
                         "manifest variant {} names `{other}`, which is not a render parameter (size, samples, \
@@ -731,6 +778,9 @@ fn expand_batch(batch: &RenderBatchArgs) -> Result<Vec<Variant>, CliError> {
         time_budget: batch.time_budget,
         bounces: batch.bounces,
         clamp: batch.clamp,
+        photon_map: batch.photon_map,
+        photon_count: batch.photon_count,
+        photon_resolution: batch.photon_resolution,
         look: batch.look,
         only: batch.only,
         hide: batch.hide.clone(),
@@ -1064,6 +1114,9 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            photon_map: false,
+            photon_count: r#final::DEFAULT_PHOTON_COUNT,
+            photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
             look: r#final::Look::new(),
             only: None,
             hide: vec![missing],
@@ -1140,6 +1193,9 @@ mod tests {
                 time_budget: 0.0,
                 bounces: 24,
                 clamp: 0.0,
+                photon_map: false,
+                photon_count: r#final::DEFAULT_PHOTON_COUNT,
+                photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
                 look: r#final::Look::new(),
                 only,
                 hide: Vec::new(),
@@ -1192,6 +1248,9 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            photon_map: false,
+            photon_count: r#final::DEFAULT_PHOTON_COUNT,
+            photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1295,6 +1354,9 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            photon_map: false,
+            photon_count: r#final::DEFAULT_PHOTON_COUNT,
+            photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1412,6 +1474,9 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            photon_map: false,
+            photon_count: r#final::DEFAULT_PHOTON_COUNT,
+            photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1460,6 +1525,9 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            photon_map: false,
+            photon_count: r#final::DEFAULT_PHOTON_COUNT,
+            photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1522,6 +1590,9 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            photon_map: false,
+            photon_count: r#final::DEFAULT_PHOTON_COUNT,
+            photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1578,6 +1649,9 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            photon_map: false,
+            photon_count: r#final::DEFAULT_PHOTON_COUNT,
+            photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1639,6 +1713,9 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            photon_map: false,
+            photon_count: r#final::DEFAULT_PHOTON_COUNT,
+            photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1681,6 +1758,9 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            photon_map: false,
+            photon_count: r#final::DEFAULT_PHOTON_COUNT,
+            photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1736,6 +1816,9 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            photon_map: false,
+            photon_count: r#final::DEFAULT_PHOTON_COUNT,
+            photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1768,6 +1851,9 @@ mod tests {
                         budget: None,
                         bounces: 24,
                         sample_clamp: 1.0e6,
+                        photon_map: false,
+                        photon_count: r#final::DEFAULT_PHOTON_COUNT,
+                        photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
                     },
                 )
                 .expect("the scene renders")
@@ -1870,6 +1956,9 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            photon_map: false,
+            photon_count: r#final::DEFAULT_PHOTON_COUNT,
+            photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1901,6 +1990,9 @@ mod tests {
                         budget: None,
                         bounces: 24,
                         sample_clamp: 1.0e6,
+                        photon_map: false,
+                        photon_count: r#final::DEFAULT_PHOTON_COUNT,
+                        photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
                     },
                 )
                 .expect("the scene renders")
@@ -1987,6 +2079,9 @@ mod tests {
                         budget: Some(std::time::Duration::from_secs(3600)),
                         bounces: 24,
                         sample_clamp: 1.0e6,
+                        photon_map: false,
+                        photon_count: r#final::DEFAULT_PHOTON_COUNT,
+                        photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
                     },
                 )
                 .expect("the split run renders");

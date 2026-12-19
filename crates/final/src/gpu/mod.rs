@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 
 use wgpu::util::DeviceExt as _;
 
+use geom::DVec3;
 use scene::{Camera, Lighting, SceneFrame};
 
 use crate::image::Image;
@@ -148,6 +149,7 @@ struct Accumulators {
 /// The tracer's state on the device: its two pipelines and the frame it last uploaded.
 pub struct Tracer {
     pipeline: wgpu::ComputePipeline,
+    photon_pipeline: wgpu::ComputePipeline,
     reduce: wgpu::ComputePipeline,
     scene_layout: wgpu::BindGroupLayout,
     image_layout: wgpu::BindGroupLayout,
@@ -168,9 +170,12 @@ struct Uploaded {
     _nodes: wgpu::Buffer,
     _sobol: wgpu::Buffer,
     _energy: wgpu::Buffer,
-    _decor_texels: wgpu::Buffer,
-    _decor_entries: wgpu::Buffer,
+    _decor_data: wgpu::Buffer,
     _emitters: wgpu::Buffer,
+    /// `x` the word the decor entries start at, `y` how many entries there are.
+    decor_base: [u32; 4],
+    /// The frame's world bounds, which the photon grid spans when the map is on.
+    bounds: Option<(DVec3, DVec3)>,
 }
 
 impl Tracer {
@@ -228,17 +233,19 @@ impl Tracer {
                     ty: storage(true),
                     count: None,
                 },
-                // The decors: the pictures' texels and the table that finds each one.
+                // The decors: the pictures' texels and the table that finds each one, in one
+                // buffer so the photon grid can take the freed binding (Y26).
                 wgpu::BindGroupLayoutEntry {
                     binding: 5,
                     visibility: wgpu::ShaderStages::COMPUTE,
                     ty: storage(true),
                     count: None,
                 },
+                // The world-space photon grid: fixed-point flux channels and a count per cell.
                 wgpu::BindGroupLayoutEntry {
                     binding: 6,
                     visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: storage(true),
+                    ty: storage(false),
                     count: None,
                 },
                 // The emitting faces and the alias table that samples one of them by power (Y18).
@@ -310,6 +317,21 @@ impl Tracer {
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(FinalError::Device { reason: format!("the integrator does not compile: {error}") });
         }
+        // The photon pass is the same module's second entry point, sharing the scene's bindings: one
+        // dispatch emits every photon of a run into the world grid the gather reads (Y26).
+        let photon_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Z3L final render photon pipeline layout"),
+            bind_group_layouts: &[Some(&scene_layout)],
+            immediate_size: 0,
+        });
+        let photon_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("Z3L final render photon pipeline"),
+            layout: Some(&photon_layout),
+            module: &shader,
+            entry_point: Some("photons"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
         // The checkpoint's pass is its own module: one entry point that averages a band down to the
         // picture the shell shows, and no scene at all.
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -335,6 +357,7 @@ impl Tracer {
         }
         Ok(Self {
             pipeline,
+            photon_pipeline,
             reduce,
             scene_layout,
             image_layout,
@@ -379,8 +402,11 @@ impl Tracer {
         let energy = layout::energy_values();
         let sobol_buffer = storage_buffer(device, "Z3L final render sobol", &sobol);
         let energy_buffer = storage_buffer(device, "Z3L final render energy", &energy);
-        let decor_texels = storage_buffer(device, "Z3L final render decor texels", &decors.texels);
-        let decor_entries = storage_buffer(device, "Z3L final render decor entries", &decors.entries);
+        let decor_buffer = storage_buffer(device, "Z3L final render decor data", &decors.data);
+        let bounds = tree.nodes().first().map(|node| {
+            let bounds = node.bounds();
+            (bounds.min(), bounds.max())
+        });
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(FinalError::Device { reason: format!("the frame does not fit the device: {error}") });
@@ -399,9 +425,10 @@ impl Tracer {
             _nodes: node_buffer,
             _sobol: sobol_buffer,
             _energy: energy_buffer,
-            _decor_texels: decor_texels,
-            _decor_entries: decor_entries,
+            _decor_data: decor_buffer,
             _emitters: emitter_buffer,
+            decor_base: [decors.base, decors.count, 0, 0],
+            bounds,
         });
         self.builds = self.builds.saturating_add(1);
         Ok(true)
@@ -433,8 +460,22 @@ impl Tracer {
         let Ok(capacity) = usize::try_from(request.pixels()) else {
             return Err(FinalError::ImageSize { width: request.width(), height: request.height() });
         };
-        let accumulators = self.accumulate(device, uploaded, request)?;
-        self.trace(device, queue, uploaded, &accumulators, camera, lighting, request, watch)?;
+        let photons = if watch.photon_map {
+            layout::photon_setup(uploaded.bounds, lighting, watch.photon_count, watch.photon_resolution)?
+        } else {
+            layout::PhotonSetup::default()
+        };
+        // The grid is created per run, so the device's zeroed contents make every cell start empty
+        // without a clear pass. An inactive map still binds a small buffer the shader never reads.
+        let photon_bytes = if photons.cells[3] == 1 { u64::from(photons.total_cells.max(1)) * 16 } else { 16 };
+        let photon_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Z3L final render photon grid"),
+            size: photon_bytes,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let accumulators = self.accumulate(device, uploaded, request, &photon_buffer)?;
+        self.trace(device, queue, uploaded, &accumulators, camera, lighting, request, watch, &photons)?;
         let split = watch.budget.is_some();
         let neural_pass = if watch.neural { Some(crate::neural::NeuralPass::new(device)?) } else { None };
         let mut sums = vec![[0.0f32; 4]; capacity];
@@ -566,6 +607,7 @@ impl Tracer {
         device: &wgpu::Device,
         uploaded: &Uploaded,
         request: Request,
+        photons: &wgpu::Buffer,
     ) -> Result<Accumulators, FinalError> {
         let snapshot = SnapshotShape::of(request.width(), request.height());
         let width = request.width().max(1);
@@ -601,8 +643,8 @@ impl Tracer {
                     wgpu::BindGroupEntry { binding: 2, resource: uploaded._nodes.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 3, resource: uploaded._sobol.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 4, resource: uploaded._energy.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 5, resource: uploaded._decor_texels.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 6, resource: uploaded._decor_entries.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 5, resource: uploaded._decor_data.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 6, resource: photons.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 7, resource: uploaded._emitters.as_entire_binding() },
                 ],
             });
@@ -657,8 +699,39 @@ impl Tracer {
         lighting: &Lighting,
         request: Request,
         watch: Watch<'_>,
+        photons: &layout::PhotonSetup,
     ) -> Result<(), FinalError> {
         let counts = (uploaded.face_count, uploaded.node_count);
+        let quality = layout::Quality {
+            bounces: watch.bounces,
+            sample_clamp: watch.sample_clamp,
+            photons: *photons,
+            decor_base: uploaded.decor_base,
+        };
+        if photons.cells[3] == 1
+            && let Some(first) = accumulators.bands.first()
+        {
+            // The photon pass: one dispatch emits every photon into the world grid before the first
+            // image sample, so all samples of the run gather the same frozen map.
+            let uniform =
+                layout::uniform_quality(camera, lighting, request, counts, (first.first_row, first.rows), 0, quality)?;
+            queue.write_buffer(&first.uniform, 0, bytemuck::bytes_of(&uniform));
+            let mut encoder = device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Z3L final render photons") });
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("Z3L final render photons"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&self.photon_pipeline);
+                pass.set_bind_group(0, &first.frame, &[]);
+                pass.dispatch_workgroups(photons.count.div_ceil(64).max(1), 1, 1);
+            }
+            queue.submit([encoder.finish()]);
+            device.poll(wgpu::PollType::wait_indefinitely()).map_err(|error| FinalError::Device {
+                reason: format!("the device did not finish the photon pass: {error}"),
+            })?;
+        }
         let mut checkpoints = Checkpoints::new(request.samples());
         let started = Instant::now();
         for sample in 0..request.samples() {
@@ -676,7 +749,7 @@ impl Tracer {
                     counts,
                     (band.first_row, band.rows),
                     sample,
-                    layout::Quality { bounces: watch.bounces, sample_clamp: watch.sample_clamp },
+                    quality,
                 )?;
                 queue.write_buffer(&band.uniform, 0, bytemuck::bytes_of(&uniform));
             }
@@ -816,6 +889,12 @@ pub struct Watch<'a> {
     pub bounces: u32,
     /// The radiance ceiling of one sample, in linear units (`crate::MAX_SAMPLE_CLAMP` is off).
     pub sample_clamp: f32,
+    /// Whether the photon pass runs and the diffuse gather replaces the diffuse continuation (Y26).
+    pub photon_map: bool,
+    /// How many photons the pass emits when the map is on.
+    pub photon_count: u32,
+    /// How many cells the photon grid has along the frame's longest side.
+    pub photon_resolution: u32,
 }
 
 impl<'a> Watch<'a> {
@@ -829,6 +908,9 @@ impl<'a> Watch<'a> {
             budget: None,
             bounces: crate::DEFAULT_BOUNCES,
             sample_clamp: crate::MAX_SAMPLE_CLAMP,
+            photon_map: false,
+            photon_count: crate::DEFAULT_PHOTON_COUNT,
+            photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
         }
     }
 }

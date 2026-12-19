@@ -55,6 +55,9 @@ pub struct Settings {
     time_budget: f32,
     bounces: u32,
     sample_clamp: f32,
+    photon_map: bool,
+    photon_count: u32,
+    photon_resolution: u32,
 }
 
 impl Settings {
@@ -79,6 +82,9 @@ impl Settings {
             time_budget: 0.0,
             bounces: crate::DEFAULT_BOUNCES,
             sample_clamp: 0.0,
+            photon_map: false,
+            photon_count: crate::DEFAULT_PHOTON_COUNT,
+            photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
         })
     }
 
@@ -171,6 +177,60 @@ impl Settings {
     /// The clamp the shader receives: the requested ceiling, or the tracer's own when zero.
     pub fn effective_sample_clamp(&self) -> f32 {
         if self.sample_clamp > 0.0 { self.sample_clamp } else { crate::MAX_SAMPLE_CLAMP }
+    }
+
+    /// The same render with the photon map switched on or off (Y26).
+    ///
+    /// Off is the path tracer of before byte for byte; on adds a photon pass before the image
+    /// samples and gathers its diffuse estimate at every diffuse surface, so glass caustics and
+    /// glossy paths are carried by photons instead of rare path draws. The switch is off by default.
+    pub fn with_photon_map(mut self, photon_map: bool) -> Self {
+        self.photon_map = photon_map;
+        self
+    }
+
+    /// Whether the photon map runs for this render.
+    pub fn photon_map(&self) -> bool {
+        self.photon_map
+    }
+
+    /// The same render with a photon count between the cap's two ends.
+    ///
+    /// The count bounds the photon pass work; a number outside
+    /// [`crate::MIN_PHOTON_COUNT`] to [`crate::MAX_PHOTON_COUNT`] is refused by name.
+    pub fn with_photon_count(mut self, count: u32) -> Result<Self, FinalError> {
+        if !(crate::MIN_PHOTON_COUNT..=crate::MAX_PHOTON_COUNT).contains(&count) {
+            return Err(FinalError::PhotonCount { count, min: crate::MIN_PHOTON_COUNT, max: crate::MAX_PHOTON_COUNT });
+        }
+        self.photon_count = count;
+        Ok(self)
+    }
+
+    /// How many photons the pass emits.
+    pub fn photon_count(&self) -> u32 {
+        self.photon_count
+    }
+
+    /// The same render with a photon grid resolution between the cap's two ends.
+    ///
+    /// The resolution is the cells along the frame's longest side, so the grid memory is bounded by
+    /// its cube (512 KB at 32); a number outside [`crate::MIN_PHOTON_RESOLUTION`] to
+    /// [`crate::MAX_PHOTON_RESOLUTION`] is refused by name.
+    pub fn with_photon_resolution(mut self, resolution: u32) -> Result<Self, FinalError> {
+        if !(crate::MIN_PHOTON_RESOLUTION..=crate::MAX_PHOTON_RESOLUTION).contains(&resolution) {
+            return Err(FinalError::PhotonResolution {
+                resolution,
+                min: crate::MIN_PHOTON_RESOLUTION,
+                max: crate::MAX_PHOTON_RESOLUTION,
+            });
+        }
+        self.photon_resolution = resolution;
+        Ok(self)
+    }
+
+    /// How many cells the photon grid has along the frame's longest side.
+    pub fn photon_resolution(&self) -> u32 {
+        self.photon_resolution
     }
 
     /// The same render with a share of the filter's picture between zero and one (Y23).
@@ -307,6 +367,9 @@ pub fn run(
             budget,
             bounces: settings.bounces,
             sample_clamp: settings.effective_sample_clamp(),
+            photon_map: settings.photon_map,
+            photon_count: settings.photon_count,
+            photon_resolution: settings.photon_resolution,
         },
     )?;
     if progress.cancelled() {
@@ -513,6 +576,37 @@ mod tests {
             let error = defaults.clone().with_time_budget(hostile).expect_err("a hostile budget is refused");
             assert!(matches!(error, FinalError::TimeBudget { .. }), "{hostile} was accepted");
             assert!(error.to_string().contains("budget"), "the sentence names the field: {error}");
+        }
+    }
+
+    #[test]
+    fn a_photon_map_is_off_by_default_and_its_count_and_resolution_are_bounded() {
+        let request = Request::new(64, 64, 1).expect("a small request");
+        let defaults = Settings::default_for(request).expect("a setting");
+        assert!(!defaults.photon_map(), "the photon map starts off");
+        assert_eq!(defaults.photon_count(), crate::DEFAULT_PHOTON_COUNT);
+        assert_eq!(defaults.photon_resolution(), crate::DEFAULT_PHOTON_RESOLUTION);
+        let lit = defaults.clone().with_photon_map(true);
+        assert!(lit.photon_map(), "the switch turns it on");
+        assert_eq!(lit.exposure(), defaults.exposure(), "and touches no other setting");
+        for (count, expected) in
+            [(crate::MIN_PHOTON_COUNT, crate::MIN_PHOTON_COUNT), (crate::MAX_PHOTON_COUNT, crate::MAX_PHOTON_COUNT)]
+        {
+            assert_eq!(lit.clone().with_photon_count(count).expect("an in-range count").photon_count(), expected);
+        }
+        for hostile in [crate::MIN_PHOTON_COUNT - 1, crate::MAX_PHOTON_COUNT + 1] {
+            let error = lit.clone().with_photon_count(hostile).expect_err("a count out of range is refused");
+            assert!(matches!(error, FinalError::PhotonCount { .. }), "{hostile} was accepted");
+            assert!(error.to_string().contains("photon"), "the sentence names the field: {error}");
+        }
+        for good in [crate::MIN_PHOTON_RESOLUTION, crate::MAX_PHOTON_RESOLUTION] {
+            let resolution = lit.clone().with_photon_resolution(good).expect("an in-range resolution");
+            assert_eq!(resolution.photon_resolution(), good);
+        }
+        for hostile in [0, crate::MIN_PHOTON_RESOLUTION - 1, crate::MAX_PHOTON_RESOLUTION + 1, u32::MAX] {
+            let error = lit.clone().with_photon_resolution(hostile).expect_err("a resolution out of range is refused");
+            assert!(matches!(error, FinalError::PhotonResolution { .. }), "{hostile} was accepted");
+            assert!(error.to_string().contains("grid"), "the sentence names the field: {error}");
         }
     }
 

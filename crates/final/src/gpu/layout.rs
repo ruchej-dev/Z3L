@@ -94,12 +94,20 @@ pub(crate) struct GpuDecor {
     pub(crate) info: [u32; 4],
 }
 
-/// The pictures the frame names: their texels, packed one per word, and the table that finds them.
+/// The pictures the frame names, packed into one buffer (Y26).
+///
+/// One buffer and one binding, because the device's eight storage bindings per stage are all spent
+/// and the photon grid needs one: the texels come first, one word each, and the picture entries
+/// follow as four words apiece (`first texel, width, height, unused`), so `base` is where the table
+/// starts.
 pub(crate) struct DecorTable {
-    /// Every picture's texels, eight-bit sRGB RGBA packed little-endian into one `u32`.
-    pub(crate) texels: Vec<u32>,
-    /// One entry per picture, in the order the faces name them.
-    pub(crate) entries: Vec<GpuDecor>,
+    /// Every picture's texels, eight-bit sRGB RGBA packed little-endian into one `u32`, then the
+    /// entries as four words each.
+    pub(crate) data: Vec<u32>,
+    /// How many leading words are texels: the first entry starts here.
+    pub(crate) base: u32,
+    /// How many picture entries follow the texels.
+    pub(crate) count: u32,
 }
 
 /// The frame's decors as the shader reads them: one run of texels per picture, and its entry.
@@ -109,13 +117,13 @@ pub(crate) struct DecorTable {
 /// from it, so the coordinate repeats and repeats need a wrap, which a `fract` does without a
 /// sampler, a bind group or an sRGB view format to keep in step with the viewport's.
 pub(crate) fn decors(decors: &[scene::Decor]) -> DecorTable {
-    let mut texels = Vec::new();
-    let mut entries = Vec::with_capacity(decors.len());
+    let mut data = Vec::new();
+    let mut entries: Vec<GpuDecor> = Vec::with_capacity(decors.len());
     for decor in decors {
         let image = decor.image();
-        let first = texels.len() as u32;
+        let first = data.len() as u32;
         for texel in image.texels() {
-            texels.push(
+            data.push(
                 u32::from(texel[0])
                     | (u32::from(texel[1]) << 8)
                     | (u32::from(texel[2]) << 16)
@@ -124,13 +132,18 @@ pub(crate) fn decors(decors: &[scene::Decor]) -> DecorTable {
         }
         entries.push(GpuDecor { info: [first, image.width(), image.height(), 0] });
     }
-    if texels.is_empty() {
+    if data.is_empty() {
         // An empty storage buffer cannot be created, and a frame of plain paint is the case a
         // render must not refuse: one black texel answers every coordinate it never asks for.
-        texels.push(0);
+        data.push(0);
         entries.push(GpuDecor { info: [0, 1, 1, 0] });
     }
-    DecorTable { texels, entries }
+    let base = data.len() as u32;
+    for entry in &entries {
+        data.extend_from_slice(&entry.info);
+    }
+    let count = entries.len() as u32;
+    DecorTable { data, base, count }
 }
 
 /// One pixel of a strip as the shader writes it: its samples' sums, and what its primary ray met.
@@ -313,6 +326,24 @@ pub(crate) struct Uniform {
     pub(crate) portal_half_height: [[f32; 4]; MAX_AREAS],
     /// `x` bit `i` is set when the compacted area light `i` has a portal; `y`, `z`, `w` unused.
     pub(crate) portal_mask: [u32; 4],
+    /// `x` the word the decor entries start at, `y` how many entries there are, `z` and `w` unused.
+    pub(crate) decor_base: [u32; 4],
+    /// `xyz` the photon grid's minimum corner and `w` one cell's side, in millimetres (Y26).
+    pub(crate) photon_grid: [f32; 4],
+    /// `x`, `y`, `z` the grid's cells on each axis and `w` one when the map is active.
+    pub(crate) photon_cells: [u32; 4],
+    /// `xyz` the fixed-point scale of each flux channel and `w` the inverse cell area, `1/h²`.
+    pub(crate) photon_scale: [f32; 4],
+    /// `xyz` the share of a photon draw each emitter class takes and `w` the key light's plane area.
+    pub(crate) photon_weights: [f32; 4],
+    /// `xyz` the centre of the key light's emission plane, `w` unused.
+    pub(crate) photon_key_origin: [f32; 4],
+    /// `xyz` the half-edge of that plane along its first axis, `w` unused.
+    pub(crate) photon_key_u: [f32; 4],
+    /// `xyz` the half-edge of that plane along its second axis, `w` unused.
+    pub(crate) photon_key_v: [f32; 4],
+    /// `x` how many photons the pass emits, the rest unused.
+    pub(crate) photon_control: [u32; 4],
 }
 
 /// What one checkpoint's average pass is told: the band it reads and the picture it fills.
@@ -499,19 +530,227 @@ pub(crate) fn nodes(bvh: &Bvh) -> Result<Vec<GpuNode>, FinalError> {
 /// `sample` counts from zero, so the shader's noise changes with it and the same image is reproducible
 /// from the same numbers: two renders of one revision and one camera are the same pixels. `counts` is
 /// the frame's own face and node counts, and `strip` is the run of rows this dispatch covers.
-/// The path quality a sample is traced with: its bounce limit and its per-sample radiance clamp.
+/// The path quality a sample is traced with: its bounce limit, its per-sample radiance clamp, the
+/// photon map's grid and emission tables and the packed decor table's offset.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Quality {
     /// The most light bounces one path takes.
     pub(crate) bounces: u32,
     /// The sample's radiance ceiling in linear units.
     pub(crate) sample_clamp: f32,
+    /// The photon map's grid and emission tables for this run (inactive when the switch is off).
+    pub(crate) photons: PhotonSetup,
+    /// `x` the word the decor entries start at, `y` how many entries there are.
+    pub(crate) decor_base: [u32; 4],
 }
 
 impl Default for Quality {
     fn default() -> Self {
-        Self { bounces: crate::DEFAULT_BOUNCES, sample_clamp: crate::MAX_SAMPLE_CLAMP }
+        Self {
+            bounces: crate::DEFAULT_BOUNCES,
+            sample_clamp: crate::MAX_SAMPLE_CLAMP,
+            photons: PhotonSetup::default(),
+            decor_base: [1, 1, 0, 0],
+        }
     }
+}
+
+/// The photon map's grid and emission bookkeeping for one run (Y26).
+///
+/// The grid is a dense table of 16 bytes per cell over the frame's bounds, with at most 32 cells on
+/// each axis: 512 KB at the cap. The scale turns a photon's flux into a fixed-point integer so the
+/// atomic sums are exact and order-independent, and the class shares name the probability of each
+/// source family so the shader can divide each photon by the draw it cost.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PhotonSetup {
+    /// `xyz` the grid's minimum corner and `w` the cell side `h`, in millimetres.
+    pub(crate) grid: [f32; 4],
+    /// `x`, `y`, `z` the cells on each axis and `w` one when the map is active.
+    pub(crate) cells: [u32; 4],
+    /// `xyz` the fixed-point scale of each flux channel and `w` the inverse cell area.
+    pub(crate) scale: [f32; 4],
+    /// `xyz` each emitter class's share of a draw and `w` the key light's plane area.
+    pub(crate) weights: [f32; 4],
+    /// `xyz` the centre of the key light's emission plane.
+    pub(crate) key_origin: [f32; 4],
+    /// `xyz` the half-edge of that plane along its first axis.
+    pub(crate) key_u: [f32; 4],
+    /// `xyz` the half-edge of that plane along its second axis.
+    pub(crate) key_v: [f32; 4],
+    /// How many photons the pass emits.
+    pub(crate) count: u32,
+    /// How many cells the grid buffer holds.
+    pub(crate) total_cells: u32,
+}
+
+impl Default for PhotonSetup {
+    fn default() -> Self {
+        Self {
+            grid: [0.0; 4],
+            cells: [0; 4],
+            scale: [0.0; 4],
+            weights: [0.0; 4],
+            key_origin: [0.0; 4],
+            key_u: [0.0; 4],
+            key_v: [0.0; 4],
+            count: 0,
+            total_cells: 0,
+        }
+    }
+}
+
+/// Builds the photon map's grid and emission tables over `bounds` for one run (Y26).
+///
+/// Returns the inactive setup when the frame has no geometry or no emitter gives light, so a scene
+/// without a point light, a rectangle or the key keeps the tracer's own path even with the switch
+/// on. Everything the shader quantises is scaled from the emitters' own total flux, so no number is
+/// chosen by hand.
+pub(crate) fn photon_setup(
+    bounds: Option<(DVec3, DVec3)>,
+    lighting: &Lighting,
+    count: u32,
+    resolution: u32,
+) -> Result<PhotonSetup, FinalError> {
+    let count = count.clamp(crate::MIN_PHOTON_COUNT, crate::MAX_PHOTON_COUNT);
+    let resolution = resolution.clamp(crate::MIN_PHOTON_RESOLUTION, crate::MAX_PHOTON_RESOLUTION);
+    let Some((min, max)) = bounds else { return Ok(PhotonSetup::default()) };
+    if !min.is_finite() || !max.is_finite() {
+        return Err(refuse("the frame's bounds are not finite"));
+    }
+    let extent = max - min;
+    let longest = extent.x.max(extent.y).max(extent.z);
+    if !longest.is_finite() || longest <= 0.0 {
+        return Ok(PhotonSetup::default());
+    }
+    let h = (longest / f64::from(resolution)).max(1.0e-3);
+    let dim_of = |length: f64| -> u32 {
+        let cells = (length / h).ceil();
+        if !cells.is_finite() || cells < 1.0 { 1 } else { (cells as u32).min(resolution) }
+    };
+    let (dx, dy, dz) = (dim_of(extent.x), dim_of(extent.y), dim_of(extent.z));
+    let total_cells = dx.saturating_mul(dy).saturating_mul(dz);
+
+    let luminance = |colour: [f64; 3]| 0.2126 * colour[0] + 0.7152 * colour[1] + 0.0722 * colour[2];
+    let mut total = [0.0f64; 3];
+    let mut point_weight = 0.0f64;
+    let mut area_weight = 0.0f64;
+    let mut key_weight = 0.0f64;
+    // Point lights, in the same compacted order the uniform packs them: proxy and dead lamps are
+    // not sources and a hostile number stops the render exactly as the uniform does.
+    for light in &lighting.points {
+        if !light.position.is_finite()
+            || !light.power.is_finite()
+            || !light.color.iter().all(|channel| channel.is_finite())
+        {
+            return Err(refuse("a point light's numbers are not finite"));
+        }
+        if light.proxy || light.power <= 0.0 {
+            continue;
+        }
+        let power = f64::from(light.power) * f64::from(scene::LIGHT_EXPOSURE) * 1.0e6;
+        let flux =
+            [f64::from(light.color[0]) * power, f64::from(light.color[1]) * power, f64::from(light.color[2]) * power];
+        for (sum, value) in total.iter_mut().zip(flux) {
+            *sum += value;
+        }
+        point_weight += luminance(flux);
+    }
+    // Rectangular lights, in `area_lights`' own order and with its own skip rule.
+    for light in lighting.areas.iter().take(MAX_AREAS) {
+        let area = light.area_mm2();
+        if area <= 0.0 || light.power <= 0.0 {
+            continue;
+        }
+        let finite = light.origin.is_finite()
+            && light.half_width.is_finite()
+            && light.half_height.is_finite()
+            && light.color.iter().all(|channel| channel.is_finite())
+            && light.power.is_finite();
+        if !finite {
+            return Err(refuse("a rectangular light's numbers are not finite"));
+        }
+        let radiance = light.radiance();
+        let scale = f64::from(scene::LIGHT_EXPOSURE) * area * std::f64::consts::PI;
+        let flux = [f64::from(radiance[0]) * scale, f64::from(radiance[1]) * scale, f64::from(radiance[2]) * scale];
+        for (sum, value) in total.iter_mut().zip(flux) {
+            *sum += value;
+        }
+        area_weight += luminance(flux);
+    }
+    // The key light, when the uniform would upload one: its power is an irradiance, so the flux is
+    // that irradiance over a plane perpendicular to it that covers the whole frame bounds.
+    let key_finite = lighting.key_color.iter().all(|channel| channel.is_finite());
+    let key_lit =
+        key_finite && lighting.key_color.iter().any(|channel| *channel > 0.0) && lighting.key_direction.is_finite();
+    if !key_finite {
+        return Err(refuse("the key light's colour is not finite"));
+    }
+    if !lighting.key_direction.is_finite() || lighting.key_direction.length() <= 0.0 {
+        return Err(refuse("the key light's direction is not a unit vector"));
+    }
+    let mut key_origin = [0.0f32; 4];
+    let mut key_u = [0.0f32; 4];
+    let mut key_v = [0.0f32; 4];
+    let mut key_area = 0.0f64;
+    if key_lit {
+        let direction = lighting.key_direction.try_normalize().unwrap_or(DVec3::Z);
+        let helper = if direction.z.abs() < 0.9 { DVec3::Z } else { DVec3::X };
+        let u = direction.cross(helper).try_normalize().unwrap_or(DVec3::X);
+        let v = direction.cross(u).try_normalize().unwrap_or(DVec3::Y);
+        let centre = (min + max) * 0.5;
+        let (mut half_u, mut half_v, mut max_proj) = (0.0f64, 0.0f64, 0.0f64);
+        for corner_x in [min.x, max.x] {
+            for corner_y in [min.y, max.y] {
+                for corner_z in [min.z, max.z] {
+                    let offset = DVec3::new(corner_x, corner_y, corner_z) - centre;
+                    half_u = half_u.max(offset.dot(u).abs());
+                    half_v = half_v.max(offset.dot(v).abs());
+                    max_proj = max_proj.max(offset.dot(direction));
+                }
+            }
+        }
+        let half_u = half_u * 1.02 + 1.0;
+        let half_v = half_v * 1.02 + 1.0;
+        let origin = centre + direction * (max_proj + 1.0);
+        let edge_u = u * half_u;
+        let edge_v = v * half_v;
+        key_origin = [origin.x as f32, origin.y as f32, origin.z as f32, 0.0];
+        key_u = [edge_u.x as f32, edge_u.y as f32, edge_u.z as f32, 0.0];
+        key_v = [edge_v.x as f32, edge_v.y as f32, edge_v.z as f32, 0.0];
+        key_area = 4.0 * half_u * half_v;
+        let flux = [
+            f64::from(lighting.key_color[0]) * key_area,
+            f64::from(lighting.key_color[1]) * key_area,
+            f64::from(lighting.key_color[2]) * key_area,
+        ];
+        for (sum, value) in total.iter_mut().zip(flux) {
+            *sum += value;
+        }
+        key_weight += luminance(flux);
+    }
+    let weight_total = point_weight + area_weight + key_weight;
+    if !weight_total.is_finite() || weight_total <= 0.0 {
+        return Ok(PhotonSetup::default());
+    }
+    let scale_of = |channel: f64| -> f32 {
+        if channel > 0.0 && channel.is_finite() { (67_108_864.0 / channel) as f32 } else { 0.0 }
+    };
+    Ok(PhotonSetup {
+        grid: [min.x as f32, min.y as f32, min.z as f32, h as f32],
+        cells: [dx, dy, dz, 1],
+        scale: [scale_of(total[0]), scale_of(total[1]), scale_of(total[2]), (1.0 / (h * h)) as f32],
+        weights: [
+            (point_weight / weight_total) as f32,
+            (area_weight / weight_total) as f32,
+            (key_weight / weight_total) as f32,
+            key_area as f32,
+        ],
+        key_origin,
+        key_u,
+        key_v,
+        count,
+        total_cells,
+    })
 }
 
 #[cfg(test)]
@@ -684,6 +923,15 @@ pub(crate) fn uniform_quality(
         portal_half_width: areas.portal_half_width,
         portal_half_height: areas.portal_half_height,
         portal_mask: [areas.portal_mask, 0, 0, 0],
+        decor_base: quality.decor_base,
+        photon_grid: quality.photons.grid,
+        photon_cells: quality.photons.cells,
+        photon_scale: quality.photons.scale,
+        photon_weights: quality.photons.weights,
+        photon_key_origin: quality.photons.key_origin,
+        photon_key_u: quality.photons.key_u,
+        photon_key_v: quality.photons.key_v,
+        photon_control: [quality.photons.count, 0, 0, 0],
     })
 }
 
@@ -1171,7 +1419,7 @@ mod tests {
             (0, 0),
             (0, 100),
             0,
-            Quality { bounces: 7, sample_clamp: 12.5 },
+            Quality { bounces: 7, sample_clamp: 12.5, ..Quality::default() },
         )
         .expect("a uniform");
         assert_eq!(packed.frame[2], 7.0);
@@ -1187,7 +1435,7 @@ mod tests {
             (0, 0),
             (0, 100),
             0,
-            Quality { bounces: 0, sample_clamp: f32::NAN },
+            Quality { bounces: 0, sample_clamp: f32::NAN, ..Quality::default() },
         )
         .expect("a uniform");
         assert_eq!(hostile.frame[2], crate::MIN_BOUNCES as f32, "bounces are clamped to one");
@@ -1245,5 +1493,129 @@ mod tests {
         assert_eq!(f32::from_bits(flat[0].emitter[2]), 0.2, "first corner V in the emitter's spare word");
         assert_eq!(f32::from_bits(flat[0].emitter[3]), 0.4);
         assert_eq!(flat[0].emboss_uv_b[2], 0.6, "third corner V beside the emboss coordinate");
+    }
+    #[test]
+    fn the_photon_grid_spans_the_bounds_and_keeps_its_memory_capped() {
+        let bounds = Some((DVec3::new(0.0, 0.0, 0.0), DVec3::new(1400.0, 1400.0, 500.0)));
+        let lighting = scene::Lighting::default();
+        let setup = photon_setup(bounds, &lighting, crate::DEFAULT_PHOTON_COUNT, 16).expect("a setup");
+        assert_eq!(setup.cells, [16, 16, 6, 1], "the longest side takes the resolution and z follows");
+        assert_eq!(setup.total_cells, 16 * 16 * 6);
+        assert_eq!(setup.count, crate::DEFAULT_PHOTON_COUNT);
+        assert_eq!(setup.grid[0..3], [0.0, 0.0, 0.0], "the grid starts at the frame's minimum corner");
+        assert!((setup.grid[3] - 87.5).abs() < 1.0e-4, "one cell is {}", setup.grid[3]);
+        assert!((setup.scale[3] - 1.0 / (87.5f32 * 87.5)).abs() < 1.0e-9, "the inverse cell area");
+        for resolution in [crate::MIN_PHOTON_RESOLUTION, 17, crate::MAX_PHOTON_RESOLUTION] {
+            let packed = photon_setup(bounds, &lighting, crate::MIN_PHOTON_COUNT, resolution).expect("a setup");
+            let cells = packed.cells[0] * packed.cells[1] * packed.cells[2];
+            assert!(cells <= resolution * resolution * resolution, "{resolution}: {cells} cells");
+            assert!(cells <= crate::MAX_PHOTON_RESOLUTION.pow(3), "the grid stays inside 512 KB");
+        }
+        // A frame that is all x extent uses every cell on x and one on the other axes; a degenerate
+        // extent still gives a positive cell size and one cell rather than dividing by zero.
+        let flat =
+            photon_setup(Some((DVec3::ZERO, DVec3::new(100.0, 0.0, 0.0))), &lighting, 1024, 16).expect("a flat frame");
+        assert_eq!(flat.cells, [16, 1, 1, 1]);
+        assert!(flat.grid[3] > 0.0);
+        let point = photon_setup(Some((DVec3::ZERO, DVec3::ZERO)), &lighting, 1024, 16).expect("no extent");
+        assert_eq!(point.cells[3], 0, "a frame with no extent is not a grid");
+    }
+
+    #[test]
+    fn the_photon_scale_and_emitter_shares_come_from_the_lights() {
+        let bounds = Some((DVec3::ZERO, DVec3::new(1000.0, 1000.0, 500.0)));
+        let mut lighting = scene::Lighting { key_color: [0.0; 3], ..scene::Lighting::default() };
+        lighting.points.clear();
+        lighting.areas.clear();
+        lighting.points.push(PointLight {
+            position: DVec3::new(0.0, 0.0, 250.0),
+            color: [1.0, 0.5, 0.25],
+            power: 120.0,
+            proxy: false,
+        });
+        lighting.areas.push(scene::AreaLight {
+            origin: DVec3::new(0.0, 0.0, 300.0),
+            half_width: DVec3::new(100.0, 0.0, 0.0),
+            half_height: DVec3::new(0.0, 100.0, 0.0),
+            color: [1.0; 3],
+            power: 60.0,
+            portal: None,
+        });
+        let setup = photon_setup(bounds, &lighting, 131_072, 16).expect("a setup");
+        assert_eq!(setup.cells[3], 1);
+        assert!((setup.weights[0] + setup.weights[1] + setup.weights[2] - 1.0).abs() < 1.0e-6);
+        assert!(setup.weights[0] > 0.0 && setup.weights[1] > 0.0 && setup.weights[2] == 0.0);
+        // The fixed point sums to 2^26 over every photon of the class, so scale = 2^26 / total flux.
+        let point_flux = 120.0f64 * f64::from(scene::LIGHT_EXPOSURE) * 1.0e6;
+        let area_flux = 60.0f64 * f64::from(scene::LIGHT_EXPOSURE) * 1.0e6;
+        let total_r = point_flux + area_flux;
+        assert!(
+            (f64::from(setup.scale[0]) * total_r - 67_108_864.0).abs() / 67_108_864.0 < 1.0e-5,
+            "the scale fits 2^26 over the total flux"
+        );
+        assert!(
+            (f64::from(setup.scale[1]) * (0.5 * point_flux + area_flux) - 67_108_864.0).abs() / 67_108_864.0 < 1.0e-5
+        );
+
+        // A key light only: the share is one and the emission plane covers every corner of the frame.
+        let mut keyed = scene::Lighting {
+            key_color: [2.0, 2.0, 2.0],
+            key_direction: DVec3::new(0.3, -0.4, 0.8).try_normalize().expect("a unit direction"),
+            ..scene::Lighting::default()
+        };
+        keyed.points.clear();
+        keyed.areas.clear();
+        let key = photon_setup(bounds, &keyed, 2048, 16).expect("a key setup");
+        assert_eq!(key.weights[2], 1.0, "a key-only scene draws only from the key");
+        assert!(key.weights[3] > 0.0, "and its plane has an area");
+        assert!((key.weights[0] + key.weights[1]).abs() < 1.0e-7);
+        let origin =
+            DVec3::new(f64::from(key.key_origin[0]), f64::from(key.key_origin[1]), f64::from(key.key_origin[2]));
+        for x in [0.0, 1000.0] {
+            for y in [0.0, 1000.0] {
+                for z in [0.0, 500.0] {
+                    let corner = DVec3::new(x, y, z);
+                    assert!(
+                        (corner - origin).dot(keyed.key_direction) < 0.0,
+                        "the emission plane stands in front of every corner"
+                    );
+                    let offset = corner - origin;
+                    let u = DVec3::new(f64::from(key.key_u[0]), f64::from(key.key_u[1]), f64::from(key.key_u[2]));
+                    let v = DVec3::new(f64::from(key.key_v[0]), f64::from(key.key_v[1]), f64::from(key.key_v[2]));
+                    assert!(offset.dot(u) <= u.length_squared() + 1.0e-6);
+                    assert!(offset.dot(v) <= v.length_squared() + 1.0e-6);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_dark_or_empty_frame_has_no_active_photon_map_and_hostile_input_is_refused() {
+        let bounds = Some((DVec3::ZERO, DVec3::new(100.0, 100.0, 100.0)));
+        let mut dark = scene::Lighting { key_color: [0.0; 3], ..scene::Lighting::default() };
+        dark.points.clear();
+        dark.areas.clear();
+        assert_eq!(photon_setup(bounds, &dark, 1024, 16).expect("dark setup").cells[3], 0);
+        assert_eq!(photon_setup(None, &scene::Lighting::default(), 1024, 16).expect("no bounds").cells[3], 0);
+        let hostile = Some((DVec3::new(f64::NAN, 0.0, 0.0), DVec3::new(1.0, 1.0, 1.0)));
+        assert!(photon_setup(hostile, &scene::Lighting::default(), 1024, 16).is_err());
+        dark.points.push(PointLight { position: DVec3::NAN, color: [1.0; 3], power: 10.0, proxy: false });
+        assert!(photon_setup(bounds, &dark, 1024, 16).is_err(), "a NaN light is refused");
+    }
+
+    #[test]
+    fn the_uniform_carries_the_photon_grid_and_the_packed_decor_table() {
+        let camera = Camera::new(DVec3::ZERO, 1000.0).expect("a camera");
+        let lighting = scene::Lighting::default();
+        let bounds = Some((DVec3::ZERO, DVec3::new(500.0, 500.0, 500.0)));
+        let photons = photon_setup(bounds, &lighting, 4096, 8).expect("a setup");
+        let quality = Quality { photons, decor_base: [12, 3, 0, 0], ..Quality::default() };
+        let packed = uniform_quality(camera, &lighting, request(), (0, 0), (0, 100), 0, quality).expect("a uniform");
+        assert_eq!(packed.photon_cells, photons.cells);
+        assert_eq!(packed.photon_grid, photons.grid);
+        assert_eq!(packed.photon_scale, photons.scale);
+        assert_eq!(packed.photon_weights, photons.weights);
+        assert_eq!(packed.photon_control, [4096, 0, 0, 0]);
+        assert_eq!(packed.decor_base, [12, 3, 0, 0]);
     }
 }
