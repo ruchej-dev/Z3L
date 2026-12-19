@@ -737,7 +737,7 @@ impl Tracer {
                 pass.set_pipeline(&self.fill);
                 pass.set_bind_group(0, &first.frame, &[]);
                 pass.set_bind_group(1, &first.tracing, &[]);
-                pass.dispatch_workgroups(cells.max(1), 1, 1);
+                pass.dispatch_workgroups(cells.div_ceil(64).max(1), 1, 1);
             }
             {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {

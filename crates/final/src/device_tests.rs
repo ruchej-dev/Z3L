@@ -3083,7 +3083,7 @@ fn an_irradiance_cache_cleans_the_diffuse_indirect_light_at_32_samples() {
     println!("paint contrast ratio: reference {reference_ratio:.3}, off {off_ratio:.3}, on {on_ratio:.3}");
     assert!(reference_ratio > 2.0, "the two paints differ: {reference_ratio}");
     assert!(
-        (on_ratio - reference_ratio).abs() / reference_ratio < 0.15,
+        (on_ratio - reference_ratio).abs() / reference_ratio < 0.12,
         "the cache keeps the paint edge contrast: {on_ratio} against {reference_ratio} (off {off_ratio})"
     );
 }

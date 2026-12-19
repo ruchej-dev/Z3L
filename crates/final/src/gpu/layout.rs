@@ -420,7 +420,7 @@ pub(crate) const CACHE_ENTRY_WORDS: usize = 3;
 /// One thread per cell loops over this many cosine-sampled paths in one dispatch; a garden of a
 /// few hundred visible cells costs tens of thousands of paths beside the image's millions, and the
 /// frozen average is what keeps a low-sample diffuse picture clean without per-pixel noise.
-pub(crate) const CACHE_FILL_SAMPLES: u32 = 4096;
+pub(crate) const CACHE_FILL_SAMPLES: u32 = 512;
 
 /// A world-space irradiance cache grid as the uniform carries it (Y25).
 ///
@@ -490,8 +490,8 @@ pub(crate) fn cache_table(bvh: &Bvh, camera: Camera, request: Request, resolutio
     }
     let mut points: Vec<Option<(DVec3, DVec3)>> = vec![None; cells];
     let window = request.window();
-    let columns = request.width().clamp(64, 256);
-    let rows = ((f64::from(columns) * f64::from(window.height) / f64::from(window.width)).round() as u32).clamp(1, 256);
+    let columns = 64u32;
+    let rows = ((64.0 * f64::from(window.height) / f64::from(window.width)).round() as u32).clamp(1, 96);
     let (frame_width, frame_height) = (request.frame_width(), request.frame_height());
     for row in 0..rows {
         for column in 0..columns {
@@ -506,7 +506,7 @@ pub(crate) fn cache_table(bvh: &Bvh, camera: Camera, request: Request, resolutio
             let Some((face_index, hit)) = bvh.intersect(ray, 0.05, 1.0e7) else { continue };
             let Some(face) = bvh.faces().get(face_index) else { continue };
             let surface = &face.surface;
-            if !(surface.transmission <= 0.01 && surface.metallic <= 0.99) {
+            if !(surface.transmission <= 0.01 && surface.metallic <= 0.01 && surface.roughness >= 0.35) {
                 continue;
             }
             let point = ray.at(hit.t);
@@ -540,7 +540,7 @@ pub(crate) fn cache_table(bvh: &Bvh, camera: Camera, request: Request, resolutio
             }
         }
     }
-    let radius = (cell * 2.0).max(1.0);
+    let radius = (cell * 3.0).max(1.0);
     let mut words = vec![[0u32; 4]; cells.saturating_mul(CACHE_ENTRY_WORDS)];
     for (index, entry) in points.into_iter().enumerate() {
         let Some((point, normal)) = entry else { continue };
