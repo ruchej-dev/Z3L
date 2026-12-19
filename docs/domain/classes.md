@@ -431,10 +431,16 @@ panel by its body and a length of stock by its supply (0286).
 | `20.05` | Edge profile / «Кромочный профиль» | `edge-profile` | part | linear | length | never | length | C | — | — | — | — | `free` |
 | `20.06` | Hanging rail / «Штанга» | `hanging-rail` | part | linear | length | never | length | H | `10.01.03` | — | — | — | `niche` |
 | `20.07` | Filler strip / «Добор» | `filler` | part | linear | length | never | length | C X | `10.01.01`, `10.01.02`, `10.01.03` | — | — | — | `free` |
+| `20.08` | Sliding-door profile / «Профиль раздвижной двери» | `sliding-door-profile` | part | linear | length | never | length | C | — | — | — | — | `free` |
 
 The worktop admits a cutout and the plinth does not; that one operation difference plus the report
 line earns both codes. A straight and an L-shaped worktop are one class: the shape is geometry, not
 a rule, and the report line is the same.
+
+The furniture profile — `Geometry::Profile`, a section swept along a straight or bent guide — is one
+entity for every linear part of this family: the plinth (`20.02`), the cornice (`20.03`), the edge
+profile (`20.05`), the hanging rail (`20.06`), the filler (`20.07`) and the sliding-door profile
+(`20.08`) are not separate types of profile but the class row a profile carries (N44, ADR 0354).
 
 The trim of a case goes with the case and not with what a table carries: the worktop lies on the
 base and tall cabinets, the cornice caps the wall and tall ones — a table has an edge, not a cornice

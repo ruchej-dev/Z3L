@@ -4,7 +4,7 @@
 //! and can make it the camera the viewport renders from. The projection is a perspective focal length
 //! in millimetres or an orthographic height; the lens is an f-stop, a sensor height and a focus
 //! distance. Focal length and f-stop are read against the stored aperture radius and field of view,
-//! so the document keeps the physics (ADR 0249) and the maker reads photographic numbers (ADR 0349).
+//! so the document keeps the physics (ADR 0249) and the maker reads photographic numbers (ADR 0350).
 //! Each field commits as a scrub: a drag shows the running number and commits once on release as one
 //! undo entry, typed text lands after a short debounce.
 //! The active-camera toggle is a single command of its own.
@@ -14,7 +14,7 @@
 //!
 //! [ADR 0036]: ../docs/decisions/0036-cameras-and-lights-are-scene-objects.md
 //! [ADR 0249]: ../docs/decisions/0249-a-cameras-lens-is-document-data.md
-//! [ADR 0349]: ../docs/decisions/0349-a-camera-lens-is-read-in-photographic-numbers.md
+//! [ADR 0350]: ../docs/decisions/0350-a-camera-lens-is-read-in-photographic-numbers.md
 
 use egui::Ui;
 use engine::scene_cmds::{
@@ -257,7 +257,7 @@ impl CameraCard {
         });
 
         // The lens: the f-stop, the film height and the focus distance, read in photographic numbers
-        // while the document keeps the aperture radius and the focus (ADR 0249, ADR 0349). The same
+        // while the document keeps the aperture radius and the focus (ADR 0249, ADR 0350). The same
         // rows stand in both projections; an orthographic view has no lens to focus, so the f-stop
         // row is shown disabled with a sentence instead of vanishing.
         ui.separator();
@@ -742,7 +742,7 @@ mod tests {
 
     #[test]
     fn the_lens_reads_as_focal_length_fstop_and_sensor_height() {
-        // ADR 0349: the document keeps the aperture radius and the field of view, the card reads and
+        // ADR 0350: the document keeps the aperture radius and the field of view, the card reads and
         // writes them in photographic numbers: f = (sensor / 2) / tan(fov / 2) and a = f / (2 N).
         assert!((focal_from_fov(50.0, 24.0).expect("a focal") - 25.734).abs() < 0.01, "50 deg on 24 mm is 25.7 mm");
         assert!((fov_from_focal(50.0, 24.0).expect("a field") - 26.991).abs() < 0.01, "50 mm on full frame is 27 deg");

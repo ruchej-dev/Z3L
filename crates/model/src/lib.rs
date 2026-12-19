@@ -46,12 +46,15 @@ mod panel;
 mod panel_features;
 mod panel_type;
 mod placement;
+mod plinth;
 mod primitive;
 mod profile;
+mod profile_member;
 mod project;
 mod properties;
 mod query;
 mod side;
+mod sweep;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 mod tree;
@@ -120,6 +123,12 @@ pub use panel_features::{
 };
 pub use panel_type::PanelType;
 pub use placement::{EulerAngles, MAX_PLACEMENT_COORDINATE_MM, PivotLocal, Placement, PlacementError};
+pub use plinth::{
+    DEFAULT_PLINTH_SECTION_HEIGHT_MM, DEFAULT_PLINTH_SECTION_WIDTH_MM, DEFAULT_PLINTH_THICKNESS_MM, PLINTH_CLASS,
+    PLINTH_HEIGHTS_MM, PLINTH_JOIN_TOLERANCE_MM, PlinthBend, PlinthError, PlinthKind, PlinthRun, PlinthSource,
+    default_plinth_section, is_plinth, panel_bend_of, panel_placement_of, plinth_class, plinth_runs, profile_guide_of,
+    run_of_panel, run_of_profile,
+};
 pub use primitive::{
     Cone, DEFAULT_BANDS, DEFAULT_SEGMENTS, MAX_BANDS, MAX_PRIMITIVE_SIZE, MAX_SEGMENTS, MIN_BANDS, MIN_PRIMITIVE_SIZE,
     MIN_SEGMENTS, Primitive, PrimitiveError, PrimitiveKind, PrimitiveShape, Sphere,
@@ -127,6 +136,10 @@ pub use primitive::{
 pub use profile::{
     Blank, BlankBore, BlankError, BlankId, MAX_GAP, MAX_RAIL_DROP, MAX_SHEET_SIDE, MIN_SHEET_SIDE, STANDARDS_VERSION,
     Sheet, Standards, StandardsError, WorkshopProfile,
+};
+pub use profile_member::{
+    EndCut, EndTreatment, MAX_CUT_MILLIDEGREES, MAX_SECTION_POINTS, MemberError, ProfileEnds, ProfileGuide,
+    ProfileMember, SECTION_TOLERANCE_UM, SectionPlacement, guide_stations, member_frames, placed_section_mm,
 };
 pub use project::{
     AxisPanel, Capture, DEGENERATE_EXTRUSION_HEIGHT_MM, DEGENERATE_PATH_MM, DEGENERATE_PATH_SIDE_MM, DrillingAt,
@@ -144,3 +157,8 @@ pub use properties::{
 };
 pub use query::{NodeQuery, PropertyPredicate, StructuralKind};
 pub use side::Side;
+pub use sweep::{
+    DEFAULT_SWEEP_SCALE, MAX_SWEEP_SCALE, MAX_SWEEP_STATIONS, MAX_SWEEP_TANGENT_MILLIDEGREES, MAX_SWEEP_TRIANGLES,
+    MAX_SWEEP_TWIST_MILLIDEGREES, MIN_SWEEP_SCALE, MIN_SWEEP_STATIONS, SWEEP_SECTION_TOLERANCE_UM, Sweep, SweepEnd,
+    SweepEnds, SweepError, SweepStation,
+};

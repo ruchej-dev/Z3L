@@ -41,14 +41,18 @@ mod constructive;
 mod machining;
 mod primitive;
 mod profile;
+mod profile_member;
 mod solid;
 mod solve;
+mod sweep;
 
 pub use bend::deform_bent_mesh;
 pub use constructive::{build_constructive_mesh, constructive_plan, evaluate_constructive_body};
 pub use machining::{CompileMachining, CompiledMachining, OpEffect, PanelPlan};
 pub use primitive::{build_primitive_mesh, evaluate_primitive_body, primitive_plan};
+pub use profile_member::build_profile_member_mesh;
 pub use solve::{MeshBoolean, NoMeshBoolean, RESULT_DEFLECTION_MM, boolean_mesh, boolean_plan, mesh_from_data};
+pub use sweep::build_sweep_mesh;
 
 use solid::{PlanBuilder, SolidPlan};
 
@@ -74,6 +78,18 @@ pub enum ParamError {
     /// The bend record does not describe an arc of the panel's developed length.
     #[error(transparent)]
     Bend(#[from] model::BendError),
+    /// A profile member's section, guide or ends cannot be swept.
+    #[error(transparent)]
+    ProfileMember(#[from] model::MemberError),
+    /// A sweep body's guide or section cannot be swept.
+    #[error(transparent)]
+    Sweep(#[from] model::SweepError),
+    /// The mesh of a sweep body cannot be built.
+    #[error("invalid swept body mesh: {0}")]
+    SweepMesh(String),
+    /// The mesh of a profile member cannot be built.
+    #[error("invalid profile member mesh: {0}")]
+    ProfileMesh(String),
     /// Banding refers to an edge outside the rectangular panel outline.
     #[error("edge banding on unsupported edge {edge}")]
     UnsupportedEdge {
@@ -1560,6 +1576,10 @@ mod tests {
 
         fn boolean(&mut self, _op: BooleanOp, target: BodyId, _tool: BodyId) -> kernel::Result<BodyId> {
             Ok(target)
+        }
+
+        fn sweep(&mut self, _profile: &Profile, _sweep: &kernel::Sweep) -> kernel::Result<BodyId> {
+            Err(KernelError::Unsupported("recording kernel does not build swept bodies"))
         }
 
         fn mesh(&mut self, _body: &kernel::MeshBody) -> kernel::Result<BodyId> {

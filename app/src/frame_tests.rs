@@ -13320,3 +13320,65 @@ fn the_kitchen_worktops_take_the_profile_and_trim_their_bands() {
     println!("kitchen worktop arc points {}", arc.len());
     assert!(arc.len() >= 10, "the front roundover is a smooth sampled arc: {} points", arc.len());
 }
+
+#[test]
+fn the_sweep_tool_previews_the_default_flame_and_commits_it_in_one_undo_entry() {
+    let mut harness = Harness::new("sweep-tool");
+    harness.settle();
+    let before = harness.revision();
+    {
+        let document = harness.app.tabs.active_mut();
+        document.editor.start_sweep().expect("the sweep cell arms the tool");
+        assert_eq!(document.session.project().revision(), before, "arming a tool writes nothing");
+        let draft = document.editor.sweep_draft().cloned().expect("the draft is armed");
+        let body = draft.constructive().expect("the default flame is a valid swept body");
+        let mesh = param::build_sweep_mesh(&body).expect("the preview is the body's own mesh");
+        assert!(mesh.faces().len() > 20, "the flame is a swept teardrop, not a box: {} faces", mesh.faces().len());
+        let (min, max) = mesh.bounds_micrometres();
+        assert!(max[2] - min[2] >= 118_000, "the flame reaches its spine's tip: {:?}..{:?}", min, max);
+    }
+    // The pointer places the ghost on the work plane without writing a revision.
+    let rect = harness.app.tabs.active().scene_rect().expect("the scene rectangle");
+    harness.hover(rect.center());
+    let document = harness.app.tabs.active();
+    assert_eq!(document.session.project().revision(), before, "moving the preview writes nothing");
+    let placed = document.editor.sweep_draft().expect("the tool is still armed").placement();
+    assert!(placed.translation().length() > 1.0, "the pointer placed the flame away from the origin");
+    // The tool card carries the sweep's one number and its pair of commit buttons.
+    let view = document.card_view(Lang::En).expect("the sweep card shows");
+    assert_eq!(view.title, Some(Message::ToolSweep));
+    assert_eq!(view.rows.len(), 1);
+    assert_eq!(view.rows[0].param, ui::ToolParam::SweepAngle);
+    assert_eq!(view.rows[0].range, -89.0..=89.0);
+    // A typed angle turns the previewed section plane without writing the document.
+    harness.app.tabs.active_mut().editor.set_sweep_angle(25.0);
+    assert_eq!(harness.app.tabs.active().editor.sweep_draft().expect("still armed").orientation().degrees_f64(), 25.0);
+    assert_eq!(harness.app.tabs.active().session.project().revision(), before);
+
+    // Enter commits the previewed body in one undo entry and selects it.
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    let document = harness.app.tabs.active();
+    assert!(document.editor.sweep_draft().is_none(), "the tool ended with its command");
+    assert_eq!(document.session.project().revision().get(), before.get() + 1, "one command, one revision");
+    let selected = document.editor.selected_nodes().to_vec();
+    let [object] = selected.as_slice() else {
+        panic!("the committed sweep is the selection: {selected:?}");
+    };
+    let sweep = document.session.project().object_sweep(*object).expect("a sweep body").clone();
+    assert_eq!(sweep.orientation().degrees_f64(), 25.0, "the stored angle is the value the card showed");
+    assert_eq!(sweep.ends().end, model::SweepEnd::Collapse, "the flame tip is collapsed");
+    let stored = document.session.project().object(*object).expect("the object").placement();
+    assert!((stored.translation() - placed.translation()).length() < 1e-6, "the node stands where the ghost was");
+
+    // Escape drops the next draft for free: no revision and no node.
+    {
+        let document = harness.app.tabs.active_mut();
+        document.editor.start_sweep().expect("the sweep arms again");
+    }
+    harness.settle();
+    let revision = harness.revision();
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    let document = harness.app.tabs.active();
+    assert!(document.editor.sweep_draft().is_none(), "Escape drops the draft");
+    assert_eq!(document.session.project().revision(), revision, "and writes nothing");
+}

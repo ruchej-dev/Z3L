@@ -145,7 +145,7 @@ impl<'de> Deserialize<'de> for CameraProjection {
 /// (ADR 0249). A radius of zero is a pinhole — the camera every scene had before there was a lens —
 /// and then the focus is a number nothing reads. The sensor height is the film the lens forms the
 /// picture on: the renderer needs only the aperture and the field of view, and the height lets the
-/// card show focal length and f-stop beside them (ADR 0349).
+/// card show focal length and f-stop beside them (ADR 0350).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CameraLens {

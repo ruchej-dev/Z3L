@@ -22,6 +22,24 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A render can keep one channel per scene light with the opt-in `Light mix` switch (off by default, so the picture without it stays byte-identical): while a mixed picture is kept, the Scene lights card's rows switch, scale (0–400 %) and colour each light and recompose the shown and saved picture without tracing again, leaving the scene's lights and session visibility untouched; the mix refuses by name past 8 scene lights or 1.5 GiB and together with a photon map, a time budget or the learned denoiser (Y27, ADR 0356).
+
+- The Render place's Frame card gains an Area selector — Whole frame, Crop rectangle with four pixel fields, or Around node with a scene-node picker — rendering the same padded plan as the CLI into an image of the rectangle's size, with one sentence for a crop outside the frame or a missing node and the crop kept across a light-mix recombination (Y28, ADR 0357).
+
+- A plinth is built as K3-Mebel builds it: a Plinth cell in the Furniture ribbon's Panels group (and the same in the command palette) builds one plinth along the joined lower edges of facades, automatically across every floor-standing cabinet or freely between two points, straight or bent with a radius; it is a panel of 100, 120 or 150 mm or a furniture profile whose section is the chosen plastic plinth (`object.plinth.create`), adjacent runs join into one plinth in one undo entry, and the Type row on the panel and profile cards swaps the entity in place (`object.plinth.type.set`) (N43, ADR 0355).
+
+- A furniture profile is one body for every linear purpose — plinth, cornice, edge profile, hanging rail, filler and sliding-door profile — the purpose coming from its class row: the profile card now shows K3's Parameters, Generatrix and end treatment, and Finishes groups, adds the section's angle to the guide tangent (`object.profile.orientation.set`), compiles onto the shared sweep, and draws a bent or round profile with smooth normals (N44, ADR 0354). A scene file written before schema 58 no longer opens directly.
+
+- A section can now be swept along a 3D guide with a taper and a twist: the Model tab gains a Sweep cell and the command palette the same entry, one press arms a flame-like teardrop preview that follows the pointer on the work plane, its card edits the section's angle to the guide tangent, and Enter or a click stores it in one undo entry; `object.sweep.create` and the section, guide, station scale, twist, orientation and end commands edit the parametric body, which the kernel cuts and measures beside its mesh (F1, ADR 0353). A scene file written before schema 57 no longer opens directly.
+
+- The final render can be lit by an HDRI environment or a physical sun and sky, and a point or rectangular lamp can carry an IES photometric profile: the Render place gains an Environment card and the Light card a Photometry section, both editing the scene in one undo entry, while the CLI carries the scene's environment and a missing field leaves the old picture byte-identical (Y32, ADR 0352). A scene file written before schema 56 no longer opens directly.
+
+- A camera's lens reads in photographic numbers: the camera card edits focal length in millimetres, f-stop, sensor height and focus distance, converts them to the stored aperture and field of view, and disables the f-stop in orthographic view with a sentence (Y31, ADR 0350).
+
+- The Model tab gains a Profile cell in its Create group and the command palette gains the same entry: one press creates a profile member with a 40 × 20 mm section and a 600 mm straight guide in one undo entry, ready to edit on its card (X169). A new kind of object now always ships with its creation control, not only a command (AGENTS.md §1.3).
+
+- A profile is a body of its own, as in K3-Mebel: a closed section contour is swept along a straight or quarter-arc bent guide with section placement (mirror X/Y, turn, offset) and trimmed or angle-cut ends, the object card gains a Profile section with the guide, section and end groups, and `object.profile.create`/`guide.set`/`section.set`/`ends.set` undo in one step (N42, ADR 0349). A scene file written before schema 54 no longer opens directly.
+
 - A photon map cleans glass, metal and diffuse indirect light at 32 samples: `--photon-map`, `--photon-count` and `--photon-resolution` run a GPU photon pass into a world grid and gather it at diffuse surfaces, off by default so the picture without it stays byte-identical (Y26, ADR 0348).
 
 - A panel can be bent as K3-Mebel's bent wall or wall arc: a bend record stores the two straight runs and radius or the sagitta, the finished board — cutouts, banding and end treatments included — deforms around the arc while its developed size stays the flat size, the Shape category gains a Bend section with the K3 numbers and a live preview, and `panel.bend.set`/`panel.bend.clear` undo in one step (D9, ADR 0346). A scene file written before schema 53 no longer opens directly.
@@ -726,6 +744,8 @@ already says what happened; history before this file is `git log --oneline`.
   record's numbers stay (O2, ADR 0259).
 
 ### Fixed
+
+- The profile card now fits the narrowest inspector column in Russian, and a profile's section contour can be chosen from a catalogue profile record or a closed scene contour with a small preview; replacing it is one undo entry (`object.profile.contour.set`) (X170).
 
 - An edge band now draws in the material its catalogue record names — its own base and finish, decor, normal map and relief — instead of borrowing the board's surface; a band record with no appearance keeps the neutral band ink (X166).
 - A refused length on a render material now names the value and bounds in micrometres — the unit the `materials` JSON request and MCP tool speak — and the materials help states that lengths are micrometres on the wire and colours are linear RGB, so `scale: 400` reads as 400 µm rather than 400 mm (X167).

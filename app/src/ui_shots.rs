@@ -481,7 +481,7 @@ fn the_render_place_is_painted_offscreen() {
 }
 
 /// Draws the selected camera card in both themes with a photographic lens: focal length, f-stop,
-/// sensor height and focus distance read from the stored lens and field of view (Y31, ADR 0349).
+/// sensor height and focus distance read from the stored lens and field of view (Y31, ADR 0350).
 #[test]
 #[ignore = "needs a GPU adapter; writes target/ui-shots/camera-card-{dark,light}.png"]
 fn the_camera_card_is_painted_offscreen_in_both_themes() {
@@ -1389,6 +1389,44 @@ fn the_fastener_card_is_painted_offscreen_in_both_themes() {
     }
 }
 
+/// Draws the Model ribbon with the new Profile cell in its Create group (X169).
+///
+/// The picture answers what the cell list tests cannot: whether the new `bodies/profile` glyph sits
+/// beside Extrude at the ribbon's 26 pt size, and whether the Create row still fits the band without
+/// pushing a sibling cell out of place.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/ribbon-profile.png"]
+fn the_model_ribbon_shows_the_profile_cell() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let ctx = egui::Context::default();
+    let workspace = testkit::scratch_dir("ui-shots").join("ribbon-profile-workspace.json");
+    let session = engine::Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+    let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, Settings::default(), session)
+        .expect("the application builds");
+    if let Some(tab) = ui::toolbars::spec::tab("model") {
+        app.tabs.active_mut().editor.set_ribbon_tab(tab);
+    }
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+    let jobs = settle(&mut app, &ctx, &render_state, screen);
+    let pixels_per_point = ctx.pixels_per_point();
+    let size =
+        [(WINDOW.x * pixels_per_point).round().max(1.0) as u32, (WINDOW.y * pixels_per_point).round().max(1.0) as u32];
+    let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the ribbon paints");
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let path = directory.join("ribbon-profile.png");
+    testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+    app.tabs.active_mut().release_target();
+    let picture = Picture { width: size[0], height: size[1], rgba };
+    assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+    println!("the Model ribbon is in {}", path.display());
+}
+
 /// Draws a cone's base round and its pull card into one picture.
 ///
 /// The cone cell draws the base circle and hands the pointer to the pull, whose card carries the
@@ -2188,6 +2226,81 @@ fn the_three_cards_are_painted_offscreen_in_both_themes() {
     }
 }
 
+/// Draws the profile member's inspector card in both theme variants (N42).
+///
+/// The Profile section adds three groups to the object card's reading order: the guide with its
+/// segmented Straight/Bent choice and signed numbers, the section's mirrors, turn and offsets, and
+/// the two end treatments with their cut choices. These two pictures are the native-size eye check
+/// that the labels, units and segmented choices sit in the column without widening it.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/card-profile-{dark,light}.png"]
+fn the_profile_card_is_painted_offscreen_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, CARD_CANVAS);
+    for (preference, theme_name) in [(egui::ThemePreference::Dark, "dark"), (egui::ThemePreference::Light, "light")] {
+        for (lang, lang_name) in [(ui::Lang::En, "en"), (ui::Lang::Ru, "ru")] {
+            let mut project = testkit::sample_project();
+            let root = project.root().id();
+            let member = model::ProfileMember::new(
+                model::Path::rectangle(
+                    [units::Length::ZERO, units::Length::ZERO],
+                    [testkit::millimetres(40), testkit::millimetres(20)],
+                )
+                .expect("a section"),
+                None,
+                model::ProfileGuide::bent(
+                    testkit::millimetres(300),
+                    testkit::millimetres(120),
+                    testkit::millimetres(-40),
+                )
+                .expect("a bent guide"),
+                model::SectionPlacement {
+                    mirror_x: true,
+                    turn: units::Degrees::from_millidegrees(45_000),
+                    ..model::SectionPlacement::IDENTITY
+                },
+                model::ProfileEnds {
+                    start: model::EndTreatment {
+                        trim: testkit::millimetres(10),
+                        cut: model::EndCut::Width { angle: units::Degrees::from_millidegrees(30_000) },
+                    },
+                    end: model::EndTreatment::default(),
+                },
+            )
+            .expect("a profile member");
+            let object = project
+                .add_object(root, "Plinth", model::Placement::IDENTITY, model::Geometry::Profile(member))
+                .expect("the profile object");
+            project
+                .set_property(
+                    object,
+                    model::SYSTEM_CLASS,
+                    model::PropertyValue::class("20.02".parse().expect("the plinth class")),
+                )
+                .expect("the plinth class");
+            let mut session = engine::Session::with_directory(project, testkit::sample_catalog());
+            let mut editor = ui::Editor::new();
+            editor.select_node(Some(object));
+            let ctx = egui::Context::default();
+            ui::theme::install_with(&ctx, preference, ThemePreset::GraphiteCopper, None);
+            ui::set_language(&ctx, lang);
+            let path = directory.join(format!("card-profile-{lang_name}-{theme_name}.png"));
+            // The narrowest inspector column is the worst case for a segmented row.
+            let column = if lang == ui::Lang::Ru { ui::settings::MIN_PANEL_WIDTH as f32 } else { CARD_COLUMN };
+            let picture = paint_card_at(&render_state, &ctx, canvas, &mut editor, &mut session, &path, column);
+            assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+            println!("the profile card is in {}", path.display());
+        }
+    }
+}
+
 /// Draws the card column the context's editor holds for `SETTLE_FRAMES`, writes it to `path` and
 /// answers the pixels.
 fn paint_card(
@@ -2198,10 +2311,23 @@ fn paint_card(
     session: &mut engine::Session,
     path: &Path,
 ) -> Picture {
+    paint_card_at(render_state, ctx, canvas, editor, session, path, CARD_COLUMN)
+}
+
+/// Draws the card column at `column` points wide, so a card can be checked at the narrowest panel.
+fn paint_card_at(
+    render_state: &egui_wgpu::RenderState,
+    ctx: &egui::Context,
+    canvas: egui::Rect,
+    editor: &mut ui::Editor,
+    session: &mut engine::Session,
+    path: &Path,
+    column: f32,
+) -> Picture {
     let mut jobs = Vec::new();
     for _ in 0..SETTLE_FRAMES {
         let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(canvas), ..Default::default() }, |ui| {
-            draw_card_column(ui, canvas, editor, session);
+            draw_card_column_at(ui, canvas, editor, session, column);
         });
         let mut delta = std::mem::take(&mut output.textures_delta);
         {
@@ -2296,12 +2422,18 @@ const CARD_COLUMN: f32 = ui::settings::DEFAULT_PANEL_WIDTH as f32;
 const CARD_MARGIN: f32 = 8.0;
 
 /// Draws one inspector column on the canvas: the chrome behind it, then the card the selection owns.
-fn draw_card_column(ui: &mut egui::Ui, canvas: egui::Rect, editor: &mut ui::Editor, session: &mut engine::Session) {
+fn draw_card_column_at(
+    ui: &mut egui::Ui,
+    canvas: egui::Rect,
+    editor: &mut ui::Editor,
+    session: &mut engine::Session,
+    column: f32,
+) {
     let corner = egui::CornerRadius::same(ui::theme::RADIUS);
     ui.painter().rect_filled(canvas, corner, ui::theme::chrome(ui));
     let column = egui::Rect::from_min_size(
         canvas.min + egui::vec2(CARD_MARGIN, CARD_MARGIN),
-        egui::vec2(CARD_COLUMN, canvas.height() - 2.0 * CARD_MARGIN),
+        egui::vec2(column, canvas.height() - 2.0 * CARD_MARGIN),
     );
     ui.painter().rect_filled(column, corner, ui::theme::panel(ui));
     ui.scope_builder(egui::UiBuilder::new().max_rect(column.shrink(CARD_MARGIN)), |ui| {

@@ -30,10 +30,11 @@ use kernel::{BodyId, KernelError, SolidKernel, TessOptions};
 use model::{
     BandingSpec, Constructive, CornerBanding, DerivedHoles, Drilling, EdgeBanding, EdgeBevel, EdgeProfile, HoleError,
     Id, ItemId, Machining, Mesh, Object, Panel, PanelBend, PanelGeometry, PanelNominalSize, PanelOutline, PanelTrims,
-    Path, Placement, Primitive, Revision, RingBanding, SegmentSource, derive_holes,
+    Path, Placement, Primitive, ProfileMember, Revision, RingBanding, SegmentSource, derive_holes,
 };
 use param::{
-    BandSource, EdgeBandProfile, ParamError, build_constructive_mesh, build_panel_parts_with, deform_bent_mesh,
+    BandSource, EdgeBandProfile, ParamError, build_constructive_mesh, build_panel_parts_with,
+    build_profile_member_mesh, deform_bent_mesh,
 };
 use thiserror::Error;
 use units::Length;
@@ -96,6 +97,25 @@ pub fn evaluate_constructive(constructive: &Constructive) -> Result<Mesh, MeshEr
 /// Evaluates a constructive object into flat-shaded render triangles.
 pub fn constructive_mesh(constructive: &Constructive) -> Result<MeshData, MeshError> {
     object_mesh(&evaluate_constructive(constructive)?)
+}
+
+/// Evaluates a profile linear member into its document mesh.
+///
+/// This is the one definition of the swept section (ADR 0349): the viewport draws it and a collapse
+/// bakes it. The parameters are document data, so the sweep and the trigonometry happen in `param`,
+/// at the geometry boundary.
+pub fn evaluate_profile_member(member: &ProfileMember) -> Result<Mesh, MeshError> {
+    Ok(build_profile_member_mesh(member)?)
+}
+
+/// Evaluates a profile linear member into render triangles with smooth normals where the surface
+/// is curved and sharp normals across a section corner.
+///
+/// The member compiles onto the shared sweep (N44, ADR 0354), so a bent guide and a round section
+/// are curved bodies: the same per-corner smoothing a parametric primitive gets keeps an arc round
+/// while a rectangular section keeps its four sharp corners.
+pub fn profile_member_mesh(member: &ProfileMember) -> Result<MeshData, MeshError> {
+    smooth_mesh(&evaluate_profile_member(member)?)
 }
 
 /// Evaluates a parametric primitive into its document mesh.
@@ -648,6 +668,7 @@ enum Payload {
     Mesh(model::MeshAsset),
     Constructive(Constructive),
     Primitive(Primitive),
+    Profile(ProfileMember),
     Path(Path),
     Contours(model::Contours),
 }
@@ -1061,6 +1082,7 @@ impl EvaluationCache {
                 (Payload::Mesh(cached), model::Geometry::Mesh(current)) => cached == current,
                 (Payload::Constructive(cached), model::Geometry::Constructive(current)) => cached == current,
                 (Payload::Primitive(cached), model::Geometry::Primitive(current)) => cached == current,
+                (Payload::Profile(cached), model::Geometry::Profile(current)) => cached == current,
                 (Payload::Path(cached), model::Geometry::Path(current)) => cached == current,
                 (Payload::Contours(cached), model::Geometry::Contours(current)) => cached == current,
                 _ => false,
@@ -1083,6 +1105,10 @@ impl EvaluationCache {
             model::Geometry::Primitive(primitive) => {
                 let data = primitive_mesh_with(primitive, kernel, options)?;
                 (Payload::Primitive(primitive.clone()), solid_geometry(data))
+            }
+            model::Geometry::Profile(member) => {
+                let data = profile_member_mesh(member)?;
+                (Payload::Profile(member.clone()), solid_geometry(data))
             }
             model::Geometry::Path(path) => (
                 Payload::Path(path.clone()),
@@ -1245,6 +1271,10 @@ mod tests {
 
         fn boolean(&mut self, _op: BooleanOp, _target: BodyId, _tool: BodyId) -> kernel::Result<BodyId> {
             Err(KernelError::Unsupported("static kernel does not implement booleans"))
+        }
+
+        fn sweep(&mut self, _profile: &Profile, _sweep: &kernel::Sweep) -> kernel::Result<BodyId> {
+            Err(KernelError::Unsupported("static kernel does not build swept bodies"))
         }
 
         fn mesh(&mut self, _body: &kernel::MeshBody) -> kernel::Result<BodyId> {
@@ -2637,6 +2667,64 @@ mod tests {
             !Arc::ptr_eq(first.body().expect("body"), third.body().expect("body")),
             "the body keys on the path it owns"
         );
+    }
+
+    #[test]
+    fn editing_one_sweep_rebuilds_only_that_mesh_cache_entry() {
+        let section = || {
+            Path::rectangle([millimetres(0), millimetres(0)], [millimetres(20), millimetres(10)]).expect("a section")
+        };
+        let sweep = || {
+            model::Sweep::new(
+                vec![
+                    model::SweepStation::at([millimetres(0), millimetres(0), millimetres(0)]),
+                    model::SweepStation::at([millimetres(0), millimetres(0), millimetres(100)]),
+                ],
+                units::Degrees::ZERO,
+                model::SweepEnds::NONE,
+            )
+            .expect("a sweep")
+        };
+        let body =
+            || Constructive::new(section(), Vec::new(), vec![model::Feature::Sweep(sweep())]).expect("a swept body");
+        let first =
+            Object::new(Id::new(31).expect("id"), "Flame", Placement::IDENTITY, model::Geometry::Constructive(body()));
+        let second =
+            Object::new(Id::new(32).expect("id"), "Match", Placement::IDENTITY, model::Geometry::Constructive(body()));
+        let mut cache = EvaluationCache::new();
+        cache.start();
+        let first_mesh = evaluated(&mut cache, Revision::ZERO, &first).expect("the first swept mesh");
+        let second_mesh = evaluated(&mut cache, Revision::ZERO, &second).expect("the second swept mesh");
+        cache.finish();
+        assert!(!first_mesh.body().is_none() && !second_mesh.body().is_none(), "a sweep has a derived mesh");
+
+        let changed_revision = Revision::ZERO.checked_next().expect("a revision");
+        let mut edited = body();
+        edited.set_sweep_station_scale(1, 500).expect("taper the first sweep");
+        let edited_object =
+            Object::new(first.id(), "Flame", Placement::IDENTITY, model::Geometry::Constructive(edited));
+        cache.start();
+        let rebuilt = evaluated(&mut cache, changed_revision, &edited_object).expect("the tapered mesh");
+        let untouched = evaluated(&mut cache, changed_revision, &second).expect("the second mesh");
+        cache.finish();
+        assert_eq!(cache.built_at(first.id()), Some(changed_revision), "the edited sweep rebuilt");
+        assert_eq!(cache.built_at(second.id()), Some(Revision::ZERO), "the other sweep kept its entry");
+        assert!(Arc::ptr_eq(second_mesh.body().expect("body"), untouched.body().expect("body")));
+        assert!(!Arc::ptr_eq(first_mesh.body().expect("body"), rebuilt.body().expect("body")));
+        // The tapered end ring is half the section: its furthest x falls from 20 mm to 10 mm.
+        let top_extent = |mesh: &geom::MeshData| {
+            let mut max = f64::NEG_INFINITY;
+            for point in &mesh.positions {
+                if point[2] > 99.0 {
+                    max = max.max(f64::from(point[0]));
+                }
+            }
+            max
+        };
+        let before = top_extent(first_mesh.body().expect("body"));
+        let after = top_extent(rebuilt.body().expect("body"));
+        assert!((before - 20.0).abs() < 1e-3, "the plain end spans 20 mm, got {before}");
+        assert!((after - 10.0).abs() < 1e-3, "the tapered end spans 10 mm, got {after}");
     }
 
     #[test]

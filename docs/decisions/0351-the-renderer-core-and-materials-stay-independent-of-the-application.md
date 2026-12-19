@@ -1,4 +1,4 @@
-# 0350. The renderer core and materials stay independent of the application
+# 0351. The renderer core and materials stay independent of the application
 
 - Status: Accepted
 - Date: 2026-12-19

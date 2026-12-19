@@ -89,21 +89,32 @@ fn compile_cutter(
             "a feature history nests deeper than {MAX_PLAN_DEPTH} steps"
         ))));
     }
-    let Some(extrude) = constructive.extrude_feature() else {
-        return Err(ParamError::UnsupportedConstructive);
+    let (mut builder, tool_frame) = match constructive.features().first() {
+        Some(model::Feature::Extrude(extrude)) => {
+            let profile = profile::profile_of_document_outline(constructive)?;
+            let (frame, height) = if cutter {
+                (
+                    Frame { origin: frame.origin - frame.z * CUTTER_OVERSHOOT_MM, ..frame },
+                    extrude.height().millimetres_f64() + 2.0 * CUTTER_OVERSHOOT_MM,
+                )
+            } else {
+                (frame, extrude.height().millimetres_f64())
+            };
+            // A cutter's extrusion is grown one micrometre past both ends; its own steps are
+            // placed in the frame the extrusion was grown from.
+            (PlanBuilder::new().extrude(profile, frame, height)?, frame)
+        }
+        Some(model::Feature::Sweep(sweep)) => {
+            let profile = crate::sweep::sweep_profile(constructive)?;
+            let body = crate::sweep::kernel_sweep(sweep)?;
+            // A swept cutter keeps its own ends because a sweep has no single axis to extend
+            // along, so its steps keep the frame it was asked to stand in.
+            (PlanBuilder::new().sweep(solid::Sweep::new(profile, body))?, frame)
+        }
+        Some(model::Feature::Boolean(_)) | None => return Err(ParamError::UnsupportedConstructive),
     };
-    let profile = profile::profile_of_document_outline(constructive)?;
-    let (frame, height) = if cutter {
-        (
-            Frame { origin: frame.origin - frame.z * CUTTER_OVERSHOOT_MM, ..frame },
-            extrude.height().millimetres_f64() + 2.0 * CUTTER_OVERSHOOT_MM,
-        )
-    } else {
-        (frame, extrude.height().millimetres_f64())
-    };
-    let mut builder = PlanBuilder::new().extrude(profile, frame, height)?;
     for boolean in constructive.booleans() {
-        let tool_plan = compile_tool(boolean.tool(), frame, depth.saturating_add(1))?;
+        let tool_plan = compile_tool(boolean.tool(), tool_frame, depth.saturating_add(1))?;
         builder = builder.boolean(operation(boolean), tool_plan);
     }
     Ok(builder.build()?)
@@ -161,6 +172,11 @@ impl PlanBackend for MeshBackend {
 
     fn extrude(&mut self, extrude: &Extrude) -> Result<Mesh, KernelError> {
         mesh_from_extrusion(extrude)
+    }
+
+    fn sweep(&mut self, sweep: &solid::Sweep) -> Result<Mesh, KernelError> {
+        let shell = kernel::sweep_mesh(sweep.profile(), sweep.body())?;
+        crate::sweep::mesh_from_shell(&shell).map_err(crate::sweep::shell_error)
     }
 
     fn mesh(&mut self, _body: &kernel::MeshBody) -> Result<Mesh, KernelError> {

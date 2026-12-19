@@ -58,6 +58,7 @@ mod panel_card;
 mod panel_points;
 mod pivot_card;
 mod placement_card;
+mod plinth_row;
 mod point_fields;
 pub mod product_card;
 mod properties_card;
@@ -67,6 +68,7 @@ mod scrub;
 mod section;
 pub mod settings;
 pub mod snap;
+pub mod sweep_tool;
 mod target;
 pub mod theme;
 pub mod tool_card;
@@ -100,6 +102,7 @@ pub use panel_card::{CATEGORY_STRIP_WIDTH, PanelCategory};
 pub use panel_points::{PanelPoints, PointsDraft, PointsDraftError, PointsFigure};
 pub use point_fields::{CURSOR_CLEARANCE, FieldAction, FieldEdit, FieldLabel, FieldParam, FieldRow, FieldSet};
 pub use scene_tree::Pick;
+pub use sweep_tool::SweepDraft;
 pub use text::{Counted, Lang, Message};
 pub use tool_card::{
     ToolAction, ToolChoice, ToolCommit, ToolEdit, ToolOutcome, ToolParam, ToolPick, ToolRecordRow, ToolRow, ToolToggle,

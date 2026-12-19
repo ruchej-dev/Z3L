@@ -191,6 +191,7 @@ impl StatusSummary {
                         Geometry::Primitive(_) => Message::PrimitiveBadgePrimitive,
                         Geometry::Path(_) => Message::PrimitiveBadgePath,
                         Geometry::Contours(_) => Message::PrimitiveBadgeContours,
+                        Geometry::Profile(_) => Message::PrimitiveBadgeProfile,
                     }
                     .text(lang)
                     .to_owned(),

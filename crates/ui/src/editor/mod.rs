@@ -34,11 +34,13 @@ use crate::pivot_card::PivotCard;
 use crate::placement_card::PlacementCard;
 use crate::properties_card::PropertiesCard;
 use crate::scene_tree::Selection;
+use crate::sweep_tool::SweepDraft;
 use crate::toolbars;
 use crate::view_flags::ViewFlags;
 
 pub use self::boolean::{BooleanArm, BooleanOperand};
 pub use self::creation::PanelShape;
+pub(crate) use self::creation::{default_plinth_create, default_profile_create};
 pub use self::fill::{FILL_CLASSES, FillArm, FillSpread, PanelBuild};
 pub use self::insert::{InsertArm, InsertPreview, InsertRefusal, InsertSurface};
 pub use self::selection::{BandRule, BandView, SelectionBand};
@@ -56,6 +58,7 @@ mod mesh;
 mod points;
 mod ribbon;
 mod selection;
+mod sweep;
 mod visibility;
 mod void;
 
@@ -96,6 +99,8 @@ pub struct Editor {
     points: Option<PointsDraft>,
     /// The drill tool: the mouth, the point on the axis and the two bores the card holds (K10).
     drilling: Option<crate::drilling::DrillingDraft>,
+    /// The sweep tool: the default flame the pointer places before its one command (F1).
+    sweep_draft: Option<SweepDraft>,
     /// The niche under the pointer: one measurement every tool that names a void reads (ADR 0118).
     void: crate::void::Void,
     /// Whether the niche tool itself owns the pointer, rather than a fill that consumes its value.

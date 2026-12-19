@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=a957aeb updated=2026-12-19
+STATE: milestone=M7 phase=T task=F2 state=idle base=5c6566f updated=2026-12-19
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -52,7 +52,7 @@ light and glass and metal caustics at low samples, off by default (Y26, ADR 0348
 
 ## Next
 
-Nothing is scheduled: 13 open tasks wait in `## Next`.
+F2 is next: a solid is lofted through two or more ordered closed planar sections
 
 ## Index
 

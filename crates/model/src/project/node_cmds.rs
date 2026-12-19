@@ -627,7 +627,7 @@ fn rebase_node_origin(node: Node, strategy: FrameAnchor) -> Result<Node, Project
                     object.set_pivot(pivot);
                     Ok(Node::Object(object))
                 }
-                Geometry::Primitive(_) => Err(ProjectError::OriginRebase { id }),
+                Geometry::Primitive(_) | Geometry::Profile(_) => Err(ProjectError::OriginRebase { id }),
             }
         }
         Node::Container(mut container) => {

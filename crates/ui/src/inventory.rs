@@ -989,6 +989,111 @@ pub const ROWS: &[Row] = &[
         icon: None,
     },
     Row {
+        id: "object.profile.create",
+        label: Message::CmdCreateProfile,
+        places: &[Place::Ribbon, Place::Palette],
+        applies: Applies::Always,
+        icon: Some(crate::icons::bodies::PROFILE),
+    },
+    Row {
+        id: "object.profile.guide.set",
+        label: Message::CmdSetProfileGuide,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.profile.section.set",
+        label: Message::CmdSetProfileSection,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.profile.contour.set",
+        label: Message::CmdSetProfileContour,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.profile.ends.set",
+        label: Message::CmdSetProfileEnds,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.profile.orientation.set",
+        label: Message::CmdSetProfileOrientation,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.plinth.create",
+        label: Message::CmdCreatePlinth,
+        places: &[Place::Ribbon, Place::Palette],
+        applies: Applies::Always,
+        icon: Some(crate::icons::scene::PLINTH),
+    },
+    Row {
+        id: "object.plinth.type.set",
+        label: Message::CmdSetPlinthType,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.sweep.create",
+        label: Message::CmdCreateSweep,
+        places: &[Place::Ribbon, Place::ToolCard, Place::Palette],
+        applies: Applies::Always,
+        icon: Some(crate::icons::bodies::SWEEP),
+    },
+    Row {
+        id: "object.sweep.section.set",
+        label: Message::CmdSetSweepSection,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.sweep.guide.set",
+        label: Message::CmdSetSweepGuide,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.sweep.scale.set",
+        label: Message::CmdSetSweepScale,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.sweep.twist.set",
+        label: Message::CmdSetSweepTwist,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.sweep.orientation.set",
+        label: Message::CmdSetSweepOrientation,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.sweep.ends.set",
+        label: Message::CmdSetSweepEnds,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
         id: "object.extrude.create",
         label: Message::CmdCreateExtrusion,
         places: &[Place::Card],
@@ -1458,12 +1563,12 @@ mod tests {
 
     #[test]
     fn the_palette_runs_exactly_the_commands_it_builds_parameters_for() {
-        // The sixteen ids `Palette::params_for` answers for — with parameters or with a sentence
+        // The nineteen ids `Palette::params_for` answers for — with parameters or with a sentence
         // naming the surface that owns the value (rename and the material slot). The table is the
         // record of that set, so a builder that grows or shrinks has to change the column with it
         // (U94).
         let answered = in_place(Place::Palette).count();
-        assert_eq!(answered, 16, "the palette row count moved");
+        assert_eq!(answered, 19, "the palette row count moved");
         for row in in_place(Place::Palette) {
             assert!(!row.has(Place::Api), "`{}` is not reachable from the palette", row.id);
         }

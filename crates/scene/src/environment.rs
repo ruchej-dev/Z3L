@@ -1,7 +1,7 @@
 //! Renderer-facing environment types: a physical sky, an equirectangular HDRI picture and IES
 //! photometric tables.
 //!
-//! These are the frame's and the tracer's own values, not the document's records (ADR 0350): the
+//! These are the frame's and the tracer's own values, not the document's records (ADR 0351): the
 //! shell maps a document's environment and a light's profile onto them in one place
 //! (`app/src/scene_build.rs`). The analytic sky and the IES interpolation are written once here in
 //! Rust and transcribed into `crates/final/src/gpu/shader.wgsl`; a device test keeps the two answers
@@ -169,7 +169,7 @@ pub enum SkyError {
 /// The table is row-major over `vertical * horizontal`, vertical angles from nadir (`0`) to zenith
 /// (`180`), horizontal angles anticlockwise from local `+X`. The final renderer interpolates the same
 /// table bilinearly; the scene keeps its own copy because the renderer core does not depend on the
-/// document crate (ADR 0350).
+/// document crate (ADR 0351).
 #[derive(Clone, Debug, PartialEq)]
 pub struct IesProfile {
     /// Vertical angles in degrees, ascending from nadir.

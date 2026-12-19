@@ -1,4 +1,4 @@
-# 0349. A camera lens is read in photographic numbers
+# 0350. A camera lens is read in photographic numbers
 
 - Status: Accepted; extends [0249](0249-a-cameras-lens-is-document-data.md)
 - Date: 2026-12-19
@@ -19,7 +19,7 @@ number can be derived, and a fixed 24 mm constant would be a magic number hidden
 
 - **`CameraLens` gains `sensor_height: Length`**, validated to 1 mm..=1 m and born at 24 mm
   (full frame, 36 by 24). `CameraLens::new` keeps its two arguments and uses the default height;
-  `CameraLens::with_sensor_height` checks all three values. The scene schema moves to 54 and the
+  `CameraLens::with_sensor_height` checks all three values. The scene schema moves to 55 and the
   one golden file is regenerated (ADR 0096). The renderer and `scene::Camera` ignore the film
   height: the picture still comes from the aperture radius and the field of view.
 

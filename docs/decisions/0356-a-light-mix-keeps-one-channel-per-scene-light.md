@@ -1,4 +1,4 @@
-# 0352. A light mix keeps one channel per scene light and recomposes without tracing
+# 0356. A light mix keeps one channel per scene light and recomposes without tracing
 
 - Status: Accepted; follows [0250](0250-the-render-place-is-a-picture-with-a-rail.md), [0334](0334-the-look-is-a-curve-glare-and-lens-on-the-kept-radiance.md) and [0336](0336-a-time-budget-splits-direct-and-indirect-light-and-stops-on-its-limit.md)
 - Date: 2026-12-19

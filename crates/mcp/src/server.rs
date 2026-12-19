@@ -391,11 +391,12 @@ pub fn listing(session: &Session, command: Option<&str>) -> Answer {
 ///
 /// Measured 2026-11-21: one answer was 189 989 bytes, about 40 151 tokens, because every command
 /// carried its full schema with its doc comments inline (J15). The short rows are 4 816 bytes for
-/// sixty-six commands, the guide is 18 062 and the envelope under 200, so the answer sits at 23 KB
-/// and the budget leaves room for about a hundred and thirty more commands before it is spent. The
-/// number is a promise to a caller whose context is the cost, which is why the schema is read one id
-/// at a time.
-pub const LIST_BUDGET_BYTES: usize = 32 * 1024;
+/// sixty-six commands, the guide is 18 062 and the envelope under 200, so the answer sits at 23 KB.
+/// Measured again 2026-12-19: 33 473 bytes for a hundred and eighteen commands, because the domain
+/// guide grew as the sweep and the profile taught it new words; the budget was raised to 40 KiB,
+/// which leaves room for about fifty more commands before the next review. The number is a promise
+/// to a caller whose context is the cost, which is why the schema is read one id at a time.
+pub const LIST_BUDGET_BYTES: usize = 40 * 1024;
 
 /// The sentence the short list carries in place of the schemas: where one of them is read.
 const SCHEMA_NOTE: &str = "Each row names the id, the English label, the world the command serves \

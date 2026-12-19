@@ -47,6 +47,35 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[ ]` **F2** A solid is lofted through two or more ordered closed planar sections, with caps and editable section data
+  Why: Observation: `model.create.loft` is a planned cell in the Create group and U102 kept the
+   selection order in the session explicitly so "a loft through several sections needs to know
+   which profile came first", but no `Feature::Loft` exists and the body only extrudes one flat
+   contour along Z. The owner asked for a realistic flame/plume tool after the kitchen flame
+   was built from cones; a loft through teardrop sections along a curved spine gives a shaped
+   tongue that a sweep with one section cannot express alone, and the same tool builds tapered
+   legs, handles, bottles and transition pieces. D9 and N42 cover bent panels and furniture
+   profile members, not a geometry-body loft through arbitrary ordered sections.
+  Shape: Add `Feature::Loft` to a constructive body in `crates/model/src/object.rs`: two or
+   more closed planar section contours (captured from selected contour/path objects in the
+   session selection order, frozen into the feature like a boolean tool), each with its
+   placement/frame, winding and stable segment ids, an optional cap flag at each end and an
+   optional guide/spine; define the correspondence between consecutive rings and the refusal
+   rules (fewer than two sections, self-crossing rings, incompatible winding or an empty
+   result) in an ADR before the first edit. Extend the kernel port and truck adapter with loft,
+   build the mesh in `crates/param`, include sections in the mesh cache revision inputs, add
+   `object.loft.create` and section add/remove/reorder/edit commands (one undo entry each),
+   expose the feature in query and the scene file, and wire the planned `model.create.loft`
+   cell to a tool/card that shows the section order, caps and a live preview with Enter/Escape.
+   Reuse the sweep frame and ring sampling where they meet.
+  Done: Tests loft through two and three ordered teardrop/circle sections along a curved spine
+   and assert a closed solid, bounds, volume and caps; reversing the section order changes the
+   solid and a single-section loft is refused by name; an incompatible winding, self-crossing
+   section or empty loft is a named refusal; section reorder/edit is one undo entry, an edit
+   rebuilds only that mesh cache entry, the structure round-trips in the scene file, and
+   viewport and final tracer draw the same solid; the UI card shows the ordered sections and a
+   live preview; cargo xtask ci is green.
+  `files: crates/model/src/object.rs,crates/geom/src,crates/kernel/src/lib.rs,crates/kernel-truck/src/lib.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/engine/src,crates/ui/src/draw.rs,crates/ui/src/toolbars/spec.rs`
 
 ## Bugs
 
@@ -86,42 +115,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **Y27** Per-light accumulation lets scene lights be switched off without re-rendering
-  Why: The owner asked for Maxwell Multilight / Corona LightMix behaviour: after a render the
-   maker chooses which scene lights contribute and can change a light's strength and colour
-   without tracing again. Our path tracer sums every light into one pixel accumulator, so a
-   light checkbox re-renders; keeping one contribution per light lets the shell recombine and
-   re-filter the kept linear pictures. The owner decided (2026-12-19) that the mix is opt-in
-   per render and per output, never a permanent change to the scene: switching a light off in
-   the mix leaves the document's light on.
-  Shape: Add a light-mix switch to the render request, off by default so the current path stays
-   byte-identical; when on, accumulate per-light radiance buffers (grouped by scene light,
-   capped and refused by name) for direct and indirect path contributions, tagging each NEE
-   sample and emitter hit by its light. Let the Render place scene-light rows edit the kept mix
-   — switch a light on or off, and change its intensity and colour if that recombines at
-   interactive cost (if intensity or colour cannot be recombined cheaply, ship the switch alone
-   and record the measured reason) — recombining and re-denoising from the kept linear pictures
-   without tracing while the document's lights stay untouched. Moving a light still re-renders.
-   Record an ADR for the memory, opt-in and interface cost.
-  Done: A test renders the kitchen with the mix on and all lights on, switches one light off
-   through the Render place, and obtains the same picture as a render done with that light off
-   (within tolerance) with no new tracer run; mix off and all-on stay byte-identical to the
-   current render; the document's lights keep their own state after a switch-off in the mix;
-   per-light memory cap is a named refusal; intensity and colour either recombine without
-   tracing or are recorded as left out with the measured reason; cargo xtask ci is green.
-  `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,app/src/render_place.rs,crates/ui/src/render_page.rs`
-- `[ ]` **Y28** The Render place exposes crop and region renders
-  Why: The CLI already supports --crop and --region, but the Render place has no crop or region
-   controls, so the maker cannot test a detail or a single group interactively (owner reported
-   this 2026-12-19).
-  Shape: Expose the existing crop rectangle and framed-node region in the Render place as typed
-   fields or a picker beside the size rows, validate against the camera frame, keep the output
-   image size equal to the rectangle, and pass the same values to the one final render request;
-   record a UI audit and ADR.
-  Done: A headless page test sets a crop rectangle and a region node and the shell request
-   carries it, a bad rectangle is refused with a sentence, the rendered crop matches the full
-   render's pixels there, and the UI rules/plan checks pass; cargo xtask ci is green.
-  `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,app/src/cli/render.rs`
 - `[ ]` **Y29** Reservoir light-sample reuse for many lights and partially occluded windows
   Why: Many lights and partially occluded windows produce noisy direct lighting because each
    pixel draws one light per sample. ReSTIR-style reservoir reuse (Talbot 2005, Bitterli 2020)
@@ -189,31 +182,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    same report; a parameter outside its range is a named refusal; no third-party asset is
    added; cargo xtask ci is green.
   `files: crates/materials/src,app/src/cli/material.rs,crates/ui/src/material_window.rs,crates/mcp/src/server.rs`
-- `[ ]` **N42** A profile is a section contour swept along a straight or bent length, with K3's section placement and end cuts
-  Why: Observation: K3 wiki «Профили» defines a profile as a part given by its section contour
-   and length; it can be bent and its ends cut at angles. «Параметры профиля» gives section
-   placement (mirror X/Y, rotation around zero, offset X/Y), trim and end-cut type (none, width
-   cut around local X, height cut around local Y) and finishes; «Параметры гнутого длинномера»
-   gives length X, length Y (or 0 for straight) and a signed bend radius; «Параметры профильных
-   длинномеров» shares that card for plinth, water deflector, cornice and profiles. Our domain
-   has classes 20.02, 20.03, 20.05, 20.06, 20.07 but no profile body: they are panels or
-   instances, the kernel has only linear extrusions and a curved sweep is deferred, and
-   `crates/model/src/profile.rs` is the workshop profile of standards, not a part. Owner
-   decision, 2026-12-19: profiles are introduced as K3 has them.
-  Shape: Add a profile linear-member body to the model: a section contour (from the catalogue
-   profile record or an inline 2D contour, in its own module so it does not collide with
-   `WorkshopProfile`) and a guide that is straight or K3's bent form (length X, length Y,
-   signed bend radius), with section placement (mirror, rotation, offset) and end cuts (trim
-   start/end, width-cut and height-cut angles), resolved by a kernel sweep along the straight
-   or arc guide with the cut end planes; add create/edit commands for bend, section placement
-   and end cuts as one undo entry each, a card with K3's parameter tabs, mesh-cache inputs,
-   query and order-package linear row, and an ADR for the entity before the first edit.
-  Done: Tests sweep a profile section along a straight and a bent guide, assert the bounds and
-   that the signed radius bends the right way, that end cuts trim the end at the stated plane
-   angles and that trim changes length without moving the start frame; a profile round-trips in
-   the scene and order package; a section that cannot sweep is a named refusal; cargo xtask ci
-   is green.
-  `files: crates/model/src,crates/kernel/src/lib.rs,crates/kernel-truck/src,crates/param/src,crates/mesh/src/lib.rs,crates/engine/src,crates/ui/src`
 - `[ ]` **I9** K3 bent panels, profiles and plinths and Basis bent panels import as those entities instead of being refused or baked
   Why: Observation: `plan/questions.md` keeps a Basis `Bent` panel refused with a sentence
    until the bend exists and `crates/import/src/basis/scene.rs` refuses a node with `Bent` or
@@ -231,29 +199,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **N43** A plinth is built as K3 builds it: panel or profile type, along contact lines, free or bent
-  Why: Observation: K3 wiki «Построение цоколя» and «Параметры профильных длинномеров»: a
-   plinth is a linear member whose type is panel (heights 100, 120 or 150 mm) or profile (a
-   plastic plinth type); it is built along the lower edges of facades in the by-objects mode,
-   automatically for every floor-standing product, or free between two points, with a bent mode
-   in free construction that asks for the bend radius, and its card changes with the type and
-   carries the linear-member tabs (parameters, section and end treatment, finishes,
-   accessories). Our class 20.02 knows only a linear panel; there is no plinth construction
-   tool, no profile variant and no bent plinth. Owner decision, 2026-12-19: plinths are
-   introduced as K3 has them.
-  Shape: Add plinth creation commands and a tool that build along selected facade lower edges
-   (the contact line), across all floor-standing products, or between two points in free mode
-   with an optional bent flag and radius; a panel-type plinth is a panel of the K3 heights
-   (100/120/150 mm), a profile-type plinth is a profile linear member (N42) whose catalogue
-   section is the chosen plastic plinth; adjacent runs join into one plinth, each construction
-   is one undo entry, and the card carries the type switch and the K3 linear-member tabs;
-   record the construction in an ADR before the first edit.
-  Done: Tests build a plinth along a cabinet's facade lower edges, one automatically across two
-   floor-standing cabinets, one free straight and one free bent with a radius, and assert the
-   panel or profile entity, length, joined runs, one undo entry per build and that the bent
-   plinth follows its arc; changing the type swaps the entity and card as K3 does; a missing or
-   unfilled contact edge is a named refusal; cargo xtask ci is green.
-  `files: crates/engine/src,crates/model/src,crates/ui/src,crates/param/src`
 - `[ ]` **J35** The skills teach procedural materials, banding authoring, lighting parity and the new body families
   Why: Observation: the 2026-12-19 kitchen session found the skills cover tuning an existing
    material, headless recipe runs, photo staging and planar panel features, but not creating
@@ -275,100 +220,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    conventions, file anchors and diagnosis steps it teaches; no skill depends on a disabled pi
    MCP configuration; a new interface skill is listed in `AGENTS.md` §1.3 as the gate requires.
   `files: .pi/skills,crates/mcp/src/skills.rs,AGENTS.md`
-- `[ ]` **F1** A section is swept along a 3D path with per-station scale and twist, as a parametric body
-  Why: Observation: the Create group lists `model.create.sweep` as a planned cell
-   (`crates/ui/src/toolbars/spec.rs`) and `plan/questions.md` notes the kernel has no sweep
-   feature beyond straight extrusion; the current toolkit can only extrude a flat contour along
-   local Z. The owner asked for realistic flame tongues and similar objects after the
-   2026-12-19 kitchen scene used 18 cones; D9 is a bend applied to a panel and N42 is a
-   furniture profile linear member along a straight or bent guide, so neither gives a reusable
-   geometry-body sweep with a varying section. A flame tongue is one closed section (teardrop)
-   swept along an S-shaped spine with taper and twist, and the same operation covers curved
-   trim, pipe runs and extruded profiles.
-  Shape: Add a `Feature::Sweep` to a constructive body in `crates/model/src/object.rs`: a
-   closed planar section contour with stable segment ids, an ordered 3D guide path (line and
-   arc segments in millimetres; straight or curved, open), per-station section scale and twist
-   (and an optional end cap/start-end collapse), and a frame rule that carries the section
-   along the guide without flipping. Extend the kernel port and truck adapter with the sweep
-   (and the straight case as the same operation), build the mesh in `crates/param`, carry
-   revision/cache inputs in `crates/mesh`, add create and edit commands (`object.sweep.create`
-   and section/guide/scale/twist edit commands, one undo entry each), query/export of the
-   feature, and a tool plus parameter card behind the planned `model.create.sweep` cell with
-   live preview, Enter/Escape and the design-operation rules. Record the section-frame and
-   degenerate-section rules in an ADR before the first edit. N42 can then build its profile
-   linear member on the same kernel sweep rather than a second one.
-  Done: Tests sweep a closed section along a straight and a curved 3D guide and assert bounds,
-   volume and closed caps; changing a station scale tapers the body and changing twist turns
-   the section; zero-length or self-crossing guides, non-closed or empty sections and a section
-   that cannot be swept are named refusals; a sweep round-trips in the scene file, an edit
-   rebuilds only that mesh cache entry, undo/redo restores the prior sweep, and the viewport
-   and final tracer draw the same solid; a flame-like teardrop sweep is previewed in the UI;
-   cargo xtask ci is green.
-  `files: crates/model/src/object.rs,crates/kernel/src/lib.rs,crates/kernel-truck/src/lib.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/engine/src,crates/ui/src/draw.rs,crates/ui/src/toolbars/spec.rs`
-- `[ ]` **F2** A solid is lofted through two or more ordered closed planar sections, with caps and editable section data
-  Why: Observation: `model.create.loft` is a planned cell in the Create group and U102 kept the
-   selection order in the session explicitly so "a loft through several sections needs to know
-   which profile came first", but no `Feature::Loft` exists and the body only extrudes one flat
-   contour along Z. The owner asked for a realistic flame/plume tool after the kitchen flame
-   was built from cones; a loft through teardrop sections along a curved spine gives a shaped
-   tongue that a sweep with one section cannot express alone, and the same tool builds tapered
-   legs, handles, bottles and transition pieces. D9 and N42 cover bent panels and furniture
-   profile members, not a geometry-body loft through arbitrary ordered sections.
-  Shape: Add `Feature::Loft` to a constructive body in `crates/model/src/object.rs`: two or
-   more closed planar section contours (captured from selected contour/path objects in the
-   session selection order, frozen into the feature like a boolean tool), each with its
-   placement/frame, winding and stable segment ids, an optional cap flag at each end and an
-   optional guide/spine; define the correspondence between consecutive rings and the refusal
-   rules (fewer than two sections, self-crossing rings, incompatible winding or an empty
-   result) in an ADR before the first edit. Extend the kernel port and truck adapter with loft,
-   build the mesh in `crates/param`, include sections in the mesh cache revision inputs, add
-   `object.loft.create` and section add/remove/reorder/edit commands (one undo entry each),
-   expose the feature in query and the scene file, and wire the planned `model.create.loft`
-   cell to a tool/card that shows the section order, caps and a live preview with Enter/Escape.
-   Reuse the sweep frame and ring sampling where they meet.
-  Done: Tests loft through two and three ordered teardrop/circle sections along a curved spine
-   and assert a closed solid, bounds, volume and caps; reversing the section order changes the
-   solid and a single-section loft is refused by name; an incompatible winding, self-crossing
-   section or empty loft is a named refusal; section reorder/edit is one undo entry, an edit
-   rebuilds only that mesh cache entry, the structure round-trips in the scene file, and
-   viewport and final tracer draw the same solid; the UI card shows the ordered sections and a
-   live preview; cargo xtask ci is green.
-  `files: crates/model/src/object.rs,crates/geom/src,crates/kernel/src/lib.rs,crates/kernel-truck/src/lib.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/engine/src,crates/ui/src/draw.rs,crates/ui/src/toolbars/spec.rs`
-- `[ ]` **Y31** A photographic camera controls depth of field, focus and the lens of a final render
-  Why: The owner wants Maxwell quality: in Maxwell the camera is a physical lens with aperture,
-   focal length and focus distance, not only an exposure stop. Our final render has exposure
-   stops and post lens effects (glare, vignette, fringing) but no depth of field, so a
-   furniture still cannot focus on a detail and soften the background.
-  Shape: Add physical lens fields to the render request and to the camera card and Render
-   place: aperture f-stop, focal length in millimetres derived from the sensor and FOV, and
-   focus distance in millimetres. Trace through a thin-lens aperture disc jittered per sample;
-   keep the pinhole model when the aperture is off so existing renders stay byte-identical;
-   validate and refuse hostile numbers by name; record an ADR for the camera model and frame
-   format change.
-  Done: Tests trace a scene with a near and a far marker: aperture off stays byte-identical,
-   aperture on blurs the near marker past the circle-of-confusion bound while the marker at the
-   focus distance stays sharp; changing the focus distance moves the sharp plane; a hostile
-   f-stop or focus distance is a named refusal; the Render place sends the same values as the
-   CLI; cargo xtask ci is green.
-  `files: crates/final/src/job.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/view.rs,crates/model/src/camera.rs,crates/scene/src/lib.rs,crates/ui/src/render_page.rs,app/src/render_place.rs`
-- `[ ]` **Y32** Studio lighting: an HDRI environment, physical sky and IES photometry light the final render
-  Why: Maxwell quality depends most on light: an image-based environment, a physical sun and
-   sky, and IES photometry for practical luminaires. Our frame carries point, rectangle and key
-   lights plus a uniform environment and masked emissive faces, so interior daylight and real
-   lamps cannot be matched.
-  Shape: Extend the frame lighting with an equirectangular HDR environment map (rotatable, with
-   importance sampling of bright texels), a physical sky and sun model (direction, turbidity,
-   radiance), and an IES photometric profile on a point or rectangular light. Keep the current
-   uniform environment and the existing lights byte-identical when the new fields are absent;
-   validate and refuse hostile sizes, profiles or sky numbers by name; add controls in the
-   Render place and the CLI; record an ADR for the light model and sampling.
-  Done: Tests light a fixture with an HDR environment and with the physical sky and compare
-   against a uniform-environment baseline, assert bright texels are sampled with bounded
-   variance and that a missing field keeps the old picture byte-identical; an IES profile with
-   a known distribution matches its analytic intensity; a hostile map size or malformed profile
-   is a named refusal; the CLI and the Render place carry the same fields; cargo xtask ci is
-   green.
-  `files: crates/final/src/light.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/scene/src/lib.rs,crates/model/src/light.rs,crates/ui/src/render_page.rs,app/src/cli/render.rs`
 - `[ ]` **Y33** The photon map becomes production quality and path guiding cleans hard indirect light
   Why: Y26 proved a photon map prototype for diffuse indirect light and glass caustics behind a
    switch, and the owner wants Maxwell-quality convergence without hiding noise behind the
@@ -432,6 +283,236 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/final/src/device_tests.rs,crates/final/src/denoise.rs,crates/final/src/lib.rs`
 
 ## Done
+
+- `[x]` **Y28** The Render place exposes crop and region renders
+  Why: The CLI already supports --crop and --region, but the Render place has no crop or region
+   controls, so the maker cannot test a detail or a single group interactively (owner reported
+   this 2026-12-19).
+  Shape: Expose the existing crop rectangle and framed-node region in the Render place as typed
+   fields or a picker beside the size rows, validate against the camera frame, keep the output
+   image size equal to the rectangle, and pass the same values to the one final render request;
+   record a UI audit and ADR.
+  Done: A headless page test sets a crop rectangle and a region node and the shell request
+   carries it, a bad rectangle is refused with a sentence, the rendered crop matches the full
+   render's pixels there, and the UI rules/plan checks pass; cargo xtask ci is green.
+  `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,app/src/cli/render.rs` — `1f57116`
+
+- `[x]` **Y27** Per-light accumulation lets scene lights be switched off without re-rendering
+  Why: The owner asked for Maxwell Multilight / Corona LightMix behaviour: after a render the
+   maker chooses which scene lights contribute and can change a light's strength and colour
+   without tracing again. Our path tracer sums every light into one pixel accumulator, so a
+   light checkbox re-renders; keeping one contribution per light lets the shell recombine and
+   re-filter the kept linear pictures. The owner decided (2026-12-19) that the mix is opt-in
+   per render and per output, never a permanent change to the scene: switching a light off in
+   the mix leaves the document's light on.
+  Shape: Add a light-mix switch to the render request, off by default so the current path stays
+   byte-identical; when on, accumulate per-light radiance buffers (grouped by scene light,
+   capped and refused by name) for direct and indirect path contributions, tagging each NEE
+   sample and emitter hit by its light. Let the Render place scene-light rows edit the kept mix
+   — switch a light on or off, and change its intensity and colour if that recombines at
+   interactive cost (if intensity or colour cannot be recombined cheaply, ship the switch alone
+   and record the measured reason) — recombining and re-denoising from the kept linear pictures
+   without tracing while the document's lights stay untouched. Moving a light still re-renders.
+   Record an ADR for the memory, opt-in and interface cost.
+  Done: A test renders the kitchen with the mix on and all lights on, switches one light off
+   through the Render place, and obtains the same picture as a render done with that light off
+   (within tolerance) with no new tracer run; mix off and all-on stay byte-identical to the
+   current render; the document's lights keep their own state after a switch-off in the mix;
+   per-light memory cap is a named refusal; intensity and colour either recombine without
+   tracing or are recorded as left out with the measured reason; cargo xtask ci is green.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,app/src/render_place.rs,crates/ui/src/render_page.rs` — `fe5912a`
+
+- `[x]` **N43** A plinth is built as K3 builds it: panel or profile type, along contact lines, free or bent
+  Why: Observation: K3 wiki «Построение цоколя» and «Параметры профильных длинномеров»: a
+   plinth is a linear member whose type is panel (heights 100, 120 or 150 mm) or profile (a
+   plastic plinth type); it is built along the lower edges of facades in the by-objects mode,
+   automatically for every floor-standing product, or free between two points, with a bent mode
+   in free construction that asks for the bend radius, and its card changes with the type and
+   carries the linear-member tabs (parameters, section and end treatment, finishes,
+   accessories). Our class 20.02 knows only a linear panel; there is no plinth construction
+   tool, no profile variant and no bent plinth. Owner decision, 2026-12-19: plinths are
+   introduced as K3 has them.
+  Shape: Add plinth creation commands and a tool that build along selected facade lower edges
+   (the contact line), across all floor-standing products, or between two points in free mode
+   with an optional bent flag and radius; a panel-type plinth is a panel of the K3 heights
+   (100/120/150 mm), a profile-type plinth is a furniture profile (N44) whose catalogue section
+   is the chosen plastic plinth; adjacent runs join into one plinth, each construction is one
+   undo entry, and the card carries the type switch and the K3 linear-member tabs; record the
+   construction in an ADR before the first edit.
+  Done: Tests build a plinth along a cabinet's facade lower edges, one automatically across two
+   floor-standing cabinets, one free straight and one free bent with a radius, and assert the
+   panel or profile entity, length, joined runs, one undo entry per build and that the bent
+   plinth follows its arc; changing the type swaps the entity and card as K3 does; a missing or
+   unfilled contact edge is a named refusal; cargo xtask ci is green.
+  `files: crates/engine/src,crates/model/src,crates/ui/src,crates/param/src` — `6276ba5`
+
+- `[x]` **N44** A furniture profile is built on the shared sweep, chooses its section contour and fits its card
+  Why: Owner decision, 2026-12-19: the N42 profile member is the K3 furniture profile
+   (мебельный профиль) and belongs on one shared sweep rather than its own quarter-arc sweep.
+   K3 builds plinths, cornices, edge profiles, fillers, rails and sliding-door/drawer profiles
+   from one section contour chosen from a catalogue profile record and a guide that is straight
+   or bent; in both cases the construction is one sweep of the section along a trajectory. F1
+   delivers that sweep tool, so the profile must compile its section, guide, orientation and
+   end treatments onto it and expose the section choice in the card.
+  Shape: Turn ProfileMember into the furniture profile entity on the shared sweep from F1: the
+   section comes from a closed scene contour or a catalogue profile record (kept as a record id
+   and a contour), the section has a placement (mirror X/Y, in-plane turn, offset) and an
+   orientation relative to the guide tangent (perpendicular by default, or one fixed angle,
+   clamped away from 90 degrees), the guide is straight or bent through the same sweep (length
+   X; length X/Y and signed radius, later an arbitrary drawn guide), end trims and width/height
+   cut planes stay document data, and the parameter builder compiles the member into one sweep
+   call with no second geometry implementation. The profile card shows K3's three tabs as
+   fitting groups — Parameters (section chooser with contour preview and size, guide form),
+   Generatrix and end treatment (placement, tangent angle, trims and cuts), Finishes — and
+   carries the class purpose (plinth, cornice, edge profile, filler, rail, sliding-door
+   profile) through the class row rather than a separate type per variant. Update the
+   order-package linear row and the smoothed/curved display to read the sweep-derived body.
+  Done: Straight and bent furniture profiles compile to the same sweep and keep their section
+   chooser, placement, tangent angle, trims and cuts; a section from a catalogue record or a
+   scene contour is one undo entry and a missing record is a named refusal; the card fits the
+   longest Russian labels and shows the section preview; tests cover straight/bent on the
+   shared sweep, tangent-angle sweep (perpendicular and oblique), end cuts and trims, scene and
+   order-package round trips, and cargo xtask ci is green.
+  `files: crates/model/src/profile_member.rs,crates/model/src/object.rs,crates/param/src/profile_member.rs,crates/engine/src/profile_cmds.rs,crates/ui/src/object_card.rs,crates/ui/src/inventory.rs,crates/ui/src/toolbars/spec.rs,docs/domain/classes.md` — `605b3fc`
+
+- `[x]` **F1** A section is swept along a 3D path with per-station scale and twist, as a parametric body
+  Why: Observation: the Create group lists `model.create.sweep` as a planned cell
+   (`crates/ui/src/toolbars/spec.rs`) and `plan/questions.md` notes the kernel has no sweep
+   feature beyond straight extrusion; the current toolkit can only extrude a flat contour along
+   local Z. The owner asked for realistic flame tongues and similar objects after the
+   2026-12-19 kitchen scene used 18 cones; D9 is a bend applied to a panel and N42 is a
+   furniture profile linear member along a straight or bent guide, so neither gives a reusable
+   geometry-body sweep with a varying section. A flame tongue is one closed section (teardrop)
+   swept along an S-shaped spine with taper and twist, and the same operation covers curved
+   trim, pipe runs and extruded profiles.
+  Shape: Add a `Feature::Sweep` to a constructive body in `crates/model/src/object.rs`: a
+   closed planar section contour with stable segment ids, an ordered 3D guide path (line and
+   arc segments in millimetres; straight or curved, open), per-station section scale and twist,
+   and a section orientation to the guide tangent — perpendicular by default, or one fixed
+   angle to the tangent applied to every station (an oblique sweep, refused at or past 90°
+   where the section degenerates) — and an optional end cap/start-end collapse, and a frame
+   rule that carries the section along the guide without flipping. Extend the kernel port and
+   truck adapter with the sweep (and the straight case as the same operation), build the mesh
+   in `crates/param`, carry revision/cache inputs in `crates/mesh`, add create and edit
+   commands (`object.sweep.create` and section/guide/scale/twist/orientation edit commands, one
+   undo entry each), query/export of the feature, and a tool plus parameter card behind the
+   planned `model.create.sweep` cell with live preview, Enter/Escape and the design-operation
+   rules. Record the section-frame, tangent-orientation and degenerate-section rules in an ADR
+   before the first edit. N44 furniture profiles (and N43's plinth) build on this same sweep
+   geometry rather than a second one.
+  Done: Tests sweep a closed section along a straight and a curved 3D guide and assert bounds,
+   volume and closed caps; changing a station scale tapers the body and changing twist turns
+   the section; sweeping with the default orientation stays perpendicular to the tangent while
+   a fixed tangent angle keeps the section oblique along the whole curve; zero-length or
+   self-crossing guides, non-closed or empty sections, a tangent angle at or past 90° and a
+   section that cannot be swept are named refusals; a sweep round-trips in the scene file, an
+   edit rebuilds only that mesh cache entry, undo/redo restores the prior sweep, and the
+   viewport and final tracer draw the same solid; a flame-like teardrop sweep is previewed in
+   the UI; cargo xtask ci is green.
+  `files: crates/model/src/object.rs,crates/kernel/src/lib.rs,crates/kernel-truck/src/lib.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/engine/src,crates/ui/src/draw.rs,crates/ui/src/toolbars/spec.rs` — `d479f61`
+
+- `[x]` **Y32** Studio lighting: an HDRI environment, physical sky and IES photometry light the final render
+  Why: Maxwell quality depends most on light: an image-based environment, a physical sun and
+   sky, and IES photometry for practical luminaires. Our frame carries point, rectangle and key
+   lights plus a uniform environment and masked emissive faces, so interior daylight and real
+   lamps cannot be matched.
+  Shape: Extend the frame lighting with an equirectangular HDR environment map (rotatable, with
+   importance sampling of bright texels), a physical sky and sun model (direction, turbidity,
+   radiance), and an IES photometric profile on a point or rectangular light. Keep the current
+   uniform environment and the existing lights byte-identical when the new fields are absent;
+   validate and refuse hostile sizes, profiles or sky numbers by name; add controls in the
+   Render place and the CLI; record an ADR for the light model and sampling.
+  Done: Tests light a fixture with an HDR environment and with the physical sky and compare
+   against a uniform-environment baseline, assert bright texels are sampled with bounded
+   variance and that a missing field keeps the old picture byte-identical; an IES profile with
+   a known distribution matches its analytic intensity; a hostile map size or malformed profile
+   is a named refusal; the CLI and the Render place carry the same fields; cargo xtask ci is
+   green.
+  `files: crates/final/src/light.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/scene/src/lib.rs,crates/model/src/light.rs,crates/ui/src/render_page.rs,app/src/cli/render.rs` — `65a0feb`
+
+- `[x]` **Y31** A photographic camera controls depth of field, focus and the lens of a final render
+  Why: The owner wants Maxwell quality: in Maxwell the camera is a physical lens with aperture,
+   focal length and focus distance, not only an exposure stop. Our final render has exposure
+   stops and post lens effects (glare, vignette, fringing) but no depth of field, so a
+   furniture still cannot focus on a detail and soften the background.
+  Shape: Add physical lens fields to the render request and to the camera card and Render
+   place: aperture f-stop, focal length in millimetres derived from the sensor and FOV, and
+   focus distance in millimetres. Trace through a thin-lens aperture disc jittered per sample;
+   keep the pinhole model when the aperture is off so existing renders stay byte-identical;
+   validate and refuse hostile numbers by name; record an ADR for the camera model and frame
+   format change.
+  Done: Tests trace a scene with a near and a far marker: aperture off stays byte-identical,
+   aperture on blurs the near marker past the circle-of-confusion bound while the marker at the
+   focus distance stays sharp; changing the focus distance moves the sharp plane; a hostile
+   f-stop or focus distance is a named refusal; the Render place sends the same values as the
+   CLI; cargo xtask ci is green.
+  `files: crates/final/src/job.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/view.rs,crates/model/src/camera.rs,crates/scene/src/lib.rs,crates/ui/src/render_page.rs,app/src/render_place.rs` — `946e7b4`
+
+- `[x]` **X170** A profile card fits both languages and chooses its section contour
+  Why: Observation: the N42 profile card was audited only on English offscreen shots, so the
+   Russian worst case was never seen: «Симметрия по X»/«Симметрия по Y» and the three end-cut
+   choices «Без подрезки / Срез по ширине / Срез по высоте» overflow the inspector column, and
+   the card has no control at all to choose or replace the section contour — the section is
+   only an inline rectangle or a catalogue record chosen at creation.
+  Shape: Fix the Profile section layout for the Russian worst case (one checkbox per row or a
+   fitting pair, end-cut choice that fits the column with short labels or a vertical choice,
+   every field measured in both languages and both themes), add a section row that shows the
+   current contour and its bounds and lets the maker pick a closed contour object from the
+   scene or a catalogue profile record (searchable bounded list, contour preview), backed by
+   one new validated command replacing the section contour and record in one revision and one
+   undo entry; keep the three-group reading order, update the inventory and messages, and
+   record the pre-flight and post-flight audits with both-language offscreen shots.
+  Done: The Profile card fits the 300 pt inspector column with the longest Russian labels
+   (checked in dark and light offscreen shots in both languages), the section row shows the
+   contour size and replaces it from a scene closed contour or a catalogue profile record
+   through one command and one undo entry, a bad or open contour is a named refusal, tests
+   cover the picker command and the layout texts, and cargo xtask ci is green.
+  `files: crates/ui/src/object_card.rs,crates/engine/src/profile_cmds.rs,crates/model/src/project/object_cmds.rs,crates/model/src/profile_member.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs` — `6ce419c`
+
+- `[x]` **X169** A profile member has its creation button in the Model ribbon, and a new kind of object must ship with its creation control
+  Why: Observation: N42 delivered the profile member, its commands and the object card's
+   Profile section, but object.profile.create was Place::Api with a debt entry and no button
+   anywhere — the ribbon's Model tab had no cell for it and the palette could not build its
+   parameters. The owner's rule: new functionality must ship its creation button.
+  Shape: Add a live ribbon cell model.create.profile in the Model tab's Create group with a new
+   bodies/profile icon and ToolKind::Profile -> ToolAction::CreateProfile, creating a profile
+   member through object.profile.create in one undo entry with a default 40 x 20 mm section and
+   a 600 mm straight guide in the creation target; add the command to the command palette's
+   default parameters and move its inventory row to Place::Ribbon and Place::Palette with the
+   icon. Record the owner's rule in AGENTS.md and the ui-design skill: a new kind of object
+   ships with its creation control, not only an API row.
+  Done: The Model ribbon cell creates a profile member in one undo entry and selects it, the
+   palette entry does the same, the inventory row names Ribbon and Palette with the icon, the
+   new icon holds the footprint and coverage the icon tests measure, the rule is written in
+   AGENTS.md and ui-design, tests cover the ribbon action, palette parameters and icon, and
+   cargo xtask ci is green.
+  `files: crates/ui/src/toolbars/spec.rs,crates/ui/src/toolbars/ready.rs,crates/ui/src/toolbars.rs,crates/ui/src/editor/creation.rs,crates/ui/src/editor/ribbon.rs,crates/ui/src/palette.rs,crates/ui/src/inventory.rs,crates/ui/src/icons.rs,assets/icons/bodies/profile.svg,assets/README.md,AGENTS.md` — `31e7000`
+
+- `[x]` **N42** A profile is a section contour swept along a straight or bent length, with K3's section placement and end cuts
+  Why: Observation: K3 wiki «Профили» defines a profile as a part given by its section contour
+   and length; it can be bent and its ends cut at angles. «Параметры профиля» gives section
+   placement (mirror X/Y, rotation around zero, offset X/Y), trim and end-cut type (none, width
+   cut around local X, height cut around local Y) and finishes; «Параметры гнутого длинномера»
+   gives length X, length Y (or 0 for straight) and a signed bend radius; «Параметры профильных
+   длинномеров» shares that card for plinth, water deflector, cornice and profiles. Our domain
+   has classes 20.02, 20.03, 20.05, 20.06, 20.07 but no profile body: they are panels or
+   instances, the kernel has only linear extrusions and a curved sweep is deferred, and
+   `crates/model/src/profile.rs` is the workshop profile of standards, not a part. Owner
+   decision, 2026-12-19: profiles are introduced as K3 has them.
+  Shape: Add a profile linear-member body to the model: a section contour (from the catalogue
+   profile record or an inline 2D contour, in its own module so it does not collide with
+   `WorkshopProfile`) and a guide that is straight or K3's bent form (length X, length Y,
+   signed bend radius), with section placement (mirror, rotation, offset) and end cuts (trim
+   start/end, width-cut and height-cut angles), resolved by a kernel sweep along the straight
+   or arc guide with the cut end planes; add create/edit commands for bend, section placement
+   and end cuts as one undo entry each, a card with K3's parameter tabs, mesh-cache inputs,
+   query and order-package linear row, and an ADR for the entity before the first edit.
+  Done: Tests sweep a profile section along a straight and a bent guide, assert the bounds and
+   that the signed radius bends the right way, that end cuts trim the end at the stated plane
+   angles and that trim changes length without moving the start frame; a profile round-trips in
+   the scene and order package; a section that cannot sweep is a named refusal; cargo xtask ci
+   is green.
+  `files: crates/model/src,crates/kernel/src/lib.rs,crates/kernel-truck/src,crates/param/src,crates/mesh/src/lib.rs,crates/engine/src,crates/ui/src` — `8133419`
 
 - `[x]` **X168** a selected object is outlined by its outer silhouette instead of every form edge
   Why: Owner report: selecting an object lights every form edge of it in the selection colour

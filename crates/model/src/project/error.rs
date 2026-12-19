@@ -40,6 +40,12 @@ pub enum ProjectError {
     /// A primitive shape or its parameters are invalid.
     #[error("invalid primitive geometry: {0}")]
     InvalidPrimitive(#[from] PrimitiveError),
+    /// A profile member's section, guide or ends are invalid.
+    #[error("invalid profile member geometry: {0}")]
+    InvalidProfileMember(#[from] MemberError),
+    /// A plinth's run, kind or entity is invalid.
+    #[error("invalid plinth construction: {0}")]
+    InvalidPlinth(#[from] PlinthError),
     /// An authored camera could not be built.
     #[error(transparent)]
     Camera(#[from] CameraError),
@@ -330,6 +336,18 @@ pub enum ProjectError {
     /// The node is not a parametric primitive, so it has no primitive parameters.
     #[error("node {id} is not a primitive object")]
     NotAPrimitiveObject {
+        /// The node that was asked.
+        id: Id,
+    },
+    /// The node is not a profile linear member, so it has no profile parameters.
+    #[error("node {id} is not a profile member")]
+    NotAProfileObject {
+        /// The node that was asked.
+        id: Id,
+    },
+    /// The node is not a swept body, so it has no sweep parameters.
+    #[error("node {id} is not a sweep body")]
+    NotASweepObject {
         /// The node that was asked.
         id: Id,
     },

@@ -7,11 +7,14 @@
 //! state owned by the shell, never document data.
 
 use egui::{Align, Context, Id, Key, Layout, Modifiers, RichText, Sense, TextEdit, Ui, Vec2};
+use engine::OBJECT_PLINTH_CREATE_ID;
+use engine::OBJECT_SWEEP_CREATE_ID;
 use engine::node_cmds::{
     NODE_COMPONENT_CONVERT_TO_GROUP_ID, NODE_DELETE_ID, NODE_DELETE_MANY_ID, NODE_DUPLICATE_ID, NODE_GROUP_ID,
     NODE_MATERIAL_SET_ID, NODE_NAME_AUTO_ID, NODE_PIVOT_CENTER_ID, NODE_RENAME_ID, NODE_UNGROUP_ID,
 };
 use engine::panel_cmds::{BUILD_SET_ID as PANEL_BUILD_SET_ID, CREATE_ID as PANEL_CREATE_ID};
+use engine::profile_cmds::OBJECT_PROFILE_CREATE_ID;
 use engine::scene_cmds::{CAMERA_CREATE_ID, LIGHT_CREATE_ID, SCENE_ACTIVE_CAMERA_SET_ID};
 use engine::{
     AssemblyCreate, CameraCreate, CommandOutcome, CommandRegistry, CommandSpec, LightCreate,
@@ -540,6 +543,26 @@ fn params_for(id: &str, session: &Session, context: &PaletteContext, lang: Lang)
             projection: CameraProjection::DEFAULT,
             look_at: None,
         }),
+        OBJECT_PROFILE_CREATE_ID => crate::editor::default_profile_create(
+            create_parent(session, context),
+            Message::ToolProfile.text(lang).to_owned(),
+        )
+        .and_then(|params| json(&params)),
+        OBJECT_PLINTH_CREATE_ID => {
+            let material = session.catalogue().boards().next().map(|board| board.id);
+            crate::editor::default_plinth_create(
+                create_parent(session, context),
+                Message::ToolPlinth.text(lang).to_owned(),
+                material,
+            )
+            .and_then(|params| json(&params))
+        }
+        OBJECT_SWEEP_CREATE_ID => crate::sweep_tool::SweepDraft::flame(Placement::IDENTITY)
+            .map(|draft| {
+                draft.create_request(create_parent(session, context), Message::ToolSweep.text(lang).to_owned())
+            })
+            .map(|params| json(&params))
+            .unwrap_or_else(|| Err(Message::PaletteNeedsSelection.text(lang).to_owned())),
         LIGHT_CREATE_ID => json(&LightCreate {
             parent: create_parent(session, context),
             name: Message::ToolLight.text(lang).to_owned(),
@@ -609,6 +632,25 @@ mod tests {
         let root = session.project().root().id();
         let shelf = NodeId::new(2).expect("the sample shelf id");
         (session, PaletteContext::new(vec![shelf], root), shelf)
+    }
+
+    #[test]
+    fn the_profile_row_builds_the_same_default_object_the_ribbon_cell_creates() {
+        let (mut session, context, _) = fixture();
+        let mut palette = Palette::new();
+        palette.open();
+        let revision = session.project().revision();
+        let outcome = palette
+            .activate(&mut session, &context, OBJECT_PROFILE_CREATE_ID)
+            .expect("the palette creates a profile member");
+        let created = outcome.created_id().expect("a node is created");
+        assert_eq!(session.project().revision(), revision.checked_next().expect("one revision"));
+        let member = session.project().object_profile(created).expect("a profile member");
+        assert_eq!(member.guide_length(), units::Length::from_micrometres(600_000));
+        let (min, max) = member.section().bounds_micrometres();
+        assert_eq!((max[0] - min[0], max[1] - min[1]), (40_000, 20_000), "a 40 × 20 mm section");
+        session.undo().expect("one undo removes it");
+        assert!(session.project().object(created).is_none());
     }
 
     #[test]

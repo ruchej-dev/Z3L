@@ -17,11 +17,17 @@ use engine::node_cmds::ASSEMBLY_CREATE_ID;
 use engine::object_cmds::{OBJECT_PRIMITIVE_CREATE_ID, OBJECT_PRIMITIVE_REPLACE_ID, ObjectPrimitiveReplace};
 use engine::panel_cmds::CREATE_ID as PANEL_CREATE_ID;
 use engine::product_cmds::{PRODUCT_CREATE_ID, ProductCreate};
+use engine::profile_cmds::{OBJECT_PROFILE_CREATE_ID, ObjectProfileCreate};
+
 use engine::scene_cmds::{CAMERA_CREATE_ID, LIGHT_CREATE_ID};
-use engine::{AssemblyCreate, CameraCreate, EditScope, LightCreate, ObjectPrimitiveCreate, PanelCreate, Session};
+use engine::{
+    AssemblyCreate, CameraCreate, EditScope, LightCreate, OBJECT_PLINTH_CREATE_ID, ObjectPlinthCreate,
+    ObjectPrimitiveCreate, PanelCreate, Session,
+};
 use model::{
     CameraProjection, ClassCode, EdgeBevel, Envelope, Id, ItemId, LightKind, LightSize, PanelNominalSize, PanelOutline,
-    PanelType, Placement, PrimitiveShape, Project,
+    PanelType, Path, Placement, PlinthKind, PlinthSource, PrimitiveShape, ProfileEnds, ProfileGuide, Project,
+    SectionPlacement,
 };
 use text::{Lang, Message};
 use units::Length;
@@ -246,6 +252,7 @@ impl Editor {
         self.area.clear();
         self.box_draft = None;
         self.boolean = None;
+        self.sweep_draft = None;
     }
 
     /// The base being pulled, once the sketch has drawn it.
@@ -384,6 +391,30 @@ impl Editor {
         Ok(())
     }
 
+    /// Dispatches `object.profile.create` with the default section and guide.
+    ///
+    /// The button creates a profile member a maker can immediately edit on the card: a 40 × 20 mm
+    /// section swept 600 mm along a straight guide, in the armed container or the scene root (N42,
+    /// X169). One command, one revision and one undo entry; the new node becomes the selection.
+    pub(super) fn create_profile(&mut self, session: &mut Session, parent: Id, lang: Lang) -> Result<(), String> {
+        let params = default_profile_create(parent, Self::free_name(session, parent, Message::ToolProfile.text(lang)))?;
+        let outcome = dispatch(session, OBJECT_PROFILE_CREATE_ID, &json(&params)?)?;
+        self.select_created(outcome.created_id());
+        Ok(())
+    }
+
+    /// Dispatches `object.plinth.create` for K3's automatic 100 mm panel plinth: along the lower
+    /// edges of every floor-standing product's facade panels, in the first catalogue board when one
+    /// exists. One command, one undo entry; the new plinth becomes the selection (N43, ADR 0355).
+    pub(super) fn create_plinth(&mut self, session: &mut Session, parent: Id, lang: Lang) -> Result<(), String> {
+        let material = session.catalogue().boards().next().map(|board| board.id);
+        let name = Self::free_name(session, parent, Message::ToolPlinth.text(lang));
+        let params = default_plinth_create(parent, name, material)?;
+        let outcome = dispatch(session, OBJECT_PLINTH_CREATE_ID, &json(&params)?)?;
+        self.select_created(outcome.created_id());
+        Ok(())
+    }
+
     /// Selects the node a create command returned and marks the editor as initialised.
     pub(super) fn select_created(&mut self, id: Option<Id>) {
         let Some(id) = id else {
@@ -392,4 +423,47 @@ impl Editor {
         self.selection.replace(id);
         self.initialized = true;
     }
+}
+
+/// The profile member the ribbon cell creates: a 40 × 20 mm section swept 600 mm straight.
+///
+/// One definition serves the editor and the command palette, so the button and the palette row
+/// create the same object. The section is a closed contour at the local zero and the guide runs
+/// along `+Z` from the origin, ready to edit on the object card (N42, X169).
+pub(crate) fn default_profile_create(parent: Id, name: String) -> Result<ObjectProfileCreate, String> {
+    let section = Path::rectangle(
+        [Length::ZERO, Length::ZERO],
+        [Length::from_micrometres(40_000), Length::from_micrometres(20_000)],
+    )
+    .map_err(|error| error.to_string())?;
+    let guide = ProfileGuide::straight(Length::from_micrometres(600_000)).map_err(|error| error.to_string())?;
+    Ok(ObjectProfileCreate {
+        parent,
+        name,
+        placement: Placement::IDENTITY,
+        section: Some(section),
+        record: None,
+        guide,
+        section_placement: SectionPlacement::IDENTITY,
+        orientation: units::Degrees::ZERO,
+        ends: ProfileEnds::NONE,
+    })
+}
+
+/// The plinth the ribbon cell and the palette create: K3's automatic 100 mm panel plinth along
+/// every floor-standing product's facade lower edges, in the first catalogue board when one exists.
+pub(crate) fn default_plinth_create(
+    parent: Id,
+    name: String,
+    material: Option<ItemId>,
+) -> Result<ObjectPlinthCreate, String> {
+    Ok(ObjectPlinthCreate {
+        parent,
+        name,
+        source: PlinthSource::Automatic,
+        kind: PlinthKind::Panel { height: Length::from_micrometres(100_000) },
+        section: None,
+        material,
+        thickness: None,
+    })
 }

@@ -9,7 +9,7 @@
 //! [ADR 0037]: ../docs/decisions/0037-a-geometry-object-is-a-mesh-or-a-feature-history.md
 //! [ADR 0054]: ../docs/decisions/0054-a-primitive-keeps-the-parameters-that-built-it.md
 
-use mesh::{evaluate_constructive, evaluate_primitive};
+use mesh::{evaluate_constructive, evaluate_primitive, evaluate_profile_member};
 use model::{
     Boolean, BooleanOp, BooleanTool, Constructive, Contour, FrameAnchor, Geometry, Id, Mesh, MeshAsset, Path,
     Placement, Primitive, PrimitiveShape, Project, ProjectError, ToolBody, rebase_origin_at,
@@ -836,7 +836,7 @@ pub(crate) const OBJECT_COLLAPSE: CommandSpec = CommandSpec::new::<ObjectCollaps
 
 /// Whether a geometry payload is derived from parameters and can be baked to a mesh.
 fn is_derived(geometry: &Geometry) -> bool {
-    matches!(geometry, Geometry::Constructive(_) | Geometry::Primitive(_))
+    matches!(geometry, Geometry::Constructive(_) | Geometry::Primitive(_) | Geometry::Profile(_))
 }
 
 fn object_collapse_enabled(session: &Session, params: &Value) -> bool {
@@ -864,6 +864,7 @@ fn object_collapse_run(
         Geometry::Primitive(primitive) => {
             evaluate_primitive(primitive).map_err(|error| evaluation(error.to_string()))?
         }
+        Geometry::Profile(member) => evaluate_profile_member(member).map_err(|error| evaluation(error.to_string()))?,
         Geometry::Mesh(_) | Geometry::Path(_) | Geometry::Contours(_) => {
             return Err(ProjectError::NotDerivedObject { id: params.object }.into());
         }

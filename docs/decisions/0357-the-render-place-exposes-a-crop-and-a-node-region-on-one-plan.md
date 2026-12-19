@@ -1,6 +1,6 @@
-# 0353. The Render place exposes a crop rectangle and a framed region on one shared window plan
+# 0357. The Render place exposes a crop rectangle and a framed region on one shared window plan
 
-- Status: Accepted; extends [0250](0250-the-render-place-is-a-picture-with-a-rail.md) and follows [0352](0352-a-light-mix-keeps-one-channel-per-scene-light.md)
+- Status: Accepted; extends [0250](0250-the-render-place-is-a-picture-with-a-rail.md) and follows [0356](0356-a-light-mix-keeps-one-channel-per-scene-light.md)
 - Date: 2026-12-19
 
 ## Context

@@ -33,12 +33,15 @@ pub mod object_cmds;
 pub mod panel_cmds;
 mod param_echo;
 pub mod parts;
+mod plinth_cmds;
 mod preview;
 pub mod product_cmds;
+pub mod profile_cmds;
 mod read;
 mod resolve;
 pub mod scene_cmds;
 mod session;
+mod sweep_cmds;
 
 pub use area_cmds::{
     AreaBodyPlan, AreaExtrudeError, OBJECT_AREA_EXTRUDE_ID, OBJECT_AREA_EXTRUDE_LABEL, ObjectAreaExtrude,
@@ -104,8 +107,20 @@ pub use parts::{
     InstanceResolve, InstanceState, MAX_PART_BUDGET, MAX_PART_DEPTH, NoParts, PartCache, PartRead, PartSource, Resolve,
     resolve,
 };
+pub use plinth_cmds::{
+    OBJECT_PLINTH_CREATE_ID, OBJECT_PLINTH_CREATE_LABEL, OBJECT_PLINTH_TYPE_SET_ID, OBJECT_PLINTH_TYPE_SET_LABEL,
+    ObjectPlinthCreate, ObjectPlinthTypeSet,
+};
 pub use preview::Preview;
 pub use product_cmds::{ProductCreate, ProductEnvelopeSet};
+pub use profile_cmds::{
+    OBJECT_PROFILE_CONTOUR_SET_ID, OBJECT_PROFILE_CONTOUR_SET_LABEL, OBJECT_PROFILE_CREATE_ID,
+    OBJECT_PROFILE_CREATE_LABEL, OBJECT_PROFILE_ENDS_SET_ID, OBJECT_PROFILE_ENDS_SET_LABEL,
+    OBJECT_PROFILE_GUIDE_SET_ID, OBJECT_PROFILE_GUIDE_SET_LABEL, OBJECT_PROFILE_ORIENTATION_SET_ID,
+    OBJECT_PROFILE_ORIENTATION_SET_LABEL, OBJECT_PROFILE_SECTION_SET_ID, OBJECT_PROFILE_SECTION_SET_LABEL,
+    ObjectProfileContourSet, ObjectProfileCreate, ObjectProfileEndsSet, ObjectProfileGuideSet,
+    ObjectProfileOrientationSet, ObjectProfileSectionSet,
+};
 pub use read::{
     BoundsFilter, DEFAULT_NODE_LIMIT, FrameSelection, MAX_NODE_LIMIT, MaterialLibrary, NearFilter, NodeFilter, Query,
     QueryError, RenderMaterialFilter,
@@ -118,3 +133,11 @@ pub use scene_cmds::{
     SceneEnvironmentSet, SceneRoomCreate,
 };
 pub use session::{AgentMode, EditScope, FillRowCreate, MAX_FILL_ROW, OpenProductError, Session};
+pub use sweep_cmds::{
+    OBJECT_SWEEP_CREATE_ID, OBJECT_SWEEP_CREATE_LABEL, OBJECT_SWEEP_ENDS_SET_ID, OBJECT_SWEEP_ENDS_SET_LABEL,
+    OBJECT_SWEEP_GUIDE_SET_ID, OBJECT_SWEEP_GUIDE_SET_LABEL, OBJECT_SWEEP_ORIENTATION_SET_ID,
+    OBJECT_SWEEP_ORIENTATION_SET_LABEL, OBJECT_SWEEP_SCALE_SET_ID, OBJECT_SWEEP_SCALE_SET_LABEL,
+    OBJECT_SWEEP_SECTION_SET_ID, OBJECT_SWEEP_SECTION_SET_LABEL, OBJECT_SWEEP_TWIST_SET_ID,
+    OBJECT_SWEEP_TWIST_SET_LABEL, ObjectSweepCreate, ObjectSweepEndsSet, ObjectSweepGuideSet,
+    ObjectSweepOrientationSet, ObjectSweepScaleSet, ObjectSweepSectionSet, ObjectSweepTwistSet,
+};

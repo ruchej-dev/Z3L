@@ -25,6 +25,7 @@ mod niche;
 mod node_cmds;
 mod object_cmds;
 mod panel_cmds;
+mod plinth_cmds;
 mod product_cmds;
 mod property_cmds;
 mod query;
@@ -98,7 +99,7 @@ impl Project {
     /// A file with any other number is refused with one readable sentence, older and newer alike:
     /// before the first release the format has no past, so there is no migration and no alias for a
     /// field an earlier layout used (ADR 0096). Bumping this number is the whole procedure.
-    pub const CURRENT_SCHEMA_VERSION: u32 = 55;
+    pub const CURRENT_SCHEMA_VERSION: u32 = 58;
 
     /// Maximum nesting depth of containers, including the root at depth one.
     pub const MAX_ASSEMBLY_DEPTH: u32 = 64;
@@ -455,7 +456,7 @@ fn collect_geometry_assets<'a>(geometry: &'a Geometry, assets: &mut BTreeMap<Ass
                 collect_tool_assets(boolean.tool().body(), assets, depth.saturating_add(1));
             }
         }
-        Geometry::Path(_) | Geometry::Contours(_) => {}
+        Geometry::Path(_) | Geometry::Contours(_) | Geometry::Profile(_) => {}
     }
 }
 
