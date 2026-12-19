@@ -337,6 +337,25 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **X168** a selected object is outlined by its outer silhouette instead of every form edge
+  Why: Owner report: selecting an object lights every form edge of it in the selection colour
+   (and through the surface), so the object reads as a wireframe instead of showing which thing
+   is picked. The setback is the silhouette: the outer contour seen from the current view, with
+   the renderer's form edges left in the frame's own ink.
+  Shape: A picked drawable is marked with the selection ink (the boolean base with its base
+   ink) in the frame, the renderer keeps the form-edge pass in the frame's own ink, and the
+   shell derives the silhouette from the mesh's crease and boundary edges: a fold is part of
+   the contour when its two face normals lie on opposite sides of the current view, a boundary
+   edge always is. The topology is built once per mesh from the cached form edges and reused
+   across drag previews; the projection reads the camera on every paint so the outline follows
+   an orbit and works in perspective and orthographic views.
+  Done: Headless tests: an angled cube outlines six silhouette edges instead of twelve, an
+   orthographic axis view outlines four, the outline reads the drawable's transform and drops
+   edges behind the camera; the scene frame marks the picked drawable's outline ink and leaves
+   its edges to the frame; an offscreen shot of a picked panel was looked at in both themes and
+   with a custom ink; cargo xtask ci is green.
+  `files: app/src/document.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/scene/src/lib.rs,crates/render/src/lib.rs` — `a957aeb`
+
 - `[x]` **Y26** Path guiding or photon mapping cleans glossy, glass and caustic paths at low samples
   Why: Glossy metal, glass and caustic paths remain noisy at 32 samples even with clean diffuse
    light; path guiding (Müller 2017) or photon mapping (Jensen 1996) learns or stores where
