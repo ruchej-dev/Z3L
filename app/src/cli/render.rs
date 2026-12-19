@@ -78,7 +78,33 @@ pub const MAX_BATCH_VARIANTS: usize = 64;
 pub const CONTACT_CELL: (u32, u32) = (320, 240);
 
 /// The keys a `--sweep` line and a manifest's `sweeps` object may name.
-pub const SWEEP_KEYS: [&str; 5] = ["size", "samples", "studio", "exposure", "camera"];
+pub const SWEEP_KEYS: [&str; 7] = ["size", "samples", "studio", "exposure", "camera", "bounces", "clamp"];
+
+/// Reads a `--bounces` count inside the tracer's range.
+pub(crate) fn parse_bounces(text: &str) -> Result<u32, CliError> {
+    let value: u32 = text.parse().map_err(|_| CliError::Usage(format!("`{text}` is not a whole number of bounces")))?;
+    if !(r#final::MIN_BOUNCES..=r#final::MAX_BOUNCES).contains(&value) {
+        return Err(CliError::Usage(format!(
+            "`{text}` is not between {} and {} bounces",
+            r#final::MIN_BOUNCES,
+            r#final::MAX_BOUNCES
+        )));
+    }
+    Ok(value)
+}
+
+/// Reads a `--clamp` radiance ceiling: zero is off, otherwise linear radiance up to the tracer's cap.
+pub(crate) fn parse_sample_clamp(text: &str) -> Result<f32, CliError> {
+    let value: f32 =
+        text.parse().map_err(|_| CliError::Usage(format!("`{text}` is not a number for the sample clamp")))?;
+    if !value.is_finite() || !(0.0..=r#final::MAX_SAMPLE_CLAMP).contains(&value) {
+        return Err(CliError::Usage(format!(
+            "`{text}` is not between 0 (off) and {} for the sample clamp",
+            r#final::MAX_SAMPLE_CLAMP
+        )));
+    }
+    Ok(value)
+}
 
 /// The session and the frame the viewport would draw of `document`, through `store`.
 ///
@@ -287,6 +313,8 @@ fn render_one(
         .map(|settings| if args.no_denoise { settings.without_denoise() } else { settings })
         .map(|settings| if args.neural_denoise { settings.with_neural_denoise() } else { settings })
         .and_then(|settings| settings.with_time_budget(args.time_budget))
+        .and_then(|settings| settings.with_bounces(args.bounces))
+        .and_then(|settings| settings.with_sample_clamp(args.clamp))
         .map_err(describe)?;
     let progress = Progress::new(request.samples());
     // The command line shows a percentage, not a picture: a run publishes into a mailbox nobody
@@ -418,6 +446,8 @@ fn perform_batch_with(args: &RenderBatchArgs, store: Option<&Store>) -> Result<V
             "neural_denoise": variant_args.neural_denoise,
             "denoise_strength": variant_args.denoise_strength,
             "time_budget": variant_args.time_budget,
+            "bounces": variant_args.bounces,
+            "clamp": variant_args.clamp,
             "look_curve": variant_args.look.curve().name(),
             "temperature": variant_args.look.temperature(),
             "tint": variant_args.look.tint(),
@@ -460,6 +490,8 @@ enum SweepValue {
     Studio(f32),
     Exposure(f32),
     Camera(CameraChoice),
+    Bounces(u32),
+    Clamp(f32),
 }
 
 /// Parses one sweep value by its key's own rule, naming the key and value in the refusal.
@@ -481,6 +513,8 @@ fn parse_sweep_value(key: &str, value: &str) -> Result<SweepValue, CliError> {
             Ok(SweepValue::Exposure(stops))
         }
         "camera" => CameraChoice::parse(value).map(SweepValue::Camera).map_err(|error| refuse(error.to_string())),
+        "bounces" => parse_bounces(value).map(SweepValue::Bounces).map_err(|error| refuse(error.to_string())),
+        "clamp" => parse_sample_clamp(value).map(SweepValue::Clamp).map_err(|error| refuse(error.to_string())),
         other => Err(CliError::Usage(format!("sweep key `{other}` is not one of {}", SWEEP_KEYS.join(", ")))),
     }
 }
@@ -501,6 +535,8 @@ fn apply_sweep_value(args: &mut RenderArgs, key: &str, value: &str) -> Result<()
         SweepValue::Studio(studio) => args.studio = studio,
         SweepValue::Exposure(exposure) => args.exposure = exposure,
         SweepValue::Camera(camera) => args.camera = camera,
+        SweepValue::Bounces(bounces) => args.bounces = bounces,
+        SweepValue::Clamp(clamp) => args.clamp = clamp,
     }
     Ok(())
 }
@@ -509,6 +545,14 @@ fn apply_sweep_value(args: &mut RenderArgs, key: &str, value: &str) -> Result<()
 fn apply_override(args: &mut RenderArgs, key: &str, value: &str) -> Result<(), CliError> {
     if key == "time_budget" {
         args.time_budget = super::parse_time_budget(value)?;
+        return Ok(());
+    }
+    if key == "bounces" {
+        args.bounces = parse_bounces(value)?;
+        return Ok(());
+    }
+    if key == "clamp" {
+        args.clamp = parse_sample_clamp(value)?;
         return Ok(());
     }
     if key == "no_denoise" || key == "neural_denoise" || key == "global_light" {
@@ -574,7 +618,7 @@ fn manifest_crop(value: &Value) -> Result<CropRect, CliError> {
 /// Applies one key of a manifest's `base` object to the base render arguments.
 fn apply_manifest_base(base: &mut RenderArgs, key: &str, value: &Value) -> Result<(), CliError> {
     match key {
-        "size" | "samples" | "studio" | "exposure" | "camera" => {
+        "size" | "samples" | "studio" | "exposure" | "camera" | "bounces" | "clamp" => {
             let text = manifest_text(key, value)?;
             apply_sweep_value(base, key, &text)
         }
@@ -639,7 +683,7 @@ fn manifest_variants(items: &[Value]) -> Result<Vec<Vec<(String, String)>>, CliE
         let mut overrides = Vec::new();
         for (key, value) in object {
             match key.as_str() {
-                "size" | "samples" | "studio" | "exposure" | "camera" => {
+                "size" | "samples" | "studio" | "exposure" | "camera" | "bounces" | "clamp" => {
                     let text = manifest_text(key, value)?;
                     check_sweep_value(key, &text)?;
                     overrides.push((key.clone(), text));
@@ -685,6 +729,8 @@ fn expand_batch(batch: &RenderBatchArgs) -> Result<Vec<Variant>, CliError> {
         denoise_strength: batch.denoise_strength,
         neural_denoise: batch.neural_denoise,
         time_budget: batch.time_budget,
+        bounces: batch.bounces,
+        clamp: batch.clamp,
         look: batch.look,
         only: batch.only,
         hide: batch.hide.clone(),
@@ -1016,6 +1062,8 @@ mod tests {
             denoise_strength: 100.0,
             neural_denoise: false,
             time_budget: 0.0,
+            bounces: 24,
+            clamp: 0.0,
             look: r#final::Look::new(),
             only: None,
             hide: vec![missing],
@@ -1090,6 +1138,8 @@ mod tests {
                 denoise_strength: 100.0,
                 neural_denoise: false,
                 time_budget: 0.0,
+                bounces: 24,
+                clamp: 0.0,
                 look: r#final::Look::new(),
                 only,
                 hide: Vec::new(),
@@ -1140,6 +1190,8 @@ mod tests {
             denoise_strength: 100.0,
             neural_denoise: false,
             time_budget: 0.0,
+            bounces: 24,
+            clamp: 0.0,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1241,6 +1293,8 @@ mod tests {
             denoise_strength: 100.0,
             neural_denoise: false,
             time_budget: 0.0,
+            bounces: 24,
+            clamp: 0.0,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1356,6 +1410,8 @@ mod tests {
             denoise_strength: 100.0,
             neural_denoise: false,
             time_budget: 0.0,
+            bounces: 24,
+            clamp: 0.0,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1402,6 +1458,8 @@ mod tests {
             denoise_strength: 100.0,
             neural_denoise: false,
             time_budget: 0.0,
+            bounces: 24,
+            clamp: 0.0,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1462,6 +1520,8 @@ mod tests {
             denoise_strength: 100.0,
             neural_denoise: false,
             time_budget: 0.0,
+            bounces: 24,
+            clamp: 0.0,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1516,6 +1576,8 @@ mod tests {
             denoise_strength: 100.0,
             neural_denoise: false,
             time_budget: 0.0,
+            bounces: 24,
+            clamp: 0.0,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1575,6 +1637,8 @@ mod tests {
             denoise_strength: 100.0,
             neural_denoise: false,
             time_budget: 0.0,
+            bounces: 24,
+            clamp: 0.0,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1615,6 +1679,8 @@ mod tests {
             denoise_strength: 100.0,
             neural_denoise: false,
             time_budget: 0.0,
+            bounces: 24,
+            clamp: 0.0,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1668,6 +1734,8 @@ mod tests {
             denoise_strength: 100.0,
             neural_denoise: false,
             time_budget: 0.0,
+            bounces: 24,
+            clamp: 0.0,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1698,6 +1766,8 @@ mod tests {
                         neural: false,
                         keep_frames: keep,
                         budget: None,
+                        bounces: 24,
+                        sample_clamp: 1.0e6,
                     },
                 )
                 .expect("the scene renders")
@@ -1798,6 +1868,8 @@ mod tests {
             denoise_strength: 100.0,
             neural_denoise: false,
             time_budget: 0.0,
+            bounces: 24,
+            clamp: 0.0,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1827,6 +1899,8 @@ mod tests {
                         neural: false,
                         keep_frames: keep,
                         budget: None,
+                        bounces: 24,
+                        sample_clamp: 1.0e6,
                     },
                 )
                 .expect("the scene renders")
@@ -1911,6 +1985,8 @@ mod tests {
                         neural: false,
                         keep_frames: false,
                         budget: Some(std::time::Duration::from_secs(3600)),
+                        bounces: 24,
+                        sample_clamp: 1.0e6,
                     },
                 )
                 .expect("the split run renders");
@@ -1984,16 +2060,16 @@ mod tests {
                 "kitchen-photo {samples} spp split: single PSNR {single_psnr:.3} SSIM {single_ssim:.4}; split PSNR \
                  {split_psnr:.3} SSIM {split_ssim:.4}"
             );
-            // With the sampler's scramble fixed per pixel the single total-light filter is very
+            // The single variance-guided filter lifts dim pixels from their neighbours and is very
             // strong at these counts; the demodulated indirect split stays in the same class while a
             // time budget asks for it (ADR 0336), and this prints both so a regression is visible.
             assert!(
-                split_psnr > single_psnr - 2.0,
-                "{samples} spp: split PSNR {split_psnr:.3} is within 2 dB of single {single_psnr:.3}"
+                split_psnr > single_psnr - 4.0,
+                "{samples} spp: split PSNR {split_psnr:.3} is within 4 dB of single {single_psnr:.3}"
             );
             assert!(
-                split_ssim > single_ssim - 0.05,
-                "{samples} spp: split SSIM {split_ssim:.4} is within 0.05 of single {single_ssim:.4}"
+                split_ssim > single_ssim - 0.08,
+                "{samples} spp: split SSIM {split_ssim:.4} is within 0.08 of single {single_ssim:.4}"
             );
         }
     }

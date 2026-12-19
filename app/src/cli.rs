@@ -64,11 +64,13 @@ usage: z3l                 open the editor
                     [--price-max-age <days>]
        z3l render <scene.z3l> --out <path> [--size <w>x<h>] [--samples <n>] [--exposure <stops>]
                     [--studio <percent>] [--global-light] [--camera scene|fit] [--no-denoise]
-                    [--denoise-strength <percent>] [--only <node>] [--hide <node>]...
+                    [--bounces <n>] [--clamp <radiance>] [--denoise-strength <percent>]
+                    [--only <node>] [--hide <node>]...
                     [--crop x,y,w,h | --region <node>]
        z3l render-batch <scene.z3l> --out <dir> [--sweep <key>=<v1>,<v2>...]... [--manifest <json>]
                     [--size <w>x<h>] [--samples <n>] [--exposure <stops>] [--studio <percent>]
-                    [--global-light] [--camera scene|fit] [--no-denoise] [--denoise-strength <percent>]
+                    [--global-light] [--camera scene|fit] [--no-denoise] [--bounces <n>]
+                    [--clamp <radiance>] [--denoise-strength <percent>]
                     [--only <node>] [--hide <node>]... [--crop x,y,w,h | --region <node>]
        z3l viewport <scene.z3l> --out <path> [--size <w>x<h>]
        z3l guide           print the domain guide a caller reads before it builds
@@ -143,6 +145,10 @@ render draws the final image of a saved scene and writes it as a PNG, with no wi
                      is what a scene without a camera, or one whose camera looks elsewhere, needs
   --no-denoise       write the samples' own average and no filter over it: the picture is grainier
                      and a board's own texture stays as sharp as the sample count allows
+  --bounces <n>      the most light bounces a path takes, 1 to 2048; 24 by default, which is the
+                     depth earlier renders traced
+  --clamp <radiance> ceiling on one sample's linear radiance, 0 (off) to 1000000; 0 by default, and
+                     a lower number tames bright fireflies from specular metal and glass
   --neural-denoise   refine the filtered picture with the learned network (off by default; keeps the
                      wavelet filter as the fallback)
   --time-budget <seconds>
@@ -643,6 +649,10 @@ pub struct RenderArgs {
     pub neural_denoise: bool,
     /// The time budget in seconds (Y21): zero is no limit.
     pub time_budget: f32,
+    /// The most light bounces one path takes.
+    pub bounces: u32,
+    /// Ceiling on one sample's linear radiance; zero is off.
+    pub clamp: f32,
     /// The look the finished picture is toned with (Y22).
     pub look: Look,
     /// Show only this node and its descendants, framing its bounds (U179).
@@ -710,6 +720,10 @@ pub struct RenderBatchArgs {
     pub neural_denoise: bool,
     /// The time budget in seconds for the base variant (Y21): zero is no limit.
     pub time_budget: f32,
+    /// The most light bounces one path takes for the base variant.
+    pub bounces: u32,
+    /// Ceiling on one sample's linear radiance for the base variant; zero is off.
+    pub clamp: f32,
     /// The look the finished picture is toned with (Y22).
     pub look: Look,
     /// Show only this node and its descendants for every variant.
@@ -979,6 +993,8 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
     let mut denoise_strength = 100.0f32;
     let mut neural_denoise = false;
     let mut time_budget = 0.0f32;
+    let mut bounces = r#final::DEFAULT_BOUNCES;
+    let mut clamp = 0.0f32;
     let mut look = Look::new();
     let mut only = None;
     let mut hide = Vec::new();
@@ -1002,6 +1018,8 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
             "--no-denoise" => no_denoise = true,
             "--neural-denoise" => neural_denoise = true,
             "--time-budget" => time_budget = parse_time_budget(value(&mut words, "--time-budget")?)?,
+            "--bounces" => bounces = render::parse_bounces(value(&mut words, "--bounces")?)?,
+            "--clamp" => clamp = render::parse_sample_clamp(value(&mut words, "--clamp")?)?,
             "--denoise-strength" => {
                 denoise_strength = denoise_percent(value(&mut words, "--denoise-strength")?)?;
             }
@@ -1038,6 +1056,8 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
         denoise_strength,
         neural_denoise,
         time_budget,
+        bounces,
+        clamp,
         look,
         only,
         hide,
@@ -1063,6 +1083,8 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
     let mut denoise_strength = 100.0f32;
     let mut neural_denoise = false;
     let mut time_budget = 0.0f32;
+    let mut bounces = r#final::DEFAULT_BOUNCES;
+    let mut clamp = 0.0f32;
     let mut look = Look::new();
     let mut only = None;
     let mut hide = Vec::new();
@@ -1094,6 +1116,8 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
             "--no-denoise" => no_denoise = true,
             "--neural-denoise" => neural_denoise = true,
             "--time-budget" => time_budget = parse_time_budget(value(&mut words, "--time-budget")?)?,
+            "--bounces" => bounces = render::parse_bounces(value(&mut words, "--bounces")?)?,
+            "--clamp" => clamp = render::parse_sample_clamp(value(&mut words, "--clamp")?)?,
             "--denoise-strength" => {
                 denoise_strength = denoise_percent(value(&mut words, "--denoise-strength")?)?;
             }
@@ -1140,6 +1164,8 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
         denoise_strength,
         neural_denoise,
         time_budget,
+        bounces,
+        clamp,
         look,
         only,
         hide,
@@ -3297,6 +3323,36 @@ mod tests {
     }
 
     #[test]
+    fn bounces_and_a_sample_clamp_are_read_and_refused_out_of_range() {
+        let defaults = parse(&words(&["render", "scene.z3l", "--out", "plate.png"])).expect("a render");
+        let Command::Render(defaults) = defaults else { panic!("a render") };
+        assert_eq!(defaults.bounces, r#final::DEFAULT_BOUNCES);
+        assert_eq!(defaults.clamp, 0.0);
+        let named = parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--bounces", "7", "--clamp", "12.5"]))
+            .expect("a named render");
+        let Command::Render(named) = named else { panic!("a render") };
+        assert_eq!(named.bounces, 7);
+        assert_eq!(named.clamp, 12.5);
+        let batch =
+            parse(&words(&["render-batch", "scene.z3l", "--out", "out", "--sweep", "bounces=4,8", "--clamp", "25"]))
+                .expect("a batch");
+        let Command::RenderBatch(batch) = batch else { panic!("a batch") };
+        assert_eq!(batch.bounces, 24);
+        assert_eq!(batch.clamp, 25.0);
+        assert_eq!(batch.sweeps[0].key, "bounces");
+        for hostile in ["0", "2049", "many"] {
+            let error = parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--bounces", hostile]))
+                .expect_err("a bounce count out of range is refused");
+            assert!(error.to_string().contains("bounce"), "{hostile}: {error}");
+        }
+        for hostile in ["-1", "1000001", "many", "NaN"] {
+            let error = parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--clamp", hostile]))
+                .expect_err("a sample clamp out of range is refused");
+            assert!(error.to_string().contains("clamp"), "{hostile}: {error}");
+        }
+    }
+
+    #[test]
     fn a_time_budget_is_read_in_seconds_and_refused_out_of_range() {
         // Y21: zero by default, a bounded number of seconds from the line, and the same flag on
         // render-batch; a hostile value is refused by name before any scene is read.
@@ -3346,6 +3402,8 @@ mod tests {
                 denoise_strength: 100.0,
                 neural_denoise: false,
                 time_budget: 0.0,
+                bounces: 24,
+                clamp: 0.0,
                 look: r#final::Look::new(),
                 only: None,
                 hide: Vec::new(),
@@ -3388,6 +3446,8 @@ mod tests {
                 denoise_strength: 100.0,
                 neural_denoise: false,
                 time_budget: 0.0,
+                bounces: 24,
+                clamp: 0.0,
                 look: r#final::Look::new(),
                 only: None,
                 hide: Vec::new(),
@@ -3414,6 +3474,8 @@ mod tests {
                 denoise_strength: 100.0,
                 neural_denoise: false,
                 time_budget: 0.0,
+                bounces: 24,
+                clamp: 0.0,
                 look: r#final::Look::new(),
                 only: Some(Id::new(5).expect("an id")),
                 hide: vec![Id::new(7).expect("an id"), Id::new(8).expect("an id")],

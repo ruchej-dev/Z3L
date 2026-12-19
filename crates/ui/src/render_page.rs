@@ -184,6 +184,12 @@ pub struct Bounds {
     pub max_samples: u32,
     /// The largest image, in pixels.
     pub max_pixels: u64,
+    /// The fewest light bounces one path takes.
+    pub min_bounces: u32,
+    /// The most light bounces one path takes.
+    pub max_bounces: u32,
+    /// The largest sample clamp, in linear radiance; zero is off.
+    pub max_clamp: f32,
 }
 
 impl Bounds {
@@ -329,6 +335,10 @@ pub struct Settings {
     /// The time budget of a run in seconds (Y21): zero is no limit, the run spends samples until
     /// the budget is gone and finishes on the samples it has.
     pub budget_seconds: u32,
+    /// The most light bounces one path takes.
+    pub bounces: u32,
+    /// Ceiling on one sample's linear radiance; zero is off.
+    pub sample_clamp: f32,
     /// Whether the draft's size follows the picture's room on the display instead of standing at a
     /// fixed number. A draft that matches the window is shown one pixel per pixel and can never be a
     /// small picture stretched across a large screen; editing a size or choosing Print turns it off.
@@ -370,6 +380,8 @@ impl Settings {
             denoise_strength: 100.0,
             neural: false,
             budget_seconds: 0,
+            bounces: 24,
+            sample_clamp: 0.0,
             auto_size: true,
             look_curve: LookCurve::Filmic,
             temperature: NEUTRAL_TEMPERATURE,
@@ -442,6 +454,8 @@ impl Settings {
         self.vignette = finite_or(self.vignette, 0.0).clamp(0.0, MAX_VIGNETTE_PERCENT);
         self.aberration = finite_or(self.aberration, 0.0).clamp(0.0, MAX_ABERRATION_PERCENT);
         self.budget_seconds = self.budget_seconds.min(MAX_TIME_BUDGET_SECONDS);
+        self.bounces = self.bounces.clamp(bounds.min_bounces, bounds.max_bounces);
+        self.sample_clamp = finite_or(self.sample_clamp, 0.0).clamp(0.0, bounds.max_clamp);
     }
 
     /// Why this render cannot start, if it cannot.
@@ -1445,6 +1459,31 @@ fn frame_card(
         number(ui, Message::RenderHeight, &mut settings.height, bounds.min_side..=tallest, "");
         number(ui, Message::RenderSamples, &mut settings.samples, bounds.min_samples..=bounds.max_samples, "");
         number(ui, Message::RenderTimeBudget, &mut settings.budget_seconds, 0..=MAX_TIME_BUDGET_SECONDS, "s");
+        let bounces = ui.label(Message::RenderBounces.text(lang)).on_hover_text(Message::RenderBouncesHint.text(lang));
+        let _ = bounces;
+        ui.horizontal(|ui| {
+            Scrub::new(&mut settings.bounces)
+                .decimals(0)
+                .speed(1.0)
+                .range(bounds.min_bounces..=bounds.max_bounces)
+                .policy(CommitPolicy::Live)
+                .show(ui)
+                .response
+                .on_hover_text(Message::RenderBouncesHint.text(lang));
+        });
+        ui.end_row();
+        ui.label(Message::RenderClamp.text(lang)).on_hover_text(Message::RenderClampHint.text(lang));
+        ui.horizontal(|ui| {
+            Scrub::new(&mut settings.sample_clamp)
+                .decimals(0)
+                .speed(1.0)
+                .range(0.0..=bounds.max_clamp)
+                .policy(CommitPolicy::Live)
+                .show(ui)
+                .response
+                .on_hover_text(Message::RenderClampHint.text(lang));
+        });
+        ui.end_row();
     });
     // A size a person typed is theirs: the draft stops following the window.
     if (settings.width, settings.height) != typed_before {
@@ -1783,7 +1822,16 @@ mod tests {
     use super::*;
 
     fn bounds() -> Bounds {
-        Bounds { min_side: 16, max_side: 8192, min_samples: 1, max_samples: 4096, max_pixels: 16_000_000 }
+        Bounds {
+            min_side: 16,
+            max_side: 8192,
+            min_samples: 1,
+            max_samples: 4096,
+            max_pixels: 16_000_000,
+            min_bounces: 1,
+            max_bounces: 2048,
+            max_clamp: 1_000_000.0,
+        }
     }
 
     fn picture(width: u32, height: u32) -> Picture {
@@ -2442,6 +2490,7 @@ mod tests {
         // 0..=100, a live commit, and disabled with a reason while the tick is off — the same rows
         // in the same order on both sides of the tick.
         let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        page.screen = egui::vec2(1400.0, 1100.0);
         let denoise = Message::RenderDenoise.text(text::Lang::En);
         let strength_label = Message::RenderDenoiseStrength.text(text::Lang::En);
         let reason = Message::RenderDenoiseOff.text(text::Lang::En);
@@ -2509,6 +2558,58 @@ mod tests {
         settings.denoise_strength = 40.0;
         settings.apply(Preset::Print);
         assert_eq!(settings.denoise_strength, 40.0, "a preset keeps the strength");
+    }
+
+    #[test]
+    fn the_bounces_and_clamp_rows_are_in_the_frame_card_and_clamp_their_ranges() {
+        let mut page = PageRun::new(Stage::Idle, false);
+        page.screen = egui::vec2(1400.0, 1200.0);
+        assert_eq!(page.settings.bounces, 24, "a render opens at the depth earlier builds traced");
+        assert_eq!(page.settings.sample_clamp, 0.0, "and no firefly clamp");
+        let bounces_label = Message::RenderBounces.text(text::Lang::En);
+        let clamp_label = Message::RenderClamp.text(text::Lang::En);
+        let (_, output) = page.frame(Vec::new());
+        let bounces_at = text_center_where(&output, |text| text == bounces_label).expect("the bounces row is drawn");
+        let _ = text_center_near(&output, "24", bounces_at.y).expect("the bounce limit starts at 24");
+        let clamp_at = text_center_where(&output, |text| text == clamp_label).expect("the clamp row is drawn");
+        let _ = text_center_near(&output, "0", clamp_at.y).expect("the sample clamp starts off");
+        let bounces_field = text_center_near(&output, "24", bounces_at.y).expect("the field");
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let enter = || egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let type_into = |page: &mut PageRun, field: egui::Pos2, text: &str| {
+            let _ = page.frame(vec![egui::Event::PointerMoved(field)]);
+            let _ = page.frame(vec![press(field, true)]);
+            let _ = page.frame(vec![press(field, false)]);
+            let _ = page.frame(vec![egui::Event::Text(text.to_owned())]);
+            let _ = page.frame(vec![enter()]);
+        };
+        type_into(&mut page, bounces_field, "7");
+        assert_eq!(page.settings.bounces, 7, "the typed bounce limit is kept");
+        let (_, output) = page.frame(Vec::new());
+        let clamp_at = text_center_where(&output, |text| text == clamp_label).expect("the clamp label stays");
+        let clamp_field = text_center_near(&output, "0", clamp_at.y).expect("the clamp field");
+        type_into(&mut page, clamp_field, "25");
+        assert_eq!(page.settings.sample_clamp, 25.0, "the typed clamp is kept");
+        let mut settings = Settings::draft();
+        settings.bounces = 0;
+        settings.sample_clamp = 2_000_000.0;
+        settings.clamp(bounds());
+        assert_eq!(settings.bounces, 1, "bounces clamp to the tracer's floor");
+        assert_eq!(settings.sample_clamp, 1_000_000.0, "the clamp clamps to the tracer's cap");
+        settings.bounces = 5000;
+        settings.clamp(bounds());
+        assert_eq!(settings.bounces, 2048, "and to its ceiling");
     }
 
     #[test]

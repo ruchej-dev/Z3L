@@ -90,6 +90,21 @@ pub const MAX_SIDE: u32 = 8192;
 /// (RGBA, `f32`): the cap owns about 256 MB beside the BVH and the device's own buffers.
 pub const MAX_PIXELS: u64 = 16_000_000;
 
+/// The fewest light bounces a path may take before it stops.
+pub const MIN_BOUNCES: u32 = 1;
+
+/// The most light bounces a path may take before it stops.
+pub const MAX_BOUNCES: u32 = 2048;
+
+/// The bounce count a render starts with: the depth earlier builds traced.
+pub const DEFAULT_BOUNCES: u32 = 24;
+
+/// The largest sample-radiance clamp a render accepts, in linear radiance.
+///
+/// Zero means off; the effective ceiling is this value, the one clamp the tracer always keeps so a
+/// path cannot overflow an `f32` accumulator.
+pub const MAX_SAMPLE_CLAMP: f32 = 1.0e6;
+
 /// The fewest samples per pixel a render may ask for.
 pub const MIN_SAMPLES: u32 = 1;
 
@@ -298,6 +313,24 @@ pub enum FinalError {
         samples: u32,
         /// The most samples the crate accepts.
         max: u32,
+    },
+    /// A bounce count outside its range.
+    #[error("a final render takes {min} to {max} bounces, and {bounces} was asked for")]
+    Bounces {
+        /// The bounce count the request carried.
+        bounces: u32,
+        /// The fewest bounces the crate accepts.
+        min: u32,
+        /// The most bounces the crate accepts.
+        max: u32,
+    },
+    /// A sample clamp outside its range or not a number.
+    #[error("a sample clamp is 0 (off) to {max}, and {value} was asked for")]
+    SampleClamp {
+        /// The value the request carried.
+        value: f32,
+        /// The largest clamp the crate accepts.
+        max: f32,
     },
     /// A crop rectangle that does not lie inside the image it crops.
     #[error("a {image_width} by {image_height} image has no {width} by {height} crop at {x},{y}")]

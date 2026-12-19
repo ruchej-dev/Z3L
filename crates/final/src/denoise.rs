@@ -50,8 +50,9 @@ pub const LEVELS: u32 = 3;
 /// The fewest samples a pixel takes before it may retire early.
 ///
 /// A variance estimated from one or two samples says nothing, so a pixel is traced to at least this
-/// count whatever the picture looks like; below it the filter also trusts itself rather than the error
-/// bar, because there is no error bar yet.
+/// count whatever the picture looks like; below it the blend keeps the raw grain rather than smear
+/// five samples across a sixteen-pixel kernel (`blend_weight`). A pixel whose samples all came back
+/// black has no error bar yet either and never retires on that zero spread.
 pub const MIN_SAMPLES: u32 = 32;
 
 /// The relative error a catalogued image tolerates: a fiftieth of a code value, a fifth of a percent.
@@ -126,7 +127,14 @@ const PARALLEL_PIXELS: usize = 1 << 17;
 
 /// How many times the three-by-three median luminance a pixel may be before it is taken for a
 /// firefly and scaled back to it.
-const FIREFLY_RATIO: f32 = 4.0;
+///
+/// The guard is for a true outlier — a caustic through glass landing on one pixel — and not for
+/// ordinary Monte Carlo noise in a dim room. A four-times median flagged fifteen percent of the
+/// pixels of a 128-sample dim kitchen and crushed their light to the median, darkening the whole
+/// picture by a third; thirty-two times the median, with the floor below, leaves every fluctuating
+/// dark pixel alone and still takes a sample that is orders of magnitude brighter than its
+/// neighbours.
+const FIREFLY_RATIO: f32 = 32.0;
 
 /// The dimmest light a firefly is judged against, so noise in a black corner is not medalled.
 const FIREFLY_FLOOR: f32 = 0.02;
@@ -634,12 +642,20 @@ pub fn luminance(colour: [f32; 3]) -> f32 {
 /// Measured on the luminance, with [`LIGHT_FLOOR`] as the smallest light a ratio is taken against, so
 /// a black pixel is judged by its absolute error and "0.2 of nothing" never divides.
 pub fn relative_error(mean: [f32; 3], variance: [f32; 3]) -> f32 {
-    let light = luminance(finite(mean)).max(LIGHT_FLOOR);
+    let mean_light = luminance(finite(mean));
     let spread = luminance(variance);
     // A variance that is not a number is an error of unknown size, which is the worst error there is.
     if !spread.is_finite() {
         return f32::INFINITY;
     }
+    // A pixel whose samples all came back black has no error bar: zero spread is not evidence that
+    // the surface receives no light, only that no light happened to arrive yet. Treating it as
+    // converged let a dim pixel retire on its first dark paths and kept the blend from lifting it
+    // with its neighbours' light, which froze black holes and dark blotches into a denoised picture.
+    if mean_light <= LIGHT_FLOOR && spread <= 0.0 {
+        return f32::INFINITY;
+    }
+    let light = mean_light.max(LIGHT_FLOOR);
     spread.max(0.0).sqrt() / light
 }
 
@@ -808,8 +824,9 @@ mod tests {
         let better = [width * 0.5 * width * 0.5; 3];
         assert!(retires(32.0, converged, better), "half the target error retires at the thirty-second sample");
         assert!(retires(4096.0, converged, better));
-        // A light under the floor is judged by its absolute error, so a black pixel can converge.
-        assert!(retires(64.0, [0.0; 3], [0.0; 3]), "a shader that reports no light and no noise is converged");
+        // A pixel that has only seen black samples has no error bar yet and never retires on it: a
+        // dim surface can take thirty-two dark paths and still receive light on the next sample.
+        assert!(!retires(64.0, [0.0; 3], [0.0; 3]), "a black pixel with no spread has not converged");
         assert!(!retires(64.0, [0.0; 3], [1.0e-3; 3]), "and one that reports noise is not");
         // A broken value is never a reason to stop tracing.
         assert!(!retires(64.0, [f32::NAN; 3], [0.0; 3]));
@@ -827,6 +844,66 @@ mod tests {
         assert_eq!(blend_weight(1, mean, [0.0; 3]), 0.0, "a one-sample picture keeps its grain, not a blotch");
         assert_eq!(blend_weight(MIN_SAMPLES - 1, mean, [0.0; 3]), 0.0);
         assert_eq!(blend_weight(64, mean, [f32::INFINITY; 3]), 1.0);
+        assert_eq!(blend_weight(64, [0.0; 3], [0.0; 3]), 1.0, "a black pixel takes the filter's neighbours");
+    }
+
+    #[test]
+    fn the_median_guard_keeps_a_dim_noisy_surface_bright_and_still_takes_a_firefly() {
+        // A dim wall at 128 samples has a median near zero and a wide spread; the guard must not
+        // mistake that spread for fireflies and crush its light (the old four-times ratio darkened a
+        // 128-sample dim kitchen to two thirds of its raw brightness).
+        let (width, height) = (64u32, 64u32);
+        let mut seed = 0x0a11_ce55u64;
+        let mut pixels = Vec::new();
+        let mut guides = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                let noise_value = noise(&mut seed).abs();
+                let value = if x == 32 && y == 32 { 5.0 } else { 0.08 + 0.06 * noise_value };
+                guides.push(flat(0.5, 2000.0));
+                pixels.push(Sample { mean: [value; 3], variance: [0.01; 3], count: 128 });
+            }
+        }
+        let frame = Frame::new(width, height, pixels, guides).expect("a bound frame");
+        let raw: Vec<[f32; 3]> = frame.pixels().iter().map(|pixel| pixel.mean).collect();
+        let filtered = frame.filtered();
+        let raw_mean = average(&raw, width, 0, width, 0, height);
+        let filtered_mean = average(&filtered, width, 0, width, 0, height);
+        let raw_firefly = raw[32 * width as usize + 32][0];
+        let filtered_firefly = filtered[32 * width as usize + 32][0];
+        assert!(raw_firefly > 4.0, "the fixture has one true firefly: {raw_firefly}");
+        assert!(filtered_firefly < 0.5, "the firefly is suppressed before the filter spreads it: {filtered_firefly}");
+        assert!(
+            (filtered_mean - raw_mean).abs() < raw_mean * 0.08,
+            "the dim surface keeps its brightness: {raw_mean} became {filtered_mean}"
+        );
+    }
+
+    #[test]
+    fn a_dim_noisy_flat_surface_keeps_its_mean_through_the_filter() {
+        let (width, height) = (64u32, 64u32);
+        let mut seed = 0x1234_9876_abcd_ef01u64;
+        let mut pixels = Vec::new();
+        let mut guides = Vec::new();
+        for _y in 0..height {
+            for _x in 0..width {
+                // A shot-noise-like distribution: a dim surface whose mean is 0.06 and whose spread
+                // reaches zero and four times the mean, the shape a 128-sample dim wall has.
+                let noise_value = noise(&mut seed);
+                let value = (0.06 * (1.0 + 1.2 * noise_value)).max(0.0);
+                guides.push(flat(0.6, 2000.0));
+                pixels.push(Sample { mean: [value; 3], variance: [0.06 * 0.06 / 128.0 * 2.0; 3], count: 128 });
+            }
+        }
+        let frame = Frame::new(width, height, pixels, guides).expect("a bound frame");
+        let raw: Vec<[f32; 3]> = frame.pixels().iter().map(|pixel| pixel.mean).collect();
+        let denoised = frame.denoise();
+        let raw_mean = average(&raw, width, 0, width, 0, height);
+        let denoised_mean = average(&denoised, width, 0, width, 0, height);
+        assert!(
+            (denoised_mean - raw_mean).abs() < raw_mean * 0.1,
+            "the dim surface keeps its brightness: {raw_mean} became {denoised_mean}"
+        );
     }
 
     #[test]

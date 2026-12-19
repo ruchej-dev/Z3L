@@ -1253,6 +1253,16 @@ messages! {
     RenderHeight = ["Height", "Высота"],
     RenderSamples = ["Samples", "Сэмплы"],
     RenderTimeBudget = ["Time budget", "Бюджет времени"],
+    RenderBounces = ["Bounces", "Отражения"],
+    RenderBouncesHint = [
+        "Most light bounces one path takes; fewer are cleaner and faster but lose deep indirect light",
+        "Максимум отражений одного луча; меньше — чище и быстрее, но теряется глубокий непрямой свет"
+    ],
+    RenderClamp = ["Sample clamp", "Порог сэмпла"],
+    RenderClampHint = [
+        "Ceiling on one sample's linear radiance; 0 is off and a lower number tames bright fireflies",
+        "Потолок яркости одного сэмпла; 0 — выключено, меньшее значение гасит яркие «светлячки»"
+    ],
     RenderExposure = ["Exposure", "Экспозиция"],
     RenderStudio = ["Studio", "Студия"],
     RenderCardLook = ["Look", "Тон"],

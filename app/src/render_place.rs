@@ -442,6 +442,9 @@ impl RenderPlace {
             min_samples: r#final::MIN_SAMPLES,
             max_samples: r#final::MAX_SAMPLES,
             max_pixels: r#final::MAX_PIXELS,
+            min_bounces: r#final::MIN_BOUNCES,
+            max_bounces: r#final::MAX_BOUNCES,
+            max_clamp: r#final::MAX_SAMPLE_CLAMP,
         }
     }
 
@@ -486,6 +489,8 @@ impl RenderPlace {
             .and_then(|settings| settings.with_environment(self.settings.studio / 100.0))
             .map(|settings| settings.with_global_light(self.settings.global_light))
             .and_then(|settings| settings.with_denoise_strength(self.noise_look().strength))
+            .and_then(|settings| settings.with_bounces(self.settings.bounces))
+            .and_then(|settings| settings.with_sample_clamp(self.settings.sample_clamp))
             .map(|settings| if self.settings.denoise { settings } else { settings.without_denoise() })
             .map_err(|error| error.to_string())
     }
@@ -1116,6 +1121,24 @@ mod tests {
         place.settings.global_light = true;
         assert!(place.render_settings(request).expect("a setting").global_light());
         assert!(place.draft_settings(request).expect("a draft setting").global_light());
+    }
+
+    #[test]
+    fn bounces_and_sample_clamp_reach_the_render_and_draft_settings() {
+        let mut place = RenderPlace::new();
+        let request = r#final::Request::new(48, 32, 8).expect("a request");
+        let draft = place.render_settings(request).expect("a setting");
+        assert_eq!(draft.bounces(), r#final::DEFAULT_BOUNCES);
+        assert_eq!(draft.sample_clamp(), 0.0);
+        assert_eq!(draft.effective_sample_clamp(), r#final::MAX_SAMPLE_CLAMP);
+        place.settings.bounces = 6;
+        place.settings.sample_clamp = 25.0;
+        let full = place.render_settings(request).expect("a setting");
+        assert_eq!(full.bounces(), 6);
+        assert_eq!(full.effective_sample_clamp(), 25.0);
+        let draft = place.draft_settings(request).expect("a draft setting");
+        assert_eq!(draft.bounces(), 6, "a camera draft uses the chosen depth too");
+        assert_eq!(draft.effective_sample_clamp(), 25.0);
     }
 
     #[test]

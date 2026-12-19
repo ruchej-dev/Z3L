@@ -669,7 +669,15 @@ impl Tracer {
             // and one fence carry a sample: the driver no longer drains the pipe between bands, which
             // on an A4 plate was nine sync waits per sample (U165).
             for band in &accumulators.bands {
-                let uniform = layout::uniform(camera, lighting, request, counts, (band.first_row, band.rows), sample)?;
+                let uniform = layout::uniform_quality(
+                    camera,
+                    lighting,
+                    request,
+                    counts,
+                    (band.first_row, band.rows),
+                    sample,
+                    layout::Quality { bounces: watch.bounces, sample_clamp: watch.sample_clamp },
+                )?;
                 queue.write_buffer(&band.uniform, 0, bytemuck::bytes_of(&uniform));
             }
             let mut encoder = device
@@ -804,12 +812,24 @@ pub struct Watch<'a> {
     /// The time budget of a run, when it has one: positive seconds after which the run stops on the
     /// samples it has (Y21). None is a fixed sample count with the picture of before.
     pub budget: Option<Duration>,
+    /// The most light bounces one path takes (`crate::DEFAULT_BOUNCES` is the default).
+    pub bounces: u32,
+    /// The radiance ceiling of one sample, in linear units (`crate::MAX_SAMPLE_CLAMP` is off).
+    pub sample_clamp: f32,
 }
 
 impl<'a> Watch<'a> {
     /// The ordinary watch: progress and pictures, no learned pass and no kept frames.
     pub fn new(progress: &'a Progress, snapshots: &'a Snapshots) -> Self {
-        Self { progress, snapshots, neural: false, keep_frames: false, budget: None }
+        Self {
+            progress,
+            snapshots,
+            neural: false,
+            keep_frames: false,
+            budget: None,
+            bounces: crate::DEFAULT_BOUNCES,
+            sample_clamp: crate::MAX_SAMPLE_CLAMP,
+        }
     }
 }
 
