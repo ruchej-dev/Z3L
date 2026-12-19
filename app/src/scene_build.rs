@@ -759,6 +759,10 @@ fn authored_lighting_matching(
     selection: Option<&FrameSelection>,
 ) -> Option<Lighting> {
     let mut lighting = Lighting::default();
+    if let model::Environment::Sky(sky) = project.environment() {
+        lighting.sky = Some(scene_sky(sky));
+    }
+    let has_sky = lighting.sky.is_some();
     let mut any_authored = false;
     let mut key_set = false;
     for id in project.query(&NodeQuery::any().with_kind(StructuralKind::Light)) {
@@ -795,6 +799,7 @@ fn authored_lighting_matching(
                         power: light.intensity(),
                         proxy: false,
                     });
+                    lighting.point_ies.push(light.ies().map(scene_ies));
                 }
                 any_authored = true;
             }
@@ -814,6 +819,7 @@ fn authored_lighting_matching(
                         power: light.intensity(),
                         portal: None,
                     });
+                    lighting.area_ies.push(light.ies().map(scene_ies));
                 }
                 // A viewport shades from points, so a window lights it from the middle of its face:
                 // an approximation of the softness and never of the power, which keeps a room the
@@ -825,12 +831,38 @@ fn authored_lighting_matching(
                         power: light.intensity(),
                         proxy: true,
                     });
+                    // The proxy is the viewport's centre sample, never a final point light; it
+                    // carries no photometric profile.
+                    lighting.point_ies.push(None);
                 }
                 any_authored = true;
             }
         }
     }
-    any_authored.then_some(lighting)
+    (any_authored || has_sky).then_some(lighting)
+}
+
+/// The document's sky record as the renderer-facing analytic sky (Y32).
+///
+/// The document stores degrees and the scene stores radians; the conversion happens once, here.
+fn scene_sky(sky: &model::SkyEnvironment) -> scene::Sky {
+    let radians =
+        |degrees: units::Degrees| -> f32 { (degrees.millidegrees() as f64 * std::f64::consts::PI / 180_000.0) as f32 };
+    scene::Sky {
+        sun_elevation: radians(sky.sun_elevation()),
+        sun_azimuth: radians(sky.sun_azimuth()),
+        turbidity: sky.turbidity(),
+        intensity: sky.intensity(),
+    }
+}
+
+/// The document's IES profile as the renderer-facing table (Y32).
+fn scene_ies(profile: &model::IesProfile) -> scene::IesProfile {
+    scene::IesProfile {
+        vertical_angles: profile.vertical_angles().to_vec(),
+        horizontal_angles: profile.horizontal_angles().to_vec(),
+        candela: profile.candela().to_vec(),
+    }
 }
 
 /// How opaque a light's pane is drawn: enough to read as a lit face, thin enough to see through.
@@ -2478,6 +2510,42 @@ mod tests {
             lighting.key_direction.dot(DVec3::Y) > 1.0 - 1.0e-9,
             "the parent turn and the light turn compose: {lighting:?}"
         );
+    }
+
+    #[test]
+    fn a_document_sky_and_light_photometry_reach_the_frame() {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let sky = model::Environment::sky(
+            units::Degrees::from_millidegrees(35_000),
+            units::Degrees::from_millidegrees(90_000),
+            2.5,
+            1.0,
+        )
+        .expect("a sky");
+        project.set_environment(sky.clone()).expect("the scene chooses a sky");
+        let profile = model::IesProfile::new(vec![0.0, 90.0], vec![0.0], vec![120.0, 0.0]).expect("a profile");
+        let lamp =
+            project.add_light(root, "Lamp", Placement::IDENTITY, LightSpec::point([1.0; 3], 100.0)).expect("a lamp");
+        project.set_light_ies(lamp, Some(profile.clone())).expect("the lamp carries its photometry");
+
+        let lighting = authored_lighting(&project).expect("a sky alone lights the frame");
+        let expected = scene::Sky {
+            sun_elevation: 35.0f32.to_radians(),
+            sun_azimuth: 90.0f32.to_radians(),
+            turbidity: 2.5,
+            intensity: 1.0,
+        };
+        let carried = lighting.sky.expect("the frame carries the sky");
+        assert!((carried.sun_elevation.to_degrees() - 35.0).abs() < 1.0e-4);
+        assert!((carried.sun_azimuth.to_degrees() - 90.0).abs() < 1.0e-4);
+        assert!((carried.zenith_luminance() - expected.zenith_luminance()).abs() < 1.0e-6);
+        assert_eq!(lighting.points.len(), 1);
+        assert_eq!(lighting.point_ies.len(), 1, "photometry is aligned with the points");
+        let table = lighting.point_ies[0].as_ref().expect("the lamp keeps its profile");
+        assert!((table.candela_toward(DVec3::NEG_Z) - 120.0).abs() < 1.0e-4);
+        assert_eq!(lighting.point_ies[0], Some(scene_ies(&profile)));
+        assert_eq!(carried.radiance(DVec3::Z), expected.radiance(DVec3::Z));
     }
 
     #[test]
