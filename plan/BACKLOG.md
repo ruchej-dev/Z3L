@@ -87,20 +87,28 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
 - `[ ]` **Y27** Per-light accumulation lets scene lights be switched off without re-rendering
-  Why: The owner asked whether Z3L can render like Maxwell Multilight so scene lights are
-   switched off after a render without tracing again. Our path tracer currently sums every
-   light into one pixel accumulator, so a light checkbox re-renders; keeping one contribution
-   per light lets the shell recombine and re-filter the kept linear pictures.
-  Shape: Accumulate per-light radiance buffers (grouped by scene light, capped and refused by
-   name) for direct and indirect path contributions, tag each NEE sample and emitter hit by its
-   light, keep the combined picture byte-identical when all lights are on, and let the Render
-   place scene-light rows recombine and re-denoise from those buffers without tracing; changing
-   intensity or colour on a kept light recombines too; moving a light still re-renders. Record
-   an ADR for the memory and interface cost.
-  Done: A test renders the kitchen with all lights on, switches one light off through the
-   Render place, and obtains the same picture as a render done with that light off (within
-   tolerance) with no new tracer run; all lights on stays byte-identical; per-light memory cap
-   is a named refusal; cargo xtask ci is green.
+  Why: The owner asked for Maxwell Multilight / Corona LightMix behaviour: after a render the
+   maker chooses which scene lights contribute and can change a light's strength and colour
+   without tracing again. Our path tracer sums every light into one pixel accumulator, so a
+   light checkbox re-renders; keeping one contribution per light lets the shell recombine and
+   re-filter the kept linear pictures. The owner decided (2026-12-19) that the mix is opt-in
+   per render and per output, never a permanent change to the scene: switching a light off in
+   the mix leaves the document's light on.
+  Shape: Add a light-mix switch to the render request, off by default so the current path stays
+   byte-identical; when on, accumulate per-light radiance buffers (grouped by scene light,
+   capped and refused by name) for direct and indirect path contributions, tagging each NEE
+   sample and emitter hit by its light. Let the Render place scene-light rows edit the kept mix
+   — switch a light on or off, and change its intensity and colour if that recombines at
+   interactive cost (if intensity or colour cannot be recombined cheaply, ship the switch alone
+   and record the measured reason) — recombining and re-denoising from the kept linear pictures
+   without tracing while the document's lights stay untouched. Moving a light still re-renders.
+   Record an ADR for the memory, opt-in and interface cost.
+  Done: A test renders the kitchen with the mix on and all lights on, switches one light off
+   through the Render place, and obtains the same picture as a render done with that light off
+   (within tolerance) with no new tracer run; mix off and all-on stay byte-identical to the
+   current render; the document's lights keep their own state after a switch-off in the mix;
+   per-light memory cap is a named refusal; intensity and colour either recombine without
+   tracing or are recorded as left out with the measured reason; cargo xtask ci is green.
   `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,app/src/render_place.rs,crates/ui/src/render_page.rs`
 - `[ ]` **Y28** The Render place exposes crop and region renders
   Why: The CLI already supports --crop and --region, but the Render place has no crop or region
@@ -155,23 +163,31 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   Why: Observation: the 2026-12-19 kitchen session needed light veined marble, 600 mm porcelain
    tile with grout and natural fruit skins for the workshop render library; the material
    library has base, decor import, emboss and roughness-noise channels, but no generator, so
-   the pictures were made outside Z3L with Python, numpy and PIL and only then imported.
-   Expectation: a material operation can generate a tileable decor picture from a named family
-   and parameters, write it into the library through the existing safe texture path, and attach
-   it as a material's decor, so a workshop look is reproducible from the program and a test.
-  Shape: Add a procedural texture generator module in `crates/materials` exposed through one
-   material operation shared by the material window, `z3l materials` and the existing MCP
-   materials tool: named families at least marble, ceramic tile with grout and a simple organic
-   fruit skin, with parameters for picture size, physical tile size in millimetres, pattern
-   counts, grout width, seed and palette; write a tileable PNG into the library's `textures/`
-   through the existing import validation and backup path, optionally creating or attaching it
-   as a Surface decor with its tile width, height and direction; refuse hostile sizes or
-   parameters by name, and generate in Rust with no third-party assets.
+   the pictures were made outside Z3L with Python, numpy and PIL and only then imported. The
+   owner asked (2026-12-19) for a set of procedures generating popular furniture textures, in
+   the spirit of the existing emboss patterns: the maker gives the sheet size and the internal
+   repeat scale so a large sheet shows varied grain instead of one tile stretched. Expectation:
+   a material operation can generate a tileable decor picture from a named family and
+   parameters, write it into the library through the existing safe texture path, and attach it
+   as a material's decor, so a workshop look is reproducible from the program and a test.
+  Shape: Add a procedural texture generator module in crates/materials exposed through one
+   material operation shared by the material window, z3l materials and the existing MCP
+   materials tool. Named families: wood (sheet size, internal repeat scale, knot frequency,
+   knot scatter and knot size so a large sheet varies its grain), parquet and laminate built
+   from boards (plank angle, plank width and length, with a unique grain pattern generated for
+   every board), marble, ceramic tile with grout and a simple organic fruit skin. Shared
+   parameters: picture size, physical tile size in millimetres, internal repeat scale, seed and
+   palette. Write a tileable PNG into the library's textures/ through the existing import
+   validation and backup path, optionally creating or attaching it as a Surface decor with its
+   tile width, height and direction; refuse hostile sizes or parameters by name, and generate
+   in Rust with no third-party assets.
   Done: Tests generate each family into a scratch library, assert the PNG has the requested
-   size, tiles across its edges without a seam and is not flat or degenerate, attach it to a
-   material and preview it; the CLI and the shared operation return the same report; a
-   parameter outside its range is a named refusal; no third-party asset is added; cargo xtask
-   ci is green.
+   size, tiles across its edges without a seam and is not flat or degenerate; wood knots fall
+   in the requested count, scatter and size range and the sheet repeats only at the requested
+   internal scale; a parquet or laminate sheet has no two boards with the same pattern; attach
+   a generated decor to a material and preview it; the CLI and the shared operation return the
+   same report; a parameter outside its range is a named refusal; no third-party asset is
+   added; cargo xtask ci is green.
   `files: crates/materials/src,app/src/cli/material.rs,crates/ui/src/material_window.rs,crates/mcp/src/server.rs`
 - `[ ]` **N42** A profile is a section contour swept along a straight or bent length, with K3's section placement and end cuts
   Why: Observation: K3 wiki «Профили» defines a profile as a part given by its section contour
