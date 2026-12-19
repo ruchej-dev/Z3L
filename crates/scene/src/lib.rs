@@ -40,6 +40,7 @@ use crate::ray::{ray_hit_drawable, ray_hit_polyline, ray_hit_product_envelope, r
 pub mod band;
 pub mod camera;
 pub mod decor;
+pub mod environment;
 pub mod ray;
 
 pub use band::{BandCoverage, NdcRect};
@@ -50,6 +51,10 @@ pub use camera::{
 pub use decor::{
     Decor, DecorDirection, DecorError, DecorId, DecorImage, DecorMapping, DecorProjection, Faced, FibreAxis,
     MAX_DECOR_SIDE, NormalMap, Turns,
+};
+pub use environment::{
+    EnvironmentMap, HdriError, HdriImage, IesProfile, IesProfileError, MAX_HDRI_PIXELS, MAX_HDRI_RADIANCE,
+    MAX_HDRI_SIDE, Sky, SkyError, parse_hdr,
 };
 pub use ray::{LINE_PICK_RADIUS_POINTS, Ray, ray_segment, ray_triangle};
 
@@ -503,6 +508,19 @@ pub struct Lighting {
     /// black. It is not the viewport's background colour — that is view state (ADR 0029) and never a
     /// radiance — and a frame that says nothing is black, which is what every view drew before.
     pub environment: [f32; 3],
+    /// The physical sky when the scene chooses one (Y32); the uniform `environment` still applies
+    /// where the sky gives no light below its horizon.
+    pub sky: Option<Sky>,
+    /// Photometric tables aligned with [`Lighting::points`]: `point_ies[i]` shapes `points[i]`.
+    ///
+    /// A shorter list or a `None` entry leaves that point light a bare emitter, which is what every
+    /// frame before Y32 was.
+    pub point_ies: Vec<Option<environment::IesProfile>>,
+    /// Photometric tables aligned with [`Lighting::areas`]: `area_ies[i]` shapes `areas[i]`.
+    pub area_ies: Vec<Option<environment::IesProfile>>,
+    /// Each point light's local-to-world orientation, aligned with [`Lighting::points`], so its
+    /// IES profile is read in the lamp's own frame (Y32).
+    pub point_ies_frames: Vec<Option<DQuat>>,
 }
 
 impl Default for Lighting {
@@ -515,6 +533,10 @@ impl Default for Lighting {
             points: Vec::new(),
             areas: Vec::new(),
             environment: [0.0; 3],
+            sky: None,
+            point_ies: Vec::new(),
+            area_ies: Vec::new(),
+            point_ies_frames: Vec::new(),
         }
     }
 }

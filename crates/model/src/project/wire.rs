@@ -69,6 +69,8 @@ pub(crate) struct ProjectWire {
     active_camera: Option<Id>,
     #[serde(default)]
     connections: Vec<Connection>,
+    #[serde(default)]
+    environment: Environment,
 }
 
 impl TryFrom<ProjectWire> for Project {
@@ -107,6 +109,7 @@ impl TryFrom<ProjectWire> for Project {
             Some(next_id) => next_id,
             None => next_id_after(max_id)?,
         };
+        wire.environment.validate()?;
         let active_camera = match wire.active_camera {
             Some(id) if node_at(&root, &parents, id).is_some_and(|node| node.as_camera().is_some()) => Some(id),
             Some(id) => return Err(ProjectError::CameraNotFound { id }),
@@ -119,6 +122,7 @@ impl TryFrom<ProjectWire> for Project {
             root,
             active_camera,
             connections: joints,
+            environment: wire.environment,
             parents,
         })
     }

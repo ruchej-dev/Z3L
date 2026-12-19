@@ -223,6 +223,24 @@ struct Uniform {
     photon_key_v: vec4<f32>,
     // x: how many photons the pass emits, the rest unused.
     photon_control: vec4<u32>,
+    // The HDRI environment map (Y32): x rotation radians, y intensity, z one when active.
+    environment_map: vec4<f32>,
+    // x first texel word in decor_data, y width, z height, w alias table's first word.
+    environment_map_info: vec4<u32>,
+    // x texel count, y words per alias column, z and w unused.
+    environment_alias: vec4<u32>,
+    // xyz the sky's zenith radiance, w one when a physical sky is active.
+    sky_zenith: vec4<f32>,
+    // xyz the unit direction towards the sky's sun.
+    sky_sun: vec4<f32>,
+    // xyz the sky sun's direct irradiance on a facing surface.
+    sky_sun_irradiance: vec4<f32>,
+    // Shared-data word offset of each point light's IES profile, 0 for none.
+    point_ies: array<vec4<u32>, 2>,
+    // Shared-data word offset of each rectangular light's IES profile, 0 for none.
+    area_ies: vec4<u32>,
+    // xyzw local-to-world unit quaternion of each point light (IES frame).
+    point_ies_frame: array<vec4<f32>, 8>,
 };
 
 @group(0) @binding(0) var<uniform> camera: Uniform;
@@ -1507,6 +1525,368 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
 // The lights: `light.rs`.
 // ---------------------------------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------------------------------
+// The environment, sky and photometry tables (Y32).
+// ---------------------------------------------------------------------------------------------------
+
+struct EnvironmentSample {
+    valid: bool,
+    direction: vec3<f32>,
+    radiance: vec3<f32>,
+    pdf: f32,
+};
+
+fn data_f32(index: u32) -> f32 {
+    return bitcast<f32>(decor_data[index]);
+}
+
+fn environment_uv(direction: vec3<f32>) -> vec2<f32> {
+    let unit = safe_normalize(direction);
+    let rotation = camera.environment_map.x;
+    let cr = cos(rotation);
+    let sr = sin(rotation);
+    let x = unit.x * cr - unit.y * sr;
+    let y = unit.x * sr + unit.y * cr;
+    let u = 0.5 + atan2(y, x) / (2.0 * PI);
+    let v = acos(clamp(unit.z, -1.0, 1.0)) / PI;
+    return vec2<f32>(u, v);
+}
+
+fn environment_direction(u: f32, v: f32) -> vec3<f32> {
+    let theta = v * PI;
+    let phi = (u - 0.5) * 2.0 * PI;
+    let st = sin(theta);
+    let local = vec3<f32>(st * cos(phi), st * sin(phi), cos(theta));
+    let rotation = camera.environment_map.x;
+    let cr = cos(rotation);
+    let sr = sin(rotation);
+    return vec3<f32>(local.x * cr + local.y * sr, -local.x * sr + local.y * cr, local.z);
+}
+
+fn environment_texel(index: u32) -> vec3<f32> {
+    let base = camera.environment_map_info.x + index * 3u;
+    return vec3<f32>(data_f32(base), data_f32(base + 1u), data_f32(base + 2u));
+}
+
+fn wrapped_index(value: i32, size: u32) -> u32 {
+    let s = i32(size);
+    let remainder = value % s;
+    return u32(select(remainder + s, remainder, remainder >= 0));
+}
+
+fn clamped_index(value: f32, size: u32) -> u32 {
+    return u32(clamp(value, 0.0, f32(size) - 1.0));
+}
+
+fn environment_bilinear(u: f32, v: f32) -> vec3<f32> {
+    let width = camera.environment_map_info.y;
+    let height = camera.environment_map_info.z;
+    if (width == 0u || height == 0u) {
+        return vec3<f32>(0.0);
+    }
+    let wf = f32(width);
+    let hf = f32(height);
+    let x = fract(u) * wf - 0.5;
+    let y = clamp(v, 0.0, 1.0) * hf - 0.5;
+    let xf = floor(x);
+    let yf = floor(y);
+    let tx = x - xf;
+    let ty = y - yf;
+    let x0 = wrapped_index(i32(xf), width);
+    let x1 = wrapped_index(i32(xf) + 1, width);
+    let y0 = clamped_index(yf, height);
+    let y1 = clamped_index(yf + 1.0, height);
+    let c00 = environment_texel(y0 * width + x0);
+    let c10 = environment_texel(y0 * width + x1);
+    let c01 = environment_texel(y1 * width + x0);
+    let c11 = environment_texel(y1 * width + x1);
+    let top = mix(c00, c10, tx);
+    let bottom = mix(c01, c11, tx);
+    return mix(top, bottom, ty);
+}
+
+fn sky_dome_radiance(direction: vec3<f32>) -> vec3<f32> {
+    if (camera.sky_zenith.w < 0.5) {
+        return vec3<f32>(0.0);
+    }
+    let unit = safe_normalize(direction);
+    if (unit.z <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let theta = acos(clamp(unit.z, -1.0, 1.0));
+    let horizon = 1.0 + 0.35 * theta / (PI * 0.5);
+    let cos_gamma = max(dot(unit, safe_normalize(camera.sky_sun.xyz)), 0.0);
+    let sun_side = (1.0 + 0.6 * cos_gamma * cos_gamma) / 1.6;
+    return camera.sky_zenith.xyz * (horizon * sun_side);
+}
+
+fn environment_radiance(direction: vec3<f32>) -> vec3<f32> {
+    if (camera.environment_map.z > 0.5) {
+        let uv = environment_uv(direction);
+        return environment_bilinear(uv.x, uv.y) * camera.environment_map.y;
+    }
+    if (camera.sky_zenith.w > 0.5) {
+        return sky_dome_radiance(direction);
+    }
+    return camera.environment.xyz;
+}
+
+fn environment_pdf(direction: vec3<f32>) -> f32 {
+    let count = camera.environment_alias.x;
+    let width = camera.environment_map_info.y;
+    let height = camera.environment_map_info.z;
+    if (camera.environment_map.z < 0.5 || count == 0u || width == 0u || height == 0u) {
+        return 0.0;
+    }
+    let uv = environment_uv(direction);
+    let u = fract(uv.x);
+    let v = clamp(uv.y, 0.0, 0.999999);
+    let tx = min(u32(u * f32(width)), width - 1u);
+    let ty = min(u32(v * f32(height)), height - 1u);
+    let index = ty * width + tx;
+    let base = camera.environment_map_info.w + index * camera.environment_alias.y;
+    let share = data_f32(base + 2u);
+    let sin_theta = max(sin(v * PI), 0.0);
+    let texel_solid = 2.0 * PI * PI * sin_theta / (f32(width) * f32(height));
+    if (!(texel_solid > 1.0e-12) || !(share > 0.0)) {
+        return 0.0;
+    }
+    return share / texel_solid;
+}
+
+fn sample_environment_map(pick: vec2<f32>, jitter: vec2<f32>) -> EnvironmentSample {
+    var sample: EnvironmentSample;
+    sample.valid = false;
+    sample.direction = vec3<f32>(0.0);
+    sample.radiance = vec3<f32>(0.0);
+    sample.pdf = 0.0;
+    let count = camera.environment_alias.x;
+    let width = camera.environment_map_info.y;
+    let height = camera.environment_map_info.z;
+    if (camera.environment_map.z < 0.5 || count == 0u || width == 0u || height == 0u) {
+        return sample;
+    }
+    let scaled = clamp(pick.x, 0.0, 1.0) * f32(count);
+    let column = min(u32(scaled), count - 1u);
+    let column_base = camera.environment_map_info.w + column * camera.environment_alias.y;
+    let threshold = data_f32(column_base);
+    var index = column;
+    if ((scaled - f32(column)) >= threshold) {
+        index = decor_data[column_base + 1u];
+    }
+    if (index >= count) {
+        return sample;
+    }
+    let chosen_base = camera.environment_map_info.w + index * camera.environment_alias.y;
+    let share = data_f32(chosen_base + 2u);
+    let tx = index % width;
+    let ty = index / width;
+    let u = (f32(tx) + clamp(jitter.x, 0.0, 1.0)) / f32(width);
+    let v = (f32(ty) + clamp(jitter.y, 0.0, 1.0)) / f32(height);
+    let sin_theta = max(sin(v * PI), 0.0);
+    let texel_solid = 2.0 * PI * PI * sin_theta / (f32(width) * f32(height));
+    if (!(texel_solid > 1.0e-12) || !(share > 0.0)) {
+        return sample;
+    }
+    sample.valid = true;
+    sample.direction = environment_direction(u, v);
+    sample.radiance = environment_bilinear(u, v) * camera.environment_map.y;
+    sample.pdf = share / texel_solid;
+    return sample;
+}
+
+// Reads one IES profile from the shared data and returns the candela weight of a local direction,
+// normalised by the table's mean over the sphere (a point light) or the emitting hemisphere (a
+// rectangular light) so the lamp's watts stay its own.
+fn ies_weight(start: u32, direction_local: vec3<f32>, hemisphere: bool) -> f32 {
+    if (start == 0u) {
+        return 1.0;
+    }
+    let nv = decor_data[start];
+    let nh = decor_data[start + 1u];
+    if (nv == 0u || nh == 0u || nv > 256u || nh > 256u) {
+        return 1.0;
+    }
+    let mean = data_f32(start + select(2u, 3u, hemisphere));
+    if (!(mean > 0.0)) {
+        return 0.0;
+    }
+    let unit = safe_normalize(direction_local);
+    let vertical = acos(clamp(-unit.z, -1.0, 1.0)) * (180.0 / PI);
+    var azimuth = atan2(unit.y, unit.x) * (180.0 / PI);
+    azimuth = azimuth - floor(azimuth / 360.0) * 360.0;
+    let vbase = start + 4u;
+    let hbase = vbase + nv;
+    let cbase = hbase + nh;
+    var v0 = 0u;
+    var v1 = 0u;
+    var tv = 0.0;
+    if (nv == 1u) {
+        if (abs(vertical - data_f32(vbase)) > 0.5) {
+            return 0.0;
+        }
+    } else {
+        let first_v = data_f32(vbase);
+        let last_v = data_f32(vbase + nv - 1u);
+        if (vertical < first_v || vertical > last_v) {
+            return 0.0;
+        }
+        var upper = 0u;
+        for (var i = 0u; i < nv; i = i + 1u) {
+            if (data_f32(vbase + i) <= vertical) {
+                upper = i + 1u;
+            }
+        }
+        if (upper == 0u) {
+            v0 = 0u;
+            v1 = min(1u, nv - 1u);
+        } else if (upper >= nv) {
+            v0 = nv - 2u;
+            v1 = nv - 1u;
+            tv = 1.0;
+        } else {
+            v0 = upper - 1u;
+            v1 = upper;
+            let a = data_f32(vbase + v0);
+            let b = data_f32(vbase + v1);
+            tv = select(0.0, clamp((vertical - a) / (b - a), 0.0, 1.0), b > a);
+        }
+    }
+    var h0 = 0u;
+    var h1 = 0u;
+    var th = 0.0;
+    if (nh > 1u) {
+        let first_h = data_f32(hbase);
+        let last_h = data_f32(hbase + nh - 1u);
+        let wraps = first_h <= 1.0e-4 && abs(last_h - 360.0) <= 1.0e-3;
+        var angle = azimuth;
+        if (wraps && angle < first_h) {
+            angle = angle + 360.0;
+        }
+        if (!wraps && angle < first_h) {
+            h0 = 0u;
+            h1 = 1u;
+            th = 0.0;
+        } else if (!wraps && angle > last_h) {
+            h0 = nh - 2u;
+            h1 = nh - 1u;
+            th = 1.0;
+        } else {
+            var upper = 0u;
+            for (var j = 0u; j < nh; j = j + 1u) {
+                if (data_f32(hbase + j) <= angle) {
+                    upper = j + 1u;
+                }
+            }
+            if (upper == 0u) {
+                h0 = 0u;
+                h1 = 1u;
+                th = 0.0;
+            } else if (upper >= nh) {
+                if (wraps) {
+                    h0 = nh - 1u;
+                    h1 = 0u;
+                    let a = last_h;
+                    let b = first_h + 360.0;
+                    th = select(0.0, clamp((angle - a) / (b - a), 0.0, 1.0), b > a);
+                } else {
+                    h0 = nh - 2u;
+                    h1 = nh - 1u;
+                    th = 1.0;
+                }
+            } else {
+                h0 = upper - 1u;
+                h1 = upper;
+                let a = data_f32(hbase + h0);
+                let b = data_f32(hbase + h1);
+                th = select(0.0, clamp((angle - a) / (b - a), 0.0, 1.0), b > a);
+            }
+        }
+    }
+    let low = mix(data_f32(cbase + v0 * nh + h0), data_f32(cbase + v0 * nh + h1), th);
+    let high = mix(data_f32(cbase + v1 * nh + h0), data_f32(cbase + v1 * nh + h1), th);
+    let candela = mix(low, high, tv);
+    return candela / mean;
+}
+
+fn rotate_inverse(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
+    let axis = -q.xyz;
+    return v + 2.0 * cross(axis, cross(axis, v) + q.w * v);
+}
+
+fn point_ies_weight(index: u32, light_to_surface: vec3<f32>) -> f32 {
+    let slot = camera.point_ies[index / 4u][index % 4u];
+    if (slot == 0u) {
+        return 1.0;
+    }
+    let frame = camera.point_ies_frame[index];
+    return ies_weight(slot, rotate_inverse(frame, light_to_surface), false);
+}
+
+fn area_ies_weight(index: u32, light_to_surface: vec3<f32>) -> f32 {
+    if (index >= 4u) {
+        return 1.0;
+    }
+    let slot = camera.area_ies[index];
+    if (slot == 0u) {
+        return 1.0;
+    }
+    let x = safe_normalize(camera.area_half_width[index].xyz);
+    let y = safe_normalize(camera.area_half_height[index].xyz);
+    let z = cross(x, y);
+    let local = vec3<f32>(dot(light_to_surface, x), dot(light_to_surface, y), dot(light_to_surface, z));
+    return ies_weight(slot, local, true);
+}
+
+fn environment_light(
+    material: Material,
+    frame: Frame,
+    wo: vec3<f32>,
+    position: vec3<f32>,
+    env_pick: vec2<f32>,
+    env_uv: vec2<f32>,
+    inside: bool,
+) -> vec3<f32> {
+    var result = vec3<f32>(0.0);
+    let origin = position + frame.normal * SURFACE_BIAS;
+    if (camera.sky_zenith.w > 0.5) {
+        // The sky's sun is a delta emitter, traced at every vertex with no share to divide by.
+        let to_sun = safe_normalize(camera.sky_sun.xyz);
+        if (dot(to_sun, to_sun) > 0.5) {
+            let local = to_local(frame, to_sun);
+            if (local.z > 0.0 && !occluded(origin, to_sun, 1.0e7)) {
+                let value = bsdf_eval(material, wo, local, inside);
+                result = result + value * local.z * camera.sky_sun_irradiance.xyz;
+            }
+        }
+        // The sky dome: a cosine-weighted direction around the shading normal.
+        let local_dir = sample_cosine(env_uv);
+        if (local_dir.z > 0.0) {
+            let direction = to_world(frame, local_dir);
+            let radiance = sky_dome_radiance(direction);
+            let pdf = local_dir.z / PI;
+            if (pdf > 0.0 && !occluded(origin, direction, 1.0e7)) {
+                let value = bsdf_eval(material, wo, local_dir, inside);
+                let bsdf_density = bsdf_pdf(material, wo, local_dir, inside);
+                let mis = select(balance(pdf, bsdf_density), 1.0, direct_only(material));
+                result = result + value * local_dir.z * radiance * (mis / pdf);
+            }
+        }
+    } else if (camera.environment_map.z > 0.5) {
+        let sample = sample_environment_map(env_pick, env_uv);
+        if (sample.valid && sample.pdf > 0.0) {
+            let local = to_local(frame, sample.direction);
+            if (local.z > 0.0 && !occluded(origin, sample.direction, 1.0e7)) {
+                let value = bsdf_eval(material, wo, local, inside);
+                let bsdf_density = bsdf_pdf(material, wo, local, inside);
+                let mis = select(balance(sample.pdf, bsdf_density), 1.0, direct_only(material));
+                result = result + value * local.z * sample.radiance * (mis / sample.pdf);
+            }
+        }
+    }
+    return result;
+}
+
 fn point_threshold(index: u32) -> f32 {
     return camera.point_probability[index / 4u][index % 4u];
 }
@@ -1800,7 +2180,8 @@ fn portal_light(
     let area_density = share * area_pdf(picked, hit, position);
     let bsdf_density = bsdf_pdf(material, wo, local, inside);
     let mis = select(power_three(light_pdf, area_density, bsdf_density), 1.0, direct_only(material));
-    return value * local.z * camera.area_radiance[picked].rgb * LIGHT_EXPOSURE * (mis / light_pdf);
+    let ies = area_ies_weight(picked, -direction);
+    return value * local.z * camera.area_radiance[picked].rgb * LIGHT_EXPOSURE * ies * (mis / light_pdf);
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -2002,6 +2383,8 @@ fn direct_light(
     portal_uv: vec2<f32>,
     emitter_pick: vec2<f32>,
     emitter_corners: vec2<f32>,
+    env_pick: vec2<f32>,
+    env_uv: vec2<f32>,
     inside: bool,
 ) -> vec3<f32> {
     var radiance = vec3<f32>(0.0);
@@ -2037,13 +2420,15 @@ fn direct_light(
                 // key light and the lamps to one scale (`scene::LIGHT_EXPOSURE`).
                 let irradiance = LIGHT_EXPOSURE * camera.point_colour[picked].a * 1.0e6
                     / (4.0 * PI * distance_squared);
+                let ies = point_ies_weight(picked, -direction);
                 let mis = balance(1.0 / share, 0.0);
-                radiance = radiance + value * local.z * camera.point_colour[picked].rgb * irradiance * (mis / share);
+                radiance = radiance + value * local.z * camera.point_colour[picked].rgb * irradiance * ies * (mis / share);
             }
         }
     }
     return radiance + area_light(material, frame, wo, position, pick, across_down, portal_uv, inside)
-        + emitter_light(material, frame, wo, position, emitter_pick, emitter_corners, inside);
+        + emitter_light(material, frame, wo, position, emitter_pick, emitter_corners, inside)
+        + environment_light(material, frame, wo, position, env_pick, env_uv, inside);
 }
 
 // The light one rectangular emitter gives a vertex: a point on its face, the shadow ray to it, and
@@ -2099,17 +2484,18 @@ fn area_light(
         return portal_part;
     }
     let value = bsdf_eval(material, wo, local, inside);
+    let ies = area_ies_weight(picked, -direction);
     let pdf = share * density;
     if (!portal_has(picked)) {
         let mis = select(balance(pdf, bsdf_pdf(material, wo, local, inside)), 1.0, direct_only(material));
-        return value * local.z * camera.area_radiance[picked].rgb * LIGHT_EXPOSURE * (mis / pdf);
+        return value * local.z * camera.area_radiance[picked].rgb * LIGHT_EXPOSURE * ies * (mis / pdf);
     }
     // A light with a portal keeps this area sample and adds the portal sample beside it, both
     // sharing one path with the BSDF sample by the three-way power heuristic (Y24).
     let bsdf_density = bsdf_pdf(material, wo, local, inside);
     let portal_density = share * portal_pdf(picked, point, position);
     let mis = select(power_three(pdf, portal_density, bsdf_density), 1.0, direct_only(material));
-    let area_part = value * local.z * camera.area_radiance[picked].rgb * LIGHT_EXPOSURE * (mis / pdf);
+    let area_part = value * local.z * camera.area_radiance[picked].rgb * LIGHT_EXPOSURE * ies * (mis / pdf);
     return area_part + portal_part;
 }
 
@@ -2453,7 +2839,7 @@ fn photons(@builtin(global_invocation_id) id: vec3<u32>) {
                 origin = point + normal * SURFACE_BIAS;
                 direction = to_world(frame, hemi);
                 let emitted = camera.area_radiance[picked].rgb * camera.area_radiance[picked].w * PI;
-                flux = emitted * LIGHT_EXPOSURE / (total * p_area * share);
+                flux = emitted * LIGHT_EXPOSURE * area_ies_weight(picked, direction) / (total * p_area * share);
                 valid = true;
             }
         }
@@ -2470,7 +2856,7 @@ fn photons(@builtin(global_invocation_id) id: vec3<u32>) {
                 direction = vec3<f32>(r * cos(phi), r * sin(phi), z);
                 let power =
                     camera.point_colour[picked].rgb * camera.point_colour[picked].a * LIGHT_EXPOSURE * 1.0e6;
-                flux = power / (total * p_point * share);
+                flux = power * point_ies_weight(picked, direction) / (total * p_point * share);
                 valid = true;
             }
         }
@@ -2595,6 +2981,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     var extinction = vec3<f32>(0.0);
     var inside = false;
     var bounce = 0u;
+    // The shading normal of the vertex the current ray was scattered from, for the sky's
+    // cosine-weighted NEE density when this ray escapes (Y32).
+    var last_normal = vec3<f32>(0.0, 0.0, 1.0);
     // The density of the surface sample that produced the current ray, which is what a rectangle the
     // ray walks into is weighted against: the path could have been found by a light sample too (L2).
     var previous_pdf = 0.0;
@@ -2616,15 +3005,25 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 let portal_pdf_value = area_share_of(index) * portal_pdf(index, point, ray.origin);
                 weight = power_three(previous_pdf, light_pdf, portal_pdf_value);
             }
-            let term = throughput * camera.area_radiance[index].rgb * LIGHT_EXPOSURE * weight;
+            let ies = area_ies_weight(index, -ray.direction);
+            let term = throughput * camera.area_radiance[index].rgb * LIGHT_EXPOSURE * ies * weight;
             radiance = radiance + term;
             if (indirect_path) { indirect_sum = indirect_sum + term; } else { direct_sum = direct_sum + term; }
             break;
         }
         if (hit.t <= 0.0) {
             // Nothing there: what the ray sees is the environment, which is the studio the workshop
-            // does not build.
-            let term = throughput * camera.environment.xyz;
+            // does not build, the HDRI map, or the physical sky (Y32).
+            var env_weight = 1.0;
+            if (bounce > 0u) {
+                if (camera.environment_map.z > 0.5) {
+                    env_weight = balance(previous_pdf, environment_pdf(ray.direction));
+                } else if (camera.sky_zenith.w > 0.5) {
+                    let sky_pdf = max(dot(last_normal, ray.direction), 0.0) / PI;
+                    env_weight = balance(previous_pdf, sky_pdf);
+                }
+            }
+            let term = throughput * environment_radiance(ray.direction) * env_weight;
             radiance = radiance + term;
             if (indirect_path) { indirect_sum = indirect_sum + term; } else { direct_sum = direct_sum + term; }
             break;
@@ -2670,6 +3069,13 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         if (camera.portal_mask.x != 0u) {
             portal_uv = sample_pair(0u, sample, hash(bounce_seed ^ 0xc2b2ae35u));
         }
+        var env_pick = vec2<f32>(0.0);
+        var env_uv = vec2<f32>(0.5);
+        if (camera.environment_map.z > 0.5 || camera.sky_zenith.w > 0.5) {
+            let env_seed = hash(bounce_seed ^ 0x51f15e5du);
+            env_pick = sample_pair(0u, sample, env_seed);
+            env_uv = sample_pair(1u, sample, env_seed);
+        }
         let direct = throughput * direct_light(
             material,
             frame,
@@ -2681,6 +3087,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             portal_uv,
             emitter_pick,
             emitter_corners,
+            env_pick,
+            env_uv,
             inside,
         );
         radiance = radiance + direct;
@@ -2695,6 +3103,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             indirect_sum = indirect_sum + term;
             break;
         }
+        last_normal = frame.normal;
         let scatter = sample_bsdf(material, wo, u, pick, inside);
         if (!scatter.valid) {
             break;

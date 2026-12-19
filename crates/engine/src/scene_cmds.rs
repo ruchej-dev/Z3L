@@ -12,8 +12,9 @@
 use geom::{DQuat, DVec3};
 use materials::{ROOM_CEILING, ROOM_FLOOR, ROOM_FRAME, ROOM_GLASS, ROOM_WALL};
 use model::{
-    Appearance, CameraLens, CameraProjection, CameraSize, Id, LightDraft, LightKind, LightNode, LightSize, LightSpec,
-    MaterialRef, Panel, PanelDraft, PanelNominalSize, PanelType, Placement, Project, ProjectError,
+    Appearance, CameraLens, CameraProjection, CameraSize, Environment, Id, IesProfile, LightDraft, LightKind,
+    LightNode, LightSize, LightSpec, MaterialRef, Panel, PanelDraft, PanelNominalSize, PanelType, Placement, Project,
+    ProjectError,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -474,7 +475,7 @@ pub const CAMERA_LENS_SET_LABEL: Message = Message::CmdSetCameraLens;
 pub struct CameraLensSet {
     /// The camera whose lens changes.
     pub camera: Id,
-    /// The aperture radius and the focus distance, validated on the way in.
+    /// The aperture radius, the focus distance and the film height, validated on the way in.
     pub lens: CameraLens,
 }
 
@@ -502,18 +503,22 @@ fn camera_lens_set_run(
     if !lens_is_valid(params.lens) {
         return Err(CommandError::InvalidParams {
             command: CAMERA_LENS_SET_ID,
-            message: "an aperture of 0 to 500 mm of radius and a focus of 1 mm to 1 km".to_owned(),
+            message: "an aperture of 0 to 500 mm of radius, a focus of 1 mm to 1 km and a film height of 1 to 1000 mm"
+                .to_owned(),
         });
     }
     project.set_camera_lens(params.camera, params.lens)?;
     Ok(CommandOutcome::changed())
 }
 
-/// Whether a lens is inside both of its ranges, which the document checks again.
+/// Whether a lens is inside its ranges, which the document checks again.
 fn lens_is_valid(lens: CameraLens) -> bool {
     let aperture = lens.aperture().micrometres();
     let focus = lens.focus().micrometres();
-    (0..=500_000).contains(&aperture) && (1_000..=1_000_000_000).contains(&focus)
+    let sensor = lens.sensor_height().micrometres();
+    (0..=500_000).contains(&aperture)
+        && (1_000..=1_000_000_000).contains(&focus)
+        && (1_000..=1_000_000).contains(&sensor)
 }
 
 /// Stable id of the camera frame-size command.
@@ -601,6 +606,86 @@ fn camera_projection_set_run(
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<CameraProjectionSet>(params, CAMERA_PROJECTION_SET_ID)?;
     project.set_camera_projection(params.camera, params.projection)?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the scene environment command.
+pub const SCENE_ENVIRONMENT_SET_ID: &str = "scene.environment.set";
+
+/// User-facing label of the scene environment command.
+pub const SCENE_ENVIRONMENT_SET_LABEL: Message = Message::CmdSetSceneEnvironment;
+
+/// Parameters for `scene.environment.set`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SceneEnvironmentSet {
+    /// None, an equirectangular HDRI picture or a physical sky, validated on the way in.
+    pub environment: Environment,
+}
+
+/// The `scene.environment.set` command.
+pub(crate) const SCENE_ENVIRONMENT_SET: CommandSpec = CommandSpec::new::<SceneEnvironmentSet>(
+    SCENE_ENVIRONMENT_SET_ID,
+    SCENE_ENVIRONMENT_SET_LABEL,
+    scene_environment_set_enabled,
+    scene_environment_set_run,
+);
+
+fn scene_environment_set_enabled(_session: &Session, params: &Value) -> bool {
+    parse::<SceneEnvironmentSet>(params, SCENE_ENVIRONMENT_SET_ID)
+        .is_ok_and(|params| params.environment.validate().is_ok())
+}
+
+fn scene_environment_set_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<SceneEnvironmentSet>(params, SCENE_ENVIRONMENT_SET_ID)?;
+    params.environment.validate().map_err(|error| CommandError::InvalidParams {
+        command: SCENE_ENVIRONMENT_SET_ID,
+        message: error.to_string(),
+    })?;
+    project.set_environment(params.environment)?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the light photometry command.
+pub const LIGHT_IES_SET_ID: &str = "light.ies.set";
+
+/// User-facing label of the light photometry command.
+pub const LIGHT_IES_SET_LABEL: Message = Message::CmdSetLightIes;
+
+/// Parameters for `light.ies.set`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LightIesSet {
+    /// The light whose photometric profile changes.
+    pub light: Id,
+    /// The IESNA type C profile, or `null` to clear it.
+    pub ies: Option<IesProfile>,
+}
+
+/// The `light.ies.set` command.
+pub(crate) const LIGHT_IES_SET: CommandSpec =
+    CommandSpec::new::<LightIesSet>(LIGHT_IES_SET_ID, LIGHT_IES_SET_LABEL, light_ies_set_enabled, light_ies_set_run);
+
+fn light_ies_set_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<LightIesSet>(params, LIGHT_IES_SET_ID) else {
+        return false;
+    };
+    session.project().light(params.light).is_some()
+        && params.ies.as_ref().is_none_or(|profile| profile.validate().is_ok())
+}
+
+fn light_ies_set_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<LightIesSet>(params, LIGHT_IES_SET_ID)?;
+    if let Some(profile) = &params.ies {
+        profile
+            .validate()
+            .map_err(|error| CommandError::InvalidParams { command: LIGHT_IES_SET_ID, message: error.to_string() })?;
+    }
+    project.set_light_ies(params.light, params.ies.clone())?;
     Ok(CommandOutcome::changed())
 }
 
@@ -1413,6 +1498,9 @@ mod tests {
         let mut broken = serde_json::to_value(CameraLensSet { camera, lens }).expect("params");
         broken["lens"]["aperture"] = serde_json::json!(600_000_000);
         assert!(session.dispatch(CAMERA_LENS_SET_ID, &broken).is_err());
+        let mut bad_film = serde_json::to_value(CameraLensSet { camera, lens }).expect("params");
+        bad_film["lens"]["sensor_height"] = serde_json::json!(0);
+        assert!(session.dispatch(CAMERA_LENS_SET_ID, &bad_film).is_err(), "a zero film height is refused");
         let root = session.project().root().id();
         let wrong = serde_json::to_value(CameraLensSet { camera: root, lens }).expect("params");
         assert!(session.dispatch(CAMERA_LENS_SET_ID, &wrong).is_err(), "a container has no lens");
@@ -1909,5 +1997,56 @@ mod tests {
         assert!(session.project().query(&model::NodeQuery::any().with_kind(model::StructuralKind::Light)).is_empty());
         assert_eq!(session.project().root().children().len(), children, "every light is gone");
         assert!(!session.can_undo(), "the rig was one undo entry");
+    }
+
+    #[test]
+    fn the_environment_and_a_lights_ies_are_commands_with_one_undo_entry_each() {
+        let mut session = Session::with_directory(sample_project(), sample_catalog());
+        let revision = session.project().revision();
+        let sky = Environment::sky(
+            units::Degrees::from_millidegrees(30_000),
+            units::Degrees::from_millidegrees(90_000),
+            2.0,
+            1.0,
+        )
+        .expect("a sky");
+        let params = serde_json::to_value(SceneEnvironmentSet { environment: sky.clone() }).expect("params");
+        session.dispatch(SCENE_ENVIRONMENT_SET_ID, &params).expect("the environment command lands");
+        assert_eq!(session.project().environment(), &sky);
+        assert_eq!(session.project().revision().get(), revision.get() + 1);
+        session.undo().expect("one undo entry");
+        assert_eq!(session.project().environment(), &Environment::None);
+        assert_eq!(session.project().revision().get(), revision.get() + 2, "undo moves the revision once");
+
+        // A hostile environment is refused by name and writes nothing.
+        let bad = serde_json::json!({
+            "environment": {"kind": "hdri", "path": "studio.hdr", "rotation": 0, "intensity": -2.0}
+        });
+        let error = session.dispatch(SCENE_ENVIRONMENT_SET_ID, &bad).expect_err("a negative intensity");
+        assert!(error.to_string().contains("intensity"), "{error}");
+        assert_eq!(session.project().environment(), &Environment::None);
+
+        // The light's IES profile is its own command and its own undo entry.
+        let create = serde_json::to_value(LightCreate {
+            parent: session.project().root().id(),
+            name: "Lamp".to_owned(),
+            placement: Placement::IDENTITY,
+            kind: LightKind::Point,
+            color: [1.0; 3],
+            intensity: 100.0,
+            size: LightSize::DEFAULT,
+            look_at: None,
+        })
+        .expect("params");
+        let light = session.dispatch(LIGHT_CREATE_ID, &create).expect("a lamp").created_id().expect("an id");
+        let profile = IesProfile::new(vec![0.0, 90.0], vec![0.0], vec![120.0, 0.0]).expect("a profile");
+        let set = serde_json::to_value(LightIesSet { light, ies: Some(profile.clone()) }).expect("params");
+        session.dispatch(LIGHT_IES_SET_ID, &set).expect("the profile lands");
+        assert_eq!(session.project().light(light).and_then(LightNode::ies), Some(&profile));
+        let cleared = serde_json::to_value(LightIesSet { light, ies: None }).expect("params");
+        session.dispatch(LIGHT_IES_SET_ID, &cleared).expect("the profile clears");
+        assert!(session.project().light(light).and_then(LightNode::ies).is_none());
+        session.undo().expect("undo clears");
+        assert_eq!(session.project().light(light).and_then(LightNode::ies), Some(&profile));
     }
 }

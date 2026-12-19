@@ -303,6 +303,121 @@ impl Preset {
     }
 }
 
+/// Which light source the scene's environment names (Y32).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnvironmentMode {
+    /// The uniform studio the render settings carry.
+    None,
+    /// An equirectangular HDRI picture.
+    Hdri,
+    /// The analytic physical sky.
+    Sky,
+}
+
+impl EnvironmentMode {
+    /// The message that names the mode on its selector.
+    pub fn label(self) -> Message {
+        match self {
+            Self::None => Message::RenderEnvironmentNone,
+            Self::Hdri => Message::RenderEnvironmentHdri,
+            Self::Sky => Message::RenderEnvironmentSky,
+        }
+    }
+}
+
+/// The environment draft the Render place edits, kept in step with the document's own record.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EnvironmentEdit {
+    source: model::Environment,
+    /// Which mode is selected.
+    pub mode: EnvironmentMode,
+    /// The equirectangular HDRI path, relative to the scene file or absolute.
+    pub path: String,
+    /// The HDRI picture's rotation about world `+Z`, in degrees.
+    pub rotation: f32,
+    /// The HDRI picture's radiance multiplier.
+    pub hdri_intensity: f32,
+    /// The sun's elevation above the horizon, in degrees.
+    pub sun_elevation: f32,
+    /// The sun's azimuth anticlockwise from world `+X`, in degrees.
+    pub sun_azimuth: f32,
+    /// The atmosphere's turbidity.
+    pub turbidity: f32,
+    /// The sky's radiance multiplier.
+    pub sky_intensity: f32,
+}
+
+impl EnvironmentEdit {
+    fn from_environment(environment: &model::Environment) -> Self {
+        let mut edit = Self {
+            source: environment.clone(),
+            mode: EnvironmentMode::None,
+            path: String::new(),
+            rotation: 0.0,
+            hdri_intensity: 1.0,
+            sun_elevation: 45.0,
+            sun_azimuth: 180.0,
+            turbidity: 2.5,
+            sky_intensity: 1.0,
+        };
+        match environment {
+            model::Environment::None => {}
+            model::Environment::Hdri(hdri) => {
+                edit.mode = EnvironmentMode::Hdri;
+                edit.path = hdri.path().to_owned();
+                edit.rotation = hdri.rotation().millidegrees() as f32 / 1_000.0;
+                edit.hdri_intensity = hdri.intensity();
+            }
+            model::Environment::Sky(sky) => {
+                edit.mode = EnvironmentMode::Sky;
+                edit.sun_elevation = sky.sun_elevation().millidegrees() as f32 / 1_000.0;
+                edit.sun_azimuth = sky.sun_azimuth().millidegrees() as f32 / 1_000.0;
+                edit.turbidity = sky.turbidity();
+                edit.sky_intensity = sky.intensity();
+            }
+        }
+        edit
+    }
+
+    /// Keeps the draft equal to the document's record when the document moved (undo, another window
+    /// or a committed edit).
+    pub fn sync(&mut self, current: &model::Environment) {
+        if &self.source != current {
+            *self = Self::from_environment(current);
+        }
+    }
+
+    /// Builds the document record this draft stands for, refusing an unusable path or number.
+    pub fn build(&self) -> Result<model::Environment, String> {
+        let degrees = |value: f32| units::Degrees::from_millidegrees((value * 1_000.0).round() as i64);
+        match self.mode {
+            EnvironmentMode::None => Ok(model::Environment::None),
+            EnvironmentMode::Hdri => {
+                model::Environment::hdri(self.path.clone(), degrees(self.rotation), self.hdri_intensity)
+                    .map_err(|error| error.to_string())
+            }
+            EnvironmentMode::Sky => model::Environment::sky(
+                degrees(self.sun_elevation),
+                degrees(self.sun_azimuth),
+                self.turbidity,
+                self.sky_intensity,
+            )
+            .map_err(|error| error.to_string()),
+        }
+    }
+
+    fn commit(&mut self, action: &mut Option<Action>, error: &mut Option<String>) {
+        match self.build() {
+            Ok(environment) => {
+                self.source = environment.clone();
+                *error = None;
+                *action = Some(Action::SetEnvironment(environment));
+            }
+            Err(reason) => *error = Some(reason),
+        }
+    }
+}
+
 /// What one render is asked for, as the page edits it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -363,6 +478,10 @@ pub struct Settings {
     pub vignette: f32,
     /// Chromatic aberration, in percent.
     pub aberration: f32,
+    /// The scene environment draft the Render place edits (Y32).
+    pub environment: EnvironmentEdit,
+    /// Why the last environment edit was refused, if one was.
+    pub environment_error: Option<String>,
 }
 
 impl Settings {
@@ -393,7 +512,14 @@ impl Settings {
             saturation: 100.0,
             vignette: 0.0,
             aberration: 0.0,
+            environment: EnvironmentEdit::from_environment(&model::Environment::None),
+            environment_error: None,
         }
+    }
+
+    /// Keeps the environment draft equal to the document's record before the page draws it.
+    pub fn sync_environment(&mut self, current: &model::Environment) {
+        self.environment.sync(current);
     }
 
     /// Whether every look number is neutral, which is today's picture unchanged (Y22).
@@ -709,6 +835,8 @@ pub struct Page<'a> {
     pub camera_size: Option<model::CameraSize>,
     /// Whether the place holds a free orbit camera of its own rather than the scene's own.
     pub camera_free: bool,
+    /// The scene's lighting environment from the document (Y32).
+    pub environment: &'a model::Environment,
     /// The numbers, edited in place.
     pub settings: &'a mut Settings,
     /// The limits the numbers are kept inside.
@@ -781,6 +909,8 @@ pub enum Action {
     Camera(CameraMove),
     /// Choose which scene camera the render is from.
     ChooseCamera(CameraChoice),
+    /// Replace the scene's lighting environment through `scene.environment.set` (Y32).
+    SetEnvironment(model::Environment),
     /// Switch one scene light on or off in the session's visibility flags.
     SetLight {
         /// The light node to switch.
@@ -814,6 +944,7 @@ pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
         camera_selected,
         camera_size,
         camera_free,
+        environment,
         settings,
         bounds,
         stage,
@@ -824,6 +955,7 @@ pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
         view,
         draft,
     } = page;
+    settings.sync_environment(environment);
     settings.clamp(bounds);
     let area = ui.available_rect_before_wrap().intersect(ui.clip_rect());
     egui::Frame::new().fill(theme::panel(ui)).show(ui, |ui| {
@@ -1358,6 +1490,9 @@ fn rail_content(ui: &mut Ui, rail: &mut Rail<'_>) {
             });
             card(ui, Message::RenderSave.text(lang), |ui| save_card(ui, rail.has_image, rail.saved, rail.action, lang));
             card(ui, Message::MaterialsTitle.text(lang), |ui| materials_card(ui, rail.action, lang));
+            card(ui, Message::RenderCardEnvironment.text(lang), |ui| {
+                environment_card(ui, rail.settings, rail.action, lang)
+            });
             card(ui, Message::RenderCardLight.text(lang), |ui| light_card(ui, rail.settings, lang));
             card(ui, Message::RenderSceneLights.text(lang), |ui| {
                 scene_lights_card(ui, rail.settings, rail.lights, rail.action, lang)
@@ -1488,6 +1623,133 @@ fn frame_card(
     // A size a person typed is theirs: the draft stops following the window.
     if (settings.width, settings.height) != typed_before {
         settings.auto_size = false;
+    }
+}
+
+/// The environment card: the scene's own HDRI map or physical sky (Y32).
+///
+/// Every mode's rows stay in place and disabled when another mode is chosen, so switching a mode
+/// never moves a sibling row: one label column, one field width, and the mode row is the only
+/// segmented choice. A committed field dispatches the record through `scene.environment.set`; the
+/// shell owns the command and its undo entry.
+fn environment_card(ui: &mut Ui, settings: &mut Settings, action: &mut Option<Action>, lang: text::Lang) {
+    let mut edit = settings.environment.clone();
+    let mut committed = false;
+    ui.label(RichText::new(Message::RenderEnvironmentMode.text(lang)).color(theme::text_dim(ui)));
+    ui.horizontal_wrapped(|ui| {
+        for mode in [EnvironmentMode::None, EnvironmentMode::Hdri, EnvironmentMode::Sky] {
+            let selected = edit.mode == mode;
+            let button = egui::Button::new(mode.label().text(lang)).selected(selected).min_size(egui::vec2(0.0, 24.0));
+            if ui.add(button).clicked() {
+                edit.mode = mode;
+                if mode != EnvironmentMode::Hdri || !edit.path.trim().is_empty() {
+                    committed = true;
+                } else {
+                    settings.environment_error = None;
+                }
+            }
+        }
+    });
+    ui.add_space(theme::STEP);
+    let hdri = edit.mode == EnvironmentMode::Hdri;
+    let sky = edit.mode == EnvironmentMode::Sky;
+    ui.add_enabled_ui(hdri, |ui| {
+        ui.label(Message::RenderEnvironmentPath.text(lang));
+    });
+    ui.horizontal(|ui| {
+        let field_width = (ui.available_width() - 100.0).max(60.0);
+        let response = ui.add_enabled(
+            hdri,
+            egui::TextEdit::singleline(&mut edit.path)
+                .hint_text(Message::RenderEnvironmentPathHint.text(lang))
+                .desired_width(field_width),
+        );
+        let response =
+            if hdri { response.on_hover_text(Message::RenderEnvironmentPathHint.text(lang)) } else { response };
+        let _ = response;
+        let apply = ui.add_enabled(
+            hdri && !edit.path.trim().is_empty(),
+            egui::Button::new(Message::RenderEnvironmentApply.text(lang)).min_size(egui::vec2(80.0, 24.0)),
+        );
+        if apply.clicked() {
+            committed = true;
+        }
+    });
+    egui::Grid::new("render.environment").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(ui, |ui| {
+        let row = |ui: &mut Ui,
+                   label: Message,
+                   enabled: bool,
+                   value: &mut f32,
+                   range: core::ops::RangeInclusive<f32>,
+                   speed: f64,
+                   decimals: usize,
+                   unit: &str|
+         -> bool {
+            ui.add_enabled_ui(enabled, |ui| {
+                ui.label(label.text(lang));
+            });
+            let mut did = false;
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(enabled, |ui| {
+                    let mut scrub =
+                        Scrub::new(value).speed(speed).range(range).decimals(decimals).policy(CommitPolicy::OnRelease);
+                    if !unit.is_empty() {
+                        scrub = scrub.unit(unit);
+                    }
+                    if scrub.show(ui).commit {
+                        did = true;
+                    }
+                });
+            });
+            ui.end_row();
+            did
+        };
+        committed |= row(ui, Message::RenderEnvironmentRotation, hdri, &mut edit.rotation, -360.0..=360.0, 1.0, 1, "°");
+        committed |= row(
+            ui,
+            Message::RenderEnvironmentIntensity,
+            hdri,
+            &mut edit.hdri_intensity,
+            0.0..=model::MAX_ENVIRONMENT_INTENSITY,
+            0.05,
+            2,
+            "",
+        );
+        committed |=
+            row(ui, Message::RenderEnvironmentSunElevation, sky, &mut edit.sun_elevation, -10.0..=90.0, 1.0, 1, "°");
+        committed |=
+            row(ui, Message::RenderEnvironmentSunAzimuth, sky, &mut edit.sun_azimuth, 0.0..=360.0, 1.0, 1, "°");
+        committed |= row(
+            ui,
+            Message::RenderEnvironmentTurbidity,
+            sky,
+            &mut edit.turbidity,
+            model::MIN_TURBIDITY..=model::MAX_TURBIDITY,
+            0.05,
+            2,
+            "",
+        );
+        committed |= row(
+            ui,
+            Message::RenderEnvironmentSkyIntensity,
+            sky,
+            &mut edit.sky_intensity,
+            0.0..=model::MAX_ENVIRONMENT_INTENSITY,
+            0.05,
+            2,
+            "",
+        );
+    });
+    ui.add(
+        egui::Label::new(RichText::new(Message::RenderEnvironmentHint.text(lang)).small().color(theme::text_dim(ui)))
+            .wrap_mode(egui::TextWrapMode::Wrap),
+    );
+    if committed {
+        settings.environment = edit;
+        settings.environment.commit(action, &mut settings.environment_error);
+    }
+    if let Some(error) = &settings.environment_error {
+        ui.colored_label(theme::danger(ui), error);
     }
 }
 
@@ -1919,6 +2181,7 @@ mod tests {
         lights: Vec<LightOption>,
         camera_selected: CameraChoice,
         camera_size: Option<model::CameraSize>,
+        environment: model::Environment,
     }
 
     impl PageRun {
@@ -1943,6 +2206,7 @@ mod tests {
                 lights: Vec::new(),
                 camera_selected: CameraChoice::View,
                 camera_size: None,
+                environment: model::Environment::None,
             }
         }
 
@@ -1961,6 +2225,7 @@ mod tests {
                         camera_selected: self.camera_selected,
                         camera_size: self.camera_size,
                         camera_free: false,
+                        environment: &self.environment,
                         settings: &mut self.settings,
                         bounds: bounds(),
                         stage: &self.stage,
@@ -2192,6 +2457,7 @@ mod tests {
                         camera_selected: CameraChoice::View,
                         camera_size: None,
                         camera_free: false,
+                        environment: &model::Environment::None,
                         settings: &mut settings,
                         bounds: bounds(),
                         stage: &stage,
@@ -2244,6 +2510,7 @@ mod tests {
                             camera_selected: CameraChoice::View,
                             camera_size: None,
                             camera_free: false,
+                            environment: &model::Environment::None,
                             settings: &mut settings,
                             bounds: bounds(),
                             stage: &stage,
@@ -2490,7 +2757,7 @@ mod tests {
         // 0..=100, a live commit, and disabled with a reason while the tick is off — the same rows
         // in the same order on both sides of the tick.
         let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
-        page.screen = egui::vec2(1400.0, 1100.0);
+        page.screen = egui::vec2(1400.0, 2800.0);
         let denoise = Message::RenderDenoise.text(text::Lang::En);
         let strength_label = Message::RenderDenoiseStrength.text(text::Lang::En);
         let reason = Message::RenderDenoiseOff.text(text::Lang::En);
@@ -2617,7 +2884,7 @@ mod tests {
         // Y21: one Scrub row beside Samples in the Frame card, unit s outside, 0..=3600, default 0,
         // typed into the shared field and clamped in Settings::clamp.
         let mut page = PageRun::new(Stage::Idle, false);
-        page.screen = egui::vec2(1400.0, 1300.0);
+        page.screen = egui::vec2(1400.0, 2800.0);
         assert_eq!(page.settings.budget_seconds, 0, "a draft opens with no time limit");
         let label = Message::RenderTimeBudget.text(text::Lang::En);
         let (_, output) = page.frame(Vec::new());
@@ -2669,7 +2936,7 @@ mod tests {
         // Y20: one checkbox row under Denoise, off by default, turned on by a press and disabled with
         // a reason while Denoise is off; the rows and their order stay the same in both states.
         let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
-        page.screen = egui::vec2(1400.0, 1400.0);
+        page.screen = egui::vec2(1400.0, 2800.0);
         assert!(!page.settings.neural, "the learned filter opens off");
         let label = Message::RenderNeural.text(text::Lang::En);
         let reason = Message::RenderNeuralOff.text(text::Lang::En);
@@ -2714,7 +2981,7 @@ mod tests {
         // Y22: one Look card with a curve selector and Scrub rows, neutral by default, bounded by
         // the page and live in the page's own settings.
         let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
-        page.screen = egui::vec2(1400.0, 1300.0);
+        page.screen = egui::vec2(1400.0, 2800.0);
         assert!(page.settings.look_is_neutral(), "the page opens on today's picture");
         let (_, output) = page.frame(Vec::new());
         let label = Message::RenderLookTemperature.text(text::Lang::En);
@@ -2820,6 +3087,7 @@ mod tests {
                                 camera_selected: CameraChoice::Camera(camera_id),
                                 camera_size: Some(model::CameraSize::DEFAULT),
                                 camera_free: true,
+                                environment: &model::Environment::None,
                                 settings: &mut settings,
                                 bounds: bounds(),
                                 stage: &stage,
@@ -2904,5 +3172,82 @@ mod tests {
         let fitted =
             native_window(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 100.0)), 800, 400, 1.0);
         assert_eq!(fitted.size(), egui::vec2(100.0, 50.0));
+    }
+
+    #[test]
+    fn the_environment_card_offers_a_map_and_a_sky_and_dispatches_the_record() {
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        page.screen = egui::vec2(1400.0, 2600.0);
+        let (_, output) = page.frame(Vec::new());
+        for label in [
+            Message::RenderEnvironmentHdri.text(text::Lang::En),
+            Message::RenderEnvironmentSky.text(text::Lang::En),
+            Message::RenderEnvironmentNone.text(text::Lang::En),
+        ] {
+            assert!(text_center_where(&output, |text| text == label).is_some(), "`{label}` is drawn");
+        }
+        let sky = match page.click(Message::RenderEnvironmentSky.text(text::Lang::En)) {
+            Some(Action::SetEnvironment(environment)) => environment,
+            other => panic!("the sky button asked for {other:?}"),
+        };
+        let model::Environment::Sky(sky_fields) = sky else { panic!("the sky mode names a sky") };
+        assert_eq!(sky_fields.sun_elevation().millidegrees(), 45_000);
+        assert_eq!(sky_fields.sun_azimuth().millidegrees(), 180_000);
+        assert_eq!(sky_fields.turbidity(), 2.5);
+
+        // The document answers with the sky: the draft syncs to it and the HDRI path is editable.
+        let mut hdri = model::Environment::hdri("studio.hdr", units::Degrees::ZERO, 1.5).expect("a map");
+        page.environment = hdri.clone();
+        let (_, output) = page.frame(Vec::new());
+        assert!(
+            text_center_where(&output, |text| text.contains("studio.hdr")).is_some(),
+            "the document's map path is drawn in the field"
+        );
+        let action = page.click(Message::RenderEnvironmentApply.text(text::Lang::En));
+        assert_eq!(
+            action,
+            Some(Action::SetEnvironment(hdri.clone())),
+            "Use map dispatches the same record; draft {:?} error {:?}",
+            page.settings.environment,
+            page.settings.environment_error
+        );
+        hdri = model::Environment::None;
+        page.environment = hdri.clone();
+        let (_, output) = page.frame(Vec::new());
+        assert!(
+            text_center_where(&output, |text| text == Message::RenderEnvironmentPathHint.text(text::Lang::En))
+                .is_some(),
+            "an empty draft shows the path hint"
+        );
+    }
+
+    #[test]
+    fn an_environment_edit_validates_and_round_trips_every_mode() {
+        let sky = model::Environment::sky(
+            units::Degrees::from_millidegrees(35_000),
+            units::Degrees::from_millidegrees(90_000),
+            2.5,
+            1.2,
+        )
+        .expect("a sky");
+        let edit = EnvironmentEdit::from_environment(&sky);
+        assert_eq!(edit.mode, EnvironmentMode::Sky);
+        assert_eq!(edit.build().expect("the sky builds"), sky);
+        let hdri =
+            model::Environment::hdri("studio.hdr", units::Degrees::from_millidegrees(30_000), 2.0).expect("a map");
+        let mut edit = EnvironmentEdit::from_environment(&hdri);
+        assert_eq!(edit.mode, EnvironmentMode::Hdri);
+        assert_eq!(edit.build().expect("the map builds"), hdri);
+        edit.path = String::new();
+        assert!(edit.build().is_err(), "an empty map path is refused");
+        let mut edit = EnvironmentEdit::from_environment(&model::Environment::None);
+        assert!(matches!(edit.build(), Ok(model::Environment::None)));
+        edit.mode = EnvironmentMode::Sky;
+        edit.sun_elevation = 100.0;
+        assert!(edit.build().is_err(), "a sky outside its elevation range is refused");
+        edit.sun_elevation = 30.0;
+        let built = edit.build().expect("a valid sky");
+        edit.sync(&built);
+        assert_eq!(edit.source, built);
     }
 }

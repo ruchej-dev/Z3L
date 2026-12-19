@@ -120,8 +120,9 @@ pub use read::{
 };
 pub use resolve::{SelectionCache, Stamp, anchor_of, appearance, choice_of, resolve_slot};
 pub use scene_cmds::{
-    CameraAimSet, CameraCreate, CameraLensSet, CameraProjectionSet, CameraSizeSet, LIGHT_RIG_CREATE_ID, LightAimSet,
-    LightCreate, LightParamsSet, LightRigCreate, LightRigPreset, RoomBounds, RoomOpening, RoomSide,
-    SCENE_ROOM_CREATE_ID, SceneActiveCameraSet, SceneRoomCreate,
+    CameraAimSet, CameraCreate, CameraLensSet, CameraProjectionSet, CameraSizeSet, LIGHT_IES_SET_ID,
+    LIGHT_RIG_CREATE_ID, LightAimSet, LightCreate, LightIesSet, LightParamsSet, LightRigCreate, LightRigPreset,
+    RoomBounds, RoomOpening, RoomSide, SCENE_ENVIRONMENT_SET_ID, SCENE_ROOM_CREATE_ID, SceneActiveCameraSet,
+    SceneEnvironmentSet, SceneRoomCreate,
 };
 pub use session::{AgentMode, EditScope, FillRowCreate, MAX_FILL_ROW, OpenProductError, Session};

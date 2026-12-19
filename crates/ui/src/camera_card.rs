@@ -1,11 +1,12 @@
 //! The selected camera card.
 //!
 //! A camera is a scene object ([ADR 0036]): the card renames it, edits its projection and its lens,
-//! and can make it the camera the viewport renders from. The projection is two numeric fields — a
-//! field of view in degrees or an orthographic height in millimetres — and the lens is two more, the
-//! aperture radius and the focus distance in millimetres; each one commits as a scrub: a drag shows
-//! the running number and commits once on release as one undo entry, typed text lands after a short
-//! debounce.
+//! and can make it the camera the viewport renders from. The projection is a perspective focal length
+//! in millimetres or an orthographic height; the lens is an f-stop, a sensor height and a focus
+//! distance. Focal length and f-stop are read against the stored aperture radius and field of view,
+//! so the document keeps the physics (ADR 0249) and the maker reads photographic numbers (ADR 0350).
+//! Each field commits as a scrub: a drag shows the running number and commits once on release as one
+//! undo entry, typed text lands after a short debounce.
 //! The active-camera toggle is a single command of its own.
 //!
 //! The lens is saved with the camera ([ADR 0249]), so a scene renders the picture its author framed
@@ -13,6 +14,7 @@
 //!
 //! [ADR 0036]: ../docs/decisions/0036-cameras-and-lights-are-scene-objects.md
 //! [ADR 0249]: ../docs/decisions/0249-a-cameras-lens-is-document-data.md
+//! [ADR 0350]: ../docs/decisions/0350-a-camera-lens-is-read-in-photographic-numbers.md
 
 use egui::Ui;
 use engine::scene_cmds::{
@@ -33,6 +35,9 @@ use crate::theme;
 
 /// The field of view a perspective camera starts from when the draft has no perspective value.
 const DEFAULT_FOV_DEGREES: f64 = 50.0;
+
+/// The focal length a camera starts from when the draft has no perspective value, in millimetres.
+const DEFAULT_FOCAL_MILLIMETRES: f64 = 50.0;
 
 /// The height an orthographic camera starts from when the draft has no orthographic value.
 const DEFAULT_HEIGHT_MILLIMETRES: f64 = 2_000.0;
@@ -86,7 +91,10 @@ struct Draft {
     base: (CameraProjection, CameraLens, CameraSize, Placement),
     perspective: bool,
     fov: f64,
+    focal_mm: f64,
+    fstop: f64,
     height: f64,
+    sensor_mm: f64,
     aperture_mm: f64,
     focus_mm: f64,
     width: u32,
@@ -101,18 +109,62 @@ impl Draft {
             CameraProjection::Orthographic { height } => (DEFAULT_FOV_DEGREES, height.millimetres_f64()),
         };
         let perspective = matches!(projection, CameraProjection::Perspective { .. });
+        let sensor_mm = lens.sensor_height().millimetres_f64();
+        let aperture_mm = lens.aperture().millimetres_f64();
+        let focal_mm = focal_from_fov(fov, sensor_mm).unwrap_or(DEFAULT_FOCAL_MILLIMETRES);
         Self {
             camera,
             base: (projection, lens, size, world),
             perspective,
             fov,
+            focal_mm,
+            fstop: f_number(aperture_mm, focal_mm),
             height,
-            aperture_mm: lens.aperture().millimetres_f64(),
+            sensor_mm,
+            aperture_mm,
             focus_mm: lens.focus().millimetres_f64(),
             width: size.width(),
             height_px: size.height(),
             target: aim_point(world),
         }
+    }
+}
+
+/// The focal length, in millimetres, a perspective camera of `fov_deg` vertical degrees has on a
+/// film `sensor_mm` high: `f = (sensor / 2) / tan(fov / 2)`.
+fn focal_from_fov(fov_deg: f64, sensor_mm: f64) -> Option<f64> {
+    if !fov_deg.is_finite() || !sensor_mm.is_finite() || fov_deg <= 0.0 || fov_deg >= 180.0 || sensor_mm <= 0.0 {
+        return None;
+    }
+    let focal = sensor_mm * 0.5 / (fov_deg.to_radians() * 0.5).tan();
+    (focal.is_finite() && focal > 0.0).then_some(focal)
+}
+
+/// The vertical field of view, in degrees, of a `focal_mm` lens on a film `sensor_mm` high:
+/// `fov = 2 atan(sensor / (2 f))`.
+fn fov_from_focal(focal_mm: f64, sensor_mm: f64) -> Option<f64> {
+    if !focal_mm.is_finite() || !sensor_mm.is_finite() || focal_mm <= 0.0 || sensor_mm <= 0.0 {
+        return None;
+    }
+    let fov = 2.0 * (sensor_mm * 0.5 / focal_mm).atan().to_degrees();
+    fov.is_finite().then_some(fov)
+}
+
+/// The f-stop a lens has: `N = f / (2 a)`, and zero when the aperture is closed (a pinhole).
+fn f_number(aperture_mm: f64, focal_mm: f64) -> f64 {
+    if aperture_mm.is_finite() && focal_mm.is_finite() && aperture_mm > 0.0 && focal_mm > 0.0 {
+        focal_mm / (2.0 * aperture_mm)
+    } else {
+        0.0
+    }
+}
+
+/// The aperture radius, in millimetres, an f-stop opens to: `a = f / (2 N)`, and zero for f/0.
+fn aperture_from_fstop(fstop: f64, focal_mm: f64) -> f64 {
+    if fstop.is_finite() && focal_mm.is_finite() && fstop > 0.0 && focal_mm > 0.0 {
+        focal_mm / (2.0 * fstop)
+    } else {
+        0.0
     }
 }
 
@@ -157,6 +209,7 @@ impl CameraCard {
         let aim_fresh = session.edit_scope();
         let mut cancelled = Vec::new();
         let mut refused = None;
+        let (focal_before, fstop_before, sensor_before) = (draft.focal_mm, draft.fstop, draft.sensor_mm);
         ui.separator();
         section(ui, "camera.projection", Message::SectionProjection.text(lang), false, |ui| {
             ui.horizontal(|ui| {
@@ -165,13 +218,12 @@ impl CameraCard {
             });
             if draft.perspective {
                 ui.horizontal(|ui| {
-                    ui.label(Message::FieldOfView.text(lang));
-                    let outcome = Scrub::new(&mut draft.fov)
-                        .speed(0.2)
-                        .range(1.0..=179.0)
-                        .decimals(3)
-                        .unit("°")
-                        .parse(scrub::parse_degrees)
+                    ui.label(Message::LensFocalLength.text(lang));
+                    let outcome = Scrub::new(&mut draft.focal_mm)
+                        .speed(1.0)
+                        .range(1.0..=100_000.0)
+                        .decimals(1)
+                        .unit("mm")
                         .policy(CommitPolicy::OnRelease)
                         .edit(fresh)
                         .show(ui);
@@ -181,10 +233,7 @@ impl CameraCard {
                     refused = refused.or(outcome.error);
                     cancelled.extend(outcome.cancelled);
                 });
-                ui.label(
-                    Message::BetweenRange
-                        .with(lang, [CameraProjectionBounds::MIN_FOV, CameraProjectionBounds::MAX_FOV]),
-                );
+                ui.label(Message::LensFocalRange.text(lang));
             } else {
                 ui.horizontal(|ui| {
                     ui.label(Message::FieldHeight.text(lang));
@@ -207,15 +256,34 @@ impl CameraCard {
             }
         });
 
-        // The lens: an aperture radius and a focus distance, both in millimetres, both saved with the
-        // camera (Y11, ADR 0249). A radius of zero is the pinhole the camera was born as.
+        // The lens: the f-stop, the film height and the focus distance, read in photographic numbers
+        // while the document keeps the aperture radius and the focus (ADR 0249, ADR 0350). The same
+        // rows stand in both projections; an orthographic view has no lens to focus, so the f-stop
+        // row is shown disabled with a sentence instead of vanishing.
         ui.separator();
         section(ui, "camera.lens", Message::SectionLens.text(lang), false, |ui| {
+            ui.add_enabled_ui(draft.perspective, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(Message::LensFStop.text(lang));
+                    let outcome = Scrub::new(&mut draft.fstop)
+                        .speed(0.1)
+                        .range(0.0..=1_000_000.0)
+                        .decimals(2)
+                        .policy(CommitPolicy::OnRelease)
+                        .edit(fresh)
+                        .show(ui);
+                    if outcome.commit {
+                        lens_commit = outcome.scope;
+                    }
+                    refused = refused.or(outcome.error);
+                    cancelled.extend(outcome.cancelled);
+                });
+            });
             ui.horizontal(|ui| {
-                ui.label(Message::LensAperture.text(lang));
-                let outcome = Scrub::new(&mut draft.aperture_mm)
-                    .speed(1.0)
-                    .range(0.0..=CameraLensBounds::MAX_APERTURE_MM)
+                ui.label(Message::LensSensor.text(lang));
+                let outcome = Scrub::new(&mut draft.sensor_mm)
+                    .speed(0.5)
+                    .range(CameraLensBounds::MIN_SENSOR_MM..=CameraLensBounds::MAX_SENSOR_MM)
                     .decimals(1)
                     .unit("mm")
                     .policy(CommitPolicy::OnRelease)
@@ -243,16 +311,29 @@ impl CameraCard {
                 refused = refused.or(outcome.error);
                 cancelled.extend(outcome.cancelled);
             });
-            ui.label(Message::LensRange.with(
-                lang,
-                [
-                    CameraLensBounds::MIN_APERTURE_MM.to_string().as_str(),
-                    CameraLensBounds::MAX_APERTURE_MM.to_string().as_str(),
-                    CameraLensBounds::MIN_FOCUS_MM.to_string().as_str(),
-                    CameraLensBounds::MAX_FOCUS_MM.to_string().as_str(),
-                ],
-            ));
+            ui.label(if draft.perspective {
+                Message::LensRange.text(lang)
+            } else {
+                Message::LensOrthographic.text(lang)
+            });
         });
+
+        // Keep the derived photographic numbers in step with the canonical ones: a typed focal
+        // length moves the field of view, an f-stop opens or closes the stored aperture radius, and
+        // a new sensor height rescales the focal length of the same field of view.
+        if draft.focal_mm != focal_before {
+            if let Some(fov) = fov_from_focal(draft.focal_mm, draft.sensor_mm) {
+                draft.fov = fov;
+            }
+            draft.fstop = f_number(draft.aperture_mm, draft.focal_mm);
+        } else if draft.fstop != fstop_before {
+            draft.aperture_mm = aperture_from_fstop(draft.fstop, draft.focal_mm);
+        } else if draft.sensor_mm != sensor_before
+            && let Some(focal) = focal_from_fov(draft.fov, draft.sensor_mm)
+        {
+            draft.focal_mm = focal;
+            draft.fstop = f_number(draft.aperture_mm, draft.focal_mm);
+        }
 
         // The frame size: the pixel rectangle the render place resets its picture size to (U167).
         // Like the projection and the lens, it is the camera's own field and one command of its own.
@@ -466,8 +547,8 @@ impl CameraProjectionBounds {
 struct CameraLensBounds;
 
 impl CameraLensBounds {
-    const MIN_APERTURE_MM: f64 = 0.0;
-    const MAX_APERTURE_MM: f64 = 500.0;
+    const MIN_SENSOR_MM: f64 = 1.0;
+    const MAX_SENSOR_MM: f64 = 1_000.0;
     const MIN_FOCUS_MM: f64 = 1.0;
     const MAX_FOCUS_MM: f64 = 1_000_000.0;
 }
@@ -498,17 +579,9 @@ fn lens_from_draft(draft: &Draft, lang: Lang) -> Result<CameraLens, String> {
         .ok_or_else(|| Message::FieldOfViewError.with(lang, [Message::LengthErrorOutOfRange.text(lang)]))?;
     let focus = Length::from_millimetres_f64(draft.focus_mm)
         .ok_or_else(|| Message::FieldOfViewError.with(lang, [Message::LengthErrorOutOfRange.text(lang)]))?;
-    CameraLens::new(aperture, focus).map_err(|_| {
-        Message::LensRange.with(
-            lang,
-            [
-                CameraLensBounds::MIN_APERTURE_MM.to_string().as_str(),
-                CameraLensBounds::MAX_APERTURE_MM.to_string().as_str(),
-                CameraLensBounds::MIN_FOCUS_MM.to_string().as_str(),
-                CameraLensBounds::MAX_FOCUS_MM.to_string().as_str(),
-            ],
-        )
-    })
+    let sensor = Length::from_millimetres_f64(draft.sensor_mm)
+        .ok_or_else(|| Message::FieldOfViewError.with(lang, [Message::LengthErrorOutOfRange.text(lang)]))?;
+    CameraLens::with_sensor_height(aperture, focus, sensor).map_err(|_| Message::LensRange.text(lang).to_owned())
 }
 
 /// Applies the lens; with a scope, the whole drag is one undo entry.
@@ -541,7 +614,9 @@ fn apply_size(session: &mut Session, camera: Id, size: CameraSize, scope: Option
 /// Reads the draft into a projection, refusing a value that cannot be the camera's.
 fn projection_from_draft(draft: &Draft, lang: Lang) -> Result<CameraProjection, String> {
     if draft.perspective {
-        let fov_y = scrub::degrees(draft.fov)
+        let fov = fov_from_focal(draft.focal_mm, draft.sensor_mm)
+            .ok_or_else(|| Message::FieldOfViewError.with(lang, [Message::DegreesErrorOutOfRange.text(lang)]))?;
+        let fov_y = scrub::degrees(fov)
             .ok_or_else(|| Message::FieldOfViewError.with(lang, [Message::DegreesErrorOutOfRange.text(lang)]))?;
         let projection = CameraProjection::Perspective { fov_y };
         if !projection.is_valid() {
@@ -666,6 +741,59 @@ mod tests {
     }
 
     #[test]
+    fn the_lens_reads_as_focal_length_fstop_and_sensor_height() {
+        // ADR 0350: the document keeps the aperture radius and the field of view, the card reads and
+        // writes them in photographic numbers: f = (sensor / 2) / tan(fov / 2) and a = f / (2 N).
+        assert!((focal_from_fov(50.0, 24.0).expect("a focal") - 25.734).abs() < 0.01, "50 deg on 24 mm is 25.7 mm");
+        assert!((fov_from_focal(50.0, 24.0).expect("a field") - 26.991).abs() < 0.01, "50 mm on full frame is 27 deg");
+        assert_eq!(f_number(0.0, 50.0), 0.0, "a closed aperture is the pinhole");
+        assert!((f_number(8.928_571, 50.0) - 2.8).abs() < 0.001, "f/2.8 on 50 mm is a 8.93 mm radius");
+        assert!((aperture_from_fstop(2.8, 50.0) - 8.928_571).abs() < 0.001);
+        assert_eq!(aperture_from_fstop(0.0, 50.0), 0.0, "f/0 closes the lens");
+
+        let (mut session, camera) = camera_session();
+        let draft = Draft::new(
+            camera,
+            CameraProjection::DEFAULT,
+            CameraLens::PINHOLE,
+            CameraSize::DEFAULT,
+            Placement::IDENTITY,
+        );
+        assert_eq!(draft.sensor_mm, 24.0, "a camera is born on full-frame film");
+        assert_eq!(draft.fstop, 0.0, "and a pinhole");
+        assert!((draft.focal_mm - 25.734).abs() < 0.01);
+        assert_eq!(projection_from_draft(&draft, Lang::En), Ok(CameraProjection::DEFAULT));
+
+        // Typing a 50 mm focal length moves the field of view to 27 degrees and keeps the pinhole.
+        let longer = Draft { focal_mm: 50.0, ..draft.clone() };
+        let projection = projection_from_draft(&longer, Lang::En).expect("a 50 mm projection");
+        let CameraProjection::Perspective { fov_y } = projection else { panic!("perspective expected") };
+        assert!((fov_y.degrees_f64() - 26.991).abs() < 0.01, "{fov_y:?}");
+
+        // Typing f/2.8 opens the stored aperture radius to f / (2 N).
+        let opened = Draft { fstop: 2.8, focal_mm: 50.0, ..draft.clone() };
+        let aperture = aperture_from_fstop(opened.fstop, opened.focal_mm);
+        let lens = lens_from_draft(&Draft { aperture_mm: aperture, ..opened.clone() }, Lang::En).expect("a lens");
+        assert!((lens.aperture().millimetres_f64() - 8.929).abs() < 0.001, "{:?}", lens.aperture());
+        assert_eq!(lens.sensor_height(), Length::from_millimetres(24).expect("film"));
+        assert!((f_number(lens.aperture().millimetres_f64(), 50.0) - 2.8).abs() < 0.001);
+
+        // A 36 mm sensor at the same field of view of 50 mm focal length becomes 75 mm.
+        let fov = fov_from_focal(50.0, 24.0).expect("field");
+        assert!((focal_from_fov(fov, 36.0).expect("focal") - 75.0).abs() < 0.01);
+
+        // The sensor height is stored and written back through the same lens command.
+        let lensed = lens_from_draft(&Draft { sensor_mm: 36.0, ..opened.clone() }, Lang::En).expect("a lens");
+        let before = session.project().revision();
+        apply_lens(&mut session, camera, lensed, None).expect("apply the lens");
+        assert_eq!(
+            session.project().camera(camera).expect("camera").lens().sensor_height(),
+            Length::from_millimetres(36).expect("film")
+        );
+        assert_eq!(session.project().revision(), before.checked_next().expect("one revision"));
+    }
+
+    #[test]
     fn a_value_outside_the_range_is_reported_instead_of_dispatching() {
         let (session, camera) = camera_session();
         let before = session.project().revision();
@@ -677,31 +805,35 @@ mod tests {
             Placement::IDENTITY,
         );
 
-        let outside = Draft { fov: 0.0, ..draft.clone() };
+        let outside = Draft { focal_mm: 0.0, ..draft.clone() };
         assert!(projection_from_draft(&outside, Lang::En).is_err());
+        let too_wide = Draft { focal_mm: 1.0e9, ..draft.clone() };
+        assert!(projection_from_draft(&too_wide, Lang::En).is_err(), "a lens past 179 degrees is refused");
         let zero_height = Draft { perspective: false, height: 0.0, ..draft };
         assert!(projection_from_draft(&zero_height, Lang::En).is_err());
         assert_eq!(session.project().revision(), before);
     }
 
     #[test]
-    fn dragging_the_field_of_view_is_one_undo_entry() {
+    fn dragging_the_focal_length_is_one_undo_entry() {
         let (mut session, camera) = camera_session();
         let before = session.project().camera(camera).expect("camera").projection();
         let scope = session.edit_scope();
-        for fov in [55.0, 60.0, 65.0] {
+        for degrees in [55.0, 60.0, 65.0] {
+            let focal_mm = focal_from_fov(degrees, 24.0).expect("a focal length");
             let draft = Draft {
-                fov,
+                focal_mm,
                 ..Draft::new(camera, before, CameraLens::PINHOLE, CameraSize::DEFAULT, Placement::IDENTITY)
             };
             let next = projection_from_draft(&draft, Lang::En).expect("a valid projection");
             apply_projection(&mut session, camera, next, Some(scope)).expect("set projection");
         }
         session.end_edit();
-        assert_eq!(
-            session.project().camera(camera).expect("camera").projection(),
-            CameraProjection::Perspective { fov_y: Degrees::from_millidegrees(65_000) }
-        );
+        let CameraProjection::Perspective { fov_y } = session.project().camera(camera).expect("camera").projection()
+        else {
+            panic!("a perspective projection");
+        };
+        assert!((fov_y.degrees_f64() - 65.0).abs() < 0.01, "{fov_y:?}");
         session.undo().expect("undo the drag");
         assert_eq!(
             session.project().camera(camera).expect("camera").projection(),

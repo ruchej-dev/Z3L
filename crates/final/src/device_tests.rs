@@ -496,6 +496,7 @@ fn a_bounce_limit_changes_the_picture_and_a_clamp_bounds_every_sample() {
                     photon_map: false,
                     photon_count: crate::DEFAULT_PHOTON_COUNT,
                     photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
+                    environment_map: None,
                 },
             )
             .expect("the frame renders");
@@ -2527,6 +2528,7 @@ fn the_learned_denoiser_beats_the_wavelet_filter_on_the_board_fixture() {
                     photon_map: false,
                     photon_count: crate::DEFAULT_PHOTON_COUNT,
                     photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
+                    environment_map: None,
                 },
             )
             .expect("the frame renders");
@@ -2631,6 +2633,7 @@ fn the_learned_denoiser_leaves_every_stripe_edge_column_where_the_wavelet_filter
                 photon_map: false,
                 photon_count: crate::DEFAULT_PHOTON_COUNT,
                 photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
+                environment_map: None,
             },
         )
         .expect("the stripes render");
@@ -2718,6 +2721,7 @@ fn a_time_budget_stops_the_run_on_the_samples_it_has() {
                 photon_map: false,
                 photon_count: crate::DEFAULT_PHOTON_COUNT,
                 photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
+                environment_map: None,
             },
         )
         .expect("the budget run finishes");
@@ -2873,6 +2877,7 @@ fn the_split_filter_beats_the_single_wavelet_at_one_accumulation_on_the_board_fi
                     photon_map: false,
                     photon_count: crate::DEFAULT_PHOTON_COUNT,
                     photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
+                    environment_map: None,
                 },
             )
             .expect("the frame renders");
@@ -3006,6 +3011,7 @@ fn render_with_photons(
                 photon_map: photons.photon_map,
                 photon_count: photons.photon_count,
                 photon_resolution: photons.photon_resolution,
+                environment_map: None,
             },
         )
         .expect("the frame renders")
@@ -3101,4 +3107,323 @@ fn a_photon_map_that_is_off_is_the_same_picture_and_its_settings_do_not_leak() {
     let off_dark = picture(PhotonOptions::OFF, &dark);
     let on_dark = picture(PhotonOptions::ON, &dark);
     assert_eq!(off_dark, on_dark, "a frame with no emitter is not given a photon map");
+}
+
+/// A straight-down orthographic view of a white plate, for lighting tests that compare a whole
+/// picture's mean against an analytic integral.
+fn plate_view() -> (SceneFrame, Camera) {
+    let mut frame = dark();
+    frame.push(Drawable::new(
+        id(1),
+        plate(-1_000.0, -1_000.0, 1_000.0, 1_000.0, 0.0),
+        DMat4::IDENTITY,
+        [0.8, 0.8, 0.8, 1.0],
+    ));
+    let camera = look_at(DVec3::new(0.0, 0.0, 2_000.0), DVec3::ZERO, DVec3::Y)
+        .with_projection(scene::Projection::Orthographic { height: 400.0 });
+    (frame, camera)
+}
+
+/// Traces `frame` with an optional HDRI map and returns the raw linear pixels.
+fn trace_linear_environment(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    frame: &SceneFrame,
+    camera: Camera,
+    map: Option<&scene::EnvironmentMap>,
+    request: Request,
+) -> Vec<[f32; 3]> {
+    let mut tracer = Tracer::new(device).expect("the integrator compiles");
+    tracer.prepare(device, frame, 93).expect("the frame uploads");
+    let progress = Progress::new(request.samples());
+    let snapshots = Snapshots::new();
+    let watch = Watch::new(&progress, &snapshots).with_environment_map(map);
+    let accumulation =
+        tracer.render(device, queue, camera, &frame.lighting, request, watch).expect("the frame renders");
+    linear_of(&accumulation)
+}
+
+fn picture_mean(linear: &[[f32; 3]]) -> [f64; 3] {
+    let mut sum = [0.0f64; 3];
+    for pixel in linear {
+        for channel in 0..3 {
+            sum[channel] += f64::from(pixel[channel]);
+        }
+    }
+    let count = linear.len().max(1) as f64;
+    [sum[0] / count, sum[1] / count, sum[2] / count]
+}
+
+fn luminance_of(rgb: [f64; 3]) -> f64 {
+    0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+}
+
+/// The analytic Lambertian radiance of a white upward plate under an environment map, integrated
+/// in the CPU with the scene crate's own bilinear lookup.
+fn environment_reference(map: &scene::EnvironmentMap, albedo: f64) -> [f64; 3] {
+    let (nt, np) = (180u32, 360u32);
+    let dtheta = std::f64::consts::FRAC_PI_2 / f64::from(nt);
+    let dphi = std::f64::consts::TAU / f64::from(np);
+    let mut sum = [0.0f64; 3];
+    for i in 0..nt {
+        let theta = (f64::from(i) + 0.5) * dtheta;
+        let (sin_theta, cos_theta) = theta.sin_cos();
+        for j in 0..np {
+            let phi = (f64::from(j) + 0.5) * dphi;
+            let direction = DVec3::new(sin_theta * phi.cos(), sin_theta * phi.sin(), cos_theta);
+            let radiance = map.radiance(direction);
+            let weight = cos_theta * sin_theta * dtheta * dphi;
+            for channel in 0..3 {
+                sum[channel] += f64::from(radiance[channel]) * weight;
+            }
+        }
+    }
+    let scale = albedo / std::f64::consts::PI;
+    [sum[0] * scale, sum[1] * scale, sum[2] * scale]
+}
+
+#[test]
+fn an_hdri_environment_lights_the_plate_and_samples_bright_texels_with_bounded_variance() {
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to light a plate with an HDRI map");
+        return;
+    };
+    let (width, height) = (8u32, 4u32);
+    let mut texels = vec![[0.05f32, 0.05, 0.06]; (width * height) as usize];
+    // One bright texel above the horizon and dark fill elsewhere: the alias table must spend its
+    // samples on the bright texel while the dark ones still contribute their share.
+    texels[(height + 2) as usize] = [2.0, 1.8, 1.4];
+    let image = scene::HdriImage::new(width, height, texels).expect("an 8 by 4 picture");
+    let map = scene::EnvironmentMap::new(image, 0.4, 1.0).expect("a rotated map");
+    let (frame, camera) = plate_view();
+    let request = Request::new(16, 16, 128).expect("a small plate render");
+    let linear = trace_linear_environment(&device, &queue, &frame, camera, Some(&map), request);
+    let mean = picture_mean(&linear);
+    let reference = environment_reference(&map, 0.8);
+    for channel in 0..3 {
+        let relative = (mean[channel] - reference[channel]).abs() / reference[channel].max(1.0e-9);
+        assert!(
+            relative < 0.05,
+            "channel {channel}: the map lights the plate to {}, the integral says {} ({relative} off)",
+            mean[channel],
+            reference[channel]
+        );
+    }
+    // Every pixel sees the same irradiance, so the spread across the picture is the estimator's
+    // own variance; bright-texel importance sampling keeps it bounded at 128 samples.
+    let mean_luminance = luminance_of(mean);
+    let mut variance = 0.0f64;
+    for pixel in &linear {
+        let value = luminance_of([f64::from(pixel[0]), f64::from(pixel[1]), f64::from(pixel[2])]);
+        variance += (value - mean_luminance) * (value - mean_luminance);
+    }
+    let deviation = (variance / linear.len().max(1) as f64).sqrt();
+    assert!(
+        deviation < 0.25 * mean_luminance,
+        "the picture's sample deviation {deviation} is bounded by the mean {mean_luminance}"
+    );
+
+    // The uniform-environment baseline is the picture before this feature and stays analytic.
+    let mut uniform_frame = frame.clone();
+    uniform_frame.lighting.environment = [0.25; 3];
+    let uniform = trace_linear_environment(
+        &device,
+        &queue,
+        &uniform_frame,
+        camera,
+        None,
+        Request::new(16, 16, 16).expect("a small uniform render"),
+    );
+    let uniform_mean = picture_mean(&uniform);
+    for channel in 0..3 {
+        assert!((uniform_mean[channel] - 0.8 * 0.25).abs() < 1.0e-4, "{uniform_mean:?}");
+    }
+    assert!(
+        (mean_luminance - luminance_of(uniform_mean)).abs() > 0.01,
+        "the HDRI map is its own light, not the uniform studio"
+    );
+}
+
+#[test]
+fn a_physical_sky_lights_the_plate_and_matches_its_analytic_irradiance() {
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to light a plate with the sky");
+        return;
+    };
+    let sky = scene::Sky::new(35.0f32.to_radians(), 60.0f32.to_radians(), 2.5, 1.0).expect("a sky");
+    let (mut frame, camera) = plate_view();
+    frame.lighting.sky = Some(sky);
+    let request = Request::new(16, 16, 128).expect("a small sky render");
+    let linear = trace_linear_environment(&device, &queue, &frame, camera, None, request);
+    let mean = picture_mean(&linear);
+    // Integrate the dome over the upward hemisphere on the CPU, then add the sun's direct beam.
+    let (nt, np) = (180u32, 360u32);
+    let dtheta = std::f64::consts::FRAC_PI_2 / f64::from(nt);
+    let dphi = std::f64::consts::TAU / f64::from(np);
+    let mut dome = [0.0f64; 3];
+    for i in 0..nt {
+        let theta = (f64::from(i) + 0.5) * dtheta;
+        let (sin_theta, cos_theta) = theta.sin_cos();
+        for j in 0..np {
+            let phi = (f64::from(j) + 0.5) * dphi;
+            let direction = DVec3::new(sin_theta * phi.cos(), sin_theta * phi.sin(), cos_theta);
+            let radiance = sky.radiance(direction);
+            let weight = cos_theta * sin_theta * dtheta * dphi;
+            for channel in 0..3 {
+                dome[channel] += f64::from(radiance[channel]) * weight;
+            }
+        }
+    }
+    let sun = sky.sun_irradiance();
+    let cos_sun = sky.sun_direction().z.max(0.0);
+    let scale = 0.8 / std::f64::consts::PI;
+    for channel in 0..3 {
+        let reference = scale * (dome[channel] + cos_sun * f64::from(sun[channel]));
+        let relative = (mean[channel] - reference).abs() / reference.max(1.0e-9);
+        assert!(
+            relative < 0.05,
+            "channel {channel}: the sky lights the plate to {}, the analytic value is {} ({relative} off)",
+            mean[channel],
+            reference
+        );
+    }
+    // The same fixture under the uniform studio is the baseline the sky is compared against.
+    let mut uniform_frame = frame.clone();
+    uniform_frame.lighting.sky = None;
+    uniform_frame.lighting.environment = [0.25; 3];
+    let uniform = trace_linear_environment(
+        &device,
+        &queue,
+        &uniform_frame,
+        camera,
+        None,
+        Request::new(16, 16, 16).expect("a small uniform render"),
+    );
+    let uniform_mean = picture_mean(&uniform);
+    for channel in 0..3 {
+        assert!((uniform_mean[channel] - 0.8 * 0.25).abs() < 1.0e-4, "{uniform_mean:?}");
+    }
+    assert!((luminance_of(mean) - luminance_of(uniform_mean)).abs() > 0.01, "the physical sky is its own light");
+}
+
+#[test]
+fn an_ies_profile_matches_its_analytic_intensity_and_the_uniform_profile_is_the_bare_lamp() {
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to read a photometric profile");
+        return;
+    };
+    let (mut frame, camera) = plate_view();
+    frame.lighting.points.push(scene::PointLight {
+        position: DVec3::new(0.0, 0.0, 1_000.0),
+        color: [1.0, 1.0, 1.0],
+        power: 1_000.0,
+        proxy: false,
+    });
+    frame.lighting.point_ies.push(None);
+    frame.lighting.point_ies_frames.push(None);
+    let request = Request::new(16, 16, 16).expect("a small lamp render");
+    let bare_linear = trace_linear_environment(&device, &queue, &frame, camera, None, request);
+    let bare = picture_mean(&bare_linear);
+    let centre_bare =
+        0.8 / std::f64::consts::PI * f64::from(scene::LIGHT_EXPOSURE) * 1_000.0 / (4.0 * std::f64::consts::PI);
+    assert!(
+        bare[0] > 0.9 * centre_bare && bare[0] <= centre_bare + 1.0e-6,
+        "bare lamp {bare:?} under the centre value {centre_bare}"
+    );
+
+    // A profile of 100 cd at nadir falling linearly to 0 at the horizon: at the plate's centre the
+    // direction is the lamp's nadir, so the weight there is the nadir candela over the sphere mean.
+    let profile =
+        scene::IesProfile { vertical_angles: vec![0.0, 90.0], horizontal_angles: vec![0.0], candela: vec![100.0, 0.0] };
+    let weight = 100.0 / f64::from(profile.mean_candela_sphere());
+    frame.lighting.point_ies = vec![Some(profile.clone())];
+    frame.lighting.point_ies_frames = vec![Some(DQuat::IDENTITY)];
+    let profiled_linear = trace_linear_environment(&device, &queue, &frame, camera, None, request);
+    let centre = 8 * 16 + 8;
+    let ratio = f64::from(profiled_linear[centre][0]) / f64::from(bare_linear[centre][0]);
+    assert!(
+        (ratio - weight).abs() / weight < 0.02,
+        "the centre pixel reads weight {ratio}, the analytic weight is {weight}"
+    );
+    let profiled = picture_mean(&profiled_linear);
+    assert!(profiled[0] < bare[0] * weight, "the plate's edges sit off the nadir and read less than the centre");
+    assert!(profiled[0] > bare[0] * weight * 0.7, "and the falloff is only the angle's own: {profiled:?}");
+
+    // A constant 100 cd profile has mean 100, so its weight is one and the picture is the bare lamp.
+    let uniform = scene::IesProfile {
+        vertical_angles: vec![0.0, 90.0, 180.0],
+        horizontal_angles: vec![0.0, 360.0],
+        candela: vec![100.0; 6],
+    };
+    frame.lighting.point_ies = vec![Some(uniform)];
+    let same = picture_mean(&trace_linear_environment(&device, &queue, &frame, camera, None, request));
+    assert!((same[0] - bare[0]).abs() / bare[0] < 1.0e-3, "a uniform profile is the bare lamp: {same:?} vs {bare:?}");
+}
+
+#[test]
+fn a_render_without_an_environment_map_or_sky_is_the_old_picture_byte_for_byte() {
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to check the absent-field picture");
+        return;
+    };
+    let (mut frame, camera) = plate_view();
+    frame.lighting.environment = [0.3; 3];
+    let request = Request::new(16, 16, 32).expect("a small plate render");
+    let linear = trace_linear_environment(&device, &queue, &frame, camera, None, request);
+    let mean = picture_mean(&linear);
+    for channel in 0..3 {
+        assert!((mean[channel] - 0.8 * 0.3).abs() < 1.0e-4, "the uniform picture changed: {mean:?}");
+    }
+
+    // The shared data buffer is untouched when no map and no photometry are present.
+    let base = vec![11u32, 22, 33];
+    let (data, fields) = crate::gpu::layout::scene_tables(&base, &frame.lighting, None).expect("plain tables");
+    assert_eq!(data, base, "an absent map appends nothing");
+    assert_eq!(fields, crate::gpu::layout::TableFields::default(), "and names no table");
+
+    // Two full renders through the entry point, one naming no map explicitly, write the same bytes.
+    let settings = Settings::default_for(request)
+        .expect("a render setting")
+        .with_environment(0.3)
+        .expect("a studio")
+        .with_global_light(false);
+    let render = |name: &str, explicit_none: bool| -> Vec<u8> {
+        let path = scratch_png(name);
+        let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+        let settings = if explicit_none { settings.clone().with_environment_map(None) } else { settings.clone() };
+        let progress = Progress::new(request.samples());
+        let pictures = run(
+            &mut tracer,
+            &device,
+            &queue,
+            Input { frame: &frame, camera, revision: 77 },
+            &settings,
+            &progress,
+            &Snapshots::new(),
+        )
+        .expect("the frame renders");
+        let image = pictures.finished(&settings).expect("the pair blends");
+        crate::image::save(&image, settings.exposure(), &path).expect("the image is saved");
+        std::fs::read(&path).expect("the written PNG")
+    };
+    let plain = render("absent-map-plain", false);
+    let explicit = render("absent-map-explicit", true);
+    assert_eq!(plain, explicit, "an absent map keeps the picture byte for byte");
+
+    // A malformed photometric table is a named refusal, never an image of noise.
+    let mut broken = frame.clone();
+    broken.lighting.points.push(scene::PointLight {
+        position: DVec3::new(0.0, 0.0, 1_000.0),
+        color: [1.0, 1.0, 1.0],
+        power: 1_000.0,
+        proxy: false,
+    });
+    broken.lighting.point_ies = vec![Some(scene::IesProfile {
+        vertical_angles: vec![0.0, 90.0],
+        horizontal_angles: vec![0.0],
+        candela: vec![10.0],
+    })];
+    broken.lighting.point_ies_frames = vec![Some(DQuat::IDENTITY)];
+    let error = crate::gpu::layout::scene_tables(&base, &broken.lighting, None).expect_err("a broken table is refused");
+    assert!(error.to_string().contains("IES"), "{error}");
 }

@@ -5,6 +5,35 @@ use crate::light::{valid_light_color, valid_light_intensity, valid_light_size};
 use crate::*;
 
 impl Project {
+    /// Replaces the scene's lighting environment and bumps the revision once.
+    ///
+    /// The record is validated before anything changes; the environment is one scene-wide choice,
+    /// an HDRI picture or a physical sky or none, so there is no id to name (Y32).
+    pub fn set_environment(&mut self, environment: Environment) -> Result<Revision, ProjectError> {
+        environment.validate()?;
+        let next_revision = self.next_revision()?;
+        self.environment = environment;
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
+    /// Replaces a light's photometric IES profile, or clears it, and bumps the revision once.
+    ///
+    /// The profile is validated before anything changes; an id that is not a light is
+    /// [`ProjectError::LightNotFound`].
+    pub fn set_light_ies(&mut self, id: Id, ies: Option<IesProfile>) -> Result<Revision, ProjectError> {
+        if let Some(profile) = &ies {
+            profile.validate()?;
+        }
+        let next_revision = self.next_revision()?;
+        let Some(light) = self.node_mut(id).and_then(Node::as_light_mut) else {
+            return Err(ProjectError::LightNotFound { id });
+        };
+        light.set_ies(ies)?;
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
     /// Adds an authored camera to an existing container and bumps the revision once.
     ///
     /// The projection is validated by [`CameraNode::new`]; nothing changes when it is refused.
@@ -153,5 +182,83 @@ impl Project {
         light.set_params(spec)?;
         self.revision = next_revision;
         Ok(next_revision)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    fn light_project() -> (Project, Id) {
+        let mut project = crate::fixtures::sample_project();
+        let root = project.root().id();
+        let light =
+            project.add_light(root, "Lamp", Placement::IDENTITY, LightSpec::point([1.0; 3], 100.0)).expect("a lamp");
+        (project, light)
+    }
+
+    fn profile() -> IesProfile {
+        IesProfile::new(vec![0.0, 90.0], vec![0.0], vec![100.0, 0.0]).expect("a profile")
+    }
+
+    #[test]
+    fn the_environment_and_a_lights_ies_round_trip_through_a_document() {
+        let (mut project, light) = light_project();
+        let environment = Environment::sky(
+            units::Degrees::from_millidegrees(35_000),
+            units::Degrees::from_millidegrees(120_000),
+            2.5,
+            1.2,
+        )
+        .expect("a sky");
+        let revision = project.set_environment(environment.clone()).expect("set environment");
+        assert_eq!(project.environment(), &environment);
+        assert_eq!(revision.get(), project.revision().get());
+        project.set_light_ies(light, Some(profile())).expect("set profile");
+        assert_eq!(project.light(light).and_then(LightNode::ies), Some(&profile()));
+
+        let text = serde_json::to_string(&project).expect("serialize");
+        assert!(text.contains("\"kind\":\"sky\""), "the environment is in the wire: {text}");
+        assert!(text.contains("\"vertical_angles\""), "the profile is in the wire: {text}");
+        let back = Project::from_value(serde_json::from_str(&text).expect("json")).expect("load");
+        assert_eq!(back.environment(), &environment);
+        assert_eq!(back.light(light).and_then(LightNode::ies), Some(&profile()));
+
+        // A file that names a hostile environment is refused with its sentence, not loaded.
+        let mut value: serde_json::Value = serde_json::from_str(&text).expect("json");
+        value["environment"]["intensity"] = serde_json::json!(-1.0);
+        let error = Project::from_value(value).expect_err("a negative intensity is refused");
+        assert!(error.to_string().contains("intensity"), "{error}");
+    }
+
+    #[test]
+    fn a_malformed_profile_is_refused_before_anything_changes() {
+        let (mut project, light) = light_project();
+        let bad = IesProfile::new(vec![0.0], vec![0.0], vec![-1.0]).expect_err("negative candela");
+        let revision = project.revision();
+        let mut parsed = serde_json::to_value(profile()).expect("profile json");
+        parsed["candela"][0] = serde_json::json!(-5.0);
+        let profile: IesProfile = serde_json::from_value(parsed).expect("the shape parses");
+        assert_eq!(profile.validate(), Err(bad));
+        let error = project.set_light_ies(light, Some(profile)).expect_err("the document refuses it");
+        assert!(error.to_string().contains("candela"), "{error}");
+        assert_eq!(project.revision(), revision, "a refusal moves no revision");
+        assert!(project.light(light).and_then(LightNode::ies).is_none());
+    }
+
+    #[test]
+    fn an_environment_none_and_an_absent_field_are_the_same_document() {
+        let (project, _) = light_project();
+        let text = serde_json::to_string(&project).expect("serialize");
+        assert!(!text.contains("environment"), "an empty environment writes no section: {text}");
+        let back = Project::from_value(serde_json::from_str(&text).expect("json")).expect("load");
+        assert_eq!(back.environment(), &Environment::None);
+        let mut value: serde_json::Value = serde_json::from_str(&text).expect("json");
+        value["environment"] = serde_json::json!({"kind": "none"});
+        let explicit = Project::from_value(value).expect("the explicit none loads");
+        assert_eq!(explicit.environment(), &Environment::None);
+        assert!(explicit.same_content(&back));
     }
 }

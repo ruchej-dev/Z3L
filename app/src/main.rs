@@ -36,6 +36,7 @@ mod draw_gizmo;
 mod drill_copy;
 mod drilling_gizmo;
 mod drilling_paint;
+mod environment_load;
 mod extrude_gizmo;
 mod file_menu;
 /// The system file manager: *Open* and *Save as* ask the operating system for a path (X91).
@@ -2741,7 +2742,7 @@ impl App {
     /// image under it (ADR 0210, ADR 0211).
     fn render_page(&mut self, ui: &mut egui::Ui) {
         let lang = ui::language(ui.ctx());
-        let (scene, camera_free, cameras, camera_selected, camera_size, camera_base, lights) = {
+        let (scene, camera_free, cameras, camera_selected, camera_size, camera_base, lights, environment) = {
             let document = self.tabs.active();
             let project = document.session.project();
             let mut cameras: Vec<ui::render_page::CameraOption> = project
@@ -2799,6 +2800,7 @@ impl App {
                 camera_size,
                 camera_base,
                 lights,
+                project.environment().clone(),
             )
         };
         let document = self.tabs.active_mut();
@@ -2818,6 +2820,7 @@ impl App {
                 camera_selected,
                 camera_size,
                 camera_free,
+                environment: &environment,
                 settings,
                 bounds: render_place::RenderPlace::bounds(),
                 stage: &stage,
@@ -2851,6 +2854,13 @@ impl App {
             Some(ui::render_page::Action::ChooseCamera(choice)) => {
                 self.tabs.active_mut().render_place.set_camera_choice(choice);
             }
+            Some(ui::render_page::Action::SetEnvironment(environment)) => {
+                let document = self.tabs.active_mut();
+                let params = serde_json::json!({ "environment": environment });
+                if let Err(error) = document.session.dispatch(engine::SCENE_ENVIRONMENT_SET_ID, &params) {
+                    self.failed(error.to_string());
+                }
+            }
             Some(ui::render_page::Action::SetLight { id, on }) => {
                 self.tabs.active_mut().set_light_visible(id, on);
             }
@@ -2877,6 +2887,13 @@ impl App {
         };
         let document = self.tabs.active_mut();
         let state = self.render_state.clone();
+        match crate::environment_load::load_environment_map(document.path(), document.session.project().environment()) {
+            Ok(map) => document.render_place.set_environment_map(map),
+            Err(reason) => {
+                document.render_place.failed(reason);
+                return;
+            }
+        }
         if let Err(reason) = document.render_place.start(ctx, state.as_ref(), frame, camera, revision) {
             document.render_place.failed(reason);
         }
@@ -2904,6 +2921,13 @@ impl App {
         };
         let document = self.tabs.active_mut();
         let state = self.render_state.clone();
+        match crate::environment_load::load_environment_map(document.path(), document.session.project().environment()) {
+            Ok(map) => document.render_place.set_environment_map(map),
+            Err(reason) => {
+                log::warn!(target: "z3l::shell", "the camera draft has no environment map: {reason}");
+                return;
+            }
+        }
         if let Err(error) = document.render_place.start_draft(ctx, state.as_ref(), frame, camera, revision) {
             log::warn!(target: "z3l::shell", "the camera draft did not start: {error}");
         }

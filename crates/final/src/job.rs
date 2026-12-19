@@ -58,6 +58,8 @@ pub struct Settings {
     photon_map: bool,
     photon_count: u32,
     photon_resolution: u32,
+    /// The loaded HDRI environment map the shell decoded from the document's path (Y32).
+    environment_map: Option<scene::EnvironmentMap>,
 }
 
 impl Settings {
@@ -85,6 +87,7 @@ impl Settings {
             photon_map: false,
             photon_count: crate::DEFAULT_PHOTON_COUNT,
             photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
+            environment_map: None,
         })
     }
 
@@ -276,6 +279,20 @@ impl Settings {
         [self.environment; 3]
     }
 
+    /// The same render with a loaded HDRI environment map (Y32), or without one.
+    ///
+    /// The map is the shell's decoded picture from the document's environment; it replaces the
+    /// uniform studio where a ray escapes. A render without a map is the picture it always was.
+    pub fn with_environment_map(mut self, map: Option<scene::EnvironmentMap>) -> Self {
+        self.environment_map = map;
+        self
+    }
+
+    /// The loaded HDRI environment map, when the shell decoded one for this render.
+    pub fn environment_map(&self) -> Option<&scene::EnvironmentMap> {
+        self.environment_map.as_ref()
+    }
+
     /// The same render with the built-in global light kept or left out.
     ///
     /// The built-in global light is the default key of a frame that has no authored sun and the
@@ -370,6 +387,7 @@ pub fn run(
             photon_map: settings.photon_map,
             photon_count: settings.photon_count,
             photon_resolution: settings.photon_resolution,
+            environment_map: settings.environment_map(),
         },
     )?;
     if progress.cancelled() {

@@ -344,6 +344,29 @@ pub(crate) struct Uniform {
     pub(crate) photon_key_v: [f32; 4],
     /// `x` how many photons the pass emits, the rest unused.
     pub(crate) photon_control: [u32; 4],
+    /// The HDRI environment map (Y32): `x` rotation in radians, `y` intensity, `z` one when the
+    /// map replaces the uniform environment, `w` unused.
+    pub(crate) environment_map: [f32; 4],
+    /// The HDRI map in the shared data buffer: `x` the first texel word (three words per texel,
+    /// linear RGB as `f32` bits), `y` the width, `z` the height, `w` the alias table's first word.
+    pub(crate) environment_map_info: [u32; 4],
+    /// The HDRI alias table: `x` the texel count, `y` the words per column (threshold bits, alias
+    /// column, share bits), `z` and `w` unused.
+    pub(crate) environment_alias: [u32; 4],
+    /// The physical sky's zenith radiance (luminance times colour times intensity) and `w` one when
+    /// a sky is active (Y32).
+    pub(crate) sky_zenith: [f32; 4],
+    /// `xyz` the unit direction towards the sky's sun, `w` unused.
+    pub(crate) sky_sun: [f32; 4],
+    /// `xyz` the sky sun's direct irradiance on a surface facing it, `w` unused.
+    pub(crate) sky_sun_irradiance: [f32; 4],
+    /// The shared-data word offset of each point light's IES profile, 0 for none; eight slots.
+    pub(crate) point_ies: [[u32; 4]; 2],
+    /// The shared-data word offset of each rectangular light's IES profile, 0 for none.
+    pub(crate) area_ies: [u32; 4],
+    /// `xyzw` the local-to-world unit quaternion of each point light, for reading its IES profile
+    /// in the lamp's own frame.
+    pub(crate) point_ies_frame: [[f32; 4]; MAX_POINT_LIGHTS],
 }
 
 /// What one checkpoint's average pass is told: the band it reads and the picture it fills.
@@ -530,8 +553,139 @@ pub(crate) fn nodes(bvh: &Bvh) -> Result<Vec<GpuNode>, FinalError> {
 /// `sample` counts from zero, so the shader's noise changes with it and the same image is reproducible
 /// from the same numbers: two renders of one revision and one camera are the same pixels. `counts` is
 /// the frame's own face and node counts, and `strip` is the run of rows this dispatch covers.
+/// The uniform fields the shared scene-data buffer needs (Y32).
+///
+/// The buffer holds the decor pictures first, then the HDRI environment map and its alias table,
+/// then each IES photometric table. Every field here is an offset or a constant the shader reads
+/// from the uniform, so the CPU packer and the shader agree on where each table starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct TableFields {
+    pub(crate) environment_map: [f32; 4],
+    pub(crate) environment_map_info: [u32; 4],
+    pub(crate) environment_alias: [u32; 4],
+    pub(crate) point_ies: [[u32; 4]; 2],
+    pub(crate) area_ies: [u32; 4],
+    pub(crate) point_ies_frame: [[f32; 4]; MAX_POINT_LIGHTS],
+}
+
+/// Packs the render's environment map and IES tables after the decor data into one shared buffer
+/// (Y32).
+///
+/// The frame's eight storage bindings are spent, so the new tables ride in the buffer the decor
+/// pictures already use. The base `decor` words are kept as they are first, then the map's texels
+/// and its alias table, then each light's photometric table. A malformed table or a hostile map is
+/// a refusal naming the field, never an allocation or a silent zero.
+pub(crate) fn scene_tables(
+    decor_words: &[u32],
+    lighting: &Lighting,
+    map: Option<&scene::EnvironmentMap>,
+) -> Result<(Vec<u32>, TableFields), FinalError> {
+    let mut data = Vec::with_capacity(decor_words.len().saturating_add(1024));
+    data.extend_from_slice(decor_words);
+    let mut fields = TableFields::default();
+    if let Some(map) = map {
+        let image = map.image();
+        let width = image.width();
+        let height = image.height();
+        if width == 0 || height == 0 || u64::from(width) * u64::from(height) != image.texels().len() as u64 {
+            return Err(refuse("the HDRI environment map's texel count does not match its size"));
+        }
+        let texel_start = u32::try_from(data.len()).map_err(|_| refuse("the scene data is too large to index"))?;
+        let mut weights = Vec::with_capacity(image.texels().len());
+        for (index, texel) in image.texels().iter().enumerate() {
+            if texel.iter().any(|channel| !channel.is_finite() || *channel < 0.0) {
+                return Err(refuse("an HDRI environment texel is not a finite non-negative radiance"));
+            }
+            data.push(texel[0].to_bits());
+            data.push(texel[1].to_bits());
+            data.push(texel[2].to_bits());
+            let row = (index / width as usize) as f32 + 0.5;
+            let theta = row / height as f32 * std::f32::consts::PI;
+            let luminance = 0.2126 * texel[0] + 0.7152 * texel[1] + 0.0722 * texel[2];
+            weights.push((luminance * theta.sin()).max(0.0));
+        }
+        let alias_start = u32::try_from(data.len()).map_err(|_| refuse("the scene data is too large to index"))?;
+        let alias = crate::light::AliasTable::build(&weights);
+        let count = alias.as_ref().map_or(0, |table| table.len());
+        if let Some(table) = &alias {
+            for index in 0..count {
+                let (probability, instead) = table.column(index);
+                data.push(probability.clamp(0.0, 1.0).to_bits());
+                data.push(instead);
+                data.push((table.share(index) as f32).to_bits());
+            }
+        }
+        fields.environment_map = [map.rotation(), map.intensity(), 1.0, 0.0];
+        fields.environment_map_info = [texel_start, width, height, alias_start];
+        fields.environment_alias = [count as u32, 3, 0, 0];
+    }
+    // Point lights in the same compacted order the uniform packs them: proxy and dead lamps skip.
+    let mut point_slot = 0usize;
+    for (index, light) in lighting.points.iter().enumerate() {
+        if light.proxy || light.power <= 0.0 {
+            continue;
+        }
+        if point_slot >= MAX_POINT_LIGHTS {
+            break;
+        }
+        if let Some(profile) = lighting.point_ies.get(index).and_then(Option::as_ref) {
+            let start = pack_ies(&mut data, profile)?;
+            fields.point_ies[point_slot / 4][point_slot % 4] = start;
+        }
+        if let Some(rotation) = lighting.point_ies_frames.get(index).and_then(Option::as_ref) {
+            fields.point_ies_frame[point_slot] =
+                [rotation.x as f32, rotation.y as f32, rotation.z as f32, rotation.w as f32];
+        } else {
+            fields.point_ies_frame[point_slot] = [0.0, 0.0, 0.0, 1.0];
+        }
+        point_slot += 1;
+    }
+    let mut area_slot = 0usize;
+    for (index, light) in lighting.areas.iter().take(MAX_AREAS).enumerate() {
+        if light.area_mm2() <= 0.0 || light.power <= 0.0 {
+            continue;
+        }
+        if let Some(profile) = lighting.area_ies.get(index).and_then(Option::as_ref) {
+            let start = pack_ies(&mut data, profile)?;
+            fields.area_ies[area_slot] = start;
+        }
+        area_slot = area_slot.saturating_add(1);
+    }
+    Ok((data, fields))
+}
+
+/// Packs one IES profile into `data` and returns its first word.
+///
+/// Layout: four header words (vertical count, horizontal count, mean candela over the sphere and
+/// mean over the downward hemisphere, both as `f32` bits), then the vertical angles, the horizontal
+/// angles and the row-major candela values, each as `f32` bits.
+fn pack_ies(data: &mut Vec<u32>, profile: &scene::IesProfile) -> Result<u32, FinalError> {
+    profile.validate().map_err(|error| refuse(&format!("an IES photometric profile is refused: {error}")))?;
+    let nv = profile.vertical_angles.len();
+    let nh = profile.horizontal_angles.len();
+    let expected = nv.checked_mul(nh).ok_or_else(|| refuse("an IES profile's table overflows its size"))?;
+    if profile.candela.len() != expected {
+        return Err(refuse("an IES profile's candela table does not match its angle counts"));
+    }
+    let start = u32::try_from(data.len()).map_err(|_| refuse("the scene data is too large to index"))?;
+    data.push(nv as u32);
+    data.push(nh as u32);
+    data.push(profile.mean_candela_sphere().to_bits());
+    data.push(profile.mean_candela_hemisphere().to_bits());
+    for angle in &profile.vertical_angles {
+        data.push(angle.to_bits());
+    }
+    for angle in &profile.horizontal_angles {
+        data.push(angle.to_bits());
+    }
+    for value in &profile.candela {
+        data.push(value.to_bits());
+    }
+    Ok(start)
+}
+
 /// The path quality a sample is traced with: its bounce limit, its per-sample radiance clamp, the
-/// photon map's grid and emission tables and the packed decor table's offset.
+/// photon map's grid and emission tables, the packed table offsets and the environment fields.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Quality {
     /// The most light bounces one path takes.
@@ -542,6 +696,8 @@ pub(crate) struct Quality {
     pub(crate) photons: PhotonSetup,
     /// `x` the word the decor entries start at, `y` how many entries there are.
     pub(crate) decor_base: [u32; 4],
+    /// The shared scene-data table offsets and environment fields (Y32).
+    pub(crate) tables: TableFields,
 }
 
 impl Default for Quality {
@@ -551,6 +707,7 @@ impl Default for Quality {
             sample_clamp: crate::MAX_SAMPLE_CLAMP,
             photons: PhotonSetup::default(),
             decor_base: [1, 1, 0, 0],
+            tables: TableFields::default(),
         }
     }
 }
@@ -762,7 +919,9 @@ pub(crate) fn uniform(
     strip: (u32, u32),
     sample: u32,
 ) -> Result<Uniform, FinalError> {
-    uniform_quality(camera, lighting, request, counts, strip, sample, Quality::default())
+    let (_, tables) = scene_tables(&[0], lighting, None)?;
+    let quality = Quality { tables, ..Quality::default() };
+    uniform_quality(camera, lighting, request, counts, strip, sample, quality)
 }
 
 /// The same uniform with the path's bounce limit and sample clamp carried in the frame's spare
@@ -860,6 +1019,21 @@ pub(crate) fn uniform_quality(
         }
     }
     let environment = lighting.environment.map(|channel| if channel.is_finite() { channel.max(0.0) } else { 0.0 });
+    let (sky_zenith, sky_sun, sky_sun_irradiance) = match &lighting.sky {
+        Some(sky) => {
+            sky.validate().map_err(|error| refuse(&format!("the physical sky is refused: {error}")))?;
+            let luminance = sky.zenith_luminance() * sky.intensity;
+            let color = sky.zenith_color();
+            let direction = sky.sun_direction();
+            let irradiance = sky.sun_irradiance();
+            (
+                [color[0] * luminance, color[1] * luminance, color[2] * luminance, 1.0],
+                [direction.x as f32, direction.y as f32, direction.z as f32, 0.0],
+                [irradiance[0], irradiance[1], irradiance[2], 0.0],
+            )
+        }
+        None => ([0.0; 4], [0.0; 4], [0.0; 4]),
+    };
     let (areas, area_table) = area_lights(&lighting.areas)?;
     Ok(Uniform {
         eye: [eye.x as f32, eye.y as f32, eye.z as f32, orthographic],
@@ -932,6 +1106,15 @@ pub(crate) fn uniform_quality(
         photon_key_u: quality.photons.key_u,
         photon_key_v: quality.photons.key_v,
         photon_control: [quality.photons.count, 0, 0, 0],
+        environment_map: quality.tables.environment_map,
+        environment_map_info: quality.tables.environment_map_info,
+        environment_alias: quality.tables.environment_alias,
+        sky_zenith,
+        sky_sun,
+        sky_sun_irradiance,
+        point_ies: quality.tables.point_ies,
+        area_ies: quality.tables.area_ies,
+        point_ies_frame: quality.tables.point_ies_frame,
     })
 }
 
