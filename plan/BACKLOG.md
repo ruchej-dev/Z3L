@@ -334,6 +334,102 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    viewport and final tracer draw the same solid; the UI card shows the ordered sections and a
    live preview; cargo xtask ci is green.
   `files: crates/model/src/object.rs,crates/geom/src,crates/kernel/src/lib.rs,crates/kernel-truck/src/lib.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/engine/src,crates/ui/src/draw.rs,crates/ui/src/toolbars/spec.rs`
+- `[ ]` **Y31** A photographic camera controls depth of field, focus and the lens of a final render
+  Why: The owner wants Maxwell quality: in Maxwell the camera is a physical lens with aperture,
+   focal length and focus distance, not only an exposure stop. Our final render has exposure
+   stops and post lens effects (glare, vignette, fringing) but no depth of field, so a
+   furniture still cannot focus on a detail and soften the background.
+  Shape: Add physical lens fields to the render request and to the camera card and Render
+   place: aperture f-stop, focal length in millimetres derived from the sensor and FOV, and
+   focus distance in millimetres. Trace through a thin-lens aperture disc jittered per sample;
+   keep the pinhole model when the aperture is off so existing renders stay byte-identical;
+   validate and refuse hostile numbers by name; record an ADR for the camera model and frame
+   format change.
+  Done: Tests trace a scene with a near and a far marker: aperture off stays byte-identical,
+   aperture on blurs the near marker past the circle-of-confusion bound while the marker at the
+   focus distance stays sharp; changing the focus distance moves the sharp plane; a hostile
+   f-stop or focus distance is a named refusal; the Render place sends the same values as the
+   CLI; cargo xtask ci is green.
+  `files: crates/final/src/job.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/view.rs,crates/model/src/camera.rs,crates/scene/src/lib.rs,crates/ui/src/render_page.rs,app/src/render_place.rs`
+- `[ ]` **Y32** Studio lighting: an HDRI environment, physical sky and IES photometry light the final render
+  Why: Maxwell quality depends most on light: an image-based environment, a physical sun and
+   sky, and IES photometry for practical luminaires. Our frame carries point, rectangle and key
+   lights plus a uniform environment and masked emissive faces, so interior daylight and real
+   lamps cannot be matched.
+  Shape: Extend the frame lighting with an equirectangular HDR environment map (rotatable, with
+   importance sampling of bright texels), a physical sky and sun model (direction, turbidity,
+   radiance), and an IES photometric profile on a point or rectangular light. Keep the current
+   uniform environment and the existing lights byte-identical when the new fields are absent;
+   validate and refuse hostile sizes, profiles or sky numbers by name; add controls in the
+   Render place and the CLI; record an ADR for the light model and sampling.
+  Done: Tests light a fixture with an HDR environment and with the physical sky and compare
+   against a uniform-environment baseline, assert bright texels are sampled with bounded
+   variance and that a missing field keeps the old picture byte-identical; an IES profile with
+   a known distribution matches its analytic intensity; a hostile map size or malformed profile
+   is a named refusal; the CLI and the Render place carry the same fields; cargo xtask ci is
+   green.
+  `files: crates/final/src/light.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/scene/src/lib.rs,crates/model/src/light.rs,crates/ui/src/render_page.rs,app/src/cli/render.rs`
+- `[ ]` **Y33** The photon map becomes production quality and path guiding cleans hard indirect light
+  Why: Y26 proved a photon map prototype for diffuse indirect light and glass caustics behind a
+   switch, and the owner wants Maxwell-quality convergence without hiding noise behind the
+   denoiser. The prototype emits only from lights (not from emissive faces or the environment),
+   gathers with no normal restriction in a dense grid over the frame bounds, and path guiding
+   or adaptive sampling is absent.
+  Shape: Take the photon map out of prototype: a normal-aware kernel on a compact hash grid
+   over the scene bounds, photon emission from emissive faces and an HDR environment, a
+   deterministic photon count budget, and combined with path guiding or adaptive sampling (the
+   ADR names which, with measured variance); keep the switch-off path byte-identical and the
+   memory refusals named.
+  Done: On the reference bench a fixture with a glass ball and a window lowers raw RMSE at 32
+   samples against the converged reference; repeated renders are bit-identical; the switch off
+   stays byte-identical; normal weighting is fixed on the two-plate fixture; hostile counts and
+   resolutions are named refusals; cargo xtask ci is green.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/light.rs`
+- `[ ]` **Y34** Furniture finishes gain subsurface scattering, anisotropic metal and glass dispersion
+  Why: Maxwell material realism comes from more than Lambert, GGX metal, glass and coat.
+   Upholstery, plastics and organic skins need subsurface scattering, brushed and turned metal
+   needs anisotropy, and thick glass needs dispersion; our BSDF has four isotropic lobes and
+   RGB absorption only.
+  Shape: Add three optional material channels to the BSDF and the scene appearance: subsurface
+   scattering (a bounded diffusion or random-walk model with named parameters and radius),
+   anisotropy on GGX metal and coat (direction tied to the fibre axis or decor direction), and
+   dispersion as a per-channel index offset on glass. Default values leave existing materials
+   and renders byte-identical; validate parameters by name; add material-library and
+   material-window fields; record an ADR.
+  Done: Tests check each new lobe against a converged analytic or Monte Carlo reference (energy
+   conservation and white furnace); defaults stay byte-identical; an anisotropic highlight
+   stretches along the fibre direction; dispersion spreads a bright edge into an ordered
+   spectrum; hostile parameters are named refusals; cargo xtask ci is green.
+  `files: crates/final/src/bsdf.rs,crates/final/src/gpu/shader.wgsl,crates/scene/src/lib.rs,crates/model/src/appearance.rs,crates/materials/src,crates/ui/src/material_window.rs`
+- `[ ]` **Y35** A spectral transport mode and 16-bit image output complete the colour pipeline
+  Why: Maxwell is spectral: wavelength-dependent refraction, absorption, dispersion and light
+   spectra, and a photographic pipeline writes more than 8-bit PNG. Our tracer is RGB and
+   writes 8-bit PNG, which caps glass, dispersion and colour fidelity and leaves no headroom
+   for grading.
+  Shape: Add an opt-in spectral mode that samples a wavelength per path and converts emitted
+   spectra through CIE XYZ to linear sRGB, evaluating light spectra and glass absorption and
+   dispersion per wavelength, while RGB mode stays the default and byte-identical. Add 16-bit
+   PNG and TIFF (or a pure-Rust EXR encoder within the licence budget) beside the 8-bit PNG,
+   validate format and size; record an ADR for the cost and the colour pipeline.
+  Done: Tests render the same fixture in RGB and spectral modes and compare within a stated
+   tolerance at the mode switch; a dispersed glass prism produces ordered spectral fringes only
+   in spectral mode; 16-bit output round-trips linear values at the expected bit depth; hostile
+   formats or spectral settings are named refusals; cargo xtask ci is green.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/look.rs,crates/final/src/image.rs,crates/final/src/job.rs,crates/final/src/bsdf.rs`
+- `[ ]` **Y36** A converged reference bench measures final-render quality with stated error metrics
+  Why: The owner wants Maxwell quality, and that is measurable only against a converged
+   reference. Device tests check fixtures for specific effects, but no shared benchmark tracks
+   noise, bias and regressions across lighting, material and camera changes.
+  Shape: Add an in-tree reference bench of small fixtures: interior daylight through glass,
+   glossy metal and lacquer, a caustic through a pane, and wood and parquet textures. Each
+   fixture has a stored high-sample reference and per-image RMSE and PSNR against it,
+   thresholds per fixture, and a headless report from a test or CLI; no timing dependency.
+   Record the refresh procedure for references in an ADR or note.
+  Done: The bench runs headlessly through the GPU device tests, prints per-fixture error and
+   passes on the current tree; a deliberate change (photon map on, denoise off, one light off)
+   moves the metric in the expected direction; the refresh procedure is documented; cargo xtask
+   ci is green.
+  `files: crates/final/src/device_tests.rs,crates/final/src/denoise.rs,crates/final/src/lib.rs`
 
 ## Done
 
