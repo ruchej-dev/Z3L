@@ -493,6 +493,9 @@ fn a_bounce_limit_changes_the_picture_and_a_clamp_bounds_every_sample() {
                     budget: None,
                     bounces,
                     sample_clamp: clamp,
+                    photon_map: false,
+                    photon_count: crate::DEFAULT_PHOTON_COUNT,
+                    photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
                 },
             )
             .expect("the frame renders");
@@ -2521,6 +2524,9 @@ fn the_learned_denoiser_beats_the_wavelet_filter_on_the_board_fixture() {
                     budget: None,
                     bounces: 24,
                     sample_clamp: 1.0e6,
+                    photon_map: false,
+                    photon_count: crate::DEFAULT_PHOTON_COUNT,
+                    photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
                 },
             )
             .expect("the frame renders");
@@ -2622,6 +2628,9 @@ fn the_learned_denoiser_leaves_every_stripe_edge_column_where_the_wavelet_filter
                 budget: None,
                 bounces: 24,
                 sample_clamp: 1.0e6,
+                photon_map: false,
+                photon_count: crate::DEFAULT_PHOTON_COUNT,
+                photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
             },
         )
         .expect("the stripes render");
@@ -2706,6 +2715,9 @@ fn a_time_budget_stops_the_run_on_the_samples_it_has() {
                 budget: Some(std::time::Duration::ZERO),
                 bounces: 24,
                 sample_clamp: 1.0e6,
+                photon_map: false,
+                photon_count: crate::DEFAULT_PHOTON_COUNT,
+                photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
             },
         )
         .expect("the budget run finishes");
@@ -2858,6 +2870,9 @@ fn the_split_filter_beats_the_single_wavelet_at_one_accumulation_on_the_board_fi
                     budget: Some(std::time::Duration::from_secs(3600)),
                     bounces: 24,
                     sample_clamp: 1.0e6,
+                    photon_map: false,
+                    photon_count: crate::DEFAULT_PHOTON_COUNT,
+                    photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
                 },
             )
             .expect("the frame renders");
@@ -2886,4 +2901,204 @@ fn the_split_filter_beats_the_single_wavelet_at_one_accumulation_on_the_board_fi
             "{samples} spp: split SSIM {split_ssim:.4} is within 0.015 of single {single_ssim:.4}"
         );
     }
+}
+
+// ---- Y26: the photon map prototype ----
+
+/// A matte floor, a glass ball that gathers the window into a caustic, a brushed metal ball beside
+/// it, and one rectangular window above: the fixture of Y26. The off path cannot reach the caustic
+/// through the glass at a useful sample count (its shadow rays stop at the pane and a delta point
+/// light cannot be found by BSDF sampling), which is what the photon map exists to carry.
+fn photon_fixture() -> (SceneFrame, Camera) {
+    let mut frame = SceneFrame::default();
+    frame.push(Drawable::new(
+        id(1),
+        plate(-700.0, -700.0, 700.0, 700.0, 0.0),
+        DMat4::IDENTITY,
+        [0.85, 0.85, 0.82, 1.0],
+    ));
+    let glass = scene::Surface {
+        roughness: 0.0,
+        metallic: 0.0,
+        ior: 1.5,
+        transmission: 1.0,
+        absorption: [0.0; 3],
+        ..scene::Surface::MATTE
+    };
+    frame.push(
+        Drawable::new(id(2), sphere(160.0, 32), DMat4::from_translation(DVec3::new(0.0, 0.0, 270.0)), [0.0; 4])
+            .with_surface(glass),
+    );
+    let metal = scene::Surface { roughness: 0.18, metallic: 1.0, ior: 1.5, transmission: 0.0, ..scene::Surface::MATTE };
+    frame.push(
+        Drawable::new(
+            id(3),
+            sphere(120.0, 32),
+            DMat4::from_translation(DVec3::new(470.0, 0.0, 120.0)),
+            [0.9, 0.85, 0.75, 1.0],
+        )
+        .with_surface(metal),
+    );
+    frame.lighting.key_color = [0.0; 3];
+    frame.lighting.environment = [0.0; 3];
+    frame.lighting.points.clear();
+    frame.lighting.areas.push(scene::AreaLight {
+        origin: DVec3::new(0.0, 0.0, 900.0),
+        half_width: DVec3::new(160.0, 0.0, 0.0),
+        half_height: DVec3::new(0.0, 160.0, 0.0),
+        color: [1.0, 0.98, 0.94],
+        power: 400.0,
+        portal: None,
+    });
+    let camera = look_at(DVec3::new(-620.0, -1000.0, 480.0), DVec3::new(80.0, 0.0, 120.0), DVec3::Z);
+    (frame, camera)
+}
+
+/// The three photon settings one fixture render is made with.
+#[derive(Clone, Copy)]
+struct PhotonOptions {
+    photon_map: bool,
+    photon_count: u32,
+    photon_resolution: u32,
+}
+
+impl PhotonOptions {
+    const ON: Self = Self {
+        photon_map: true,
+        photon_count: crate::DEFAULT_PHOTON_COUNT,
+        photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
+    };
+    const OFF: Self = Self {
+        photon_map: false,
+        photon_count: crate::DEFAULT_PHOTON_COUNT,
+        photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
+    };
+}
+
+/// One raw render of `frame` through the tracer with the photon map's three settings explicit.
+fn render_with_photons(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    frame: &SceneFrame,
+    camera: Camera,
+    request: Request,
+    photons: PhotonOptions,
+) -> crate::Accumulation {
+    let mut tracer = Tracer::new(device).expect("the integrator compiles");
+    tracer.prepare(device, frame, 191).expect("the frame uploads");
+    let progress = Progress::new(request.samples());
+    let snapshots = Snapshots::new();
+    tracer
+        .render(
+            device,
+            queue,
+            camera,
+            &frame.lighting,
+            request,
+            crate::Watch {
+                progress: &progress,
+                snapshots: &snapshots,
+                neural: false,
+                keep_frames: false,
+                budget: None,
+                bounces: 24,
+                sample_clamp: 1.0e6,
+                photon_map: photons.photon_map,
+                photon_count: photons.photon_count,
+                photon_resolution: photons.photon_resolution,
+            },
+        )
+        .expect("the frame renders")
+}
+
+#[test]
+fn a_photon_map_cleans_the_glass_caustic_at_thirty_two_samples() {
+    // Y26's done clause: at 32 samples the switch on is measurably closer to the converged fixture
+    // than the switch off, the picture at one seed is deterministic, and the fixture really has a
+    // glass ball, a metal ball and a caustic (its mean carries the caustic's energy).
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to carry a photon map");
+        return;
+    };
+    let (frame, camera) = photon_fixture();
+    let request = |samples| Request::new(64, 48, samples).expect("a small fixture render");
+    let high = PhotonOptions {
+        photon_map: true,
+        photon_count: crate::MAX_PHOTON_COUNT,
+        photon_resolution: crate::MAX_PHOTON_RESOLUTION,
+    };
+    let reference = linear_of(&render_with_photons(&device, &queue, &frame, camera, request(256), high));
+    let off = linear_of(&render_with_photons(&device, &queue, &frame, camera, request(32), PhotonOptions::OFF));
+    let on = linear_of(&render_with_photons(&device, &queue, &frame, camera, request(32), PhotonOptions::ON));
+    let on_again = linear_of(&render_with_photons(&device, &queue, &frame, camera, request(32), PhotonOptions::ON));
+    let (off_error, rms) = compare(&off, &reference);
+    let (on_error, _) = compare(&on, &reference);
+    let mean = |picture: &[[f32; 3]]| picture.iter().map(|pixel| pixel[0]).sum::<f32>() / picture.len() as f32;
+    println!(
+        "photon map at 32 samples: off {off_error:.6}, on {on_error:.6} against a converged reference of rms {rms:.6}; \
+         means off {:.6} on {:.6} reference {:.6}",
+        mean(&off),
+        mean(&on),
+        mean(&reference)
+    );
+    assert!(rms > 0.05, "the fixture is lit through the glass and the metal: rms {rms}");
+    assert_eq!(on, on_again, "a fixed seed and count make the photon-map picture deterministic");
+    assert!(
+        on_error < off_error * 0.6,
+        "the photon map is measurably closer at 32 samples: on {on_error} ({}% of off {off_error})",
+        on_error / off_error * 100.0
+    );
+    assert!(
+        mean(&on) > mean(&off) * 1.05,
+        "the caustic the off path misses is in the on picture: off {} on {}",
+        mean(&off),
+        mean(&on)
+    );
+}
+
+#[test]
+fn a_photon_map_that_is_off_is_the_same_picture_and_its_settings_do_not_leak() {
+    // The switch off is the tracer of before: the two photon numbers never reach the shader's path,
+    // the same seed gives the same PNG bytes, and a dark frame with no emitter keeps the map off
+    // even with the switch on.
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to hold the photon switch");
+        return;
+    };
+    let (frame, camera) = photon_fixture();
+    let request = Request::new(32, 24, 8).expect("a tiny render");
+    let picture = |photons: PhotonOptions, frame: &SceneFrame| -> Vec<u8> {
+        let accumulation = render_with_photons(&device, &queue, frame, camera, request, photons);
+        let image = accumulation.raw_image().expect("the raw picture");
+        crate::encode_png(&image, 1.0).expect("the picture encodes")
+    };
+    let off_default = picture(PhotonOptions::OFF, &frame);
+    let off_min = picture(
+        PhotonOptions {
+            photon_map: false,
+            photon_count: crate::MIN_PHOTON_COUNT,
+            photon_resolution: crate::MIN_PHOTON_RESOLUTION,
+        },
+        &frame,
+    );
+    let off_max = picture(
+        PhotonOptions {
+            photon_map: false,
+            photon_count: crate::MAX_PHOTON_COUNT,
+            photon_resolution: crate::MAX_PHOTON_RESOLUTION,
+        },
+        &frame,
+    );
+    assert_eq!(off_default, off_min, "the count and resolution do not reach the switch-off path");
+    assert_eq!(off_default, off_max, "and the picture is the same at the other end of both ranges");
+    let on = picture(PhotonOptions::ON, &frame);
+    assert_ne!(off_default, on, "the switch on changes the picture it is there to clean");
+
+    // A frame with no point light, no rectangle and no key has nothing to emit photons: the map is
+    // inactive and the on picture is the off picture byte for byte.
+    let mut dark = frame.clone();
+    dark.lighting.areas.clear();
+    let off_dark = picture(PhotonOptions::OFF, &dark);
+    let on_dark = picture(PhotonOptions::ON, &dark);
+    assert_eq!(off_dark, on_dark, "a frame with no emitter is not given a photon map");
 }

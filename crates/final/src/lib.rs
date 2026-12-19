@@ -114,6 +114,33 @@ pub const MIN_SAMPLES: u32 = 1;
 /// enough for a print and short enough that its progress and its cancel still mean something.
 pub const MAX_SAMPLES: u32 = 4096;
 
+/// The fewest photons one photon-map pass emits.
+///
+/// A pass of a few hundred photons is a grid of one sample per cell and a caustic made of holes: the
+/// floor is a thousandth of the count below, which is what a prototype's caustic needs.
+pub const MIN_PHOTON_COUNT: u32 = 1024;
+
+/// The most photons one photon-map pass emits.
+///
+/// The cap bounds the photon pass's work (Y26): a million paths through the scene is a fraction of
+/// a second on a device and a request past it is a mistake rather than a slower image.
+pub const MAX_PHOTON_COUNT: u32 = 1_048_576;
+
+/// The photon count a render starts with when the photon map is switched on.
+pub const DEFAULT_PHOTON_COUNT: u32 = 131_072;
+
+/// The fewest cells along the longest side of the photon grid.
+pub const MIN_PHOTON_RESOLUTION: u32 = 4;
+
+/// The most cells along the longest side of the photon grid.
+///
+/// The grid is one dense table of 16 bytes per cell over the frame bounds: 32 cells a side is at most
+/// 32 768 cells and 512 KB, which is what bounds the memory the photon map costs (`AGENTS.md` §4.4).
+pub const MAX_PHOTON_RESOLUTION: u32 = 32;
+
+/// The grid resolution a photon-map render starts with.
+pub const DEFAULT_PHOTON_RESOLUTION: u32 = 16;
+
 /// How many pixels beyond a cropped window the denoise filter reads.
 ///
 /// A crop rendered with the filter on traces this many pixels of margin around the requested
@@ -463,6 +490,26 @@ pub enum FinalError {
         seconds: f32,
         /// The longest budget the crate accepts.
         max: f32,
+    },
+    /// A photon count outside its range.
+    #[error("a photon map emits {min} to {max} photons, and {count} was asked for")]
+    PhotonCount {
+        /// The photon count the request carried.
+        count: u32,
+        /// The fewest photons the crate accepts.
+        min: u32,
+        /// The most photons the crate accepts.
+        max: u32,
+    },
+    /// A photon grid resolution outside its range.
+    #[error("a photon map grid is {min} to {max} cells along its longest side, and {resolution} was asked for")]
+    PhotonResolution {
+        /// The grid resolution the request carried.
+        resolution: u32,
+        /// The fewest cells the crate accepts along the longest side.
+        min: u32,
+        /// The most cells the crate accepts along the longest side.
+        max: u32,
     },
     /// A look number outside its bound or not a number.
     #[error("a look's {field} is between {min} and {max}, and {value} was asked for")]

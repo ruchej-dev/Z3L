@@ -205,6 +205,24 @@ struct Uniform {
     portal_half_height: array<vec4<f32>, 4>,
     // x: bit `i` is set when the compacted area light `i` has a portal.
     portal_mask: vec4<u32>,
+    // x: the word the decor entries start at, y: how many entries there are, z and w: unused (Y26).
+    decor_base: vec4<u32>,
+    // xyz: the photon grid's minimum corner and w: one cell's side, in millimetres (Y26).
+    photon_grid: vec4<f32>,
+    // x, y, z: the grid's cells on each axis; w: one when the photon map is active.
+    photon_cells: vec4<u32>,
+    // xyz: the fixed-point scale of each flux channel; w: the inverse cell area, 1/h².
+    photon_scale: vec4<f32>,
+    // xyz: the share of a photon draw each emitter class takes; w: the key plane's area.
+    photon_weights: vec4<f32>,
+    // xyz: the centre of the key light's emission plane.
+    photon_key_origin: vec4<f32>,
+    // xyz: the half-edge of that plane along its first axis.
+    photon_key_u: vec4<f32>,
+    // xyz: the half-edge of that plane along its second axis.
+    photon_key_v: vec4<f32>,
+    // x: how many photons the pass emits, the rest unused.
+    photon_control: vec4<u32>,
 };
 
 @group(0) @binding(0) var<uniform> camera: Uniform;
@@ -219,8 +237,11 @@ struct Uniform {
 // A storage buffer and not a sampled texture, for the reason the Sobol directions are: the shader
 // wraps and filters the coordinate itself, so the viewport and the tracer read one picture with the
 // same arithmetic instead of trusting two views of it to agree.
-@group(0) @binding(5) var<storage, read> decor_texels: array<u32>;
-@group(0) @binding(6) var<storage, read> decor_entries: array<Decor>;
+// The pictures and their entries packed into one buffer (Y26): the texels first and the entries
+// after, which frees a binding for the photon grid.
+@group(0) @binding(5) var<storage, read> decor_data: array<u32>;
+// The world-space photon grid: four words per cell — fixed-point flux in rgb and a count (Y26).
+@group(0) @binding(6) var<storage, read_write> photon_grid: array<atomic<u32>>;
 // The emitting faces and the alias table that samples one of them by emitted power (Y18): slot zero
 // is the count, and each slot after it is [face index, probability bits, the slot it aliases to,
 // share bits].
@@ -555,11 +576,19 @@ fn wrapped(value: i32, size: i32) -> u32 {
     return u32(select(remainder + size, remainder, remainder >= 0));
 }
 
+// One picture's entry, read back out of the packed table.
+fn decor_entry(index: u32) -> Decor {
+    let base = camera.decor_base.x + index * 4u;
+    var entry: Decor;
+    entry.info = vec4<u32>(decor_data[base], decor_data[base + 1u], decor_data[base + 2u], decor_data[base + 3u]);
+    return entry;
+}
+
 // One texel of the picture, as linear light.
 fn decor_texel(entry: Decor, x: u32, y: u32) -> vec3<f32> {
     let width = max(entry.info.y, 1u);
     let height = max(entry.info.z, 1u);
-    let packed = decor_texels[entry.info.x + (y % height) * width + (x % width)];
+    let packed = decor_data[entry.info.x + (y % height) * width + (x % width)];
     let red = f32(packed & 255u) / 255.0;
     let green = f32((packed >> 8u) & 255u) / 255.0;
     let blue = f32((packed >> 16u) & 255u) / 255.0;
@@ -568,10 +597,10 @@ fn decor_texel(entry: Decor, x: u32, y: u32) -> vec3<f32> {
 
 // The picture at `uv`, filtered bilinearly and repeated, which is the sampler the viewport binds.
 fn decor_sample(index: u32, uv: vec2<f32>) -> vec3<f32> {
-    if (index >= arrayLength(&decor_entries)) {
+    if (index >= camera.decor_base.y) {
         return vec3<f32>(1.0);
     }
-    let entry = decor_entries[index];
+    let entry = decor_entry(index);
     let width = max(entry.info.y, 1u);
     let height = max(entry.info.z, 1u);
     let across = uv.x * f32(width) - 0.5;
@@ -594,7 +623,7 @@ fn decor_sample(index: u32, uv: vec2<f32>) -> vec3<f32> {
 fn decor_texel_raw(entry: Decor, x: u32, y: u32) -> vec4<f32> {
     let width = max(entry.info.y, 1u);
     let height = max(entry.info.z, 1u);
-    let packed = decor_texels[entry.info.x + (y % height) * width + (x % width)];
+    let packed = decor_data[entry.info.x + (y % height) * width + (x % width)];
     let red = f32(packed & 255u) / 255.0;
     let green = f32((packed >> 8u) & 255u) / 255.0;
     let blue = f32((packed >> 16u) & 255u) / 255.0;
@@ -605,10 +634,10 @@ fn decor_texel_raw(entry: Decor, x: u32, y: u32) -> vec4<f32> {
 // The picture at `uv`, filtered bilinearly and repeated, as raw bytes in 0..=1; its alpha is the
 // roughness a generated emboss map carries (Y19).
 fn decor_sample_raw(index: u32, uv: vec2<f32>) -> vec4<f32> {
-    if (index >= arrayLength(&decor_entries)) {
+    if (index >= camera.decor_base.y) {
         return vec4<f32>(0.5, 0.5, 1.0, 0.5);
     }
-    let entry = decor_entries[index];
+    let entry = decor_entry(index);
     let width = max(entry.info.y, 1u);
     let height = max(entry.info.z, 1u);
     let across = uv.x * f32(width) - 0.5;
@@ -1770,7 +1799,7 @@ fn portal_light(
     let light_pdf = share * portal_density;
     let area_density = share * area_pdf(picked, hit, position);
     let bsdf_density = bsdf_pdf(material, wo, local, inside);
-    let mis = power_three(light_pdf, area_density, bsdf_density);
+    let mis = select(power_three(light_pdf, area_density, bsdf_density), 1.0, direct_only(material));
     return value * local.z * camera.area_radiance[picked].rgb * LIGHT_EXPOSURE * (mis / light_pdf);
 }
 
@@ -1955,7 +1984,7 @@ fn emitter_light(
     if (!(pdf > 0.0)) {
         return vec3<f32>(0.0);
     }
-    let mis = balance(pdf, bsdf_pdf(material, wo, local, inside));
+    let mis = select(balance(pdf, bsdf_pdf(material, wo, local, inside)), 1.0, direct_only(material));
     return value * local.z * emitted * (mis / pdf);
 }
 
@@ -2072,14 +2101,14 @@ fn area_light(
     let value = bsdf_eval(material, wo, local, inside);
     let pdf = share * density;
     if (!portal_has(picked)) {
-        let mis = balance(pdf, bsdf_pdf(material, wo, local, inside));
+        let mis = select(balance(pdf, bsdf_pdf(material, wo, local, inside)), 1.0, direct_only(material));
         return value * local.z * camera.area_radiance[picked].rgb * LIGHT_EXPOSURE * (mis / pdf);
     }
     // A light with a portal keeps this area sample and adds the portal sample beside it, both
     // sharing one path with the BSDF sample by the three-way power heuristic (Y24).
     let bsdf_density = bsdf_pdf(material, wo, local, inside);
     let portal_density = share * portal_pdf(picked, point, position);
-    let mis = power_three(pdf, portal_density, bsdf_density);
+    let mis = select(power_three(pdf, portal_density, bsdf_density), 1.0, direct_only(material));
     let area_part = value * local.z * camera.area_radiance[picked].rgb * LIGHT_EXPOSURE * (mis / pdf);
     return area_part + portal_part;
 }
@@ -2205,6 +2234,301 @@ fn write_guide(pixel: u32, guide_ray: Ray) {
     }
     pixels[pixel].albedo = vec4<f32>(camera.environment.xyz, FAR_AWAY);
     pixels[pixel].normal = vec4<f32>(-guide_ray.direction, 0.0);
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The photon map (Y26): one forward pass stores flux in a world grid, and the image path gathers it
+// at every diffuse surface. The estimates are fixed-point integer sums, so the atomic additions are
+// exact and the output is independent of thread order; the grid is a dense table over the frame's
+// bounds (at most 32³ cells, 512 KB).
+// ---------------------------------------------------------------------------------------------------
+
+// Whether a surface is the diffuse receiver the photon map gathers at: matte, non-metal, opaque.
+// It is the same predicate that classifies a first diffuse bounce in the path's own split.
+fn is_diffuse_surface(material: Material) -> bool {
+    return material.transmission <= 0.01 && material.metallic <= 0.01 && material.roughness >= 0.35;
+}
+
+// Whether the diffuse surface's direct light is estimated by the light strategies alone: with the
+// photon map on, the image path ends at that surface, so a multiple-importance weight that expected
+// the BSDF-sampling complement from a next bounce would leave that share of the direct light out.
+fn direct_only(material: Material) -> bool {
+    return camera.photon_cells.w != 0u && is_diffuse_surface(material);
+}
+
+// The Lambertian outgoing-radiance factor a unit of incoming irradiance gives: the diffuse term of
+// `bsdf_eval`, which is the receiver's own albedo over PI times its unoccluded diffuse shares.
+fn diffuse_radiance_factor(material: Material, cos_o: f32) -> vec3<f32> {
+    let metal = material.metallic;
+    let transmittance = coat_transmittance(material, cos_o);
+    let nonmetal = (1.0 - metal) * transmittance;
+    let spec_share = dielectric_specular(material);
+    let sheen = clamp(sheen_share(material), 0.0, 1.0);
+    return material.albedo * (nonmetal * (1.0 - spec_share) * (1.0 - sheen) / PI);
+}
+
+// One cell's index in the grid, or NO_LIGHT when the map is inactive. A position on the frame's
+// boundary is clamped to the edge cell: a hit has a few ULPs of float error around a plane, and a
+// surface sitting on the grid's minimum corner must not lose the half of its photons that fell a
+// hair below the corner.
+fn photon_cell_of(position: vec3<f32>) -> u32 {
+    if (camera.photon_cells.w == 0u) {
+        return NO_LIGHT;
+    }
+    let h = camera.photon_grid.w;
+    if (!(h > 0.0)) {
+        return NO_LIGHT;
+    }
+    let coord = (position - camera.photon_grid.xyz) / h;
+    if (coord.x != coord.x || coord.y != coord.y || coord.z != coord.z) {
+        return NO_LIGHT;
+    }
+    let dims = vec3<i32>(camera.photon_cells.xyz);
+    let c = vec3<i32>(clamp(floor(coord), vec3<f32>(0.0), vec3<f32>(dims - vec3<i32>(1))));
+    return u32((c.z * dims.y + c.y) * dims.x + c.x);
+}
+
+// Quantises `flux` into the grid's fixed-point channel units and adds it to the photon's cell.
+fn store_photon(position: vec3<f32>, flux: vec3<f32>) {
+    let cell = photon_cell_of(position);
+    if (cell == NO_LIGHT) {
+        return;
+    }
+    let safe = select(vec3<f32>(0.0), flux, flux >= vec3<f32>(0.0));
+    let scaled = min(safe * camera.photon_scale.xyz, vec3<f32>(1073741824.0));
+    let q = vec3<u32>(floor(scaled + vec3<f32>(0.5)));
+    let base = cell * 4u;
+    if (q.x > 0u) {
+        atomicAdd(&photon_grid[base], q.x);
+    }
+    if (q.y > 0u) {
+        atomicAdd(&photon_grid[base + 1u], q.y);
+    }
+    if (q.z > 0u) {
+        atomicAdd(&photon_grid[base + 2u], q.z);
+    }
+    atomicAdd(&photon_grid[base + 3u], 1u);
+}
+
+// The quadratic B-spline weight of one of the three cells around the sample on one axis.
+fn photon_weight(offset: i32, fraction: f32) -> f32 {
+    if (offset == -1) {
+        return 0.5 * (1.0 - fraction) * (1.0 - fraction);
+    }
+    if (offset == 0) {
+        return 0.5 + fraction * (1.0 - fraction);
+    }
+    return 0.5 * fraction * fraction;
+}
+
+// The irradiance at `position` estimated from the cells around it on the surface's tangent plane,
+// in the tracer's own units: a 3x3 B-spline kernel over the two tangent axes of the dominant face
+// axis, on the one cell layer that holds the surface. The tangent weights sum to one, so the flux
+// sum divided by the cell's area `h²` is irradiance without a factor lost along the normal.
+fn gather_photons(position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    if (camera.photon_cells.w == 0u) {
+        return vec3<f32>(0.0);
+    }
+    let h = camera.photon_grid.w;
+    if (!(h > 0.0)) {
+        return vec3<f32>(0.0);
+    }
+    let dims = vec3<i32>(camera.photon_cells.xyz);
+    let coord = (position - camera.photon_grid.xyz) / h;
+    let floor_coord = floor(coord);
+    let frac = coord - floor_coord;
+    let base = vec3<i32>(floor_coord);
+    let absn = abs(normal);
+    var sum = vec3<f32>(0.0);
+    var weight_sum = 0.0;
+    // The kernel is normalised over the cells inside the grid: a truncated B-spline near the frame's
+    // border still weights its valid cells to one, so an edge cell is not counted twice and a
+    // constant flux density stays constant up to the border.
+    if (absn.z >= absn.x && absn.z >= absn.y) {
+        let cz = clamp(base.z, 0, dims.z - 1);
+        for (var i = -1; i <= 1; i = i + 1) {
+            let cx = base.x + i;
+            if (cx >= 0 && cx < dims.x) {
+                let wi = photon_weight(i, frac.x);
+                for (var j = -1; j <= 1; j = j + 1) {
+                    let cy = base.y + j;
+                    if (cy >= 0 && cy < dims.y) {
+                        let w = wi * photon_weight(j, frac.y);
+                        weight_sum = weight_sum + w;
+                        sum = sum + w * photon_flux(u32((cz * dims.y + cy) * dims.x + cx) * 4u);
+                    }
+                }
+            }
+        }
+    } else if (absn.y >= absn.x) {
+        let cy = clamp(base.y, 0, dims.y - 1);
+        for (var i = -1; i <= 1; i = i + 1) {
+            let cx = base.x + i;
+            if (cx >= 0 && cx < dims.x) {
+                let wi = photon_weight(i, frac.x);
+                for (var j = -1; j <= 1; j = j + 1) {
+                    let cz = base.z + j;
+                    if (cz >= 0 && cz < dims.z) {
+                        let w = wi * photon_weight(j, frac.z);
+                        weight_sum = weight_sum + w;
+                        sum = sum + w * photon_flux(u32((cz * dims.y + cy) * dims.x + cx) * 4u);
+                    }
+                }
+            }
+        }
+    } else {
+        let cx = clamp(base.x, 0, dims.x - 1);
+        for (var i = -1; i <= 1; i = i + 1) {
+            let cy = base.y + i;
+            if (cy >= 0 && cy < dims.y) {
+                let wi = photon_weight(i, frac.y);
+                for (var j = -1; j <= 1; j = j + 1) {
+                    let cz = base.z + j;
+                    if (cz >= 0 && cz < dims.z) {
+                        let w = wi * photon_weight(j, frac.z);
+                        weight_sum = weight_sum + w;
+                        sum = sum + w * photon_flux(u32((cz * dims.y + cy) * dims.x + cx) * 4u);
+                    }
+                }
+            }
+        }
+    }
+    if (weight_sum > 0.0) {
+        sum = sum / weight_sum;
+    }
+    let scale = camera.photon_scale.xyz;
+    let density = vec3<f32>(
+        select(0.0, sum.x / max(scale.x, 1.0e-9), scale.x > 0.0),
+        select(0.0, sum.y / max(scale.y, 1.0e-9), scale.y > 0.0),
+        select(0.0, sum.z / max(scale.z, 1.0e-9), scale.z > 0.0),
+    );
+    // Fixed-point flux is per cell; dividing by the cell's cross-section `h²` is irradiance.
+    return density * camera.photon_scale.w;
+}
+
+// The fixed-point flux of one cell, as decoded fixed-point counts.
+fn photon_flux(cell: u32) -> vec3<f32> {
+    return vec3<f32>(
+        f32(atomicLoad(&photon_grid[cell])),
+        f32(atomicLoad(&photon_grid[cell + 1u])),
+        f32(atomicLoad(&photon_grid[cell + 2u])),
+    );
+}
+
+// The photon pass: one thread per photon, emitted from a point light, a rectangular light or the
+// key light, scattered through the frame's BSDFs and stored at every diffuse hit after the first
+// scattering event (the direct first hit is the image path's own NEE and is not stored).
+@compute @workgroup_size(64, 1, 1)
+fn photons(@builtin(global_invocation_id) id: vec3<u32>) {
+    let index = id.x;
+    if (index >= camera.photon_control.x || camera.photon_cells.w == 0u) {
+        return;
+    }
+    let seed = hash(index * 0x9e3779b9u ^ 0x5f356495u);
+    let class_u = sample_1d(0u, index, seed);
+    let total = max(f32(camera.photon_control.x), 1.0);
+    let p_point = camera.photon_weights.x;
+    let p_area = camera.photon_weights.y;
+    let p_key = camera.photon_weights.z;
+    var origin = vec3<f32>(0.0);
+    var direction = vec3<f32>(0.0);
+    var flux = vec3<f32>(0.0);
+    var valid = false;
+    if (class_u < p_key && p_key > 0.0) {
+        let u = sample_pair(1u, index, seed) * 2.0 - vec2<f32>(1.0);
+        origin = camera.photon_key_origin.xyz + camera.photon_key_u.xyz * u.x + camera.photon_key_v.xyz * u.y;
+        direction = -camera.key_direction.xyz;
+        flux = camera.key.xyz * (camera.photon_weights.w / (total * p_key));
+        valid = true;
+    } else if (class_u < p_key + p_area && p_area > 0.0) {
+        let on = sample_pair(1u, index, seed);
+        let picked = pick_area_light(sample_pair(3u, index, seed));
+        if (picked != NO_LIGHT && picked < min(camera.area_count.x, MAX_AREA_LIGHTS)) {
+            let share = area_share_of(picked);
+            if (share > 0.0) {
+                let point = area_point(picked, on);
+                let normal = area_normal(picked);
+                let frame = frame_of(normal);
+                let hemi = sample_cosine(sample_pair(2u, index, seed));
+                origin = point + normal * SURFACE_BIAS;
+                direction = to_world(frame, hemi);
+                let emitted = camera.area_radiance[picked].rgb * camera.area_radiance[picked].w * PI;
+                flux = emitted * LIGHT_EXPOSURE / (total * p_area * share);
+                valid = true;
+            }
+        }
+    } else if (p_point > 0.0) {
+        let picked = pick_point_light(sample_pair(3u, index, seed));
+        if (picked != NO_LIGHT && picked < camera.counts.w) {
+            let share = point_share(picked);
+            if (share > 0.0) {
+                origin = camera.point_position[picked].xyz;
+                let u = sample_pair(1u, index, seed);
+                let z = 1.0 - 2.0 * u.x;
+                let r = sqrt(max(0.0, 1.0 - z * z));
+                let phi = 2.0 * PI * u.y;
+                direction = vec3<f32>(r * cos(phi), r * sin(phi), z);
+                let power =
+                    camera.point_colour[picked].rgb * camera.point_colour[picked].a * LIGHT_EXPOSURE * 1.0e6;
+                flux = power / (total * p_point * share);
+                valid = true;
+            }
+        }
+    }
+    if (!valid) {
+        return;
+    }
+    var weight = vec3<f32>(1.0);
+    var ray = make_ray(origin, direction);
+    var extinction = vec3<f32>(0.0);
+    var inside = false;
+    let max_bounces = clamp(camera.frame.z, 1.0, f32(MAX_BOUNCE_LIMIT));
+    var bounce = 0u;
+    loop {
+        let hit = trace(ray, FAR_AWAY);
+        if (hit.t <= 0.0) {
+            break;
+        }
+        weight = weight * exp(-extinction * hit.t);
+        let face = faces[hit.face];
+        let position = ray.origin + ray.direction * hit.t;
+        let material = material_of(face, position);
+        let shading = shading_normal(face, position, hit.normal, material);
+        let frame = frame_of(shading);
+        let wo = to_local(frame, -ray.direction);
+        if (wo.z <= 0.0) {
+            break;
+        }
+        if (bounce > 0u && is_diffuse_surface(material)) {
+            store_photon(position, flux * weight);
+        }
+        let bounce_seed = hash(seed ^ hash(bounce * 2u + 13u));
+        let u = sample_pair(0u, index, bounce_seed);
+        let pick = sample_1d(2u, index, bounce_seed);
+        let scatter = sample_bsdf(material, wo, u, pick, inside);
+        if (!scatter.valid) {
+            break;
+        }
+        weight = weight * scatter.weight;
+        if (scatter.transmitted) {
+            inside = !inside;
+            extinction = select(vec3<f32>(0.0), material.absorption, inside);
+        }
+        let out = to_world(frame, scatter.direction);
+        ray = make_ray(position + out * SURFACE_BIAS, out);
+        bounce = bounce + 1u;
+        if (f32(bounce) >= max_bounces) {
+            break;
+        }
+        if (bounce > RR_DEPTH) {
+            let keep = clamp(max(weight.r, max(weight.g, weight.b)), 0.05, 1.0);
+            let roulette = sample_1d(3u, index, bounce_seed);
+            if (roulette >= keep) {
+                break;
+            }
+            weight = weight / keep;
+        }
+    }
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -2361,6 +2685,16 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         );
         radiance = radiance + direct;
         if (indirect_path) { indirect_sum = indirect_sum + direct; } else { direct_sum = direct_sum + direct; }
+        // The photon map carries the diffuse indirect light: direct NEE stays as it was, then the
+        // gather of the frozen photon grid replaces the diffuse continuation and ends the path, so
+        // glossy metal and glass still scatter and see the photon-mapped diffuse surfaces (Y26).
+        if (camera.photon_cells.w != 0u && is_diffuse_surface(material)) {
+            let gather = gather_photons(position, shading);
+            let term = throughput * diffuse_radiance_factor(material, wo.z) * gather;
+            radiance = radiance + term;
+            indirect_sum = indirect_sum + term;
+            break;
+        }
         let scatter = sample_bsdf(material, wo, u, pick, inside);
         if (!scatter.valid) {
             break;
