@@ -205,12 +205,6 @@ struct Uniform {
     portal_half_height: array<vec4<f32>, 4>,
     // x: bit `i` is set when the compacted area light `i` has a portal.
     portal_mask: vec4<u32>,
-    // The diffuse irradiance cache (Y25): `xyz` its minimum corner in millimetres and `w` its cell
-    // size; the dims are the cells per axis with `w` one when the cache is on; the base is the
-    // cache's first `vec4` in the emitters buffer with the fill pass's sample index in `y`.
-    cache_origin: vec4<f32>,
-    cache_dims: vec4<u32>,
-    cache_base: vec4<u32>,
 };
 
 @group(0) @binding(0) var<uniform> camera: Uniform;
@@ -229,9 +223,8 @@ struct Uniform {
 @group(0) @binding(6) var<storage, read> decor_entries: array<Decor>;
 // The emitting faces and the alias table that samples one of them by emitted power (Y18): slot zero
 // is the count, and each slot after it is [face index, probability bits, the slot it aliases to,
-// share bits]. The irradiance cache region follows the table after its last slot (Y25), which is
-// why the binding is read-write.
-@group(0) @binding(7) var<storage, read_write> emitters: array<vec4<u32>>;
+// share bits].
+@group(0) @binding(7) var<storage, read> emitters: array<vec4<u32>>;
 // One strip's pixels: their sums, their second moment and their guide, in one buffer.
 @group(1) @binding(0) var<storage, read_write> pixels: array<Pixel>;
 
@@ -295,9 +288,6 @@ struct Scatter {
     weight: vec3<f32>,
     pdf: f32,
     transmitted: bool,
-    // Whether this draw took the diffuse cosine lobe, which is the lobe the irradiance cache may
-    // replace with an interpolated cache point while glossy and specular picks stay raw (Y25).
-    diffuse: bool,
 };
 
 // The shading frame of one hit: the normal and two tangents, so a local direction becomes a world one.
@@ -1320,7 +1310,6 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
     scatter.weight = vec3<f32>(0.0);
     scatter.pdf = 0.0;
     scatter.transmitted = false;
-    scatter.diffuse = false;
     if (wo.z <= 0.0 || pick < 0.0 || pick >= 1.0) {
         return scatter;
     }
@@ -1400,7 +1389,6 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
         scatter.direction = wi;
         scatter.weight = material.albedo * (1.0 - metal);
         scatter.pdf = probabilities.diffuse * wi.z / PI;
-        scatter.diffuse = true;
         return scatter;
     }
     if (pick < probabilities.diffuse + probabilities.completion) {
@@ -2219,120 +2207,73 @@ fn write_guide(pixel: u32, guide_ray: Ray) {
     pixels[pixel].normal = vec4<f32>(-guide_ray.direction, 0.0);
 }
 
-// The cache entry of one cell in the emitters buffer (Y25): three `vec4`s at `cell * 3` after the
-// emitters table. The first is the sum of incoming radiance `E / pi` and its sample count, the second
-// is the point and its radius, and the third is the unit normal with its valid flag in `w`.
-fn cache_entry_word(cell: u32) -> u32 {
-    return camera.cache_base.x + cell * 3u;
-}
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let width = u32(camera.view.z);
+    if (id.x >= width || id.y >= camera.strip.y) {
+        return;
+    }
+    let pixel = id.y * width + id.x;
+    if (pixel >= arrayLength(&pixels)) {
+        return;
+    }
+    // A converged pixel costs nothing from here on: the sample it would take cannot move its mean
+    // further than the image tolerates, and the count it stops at is the divisor the host averages by.
+    if (retires(pixel)) {
+        return;
+    }
+    let sample = camera.counts.z;
+    // The sampler's seed is the pixel's place in the full frame, not in the cropped window, so a
+    // cropped render takes the same samples as the full render at the same pixels.
+    let full_col = u32(clamp(
+        floor(camera.window.x + (f32(id.x) + 0.5) / camera.view.z * camera.window.z),
+        0.0,
+        camera.frame.x - 1.0,
+    ));
+    let full_row = u32(clamp(
+        floor(camera.window.y + (f32(camera.strip.x + id.y) + 0.5) / camera.view.w * camera.window.w),
+        0.0,
+        camera.frame.y - 1.0,
+    ));
+    let full_pixel = full_row * u32(camera.frame.x) + full_col;
+    // The scramble is per pixel and constant across its samples: changing it with `sample` would
+    // move every point independently and destroy the Sobol net's stratification (`sampler.rs`).
+    let pixel_seed = hash(full_pixel * 0x9e3779b9u);
+    let jitter = sample_pair(0u, sample, pixel_seed) - vec2<f32>(0.5);
+    // The lens of one sample is the sampler's second pair, which is the eye's own: the pixel's jitter
+    // and the point on the lens are the two draws a person notices first, so they keep the
+    // sequence's stratification (Y5).
+    let lens_sample = sample_pair(1u, sample, pixel_seed);
+    // The row is the image's own row, not the strip's: the camera ray must not know about strips.
+    let row = f32(camera.strip.x + id.y);
+    let centre = vec2<f32>(f32(id.x), row) + vec2<f32>(0.5);
+    // The guide is what the filter knows about this pixel, so it is the pixel's own centre ray and
+    // not the jittered sample: a guide taken through a random sub-pixel offset is noise of its own,
+    // and a board's grain is exactly what it has to stop the filter at (Y4, Y9).
+    if (sample == 0u) {
+        write_guide(pixel, camera_ray(centre, vec2<f32>(0.5, 0.5)));
+    }
+    var ray = camera_ray(centre + jitter, lens_sample);
+    // The path's own settings: a frame of before is twenty-four bounces and the tracer's high
+    // ceiling; an explicit bounce count or firefly clamp changes only these two numbers.
+    let max_bounces = clamp(camera.frame.z, 1.0, f32(MAX_BOUNCE_LIMIT));
+    let sample_ceiling = clamp(camera.frame.w, 1.0e-6, MAX_SAMPLE_RADIANCE);
 
-// Looks up the 2x2x2 neighbouring cache cells around a surface point and interpolates the entries
-// whose normal agrees and whose radius reaches it. Returns rgb and the total weight, or zero when
-// no entry matched; a zero weight is the caller's miss and the raw path continues.
-fn cache_lookup(point: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
-    if (camera.cache_dims.w == 0u) {
-        return vec4<f32>(0.0);
-    }
-    let cell_size = camera.cache_origin.w;
-    if (!(cell_size > 0.0)) {
-        return vec4<f32>(0.0);
-    }
-    let dims = vec3<u32>(camera.cache_dims.x, camera.cache_dims.y, camera.cache_dims.z);
-    let grid = (point - camera.cache_origin.xyz) / cell_size;
-    let lattice = grid - vec3<f32>(0.5);
-    let base = floor(lattice);
-    let frac = lattice - base;
-    var sum = vec3<f32>(0.0);
-    var total = 0.0;
-    for (var dz = 0u; dz < 2u; dz = dz + 1u) {
-        let wz = select(1.0 - frac.z, frac.z, dz == 1u);
-        for (var dy = 0u; dy < 2u; dy = dy + 1u) {
-            let wy = select(1.0 - frac.y, frac.y, dy == 1u);
-            for (var dx = 0u; dx < 2u; dx = dx + 1u) {
-                let wx = select(1.0 - frac.x, frac.x, dx == 1u);
-                let trilinear = wx * wy * wz;
-                if (!(trilinear > 0.0)) {
-                    continue;
-                }
-                let coord = base + vec3<f32>(f32(dx), f32(dy), f32(dz));
-                if (coord.x < 0.0 || coord.y < 0.0 || coord.z < 0.0) {
-                    continue;
-                }
-                let ix = u32(coord.x);
-                let iy = u32(coord.y);
-                let iz = u32(coord.z);
-                if (ix >= dims.x || iy >= dims.y || iz >= dims.z) {
-                    continue;
-                }
-                let cell = ix + iy * dims.x + iz * dims.x * dims.y;
-                let at = cache_entry_word(cell);
-                let normal_entry = bitcast<vec4<f32>>(emitters[at + 2u]);
-                if (normal_entry.w < 0.5) {
-                    continue;
-                }
-                let cosine = max(dot(normal, normal_entry.xyz), 0.0);
-                if (!(cosine > 0.0)) {
-                    continue;
-                }
-                let position_entry = bitcast<vec4<f32>>(emitters[at + 1u]);
-                let radius = position_entry.w;
-                if (!(radius > 0.0)) {
-                    continue;
-                }
-                let distance = length(position_entry.xyz - point);
-                if (distance >= radius) {
-                    continue;
-                }
-                let accumulated = bitcast<vec4<f32>>(emitters[at]);
-                if (!(accumulated.w > 0.0)) {
-                    continue;
-                }
-                let weight = trilinear * cosine * cosine;
-                sum = sum + (accumulated.xyz / accumulated.w) * weight;
-                total = total + weight;
-            }
-        }
-    }
-    if (!(total > 0.0)) {
-        return vec4<f32>(0.0);
-    }
-    return vec4<f32>(sum / total, total);
-}
-
-// One traced path's radiance and its direct/indirect split (Y21). Extracted from `main` so the
-// irradiance cache's fill pass traces the identical estimator from a cache point (Y25).
-struct PathResult {
-    radiance: vec3<f32>,
-    direct: vec3<f32>,
-    indirect: vec3<f32>,
-};
-
-fn trace_path(
-    start_ray: Ray,
-    seed: u32,
-    sample: u32,
-    max_bounces: f32,
-    sample_ceiling: f32,
-    start_bounce: u32,
-    start_previous_pdf: f32,
-    allow_cache: bool,
-) -> PathResult {
-    var ray = start_ray;
     var throughput = vec3<f32>(1.0);
     var radiance = vec3<f32>(0.0);
     // The same samples split into direct light and diffuse indirect light (Y21). `radiance` stays
     // the single sum it always was, so a render with no time budget is the picture of before.
     var direct_sum = vec3<f32>(0.0);
     var indirect_sum = vec3<f32>(0.0);
-    var indirect_path = start_bounce > 0u;
+    var indirect_path = false;
     // The medium the ray travels in, as its extinction per millimetre: air outside a pane, the
     // material's own tint inside it.
     var extinction = vec3<f32>(0.0);
     var inside = false;
-    var bounce = start_bounce;
+    var bounce = 0u;
     // The density of the surface sample that produced the current ray, which is what a rectangle the
     // ray walks into is weighted against: the path could have been found by a light sample too (L2).
-    var previous_pdf = start_previous_pdf;
+    var previous_pdf = 0.0;
     loop {
         let hit = trace(ray, FAR_AWAY);
         let face_of_light = trace_area(ray, select(FAR_AWAY, hit.t, hit.t > 0.0));
@@ -2388,7 +2329,7 @@ fn trace_path(
         if (wo.z <= 0.0) {
             break;
         }
-        let bounce_seed = hash(seed ^ hash(bounce * 2u + 1u));
+        let bounce_seed = hash(pixel_seed ^ hash(bounce * 2u + 1u));
         let u = sample_pair(0u, sample, bounce_seed);
         let pick = sample_1d(2u, sample, bounce_seed);
         // The rectangle's two draws: which window, and where on its face. They are their own pair of
@@ -2429,18 +2370,6 @@ fn trace_path(
             // reflection in the direct part, where the filter treats it like any other edge.
             indirect_path = material.transmission <= 0.01 && material.metallic <= 0.01 && material.roughness >= 0.35;
         }
-        // A cache-on run replaces a diffuse first bounce with the interpolated irradiance of its
-        // world-space cache point when one matches; a miss, a glossy or specular pick and a
-        // cache-off run all continue the raw path exactly as before (Y25).
-        if (allow_cache && bounce == 0u && scatter.diffuse && indirect_path && camera.cache_dims.w != 0u) {
-            let cached = cache_lookup(position, shading);
-            if (cached.w > 0.0) {
-                let term = throughput * scatter.weight * cached.xyz;
-                radiance = radiance + term;
-                indirect_sum = indirect_sum + term;
-                break;
-            }
-        }
         previous_pdf = scatter.pdf;
         throughput = throughput * scatter.weight;
         if (scatter.transmitted) {
@@ -2464,115 +2393,13 @@ fn trace_path(
             throughput = throughput / keep;
         }
     }
-    return PathResult(
-        clamp(radiance, vec3<f32>(0.0), vec3<f32>(sample_ceiling)),
-        clamp(direct_sum, vec3<f32>(0.0), vec3<f32>(sample_ceiling)),
-        clamp(indirect_sum, vec3<f32>(0.0), vec3<f32>(sample_ceiling)),
-    );
-}
-
-// Fills one cache cell: samples the cosine hemisphere about the cell's stored normal and traces one
-// path, adding its incoming radiance into the cell's sum. Each invocation owns one cell, so no
-// atomics are needed and sequential sample dispatches accumulate without contention (Y25).
-@compute @workgroup_size(64, 1, 1)
-fn fill(@builtin(global_invocation_id) id: vec3<u32>) {
-    if (camera.cache_dims.w == 0u) {
-        return;
-    }
-    let dims = vec3<u32>(camera.cache_dims.x, camera.cache_dims.y, camera.cache_dims.z);
-    let cells = dims.x * dims.y * dims.z;
-    let cell = id.x;
-    if (cell >= cells) {
-        return;
-    }
-    let at = cache_entry_word(cell);
-    let normal_entry = bitcast<vec4<f32>>(emitters[at + 2u]);
-    if (normal_entry.w < 0.5) {
-        return;
-    }
-    let position_entry = bitcast<vec4<f32>>(emitters[at + 1u]);
-    let normal = safe_normalize(normal_entry.xyz);
-    let frame = frame_of(normal);
-    let seed = hash(cell * 0x9e3779b9u + 1u);
-    let max_bounces = clamp(camera.frame.z, 1.0, f32(MAX_BOUNCE_LIMIT));
-    let sample_ceiling = clamp(camera.frame.w, 1.0e-6, MAX_SAMPLE_RADIANCE);
-    let origin = position_entry.xyz + normal * SURFACE_BIAS;
-    let count = max(camera.cache_base.z, 1u);
-    var sum = vec3<f32>(0.0);
-    for (var i = 0u; i < count; i = i + 1u) {
-        let sample = camera.cache_base.y + i;
-        let local = sample_cosine(sample_pair(0u, sample, seed));
-        let direction = to_world(frame, local);
-        let ray = make_ray(origin, direction);
-        let previous_pdf = local.z / PI;
-        let path = trace_path(ray, seed, sample, max_bounces, sample_ceiling, 1u, previous_pdf, false);
-        sum = sum + path.radiance;
-    }
-    let accumulated = bitcast<vec4<f32>>(emitters[at]);
-    let next = vec4<f32>(accumulated.xyz + sum, accumulated.w + f32(count));
-    emitters[at] = bitcast<vec4<u32>>(next);
-}
-
-@compute @workgroup_size(8, 8, 1)
-fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-    let width = u32(camera.view.z);
-    if (id.x >= width || id.y >= camera.strip.y) {
-        return;
-    }
-    let pixel = id.y * width + id.x;
-    if (pixel >= arrayLength(&pixels)) {
-        return;
-    }
-    // A converged pixel costs nothing from here on: the sample it would take cannot move its mean
-    // further than the image tolerates, and the count it stops at is the divisor the host averages by.
-    if (retires(pixel)) {
-        return;
-    }
-    let sample = camera.counts.z;
-    // The sampler's seed is the pixel's place in the full frame, not in the cropped window, so a
-    // cropped render takes the same samples as the full render at the same pixels.
-    let full_col = u32(clamp(
-        floor(camera.window.x + (f32(id.x) + 0.5) / camera.view.z * camera.window.z),
-        0.0,
-        camera.frame.x - 1.0,
-    ));
-    let full_row = u32(clamp(
-        floor(camera.window.y + (f32(camera.strip.x + id.y) + 0.5) / camera.view.w * camera.window.w),
-        0.0,
-        camera.frame.y - 1.0,
-    ));
-    let full_pixel = full_row * u32(camera.frame.x) + full_col;
-    // The scramble is per pixel and constant across its samples: changing it with `sample` would
-    // move every point independently and destroy the Sobol net's stratification (`sampler.rs`).
-    let pixel_seed = hash(full_pixel * 0x9e3779b9u);
-    let jitter = sample_pair(0u, sample, pixel_seed) - vec2<f32>(0.5);
-    // The lens of one sample is the sampler's second pair, which is the eye's own: the pixel's jitter
-    // and the point on the lens are the two draws a person notices first, so they keep the
-    // sequence's stratification (Y5).
-    let lens_sample = sample_pair(1u, sample, pixel_seed);
-    // The row is the image's own row, not the strip's: the camera ray must not know about strips.
-    let row = f32(camera.strip.x + id.y);
-    let centre = vec2<f32>(f32(id.x), row) + vec2<f32>(0.5);
-    // The guide is what the filter knows about this pixel, so it is the pixel's own centre ray and
-    // not the jittered sample: a guide taken through a random sub-pixel offset is noise of its own,
-    // and a board's grain is exactly what it has to stop the filter at (Y4, Y9).
-    if (sample == 0u) {
-        write_guide(pixel, camera_ray(centre, vec2<f32>(0.5, 0.5)));
-    }
-    var ray = camera_ray(centre + jitter, lens_sample);
-    // The path's own settings: a frame of before is twenty-four bounces and the tracer's high
-    // ceiling; an explicit bounce count or firefly clamp changes only these two numbers.
-    let max_bounces = clamp(camera.frame.z, 1.0, f32(MAX_BOUNCE_LIMIT));
-    let sample_ceiling = clamp(camera.frame.w, 1.0e-6, MAX_SAMPLE_RADIANCE);
-
-    let path = trace_path(ray, pixel_seed, sample, max_bounces, sample_ceiling, 0u, 0.0, true);
     // One clamp, documented rather than felt: a pane can concentrate a light into a number an `f32`
     // accumulator has no room for. Its bias is measured against an unclamped reference in the note.
-    let radiance = path.radiance;
+    radiance = clamp(radiance, vec3<f32>(0.0), vec3<f32>(sample_ceiling));
     pixels[pixel].sum = pixels[pixel].sum + vec4<f32>(radiance, 1.0);
     pixels[pixel].squares = pixels[pixel].squares + vec4<f32>(radiance * radiance, 0.0);
-    let direct_radiance = path.direct;
-    let indirect_radiance = path.indirect;
+    let direct_radiance = clamp(direct_sum, vec3<f32>(0.0), vec3<f32>(sample_ceiling));
+    let indirect_radiance = clamp(indirect_sum, vec3<f32>(0.0), vec3<f32>(sample_ceiling));
     pixels[pixel].direct = pixels[pixel].direct + vec4<f32>(direct_radiance, 1.0);
     pixels[pixel].direct_squares = pixels[pixel].direct_squares + vec4<f32>(direct_radiance * direct_radiance, 0.0);
     pixels[pixel].indirect = pixels[pixel].indirect + vec4<f32>(indirect_radiance, 1.0);

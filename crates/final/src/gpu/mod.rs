@@ -148,7 +148,6 @@ struct Accumulators {
 /// The tracer's state on the device: its two pipelines and the frame it last uploaded.
 pub struct Tracer {
     pipeline: wgpu::ComputePipeline,
-    fill: wgpu::ComputePipeline,
     reduce: wgpu::ComputePipeline,
     scene_layout: wgpu::BindGroupLayout,
     image_layout: wgpu::BindGroupLayout,
@@ -172,10 +171,6 @@ struct Uploaded {
     _decor_texels: wgpu::Buffer,
     _decor_entries: wgpu::Buffer,
     _emitters: wgpu::Buffer,
-    /// The CPU tree the irradiance cache points are cast through (Y25).
-    tree: Bvh,
-    /// The first `vec4` of the cache region appended to the emitters buffer.
-    cache_base: u32,
 }
 
 impl Tracer {
@@ -246,12 +241,11 @@ impl Tracer {
                     ty: storage(true),
                     count: None,
                 },
-                // The emitting faces and the alias table that samples one of them by power (Y18),
-                // with the irradiance cache region appended after it (Y25).
+                // The emitting faces and the alias table that samples one of them by power (Y18).
                 wgpu::BindGroupLayoutEntry {
                     binding: 7,
                     visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: storage(false),
+                    ty: storage(true),
                     count: None,
                 },
             ],
@@ -316,16 +310,6 @@ impl Tracer {
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(FinalError::Device { reason: format!("the integrator does not compile: {error}") });
         }
-        // The fill pass runs the same module: it traces one cosine-sampled path from a cache point
-        // and adds it into that point's entry (Y25).
-        let fill = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("Z3L final render cache fill pipeline"),
-            layout: Some(&pipeline_layout),
-            module: &shader,
-            entry_point: Some("fill"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            cache: None,
-        });
         // The checkpoint's pass is its own module: one entry point that averages a band down to the
         // picture the shell shows, and no scene at all.
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -351,7 +335,6 @@ impl Tracer {
         }
         Ok(Self {
             pipeline,
-            fill,
             reduce,
             scene_layout,
             image_layout,
@@ -387,19 +370,9 @@ impl Tracer {
         let emitters = layout::emitters(&tree)?;
         let faces = layout::faces(&tree, &emitters.slots)?;
         let nodes = layout::nodes(&tree)?;
-        // The cache region is reserved after the emitters table so binding 7 carries both without a
-        // second storage buffer (Y25).
-        let Ok(cache_base) = u32::try_from(emitters.table.len()) else {
-            return Err(FinalError::Device { reason: "the emitter table is past the device's indexing".to_owned() });
-        };
-        let mut emitters_words = emitters.table.clone();
-        let reserve = layout::MAX_CACHE_CELLS
-            .checked_mul(layout::CACHE_ENTRY_WORDS)
-            .ok_or_else(|| FinalError::Device { reason: "the irradiance cache reserve overflows".to_owned() })?;
-        emitters_words.resize(emitters_words.len().saturating_add(reserve), [0; 4]);
         let face_buffer = storage_buffer(device, "Z3L final render faces", &faces);
         let node_buffer = storage_buffer(device, "Z3L final render nodes", &nodes);
-        let emitter_buffer = storage_buffer(device, "Z3L final render emitters", &emitters_words);
+        let emitter_buffer = storage_buffer(device, "Z3L final render emitters", &emitters.table);
         // The two tables the shader transcribes rather than retypes: the sampler's direction numbers
         // and the conductors' measured energy completion.
         let sobol = layout::sobol_directions();
@@ -429,8 +402,6 @@ impl Tracer {
             _decor_texels: decor_texels,
             _decor_entries: decor_entries,
             _emitters: emitter_buffer,
-            tree,
-            cache_base,
         });
         self.builds = self.builds.saturating_add(1);
         Ok(true)
@@ -463,20 +434,7 @@ impl Tracer {
             return Err(FinalError::ImageSize { width: request.width(), height: request.height() });
         };
         let accumulators = self.accumulate(device, uploaded, request)?;
-        let mut cache = layout::CacheGrid::default();
-        if watch.irradiance_cache {
-            let mut table = layout::cache_table(&uploaded.tree, camera, request, watch.cache_resolution);
-            table.grid.base = uploaded.cache_base;
-            cache = table.grid;
-            if cache.is_on() && !table.words.is_empty() {
-                queue.write_buffer(
-                    &uploaded._emitters,
-                    u64::from(uploaded.cache_base) * 16,
-                    bytemuck::cast_slice(&table.words),
-                );
-            }
-        }
-        self.trace(device, queue, uploaded, &accumulators, camera, lighting, request, watch, cache)?;
+        self.trace(device, queue, uploaded, &accumulators, camera, lighting, request, watch)?;
         let split = watch.budget.is_some();
         let neural_pass = if watch.neural { Some(crate::neural::NeuralPass::new(device)?) } else { None };
         let mut sums = vec![[0.0f32; 4]; capacity];
@@ -699,12 +657,10 @@ impl Tracer {
         lighting: &Lighting,
         request: Request,
         watch: Watch<'_>,
-        cache: layout::CacheGrid,
     ) -> Result<(), FinalError> {
         let counts = (uploaded.face_count, uploaded.node_count);
         let mut checkpoints = Checkpoints::new(request.samples());
         let started = Instant::now();
-        let cells = cache.dims[0].saturating_mul(cache.dims[1]).saturating_mul(cache.dims[2]);
         for sample in 0..request.samples() {
             if watch.progress.cancelled() {
                 return Err(watch.progress.refusal());
@@ -720,25 +676,12 @@ impl Tracer {
                     counts,
                     (band.first_row, band.rows),
                     sample,
-                    layout::Quality { bounces: watch.bounces, sample_clamp: watch.sample_clamp, cache },
+                    layout::Quality { bounces: watch.bounces, sample_clamp: watch.sample_clamp },
                 )?;
                 queue.write_buffer(&band.uniform, 0, bytemuck::bytes_of(&uniform));
             }
             let mut encoder = device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Z3L final render sample") });
-            if sample == 0
-                && cache.is_on()
-                && let Some(first) = accumulators.bands.first()
-            {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("Z3L final render cache fill"),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(&self.fill);
-                pass.set_bind_group(0, &first.frame, &[]);
-                pass.set_bind_group(1, &first.tracing, &[]);
-                pass.dispatch_workgroups(cells.div_ceil(64).max(1), 1, 1);
-            }
             {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("Z3L final render sample"),
@@ -873,10 +816,6 @@ pub struct Watch<'a> {
     pub bounces: u32,
     /// The radiance ceiling of one sample, in linear units (`crate::MAX_SAMPLE_CLAMP` is off).
     pub sample_clamp: f32,
-    /// Whether diffuse indirect light uses the world-space irradiance cache (Y25).
-    pub irradiance_cache: bool,
-    /// The cache resolution in cells along the scene's longest side (Y25).
-    pub cache_resolution: u32,
 }
 
 impl<'a> Watch<'a> {
@@ -890,8 +829,6 @@ impl<'a> Watch<'a> {
             budget: None,
             bounces: crate::DEFAULT_BOUNCES,
             sample_clamp: crate::MAX_SAMPLE_CLAMP,
-            irradiance_cache: false,
-            cache_resolution: crate::DEFAULT_CACHE_RESOLUTION,
         }
     }
 }
@@ -1076,7 +1013,7 @@ fn storage_buffer<T: bytemuck::Pod>(device: &wgpu::Device, label: &str, values: 
     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some(label),
         contents: &contents,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        usage: wgpu::BufferUsages::STORAGE,
     })
 }
 

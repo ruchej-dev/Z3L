@@ -445,8 +445,6 @@ impl RenderPlace {
             min_bounces: r#final::MIN_BOUNCES,
             max_bounces: r#final::MAX_BOUNCES,
             max_clamp: r#final::MAX_SAMPLE_CLAMP,
-            min_cache_resolution: r#final::MIN_CACHE_RESOLUTION,
-            max_cache_resolution: r#final::MAX_CACHE_RESOLUTION,
         }
     }
 
@@ -505,10 +503,6 @@ impl RenderPlace {
             .and_then(|settings| {
                 settings.with_time_budget(self.settings.budget_seconds as f32).map_err(|error| error.to_string())
             })
-            .and_then(|settings| {
-                settings.with_cache_resolution(self.settings.cache_resolution).map_err(|error| error.to_string())
-            })
-            .map(|settings| settings.with_irradiance_cache(self.settings.irradiance_cache))
     }
 
     /// The settings a camera draft preview runs with: the page's exposure, studio and wavelet
@@ -1495,22 +1489,6 @@ mod tests {
     }
 
     #[test]
-    fn the_irradiance_cache_is_off_by_default_and_a_final_render_setting_only() {
-        let mut place = RenderPlace::new();
-        let request = r#final::Request::new(48, 32, 8).expect("a request");
-        let draft = place.render_settings(request).expect("a setting");
-        assert!(!draft.irradiance_cache(), "the irradiance cache opens off");
-        assert_eq!(draft.cache_resolution(), r#final::DEFAULT_CACHE_RESOLUTION);
-        place.settings.irradiance_cache = true;
-        place.settings.cache_resolution = 24;
-        let full = place.render_settings(request).expect("a setting");
-        assert!(full.irradiance_cache(), "the switch reaches the final render");
-        assert_eq!(full.cache_resolution(), 24, "and so does the resolution");
-        let draft = place.draft_settings(request).expect("a draft setting");
-        assert!(!draft.irradiance_cache(), "a camera draft never pays for the cache");
-    }
-
-    #[test]
     fn the_learned_denoise_switch_is_off_by_default_and_reaches_the_render_settings() {
         // Y20: the learned pass is an option of the next run, off unless the page ticked it.
         let mut place = RenderPlace::new();
@@ -1665,9 +1643,6 @@ mod tests {
         assert_eq!(page::MAX_VIGNETTE_PERCENT, r#final::look::MAX_VIGNETTE_PERCENT);
         assert_eq!(page::MAX_ABERRATION_PERCENT, r#final::look::MAX_ABERRATION_PERCENT);
         assert_eq!(page::MAX_TIME_BUDGET_SECONDS as f32, r#final::MAX_TIME_BUDGET_SECONDS);
-        assert_eq!(page::MIN_CACHE_RESOLUTION, r#final::MIN_CACHE_RESOLUTION);
-        assert_eq!(page::MAX_CACHE_RESOLUTION, r#final::MAX_CACHE_RESOLUTION);
-        assert_eq!(page::DEFAULT_CACHE_RESOLUTION, r#final::DEFAULT_CACHE_RESOLUTION);
     }
 
     #[test]

@@ -313,13 +313,6 @@ pub(crate) struct Uniform {
     pub(crate) portal_half_height: [[f32; 4]; MAX_AREAS],
     /// `x` bit `i` is set when the compacted area light `i` has a portal; `y`, `z`, `w` unused.
     pub(crate) portal_mask: [u32; 4],
-    /// `xyz` the cache grid's minimum corner, `w` its cell size in millimetres (Y25). A grid that
-    /// is off carries all zeros.
-    pub(crate) cache_origin: [f32; 4],
-    /// `x`, `y`, `z` the cache grid's cell counts per axis and `w` one when the cache is on.
-    pub(crate) cache_dims: [u32; 4],
-    /// `x` the cache's first `vec4` in the emitters buffer, `y` the fill pass's sample index.
-    pub(crate) cache_base: [u32; 4],
 }
 
 /// What one checkpoint's average pass is told: the band it reads and the picture it fills.
@@ -407,152 +400,6 @@ pub(crate) fn emitters(bvh: &Bvh) -> Result<Emitters, FinalError> {
         table.push([*face_index, probability.clamp(0.0, 1.0).to_bits(), instead.saturating_add(1), share.to_bits()]);
     }
     Ok(Emitters { table, slots })
-}
-
-/// The most cells a diffuse irradiance cache may hold, at [`crate::MAX_CACHE_RESOLUTION`] per side.
-pub(crate) const MAX_CACHE_CELLS: usize = (crate::MAX_CACHE_RESOLUTION as usize).pow(3);
-
-/// How many `vec4`s one cache entry takes in the emitters buffer: its sum, position and normal.
-pub(crate) const CACHE_ENTRY_WORDS: usize = 3;
-
-/// How many path samples the fill pass takes at each cache point before the image loop reads it.
-///
-/// One thread per cell loops over this many cosine-sampled paths in one dispatch; a garden of a
-/// few hundred visible cells costs tens of thousands of paths beside the image's millions, and the
-/// frozen average is what keeps a low-sample diffuse picture clean without per-pixel noise.
-pub(crate) const CACHE_FILL_SAMPLES: u32 = 512;
-
-/// A world-space irradiance cache grid as the uniform carries it (Y25).
-///
-/// `dims` is zero on every axis when the cache is off, which is what the shader checks. `base` is
-/// the first `vec4` of the cache region in the emitters buffer.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct CacheGrid {
-    /// `xyz` the minimum corner in millimetres.
-    pub(crate) origin: [f32; 3],
-    /// The side of one cell in millimetres.
-    pub(crate) cell: f32,
-    /// The cells per axis.
-    pub(crate) dims: [u32; 3],
-    /// The first `vec4` of the cache in the emitters buffer.
-    pub(crate) base: u32,
-}
-
-impl CacheGrid {
-    /// Whether the grid carries any cells.
-    pub(crate) fn is_on(&self) -> bool {
-        self.dims.iter().all(|count| *count > 0) && self.cell > 0.0 && self.cell.is_finite()
-    }
-}
-
-/// One frame's populated cache cells as the shader reads them (Y25).
-pub(crate) struct CacheTable {
-    /// The grid the shader indexes with.
-    pub(crate) grid: CacheGrid,
-    /// Three `vec4`s per cell: sum and count, position and radius, normal and valid flag.
-    pub(crate) words: Vec<[u32; 4]>,
-}
-
-/// Builds the visible surface cache points for `bvh`, `camera` and `request` (Y25).
-///
-/// A coarse sweep of primary rays over the requested window finds the visible faces; each diffuse
-/// surface hit claims the voxel it lands in, keeping the point closest to that voxel's centre.
-/// Cells no visible diffuse surface touches stay empty, and a grid that cannot be built (empty
-/// frame, no finite bounds) is an off grid with no cells.
-pub(crate) fn cache_table(bvh: &Bvh, camera: Camera, request: Request, resolution: u32) -> CacheTable {
-    let empty = || CacheTable { grid: CacheGrid::default(), words: Vec::new() };
-    if !(crate::MIN_CACHE_RESOLUTION..=crate::MAX_CACHE_RESOLUTION).contains(&resolution) {
-        return empty();
-    }
-    let Some(root) = bvh.nodes().first() else { return empty() };
-    let bounds = root.bounds();
-    let (low, high) = (bounds.min(), bounds.max());
-    let extent = high - low;
-    let longest = extent.x.max(extent.y).max(extent.z);
-    if !longest.is_finite() || longest <= 0.0 {
-        return empty();
-    }
-    let cell = (longest / f64::from(resolution)) as f32;
-    if !cell.is_finite() || cell <= 0.0 {
-        return empty();
-    }
-    let origin = [low.x as f32, low.y as f32, low.z as f32];
-    let axis = |span: f64| -> u32 {
-        let count = (span as f32 / cell).ceil().max(1.0).min(crate::MAX_CACHE_RESOLUTION as f32);
-        count as u32
-    };
-    let dims = [axis(extent.x), axis(extent.y), axis(extent.z)];
-    let Ok(cells) = usize::try_from(u64::from(dims[0]) * u64::from(dims[1]) * u64::from(dims[2])) else {
-        return empty();
-    };
-    if cells == 0 || cells > MAX_CACHE_CELLS {
-        return empty();
-    }
-    let mut points: Vec<Option<(DVec3, DVec3)>> = vec![None; cells];
-    let window = request.window();
-    let columns = 64u32;
-    let rows = ((64.0 * f64::from(window.height) / f64::from(window.width)).round() as u32).clamp(1, 96);
-    let (frame_width, frame_height) = (request.frame_width(), request.frame_height());
-    for row in 0..rows {
-        for column in 0..columns {
-            let x = f64::from(window.x) + (f64::from(column) + 0.5) / f64::from(columns) * f64::from(window.width);
-            let y = f64::from(window.y) + (f64::from(row) + 0.5) / f64::from(rows) * f64::from(window.height);
-            let px = (x.floor().max(0.0) as u32).min(frame_width.saturating_sub(1));
-            let py = (y.floor().max(0.0) as u32).min(frame_height.saturating_sub(1));
-            let Some(ray) = crate::view::camera_ray(camera, geom::DVec2::ZERO, (px, py), frame_width, frame_height)
-            else {
-                continue;
-            };
-            let Some((face_index, hit)) = bvh.intersect(ray, 0.05, 1.0e7) else { continue };
-            let Some(face) = bvh.faces().get(face_index) else { continue };
-            let surface = &face.surface;
-            if !(surface.transmission <= 0.01 && surface.metallic <= 0.01 && surface.roughness >= 0.35) {
-                continue;
-            }
-            let point = ray.at(hit.t);
-            let length = hit.normal.length();
-            if !length.is_finite() || length <= 0.0 {
-                continue;
-            }
-            let normal = hit.normal / length;
-            let (px, py, pz) = (point.x as f32, point.y as f32, point.z as f32);
-            let gx = (px - origin[0]) / cell;
-            let gy = (py - origin[1]) / cell;
-            let gz = (pz - origin[2]) / cell;
-            if !(gx >= 0.0 && gy >= 0.0 && gz >= 0.0) {
-                continue;
-            }
-            let (ix, iy, iz) = (gx.floor() as u32, gy.floor() as u32, gz.floor() as u32);
-            if ix >= dims[0] || iy >= dims[1] || iz >= dims[2] {
-                continue;
-            }
-            let index =
-                ix as usize + iy as usize * dims[0] as usize + iz as usize * dims[0] as usize * dims[1] as usize;
-            let centre = DVec3::new(
-                f64::from(origin[0] + (ix as f32 + 0.5) * cell),
-                f64::from(origin[1] + (iy as f32 + 0.5) * cell),
-                f64::from(origin[2] + (iz as f32 + 0.5) * cell),
-            );
-            let nearer = points[index]
-                .is_none_or(|(existing, _)| (point - centre).length_squared() < (existing - centre).length_squared());
-            if nearer && let Some(slot) = points.get_mut(index) {
-                *slot = Some((point, normal));
-            }
-        }
-    }
-    let radius = (cell * 3.0).max(1.0);
-    let mut words = vec![[0u32; 4]; cells.saturating_mul(CACHE_ENTRY_WORDS)];
-    for (index, entry) in points.into_iter().enumerate() {
-        let Some((point, normal)) = entry else { continue };
-        let Some(base) = index.checked_mul(CACHE_ENTRY_WORDS) else { continue };
-        let Some(slot) = words.get_mut(base..base + CACHE_ENTRY_WORDS) else { continue };
-        slot[0] = [0, 0, 0, 0];
-        slot[1] =
-            [(point.x as f32).to_bits(), (point.y as f32).to_bits(), (point.z as f32).to_bits(), radius.to_bits()];
-        slot[2] =
-            [(normal.x as f32).to_bits(), (normal.y as f32).to_bits(), (normal.z as f32).to_bits(), 1.0f32.to_bits()];
-    }
-    CacheTable { grid: CacheGrid { origin, cell, dims, base: 0 }, words }
 }
 
 /// The frame's faces as the shader reads them, in the tree's order.
@@ -659,13 +506,11 @@ pub(crate) struct Quality {
     pub(crate) bounces: u32,
     /// The sample's radiance ceiling in linear units.
     pub(crate) sample_clamp: f32,
-    /// The diffuse irradiance cache grid (Y25); off by default.
-    pub(crate) cache: CacheGrid,
 }
 
 impl Default for Quality {
     fn default() -> Self {
-        Self { bounces: crate::DEFAULT_BOUNCES, sample_clamp: crate::MAX_SAMPLE_CLAMP, cache: CacheGrid::default() }
+        Self { bounces: crate::DEFAULT_BOUNCES, sample_clamp: crate::MAX_SAMPLE_CLAMP }
     }
 }
 
@@ -839,14 +684,6 @@ pub(crate) fn uniform_quality(
         portal_half_width: areas.portal_half_width,
         portal_half_height: areas.portal_half_height,
         portal_mask: [areas.portal_mask, 0, 0, 0],
-        cache_origin: [quality.cache.origin[0], quality.cache.origin[1], quality.cache.origin[2], quality.cache.cell],
-        cache_dims: [
-            quality.cache.dims[0],
-            quality.cache.dims[1],
-            quality.cache.dims[2],
-            if quality.cache.is_on() { 1 } else { 0 },
-        ],
-        cache_base: [quality.cache.base, 0, CACHE_FILL_SAMPLES, 0],
     })
 }
 
@@ -1324,46 +1161,6 @@ mod tests {
     }
 
     #[test]
-    fn a_cache_grid_is_built_from_visible_diffuse_faces_and_refuses_a_hostile_resolution() {
-        use crate::ray::Triangle;
-        use crate::soup::Face;
-        let tree = Bvh::build(vec![Face::matte(
-            Triangle::new(
-                DVec3::new(-1000.0, -1000.0, 0.0),
-                DVec3::new(1000.0, -1000.0, 0.0),
-                DVec3::new(0.0, 1000.0, 0.0),
-            ),
-            [0.8, 0.8, 0.8],
-        )]);
-        let camera = Camera::default()
-            .looked_from(DVec3::new(0.0, 0.0, 1000.0), DVec3::X, DVec3::Y, DVec3::NEG_Z)
-            .with_projection(Projection::Orthographic { height: 600.0 });
-        let request = Request::new(64, 64, 1).expect("a small request");
-        let table = cache_table(&tree, camera, request, 8);
-        assert!(table.grid.is_on(), "the camera sees the matte floor, so the grid is on");
-        assert!(table.grid.dims.iter().all(|count| *count <= 8), "the grid stays inside its resolution");
-        assert_eq!(
-            table.words.len(),
-            (table.grid.dims[0] as usize * table.grid.dims[1] as usize * table.grid.dims[2] as usize) * 3
-        );
-        let occupied = table.words.chunks(3).filter(|entry| entry[2][3] == 1.0f32.to_bits()).count();
-        assert!(occupied > 0, "the visible floor populates cells");
-        for entry in table.words.chunks(3) {
-            if entry[2][3] != 1.0f32.to_bits() {
-                continue;
-            }
-            let position: [f32; 4] = bytemuck::cast(entry[1]);
-            let normal: [f32; 4] = bytemuck::cast(entry[2]);
-            assert!((position[0].abs() <= 1000.0) && (position[1].abs() <= 1000.0), "a point lies on the visible face");
-            assert!(position[3] > 0.0, "the entry carries its radius");
-            assert!(normal[2] > 0.99, "the stored normal faces the camera");
-        }
-        let hostile = cache_table(&tree, camera, request, 0);
-        assert!(!hostile.grid.is_on(), "a resolution outside the bounds builds no grid");
-        assert!(hostile.words.is_empty());
-    }
-
-    #[test]
     fn the_frame_quality_channels_carry_the_bounce_limit_and_sample_clamp() {
         let camera = Camera::new(DVec3::ZERO, 1000.0).expect("a camera");
         let request = request();
@@ -1374,7 +1171,7 @@ mod tests {
             (0, 0),
             (0, 100),
             0,
-            Quality { bounces: 7, sample_clamp: 12.5, cache: CacheGrid::default() },
+            Quality { bounces: 7, sample_clamp: 12.5 },
         )
         .expect("a uniform");
         assert_eq!(packed.frame[2], 7.0);
@@ -1390,7 +1187,7 @@ mod tests {
             (0, 0),
             (0, 100),
             0,
-            Quality { bounces: 0, sample_clamp: f32::NAN, cache: CacheGrid::default() },
+            Quality { bounces: 0, sample_clamp: f32::NAN },
         )
         .expect("a uniform");
         assert_eq!(hostile.frame[2], crate::MIN_BOUNCES as f32, "bounces are clamped to one");
