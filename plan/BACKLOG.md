@@ -140,22 +140,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **Y25** A diffuse irradiance cache computes indirect wall light once for clean 32-sample renders
-  Why: At 32 samples without Denoise the noise is mostly diffuse indirect light: direct light
-   from a window is clean, while one-bounce and deeper indirect paths are sampled independently
-   per pixel. Irradiance is smooth in a matte room, so a world-space or surface cache can
-   compute it once and interpolate it while keeping albedo, grain and direct light sharp; this
-   is the irradiance-cache idea (Ward 1988, final gathering) the owner asked to apply.
-  Shape: Add a diffuse-irradiance cache on the final tracer: hash or grid cache points in world
-   space carrying irradiance, normal, position and radius, filled by GPU/CPU path samples and
-   interpolated for diffuse indirect shading; glossy and specular paths stay on raw path
-   tracing. Keep it behind a Settings switch defaulting off so existing renders stay
-   byte-identical, expose it in the render place and CLI, and record an ADR.
-  Done: Tests on the kitchen-photo light fixture show lower raw relative error at 32 samples
-   with the cache on than off against a high-sample reference on diffuse walls and boards while
-   decor contrast and edges stay; cache off reproduces the old image byte for byte; a hostile
-   cache setting is a named error; cargo xtask ci is green.
-  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/denoise.rs`
 - `[ ]` **Y26** Path guiding or photon mapping cleans glossy, glass and caustic paths at low samples
   Why: Glossy metal, glass and caustic paths remain noisy at 32 samples even with clean diffuse
    light; path guiding (Müller 2017) or photon mapping (Jensen 1996) learns or stores where
@@ -389,6 +373,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: .pi/skills,crates/mcp/src/skills.rs,AGENTS.md`
 
 ## Done
+
+- `[x]` **Y25** A diffuse irradiance cache computes indirect wall light once for clean 32-sample renders
+  Why: At 32 samples without Denoise the noise is mostly diffuse indirect light: direct light
+   from a window is clean, while one-bounce and deeper indirect paths are sampled independently
+   per pixel. Irradiance is smooth in a matte room, so a world-space or surface cache can
+   compute it once and interpolate it while keeping albedo, grain and direct light sharp; this
+   is the irradiance-cache idea (Ward 1988, final gathering) the owner asked to apply.
+  Shape: Add a diffuse-irradiance cache on the final tracer: hash or grid cache points in world
+   space carrying irradiance, normal, position and radius, filled by GPU/CPU path samples and
+   interpolated for diffuse indirect shading; glossy and specular paths stay on raw path
+   tracing. Keep it behind a Settings switch defaulting off so existing renders stay
+   byte-identical, expose it in the render place and CLI, and record an ADR.
+  Done: Tests on the kitchen-photo light fixture show lower raw relative error at 32 samples
+   with the cache on than off against a high-sample reference on diffuse walls and boards while
+   decor contrast and edges stay; cache off reproduces the old image byte for byte; a hostile
+   cache setting is a named error; cargo xtask ci is green.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/denoise.rs` — `aeb341a`
 
 - `[x]` **Y24** Portal-aware sampling for a rectangular light behind an opening or window
   Why: The owner's window light moved behind a wall opening is mostly occluded; uniform
