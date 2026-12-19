@@ -888,7 +888,7 @@ impl Project {
                     None
                 }
             }
-            Geometry::Primitive(_) => None,
+            Geometry::Primitive(_) | Geometry::Profile(_) => None,
         }
     }
 }

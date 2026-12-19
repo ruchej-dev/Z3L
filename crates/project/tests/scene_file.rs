@@ -203,6 +203,13 @@ fn the_golden_file_carries_every_node_kind() {
     let ball = document.object(id(5)).expect("the primitive loads");
     assert!(ball.geometry().as_primitive().is_some(), "a primitive stores its parameters");
 
+    let profile = document.object(id(18)).expect("the profile member loads");
+    let member = profile.geometry().as_profile().expect("a profile payload");
+    assert!(!member.guide().is_straight(), "the bent guide survives the file");
+    assert!(member.placement().mirror_x);
+    assert_eq!(member.ends().start.trim, Length::from_millimetres(10).expect("a trim"));
+    assert!(matches!(member.ends().end.cut, model::EndCut::Height { .. }), "the end cut survives");
+
     // A baked mesh is one asset, and the golden carries two nodes that draw the same one (K7).
     let beam = document.object(id(16)).expect("the beam loads");
     let mirror = document.object(id(17)).expect("the mirrored beam loads");

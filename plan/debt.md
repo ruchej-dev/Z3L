@@ -845,3 +845,9 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   for a task that is blocked, and the wait has to be smuggled into `now:`. What lands it: `blocked`
   among `task step`'s fields beside `edit::SESSION_FIELDS`, with `nothing` still the value a start
   writes (K29).
+- `[ui]` `object.profile.create` is reachable only through the API and the palette's raw
+  parameter form: no surface arms a profile creation gesture yet, so a maker cannot draw or place a
+  fresh profile member from the viewport or the ribbon. The card edits an existing profile and the
+  plinth flow of N43 is the first surface that needs the gesture; what lands it: one creation
+  gesture (a section from the catalogue profile record or a drawn contour and a straight guide),
+  with the card's Guide group previewing it before the commit (N42).

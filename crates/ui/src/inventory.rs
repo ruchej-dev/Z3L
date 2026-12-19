@@ -989,6 +989,36 @@ pub const ROWS: &[Row] = &[
         icon: None,
     },
     Row {
+        id: "object.profile.create",
+        // A profile member is created through the API today: the card edits an existing one and
+        // the creation gesture waits for N43's plinth flow (`plan/debt.md`).
+        label: Message::CmdCreateProfile,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
+    Row {
+        id: "object.profile.guide.set",
+        label: Message::CmdSetProfileGuide,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.profile.section.set",
+        label: Message::CmdSetProfileSection,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.profile.ends.set",
+        label: Message::CmdSetProfileEnds,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
         id: "object.extrude.create",
         label: Message::CmdCreateExtrusion,
         places: &[Place::Card],

@@ -30,10 +30,11 @@ use kernel::{BodyId, KernelError, SolidKernel, TessOptions};
 use model::{
     BandingSpec, Constructive, CornerBanding, DerivedHoles, Drilling, EdgeBanding, EdgeBevel, EdgeProfile, HoleError,
     Id, ItemId, Machining, Mesh, Object, Panel, PanelBend, PanelGeometry, PanelNominalSize, PanelOutline, PanelTrims,
-    Path, Placement, Primitive, Revision, RingBanding, SegmentSource, derive_holes,
+    Path, Placement, Primitive, ProfileMember, Revision, RingBanding, SegmentSource, derive_holes,
 };
 use param::{
-    BandSource, EdgeBandProfile, ParamError, build_constructive_mesh, build_panel_parts_with, deform_bent_mesh,
+    BandSource, EdgeBandProfile, ParamError, build_constructive_mesh, build_panel_parts_with,
+    build_profile_member_mesh, deform_bent_mesh,
 };
 use thiserror::Error;
 use units::Length;
@@ -96,6 +97,20 @@ pub fn evaluate_constructive(constructive: &Constructive) -> Result<Mesh, MeshEr
 /// Evaluates a constructive object into flat-shaded render triangles.
 pub fn constructive_mesh(constructive: &Constructive) -> Result<MeshData, MeshError> {
     object_mesh(&evaluate_constructive(constructive)?)
+}
+
+/// Evaluates a profile linear member into its document mesh.
+///
+/// This is the one definition of the swept section (ADR 0349): the viewport draws it and a collapse
+/// bakes it. The parameters are document data, so the sweep and the trigonometry happen in `param`,
+/// at the geometry boundary.
+pub fn evaluate_profile_member(member: &ProfileMember) -> Result<Mesh, MeshError> {
+    Ok(build_profile_member_mesh(member)?)
+}
+
+/// Evaluates a profile linear member into flat-shaded render triangles.
+pub fn profile_member_mesh(member: &ProfileMember) -> Result<MeshData, MeshError> {
+    object_mesh(&evaluate_profile_member(member)?)
 }
 
 /// Evaluates a parametric primitive into its document mesh.
@@ -648,6 +663,7 @@ enum Payload {
     Mesh(model::MeshAsset),
     Constructive(Constructive),
     Primitive(Primitive),
+    Profile(ProfileMember),
     Path(Path),
     Contours(model::Contours),
 }
@@ -1061,6 +1077,7 @@ impl EvaluationCache {
                 (Payload::Mesh(cached), model::Geometry::Mesh(current)) => cached == current,
                 (Payload::Constructive(cached), model::Geometry::Constructive(current)) => cached == current,
                 (Payload::Primitive(cached), model::Geometry::Primitive(current)) => cached == current,
+                (Payload::Profile(cached), model::Geometry::Profile(current)) => cached == current,
                 (Payload::Path(cached), model::Geometry::Path(current)) => cached == current,
                 (Payload::Contours(cached), model::Geometry::Contours(current)) => cached == current,
                 _ => false,
@@ -1083,6 +1100,10 @@ impl EvaluationCache {
             model::Geometry::Primitive(primitive) => {
                 let data = primitive_mesh_with(primitive, kernel, options)?;
                 (Payload::Primitive(primitive.clone()), solid_geometry(data))
+            }
+            model::Geometry::Profile(member) => {
+                let data = profile_member_mesh(member)?;
+                (Payload::Profile(member.clone()), solid_geometry(data))
             }
             model::Geometry::Path(path) => (
                 Payload::Path(path.clone()),

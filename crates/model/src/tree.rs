@@ -303,6 +303,7 @@ pub(crate) fn object_bounds_mm(geometry: &Geometry) -> Option<(DVec3, DVec3)> {
                 DVec3::new(max[0] as f64 / 1000.0, max[1] as f64 / 1000.0, 0.0),
             ))
         }
+        Geometry::Profile(member) => member.bounds_mm(),
     }
 }
 

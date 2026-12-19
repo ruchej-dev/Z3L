@@ -1082,6 +1082,11 @@ impl Scene {
                 self.body(id, constructive, min, max, world);
             }
             Geometry::Primitive(primitive) => self.primitive(id, primitive, world),
+            Geometry::Profile(_) => {
+                if let Some((min, max)) = bounds {
+                    self.boxed(id, min, max, world);
+                }
+            }
         }
     }
 

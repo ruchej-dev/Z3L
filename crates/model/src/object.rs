@@ -15,6 +15,7 @@ use crate::asset::AssetHash;
 use crate::contour::{Contour, ContourError, MAX_CONTOUR_COORDINATE, Path, PathError};
 use crate::mesh::{Mesh, MeshAsset};
 use crate::primitive::Primitive;
+use crate::profile_member::ProfileMember;
 use crate::{
     Appearance, DecorMapping, Id, MaterialRef, PivotLocal, Placement, Properties, PropertyError, PropertyValue,
 };
@@ -739,11 +740,13 @@ pub enum GeometryKind {
     Feature,
     /// A parametric primitive whose mesh is derived from its parameters.
     Primitive,
+    /// A section contour swept along a straight or bent guide, whose mesh is derived (N42).
+    Profile,
 }
 
 impl GeometryKind {
     /// Every geometry kind, in the order a refusal and a help text list them.
-    pub const ALL: [Self; 4] = [Self::Path, Self::Asset, Self::Feature, Self::Primitive];
+    pub const ALL: [Self; 5] = [Self::Path, Self::Asset, Self::Feature, Self::Primitive, Self::Profile];
 
     /// The stable word a report prints and a filter takes.
     pub const fn word(self) -> &'static str {
@@ -752,6 +755,7 @@ impl GeometryKind {
             Self::Asset => "asset",
             Self::Feature => "feature",
             Self::Primitive => "primitive",
+            Self::Profile => "profile",
         }
     }
 
@@ -784,6 +788,8 @@ pub enum Geometry {
     Path(Path),
     /// A flat drawing of several closed rings, the result of a contour boolean.
     Contours(Contours),
+    /// A section contour swept along a straight or bent guide (N42, ADR 0349).
+    Profile(ProfileMember),
 }
 
 impl Geometry {
@@ -796,6 +802,7 @@ impl Geometry {
             Self::Mesh(_) => GeometryKind::Asset,
             Self::Constructive(_) => GeometryKind::Feature,
             Self::Primitive(_) => GeometryKind::Primitive,
+            Self::Profile(_) => GeometryKind::Profile,
         }
     }
 
@@ -808,7 +815,7 @@ impl Geometry {
     pub fn as_mesh(&self) -> Option<&Mesh> {
         match self {
             Self::Mesh(asset) => Some(asset.as_mesh()),
-            Self::Constructive(_) | Self::Primitive(_) | Self::Path(_) | Self::Contours(_) => None,
+            Self::Constructive(_) | Self::Primitive(_) | Self::Path(_) | Self::Contours(_) | Self::Profile(_) => None,
         }
     }
 
@@ -816,7 +823,7 @@ impl Geometry {
     pub const fn as_mesh_asset(&self) -> Option<&MeshAsset> {
         match self {
             Self::Mesh(asset) => Some(asset),
-            Self::Constructive(_) | Self::Primitive(_) | Self::Path(_) | Self::Contours(_) => None,
+            Self::Constructive(_) | Self::Primitive(_) | Self::Path(_) | Self::Contours(_) | Self::Profile(_) => None,
         }
     }
 
@@ -839,7 +846,7 @@ impl Geometry {
     pub const fn as_constructive(&self) -> Option<&Constructive> {
         match self {
             Self::Constructive(constructive) => Some(constructive),
-            Self::Mesh(_) | Self::Primitive(_) | Self::Path(_) | Self::Contours(_) => None,
+            Self::Mesh(_) | Self::Primitive(_) | Self::Path(_) | Self::Contours(_) | Self::Profile(_) => None,
         }
     }
 
@@ -847,7 +854,7 @@ impl Geometry {
     pub const fn as_constructive_mut(&mut self) -> Option<&mut Constructive> {
         match self {
             Self::Constructive(constructive) => Some(constructive),
-            Self::Mesh(_) | Self::Primitive(_) | Self::Path(_) | Self::Contours(_) => None,
+            Self::Mesh(_) | Self::Primitive(_) | Self::Path(_) | Self::Contours(_) | Self::Profile(_) => None,
         }
     }
 
@@ -855,7 +862,7 @@ impl Geometry {
     pub const fn as_primitive(&self) -> Option<&Primitive> {
         match self {
             Self::Primitive(primitive) => Some(primitive),
-            Self::Mesh(_) | Self::Constructive(_) | Self::Path(_) | Self::Contours(_) => None,
+            Self::Mesh(_) | Self::Constructive(_) | Self::Path(_) | Self::Contours(_) | Self::Profile(_) => None,
         }
     }
 
@@ -863,7 +870,7 @@ impl Geometry {
     pub const fn as_primitive_mut(&mut self) -> Option<&mut Primitive> {
         match self {
             Self::Primitive(primitive) => Some(primitive),
-            Self::Mesh(_) | Self::Constructive(_) | Self::Path(_) | Self::Contours(_) => None,
+            Self::Mesh(_) | Self::Constructive(_) | Self::Path(_) | Self::Contours(_) | Self::Profile(_) => None,
         }
     }
 
@@ -871,7 +878,7 @@ impl Geometry {
     pub const fn as_path(&self) -> Option<&Path> {
         match self {
             Self::Path(path) => Some(path),
-            Self::Mesh(_) | Self::Constructive(_) | Self::Primitive(_) | Self::Contours(_) => None,
+            Self::Mesh(_) | Self::Constructive(_) | Self::Primitive(_) | Self::Contours(_) | Self::Profile(_) => None,
         }
     }
 
@@ -879,7 +886,7 @@ impl Geometry {
     pub const fn as_path_mut(&mut self) -> Option<&mut Path> {
         match self {
             Self::Path(path) => Some(path),
-            Self::Mesh(_) | Self::Constructive(_) | Self::Primitive(_) | Self::Contours(_) => None,
+            Self::Mesh(_) | Self::Constructive(_) | Self::Primitive(_) | Self::Contours(_) | Self::Profile(_) => None,
         }
     }
 
@@ -893,7 +900,23 @@ impl Geometry {
         match self {
             Self::Path(path) => Some(path),
             Self::Constructive(constructive) => Some(constructive.path()),
-            Self::Mesh(_) | Self::Primitive(_) | Self::Contours(_) => None,
+            Self::Mesh(_) | Self::Primitive(_) | Self::Contours(_) | Self::Profile(_) => None,
+        }
+    }
+
+    /// The profile member, when the payload is a profile linear member.
+    pub const fn as_profile(&self) -> Option<&ProfileMember> {
+        match self {
+            Self::Profile(member) => Some(member),
+            Self::Mesh(_) | Self::Constructive(_) | Self::Primitive(_) | Self::Path(_) | Self::Contours(_) => None,
+        }
+    }
+
+    /// The profile member for mutation, when the payload is one.
+    pub const fn as_profile_mut(&mut self) -> Option<&mut ProfileMember> {
+        match self {
+            Self::Profile(member) => Some(member),
+            Self::Mesh(_) | Self::Constructive(_) | Self::Primitive(_) | Self::Path(_) | Self::Contours(_) => None,
         }
     }
 
@@ -901,7 +924,7 @@ impl Geometry {
     pub const fn as_contours(&self) -> Option<&Contours> {
         match self {
             Self::Contours(contours) => Some(contours),
-            Self::Mesh(_) | Self::Constructive(_) | Self::Primitive(_) | Self::Path(_) => None,
+            Self::Mesh(_) | Self::Constructive(_) | Self::Primitive(_) | Self::Path(_) | Self::Profile(_) => None,
         }
     }
 }

@@ -781,33 +781,46 @@ fn edge_length(panel: &Panel, edge: EdgeRef) -> Option<Length> {
 /// workshop buys whole multiples of what a supplier sells, so the charge is the length rounded up to
 /// the record's cut multiple, and a record that names none is charged as asked (`§11`, ADR 0267).
 fn linear_row(project: &Project, catalog: &Catalogue, context: &mut Context, id: Id, class: ClassCode) {
-    let Some(instance) = project.instance(id) else {
-        return;
-    };
-    let Some(bounds) = instance.last_known_bounds() else {
-        return;
-    };
-    let record = catalog.item(instance.item());
     let product_id = project.product_of(id).map_or(0, Id::get);
-    let min = bounds.min();
-    let max = bounds.max();
-    let extents: Vec<i64> = (0..3)
-        .map(|axis| {
-            let (low, high) = (min.get(axis).copied(), max.get(axis).copied());
-            match (low, high) {
-                (Some(low), Some(high)) => high.micrometres().saturating_sub(low.micrometres()),
-                _ => 0,
-            }
-        })
-        .collect();
-    let length = extents.iter().copied().max().unwrap_or(0).max(0);
-    let section = extents.iter().copied().min().unwrap_or(0).max(0);
+    // A profile member has no instance record: its length is its developed guide length and its
+    // section the smaller side of its own section contour (N42, ADR 0349). Its optional catalogue
+    // profile record supplies the purchase unit and the price exactly as an instance's does.
+    let (length, section, item) =
+        if let Some(member) = project.object(id).and_then(|object| object.geometry().as_profile()) {
+            let length = member.developed_length().micrometres().max(0);
+            let (min, max) = member.section().bounds_micrometres();
+            let width = max[0].saturating_sub(min[0]);
+            let height = max[1].saturating_sub(min[1]);
+            (length, width.min(height).max(0), member.record())
+        } else {
+            let Some(instance) = project.instance(id) else {
+                return;
+            };
+            let Some(bounds) = instance.last_known_bounds() else {
+                return;
+            };
+            let min = bounds.min();
+            let max = bounds.max();
+            let extents: Vec<i64> = (0..3)
+                .map(|axis| {
+                    let (low, high) = (min.get(axis).copied(), max.get(axis).copied());
+                    match (low, high) {
+                        (Some(low), Some(high)) => high.micrometres().saturating_sub(low.micrometres()),
+                        _ => 0,
+                    }
+                })
+                .collect();
+            let length = extents.iter().copied().max().unwrap_or(0).max(0);
+            let section = extents.iter().copied().min().unwrap_or(0).max(0);
+            (length, section, Some(instance.item()))
+        };
+    let record = item.and_then(|item| catalog.item(item));
     let multiple = record
         .and_then(|record| catalog.length(record, catalog::CUT_MULTIPLE_SLUG))
         .map_or(length, |multiple| multiple.micrometres());
     let chargeable = chargeable_length(length, multiple);
     let price = linear_price(catalog, record, chargeable);
-    let material_id = record.map_or(String::new(), |_| instance.item().to_string());
+    let material_id = item.map_or(String::new(), |item| item.to_string());
     let material = record.map_or_else(String::new, |record| record.name().to_owned());
     context.parts.insert(
         id.get(),

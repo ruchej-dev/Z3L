@@ -33,19 +33,23 @@ use engine::object_cmds::{
     OBJECT_BOOLEAN_REMOVE_ID, OBJECT_COLLAPSE_ID, OBJECT_CONTOUR_REPLACE_ID, OBJECT_EXTRUDE_HEIGHT_SET_ID,
     OBJECT_PATH_REPLACE_ID, OBJECT_PRIMITIVE_REPLACE_ID, OBJECT_TOOL_SET_ID,
 };
+use engine::profile_cmds::{OBJECT_PROFILE_ENDS_SET_ID, OBJECT_PROFILE_GUIDE_SET_ID, OBJECT_PROFILE_SECTION_SET_ID};
 use engine::{
     EditScope, NodeMaterialSet, ObjectBooleanRemove, ObjectCollapse, ObjectContourReplace, ObjectExtrudeHeightSet,
-    ObjectPathReplace, ObjectPrimitiveReplace, ObjectToolSet, Session,
+    ObjectPathReplace, ObjectPrimitiveReplace, ObjectProfileEndsSet, ObjectProfileGuideSet, ObjectProfileSectionSet,
+    ObjectToolSet, Session,
 };
 use model::{
-    Contour, ContourEditError, ContourSegment, ContourSegmentId, Geometry, Id, MAX_BANDS, MAX_POLYGON_SIDES,
-    MAX_PRIMITIVE_SIZE, MAX_SEGMENTS, MIN_BANDS, MIN_POLYGON_SIDES, MIN_PRIMITIVE_SIZE, MIN_SEGMENTS, Path, PathShape,
-    Primitive, PrimitiveShape, Project,
+    Contour, ContourEditError, ContourSegment, ContourSegmentId, EndCut, EndTreatment, Geometry, Id, MAX_BANDS,
+    MAX_CUT_MILLIDEGREES, MAX_POLYGON_SIDES, MAX_PRIMITIVE_SIZE, MAX_SEGMENTS, MIN_BANDS, MIN_POLYGON_SIDES,
+    MIN_PRIMITIVE_SIZE, MIN_SEGMENTS, Path, PathShape, Primitive, PrimitiveShape, ProfileEnds, ProfileGuide,
+    ProfileMember, Project, SectionPlacement,
 };
 use text::{Lang, Message};
 use units::Length;
 
 use crate::command::{dispatch, dispatch_in, json};
+use crate::form;
 use crate::mesh_edit::{MeshEdit, MeshElement};
 use crate::scrub::{self, CommitPolicy, Scrub};
 use crate::theme;
@@ -72,6 +76,7 @@ const MAX_LISTED_VERTICES: usize = 12;
 pub(crate) struct ObjectCard {
     contour_draft: Option<ContourDraft>,
     primitive_draft: Option<PrimitiveDraft>,
+    profile_draft: Option<ProfileDraft>,
     figure_draft: Option<FigureDraft>,
     height_draft: Option<HeightDraft>,
     confirm_collapse: bool,
@@ -184,6 +189,156 @@ impl PrimitiveDraft {
         };
         shape.map(|body| body.base()).map_err(|error| Message::PrimitiveRefused.with(lang, [error.to_string()]))
     }
+}
+
+/// Which guide form the profile card is editing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProfileGuideKind {
+    Straight,
+    Bent,
+}
+
+/// Which cut the profile card puts on one end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProfileCutKind {
+    None,
+    Width,
+    Height,
+}
+
+/// One accepted profile edit and the command that stores it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ProfileEdit {
+    Guide(ProfileGuide),
+    Section(SectionPlacement),
+    Ends(ProfileEnds),
+}
+
+/// The numbers of one profile member and the record they were read from.
+///
+/// `base` plays the same role as in [`PrimitiveDraft`]: an edit made elsewhere — by undo, or by a
+/// command from the palette — re-reads the document instead of leaving stale numbers in the fields.
+#[derive(Clone, Debug)]
+struct ProfileDraft {
+    object: Id,
+    base: ProfileMember,
+    guide_kind: ProfileGuideKind,
+    length_x: f64,
+    length_y: f64,
+    radius: f64,
+    mirror_x: bool,
+    mirror_y: bool,
+    turn: f64,
+    offset_x: f64,
+    offset_y: f64,
+    start_trim: f64,
+    end_trim: f64,
+    start_cut: ProfileCutKind,
+    start_angle: f64,
+    end_cut: ProfileCutKind,
+    end_angle: f64,
+}
+
+impl ProfileCutKind {
+    fn of(cut: EndCut) -> Self {
+        match cut {
+            EndCut::None => Self::None,
+            EndCut::Width { .. } => Self::Width,
+            EndCut::Height { .. } => Self::Height,
+        }
+    }
+}
+
+impl ProfileDraft {
+    fn new(object: Id, member: &ProfileMember) -> Self {
+        let guide = member.guide();
+        let guide_kind = if guide.is_straight() { ProfileGuideKind::Straight } else { ProfileGuideKind::Bent };
+        let (length_x, length_y, radius) = match guide {
+            ProfileGuide::Straight { length } => (length.millimetres_f64(), 0.0, 0.0),
+            ProfileGuide::Bent { length_x, length_y, radius } => {
+                (length_x.millimetres_f64(), length_y.millimetres_f64(), radius.millimetres_f64())
+            }
+        };
+        let placement = member.placement();
+        let ends = member.ends();
+        let cut_of = |cut: EndCut| (ProfileCutKind::of(cut), cut.angle().map_or(0.0, |angle| angle.degrees_f64()));
+        let (start_cut, start_angle) = cut_of(ends.start.cut);
+        let (end_cut, end_angle) = cut_of(ends.end.cut);
+        Self {
+            object,
+            base: member.clone(),
+            guide_kind,
+            length_x,
+            length_y,
+            radius,
+            mirror_x: placement.mirror_x,
+            mirror_y: placement.mirror_y,
+            turn: placement.turn.degrees_f64(),
+            offset_x: placement.offset_x.millimetres_f64(),
+            offset_y: placement.offset_y.millimetres_f64(),
+            start_trim: ends.start.trim.millimetres_f64(),
+            end_trim: ends.end.trim.millimetres_f64(),
+            start_cut,
+            end_cut,
+            start_angle,
+            end_angle,
+        }
+    }
+
+    fn parse_guide(&self, lang: Lang) -> Result<ProfileGuide, String> {
+        let refused = |text: String| Message::ProfileRefused.with(lang, [text]);
+        let length = |value: f64| {
+            scrub::millimetres(value).ok_or_else(|| refused(Message::LengthErrorOutOfRange.text(lang).to_owned()))
+        };
+        let guide = match self.guide_kind {
+            ProfileGuideKind::Straight => ProfileGuide::straight(length(self.length_x)?),
+            ProfileGuideKind::Bent => {
+                ProfileGuide::bent(length(self.length_x)?, length(self.length_y)?, length(self.radius)?)
+            }
+        };
+        guide.map_err(|error| refused(error.to_string()))
+    }
+
+    fn parse_section(&self, _lang: Lang) -> Result<SectionPlacement, String> {
+        let length =
+            |value: f64| scrub::millimetres(value).ok_or(Message::LengthErrorOutOfRange.text(Lang::En).to_owned());
+        let turn = scrub::degrees(self.turn).ok_or(Message::LengthErrorOutOfRange.text(Lang::En).to_owned())?;
+        Ok(SectionPlacement {
+            mirror_x: self.mirror_x,
+            mirror_y: self.mirror_y,
+            turn,
+            offset_x: length(self.offset_x)?,
+            offset_y: length(self.offset_y)?,
+        })
+    }
+
+    fn parse_ends(&self, lang: Lang) -> Result<ProfileEnds, String> {
+        let refused = |text: String| Message::ProfileRefused.with(lang, [text]);
+        let length = |value: f64| {
+            scrub::millimetres(value).ok_or_else(|| refused(Message::LengthErrorOutOfRange.text(lang).to_owned()))
+        };
+        let cut = |kind: ProfileCutKind, angle: f64| -> Result<EndCut, String> {
+            let angle =
+                scrub::degrees(angle).ok_or_else(|| refused(Message::LengthErrorOutOfRange.text(lang).to_owned()))?;
+            Ok(match kind {
+                ProfileCutKind::None => EndCut::None,
+                ProfileCutKind::Width => EndCut::Width { angle },
+                ProfileCutKind::Height => EndCut::Height { angle },
+            })
+        };
+        Ok(ProfileEnds {
+            start: EndTreatment { trim: length(self.start_trim)?, cut: cut(self.start_cut, self.start_angle)? },
+            end: EndTreatment { trim: length(self.end_trim)?, cut: cut(self.end_cut, self.end_angle)? },
+        })
+    }
+}
+
+/// What the profile section reported this frame: accepted edits and any refusal.
+#[derive(Debug, Default)]
+struct ProfileFrame {
+    edits: Vec<(ProfileEdit, Option<EditScope>)>,
+    cancelled: Vec<EditScope>,
+    refused: Option<String>,
 }
 
 /// The figure a path was drawn as, and the fields the card exposes for it.
@@ -359,6 +514,8 @@ struct ObjectSummary {
     height: Option<Length>,
     /// The parameters a primitive body is built from; its steps are drawn by `boolean_rows`.
     primitive: Option<PrimitiveShape>,
+    /// The profile member record, when the payload is one.
+    profile: Option<ProfileMember>,
 }
 
 fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
@@ -373,6 +530,7 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             path: None,
             height: None,
             primitive: None,
+            profile: None,
         }),
         Geometry::Primitive(primitive) => Some(ObjectSummary {
             kind: Message::PrimitiveBadgePrimitive,
@@ -383,6 +541,7 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             path: None,
             height: None,
             primitive: Some(primitive.base()),
+            profile: None,
         }),
         Geometry::Constructive(constructive) => Some(ObjectSummary {
             kind: Message::PrimitiveBadgeConstructive,
@@ -393,6 +552,7 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             path: Some(constructive.path().clone()),
             height: constructive.height(),
             primitive: None,
+            profile: None,
         }),
         Geometry::Path(path) => Some(ObjectSummary {
             kind: Message::PrimitiveBadgePath,
@@ -403,6 +563,7 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             path: Some(path.clone()),
             height: None,
             primitive: None,
+            profile: None,
         }),
         // A set has no single ring to reshape and no solid to measure: it is the drawing a contour
         // boolean left, and the card names it rather than inventing a shape (G3).
@@ -415,6 +576,18 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             path: None,
             height: None,
             primitive: None,
+            profile: None,
+        }),
+        Geometry::Profile(member) => Some(ObjectSummary {
+            kind: Message::PrimitiveBadgeProfile,
+            is_mesh: false,
+            vertices: 0,
+            faces: 0,
+            contour: None,
+            path: None,
+            height: None,
+            primitive: None,
+            profile: Some(member.clone()),
         }),
     }
 }
@@ -449,6 +622,11 @@ fn measure_line(summary: &ObjectSummary, lang: Lang) -> String {
     if let Some(primitive) = &summary.primitive {
         parts.push(primitive_kind_label(primitive.kind()).text(lang).to_owned());
     }
+    if let Some(profile) = &summary.profile {
+        let form = if profile.guide().is_straight() { Message::ProfileStraight } else { Message::ProfileBent };
+        parts.push(form.text(lang).to_owned());
+        parts.push(Message::LengthField.with(lang, [profile.developed_length()]));
+    }
     if let Some(contour) = &summary.contour {
         parts.push(Message::ContourSegmentsCount.with(lang, [contour.segments().len()]));
         let arcs = contour.segments().filter(|segment| segment.is_arc()).count();
@@ -474,7 +652,9 @@ fn measure_line(summary: &ObjectSummary, lang: Lang) -> String {
 
 /// The sentence that says what the document keeps for this kind of object.
 fn source_truth(summary: &ObjectSummary) -> Message {
-    if summary.primitive.is_some() {
+    if summary.profile.is_some() {
+        Message::ProfileSourceTruth
+    } else if summary.primitive.is_some() {
         Message::PrimitiveSourceTruth
     } else if summary.contour.is_some() {
         Message::ContourSourceTruth
@@ -515,6 +695,7 @@ impl ObjectCard {
             self.confirm_collapse = false;
             self.contour_draft = None;
             self.primitive_draft = None;
+            self.profile_draft = None;
             self.figure_draft = None;
             self.draft_object = Some(object_id);
         }
@@ -538,6 +719,13 @@ impl ObjectCard {
             }
         } else {
             self.primitive_draft = None;
+        }
+        if let Some(profile) = &summary.profile {
+            if self.profile_draft.as_ref().is_none_or(|draft| draft.object != object_id || draft.base != *profile) {
+                self.profile_draft = Some(ProfileDraft::new(object_id, profile));
+            }
+        } else {
+            self.profile_draft = None;
         }
         self.sync_figure_draft(object_id, &summary);
         self.sync_height_draft(object_id, &summary);
@@ -582,6 +770,7 @@ impl ObjectCard {
         // The viewport owns the working copy while the mode is live; a number replacement or a
         // collapse would silently make that copy stale.
         let (primitive_result, primitive_report) = self.primitive_fields(ui, &summary, fresh);
+        let profile_frame = self.profile_fields(ui, &summary, fresh);
         let contour_result =
             if contour_editing || self.figure_draft.is_some() { None } else { self.contour_text(ui, &summary) };
         let row = self.action_row(ui, object_id, &summary, mesh_edit, contour_editing, single_selection);
@@ -634,6 +823,22 @@ impl ObjectCard {
             match result.and_then(|height| replace_body_height(session, object_id, height, height_report.scope)) {
                 Ok(()) => self.error = None,
                 Err(error) => self.error = Some(error),
+            }
+            ui.ctx().request_repaint();
+            return action;
+        }
+        if !profile_frame.edits.is_empty() || profile_frame.refused.is_some() {
+            for scope in &profile_frame.cancelled {
+                session.cancel_edit(*scope);
+            }
+            if let Some(message) = profile_frame.refused {
+                self.error = Some(message);
+            }
+            for (edit, scope) in profile_frame.edits {
+                match replace_profile(session, object_id, edit, scope) {
+                    Ok(()) => self.error = None,
+                    Err(error) => self.error = Some(error),
+                }
             }
             ui.ctx().request_repaint();
             return action;
@@ -691,6 +896,7 @@ impl ObjectCard {
                     self.confirm_collapse = false;
                     self.contour_draft = None;
                     self.primitive_draft = None;
+                    self.profile_draft = None;
                 }
                 Err(error) => self.error = Some(error),
             }
@@ -829,7 +1035,7 @@ impl ObjectCard {
             Geometry::Primitive(body) => {
                 body.steps().iter().enumerate().map(|(index, step)| (index, step.op(), step.tool().name())).collect()
             }
-            Geometry::Mesh(_) | Geometry::Path(_) | Geometry::Contours(_) => return None,
+            Geometry::Mesh(_) | Geometry::Path(_) | Geometry::Contours(_) | Geometry::Profile(_) => return None,
         };
         if steps.is_empty() {
             return None;
@@ -894,6 +1100,154 @@ impl ObjectCard {
         }
         let height = scrub::millimetres(draft.millimetres);
         (Some(height.ok_or_else(|| Message::LengthErrorOutOfRange.text(lang).to_owned())), report)
+    }
+
+    /// Draws the profile member's three groups — guide, section placement and end treatment — and
+    /// returns the edits its fields accepted this frame (N42, ADR 0349).
+    fn profile_fields(&mut self, ui: &mut Ui, summary: &ObjectSummary, fresh: EditScope) -> ProfileFrame {
+        let mut frame = ProfileFrame::default();
+        if summary.profile.is_none() {
+            return frame;
+        }
+        let lang = crate::language(ui.ctx());
+        let Some(draft) = self.profile_draft.as_mut() else {
+            return frame;
+        };
+        ui.separator();
+        ui.label(RichText::new(Message::ProfileGroupGuide.text(lang)).strong());
+        let mut guide_report = FieldReport::default();
+        let mut guide_switched = false;
+        ui.horizontal(|ui| {
+            guide_switched |= ui
+                .selectable_value(
+                    &mut draft.guide_kind,
+                    ProfileGuideKind::Straight,
+                    Message::ProfileStraight.text(lang),
+                )
+                .changed();
+            guide_switched |= ui
+                .selectable_value(&mut draft.guide_kind, ProfileGuideKind::Bent, Message::ProfileBent.text(lang))
+                .changed();
+        });
+        if guide_switched {
+            if draft.guide_kind == ProfileGuideKind::Bent && draft.radius == 0.0 {
+                draft.radius = (draft.length_x.abs() * 0.5).max(1.0);
+            }
+            guide_report.committed = true;
+            guide_report.scope = None;
+        }
+        let signed_min = -MAX_PRIMITIVE_SIZE.millimetres_f64();
+        let positive_min = MIN_PRIMITIVE_SIZE.millimetres_f64();
+        guide_report.absorb(length_row_from(
+            ui,
+            Message::ProfileLengthX.text(lang),
+            &mut draft.length_x,
+            positive_min,
+            fresh,
+        ));
+        if draft.guide_kind == ProfileGuideKind::Bent {
+            guide_report.absorb(length_row_from(
+                ui,
+                Message::ProfileLengthY.text(lang),
+                &mut draft.length_y,
+                0.0,
+                fresh,
+            ));
+            guide_report.absorb(profile_length_row(
+                ui,
+                Message::BendRadius.text(lang),
+                &mut draft.radius,
+                signed_min,
+                fresh,
+            ));
+        }
+
+        ui.label(RichText::new(Message::ProfileGroupSection.text(lang)).strong());
+        let mut section_report = FieldReport::default();
+        ui.horizontal(|ui| {
+            if ui.checkbox(&mut draft.mirror_x, Message::ProfileMirrorX.text(lang)).changed() {
+                section_report.committed = true;
+                section_report.scope = None;
+            }
+            if ui.checkbox(&mut draft.mirror_y, Message::ProfileMirrorY.text(lang)).changed() {
+                section_report.committed = true;
+                section_report.scope = None;
+            }
+        });
+        section_report.absorb(profile_angle_row(
+            ui,
+            Message::ProfileSectionTurn.text(lang),
+            &mut draft.turn,
+            -360.0,
+            fresh,
+        ));
+        section_report.absorb(profile_length_row(
+            ui,
+            Message::ProfileOffsetX.text(lang),
+            &mut draft.offset_x,
+            signed_min,
+            fresh,
+        ));
+        section_report.absorb(profile_length_row(
+            ui,
+            Message::ProfileOffsetY.text(lang),
+            &mut draft.offset_y,
+            signed_min,
+            fresh,
+        ));
+
+        ui.label(RichText::new(Message::ProfileGroupEnds.text(lang)).strong());
+        let mut ends_report = FieldReport::default();
+        let cut_limit = MAX_CUT_MILLIDEGREES as f64 / 1000.0;
+        for (caption, trim, kind, angle) in [
+            (Message::ProfileStart, &mut draft.start_trim, &mut draft.start_cut, &mut draft.start_angle),
+            (Message::ProfileEnd, &mut draft.end_trim, &mut draft.end_cut, &mut draft.end_angle),
+        ] {
+            ui.label(RichText::new(caption.text(lang)).strong());
+            ends_report.absorb(profile_length_row(ui, Message::ProfileTrim.text(lang), trim, signed_min, fresh));
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                changed |=
+                    ui.selectable_value(kind, ProfileCutKind::None, Message::ProfileCutNone.text(lang)).changed();
+                changed |=
+                    ui.selectable_value(kind, ProfileCutKind::Width, Message::ProfileCutWidth.text(lang)).changed();
+                changed |=
+                    ui.selectable_value(kind, ProfileCutKind::Height, Message::ProfileCutHeight.text(lang)).changed();
+            });
+            if changed {
+                ends_report.committed = true;
+                ends_report.scope = None;
+            }
+            if *kind != ProfileCutKind::None {
+                ends_report.absorb(profile_angle_row(
+                    ui,
+                    Message::ProfileCutAngle.text(lang),
+                    angle,
+                    -cut_limit,
+                    fresh,
+                ));
+            }
+        }
+
+        for (report, parse) in [(guide_report, 0u8), (section_report, 1u8), (ends_report, 2u8)] {
+            frame.cancelled.extend(report.cancelled);
+            if let Some(refused) = report.refused {
+                frame.refused = Some(refused.text(lang).to_owned());
+            }
+            if !report.committed {
+                continue;
+            }
+            let edit = match parse {
+                0 => draft.parse_guide(lang).map(ProfileEdit::Guide),
+                1 => draft.parse_section(lang).map(ProfileEdit::Section),
+                _ => draft.parse_ends(lang).map(ProfileEdit::Ends),
+            };
+            match edit {
+                Ok(edit) => frame.edits.push((edit, report.scope)),
+                Err(message) => frame.refused = Some(message),
+            }
+        }
+        frame
     }
 
     /// Draws the primitive parameters; returns the parsed primitive when a field handed its number over.
@@ -996,7 +1350,8 @@ impl ObjectCard {
         }
         // A collapse would make the viewport's working copy stale, so it is offered only when no
         // contour edit is running (ADR 0116).
-        let collapsible = (summary.contour.is_some() || summary.primitive.is_some()) && !contour_editing;
+        let collapsible =
+            (summary.contour.is_some() || summary.primitive.is_some() || summary.profile.is_some()) && !contour_editing;
         ui.horizontal(|ui| {
             ui.add_enabled_ui(single_selection, |ui| {
                 if summary.is_mesh {
@@ -1228,6 +1583,37 @@ fn angle_row(ui: &mut Ui, label: &str, value: &mut f64, fresh: EditScope) -> scr
     .inner
 }
 
+/// A labelled signed length field for a profile member: trims, offsets and the bend radius may be
+/// negative.
+fn profile_length_row(ui: &mut Ui, label: &str, value: &mut f64, min: f64, fresh: EditScope) -> scrub::FieldOutcome {
+    form::labeled(ui, label, |ui| {
+        Scrub::new(value)
+            .speed(LENGTH_SPEED)
+            .range(min..=MAX_PRIMITIVE_SIZE.millimetres_f64())
+            .decimals(3)
+            .unit("mm")
+            .parse(scrub::parse_millimetres)
+            .policy(CommitPolicy::OnRelease)
+            .edit(fresh)
+            .show(ui)
+    })
+}
+
+/// A labelled degree field with an explicit range, for a section turn and an end-cut angle.
+fn profile_angle_row(ui: &mut Ui, label: &str, value: &mut f64, limit: f64, fresh: EditScope) -> scrub::FieldOutcome {
+    form::labeled(ui, label, |ui| {
+        Scrub::new(value)
+            .speed(ANGLE_SPEED)
+            .range(-limit..=limit)
+            .decimals(3)
+            .unit("°")
+            .parse(scrub::parse_degrees)
+            .policy(CommitPolicy::OnRelease)
+            .edit(fresh)
+            .show(ui)
+    })
+}
+
 /// The selected vertices that still exist, with their local positions.
 fn selected_positions(project: &Project, object: Id, vertices: &[u32]) -> Vec<(u32, [Length; 3])> {
     let Some(mesh) = project.object(object).and_then(|object| object.geometry().as_mesh()) else {
@@ -1322,6 +1708,29 @@ fn replace_body_height(
 ) -> Result<(), String> {
     let params = json(&ObjectExtrudeHeightSet { object, height })?;
     dispatch_in(scope, session, OBJECT_EXTRUDE_HEIGHT_SET_ID, &params).map(|_| ())
+}
+
+/// Stores one accepted profile edit under its own command, folding a scrub into its scope.
+fn replace_profile(
+    session: &mut Session,
+    object: Id,
+    edit: ProfileEdit,
+    scope: Option<EditScope>,
+) -> Result<(), String> {
+    match edit {
+        ProfileEdit::Guide(guide) => {
+            let params = json(&ObjectProfileGuideSet { object, guide })?;
+            dispatch_in(scope, session, OBJECT_PROFILE_GUIDE_SET_ID, &params).map(|_| ())
+        }
+        ProfileEdit::Section(placement) => {
+            let params = json(&ObjectProfileSectionSet { object, placement })?;
+            dispatch_in(scope, session, OBJECT_PROFILE_SECTION_SET_ID, &params).map(|_| ())
+        }
+        ProfileEdit::Ends(ends) => {
+            let params = json(&ObjectProfileEndsSet { object, ends })?;
+            dispatch_in(scope, session, OBJECT_PROFILE_ENDS_SET_ID, &params).map(|_| ())
+        }
+    }
 }
 
 fn replace_primitive(
@@ -2190,5 +2599,121 @@ mod tests {
         let texts = drew_card(&mut session, object);
         assert!(!drew(&texts, "Picture placement"), "{texts:?}");
         assert!(!drew(&texts, "Tile width"), "{texts:?}");
+    }
+    fn profile_session() -> (Session, Id) {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let member = ProfileMember::new(
+            Path::rectangle([Length::ZERO, Length::ZERO], [millimetres(40), millimetres(20)]).expect("section"),
+            None,
+            ProfileGuide::bent(millimetres(300), millimetres(120), Length::from_micrometres(-40_000))
+                .expect("bent guide"),
+            SectionPlacement {
+                mirror_x: true,
+                mirror_y: false,
+                turn: Degrees::from_millidegrees(45_000),
+                offset_x: millimetres(2),
+                offset_y: Length::ZERO,
+            },
+            ProfileEnds {
+                start: EndTreatment {
+                    trim: millimetres(10),
+                    cut: EndCut::Width { angle: Degrees::from_millidegrees(30_000) },
+                },
+                end: EndTreatment::default(),
+            },
+        )
+        .expect("profile member");
+        let id = project
+            .add_object(root, "Plinth", Placement::IDENTITY, Geometry::Profile(member))
+            .expect("add the profile");
+        (Session::with_directory(project, sample_catalog()), id)
+    }
+
+    #[test]
+    fn summary_reports_a_profile_member_with_its_record() {
+        let (session, id) = profile_session();
+        let summary = object_summary(session.project(), id).expect("summary");
+        assert_eq!(summary.kind, Message::PrimitiveBadgeProfile);
+        assert!(!summary.is_mesh, "the mesh is derived");
+        let member = summary.profile.as_ref().expect("the profile record");
+        assert_eq!(member.guide(), session.project().object_profile(id).expect("profile").guide());
+        assert!(!offers_contour_edit(&summary), "a profile stores a section and a guide, not an outline");
+        assert_eq!(source_truth(&summary), Message::ProfileSourceTruth);
+    }
+
+    #[test]
+    fn the_profile_card_draws_its_three_groups_and_keeps_the_document_while_idle() {
+        let (mut session, id) = profile_session();
+        let before = session.project().revision();
+        let texts = drew_card(&mut session, id);
+        for label in [
+            "Guide",
+            "Straight",
+            "Bent",
+            "Length X",
+            "Length Y",
+            "Bend radius",
+            "Section",
+            "Mirror X",
+            "Mirror Y",
+            "Turn",
+            "Offset X",
+            "Offset Y",
+            "Ends",
+            "Start",
+            "End",
+            "Trim",
+            "No cut",
+            "Width cut",
+            "Height cut",
+            "Cut angle",
+        ] {
+            assert!(drew(&texts, label), "the profile card is missing {label}: {texts:?}");
+        }
+        assert_eq!(session.project().revision(), before, "drawing the card moves nothing");
+    }
+
+    #[test]
+    fn the_profile_fields_read_and_parse_the_stored_member() {
+        let (session, id) = profile_session();
+        let member = session.project().object_profile(id).expect("profile").clone();
+        let mut draft = ProfileDraft::new(id, &member);
+        assert_eq!(draft.parse_guide(Lang::En), Ok(member.guide()));
+        assert_eq!(draft.parse_section(Lang::En), Ok(member.placement()));
+        assert_eq!(draft.parse_ends(Lang::En), Ok(member.ends()));
+        draft.length_y = 150.0;
+        draft.turn = 90.0;
+        draft.mirror_y = true;
+        draft.end_trim = 25.0;
+        draft.end_cut = ProfileCutKind::Height;
+        draft.end_angle = -30.0;
+        match draft.parse_guide(Lang::En) {
+            Ok(ProfileGuide::Bent { length_y, .. }) => assert_eq!(length_y, millimetres(150)),
+            other => panic!("expected a bent guide, got {other:?}"),
+        }
+        assert_eq!(draft.parse_section(Lang::En).expect("a section").turn, Degrees::from_millidegrees(90_000));
+        let ends = draft.parse_ends(Lang::En).expect("ends");
+        assert_eq!(ends.end.trim, millimetres(25));
+        assert_eq!(ends.end.cut, EndCut::Height { angle: Degrees::from_millidegrees(-30_000) });
+    }
+
+    #[test]
+    fn a_profile_field_edit_is_one_undo_entry_through_its_command() {
+        let (mut session, id) = profile_session();
+        let original = session.project().object_profile(id).expect("profile").guide();
+        let straight = ProfileGuide::straight(millimetres(500)).expect("straight");
+        replace_profile(&mut session, id, ProfileEdit::Guide(straight), None).expect("set the guide");
+        assert_eq!(session.project().object_profile(id).expect("profile").guide(), straight);
+        session.undo().expect("one undo");
+        assert_eq!(session.project().object_profile(id).expect("profile").guide(), original, "the guide is back");
+        let before = session.project().revision();
+        let too_much = ProfileEnds {
+            start: EndTreatment { trim: millimetres(4_000), cut: EndCut::None },
+            end: EndTreatment::default(),
+        };
+        let refused = replace_profile(&mut session, id, ProfileEdit::Ends(too_much), None);
+        assert!(refused.is_err(), "trims past the guide length are refused");
+        assert_eq!(session.project().revision(), before, "a refusal writes nothing");
     }
 }

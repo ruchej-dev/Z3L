@@ -367,6 +367,54 @@ impl Project {
         Ok(next_revision)
     }
 
+    /// The profile linear member an object carries.
+    ///
+    /// A missing node or an object with another payload is an error the user can read.
+    pub fn object_profile(&self, id: Id) -> Result<&ProfileMember, ProjectError> {
+        let object = self.object(id).ok_or(ProjectError::NodeNotFound { id })?;
+        object.geometry().as_profile().ok_or(ProjectError::NotAProfileObject { id })
+    }
+
+    /// Replaces a profile member's guide and bumps the revision once.
+    pub fn set_object_profile_guide(&mut self, id: Id, guide: ProfileGuide) -> Result<Revision, ProjectError> {
+        self.change_profile_member(id, |member| member.set_guide(guide))
+    }
+
+    /// Replaces a profile member's section placement and bumps the revision once.
+    pub fn set_object_profile_section(
+        &mut self,
+        id: Id,
+        placement: SectionPlacement,
+    ) -> Result<Revision, ProjectError> {
+        self.change_profile_member(id, |member| member.set_placement(placement))
+    }
+
+    /// Replaces a profile member's end treatments and bumps the revision once.
+    pub fn set_object_profile_ends(&mut self, id: Id, ends: ProfileEnds) -> Result<Revision, ProjectError> {
+        self.change_profile_member(id, |member| member.set_ends(ends))
+    }
+
+    /// Applies one validated change to a profile member and bumps the revision once.
+    fn change_profile_member(
+        &mut self,
+        id: Id,
+        change: impl FnOnce(&mut ProfileMember) -> Result<(), MemberError>,
+    ) -> Result<Revision, ProjectError> {
+        let next_revision = self.next_revision()?;
+        let Some(node) = self.node_mut(id) else {
+            return Err(ProjectError::NodeNotFound { id });
+        };
+        let Some(object) = node.as_object_mut() else {
+            return Err(ProjectError::NotAProfileObject { id });
+        };
+        let Some(member) = object.geometry_mut().as_profile_mut() else {
+            return Err(ProjectError::NotAProfileObject { id });
+        };
+        change(member)?;
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
     /// Replaces a derived payload with a baked mesh and bumps the revision once.
     ///
     /// The caller evaluates the payload and passes the resulting mesh; the id, name, placement,

@@ -573,6 +573,7 @@ fn geometry_word(kind: GeometryKind, lang: Lang) -> &'static str {
         GeometryKind::Asset => Message::TreeFilterAsset,
         GeometryKind::Feature => Message::TreeFilterFeature,
         GeometryKind::Primitive => Message::TreeFilterPrimitive,
+        GeometryKind::Profile => Message::TreeFilterProfile,
     }
     .text(lang)
 }
@@ -802,6 +803,7 @@ fn show_object(
         model::Geometry::Constructive(_) => Message::TreeBadgeContour,
         model::Geometry::Path(_) => Message::TreeBadgePath,
         model::Geometry::Contours(_) => Message::TreeBadgeContours,
+        model::Geometry::Profile(_) => Message::TreeBadgeProfile,
     };
     let label = RichText::new(format!("{}  [{}]", object.name(), kind.text(lang)));
     let role = role_of(rows, selection, id);

@@ -19,7 +19,7 @@ use model::{
     Bounds, CameraLens, CameraNode, CameraProjection, ClassCode, Constructive, Container, CornerFeatureKind,
     CutoutDepth, CutoutShape, EdgeBanding, EdgeBevel, EdgeId, EdgeRef, Envelope, FaceSide, Footprint, Geometry, Id,
     ItemId, LightNode, LightSize, LightSpec, MaterialRef, Object, Panel, PanelNominalSize, PanelRect, Path, Placement,
-    Primitive, Project,
+    Primitive, ProfileGuide, ProfileMember, Project, SectionPlacement,
 };
 use project::SceneFile;
 use serde_json::Value;
@@ -133,6 +133,39 @@ fn scene() -> SceneFile {
                 "Ball",
                 Placement::IDENTITY,
                 Geometry::Primitive(Primitive::sphere(millimetres(50), 32, 16).expect("a sphere")),
+            )
+            .into(),
+            // A profile linear member carries its section, guide, section placement and end cuts, so
+            // a swept profile round-trips in the scene file (N42, ADR 0349).
+            Object::new(
+                id(18),
+                "Plinth",
+                Placement::IDENTITY,
+                Geometry::Profile(
+                    ProfileMember::new(
+                        Path::rectangle([Length::ZERO, Length::ZERO], [millimetres(40), millimetres(20)])
+                            .expect("a section"),
+                        None,
+                        ProfileGuide::bent(millimetres(200), millimetres(100), millimetres(50)).expect("a bent guide"),
+                        SectionPlacement {
+                            mirror_x: true,
+                            turn: Degrees::from_millidegrees(45_000),
+                            offset_x: millimetres(2),
+                            ..SectionPlacement::IDENTITY
+                        },
+                        model::ProfileEnds {
+                            start: model::EndTreatment {
+                                trim: millimetres(10),
+                                cut: model::EndCut::Width { angle: Degrees::from_millidegrees(30_000) },
+                            },
+                            end: model::EndTreatment {
+                                trim: Length::ZERO,
+                                cut: model::EndCut::Height { angle: Degrees::from_millidegrees(-15_000) },
+                            },
+                        },
+                    )
+                    .expect("a profile member"),
+                ),
             )
             .into(),
             // A camera carries its lens, and a scene with a lensed camera renders that picture from

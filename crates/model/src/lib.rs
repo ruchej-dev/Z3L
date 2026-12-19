@@ -46,6 +46,7 @@ mod panel_type;
 mod placement;
 mod primitive;
 mod profile;
+mod profile_member;
 mod project;
 mod properties;
 mod query;
@@ -117,6 +118,10 @@ pub use primitive::{
 pub use profile::{
     Blank, BlankBore, BlankError, BlankId, MAX_GAP, MAX_RAIL_DROP, MAX_SHEET_SIDE, MIN_SHEET_SIDE, STANDARDS_VERSION,
     Sheet, Standards, StandardsError, WorkshopProfile,
+};
+pub use profile_member::{
+    EndCut, EndTreatment, MAX_CUT_MILLIDEGREES, MAX_SECTION_POINTS, MemberError, ProfileEnds, ProfileGuide,
+    ProfileMember, SECTION_TOLERANCE_UM, SectionPlacement,
 };
 pub use project::{
     AxisPanel, Capture, DEGENERATE_EXTRUSION_HEIGHT_MM, DEGENERATE_PATH_MM, DEGENERATE_PATH_SIDE_MM, DrillingAt,

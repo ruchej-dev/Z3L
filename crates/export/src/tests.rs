@@ -287,6 +287,52 @@ fn a_support_and_a_rail_are_counted_against_their_records_and_priced_from_them()
 }
 
 #[test]
+fn a_profile_member_is_a_linear_part_row_with_its_developed_length_and_record() {
+    // A profile member is bought by the metre like a rail: its row carries the developed guide
+    // length, the narrowest section side and the catalogue record it came from (N42, ADR 0349).
+    let catalogue = Starter::new()
+        .profile(103, "Oak cornice", millimetres(2_780), millimetres(40), millimetres(20))
+        .stocked("cornice", Money::from_minor(48_000))
+        .currency(Currency::new("RUB", 100).ok())
+        .catalogue()
+        .expect("the package builds");
+    let (mut project, product) = testkit::sample_product_project();
+    let record = ItemId::new(1, 103).expect("the profile record");
+    let section =
+        model::Path::rectangle([units::Length::ZERO, units::Length::ZERO], [millimetres(40), millimetres(20)])
+            .expect("a section");
+    let member = model::ProfileMember::new(
+        section,
+        Some(record),
+        model::ProfileGuide::bent(millimetres(200), millimetres(100), millimetres(50)).expect("a bent guide"),
+        model::SectionPlacement::IDENTITY,
+        model::ProfileEnds::NONE,
+    )
+    .expect("a profile member");
+    let id = project
+        .add_object(product, "Plinth", Placement::IDENTITY, model::Geometry::Profile(member))
+        .expect("add the profile");
+    project
+        .set_property(id, SYSTEM_CLASS, PropertyValue::class("20.02".parse::<ClassCode>().expect("a class")))
+        .expect("the plinth class");
+
+    let package = OrderPackage::build(&project, &catalogue, golden_options(&project)).expect("the package");
+    let parts = package.table("parts").expect("the parts table");
+    let row = parts
+        .rows()
+        .iter()
+        .find(|row| matches!(row.first(), Some(Cell::Integer(node_id)) if *node_id == id.get() as i64))
+        .expect("the profile is a part of the cut list");
+    let expected = 200_000 + 100_000 + (50_000.0 * std::f64::consts::FRAC_PI_2).round() as i64;
+    assert_eq!(row.get(3), Some(&Cell::Text(record.to_string())), "the part names its catalogue record");
+    let Cell::Integer(length) = row.get(5).expect("a length") else {
+        panic!("length is an integer");
+    };
+    assert!((*length - expected).abs() <= 1, "the length is the developed guide, got {length}");
+    assert_eq!(row.get(6), Some(&Cell::Integer(20_000)), "the section is the narrowest side");
+}
+
+#[test]
 fn a_part_carries_the_sum_of_its_banding_units() {
     let package = built();
     let parts = package.table("parts").expect("the parts table");

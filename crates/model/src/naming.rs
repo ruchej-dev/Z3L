@@ -11,7 +11,7 @@
 
 use crate::{
     Constructive, Container, Contours, Geometry, Id, Mesh, Node, PanelNominalSize, Path, Primitive, PrimitiveShape,
-    Project,
+    ProfileMember, Project,
 };
 use units::Length;
 
@@ -75,6 +75,14 @@ pub fn primitive(primitive: &Primitive) -> String {
             format!("Cone Ø{} × {} mm", millimetres(diameter(cone.base_radius())), millimetres(cone.height()))
         }
     }
+}
+
+/// The name a profile member takes: its section size and its developed length.
+pub fn profile_member(member: &ProfileMember) -> String {
+    let (min, max) = member.section().bounds_micrometres();
+    let width = Length::from_micrometres(max[0].saturating_sub(min[0]));
+    let height = Length::from_micrometres(max[1].saturating_sub(min[1]));
+    format!("Profile {}", size3(width, height, member.developed_length()))
 }
 
 /// The name a baked mesh takes: the shape its surface is when it is a shape the editor draws,
@@ -334,6 +342,7 @@ pub fn of_node(project: &Project, id: Id) -> String {
             Geometry::Primitive(shape) => primitive(shape),
             Geometry::Path(drawn) => path(drawn),
             Geometry::Contours(rings) => contours(rings),
+            Geometry::Profile(member) => profile_member(member),
         },
         Some(Node::Container(container_node)) => container(container_node),
         Some(Node::Camera(_)) => "Camera".to_owned(),

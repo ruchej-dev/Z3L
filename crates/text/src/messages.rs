@@ -523,6 +523,31 @@ messages! {
     PrimitiveBadgeConstructive = ["Constructive", "Конструктив"],
     PrimitiveBadgePath = ["Path", "Путь"],
     PrimitiveBadgeContours = ["Contours", "Контуры"],
+    PrimitiveBadgeProfile = ["Profile", "Профиль"],
+    ProfileSourceTruth = [
+        "The section and the guide are the source of truth; the mesh is derived.",
+        "Сечение и направляющая — источник истины; сетка выводится из них."
+    ],
+    ProfileRefused = ["The profile was refused: {}", "Профиль отклонён: {}"],
+    ProfileGroupGuide = ["Guide", "Направляющая"],
+    ProfileGroupSection = ["Section", "Сечение"],
+    ProfileGroupEnds = ["Ends", "Обработка концов"],
+    ProfileStraight = ["Straight", "Прямой"],
+    ProfileBent = ["Bent", "Гнутый"],
+    ProfileLengthX = ["Length X", "Длина X"],
+    ProfileLengthY = ["Length Y", "Длина Y"],
+    ProfileMirrorX = ["Mirror X", "Симметрия по X"],
+    ProfileMirrorY = ["Mirror Y", "Симметрия по Y"],
+    ProfileSectionTurn = ["Turn", "Угол поворота"],
+    ProfileOffsetX = ["Offset X", "Сдвиг X"],
+    ProfileOffsetY = ["Offset Y", "Сдвиг Y"],
+    ProfileStart = ["Start", "Начало"],
+    ProfileEnd = ["End", "Конец"],
+    ProfileTrim = ["Trim", "Обрезка"],
+    ProfileCutNone = ["No cut", "Без подрезки"],
+    ProfileCutWidth = ["Width cut", "Срез по ширине"],
+    ProfileCutHeight = ["Height cut", "Срез по высоте"],
+    ProfileCutAngle = ["Cut angle", "Угол среза"],
 
     // ── Panel card ──────────────────────────────────────────────────────────
     PanelEditingInViewport = [
@@ -1002,6 +1027,7 @@ messages! {
     TreeBadgeContour = ["contour", "контур"],
     TreeBadgePath = ["path", "путь"],
     TreeBadgeContours = ["contours", "контуры"],
+    TreeBadgeProfile = ["profile", "профиль"],
     TreeBadgeSphere = ["sphere", "сфера"],
     TreeBadgeCone = ["cone", "конус"],
     TreeAddChild = ["Add child", "Добавить дочерний"],
@@ -1046,6 +1072,7 @@ messages! {
     TreeFilterAsset = ["Mesh", "Сетка"],
     TreeFilterFeature = ["Feature", "Контур"],
     TreeFilterPrimitive = ["Primitive", "Примитив"],
+    TreeFilterProfile = ["Profile", "Профиль"],
 
     // ── Product card ────────────────────────────────────────────────────────
     ProductCardTitle = ["New product frame", "Новый каркас изделия"],
@@ -2953,6 +2980,10 @@ messages! {
     CmdMoveVertices = ["Move vertices", "Переместить вершины"],
     CmdCreatePrimitive = ["Create primitive", "Создать примитив"],
     CmdReplacePrimitive = ["Replace primitive parameters", "Заменить параметры примитива"],
+    CmdCreateProfile = ["Create profile", "Создать профиль"],
+    CmdSetProfileGuide = ["Set profile guide", "Задать направляющую профиля"],
+    CmdSetProfileSection = ["Set section placement", "Задать положение сечения"],
+    CmdSetProfileEnds = ["Set end treatment", "Задать обработку концов"],
     CmdCreateExtrusion = ["Create extrusion", "Создать выдавливание"],
     CmdReplaceContour = ["Replace contour", "Заменить контур"],
     CmdExtrudeDrawing = ["Extrude drawing", "Выдавить контур"],

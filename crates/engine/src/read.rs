@@ -1013,6 +1013,9 @@ fn mesh_counts(geometry: &Geometry) -> Option<(usize, usize)> {
         Geometry::Primitive(primitive) => {
             mesh::evaluate_primitive(primitive).ok().map(|mesh| (mesh.positions().len(), mesh.faces().len()))
         }
+        Geometry::Profile(member) => {
+            mesh::evaluate_profile_member(member).ok().map(|mesh| (mesh.positions().len(), mesh.faces().len()))
+        }
         Geometry::Path(_) | Geometry::Contours(_) => None,
     }
 }
@@ -2157,5 +2160,39 @@ mod tests {
             .expect_err("a panel holds no group");
         let message = error.to_string();
         assert!(message.contains("2") && message.contains("not a container"), "{message}");
+    }
+    #[test]
+    fn a_profile_member_is_reported_as_its_own_geometry_kind_with_its_measured_bounds() {
+        let p = millimetres;
+        let mut project = sample_project();
+        let root = project.root().id();
+        let member = model::ProfileMember::new(
+            model::Path::rectangle([Length::ZERO, Length::ZERO], [p(40), p(20)]).expect("a section"),
+            None,
+            model::ProfileGuide::straight(p(600)).expect("a straight guide"),
+            model::SectionPlacement::IDENTITY,
+            model::ProfileEnds::NONE,
+        )
+        .expect("a profile member");
+        let profile = project
+            .add_object(root, "Plinth", Placement::IDENTITY, Geometry::Profile(member))
+            .expect("add the profile");
+        let session = Session::with_directory(project, sample_catalog());
+        let before = session.project().revision();
+        let answer = session
+            .read(Query::Nodes {
+                filter: NodeFilter { geometry: Some(GeometryKind::Profile), ..NodeFilter::default() },
+            })
+            .expect("the node rows are answered");
+        assert_eq!(session.project().revision(), before, "a read writes nothing");
+        assert_eq!(answer["total"], 1, "only the profile member matches the kind filter");
+        let row = row_for(&answer, profile);
+        assert_eq!(row["geometry"], "profile");
+        assert_eq!(row["local_min_mm"], json!([0.0, 0.0, 0.0]));
+        assert_eq!(row["local_size_mm"], json!([40.0, 20.0, 600.0]));
+        assert_eq!(row["leftover"], Value::Null, "a profile member is no import leftover");
+
+        let bounds = session.read(Query::Bounds { node: profile }).expect("the profile's bounds");
+        assert_eq!(bounds["local_size_mm"], json!([40.0, 20.0, 600.0]));
     }
 }

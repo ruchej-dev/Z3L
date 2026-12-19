@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A profile is a body of its own, as in K3-Mebel: a closed section contour is swept along a straight or quarter-arc bent guide with section placement (mirror X/Y, turn, offset) and trimmed or angle-cut ends, the object card gains a Profile section with the guide, section and end groups, and `object.profile.create`/`guide.set`/`section.set`/`ends.set` undo in one step (N42, ADR 0349). A scene file written before schema 54 no longer opens directly.
+
 - A photon map cleans glass, metal and diffuse indirect light at 32 samples: `--photon-map`, `--photon-count` and `--photon-resolution` run a GPU photon pass into a world grid and gather it at diffuse surfaces, off by default so the picture without it stays byte-identical (Y26, ADR 0348).
 
 - A panel can be bent as K3-Mebel's bent wall or wall arc: a bend record stores the two straight runs and radius or the sagitta, the finished board — cutouts, banding and end treatments included — deforms around the arc while its developed size stays the flat size, the Shape category gains a Bend section with the K3 numbers and a live preview, and `panel.bend.set`/`panel.bend.clear` undo in one step (D9, ADR 0346). A scene file written before schema 53 no longer opens directly.

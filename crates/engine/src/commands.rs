@@ -19,6 +19,7 @@ use crate::node_cmds;
 use crate::object_cmds;
 use crate::panel_cmds;
 use crate::product_cmds;
+use crate::profile_cmds;
 use crate::scene_cmds;
 use crate::session::Session;
 
@@ -379,6 +380,10 @@ static COMMANDS: &[CommandSpec] = &[
     object_cmds::OBJECT_COLLAPSE,
     object_cmds::OBJECT_MESH_CREATE,
     object_cmds::OBJECT_CONSTRUCTIVE_CREATE,
+    profile_cmds::OBJECT_PROFILE_CREATE,
+    profile_cmds::OBJECT_PROFILE_GUIDE_SET,
+    profile_cmds::OBJECT_PROFILE_SECTION_SET,
+    profile_cmds::OBJECT_PROFILE_ENDS_SET,
     area_cmds::OBJECT_AREA_EXTRUDE,
     contour_cmds::CONTOUR_UNION,
     contour_cmds::CONTOUR_SUBTRACT,
@@ -1063,7 +1068,7 @@ mod tests {
         // placeholders or an explicit list (U182).
         let name = registry.get("node.name.auto").expect("node.name.auto is registered");
         assert_eq!(name.label().text(Lang::En), "Name by geometry");
-        assert_eq!(registry.specs().len(), 106);
+        assert_eq!(registry.specs().len(), 110);
     }
 
     #[test]

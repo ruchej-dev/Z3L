@@ -2043,6 +2043,66 @@ fn the_three_cards_are_painted_offscreen_in_both_themes() {
     }
 }
 
+/// Draws the profile member's inspector card in both theme variants (N42).
+///
+/// The Profile section adds three groups to the object card's reading order: the guide with its
+/// segmented Straight/Bent choice and signed numbers, the section's mirrors, turn and offsets, and
+/// the two end treatments with their cut choices. These two pictures are the native-size eye check
+/// that the labels, units and segmented choices sit in the column without widening it.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/card-profile-{dark,light}.png"]
+fn the_profile_card_is_painted_offscreen_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, CARD_CANVAS);
+    for (preference, name) in [(egui::ThemePreference::Dark, "dark"), (egui::ThemePreference::Light, "light")] {
+        let mut project = testkit::sample_project();
+        let root = project.root().id();
+        let member = model::ProfileMember::new(
+            model::Path::rectangle(
+                [units::Length::ZERO, units::Length::ZERO],
+                [testkit::millimetres(40), testkit::millimetres(20)],
+            )
+            .expect("a section"),
+            None,
+            model::ProfileGuide::bent(testkit::millimetres(300), testkit::millimetres(120), testkit::millimetres(-40))
+                .expect("a bent guide"),
+            model::SectionPlacement {
+                mirror_x: true,
+                turn: units::Degrees::from_millidegrees(45_000),
+                ..model::SectionPlacement::IDENTITY
+            },
+            model::ProfileEnds {
+                start: model::EndTreatment {
+                    trim: testkit::millimetres(10),
+                    cut: model::EndCut::Width { angle: units::Degrees::from_millidegrees(30_000) },
+                },
+                end: model::EndTreatment::default(),
+            },
+        )
+        .expect("a profile member");
+        let object = project
+            .add_object(root, "Plinth", model::Placement::IDENTITY, model::Geometry::Profile(member))
+            .expect("the profile object");
+        let mut session = engine::Session::with_directory(project, testkit::sample_catalog());
+        let mut editor = ui::Editor::new();
+        editor.select_node(Some(object));
+        let ctx = egui::Context::default();
+        ui::theme::install_with(&ctx, preference, ThemePreset::GraphiteCopper, None);
+        ui::set_language(&ctx, ui::Lang::En);
+        let path = directory.join(format!("card-profile-{name}.png"));
+        let picture = paint_card(&render_state, &ctx, canvas, &mut editor, &mut session, &path);
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the profile card is in {}", path.display());
+    }
+}
+
 /// Draws the card column the context's editor holds for `SETTLE_FRAMES`, writes it to `path` and
 /// answers the pixels.
 fn paint_card(
