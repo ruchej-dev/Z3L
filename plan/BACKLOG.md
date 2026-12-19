@@ -48,24 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **X167** The roughness-noise scale refusal names the unit the request speaks, not millimetres
-  Why: Observation: creating render materials during the 2026-12-19 kitchen session passed
-   roughness-noise `scale` as a `Length` in micrometres (400 means 0.4 mm) and received
-   "`roughness noise scale` is 0.4, which is not inside 1..=10000", because
-   `RoughnessNoise::new` converts the value and bounds to millimetres in
-   `crates/materials/src/roughness.rs` while the request carries micrometres; the valid range
-   is 1 000..=10 000 000 µm. Expectation: a refused Length field names the value and range in
-   the unit its request accepts, or makes the unit explicit, so 400 µm is not read as 400 mm.
-   Material colours are linear RGB and that fact belongs in the surface documentation too.
-  Shape: Add a unit-aware refusal for Length-valued material fields (a `MaterialError` variant
-   or a sentence carrying the unit) and use it for the roughness-noise scale and the other
-   Length channels; state the unit and linear RGB in the material operation schema and CLI/MCP
-   help text, and leave existing float-channel sentences unchanged.
-  Done: Tests assert that a roughness-noise scale of 400 µm refuses with 400 µm and the 1
-   000..=10 000 000 µm range named (or the same values in a clearly named unit); the material
-   operation documentation states linear RGB and the length unit; cargo xtask ci is green.
-  `files: crates/materials/src/roughness.rs,crates/materials/src/material.rs,crates/materials/src/edit.rs`
-
 ## Bugs
 
 ## Next
@@ -396,6 +378,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/model/src/object.rs,crates/geom/src,crates/kernel/src/lib.rs,crates/kernel-truck/src/lib.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/engine/src,crates/ui/src/draw.rs,crates/ui/src/toolbars/spec.rs`
 
 ## Done
+
+- `[x]` **X167** The roughness-noise scale refusal names the unit the request speaks, not millimetres
+  Why: Observation: creating render materials during the 2026-12-19 kitchen session passed
+   roughness-noise `scale` as a `Length` in micrometres (400 means 0.4 mm) and received
+   "`roughness noise scale` is 0.4, which is not inside 1..=10000", because
+   `RoughnessNoise::new` converts the value and bounds to millimetres in
+   `crates/materials/src/roughness.rs` while the request carries micrometres; the valid range
+   is 1 000..=10 000 000 µm. Expectation: a refused Length field names the value and range in
+   the unit its request accepts, or makes the unit explicit, so 400 µm is not read as 400 mm.
+   Material colours are linear RGB and that fact belongs in the surface documentation too.
+  Shape: Add a unit-aware refusal for Length-valued material fields (a `MaterialError` variant
+   or a sentence carrying the unit) and use it for the roughness-noise scale and the other
+   Length channels; state the unit and linear RGB in the material operation schema and CLI/MCP
+   help text, and leave existing float-channel sentences unchanged.
+  Done: Tests assert that a roughness-noise scale of 400 µm refuses with 400 µm and the 1
+   000..=10 000 000 µm range named (or the same values in a clearly named unit); the material
+   operation documentation states linear RGB and the length unit; cargo xtask ci is green.
+  `files: crates/materials/src/roughness.rs,crates/materials/src/material.rs,crates/materials/src/edit.rs` — `b830807`
 
 - `[x]` **X166** An edge band draws with its own catalogue record's render appearance, not the panel body's
   Why: Observation: measured in `app/src/scene_build.rs::collect_panel_in` during the
