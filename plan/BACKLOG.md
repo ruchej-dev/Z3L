@@ -89,6 +89,21 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **U209** procedural emboss covers the whole board once
+  Why: Owner request, 2026-12-19: the emboss should not repeat a small 240 mm/256 px tile
+   across a panel but cover the board itself, for example 2800 x 1200 mm, so the grain appears
+   once at the board's scale.
+  Shape: Replace the Emboss square scale with board length and width (default 2800 x 1200 mm,
+   schema 12), generate one non-periodic analytic-noise map over the whole rectangle at about 1
+   texel/mm capped at 2048 long side and 2,097,152 texels, map that board once across a
+   surface, upgrade schema-11 emboss scale_um to a square board, and update UI, CLI, MCP edit
+   fields, docs and tests.
+  Done: The default board generates a unique 2048 x 878 map covering 2800 x 1200 mm; a custom
+   board length/width changes the map and mapping; no 240 mm tile repeats inside the board;
+   schema 11 upgrades its scale_um to a square board and schema 12 round-trips length/width;
+   old MapSide tile tests are replaced by board-sized tests; cargo xtask ci is clean.
+  `files: crates/materials/src/emboss.rs,crates/materials/src/wire.rs,crates/materials/src/edit.rs,crates/materials/src/material.rs,crates/materials/src/lib.rs,crates/scene/src/lib.rs,crates/scene/src/decor.rs,app/src/material_preview.rs,app/src/scene_build.rs,app/src/cli.rs,crates/ui/src/material_window.rs,crates/text/src/messages.rs` — `206f972`
+
 - `[x]` **U208** the wood emboss stretches into a real oak figure
   Why: Owner report, 2026-12-19: the wood emboss presets still do not resemble the real oak
    board reference, and there is no visible parameter for stretching the waves along the length
