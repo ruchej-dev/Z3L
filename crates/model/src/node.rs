@@ -12,6 +12,7 @@ use crate::{CameraNode, Container, DrillingSegment, Id, Instance, LightNode, Obj
 /// A container is a group or a furniture component; a panel is an atomic leaf.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)] // a panel is inline in the node tree on purpose (D9)
 pub enum Node {
     /// A group or furniture component with children.
     Container(Container),

@@ -44,6 +44,7 @@ pub use move_query::{
     SnapSettings, SnapSurface, Stop,
 };
 pub use niche::{Niche, NichePlane, NicheRefusal, NicheShape, Probe, ProbeFace, ProbeHit};
+pub use panel_cmds::PanelBandingSet;
 pub use query::{
     DEGENERATE_EXTRUSION_HEIGHT_MM, DEGENERATE_PATH_MM, DEGENERATE_PATH_SIDE_MM, FLAT_FRAGMENT_MAX_SIDE_MM,
     FLAT_FRAGMENT_THICKNESS_MM, Leftover, NodeEntry, SMALL_MESH_MM, SMALL_MESH_VERTICES,
@@ -94,7 +95,7 @@ impl Project {
     /// A file with any other number is refused with one readable sentence, older and newer alike:
     /// before the first release the format has no past, so there is no migration and no alias for a
     /// field an earlier layout used (ADR 0096). Bumping this number is the whole procedure.
-    pub const CURRENT_SCHEMA_VERSION: u32 = 52;
+    pub const CURRENT_SCHEMA_VERSION: u32 = 53;
 
     /// Maximum nesting depth of containers, including the root at depth one.
     pub const MAX_ASSEMBLY_DEPTH: u32 = 64;

@@ -193,6 +193,10 @@ fn scene() -> SceneFile {
             ),
         )
         .expect("the shelf places the picture");
+    // A bent panel carries its bend record in the wire so a bent scene round-trips (D9, ADR 0346).
+    project
+        .set_panel_bend(id(9), Some(model::PanelBend::arc(millimetres(20)).expect("a sagitta")))
+        .expect("the front bends");
     project
         .set_edge_banding(
             id(2),

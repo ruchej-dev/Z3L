@@ -22,6 +22,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A panel can be bent as K3-Mebel's bent wall or wall arc: a bend record stores the two straight runs and radius or the sagitta, the finished board — cutouts, banding and end treatments included — deforms around the arc while its developed size stays the flat size, the Shape category gains a Bend section with the K3 numbers and a live preview, and `panel.bend.set`/`panel.bend.clear` undo in one step (D9, ADR 0346). A scene file written before schema 53 no longer opens directly.
+
+- One command bands a matched panel set's edges, chamfered corners and contour ring segments from one catalogue record in one revision and one undo entry (`panel.edge_banding.set_many`), and a catalogue record's length starts at 0.4 mm so a 0.5 mm edge band can be stored (N41).
+
 - A rectangular light behind a wall opening is sampled through the aperture itself, so a window behind its frame renders at 32 samples as clean and as bright as the same light standing in the opening (Y24, ADR 0345).
 
 - The Frame card now carries Bounces (1 to 2048 paths deep, 24 by default) and Sample clamp (0 off, a linear-radiance ceiling on one sample), with `--bounces`, `--clamp` and the matching render-batch sweep keys, so a maker can trade indirect depth and fireflies for clean fast plates (ADR 0344).

@@ -568,3 +568,24 @@ fn a_cancelled_read_stops_and_reports_cancelled() {
     let error = SceneFile::read_reporting(&target, &mut |_| {}, &|| true).expect_err("a cancelled read stops");
     assert!(matches!(error, SceneFileError::Cancelled), "error was {error}");
 }
+
+#[test]
+fn a_bent_panel_round_trips_through_the_scene_file() {
+    let mm = Length::from_micrometres;
+    let directory = TempDir::new("bent");
+    let target = directory.path().join("bent.z3l");
+    let size = model::PanelNominalSize::new(mm(700_000), mm(500_000)).expect("size");
+    let panel = model::Panel::new(id(2), "Bent", size, None, mm(18_000), Placement::IDENTITY).expect("panel");
+    let root = TreeContainer::new(id(1), "Root", Placement::IDENTITY, vec![panel.into()]);
+    let mut project = Project::new(root).expect("a valid project");
+    let bend = model::PanelBend::wall(mm(200_000), Degrees::from_millidegrees(90_000), mm(150_000)).expect("bend");
+    project.set_panel_bend(id(2), Some(bend)).expect("bend the panel");
+    SceneFile::new(project).write(&target).expect("write the scene");
+    let loaded = SceneFile::read(&target).expect("read the scene");
+    assert_eq!(loaded.document().panel(id(2)).expect("the panel").bend(), Some(bend), "the bend survives the file");
+    assert_eq!(
+        loaded.document().panel(id(2)).expect("the panel").nominal_size().length(),
+        mm(700_000),
+        "the developed length survives"
+    );
+}

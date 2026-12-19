@@ -36,6 +36,7 @@ use model::{
 use thiserror::Error;
 use units::Length;
 
+mod bend;
 mod constructive;
 mod machining;
 mod primitive;
@@ -43,6 +44,7 @@ mod profile;
 mod solid;
 mod solve;
 
+pub use bend::deform_bent_mesh;
 pub use constructive::{build_constructive_mesh, constructive_plan, evaluate_constructive_body};
 pub use machining::{CompileMachining, CompiledMachining, OpEffect, PanelPlan};
 pub use primitive::{build_primitive_mesh, evaluate_primitive_body, primitive_plan};
@@ -69,6 +71,9 @@ pub enum ParamError {
     /// The geometry kernel rejected or failed the operation.
     #[error(transparent)]
     Kernel(#[from] KernelError),
+    /// The bend record does not describe an arc of the panel's developed length.
+    #[error(transparent)]
+    Bend(#[from] model::BendError),
     /// Banding refers to an edge outside the rectangular panel outline.
     #[error("edge banding on unsupported edge {edge}")]
     UnsupportedEdge {

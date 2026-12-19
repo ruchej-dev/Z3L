@@ -174,6 +174,16 @@ pub enum SegmentSource {
     Ring(ContourSegmentId),
 }
 
+impl std::fmt::Display for SegmentSource {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Edge(edge) => write!(formatter, "edge {edge}"),
+            Self::Corner(corner) => write!(formatter, "corner {corner}"),
+            Self::Ring(segment) => write!(formatter, "ring segment {segment}"),
+        }
+    }
+}
+
 /// A maximal tangent-continuous chain of nominal contour segments.
 ///
 /// The chain ends at sharp joints. An unbanded rectangular panel therefore has four paths, one per

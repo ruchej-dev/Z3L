@@ -1128,9 +1128,9 @@ mod tests {
     use model::{
         Appearance, ClassCode, Constructive, Contour, ContourSegmentId, CornerFeatureKind, Cutout, CutoutDepth,
         CutoutShape, DecorMapping, EdgeId, Envelope, FaceSide, FrameAnchor, Geometry, GeometryKind, Id, Level,
-        MachiningAnchor, MachiningParams, MaterialRef, Mesh, PanelContourError, PanelNominalSize, PanelOutline, Path,
-        PivotLocal, Placement, ProjectError, PropertyValue, RectCorner, RectEdge, Revision, SYSTEM_CLASS,
-        SegmentSource, StructuralKind, Turns, VertexId,
+        MachiningAnchor, MachiningParams, MaterialRef, Mesh, PanelBend, PanelContourError, PanelNominalSize,
+        PanelOutline, Path, PivotLocal, Placement, ProjectError, PropertyValue, RectCorner, RectEdge, Revision,
+        SYSTEM_CLASS, SegmentSource, StructuralKind, Turns, VertexId,
     };
     use testkit::{
         sample_band_thickness, sample_band_width, sample_blind_depth, sample_catalog, sample_cutout_rect,
@@ -1139,7 +1139,7 @@ mod tests {
         sample_panel_nominal_size, sample_panel_thickness, sample_product_project, sample_project,
         sample_resized_panel_nominal_size, sample_thin_panel_thickness, sample_wide_band_thickness,
     };
-    use units::Length;
+    use units::{Degrees, Length};
 
     use crate::class_rules::{ClassRefusal, Dimension};
     use crate::node_cmds::{
@@ -1151,10 +1151,11 @@ mod tests {
         SelectorBox,
     };
     use crate::panel_cmds::{
-        PanelBowClear, PanelBowSet, PanelContourCreate, PanelCornerBandingClear, PanelCornerBandingSet,
-        PanelCornerClear, PanelCornerSet, PanelCreate, PanelEdgeBandingClear, PanelEdgeBandingSet, PanelMachiningAdd,
-        PanelMachiningUpdate, PanelMaterialSet, PanelOutlineSet, PanelOutlineToContour, PanelRename, PanelResize,
-        PanelRingBandingClear, PanelRingBandingSet,
+        EdgeRule, PanelBendClear, PanelBendSet, PanelBowClear, PanelBowSet, PanelContourCreate,
+        PanelCornerBandingClear, PanelCornerBandingSet, PanelCornerClear, PanelCornerSet, PanelCreate,
+        PanelEdgeBandingClear, PanelEdgeBandingSet, PanelEdgeBandingSetMany, PanelMachiningAdd, PanelMachiningUpdate,
+        PanelMaterialSet, PanelOutlineSet, PanelOutlineToContour, PanelRename, PanelResize, PanelRingBandingClear,
+        PanelRingBandingSet,
     };
 
     fn sample_session() -> Session {
@@ -5140,6 +5141,348 @@ mod tests {
         let clear = NodeMaterialSetMany { selector: request.selector.clone(), material: None, finish: None };
         session.dispatch(NODE_MATERIAL_SET_MANY_ID, &json_params(&clear)).expect("the selector clears the slot");
         assert_eq!(session.project().node_render_material(ids.outer_panel), None, "a bare selector clears it");
+    }
+
+    /// A catalogue with two panel-edge records — 0.5 mm and 2.0 mm — and a 250 mm band that empties
+    /// a 500 mm panel width when it covers both opposing edges.
+    fn two_band_catalogue() -> catalog::Catalogue {
+        let millimetres = |value: i64| Length::from_micrometres(value * 1_000);
+        catalog::Starter::new()
+            .board("chipboard", 1, "Chipboard", "chipboard", millimetres(18))
+            .decor("white")
+            .banding(101, "Half millimetre edge", "abs", Length::from_micrometres(500), millimetres(22))
+            .decor("white")
+            .banding(102, "Two millimetre edge", "abs", millimetres(2), millimetres(22))
+            .decor("white")
+            .banding(103, "Wide edge", "abs", millimetres(250), millimetres(22))
+            .decor("white")
+            .currency(catalog::Currency::new("RUB", 100).ok())
+            .catalogue()
+            .expect("the two-band package is valid")
+    }
+
+    /// A session whose root holds two body panels and two facade panels; the shelf carries one
+    /// legacy band on its bottom edge.
+    fn body_and_facade_session() -> (Session, Id, Id, Id, Id) {
+        let mut session = Session::with_directory(sample_project(), two_band_catalogue());
+        let shelf = Id::new(2).expect("the shelf");
+        let front = Id::new(4).expect("the front");
+        session
+            .dispatch("panel.rename", &json_params(&PanelRename { panel: shelf, name: "Body shelf".to_owned() }))
+            .expect("rename the shelf");
+        session
+            .dispatch("panel.rename", &json_params(&PanelRename { panel: front, name: "Facade front".to_owned() }))
+            .expect("rename the front");
+        let side = session
+            .dispatch("panel.create", &json_params(&panel_create(&session, "Body side")))
+            .expect("create a body panel")
+            .created_id()
+            .expect("a panel id");
+        let door = session
+            .dispatch("panel.create", &json_params(&panel_create(&session, "Facade door")))
+            .expect("create a facade panel")
+            .created_id()
+            .expect("a panel id");
+        let legacy = PanelEdgeBandingSet {
+            panel: shelf,
+            edge: RectEdge::Bottom.id(),
+            material: model::ItemId::new(testkit::SAMPLE_PACKAGE, 102).expect("the legacy band"),
+            included_in_size: false,
+        };
+        session.dispatch("panel.edge_banding.set", &json_params(&legacy)).expect("a legacy band");
+        (session, shelf, side, front, door)
+    }
+
+    #[test]
+    fn the_edge_banding_selector_bands_a_matched_panel_set_in_one_undo() {
+        let (mut session, shelf, side, front, door) = body_and_facade_session();
+        let half_mm = Length::from_micrometres(500);
+        let two_mm = Length::from_millimetres(2).expect("2 mm");
+        let thin = model::ItemId::new(testkit::SAMPLE_PACKAGE, 101).expect("the 0.5 mm record");
+        let thick = model::ItemId::new(testkit::SAMPLE_PACKAGE, 102).expect("the 2.0 mm record");
+        let wide = model::ItemId::new(testkit::SAMPLE_PACKAGE, 103).expect("the wide record");
+        let body = NodeSelector { name: Some("body".to_owned()), ..NodeSelector::default() };
+        let facade = NodeSelector { name: Some("facade".to_owned()), ..NodeSelector::default() };
+        let before = session.project().revision();
+
+        // A band that would empty one matched panel's core refuses the whole command and writes
+        // nothing: the shelf comes first, and its third edge is the one that pushes the core under
+        // zero, so the refusal names both the panel and the edge.
+        let wide_request = PanelEdgeBandingSetMany {
+            selector: body.clone(),
+            material: wide,
+            included_in_size: true,
+            edges: EdgeRule::All,
+        };
+        let registry = CommandRegistry::new();
+        let spec = registry.get("panel.edge_banding.set_many").expect("registered");
+        assert!(!spec.enabled(&session, &json_params(&wide_request)), "the emptying band is not offered");
+        let error = session
+            .dispatch("panel.edge_banding.set_many", &json_params(&wide_request))
+            .expect_err("the wide band empties the shelf's core");
+        assert!(
+            matches!(
+                error,
+                CommandError::Model(ProjectError::BandingEmptiesCore { panel, segment: SegmentSource::Edge(edge) })
+                    if panel == shelf && edge == RectEdge::Top.id()
+            ),
+            "the refusal names the panel and the edge: {error}"
+        );
+        assert_eq!(session.project().revision(), before, "a refused batch bumps no revision");
+        assert!(session.project().panel(side).expect("side").edge_banding().is_empty(), "nothing was written");
+        let shelf_panel = session.project().panel(shelf).expect("shelf");
+        assert_eq!(shelf_panel.edge_banding().len(), 1, "the shelf keeps only its legacy band");
+        assert_eq!(shelf_panel.edge_banding()[0].material(), thick);
+
+        // The body panels take the 0.5 mm record on every rectangle edge in one revision.
+        let body_request =
+            PanelEdgeBandingSetMany { selector: body, material: thin, included_in_size: true, edges: EdgeRule::All };
+        assert!(spec.enabled(&session, &json_params(&body_request)));
+        let outcome = session
+            .dispatch("panel.edge_banding.set_many", &json_params(&body_request))
+            .expect("the body panels take the thin band");
+        assert_eq!(outcome, CommandOutcome::changed());
+        assert_eq!(session.project().revision().get(), before.get() + 1, "one revision for the matched set");
+        for id in [shelf, side] {
+            let panel = session.project().panel(id).expect("body panel");
+            let edges: Vec<u32> = panel.edge_banding().iter().map(|band| band.edge().get()).collect();
+            assert_eq!(edges, vec![1, 2, 3, 4], "every rectangle edge is banded on {id}");
+            for band in panel.edge_banding() {
+                assert_eq!(band.material(), thin, "the catalogue record's id is stored");
+                assert_eq!(band.last_known_thickness(), half_mm, "the catalogue thickness resolves on {id}");
+                assert!(band.included_in_size());
+            }
+            let geometry = panel.geometry_with_fallbacks().expect("banded geometry");
+            assert_eq!(geometry.core_length(), Length::from_micrometres(699_000), "length less two 0.5 mm bands");
+            assert_eq!(geometry.core_width(), Length::from_micrometres(499_000), "width less two 0.5 mm bands");
+        }
+        assert!(session.project().panel(front).expect("front").edge_banding().is_empty(), "facades untouched");
+        assert!(session.project().panel(door).expect("door").edge_banding().is_empty(), "facades untouched");
+
+        // The facade panels take the 2.0 mm record the same way.
+        let facade_request =
+            PanelEdgeBandingSetMany { selector: facade, material: thick, included_in_size: true, edges: EdgeRule::All };
+        session
+            .dispatch("panel.edge_banding.set_many", &json_params(&facade_request))
+            .expect("the facade panels take the thick band");
+        assert_eq!(session.project().revision().get(), before.get() + 2, "one revision for the second set");
+        for id in [front, door] {
+            let panel = session.project().panel(id).expect("facade panel");
+            assert_eq!(panel.edge_banding().len(), 4, "every rectangle edge is banded on {id}");
+            for band in panel.edge_banding() {
+                assert_eq!(band.material(), thick);
+                assert_eq!(band.last_known_thickness(), two_mm, "the catalogue thickness resolves on {id}");
+            }
+            let geometry = panel.geometry_with_fallbacks().expect("banded geometry");
+            assert_eq!(geometry.core_length(), Length::from_millimetres(696).expect("696 mm"));
+            assert_eq!(geometry.core_width(), Length::from_millimetres(496).expect("496 mm"));
+        }
+        // The body panels keep the thin band when the facade set moves.
+        assert!(
+            session.project().panel(side).expect("side").edge_banding().iter().all(|band| band.material() == thin),
+            "the earlier set stands"
+        );
+
+        // One undo entry per command: the facade set comes off in one step, the body set in one
+        // more, and the shelf's legacy 2.0 mm band is back.
+        session.undo().expect("undo the facade set");
+        assert!(session.project().panel(front).expect("front").edge_banding().is_empty());
+        assert!(session.project().panel(door).expect("door").edge_banding().is_empty());
+        assert_eq!(session.project().panel(side).expect("side").edge_banding().len(), 4, "the body set stands");
+        session.undo().expect("undo the body set");
+        assert!(session.project().panel(side).expect("side").edge_banding().is_empty());
+        let legacy = session.project().panel(shelf).expect("shelf").edge_banding().to_vec();
+        assert_eq!(legacy.len(), 1, "only the legacy band returns");
+        assert_eq!(legacy[0].edge(), RectEdge::Bottom.id());
+        assert_eq!(legacy[0].material(), thick);
+        assert_eq!(legacy[0].last_known_thickness(), two_mm);
+        assert!(!legacy[0].included_in_size());
+        assert_eq!(
+            session.project().revision().get(),
+            before.get() + 4,
+            "two writes and two undos each advance the revision once"
+        );
+
+        // An unmatched selector and an unknown material are named refusals that write nothing.
+        let settled = session.project().revision();
+        let nothing = NodeSelector { name: Some("no such node".to_owned()), ..NodeSelector::default() };
+        let unmatched =
+            PanelEdgeBandingSetMany { selector: nothing, material: thin, included_in_size: true, edges: EdgeRule::All };
+        let error = session
+            .dispatch("panel.edge_banding.set_many", &json_params(&unmatched))
+            .expect_err("an unmatched selector is refused");
+        assert!(error.to_string().contains("the selector matches no node"), "{error}");
+        let missing = PanelEdgeBandingSetMany {
+            selector: NodeSelector { name: Some("body".to_owned()), ..NodeSelector::default() },
+            material: model::ItemId::new(testkit::SAMPLE_PACKAGE, 999).expect("a missing id"),
+            included_in_size: true,
+            edges: EdgeRule::All,
+        };
+        let error = session
+            .dispatch("panel.edge_banding.set_many", &json_params(&missing))
+            .expect_err("an unknown material is refused");
+        assert!(matches!(error, CommandError::UnknownMaterial { .. }), "{error}");
+        assert_eq!(session.project().revision(), settled, "refusals write nothing");
+    }
+
+    #[test]
+    fn the_panel_bend_commands_are_one_undo_each_and_keep_the_developed_size() {
+        let mut session = sample_session();
+        let panel_id = Id::new(2).expect("the shelf");
+        let millimetres = |value: i64| Length::from_millimetres(value).expect("a length");
+        let developed = session.project().panel(panel_id).expect("panel").nominal_size().length();
+        let wall =
+            PanelBend::wall(millimetres(200), Degrees::from_millidegrees(90_000), millimetres(150)).expect("wall");
+        let registry = CommandRegistry::new();
+        let spec = registry.get("panel.bend.set").expect("panel.bend.set is registered");
+        let before = session.project().revision();
+        assert!(spec.enabled(&session, &json_params(&PanelBendSet { panel: panel_id, bend: wall })));
+        let outcome = session
+            .dispatch("panel.bend.set", &json_params(&PanelBendSet { panel: panel_id, bend: wall }))
+            .expect("bend the shelf");
+        assert_eq!(outcome, CommandOutcome::changed());
+        assert_eq!(session.project().revision().get(), before.get() + 1, "one revision for the bend");
+        let panel = session.project().panel(panel_id).expect("panel");
+        assert_eq!(panel.bend(), Some(wall));
+        assert_eq!(panel.nominal_size().length(), developed, "the developed flat length is preserved");
+        assert_eq!(panel.geometry_with_fallbacks().expect("geometry").core_length(), developed);
+
+        // Editing the radius is one undo entry that restores the earlier wall.
+        let wider =
+            PanelBend::wall(millimetres(200), Degrees::from_millidegrees(90_000), millimetres(180)).expect("wall");
+        session
+            .dispatch("panel.bend.set", &json_params(&PanelBendSet { panel: panel_id, bend: wider }))
+            .expect("edit the radius");
+        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(wider));
+        session.undo().expect("one undo for the radius");
+        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(wall));
+        session.undo().expect("one undo for the first bend");
+        assert!(session.project().panel(panel_id).expect("panel").bend().is_none());
+
+        // A wall arc takes the sagitta, and editing it is one undo entry too.
+        let arc = PanelBend::arc(millimetres(120)).expect("arc");
+        session
+            .dispatch("panel.bend.set", &json_params(&PanelBendSet { panel: panel_id, bend: arc }))
+            .expect("bend an arc");
+        let deeper = PanelBend::arc(millimetres(150)).expect("deeper arc");
+        session
+            .dispatch("panel.bend.set", &json_params(&PanelBendSet { panel: panel_id, bend: deeper }))
+            .expect("edit the sagitta");
+        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(deeper));
+        session.undo().expect("one undo for the sagitta");
+        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(arc));
+
+        // A sagitta deeper than a semicircle is a named refusal that writes nothing.
+        let too_deep = PanelBend::arc(millimetres(500)).expect("value");
+        let before = session.project().revision();
+        assert!(!spec.enabled(&session, &json_params(&PanelBendSet { panel: panel_id, bend: too_deep })));
+        let error = session
+            .dispatch("panel.bend.set", &json_params(&PanelBendSet { panel: panel_id, bend: too_deep }))
+            .expect_err("an impossible arc is refused");
+        let message = error.to_string();
+        assert!(message.contains("panel 2") && message.contains("too deep"), "{message}");
+        assert_eq!(session.project().revision(), before, "a refusal writes nothing");
+        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(arc));
+
+        // Clearing is its own command and one undo entry.
+        let clear = registry.get("panel.bend.clear").expect("panel.bend.clear is registered");
+        assert!(clear.enabled(&session, &json_params(&PanelBendClear { panel: panel_id })));
+        session
+            .dispatch("panel.bend.clear", &json_params(&PanelBendClear { panel: panel_id }))
+            .expect("clear the bend");
+        assert!(session.project().panel(panel_id).expect("panel").bend().is_none());
+        assert!(!clear.enabled(&session, &json_params(&PanelBendClear { panel: panel_id })));
+        session.undo().expect("one undo for the clear");
+        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(arc));
+    }
+
+    #[test]
+    fn the_edge_banding_rule_covers_corners_rings_and_existing_records() {
+        // A chamfered corner takes the corner band under `all`; a corner without a feature does not.
+        let mut session = sample_session();
+        let panel_id = Id::new(2).expect("the shelf");
+        let corner = RectCorner::TopRight.id();
+        session
+            .dispatch(
+                "panel.corner.set",
+                &json_params(&PanelCornerSet {
+                    panel: panel_id,
+                    corner,
+                    feature: CornerFeatureKind::Chamfer {
+                        incoming: Length::from_millimetres(10).expect("incoming"),
+                        outgoing: Length::from_millimetres(20).expect("outgoing"),
+                    },
+                }),
+            )
+            .expect("chamfer a corner");
+        let by_name = |name: &str| NodeSelector { name: Some(name.to_owned()), ..NodeSelector::default() };
+        let all = PanelEdgeBandingSetMany {
+            selector: by_name("shelf"),
+            material: sample_edge_material_id(),
+            included_in_size: false,
+            edges: EdgeRule::All,
+        };
+        session.dispatch("panel.edge_banding.set_many", &json_params(&all)).expect("band the shelf");
+        let panel = session.project().panel(panel_id).expect("panel");
+        assert_eq!(panel.edge_banding().len(), 4, "all four rectangle edges are banded");
+        assert_eq!(panel.corner_banding().len(), 1, "only the chamfered corner is banded");
+        assert_eq!(panel.corner_banding()[0].corner(), corner);
+
+        // `edge` touches one named rectangle edge and leaves the corner band where it is.
+        let edge = PanelEdgeBandingSetMany {
+            selector: by_name("shelf"),
+            material: sample_edge_material_id(),
+            included_in_size: true,
+            edges: EdgeRule::Edge { edge: RectEdge::Right.id() },
+        };
+        session.dispatch("panel.edge_banding.set_many", &json_params(&edge)).expect("band the right edge");
+        let panel = session.project().panel(panel_id).expect("panel");
+        assert_eq!(panel.edge_banding().len(), 4, "the other edges keep their records");
+        let right = panel.edge_banding().iter().find(|band| band.edge() == RectEdge::Right.id()).expect("right band");
+        assert!(right.included_in_size(), "the named edge took the new record");
+        assert_eq!(panel.corner_banding().len(), 1, "the corner band stays");
+
+        // `existing` replaces only segments that already carry a record.
+        let existing = PanelEdgeBandingSetMany {
+            selector: by_name("shelf"),
+            material: sample_edge_material_id(),
+            included_in_size: false,
+            edges: EdgeRule::Existing,
+        };
+        session.dispatch("panel.edge_banding.set_many", &json_params(&existing)).expect("replace existing bands");
+        let panel = session.project().panel(panel_id).expect("panel");
+        assert_eq!(panel.edge_banding().len(), 4);
+        assert!(panel.edge_banding().iter().all(|band| !band.included_in_size()));
+        assert_eq!(panel.corner_banding().len(), 1);
+
+        // A contour panel has ring segments instead of rectangle edges: `all` bands every segment.
+        let (mut contour_session, contour_panel) = session_with_contour_panel();
+        let contour_segments = contour_session
+            .project()
+            .panel(contour_panel)
+            .expect("the contour panel")
+            .outline_contour()
+            .expect("a stored contour")
+            .entries()
+            .len();
+        let ring_request = PanelEdgeBandingSetMany {
+            selector: by_name("top"),
+            material: sample_edge_material_id(),
+            included_in_size: false,
+            edges: EdgeRule::All,
+        };
+        contour_session
+            .dispatch("panel.edge_banding.set_many", &json_params(&ring_request))
+            .expect("band the contour ring");
+        let panel = contour_session.project().panel(contour_panel).expect("panel");
+        assert!(panel.edge_banding().is_empty(), "a contour panel has no rectangle edges");
+        assert_eq!(panel.ring_banding().len(), contour_segments, "every ring segment is banded");
+        assert!(panel.ring_banding().iter().all(|band| band.material() == sample_edge_material_id()));
+        contour_session.undo().expect("one undo clears the ring bands");
+        assert!(
+            contour_session.project().panel(contour_panel).expect("panel").ring_banding().is_empty(),
+            "undo restores every ring segment"
+        );
     }
 
     #[test]

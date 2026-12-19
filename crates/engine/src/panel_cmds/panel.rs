@@ -19,8 +19,8 @@ use geom::Contact;
 use geom::DVec3;
 use model::{
     ClassCode, Contour, EdgeBevel, EdgeId, EdgeProfile, EdgeProfileKind, EdgeRef, FillMode, FillMount, FillRequest,
-    FinishSection, Id, ItemId, Level, Operation, Panel, PanelNominalSize, PanelOutline, PanelTrims, PanelType,
-    Placement, ProfileTarget, Project, ProjectError, PropertyValue, SYSTEM_CLASS, Sight, ThicknessShift,
+    FinishSection, Id, ItemId, Level, Operation, Panel, PanelBend, PanelNominalSize, PanelOutline, PanelTrims,
+    PanelType, Placement, ProfileTarget, Project, ProjectError, PropertyValue, SYSTEM_CLASS, Sight, ThicknessShift,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -329,6 +329,89 @@ fn bevel_clear_enabled(session: &Session, params: &Value) -> bool {
 fn bevel_clear_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = PanelBevelClear::parse(params)?;
     project.clear_panel_bevel(params.panel, params.source)?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the bend command.
+pub const BEND_SET_ID: &str = "panel.bend.set";
+
+/// User-facing label of the bend command.
+pub const BEND_SET_LABEL: Message = Message::CmdSetPanelBend;
+
+/// Parameters for `panel.bend.set`.
+///
+/// The record names one bend applied to the finished flat body along the developed length
+/// (ADR 0346): K3's bent wall (two straight runs joined by an arc) or wall-arc (one arc over the
+/// whole length). Setting a bend on a flat panel creates it and a later call replaces it in the
+/// same one revision and one undo entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PanelBendSet {
+    /// Id of the panel to bend.
+    pub panel: Id,
+    /// The bend record to store.
+    pub bend: PanelBend,
+}
+
+impl PanelBendSet {
+    fn parse(params: &Value) -> Result<Self, CommandError> {
+        serde_json::from_value(params.clone())
+            .map_err(|error| CommandError::InvalidParams { command: BEND_SET_ID, message: error.to_string() })
+    }
+}
+
+/// The `panel.bend.set` command.
+pub(crate) const BEND_SET: CommandSpec =
+    CommandSpec::new::<PanelBendSet>(BEND_SET_ID, BEND_SET_LABEL, bend_set_enabled, bend_set_run);
+
+fn bend_set_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = PanelBendSet::parse(params) else {
+        return false;
+    };
+    session.project().validate_panel_bend(params.panel, Some(params.bend)).is_ok()
+}
+
+fn bend_set_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
+    let params = PanelBendSet::parse(params)?;
+    project.set_panel_bend(params.panel, Some(params.bend))?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the bend clear command.
+pub const BEND_CLEAR_ID: &str = "panel.bend.clear";
+
+/// User-facing label of the bend clear command.
+pub const BEND_CLEAR_LABEL: Message = Message::CmdClearPanelBend;
+
+/// Parameters for `panel.bend.clear`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PanelBendClear {
+    /// Id of the panel that becomes flat again.
+    pub panel: Id,
+}
+
+impl PanelBendClear {
+    fn parse(params: &Value) -> Result<Self, CommandError> {
+        serde_json::from_value(params.clone())
+            .map_err(|error| CommandError::InvalidParams { command: BEND_CLEAR_ID, message: error.to_string() })
+    }
+}
+
+/// The `panel.bend.clear` command.
+pub(crate) const BEND_CLEAR: CommandSpec =
+    CommandSpec::new::<PanelBendClear>(BEND_CLEAR_ID, BEND_CLEAR_LABEL, bend_clear_enabled, bend_clear_run);
+
+fn bend_clear_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = PanelBendClear::parse(params) else {
+        return false;
+    };
+    session.project().panel(params.panel).is_some_and(|panel| panel.bend().is_some())
+}
+
+fn bend_clear_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
+    let params = PanelBendClear::parse(params)?;
+    project.set_panel_bend(params.panel, None)?;
     Ok(CommandOutcome::changed())
 }
 

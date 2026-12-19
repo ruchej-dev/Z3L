@@ -562,6 +562,13 @@ pub const ROWS: &[Row] = &[
         icon: None,
     },
     Row {
+        id: "panel.edge_banding.set_many",
+        label: Message::CmdSetEdgeBandingSelection,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
+    Row {
         id: "panel.edge_banding.clear",
         label: Message::CmdClearEdgeBanding,
         places: &[Place::Card],
@@ -627,6 +634,20 @@ pub const ROWS: &[Row] = &[
     Row {
         id: "panel.bevel.set",
         label: Message::CmdSetBevel,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Panel),
+        icon: None,
+    },
+    Row {
+        id: "panel.bend.set",
+        label: Message::CmdSetPanelBend,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Panel),
+        icon: None,
+    },
+    Row {
+        id: "panel.bend.clear",
+        label: Message::CmdClearPanelBend,
         places: &[Place::Card],
         applies: Applies::Context(ActsOn::Panel),
         icon: None,

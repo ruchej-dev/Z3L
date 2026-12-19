@@ -94,14 +94,14 @@ pub use object::{
     Object, ToolBody,
 };
 pub use panel::{
-    BakedOutline, BandingSpec, ContourPath, CoreViolation, CornerBanding, Cutout, CutoutDepth, CutoutShape,
-    DerivedHoles, Drilling, EdgeBanding, EdgeRef, EntryFace, FaceSide, FastenEnd, FastenSpan, Fastening, Groove,
-    GrooveSpan, Hole, HoleDiagnostic, HoleError, MACHINING_DESCRIPTORS, Machining, MachiningAnchor,
-    MachiningCapabilities, MachiningCategory, MachiningDescriptor, MachiningKind, MachiningParams, MachiningStage,
-    Milling, Panel, PanelContourError, PanelDimensionError, PanelDraft, PanelError, PanelGeometry, PanelGeometryError,
-    PanelNominalSize, PanelOutline, PanelRect, PanelRectError, PointsBoard, PointsError, PointsPlane, PointsRing,
-    RING_TOLERANCE_MM, RectCorner, RectEdge, RingBanding, SegmentSource, board_from_three, classify_outline,
-    derive_holes, ring_from_points, role_of_plane,
+    BakedOutline, BandingSpec, BendError, BendShape, ContourPath, CoreViolation, CornerBanding, Cutout, CutoutDepth,
+    CutoutShape, DerivedHoles, Drilling, EdgeBanding, EdgeRef, EntryFace, FaceSide, FastenEnd, FastenSpan, Fastening,
+    Groove, GrooveSpan, Hole, HoleDiagnostic, HoleError, MACHINING_DESCRIPTORS, MAX_BEND_MILLIDEGREES, Machining,
+    MachiningAnchor, MachiningCapabilities, MachiningCategory, MachiningDescriptor, MachiningKind, MachiningParams,
+    MachiningStage, Milling, Panel, PanelBend, PanelContourError, PanelDimensionError, PanelDraft, PanelError,
+    PanelGeometry, PanelGeometryError, PanelNominalSize, PanelOutline, PanelRect, PanelRectError, PointsBoard,
+    PointsError, PointsPlane, PointsRing, RING_TOLERANCE_MM, RectCorner, RectEdge, RingBanding, SegmentSource,
+    board_from_three, classify_outline, derive_holes, ring_from_points, role_of_plane,
 };
 pub use panel_features::{
     BevelError, CornerFeature, CornerFeatureKind, EdgeBevel, EdgeBow, EdgeProfile, EdgeProfileKind, FinishSection,
@@ -122,10 +122,10 @@ pub use project::{
     AxisPanel, Capture, DEGENERATE_EXTRUSION_HEIGHT_MM, DEGENERATE_PATH_MM, DEGENERATE_PATH_SIDE_MM, DrillingAt,
     FLAT_FRAGMENT_MAX_SIDE_MM, FLAT_FRAGMENT_THICKNESS_MM, FillMode, FillMount, FillPlan, FillRefusal, FillRequest,
     FillRowAsk, FillRowPlan, FillRowRefusal, Leftover, MoveAxes, MoveAxis, MoveLimit, MoveRule, MoveSettings, Niche,
-    NichePlane, NicheRefusal, NicheShape, NodeEntry, Probe, ProbeFace, ProbeHit, Project, ProjectError, Resting,
-    RotateLimit, RotateRule, SMALL_MESH_MM, SMALL_MESH_VERTICES, SNAP_GRID_MM, SceneMark, Sight, SnapAnswer, SnapAxis,
-    SnapEnd, SnapKind, SnapKinds, SnapMode, SnapPlane, SnapRequest, SnapSettings, SnapSurface, SnapTarget, Stop,
-    SurfaceKind, fill_row, free_axis, round_free_coordinate, snap_axis, snap_grid,
+    NichePlane, NicheRefusal, NicheShape, NodeEntry, PanelBandingSet, Probe, ProbeFace, ProbeHit, Project,
+    ProjectError, Resting, RotateLimit, RotateRule, SMALL_MESH_MM, SMALL_MESH_VERTICES, SNAP_GRID_MM, SceneMark, Sight,
+    SnapAnswer, SnapAxis, SnapEnd, SnapKind, SnapKinds, SnapMode, SnapPlane, SnapRequest, SnapSettings, SnapSurface,
+    SnapTarget, Stop, SurfaceKind, fill_row, free_axis, round_free_coordinate, snap_axis, snap_grid,
 };
 pub use properties::{
     K3_ELEMENTS, Properties, PropertyChange, PropertyError, PropertyValue, PrototypeKind, SOURCE_NAME, SYSTEM_CLASS,
