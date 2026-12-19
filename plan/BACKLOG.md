@@ -47,31 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[~]` **N42** A profile is a section contour swept along a straight or bent length, with K3's section placement and end cuts
-  Why: Observation: K3 wiki «Профили» defines a profile as a part given by its section contour
-   and length; it can be bent and its ends cut at angles. «Параметры профиля» gives section
-   placement (mirror X/Y, rotation around zero, offset X/Y), trim and end-cut type (none, width
-   cut around local X, height cut around local Y) and finishes; «Параметры гнутого длинномера»
-   gives length X, length Y (or 0 for straight) and a signed bend radius; «Параметры профильных
-   длинномеров» shares that card for plinth, water deflector, cornice and profiles. Our domain
-   has classes 20.02, 20.03, 20.05, 20.06, 20.07 but no profile body: they are panels or
-   instances, the kernel has only linear extrusions and a curved sweep is deferred, and
-   `crates/model/src/profile.rs` is the workshop profile of standards, not a part. Owner
-   decision, 2026-12-19: profiles are introduced as K3 has them.
-  Shape: Add a profile linear-member body to the model: a section contour (from the catalogue
-   profile record or an inline 2D contour, in its own module so it does not collide with
-   `WorkshopProfile`) and a guide that is straight or K3's bent form (length X, length Y,
-   signed bend radius), with section placement (mirror, rotation, offset) and end cuts (trim
-   start/end, width-cut and height-cut angles), resolved by a kernel sweep along the straight
-   or arc guide with the cut end planes; add create/edit commands for bend, section placement
-   and end cuts as one undo entry each, a card with K3's parameter tabs, mesh-cache inputs,
-   query and order-package linear row, and an ADR for the entity before the first edit.
-  Done: Tests sweep a profile section along a straight and a bent guide, assert the bounds and
-   that the signed radius bends the right way, that end cuts trim the end at the stated plane
-   angles and that trim changes length without moving the start frame; a profile round-trips in
-   the scene and order package; a section that cannot sweep is a named refusal; cargo xtask ci
-   is green.
-  `files: crates/model/src,crates/kernel/src/lib.rs,crates/kernel-truck/src,crates/param/src,crates/mesh/src/lib.rs,crates/engine/src,crates/ui/src`
 - `[ ]` **N43** A plinth is built as K3 builds it: panel or profile type, along contact lines, free or bent
   Why: Observation: K3 wiki «Построение цоколя» and «Параметры профильных длинномеров»: a
    plinth is a linear member whose type is panel (heights 100, 120 or 150 mm) or profile (a
@@ -432,6 +407,32 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/final/src/device_tests.rs,crates/final/src/denoise.rs,crates/final/src/lib.rs`
 
 ## Done
+
+- `[x]` **N42** A profile is a section contour swept along a straight or bent length, with K3's section placement and end cuts
+  Why: Observation: K3 wiki «Профили» defines a profile as a part given by its section contour
+   and length; it can be bent and its ends cut at angles. «Параметры профиля» gives section
+   placement (mirror X/Y, rotation around zero, offset X/Y), trim and end-cut type (none, width
+   cut around local X, height cut around local Y) and finishes; «Параметры гнутого длинномера»
+   gives length X, length Y (or 0 for straight) and a signed bend radius; «Параметры профильных
+   длинномеров» shares that card for plinth, water deflector, cornice and profiles. Our domain
+   has classes 20.02, 20.03, 20.05, 20.06, 20.07 but no profile body: they are panels or
+   instances, the kernel has only linear extrusions and a curved sweep is deferred, and
+   `crates/model/src/profile.rs` is the workshop profile of standards, not a part. Owner
+   decision, 2026-12-19: profiles are introduced as K3 has them.
+  Shape: Add a profile linear-member body to the model: a section contour (from the catalogue
+   profile record or an inline 2D contour, in its own module so it does not collide with
+   `WorkshopProfile`) and a guide that is straight or K3's bent form (length X, length Y,
+   signed bend radius), with section placement (mirror, rotation, offset) and end cuts (trim
+   start/end, width-cut and height-cut angles), resolved by a kernel sweep along the straight
+   or arc guide with the cut end planes; add create/edit commands for bend, section placement
+   and end cuts as one undo entry each, a card with K3's parameter tabs, mesh-cache inputs,
+   query and order-package linear row, and an ADR for the entity before the first edit.
+  Done: Tests sweep a profile section along a straight and a bent guide, assert the bounds and
+   that the signed radius bends the right way, that end cuts trim the end at the stated plane
+   angles and that trim changes length without moving the start frame; a profile round-trips in
+   the scene and order package; a section that cannot sweep is a named refusal; cargo xtask ci
+   is green.
+  `files: crates/model/src,crates/kernel/src/lib.rs,crates/kernel-truck/src,crates/param/src,crates/mesh/src/lib.rs,crates/engine/src,crates/ui/src` — `8133419`
 
 - `[x]` **X168** a selected object is outlined by its outer silhouette instead of every form edge
   Why: Owner report: selecting an object lights every form edge of it in the selection colour

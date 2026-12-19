@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=N42 state=doing base=a957aeb updated=2026-12-19
+STATE: milestone=M7 phase=T task=N43 state=idle base=8133419 updated=2026-12-19
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -52,8 +52,8 @@ light and glass and metal caustics at low samples, off by default (Y26, ADR 0348
 
 ## Next
 
-N42 is next: A profile is a section contour swept along a straight or bent length, with K3's section
-placement and end cuts
+N43 is next: A plinth is built as K3 builds it: panel or profile type, along contact lines, free or
+bent
 
 ## Index
 
