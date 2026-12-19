@@ -518,6 +518,9 @@ pub struct Lighting {
     pub point_ies: Vec<Option<environment::IesProfile>>,
     /// Photometric tables aligned with [`Lighting::areas`]: `area_ies[i]` shapes `areas[i]`.
     pub area_ies: Vec<Option<environment::IesProfile>>,
+    /// Each point light's local-to-world orientation, aligned with [`Lighting::points`], so its
+    /// IES profile is read in the lamp's own frame (Y32).
+    pub point_ies_frames: Vec<Option<DQuat>>,
 }
 
 impl Default for Lighting {
@@ -533,6 +536,7 @@ impl Default for Lighting {
             sky: None,
             point_ies: Vec::new(),
             area_ies: Vec::new(),
+            point_ies_frames: Vec::new(),
         }
     }
 }

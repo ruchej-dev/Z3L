@@ -800,6 +800,7 @@ fn authored_lighting_matching(
                         proxy: false,
                     });
                     lighting.point_ies.push(light.ies().map(scene_ies));
+                    lighting.point_ies_frames.push(light.ies().map(|_| world.rotation()));
                 }
                 any_authored = true;
             }
@@ -834,6 +835,7 @@ fn authored_lighting_matching(
                     // The proxy is the viewport's centre sample, never a final point light; it
                     // carries no photometric profile.
                     lighting.point_ies.push(None);
+                    lighting.point_ies_frames.push(None);
                 }
                 any_authored = true;
             }

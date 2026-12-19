@@ -26,7 +26,7 @@
 //!
 //! Changes when: the shader's interface, the accumulator's layout or the cache's key changes.
 
-mod layout;
+pub(crate) mod layout;
 
 pub(crate) use layout::Uniform;
 
@@ -170,7 +170,9 @@ struct Uploaded {
     _nodes: wgpu::Buffer,
     _sobol: wgpu::Buffer,
     _energy: wgpu::Buffer,
-    _decor_data: wgpu::Buffer,
+    /// The packed decor pictures and their table; the environment and IES tables are appended per
+    /// render into the shared scene-data buffer (`scene_tables`, Y32).
+    decor_table: layout::DecorTable,
     _emitters: wgpu::Buffer,
     /// `x` the word the decor entries start at, `y` how many entries there are.
     decor_base: [u32; 4],
@@ -402,7 +404,6 @@ impl Tracer {
         let energy = layout::energy_values();
         let sobol_buffer = storage_buffer(device, "Z3L final render sobol", &sobol);
         let energy_buffer = storage_buffer(device, "Z3L final render energy", &energy);
-        let decor_buffer = storage_buffer(device, "Z3L final render decor data", &decors.data);
         let bounds = tree.nodes().first().map(|node| {
             let bounds = node.bounds();
             (bounds.min(), bounds.max())
@@ -417,6 +418,7 @@ impl Tracer {
         let Ok(node_count) = u32::try_from(tree.node_count()) else {
             return Err(FinalError::Device { reason: "the tree has more nodes than the device can index".to_owned() });
         };
+        let decor_base = [decors.base, decors.count, 0, 0];
         self.uploaded = Some(Uploaded {
             revision,
             face_count,
@@ -425,9 +427,9 @@ impl Tracer {
             _nodes: node_buffer,
             _sobol: sobol_buffer,
             _energy: energy_buffer,
-            _decor_data: decor_buffer,
+            decor_table: decors,
             _emitters: emitter_buffer,
-            decor_base: [decors.base, decors.count, 0, 0],
+            decor_base,
             bounds,
         });
         self.builds = self.builds.saturating_add(1);
@@ -474,8 +476,10 @@ impl Tracer {
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
-        let accumulators = self.accumulate(device, uploaded, request, &photon_buffer)?;
-        self.trace(device, queue, uploaded, &accumulators, camera, lighting, request, watch, &photons)?;
+        let (tables_data, tables) = layout::scene_tables(&uploaded.decor_table.data, lighting, watch.environment_map)?;
+        let scene_data = storage_buffer(device, "Z3L final render scene data", &tables_data);
+        let accumulators = self.accumulate(device, uploaded, request, &photon_buffer, &scene_data)?;
+        self.trace(device, queue, uploaded, &accumulators, camera, lighting, tables, request, watch, &photons)?;
         let split = watch.budget.is_some();
         let neural_pass = if watch.neural { Some(crate::neural::NeuralPass::new(device)?) } else { None };
         let mut sums = vec![[0.0f32; 4]; capacity];
@@ -608,6 +612,7 @@ impl Tracer {
         uploaded: &Uploaded,
         request: Request,
         photons: &wgpu::Buffer,
+        scene_data: &wgpu::Buffer,
     ) -> Result<Accumulators, FinalError> {
         let snapshot = SnapshotShape::of(request.width(), request.height());
         let width = request.width().max(1);
@@ -643,7 +648,7 @@ impl Tracer {
                     wgpu::BindGroupEntry { binding: 2, resource: uploaded._nodes.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 3, resource: uploaded._sobol.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 4, resource: uploaded._energy.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 5, resource: uploaded._decor_data.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 5, resource: scene_data.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 6, resource: photons.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 7, resource: uploaded._emitters.as_entire_binding() },
                 ],
@@ -697,6 +702,7 @@ impl Tracer {
         accumulators: &Accumulators,
         camera: Camera,
         lighting: &Lighting,
+        tables: layout::TableFields,
         request: Request,
         watch: Watch<'_>,
         photons: &layout::PhotonSetup,
@@ -707,6 +713,7 @@ impl Tracer {
             sample_clamp: watch.sample_clamp,
             photons: *photons,
             decor_base: uploaded.decor_base,
+            tables,
         };
         if photons.cells[3] == 1
             && let Some(first) = accumulators.bands.first()
@@ -895,6 +902,9 @@ pub struct Watch<'a> {
     pub photon_count: u32,
     /// How many cells the photon grid has along the frame's longest side.
     pub photon_resolution: u32,
+    /// The loaded HDRI environment map lighting escape rays and direct light (Y32); absent keeps
+    /// the frame's uniform environment.
+    pub environment_map: Option<&'a scene::EnvironmentMap>,
 }
 
 impl<'a> Watch<'a> {
@@ -911,7 +921,14 @@ impl<'a> Watch<'a> {
             photon_map: false,
             photon_count: crate::DEFAULT_PHOTON_COUNT,
             photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
+            environment_map: None,
         }
+    }
+
+    /// The same watch with an HDRI environment map for the run (Y32).
+    pub fn with_environment_map(mut self, map: Option<&'a scene::EnvironmentMap>) -> Self {
+        self.environment_map = map;
+        self
     }
 }
 

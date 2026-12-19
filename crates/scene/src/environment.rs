@@ -17,7 +17,7 @@ use thiserror::Error;
 /// The largest side of an environment picture, in pixels.
 pub const MAX_HDRI_SIDE: u32 = 16_384;
 /// The largest number of texels an environment picture may hold.
-pub const MAX_HDRI_PIXELS: u32 = 16_777_216;
+pub const MAX_HDRI_PIXELS: u32 = 4_194_304;
 /// The largest radiance a decoded texel channel may hold: a physical sun, not a hostile exponent.
 pub const MAX_HDRI_RADIANCE: f32 = 1.0e7;
 
@@ -296,6 +296,47 @@ impl IesProfile {
         (upper - 1, upper, t.clamp(0.0, 1.0))
     }
 
+    /// The mean candela over the whole sphere, which normalises a point light's profile so its
+    /// total emitted power in watts stays the same (Y32).
+    ///
+    /// The integral is taken with a fixed midpoint grid over the table's interpolated surface, so
+    /// the answer is deterministic and a uniform table answers exactly its own value.
+    pub fn mean_candela_sphere(&self) -> f32 {
+        let (nt, np) = (64u32, 72u32);
+        let dtheta = std::f64::consts::PI / f64::from(nt);
+        let dphi = std::f64::consts::TAU / f64::from(np);
+        let mut sum = 0.0f64;
+        for i in 0..nt {
+            let theta = (f64::from(i) + 0.5) * dtheta;
+            let sin_theta = theta.sin();
+            let vertical = theta.to_degrees() as f32;
+            for j in 0..np {
+                let azimuth = ((f64::from(j) + 0.5) * dphi).to_degrees() as f32;
+                sum += f64::from(self.candela_at(azimuth, vertical)) * sin_theta * dtheta * dphi;
+            }
+        }
+        (sum / (4.0 * std::f64::consts::PI)) as f32
+    }
+
+    /// The mean candela over the downward hemisphere a lamp radiates into, which normalises a
+    /// rectangular light's profile so its emitted radiance keeps the same watts.
+    pub fn mean_candela_hemisphere(&self) -> f32 {
+        let (nt, np) = (48u32, 72u32);
+        let dtheta = std::f64::consts::FRAC_PI_2 / f64::from(nt);
+        let dphi = std::f64::consts::TAU / f64::from(np);
+        let mut sum = 0.0f64;
+        for i in 0..nt {
+            let theta = (f64::from(i) + 0.5) * dtheta;
+            let sin_theta = theta.sin();
+            let vertical = theta.to_degrees() as f32;
+            for j in 0..np {
+                let azimuth = ((f64::from(j) + 0.5) * dphi).to_degrees() as f32;
+                sum += f64::from(self.candela_at(azimuth, vertical)) * sin_theta * dtheta * dphi;
+            }
+        }
+        (sum / (2.0 * std::f64::consts::PI)) as f32
+    }
+
     /// The candela value towards a direction in the light's local frame.
     pub fn candela_toward(&self, direction: geom::DVec3) -> f32 {
         let Some(unit) = direction.try_normalize() else { return 0.0 };
@@ -414,7 +455,7 @@ impl EnvironmentMap {
         let y = unit.x * f64::from(sin_r) + unit.y * f64::from(cos_r);
         let z = unit.z;
         let u = 0.5 + y.atan2(x) / std::f64::consts::TAU;
-        let v = (-z).clamp(-1.0, 1.0).acos() / std::f64::consts::PI;
+        let v = z.clamp(-1.0, 1.0).acos() / std::f64::consts::PI;
         (u as f32, v as f32)
     }
 
@@ -746,6 +787,22 @@ mod tests {
         assert!((table.candela_toward(geom::DVec3::NEG_Z) - 100.0).abs() < 1.0e-4);
         assert_eq!(table.candela_toward(geom::DVec3::NEG_Z * -1.0), 0.0);
         assert_eq!(table.candela_at(0.0, 100.0), 0.0);
+        let uniform = IesProfile {
+            vertical_angles: vec![0.0, 90.0, 180.0],
+            horizontal_angles: vec![0.0, 360.0],
+            candela: vec![100.0, 100.0, 100.0, 100.0, 100.0, 100.0],
+        };
+        assert!((uniform.mean_candela_sphere() - 100.0).abs() < 0.05, "{}", uniform.mean_candela_sphere());
+        assert!((uniform.mean_candela_hemisphere() - 100.0).abs() < 0.05, "{}", uniform.mean_candela_hemisphere());
+        let downward = IesProfile {
+            vertical_angles: vec![0.0, 90.0, 180.0],
+            horizontal_angles: vec![0.0],
+            candela: vec![100.0, 0.0, 0.0],
+        };
+        let mean = downward.mean_candela_hemisphere();
+        let expected = 100.0 * (1.0 - 2.0 / std::f32::consts::PI); // linear in theta, weighted by sin(theta)
+        assert!((mean - expected).abs() < 0.2, "hemisphere mean {mean} near {expected}");
+        assert!(downward.mean_candela_sphere() > 0.0);
         let bad =
             IesProfile { vertical_angles: vec![45.0, 0.0], horizontal_angles: vec![0.0], candela: vec![1.0, 2.0] };
         assert_eq!(bad.validate(), Err(IesProfileError::Angles));

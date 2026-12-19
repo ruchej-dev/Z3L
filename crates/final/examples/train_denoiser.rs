@@ -338,6 +338,7 @@ fn trace(
                 photon_map: false,
                 photon_count: r#final::DEFAULT_PHOTON_COUNT,
                 photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+                environment_map: None,
             },
         )
         .map_err(|error| error.to_string())
