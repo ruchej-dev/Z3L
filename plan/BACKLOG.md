@@ -115,42 +115,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **Y27** Per-light accumulation lets scene lights be switched off without re-rendering
-  Why: The owner asked for Maxwell Multilight / Corona LightMix behaviour: after a render the
-   maker chooses which scene lights contribute and can change a light's strength and colour
-   without tracing again. Our path tracer sums every light into one pixel accumulator, so a
-   light checkbox re-renders; keeping one contribution per light lets the shell recombine and
-   re-filter the kept linear pictures. The owner decided (2026-12-19) that the mix is opt-in
-   per render and per output, never a permanent change to the scene: switching a light off in
-   the mix leaves the document's light on.
-  Shape: Add a light-mix switch to the render request, off by default so the current path stays
-   byte-identical; when on, accumulate per-light radiance buffers (grouped by scene light,
-   capped and refused by name) for direct and indirect path contributions, tagging each NEE
-   sample and emitter hit by its light. Let the Render place scene-light rows edit the kept mix
-   — switch a light on or off, and change its intensity and colour if that recombines at
-   interactive cost (if intensity or colour cannot be recombined cheaply, ship the switch alone
-   and record the measured reason) — recombining and re-denoising from the kept linear pictures
-   without tracing while the document's lights stay untouched. Moving a light still re-renders.
-   Record an ADR for the memory, opt-in and interface cost.
-  Done: A test renders the kitchen with the mix on and all lights on, switches one light off
-   through the Render place, and obtains the same picture as a render done with that light off
-   (within tolerance) with no new tracer run; mix off and all-on stay byte-identical to the
-   current render; the document's lights keep their own state after a switch-off in the mix;
-   per-light memory cap is a named refusal; intensity and colour either recombine without
-   tracing or are recorded as left out with the measured reason; cargo xtask ci is green.
-  `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,app/src/render_place.rs,crates/ui/src/render_page.rs`
-- `[ ]` **Y28** The Render place exposes crop and region renders
-  Why: The CLI already supports --crop and --region, but the Render place has no crop or region
-   controls, so the maker cannot test a detail or a single group interactively (owner reported
-   this 2026-12-19).
-  Shape: Expose the existing crop rectangle and framed-node region in the Render place as typed
-   fields or a picker beside the size rows, validate against the camera frame, keep the output
-   image size equal to the rectangle, and pass the same values to the one final render request;
-   record a UI audit and ADR.
-  Done: A headless page test sets a crop rectangle and a region node and the shell request
-   carries it, a bad rectangle is refused with a sentence, the rendered crop matches the full
-   render's pixels there, and the UI rules/plan checks pass; cargo xtask ci is green.
-  `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,app/src/cli/render.rs`
 - `[ ]` **Y29** Reservoir light-sample reuse for many lights and partially occluded windows
   Why: Many lights and partially occluded windows produce noisy direct lighting because each
    pixel draws one light per sample. ReSTIR-style reservoir reuse (Talbot 2005, Bitterli 2020)
@@ -319,6 +283,44 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/final/src/device_tests.rs,crates/final/src/denoise.rs,crates/final/src/lib.rs`
 
 ## Done
+
+- `[x]` **Y28** The Render place exposes crop and region renders
+  Why: The CLI already supports --crop and --region, but the Render place has no crop or region
+   controls, so the maker cannot test a detail or a single group interactively (owner reported
+   this 2026-12-19).
+  Shape: Expose the existing crop rectangle and framed-node region in the Render place as typed
+   fields or a picker beside the size rows, validate against the camera frame, keep the output
+   image size equal to the rectangle, and pass the same values to the one final render request;
+   record a UI audit and ADR.
+  Done: A headless page test sets a crop rectangle and a region node and the shell request
+   carries it, a bad rectangle is refused with a sentence, the rendered crop matches the full
+   render's pixels there, and the UI rules/plan checks pass; cargo xtask ci is green.
+  `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,app/src/cli/render.rs` — `1f57116`
+
+- `[x]` **Y27** Per-light accumulation lets scene lights be switched off without re-rendering
+  Why: The owner asked for Maxwell Multilight / Corona LightMix behaviour: after a render the
+   maker chooses which scene lights contribute and can change a light's strength and colour
+   without tracing again. Our path tracer sums every light into one pixel accumulator, so a
+   light checkbox re-renders; keeping one contribution per light lets the shell recombine and
+   re-filter the kept linear pictures. The owner decided (2026-12-19) that the mix is opt-in
+   per render and per output, never a permanent change to the scene: switching a light off in
+   the mix leaves the document's light on.
+  Shape: Add a light-mix switch to the render request, off by default so the current path stays
+   byte-identical; when on, accumulate per-light radiance buffers (grouped by scene light,
+   capped and refused by name) for direct and indirect path contributions, tagging each NEE
+   sample and emitter hit by its light. Let the Render place scene-light rows edit the kept mix
+   — switch a light on or off, and change its intensity and colour if that recombines at
+   interactive cost (if intensity or colour cannot be recombined cheaply, ship the switch alone
+   and record the measured reason) — recombining and re-denoising from the kept linear pictures
+   without tracing while the document's lights stay untouched. Moving a light still re-renders.
+   Record an ADR for the memory, opt-in and interface cost.
+  Done: A test renders the kitchen with the mix on and all lights on, switches one light off
+   through the Render place, and obtains the same picture as a render done with that light off
+   (within tolerance) with no new tracer run; mix off and all-on stay byte-identical to the
+   current render; the document's lights keep their own state after a switch-off in the mix;
+   per-light memory cap is a named refusal; intensity and colour either recombine without
+   tracing or are recorded as left out with the measured reason; cargo xtask ci is green.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,app/src/render_place.rs,crates/ui/src/render_page.rs` — `fe5912a`
 
 - `[x]` **N43** A plinth is built as K3 builds it: panel or profile type, along contact lines, free or bent
   Why: Observation: K3 wiki «Построение цоколя» and «Параметры профильных длинномеров»: a

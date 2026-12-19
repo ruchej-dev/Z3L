@@ -22,6 +22,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A render can keep one channel per scene light with the opt-in `Light mix` switch (off by default, so the picture without it stays byte-identical): while a mixed picture is kept, the Scene lights card's rows switch, scale (0–400 %) and colour each light and recompose the shown and saved picture without tracing again, leaving the scene's lights and session visibility untouched; the mix refuses by name past 8 scene lights or 1.5 GiB and together with a photon map, a time budget or the learned denoiser (Y27, ADR 0356).
+
+- The Render place's Frame card gains an Area selector — Whole frame, Crop rectangle with four pixel fields, or Around node with a scene-node picker — rendering the same padded plan as the CLI into an image of the rectangle's size, with one sentence for a crop outside the frame or a missing node and the crop kept across a light-mix recombination (Y28, ADR 0357).
+
 - A plinth is built as K3-Mebel builds it: a Plinth cell in the Furniture ribbon's Panels group (and the same in the command palette) builds one plinth along the joined lower edges of facades, automatically across every floor-standing cabinet or freely between two points, straight or bent with a radius; it is a panel of 100, 120 or 150 mm or a furniture profile whose section is the chosen plastic plinth (`object.plinth.create`), adjacent runs join into one plinth in one undo entry, and the Type row on the panel and profile cards swaps the entity in place (`object.plinth.type.set`) (N43, ADR 0355).
 
 - A furniture profile is one body for every linear purpose — plinth, cornice, edge profile, hanging rail, filler and sliding-door profile — the purpose coming from its class row: the profile card now shows K3's Parameters, Generatrix and end treatment, and Finishes groups, adds the section's angle to the guide tangent (`object.profile.orientation.set`), compiles onto the shared sweep, and draws a bent or round profile with smooth normals (N44, ADR 0354). A scene file written before schema 58 no longer opens directly.
