@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A photon map cleans glass, metal and diffuse indirect light at 32 samples: `--photon-map`, `--photon-count` and `--photon-resolution` run a GPU photon pass into a world grid and gather it at diffuse surfaces, off by default so the picture without it stays byte-identical (Y26, ADR 0348).
+
 - A panel can be bent as K3-Mebel's bent wall or wall arc: a bend record stores the two straight runs and radius or the sagitta, the finished board — cutouts, banding and end treatments included — deforms around the arc while its developed size stays the flat size, the Shape category gains a Bend section with the K3 numbers and a live preview, and `panel.bend.set`/`panel.bend.clear` undo in one step (D9, ADR 0346). A scene file written before schema 53 no longer opens directly.
 
 - One command bands a matched panel set's edges, chamfered corners and contour ring segments from one catalogue record in one revision and one undo entry (`panel.edge_banding.set_many`), and a catalogue record's length starts at 0.4 mm so a 0.5 mm edge band can be stored (N41).

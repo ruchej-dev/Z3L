@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=d192b8e updated=2026-12-19
+STATE: milestone=M7 phase=T task=- state=idle base=1c390b8 updated=2026-12-19
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -38,24 +38,21 @@ own size and not the document's: 7 868 selected nodes cost 10 ms where they cost
 `docs/performance.md` §1.2). A turned body transforms in its own frame: the axes picker, `Shift+Q`
 and the node menu's two rows switch the free move and the free turn between the world's axes and the
 piece's own, the workspace remembers the choice, and the object move and turn keep the world's axes
-their rule answers in (U152, ADR 0280). The Basis-Mebelshchik import frames all 6 883 of the owner's
-models and imports a document by its content rather than the type it states (I2); a drilling arrives
-as a line, never a body (I4), and a hardware document's constructive bodies arrive as objects — an
-extrusion on the side its sign names, each step with its cutter frozen, a revolution as the surface
-its profile turns (I5, ADR 0291). A board's bands and its cuts are the panel's own operations now —
-a slot into an end a groove, a channel under a face a cutout, a mitre an edge bevel (I6). A library
-document of several models arrives as one group named after the document's own article, and a
-semi-finished part is the container of its components (I7). A stream's checkout starts and closes
-its own task in the two files it owns, and the primary folds its marker into the backlog after the
-merge (P34, ADR 0285). After a finished render the Denoise tick and its strength re-blend the kept
-pair into the shown picture and the next Save without tracing a sample, and `--denoise-strength`
-names the same share on the command line (Y23). One command bands a matched panel set from one
-catalogue record — all rectangle edges, a named edge or existing bands, chamfered corners and
-contour ring segments — in one revision and one undo entry (`panel.edge_banding.set_many`, N41).
+their rule answers in (U152, ADR 0280). A stream's checkout starts and closes its own task in the
+two files it owns, and the primary folds its marker into the backlog after the merge (P34, ADR
+0285). After a finished render the Denoise tick and its strength re-blend the kept pair into the
+shown picture and the next Save without tracing a sample, and `--denoise-strength` names the same
+share on the command line (Y23). One command bands a matched panel set from one catalogue record —
+all rectangle edges, a named edge or existing bands, chamfered corners and contour ring segments —
+in one revision and one undo entry (`panel.edge_banding.set_many`, N41). A panel can be bent as K3's
+bent wall or wall arc: the finished flat body deforms around the arc with its cutouts and bands
+while the developed size stays the flat size (`panel.bend.set`/`panel.bend.clear`, the Shape
+category's Bend section, D9, ADR 0346). A photon map behind `--photon-map` gathers diffuse indirect
+light and glass and metal caustics at low samples, off by default (Y26, ADR 0348).
 
 ## Next
 
-Nothing is scheduled: 14 open tasks wait in `## Next`.
+Nothing is scheduled: 13 open tasks wait in `## Next`.
 
 ## Index
 

@@ -86,20 +86,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **Y26** Path guiding or photon mapping cleans glossy, glass and caustic paths at low samples
-  Why: Glossy metal, glass and caustic paths remain noisy at 32 samples even with clean diffuse
-   light; path guiding (Müller 2017) or photon mapping (Jensen 1996) learns or stores where
-   light actually travels instead of drawing directions blind, which is the older algorithm
-   family the owner pointed at.
-  Shape: Prototype one of path guiding or photon mapping on the final tracer, chosen in the
-   task note against the measured kitchen scene: guiding adapts BSDF sampling directions in an
-   SD-tree, photon mapping emits photons into caustic/indirect maps; keep it optional behind a
-   Settings switch, preserve deterministic output for fixed seed and keep the existing path
-   when off, with an ADR and bounded memory.
-  Done: A fixture with glass, metal and a caustic shows measurably lower raw error at 32
-   samples with the switch on than off; the switch off gives the byte-identical picture; memory
-   and time caps are enforced with named refusals; cargo xtask ci is green.
-  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/mod.rs,crates/final/src/light.rs,crates/final/src/job.rs`
 - `[ ]` **Y27** Per-light accumulation lets scene lights be switched off without re-rendering
   Why: The owner asked whether Z3L can render like Maxwell Multilight so scene lights are
    switched off after a render without tracing again. Our path tracer currently sums every
@@ -334,6 +320,21 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/model/src/object.rs,crates/geom/src,crates/kernel/src/lib.rs,crates/kernel-truck/src/lib.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/engine/src,crates/ui/src/draw.rs,crates/ui/src/toolbars/spec.rs`
 
 ## Done
+
+- `[x]` **Y26** Path guiding or photon mapping cleans glossy, glass and caustic paths at low samples
+  Why: Glossy metal, glass and caustic paths remain noisy at 32 samples even with clean diffuse
+   light; path guiding (Müller 2017) or photon mapping (Jensen 1996) learns or stores where
+   light actually travels instead of drawing directions blind, which is the older algorithm
+   family the owner pointed at.
+  Shape: Prototype one of path guiding or photon mapping on the final tracer, chosen in the
+   task note against the measured kitchen scene: guiding adapts BSDF sampling directions in an
+   SD-tree, photon mapping emits photons into caustic/indirect maps; keep it optional behind a
+   Settings switch, preserve deterministic output for fixed seed and keep the existing path
+   when off, with an ADR and bounded memory.
+  Done: A fixture with glass, metal and a caustic shows measurably lower raw error at 32
+   samples with the switch on than off; the switch off gives the byte-identical picture; memory
+   and time caps are enforced with named refusals; cargo xtask ci is green.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/mod.rs,crates/final/src/light.rs,crates/final/src/job.rs` — `1162d57`
 
 - `[x]` **D9** A bent panel is a flat panel with a bend applied to its finished body, as K3's bent wall and wall-arc
   Why: Observation: K3 wiki «Гнутые панели» defines two bent-panel constructions — «Гнутая
