@@ -1263,6 +1263,20 @@ messages! {
         "Ceiling on one sample's linear radiance; 0 is off and a lower number tames bright fireflies",
         "Потолок яркости одного сэмпла; 0 — выключено, меньшее значение гасит яркие «светлячки»"
     ],
+    RenderIrradianceCache = ["Light cache", "Кэш света"],
+    RenderIrradianceCacheHint = [
+        "Caches diffuse indirect light in a world-space grid for the next render; glossy paths stay traced",
+        "Кэширует диффузный непрямой свет в мировой сетке для следующего рендера; глянцевые пути считаются как прежде"
+    ],
+    RenderCacheResolution = ["Cache cells", "Ячейки кэша"],
+    RenderCacheResolutionHint = [
+        "Grid cells along the scene's longest side, 4 to 32; finer resolves sharper indirect edges",
+        "Ячеек сетки вдоль длинной стороны сцены, от 4 до 32; больше — точнее непрямые границы"
+    ],
+    RenderCacheResolutionOff = [
+        "Turn Light cache on to set cells",
+        "Включите кэш света, чтобы задать ячейки"
+    ],
     RenderExposure = ["Exposure", "Экспозиция"],
     RenderStudio = ["Studio", "Студия"],
     RenderCardLook = ["Look", "Тон"],

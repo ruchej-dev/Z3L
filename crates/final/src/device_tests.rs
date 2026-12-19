@@ -493,6 +493,8 @@ fn a_bounce_limit_changes_the_picture_and_a_clamp_bounds_every_sample() {
                     budget: None,
                     bounces,
                     sample_clamp: clamp,
+                    irradiance_cache: false,
+                    cache_resolution: crate::DEFAULT_CACHE_RESOLUTION,
                 },
             )
             .expect("the frame renders");
@@ -1475,6 +1477,19 @@ fn a_window_lights_the_plate_under_it_by_the_irradiance_a_rectangle_gives() {
     let white = [0.8, 0.8, 0.8, 1.0];
     frame.push(Drawable::new(id(1), plate(-2_000.0, -2_000.0, 2_000.0, 2_000.0, 0.0), DMat4::IDENTITY, white));
     // No key light and no studio: the window is the only light in the picture.
+    // The floor split into two paints at x = 500, drawn after the closure releases the frame.
+    frame.push(Drawable::new(
+        id(1),
+        plate(-1500.0, -1200.0, 500.0, 1200.0, 0.0),
+        DMat4::IDENTITY,
+        [0.8, 0.78, 0.74, 1.0],
+    ));
+    frame.push(Drawable::new(
+        id(12),
+        plate(500.0, -1200.0, 1500.0, 1200.0, 0.0),
+        DMat4::IDENTITY,
+        [0.1, 0.1, 0.11, 1.0],
+    ));
     frame.lighting.key_color = [0.0; 3];
     frame.lighting.environment = [0.0; 3];
     let window = scene::AreaLight {
@@ -2521,6 +2536,8 @@ fn the_learned_denoiser_beats_the_wavelet_filter_on_the_board_fixture() {
                     budget: None,
                     bounces: 24,
                     sample_clamp: 1.0e6,
+                    irradiance_cache: false,
+                    cache_resolution: crate::DEFAULT_CACHE_RESOLUTION,
                 },
             )
             .expect("the frame renders");
@@ -2622,6 +2639,8 @@ fn the_learned_denoiser_leaves_every_stripe_edge_column_where_the_wavelet_filter
                 budget: None,
                 bounces: 24,
                 sample_clamp: 1.0e6,
+                irradiance_cache: false,
+                cache_resolution: crate::DEFAULT_CACHE_RESOLUTION,
             },
         )
         .expect("the stripes render");
@@ -2706,6 +2725,8 @@ fn a_time_budget_stops_the_run_on_the_samples_it_has() {
                 budget: Some(std::time::Duration::ZERO),
                 bounces: 24,
                 sample_clamp: 1.0e6,
+                irradiance_cache: false,
+                cache_resolution: crate::DEFAULT_CACHE_RESOLUTION,
             },
         )
         .expect("the budget run finishes");
@@ -2858,6 +2879,8 @@ fn the_split_filter_beats_the_single_wavelet_at_one_accumulation_on_the_board_fi
                     budget: Some(std::time::Duration::from_secs(3600)),
                     bounces: 24,
                     sample_clamp: 1.0e6,
+                    irradiance_cache: false,
+                    cache_resolution: crate::DEFAULT_CACHE_RESOLUTION,
                 },
             )
             .expect("the frame renders");
@@ -2886,4 +2909,199 @@ fn the_split_filter_beats_the_single_wavelet_at_one_accumulation_on_the_board_fi
             "{samples} spp: split SSIM {split_ssim:.4} is within 0.015 of single {single_ssim:.4}"
         );
     }
+}
+
+/// Traces one accumulation with an explicit cache setting so a test can compare the two sides.
+fn trace_with_cache(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    frame: &SceneFrame,
+    camera: Camera,
+    request: Request,
+    irradiance_cache: bool,
+    cache_resolution: u32,
+) -> crate::Accumulation {
+    let mut tracer = Tracer::new(device).expect("the integrator compiles");
+    tracer.prepare(device, frame, 91).expect("the frame uploads");
+    let progress = Progress::new(request.samples());
+    let snapshots = Snapshots::new();
+    tracer
+        .render(
+            device,
+            queue,
+            camera,
+            &frame.lighting,
+            request,
+            crate::Watch {
+                progress: &progress,
+                snapshots: &snapshots,
+                neural: false,
+                keep_frames: false,
+                budget: None,
+                bounces: crate::DEFAULT_BOUNCES,
+                sample_clamp: crate::MAX_SAMPLE_CLAMP,
+                irradiance_cache,
+                cache_resolution,
+            },
+        )
+        .expect("the frame renders")
+}
+
+/// A closed matte room with two painted boards under one lamp: enough bounces to make diffuse
+/// indirect light random across samples, with one light so direct light is clean (Y25).
+fn cache_room() -> (SceneFrame, Camera) {
+    let mut frame = SceneFrame::default();
+    let mut quad = |id_value: u64, positions: [[f32; 3]; 4], paint: [f32; 4]| {
+        frame.push(Drawable::new(
+            id(id_value),
+            mesh(positions.to_vec(), vec![0, 1, 2, 0, 2, 3]),
+            DMat4::IDENTITY,
+            paint,
+        ));
+    };
+    let wall = [0.62, 0.6, 0.56, 1.0];
+    // Floor split into two paints at x = 500, ceiling and four walls of a 3000 x 2400 x 2400 mm room.
+    quad(
+        2,
+        [[-1500.0, -1200.0, 2400.0], [1500.0, -1200.0, 2400.0], [1500.0, 1200.0, 2400.0], [-1500.0, 1200.0, 2400.0]],
+        [0.8, 0.8, 0.78, 1.0],
+    );
+    quad(
+        3,
+        [[-1500.0, -1200.0, 0.0], [-1500.0, 1200.0, 0.0], [-1500.0, 1200.0, 2400.0], [-1500.0, -1200.0, 2400.0]],
+        wall,
+    );
+    quad(4, [[1500.0, -1200.0, 0.0], [1500.0, 1200.0, 0.0], [1500.0, 1200.0, 2400.0], [1500.0, -1200.0, 2400.0]], wall);
+    quad(
+        5,
+        [[-1500.0, -1200.0, 0.0], [1500.0, -1200.0, 0.0], [1500.0, -1200.0, 2400.0], [-1500.0, -1200.0, 2400.0]],
+        wall,
+    );
+    quad(6, [[-1500.0, 1200.0, 0.0], [1500.0, 1200.0, 0.0], [1500.0, 1200.0, 2400.0], [-1500.0, 1200.0, 2400.0]], wall);
+    // A partition blocks the lamp from the right half; light reaches it over the partition only.
+    quad(7, [[0.0, -1200.0, 0.0], [0.0, 1200.0, 0.0], [0.0, 1200.0, 1800.0], [0.0, -1200.0, 1800.0]], wall);
+    // The floor split into two paints at x = 500: the irradiance is continuous, the paint is not.
+    frame.push(Drawable::new(
+        id(1),
+        plate(-1500.0, -1200.0, 500.0, 1200.0, 0.0),
+        DMat4::IDENTITY,
+        [0.8, 0.78, 0.74, 1.0],
+    ));
+    frame.push(Drawable::new(
+        id(12),
+        plate(500.0, -1200.0, 1500.0, 1200.0, 0.0),
+        DMat4::IDENTITY,
+        [0.1, 0.1, 0.11, 1.0],
+    ));
+    frame.lighting.key_color = [0.0; 3];
+    frame.lighting.environment = [0.0; 3];
+    frame.lighting.points.push(scene::PointLight {
+        position: DVec3::new(-1000.0, 0.0, 1500.0),
+        color: [1.0, 1.0, 1.0],
+        power: 1.2e6,
+        proxy: false,
+    });
+    let camera = Camera::default()
+        .looked_from(DVec3::new(900.0, 0.0, 2000.0), DVec3::X, DVec3::Y, DVec3::NEG_Z)
+        .with_projection(scene::Projection::Orthographic { height: 1200.0 });
+    (frame, camera)
+}
+
+#[test]
+fn an_irradiance_cache_cleans_the_diffuse_indirect_light_at_32_samples() {
+    // Y25: a room seen in its own shadow has noisy diffuse indirect light at 32 samples. The
+    // world-space irradiance cache, filled by its own paths and interpolated at diffuse bounces,
+    // lowers the raw relative error against a high-sample reference and keeps the paint edge and
+    // mean brightness.
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to measure the irradiance cache on");
+        return;
+    };
+    let (frame, camera) = cache_room();
+    let request = |samples: u32| Request::new(64, 48, samples).expect("a small render");
+    let reference = linear_of(&trace_with_cache(
+        &device,
+        &queue,
+        &frame,
+        camera,
+        request(1024),
+        false,
+        crate::DEFAULT_CACHE_RESOLUTION,
+    ));
+    let off = linear_of(&trace_with_cache(
+        &device,
+        &queue,
+        &frame,
+        camera,
+        request(32),
+        false,
+        crate::DEFAULT_CACHE_RESOLUTION,
+    ));
+    let on = linear_of(&trace_with_cache(
+        &device,
+        &queue,
+        &frame,
+        camera,
+        request(32),
+        true,
+        crate::DEFAULT_CACHE_RESOLUTION,
+    ));
+    let off_error = relative_picture_error(&off, &reference);
+    let on_error = relative_picture_error(&on, &reference);
+    let ref_mean = picture_mean_luminance(&reference);
+    let off_mean = picture_mean_luminance(&off);
+    let on_mean = picture_mean_luminance(&on);
+    println!(
+        "32 spp diffuse room: off error {off_error:.4} mean {off_mean:.5}; on error {on_error:.4} mean {on_mean:.5}; \
+         reference mean {ref_mean:.5}"
+    );
+    assert!(ref_mean > 1.0e-3, "the room is lit through the opening");
+    assert!(on_error < off_error, "the cache picture is cleaner: {on_error} against {off_error}");
+    assert!(
+        (on_mean - ref_mean).abs() / ref_mean < 0.08,
+        "the cache keeps the mean brightness: {on_mean} against {ref_mean}"
+    );
+    // The paint edge between the two floor boards keeps its contrast: the ratio of the left
+    // board's luminance to the right board's is the reference's, not a cache smear.
+    let column = |picture: &[[f32; 3]], x: u32| {
+        let sum: f64 = (16..32)
+            .map(|y| {
+                let pixel = picture[(y * 64 + x) as usize];
+                0.2126 * f64::from(pixel[0]) + 0.7152 * f64::from(pixel[1]) + 0.0722 * f64::from(pixel[2])
+            })
+            .sum();
+        sum / 16.0
+    };
+    let ratio = |picture: &[[f32; 3]]| {
+        let left = column(picture, 10);
+        let right = column(picture, 22);
+        left / right.max(1.0e-6)
+    };
+    let reference_ratio = ratio(&reference);
+    let on_ratio = ratio(&on);
+    let off_ratio = ratio(&off);
+    println!("paint contrast ratio: reference {reference_ratio:.3}, off {off_ratio:.3}, on {on_ratio:.3}");
+    assert!(reference_ratio > 2.0, "the two paints differ: {reference_ratio}");
+    assert!(
+        (on_ratio - reference_ratio).abs() / reference_ratio < 0.12,
+        "the cache keeps the paint edge contrast: {on_ratio} against {reference_ratio} (off {off_ratio})"
+    );
+}
+
+#[test]
+fn a_render_without_the_irradiance_cache_is_the_render_it_always_was() {
+    // Y25: with the switch off the tracer takes the old two-strategy path and draws the picture
+    // byte for byte; the cache resolution cannot reach a cache-off run.
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to compare a cache-off render on");
+        return;
+    };
+    let (frame, camera) = cache_room();
+    let request = Request::new(32, 24, 8).expect("a small render");
+    let plain = trace_with_cache(&device, &queue, &frame, camera, request, false, crate::DEFAULT_CACHE_RESOLUTION);
+    let other = trace_with_cache(&device, &queue, &frame, camera, request, false, crate::MIN_CACHE_RESOLUTION);
+    let bits = |picture: &[[f32; 4]]| -> Vec<u32> {
+        picture.iter().flat_map(|pixel| pixel.iter().map(|value| value.to_bits())).collect()
+    };
+    assert_eq!(bits(plain.sums()), bits(other.sums()), "a cache-off render ignores the resolution and keeps every bit");
 }

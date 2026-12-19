@@ -93,6 +93,20 @@ pub(crate) fn parse_bounces(text: &str) -> Result<u32, CliError> {
     Ok(value)
 }
 
+/// Reads a `--cache-resolution` count inside the diffuse irradiance cache's range.
+pub(crate) fn parse_cache_resolution(text: &str) -> Result<u32, CliError> {
+    let value: u32 =
+        text.parse().map_err(|_| CliError::Usage(format!("`{text}` is not a whole number of cache cells")))?;
+    if !(r#final::MIN_CACHE_RESOLUTION..=r#final::MAX_CACHE_RESOLUTION).contains(&value) {
+        return Err(CliError::Usage(format!(
+            "`{text}` is not between {} and {} cache cells",
+            r#final::MIN_CACHE_RESOLUTION,
+            r#final::MAX_CACHE_RESOLUTION
+        )));
+    }
+    Ok(value)
+}
+
 /// Reads a `--clamp` radiance ceiling: zero is off, otherwise linear radiance up to the tracer's cap.
 pub(crate) fn parse_sample_clamp(text: &str) -> Result<f32, CliError> {
     let value: f32 =
@@ -315,6 +329,8 @@ fn render_one(
         .and_then(|settings| settings.with_time_budget(args.time_budget))
         .and_then(|settings| settings.with_bounces(args.bounces))
         .and_then(|settings| settings.with_sample_clamp(args.clamp))
+        .and_then(|settings| settings.with_cache_resolution(args.cache_resolution))
+        .map(|settings| settings.with_irradiance_cache(args.irradiance_cache))
         .map_err(describe)?;
     let progress = Progress::new(request.samples());
     // The command line shows a percentage, not a picture: a run publishes into a mailbox nobody
@@ -731,6 +747,8 @@ fn expand_batch(batch: &RenderBatchArgs) -> Result<Vec<Variant>, CliError> {
         time_budget: batch.time_budget,
         bounces: batch.bounces,
         clamp: batch.clamp,
+        irradiance_cache: batch.irradiance_cache,
+        cache_resolution: batch.cache_resolution,
         look: batch.look,
         only: batch.only,
         hide: batch.hide.clone(),
@@ -1064,6 +1082,8 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            irradiance_cache: false,
+            cache_resolution: r#final::DEFAULT_CACHE_RESOLUTION,
             look: r#final::Look::new(),
             only: None,
             hide: vec![missing],
@@ -1140,6 +1160,8 @@ mod tests {
                 time_budget: 0.0,
                 bounces: 24,
                 clamp: 0.0,
+                irradiance_cache: false,
+                cache_resolution: r#final::DEFAULT_CACHE_RESOLUTION,
                 look: r#final::Look::new(),
                 only,
                 hide: Vec::new(),
@@ -1192,6 +1214,8 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            irradiance_cache: false,
+            cache_resolution: r#final::DEFAULT_CACHE_RESOLUTION,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1295,6 +1319,8 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            irradiance_cache: false,
+            cache_resolution: r#final::DEFAULT_CACHE_RESOLUTION,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1412,6 +1438,8 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            irradiance_cache: false,
+            cache_resolution: r#final::DEFAULT_CACHE_RESOLUTION,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1460,6 +1488,8 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            irradiance_cache: false,
+            cache_resolution: r#final::DEFAULT_CACHE_RESOLUTION,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1522,6 +1552,8 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            irradiance_cache: false,
+            cache_resolution: r#final::DEFAULT_CACHE_RESOLUTION,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1578,6 +1610,8 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            irradiance_cache: false,
+            cache_resolution: r#final::DEFAULT_CACHE_RESOLUTION,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1639,6 +1673,8 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            irradiance_cache: false,
+            cache_resolution: r#final::DEFAULT_CACHE_RESOLUTION,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1681,6 +1717,8 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            irradiance_cache: false,
+            cache_resolution: r#final::DEFAULT_CACHE_RESOLUTION,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1736,6 +1774,8 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            irradiance_cache: false,
+            cache_resolution: r#final::DEFAULT_CACHE_RESOLUTION,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1768,6 +1808,8 @@ mod tests {
                         budget: None,
                         bounces: 24,
                         sample_clamp: 1.0e6,
+                        irradiance_cache: false,
+                        cache_resolution: r#final::DEFAULT_CACHE_RESOLUTION,
                     },
                 )
                 .expect("the scene renders")
@@ -1870,6 +1912,8 @@ mod tests {
             time_budget: 0.0,
             bounces: 24,
             clamp: 0.0,
+            irradiance_cache: false,
+            cache_resolution: r#final::DEFAULT_CACHE_RESOLUTION,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1901,6 +1945,8 @@ mod tests {
                         budget: None,
                         bounces: 24,
                         sample_clamp: 1.0e6,
+                        irradiance_cache: false,
+                        cache_resolution: r#final::DEFAULT_CACHE_RESOLUTION,
                     },
                 )
                 .expect("the scene renders")
@@ -1987,6 +2033,8 @@ mod tests {
                         budget: Some(std::time::Duration::from_secs(3600)),
                         bounces: 24,
                         sample_clamp: 1.0e6,
+                        irradiance_cache: false,
+                        cache_resolution: r#final::DEFAULT_CACHE_RESOLUTION,
                     },
                 )
                 .expect("the split run renders");
@@ -2072,5 +2120,133 @@ mod tests {
                 "{samples} spp: split SSIM {split_ssim:.4} is within 0.08 of single {single_ssim:.4}"
             );
         }
+    }
+
+    #[test]
+    #[ignore = "needs a GPU adapter and the owner's kitchen-photo scene; measures the irradiance cache"]
+    fn the_irradiance_cache_cleans_the_kitchen_photo_at_32_samples() {
+        let scene = std::env::var("Z3L_KITCHEN_PHOTO")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("/home/alx/Documents/Z3L/kitchen-photo.z3l"));
+        if !scene.is_file() {
+            println!("no kitchen-photo scene at {}; skipping the irradiance-cache measurement", scene.display());
+            return;
+        }
+        let Ok((device, queue)) = device() else {
+            println!("this machine has no GPU adapter to measure the irradiance cache on");
+            return;
+        };
+        let (width, height) = (160u32, 120u32);
+        let args = RenderArgs {
+            scene,
+            out: PathBuf::from("unused"),
+            width,
+            height,
+            samples: 32,
+            exposure: 1.0,
+            studio: 30.0,
+            global_light: true,
+            camera: CameraChoice::Scene,
+            no_denoise: true,
+            denoise_strength: 100.0,
+            neural_denoise: false,
+            time_budget: 0.0,
+            bounces: 24,
+            clamp: 0.0,
+            irradiance_cache: false,
+            cache_resolution: r#final::DEFAULT_CACHE_RESOLUTION,
+            look: r#final::Look::new(),
+            only: None,
+            hide: Vec::new(),
+            crop: None,
+            region: None,
+        };
+        let prepared = prepare(&args, None).expect("the kitchen-photo scene evaluates");
+        let camera = camera_of(&prepared, &args);
+        let mut lighting = prepared.evaluated.frame.lighting.clone();
+        lighting.environment = [0.3; 3];
+        let mut tracer = Tracer::new(&device).expect("the tracer compiles");
+        tracer.prepare(&device, &prepared.evaluated.frame, prepared.revision).expect("the frame uploads");
+        let render = |samples: u32, cache: bool| {
+            let progress = Progress::new(samples);
+            let snapshots = Snapshots::new();
+            let request = Request::new(width, height, samples).expect("a small request");
+            tracer
+                .render(
+                    &device,
+                    &queue,
+                    camera,
+                    &lighting,
+                    request,
+                    r#final::Watch {
+                        progress: &progress,
+                        snapshots: &snapshots,
+                        neural: false,
+                        keep_frames: false,
+                        budget: None,
+                        bounces: 24,
+                        sample_clamp: 1.0e6,
+                        irradiance_cache: cache,
+                        cache_resolution: r#final::DEFAULT_CACHE_RESOLUTION,
+                    },
+                )
+                .expect("the scene renders")
+                .raw_image()
+                .expect("the raw picture averages")
+                .linear()
+                .to_vec()
+        };
+        let reference = render(256, false);
+        let off = render(32, false);
+        let on = render(32, true);
+        let error = |picture: &[[f32; 3]], reference: &[[f32; 3]]| -> f64 {
+            let mut squared = 0.0f64;
+            let mut power = 0.0f64;
+            for (pixel, truth) in picture.iter().zip(reference) {
+                for channel in 0..3 {
+                    let difference = f64::from(pixel[channel]) - f64::from(truth[channel]);
+                    squared += difference * difference;
+                    power += f64::from(truth[channel]) * f64::from(truth[channel]);
+                }
+            }
+            if power <= 0.0 { f64::INFINITY } else { (squared / power).sqrt() }
+        };
+        let detail = |picture: &[[f32; 3]]| -> f64 {
+            let (w, h) = (width as usize, height as usize);
+            let luminance = |x: usize, y: usize| {
+                let p = picture[y * w + x];
+                0.2126 * f64::from(p[0]) + 0.7152 * f64::from(p[1]) + 0.0722 * f64::from(p[2])
+            };
+            let mut total: f64 = 0.0;
+            let mut count: f64 = 0.0;
+            for y in 1..h - 1 {
+                for x in 1..w - 1 {
+                    let mut mean = 0.0;
+                    for dy in -1..=1 {
+                        for dx in -1..=1 {
+                            mean += luminance((x as i32 + dx) as usize, (y as i32 + dy) as usize);
+                        }
+                    }
+                    let residual = luminance(x, y) - mean / 9.0;
+                    total += residual * residual;
+                    count += 1.0;
+                }
+            }
+            (total / count.max(1.0)).sqrt()
+        };
+        let off_error = error(&off, &reference);
+        let on_error = error(&on, &reference);
+        let reference_detail = detail(&reference);
+        let off_detail = detail(&off);
+        let on_detail = detail(&on);
+        println!(
+            "kitchen-photo 32 spp irradiance cache: off error {off_error:.5}, on error {on_error:.5}; detail \
+             reference {reference_detail:.5}, off {off_detail:.5}, on {on_detail:.5}"
+        );
+        assert!(on_error < off_error, "the cache picture is cleaner: {on_error} against {off_error}");
+        assert!(
+            on_detail > reference_detail * 0.8,
+            "the cache keeps the decor detail: {on_detail} against {reference_detail} (off {off_detail})"
+        );
     }
 }
