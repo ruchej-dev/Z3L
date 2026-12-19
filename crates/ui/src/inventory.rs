@@ -990,12 +990,10 @@ pub const ROWS: &[Row] = &[
     },
     Row {
         id: "object.profile.create",
-        // A profile member is created through the API today: the card edits an existing one and
-        // the creation gesture waits for N43's plinth flow (`plan/debt.md`).
         label: Message::CmdCreateProfile,
-        places: &[Place::Api],
+        places: &[Place::Ribbon, Place::Palette],
         applies: Applies::Always,
-        icon: None,
+        icon: Some(crate::icons::bodies::PROFILE),
     },
     Row {
         id: "object.profile.guide.set",
@@ -1474,12 +1472,12 @@ mod tests {
 
     #[test]
     fn the_palette_runs_exactly_the_commands_it_builds_parameters_for() {
-        // The sixteen ids `Palette::params_for` answers for — with parameters or with a sentence
+        // The seventeen ids `Palette::params_for` answers for — with parameters or with a sentence
         // naming the surface that owns the value (rename and the material slot). The table is the
         // record of that set, so a builder that grows or shrinks has to change the column with it
         // (U94).
         let answered = in_place(Place::Palette).count();
-        assert_eq!(answered, 16, "the palette row count moved");
+        assert_eq!(answered, 17, "the palette row count moved");
         for row in in_place(Place::Palette) {
             assert!(!row.has(Place::Api), "`{}` is not reachable from the palette", row.id);
         }

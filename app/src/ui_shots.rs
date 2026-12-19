@@ -1244,6 +1244,44 @@ fn the_fastener_card_is_painted_offscreen_in_both_themes() {
     }
 }
 
+/// Draws the Model ribbon with the new Profile cell in its Create group (X169).
+///
+/// The picture answers what the cell list tests cannot: whether the new `bodies/profile` glyph sits
+/// beside Extrude at the ribbon's 26 pt size, and whether the Create row still fits the band without
+/// pushing a sibling cell out of place.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/ribbon-profile.png"]
+fn the_model_ribbon_shows_the_profile_cell() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let ctx = egui::Context::default();
+    let workspace = testkit::scratch_dir("ui-shots").join("ribbon-profile-workspace.json");
+    let session = engine::Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+    let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, Settings::default(), session)
+        .expect("the application builds");
+    if let Some(tab) = ui::toolbars::spec::tab("model") {
+        app.tabs.active_mut().editor.set_ribbon_tab(tab);
+    }
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+    let jobs = settle(&mut app, &ctx, &render_state, screen);
+    let pixels_per_point = ctx.pixels_per_point();
+    let size =
+        [(WINDOW.x * pixels_per_point).round().max(1.0) as u32, (WINDOW.y * pixels_per_point).round().max(1.0) as u32];
+    let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the ribbon paints");
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let path = directory.join("ribbon-profile.png");
+    testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+    app.tabs.active_mut().release_target();
+    let picture = Picture { width: size[0], height: size[1], rgba };
+    assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+    println!("the Model ribbon is in {}", path.display());
+}
+
 /// Draws a cone's base round and its pull card into one picture.
 ///
 /// The cone cell draws the base circle and hands the pointer to the pull, whose card carries the

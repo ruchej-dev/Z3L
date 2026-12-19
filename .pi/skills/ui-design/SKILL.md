@@ -73,7 +73,7 @@ fix the document in the same change (AGENTS §1, "if the hint is wrong, fix the 
 
 ## Invariants that are not a matter of taste
 - Every document change is a command dispatched by id; the UI never writes a placement, a panel or
-  a property (AGENTS §4.1, §4.10). A new surface that needs a mutation needs a command first.
+  a property (AGENTS §4.1, §4.10). A new surface that needs a mutation needs a command first; a new kind of object ships with its creation control — ribbon cell, creation gesture or card button — not only an API row (AGENTS §1.3).
 - `ui` does not see `wgpu`; the shell wires the renderer. State that is not document data — camera,
   selection, hover, armed tool, open containers, layout — lives in the session or the shell (§4.10).
 - Colours, radii, heights and gaps come from `theme.rs`; a literal colour in a feature module is a

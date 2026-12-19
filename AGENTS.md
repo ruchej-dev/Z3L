@@ -102,7 +102,13 @@ Before changing anything under `crates/ui/` or the app chrome in `app/src`, read
 panel, card, form, dialog, menu (a context-menu row above all), button, field or shortcut: the
 pre-flight audit goes in the task note before the first edit, the post-flight audit before the task
 is called done. A context menu carries only the actions the object under the pointer owns and an
-engineer expects there; a new form, button or menu row that was not audited is not finished. Two
+engineer expects there; a new form, button or menu row that was not audited is not finished.
+**A new kind of object ships with its creation control.** A feature that introduces a new body, part
+or document entity is not finished until the interface has a control that creates one — a ribbon
+cell, a creation gesture or a card button that dispatches the create command in one undo entry — in
+the same change. A create command reachable only through the API, a raw parameter form, or an
+`Api`-only inventory row with a debt note is not delivered; the control gets its inventory row, its
+icon when it is a ribbon cell and its interface audit like any other surface. Two
 parts of that work have their own procedure: read `.pi/skills/place-capability/SKILL.md` when a
 command id or a place is added, renamed or removed — the inventory row, the places, the context,
 the key, the icon and the atoms it consumes — and `.pi/skills/design-operation/SKILL.md` when a
@@ -389,6 +395,7 @@ Then check by hand:
 - [ ] Every question the task raised was asked before the first edit and answered in the note or
       `plan/questions.md`; nothing ambiguous was decided by the session (§8).
 - [ ] New behaviour has tests; a fixed bug has a regression test.
+- [ ] A new kind of object has its creation control in the interface, not only a command.
 - [ ] No new `unwrap`/`expect`/panic path (tests in the same file may use them).
 - [ ] No floating-point physical sizes outside the geometry/render boundary.
 - [ ] No document mutation outside a command.
@@ -508,6 +515,8 @@ line in the commit that closes the task after the merge.
 - `f32`/`f64` millimetres travelling through the domain; unit conversions scattered across crates.
 - Deriving meshes every frame, or storing render data in the document.
 - `unwrap()` on file data, user input, GPU results or locks; "it cannot be None here" assumptions.
+- A feature that creates a new kind of object with no creation control in the interface (an
+  API-only create is not delivered).
 - Adding Tauri, Electron, a web server, a JS runtime, a second GUI toolkit or a second GPU API.
 - Adding a dependency that compiles or vendors C/C++/Objective-C code just to save some Rust work.
 - Inventing document fields, file formats or CNC code "for later".

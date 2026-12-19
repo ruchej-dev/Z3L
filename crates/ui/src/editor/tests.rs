@@ -3007,6 +3007,31 @@ fn a_body_boolean_commit_is_one_undo_entry_and_spends_the_cutter() {
 }
 
 #[test]
+fn the_profile_cell_creates_a_profile_member_in_one_undo_entry() {
+    let mut session = Session::with_directory(sample_project(), sample_catalog());
+    let mut editor = Editor::new();
+    let before = session.project().revision();
+    let children = session.project().root().children().len();
+    editor
+        .apply_ribbon_actions(&mut session, vec![ToolAction::CreateProfile], crate::Lang::En)
+        .expect("the profile cell creates a profile member");
+    assert_eq!(session.project().revision(), before.checked_next().expect("one revision"), "one undo entry");
+    assert_eq!(session.project().root().children().len(), children + 1, "one profile object is added");
+    let created = editor.selection.primary().expect("the new profile is selected");
+    let member = session.project().object_profile(created).expect("the node is a profile member");
+    assert!(member.guide().is_straight(), "the default guide is straight");
+    assert_eq!(member.guide_length(), millimetres(600), "the default length");
+    let (min, max) = member.section().bounds_micrometres();
+    assert_eq!((max[0] - min[0], max[1] - min[1]), (40_000, 20_000), "a 40 × 20 mm section");
+    let name = session.project().object(created).expect("the object").name().to_owned();
+    assert_eq!(name, "Profile", "the first profile takes the tool's word");
+    session.undo().expect("one undo removes the profile");
+    assert!(session.project().object(created).is_none(), "the created profile is gone");
+    assert_eq!(session.project().root().children().len(), children, "the tree is back");
+    assert!(!session.can_undo(), "the creation was one undo entry");
+}
+
+#[test]
 fn a_body_boolean_cell_arms_the_mode_and_a_second_press_drops_it() {
     let (project, slab, _cutter) = body_pair();
     let mut session = Session::with_directory(project, sample_catalog());

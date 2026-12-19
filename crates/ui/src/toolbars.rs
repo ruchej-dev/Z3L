@@ -138,6 +138,8 @@ pub enum ToolAction {
     CreateCamera,
     /// Creates a sun light at the scene root.
     CreateLight,
+    /// Creates a profile linear member at the creation target (N42, X169).
+    CreateProfile,
     /// Closes the running drawing into a ring.
     CloseDrawing,
     /// Drops the running drawing; the document never changed.
@@ -1091,6 +1093,7 @@ mod tests {
                     // share the sketch's circle methods, so the method alone would read twice.
                     "Cone: Centre and radius",
                     "Cylinder: draw its base on the work plane",
+                    "Profile",
                     "Select a closed path or a drawing first",
                     "Sphere: Centre and radius",
                     "Subtract",

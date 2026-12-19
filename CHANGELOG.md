@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- The Model tab gains a Profile cell in its Create group and the command palette gains the same entry: one press creates a profile member with a 40 × 20 mm section and a 600 mm straight guide in one undo entry, ready to edit on its card (X169). A new kind of object now always ships with its creation control, not only a command (AGENTS.md §1.3).
+
 - A profile is a body of its own, as in K3-Mebel: a closed section contour is swept along a straight or quarter-arc bent guide with section placement (mirror X/Y, turn, offset) and trimmed or angle-cut ends, the object card gains a Profile section with the guide, section and end groups, and `object.profile.create`/`guide.set`/`section.set`/`ends.set` undo in one step (N42, ADR 0349). A scene file written before schema 54 no longer opens directly.
 
 - A photon map cleans glass, metal and diffuse indirect light at 32 samples: `--photon-map`, `--photon-count` and `--photon-resolution` run a GPU photon pass into a world grid and gather it at diffuse surfaces, off by default so the picture without it stays byte-identical (Y26, ADR 0348).

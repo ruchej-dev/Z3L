@@ -47,6 +47,25 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[~]` **X169** A profile member has its creation button in the Model ribbon, and a new kind of object must ship with its creation control
+  Why: Observation: N42 delivered the profile member, its commands and the object card's
+   Profile section, but object.profile.create was Place::Api with a debt entry and no button
+   anywhere — the ribbon's Model tab had no cell for it and the palette could not build its
+   parameters. The owner's rule: new functionality must ship its creation button.
+  Shape: Add a live ribbon cell model.create.profile in the Model tab's Create group with a new
+   bodies/profile icon and ToolKind::Profile -> ToolAction::CreateProfile, creating a profile
+   member through object.profile.create in one undo entry with a default 40 x 20 mm section and
+   a 600 mm straight guide in the creation target; add the command to the command palette's
+   default parameters and move its inventory row to Place::Ribbon and Place::Palette with the
+   icon. Record the owner's rule in AGENTS.md and the ui-design skill: a new kind of object
+   ships with its creation control, not only an API row.
+  Done: The Model ribbon cell creates a profile member in one undo entry and selects it, the
+   palette entry does the same, the inventory row names Ribbon and Palette with the icon, the
+   new icon holds the footprint and coverage the icon tests measure, the rule is written in
+   AGENTS.md and ui-design, tests cover the ribbon action, palette parameters and icon, and
+   cargo xtask ci is green.
+  `files: crates/ui/src/toolbars/spec.rs,crates/ui/src/toolbars/ready.rs,crates/ui/src/toolbars.rs,crates/ui/src/editor/creation.rs,crates/ui/src/editor/ribbon.rs,crates/ui/src/palette.rs,crates/ui/src/inventory.rs,crates/ui/src/icons.rs,assets/icons/bodies/profile.svg,assets/README.md,AGENTS.md`
+
 - `[ ]` **N43** A plinth is built as K3 builds it: panel or profile type, along contact lines, free or bent
   Why: Observation: K3 wiki «Построение цоколя» and «Параметры профильных длинномеров»: a
    plinth is a linear member whose type is panel (heights 100, 120 or 150 mm) or profile (a

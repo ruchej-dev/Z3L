@@ -108,6 +108,9 @@ pub enum ToolKind {
     /// Turns the tiling grid of the active view on or off: the picture's own repeat drawn over a
     /// decorated board, so its scale and its seam are read before a render (Y16).
     DecorGrid,
+    /// Creates one profile linear member at the creation target: a 40 × 20 mm section swept 600 mm
+    /// along a straight guide, editable on the object card afterwards (N42, X169).
+    Profile,
     /// Arms one contour boolean over the selected closed rings: the operation the ✓ will store, with
     /// the base ring and every further picked ring as its operands (G3, ADR 0194).
     ContourBoolean(ContourOp),
@@ -860,6 +863,14 @@ const MODEL: [GroupSpec; 5] = [
         label: Message::GroupCreate,
         tools: &[
             ToolSpec {
+                id: "model.create.profile",
+                label: Message::ToolProfile,
+                icon: Some(icons::bodies::PROFILE),
+                run: Some(ToolKind::Profile),
+                method: None,
+                variants: &[],
+            },
+            ToolSpec {
                 id: "model.create.extrude",
                 label: Message::ToolExtrude,
                 icon: Some(icons::bodies::EXTRUDE),
@@ -1448,6 +1459,7 @@ mod tests {
                 "model.booleans.subtract",
                 "model.booleans.union",
                 "model.create.extrude",
+                "model.create.profile",
                 "model.primitives.cone",
                 "model.primitives.cuboid",
                 "model.primitives.cylinder",
@@ -1702,6 +1714,7 @@ mod tests {
             ToolKind::CloseDraft,
             ToolKind::CancelDraft,
             ToolKind::Extrude,
+            ToolKind::Profile,
             ToolKind::AreaPull,
             ToolKind::Product,
             ToolKind::ProductBox(DrawTool::Rectangle),
@@ -1794,9 +1807,9 @@ mod tests {
         let sketch = tab("sketch").expect("sketch");
         // Six creation tools, the ruler, the draft pair and the three contour booleans.
         assert_eq!(sketch.columns(), 12);
-        // The planned groups draw nothing, so the Model tab is the four primitives, the extrusion and
-        // the three body booleans (W1).
-        assert_eq!(tab("model").expect("model").columns(), 8);
+        // The planned groups draw nothing, so the Model tab is the four primitives, the profile
+        // member, the extrusion and the three body booleans (W1, N42).
+        assert_eq!(tab("model").expect("model").columns(), 9);
         // The Products group's one cell, the Panels group's three live ones (U123, U126) and the
         // machining group's three: the drill and its two common-panel buttons (K10, U131).
         assert_eq!(tab("furniture").expect("furniture").columns(), 7);

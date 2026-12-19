@@ -2059,6 +2059,7 @@ messages! {
     SwitchProjection = ["Switch the projection", "Переключить проекцию"],
     ToolOrthographic = ["Orthographic", "Ортогональная"],
     ToolPerspective = ["Perspective", "Перспективная"],
+    ToolProfile = ["Profile", "Профиль"],
     ToolExtrude = ["Extrude", "Выдавить"],
     ToolRevolve = ["Revolve", "Вращение"],
     ToolLoft = ["Loft", "По сечениям"],

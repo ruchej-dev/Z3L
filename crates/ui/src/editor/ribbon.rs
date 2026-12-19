@@ -205,6 +205,7 @@ impl Editor {
                 ToolAction::CreateAssembly => self.create_assembly(session, target)?,
                 ToolAction::CreateCamera => self.create_camera(session, target)?,
                 ToolAction::CreateLight => self.create_light(session, target)?,
+                ToolAction::CreateProfile => self.create_profile(session, target, lang)?,
                 ToolAction::AreaPull { object } => self.arm_area_pull(object),
                 ToolAction::Extrude { object, height } => {
                     self.extrude(session, object, height, lang)?;

@@ -253,6 +253,12 @@ pub(super) fn ready(kind: ToolKind, tool: &ToolSpec, state: &Toolbars, context: 
             hint: tool_hint(tool.label.text(lang), tool.key()),
             action: Some(ToolAction::CreateLight),
         },
+        ToolKind::Profile => Ready {
+            enabled: true,
+            armed: false,
+            hint: tool_hint(tool.label.text(lang), tool.key()),
+            action: Some(ToolAction::CreateProfile),
+        },
         ToolKind::FrameAll => Ready {
             enabled: true,
             armed: false,
