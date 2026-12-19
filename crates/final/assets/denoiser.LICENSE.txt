@@ -3,7 +3,7 @@ Z3L learned denoiser weights
 
 File:     crates/final/assets/denoiser.bin
 Licence:  MIT (Copyright 2026 the Z3L contributors)
-Format:   Z3LD header (magic, version 1, inputs 16, patch 9, hidden 24, outputs 3)
+Format:   Z3LD header (magic, version 1, inputs 16, patch 9, hidden 48, outputs 3)
           followed by little-endian f32 parameters in the order the WGSL pass reads.
 
 Provenance
@@ -22,6 +22,6 @@ this repository or of this asset).  The exact run is deterministic:
     cargo test -p app --bin z3l write_kitchen_denoise_training_examples -- --ignored --nocapture
     cargo run -p final --release --example train_denoiser
 
-The output layer is shrunk by 0.7 after training, as the trainer records, to keep the structural
-similarity on the board fixture while preserving the kitchen gains.  See `docs/decisions/0335` and
-`plan/notes/Y20.md` for the architecture, measurements and reasoning.
+The 240-epoch run uses 0.35 weight on the tone-mapped residual and 0.65 on the plain linear residual
+and shrinks the output layer by 0.7 after training, as the trainer records.  See
+`docs/decisions/0335` and `plan/notes/Y20.md` for the architecture, measurements and reasoning.

@@ -9,12 +9,12 @@
 
 const INPUTS: u32 = 16u;
 const PATCH: u32 = 9u;
-const HIDDEN: u32 = 24u;
+const HIDDEN: u32 = 48u;
 const OUTPUTS: u32 = 3u;
-const W1_LEN: u32 = 3456u; // HIDDEN * PATCH * INPUTS
-const B1_OFFSET: u32 = 3456u;
-const W2_OFFSET: u32 = 3480u; // B1_OFFSET + HIDDEN
-const B2_OFFSET: u32 = 3552u; // W2_OFFSET + OUTPUTS * HIDDEN
+const W1_LEN: u32 = 6912u; // HIDDEN * PATCH * INPUTS
+const B1_OFFSET: u32 = 6912u;
+const W2_OFFSET: u32 = 6960u; // B1_OFFSET + HIDDEN
+const B2_OFFSET: u32 = 7104u; // W2_OFFSET + OUTPUTS * HIDDEN
 
 struct Params {
     // x: tile origin column, y: tile origin row, z: tiles wide, w: tiles high.

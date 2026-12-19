@@ -464,7 +464,10 @@ impl Tracer {
                 target.copy_from_slice(plain);
             }
             let refined = match &neural_pass {
-                Some(pass) => pass.refine(device, queue, &frame, &plain)?,
+                Some(pass) => {
+                    let prior = frame.denoise_learned();
+                    pass.refine(device, queue, &frame, &prior)?
+                }
                 None => plain,
             };
             if let Some(single) = single.as_mut()
@@ -480,13 +483,19 @@ impl Tracer {
                 let indirect = split_frame(request.width(), rows, &traced, false)?;
                 let direct_plain = direct.denoise();
                 let direct_final = match &neural_pass {
-                    Some(pass) => pass.refine(device, queue, &direct, &direct_plain)?,
+                    Some(pass) => {
+                        let prior = direct.denoise_learned();
+                        pass.refine(device, queue, &direct, &prior)?
+                    }
                     None => direct_plain,
                 };
                 let (demodulated, albedo) = indirect.demodulate();
-                let indirect_plain = demodulated.denoise_with_signal_sigma(crate::denoise::DEMODULATED_SIGNAL_SIGMA);
+                let indirect_plain = demodulated.denoise_with(crate::denoise::DEMODULATED_SIGNAL_SIGMA, 2, 0.0);
                 let indirect_final = match &neural_pass {
-                    Some(pass) => pass.refine(device, queue, &demodulated, &indirect_plain)?,
+                    Some(pass) => {
+                        let prior = demodulated.denoise_learned_demodulated();
+                        pass.refine(device, queue, &demodulated, &prior)?
+                    }
                     None => indirect_plain,
                 };
                 direct_final
@@ -683,7 +692,7 @@ impl Tracer {
                 reason: format!("the device did not finish a sample: {error}"),
             })?;
             watch.progress.advance();
-            if checkpoints.due(watch.progress.done(), watch.progress.total()) {
+            if !watch.snapshots.pending() && checkpoints.due(watch.progress.done(), watch.progress.total()) {
                 self.publish(device, queue, accumulators, watch.progress.done(), watch.snapshots)?;
             }
             // A time budget stops the run after a whole sample, on the picture it has (Y21). After
@@ -902,6 +911,12 @@ impl Snapshots {
     /// Takes the picture waiting, if there is one.
     pub fn take(&self) -> Option<Snapshot> {
         self.lock().take()
+    }
+
+    /// Whether a picture is waiting untaken: a worker skips a snapshot it would only replace, since
+    /// the reader is behind and the picture it has is still the newest one anyone can show.
+    pub fn pending(&self) -> bool {
+        self.lock().is_some()
     }
 
     /// How many pictures were published, taken or not.
@@ -1294,15 +1309,18 @@ mod tests {
         // memory behind it, and the counter is how a test sees it without a wall clock.
         let mailbox = Snapshots::new();
         assert!(mailbox.take().is_none(), "an empty mailbox hands over nothing");
+        assert!(!mailbox.pending(), "and holds nothing to skip for");
         for samples in 1..=3 {
             let image = picture(4, 4, 0.1 * samples as f32, 0.1);
             mailbox.publish(Snapshot::of(&image, samples).expect("a picture"));
         }
         assert_eq!(mailbox.published(), 3);
         assert_eq!(mailbox.replaced(), 2, "two pictures were published over one nobody had taken");
+        assert!(mailbox.pending(), "an unread picture tells the worker not to publish another");
         let taken = mailbox.take().expect("the last picture is waiting");
         assert_eq!(taken.samples(), 3, "the newest picture replaces the old one");
         assert!(mailbox.take().is_none(), "taking it leaves the slot empty");
+        assert!(!mailbox.pending(), "and the worker may publish again");
         assert_eq!(mailbox.replaced(), 2, "a taken picture is not a replaced one");
         assert_eq!(mailbox.published(), 3, "publishing counts them all");
     }

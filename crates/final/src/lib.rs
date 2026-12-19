@@ -105,7 +105,7 @@ pub const MAX_SAMPLES: u32 = 4096;
 /// rectangle and crops the finished image back, so its pixels are the full render's own pixels and
 /// the filter sees the neighbours it would see in the full frame. Zero when the filter is off.
 pub fn denoise_pad_rows() -> u32 {
-    2 << (denoise::LEVELS.saturating_sub(1))
+    2 << (denoise::LEARNED_LEVELS.saturating_sub(1))
 }
 
 /// A rectangle of a full camera frame, in pixels from its top-left corner.
