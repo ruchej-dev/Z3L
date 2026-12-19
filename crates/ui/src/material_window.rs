@@ -2796,8 +2796,12 @@ fn procedural_card(ui: &mut Ui, window: &mut MaterialWindow, entry: &ProceduralE
     let kind_galley = egui::WidgetText::from(RichText::new(kind.as_str()).size(10.5).color(theme::text_dim(ui)))
         .into_galley(ui, Some(egui::TextWrapMode::Truncate), max_width, egui::TextStyle::Small);
     painter.galley(pos2(left, kind_y), kind_galley, theme::text_dim(ui));
-    let params =
-        format!("{:.1} mm · {:.0} mm", entry.emboss.depth().millimetres_f64(), entry.emboss.scale().millimetres_f64());
+    let params = format!(
+        "{:.0} × {:.0} mm · {:.1} mm",
+        entry.emboss.length().millimetres_f64(),
+        entry.emboss.width().millimetres_f64(),
+        entry.emboss.depth().millimetres_f64()
+    );
     let params_galley = egui::WidgetText::from(RichText::new(params).size(10.5).color(theme::text_dim(ui)))
         .into_galley(ui, Some(egui::TextWrapMode::Truncate), max_width, egui::TextStyle::Small);
     painter.galley(pos2(left, title_y + 34.0), params_galley, theme::text_dim(ui));
@@ -2894,7 +2898,8 @@ fn procedural_preview(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalo
     ui.add_space(theme::STEP);
     let rows = [
         (Message::MaterialEmbossDepth, format!("{:.2} mm", entry.emboss.depth().millimetres_f64())),
-        (Message::MaterialEmbossScale, format!("{:.0} mm", entry.emboss.scale().millimetres_f64())),
+        (Message::MaterialEmbossLength, format!("{:.0} mm", entry.emboss.length().millimetres_f64())),
+        (Message::MaterialEmbossWidth, format!("{:.0} mm", entry.emboss.width().millimetres_f64())),
         (
             Message::MaterialEmbossGrainAngle,
             format!("{:.0}°", entry.emboss.grain_angle().millidegrees() as f64 / 1000.0),
@@ -3244,11 +3249,12 @@ fn map_slot(
 /// raking light, with a little roughness modulation, row-major RGBA (U205).
 fn emboss_preview_image(emboss: &Emboss) -> egui::ColorImage {
     let maps = emboss.generate();
-    let side = maps.side.max(1) as usize;
+    let width = maps.width.max(1) as usize;
+    let height = maps.height.max(1) as usize;
     let light = [-0.45f32, -0.55, 0.70];
     let length = (light[0] * light[0] + light[1] * light[1] + light[2] * light[2]).sqrt().max(1.0e-6);
     let light = [light[0] / length, light[1] / length, light[2] / length];
-    let mut rgba = Vec::with_capacity(side.saturating_mul(side).saturating_mul(4));
+    let mut rgba = Vec::with_capacity(width.saturating_mul(height).saturating_mul(4));
     for texel in &maps.texels {
         let normal =
             [f32::from(texel[0]) / 127.5 - 1.0, f32::from(texel[1]) / 127.5 - 1.0, f32::from(texel[2]) / 127.5 - 1.0];
@@ -3258,7 +3264,7 @@ fn emboss_preview_image(emboss: &Emboss) -> egui::ColorImage {
         let byte = (value * 255.0).round() as u8;
         rgba.extend_from_slice(&[byte, byte, byte, 255]);
     }
-    egui::ColorImage::from_rgba_unmultiplied([side, side], &rgba)
+    egui::ColorImage::from_rgba_unmultiplied([width, height], &rgba)
 }
 
 /// Paints a generated relief texture into `rect` as a cover crop (U205).
@@ -4436,7 +4442,8 @@ fn emboss_card_body(
         Some(found) => emboss_preset_choice(found, lang),
         None => Message::MaterialEmbossCustom.text(lang).to_owned(),
     };
-    let mut scale_mm = current.scale().millimetres_f64();
+    let mut length_mm = current.length().millimetres_f64();
+    let mut width_mm = current.width().millimetres_f64();
     let mut depth_mm = current.depth().millimetres_f64();
     let mut angle = current.grain_angle().millidegrees() as f64 / 1000.0;
     let current_seed = current.seed();
@@ -4506,7 +4513,8 @@ fn emboss_card_body(
                         );
                         ui.end_row();
                         length_row(ui, flags, lang, Message::MaterialEmbossDepth, &mut depth_mm, 0.0..=2.0);
-                        length_row(ui, flags, lang, Message::MaterialEmbossScale, &mut scale_mm, 10.0..=2000.0);
+                        length_row(ui, flags, lang, Message::MaterialEmbossLength, &mut length_mm, 10.0..=6000.0);
+                        length_row(ui, flags, lang, Message::MaterialEmbossWidth, &mut width_mm, 10.0..=6000.0);
                         row_label(ui, lang, Message::MaterialEmbossGrainAngle);
                         ui.horizontal(|ui| {
                             let field = Scrub::new(&mut angle)
@@ -4870,7 +4878,8 @@ fn emboss_card_body(
             current
                 .clone()
                 .replacing_kind(kind)
-                .and_then(|emboss| emboss.with_scale(mm_length(scale_mm)))
+                .and_then(|emboss| emboss.with_length(mm_length(length_mm)))
+                .and_then(|emboss| emboss.with_width(mm_length(width_mm)))
                 .and_then(|emboss| emboss.with_depth(mm_length(depth_mm)))
                 .and_then(|emboss| {
                     emboss.with_grain_angle(units::Degrees::from_millidegrees((angle * 1000.0).round() as i64))
@@ -7046,8 +7055,8 @@ mod tests {
         for preset in EmbossPreset::ALL {
             let emboss = Emboss::preset(preset)
                 .expect("a preset")
-                .with_scale(mm(300))
-                .expect("a scale")
+                .with_board(mm(900), mm(600))
+                .expect("a board")
                 .with_depth(mm(1))
                 .expect("a depth")
                 .with_grain_angle(units::Degrees::from_millidegrees(37_500))
@@ -7214,7 +7223,8 @@ mod tests {
             Message::MaterialEmboss.text(Lang::En),
             Message::MaterialEmbossPattern.text(Lang::En),
             Message::MaterialEmbossDepth.text(Lang::En),
-            Message::MaterialEmbossScale.text(Lang::En),
+            Message::MaterialEmbossLength.text(Lang::En),
+            Message::MaterialEmbossWidth.text(Lang::En),
             Message::MaterialEmbossGrainAngle.text(Lang::En),
             Message::MaterialEmbossFibreStretch.text(Lang::En),
             Message::MaterialEmbossVariation.text(Lang::En),

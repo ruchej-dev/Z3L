@@ -374,7 +374,7 @@ The channel flags of `create` and `edit` are:
                      st10, st12, st22, st28, st29, st38, st37, st33, st36)
   --emboss-custom <json|file>  set a custom row of raw generator settings (JSON object or file path)
   --emboss-copy-to-custom  turn an existing preset's own settings into a custom row
-  --emboss-scale-mm <f> -emboss-depth-mm <f> -emboss-grain-angle <deg> -emboss-seed <n>
+  --emboss-length-mm <f> --emboss-width-mm <f> --emboss-depth-mm <f> --emboss-grain-angle <deg> --emboss-seed <n>
   --emboss-roughness <f> -emboss-contrast <f>
   --clear-emboss     remove the emboss
   --light-colour r,g,b  -light-temperature <K>  a Light's colour or blackbody temperature, one at a time
@@ -1446,9 +1446,13 @@ fn edit_flag(word: &str, words: &mut Words<'_>, edit: &mut materials::MaterialEd
                 Some(parse_emboss_settings(words.value("--emboss-custom")?)?);
         }
         "--emboss-copy-to-custom" => edit.emboss.get_or_insert_with(Default::default).copy_to_custom = true,
-        "--emboss-scale-mm" => {
-            edit.emboss.get_or_insert_with(Default::default).scale =
-                Some(parse_millimetres(words.value("--emboss-scale-mm")?, "--emboss-scale-mm")?);
+        "--emboss-length-mm" => {
+            edit.emboss.get_or_insert_with(Default::default).length =
+                Some(parse_millimetres(words.value("--emboss-length-mm")?, "--emboss-length-mm")?);
+        }
+        "--emboss-width-mm" => {
+            edit.emboss.get_or_insert_with(Default::default).width =
+                Some(parse_millimetres(words.value("--emboss-width-mm")?, "--emboss-width-mm")?);
         }
         "--emboss-depth-mm" => {
             edit.emboss.get_or_insert_with(Default::default).depth =

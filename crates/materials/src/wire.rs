@@ -35,8 +35,9 @@ use crate::store::LoadError;
 /// Schema 10 adds a Surface record's procedural emboss (`emboss`: a built-in preset or a custom row
 /// of raw generator settings, Y19, ADR 0320). Schema 11 gives the normal map its own tile size,
 /// offset, direction and projection (U205) and stores named workspace procedural maps beside the
-/// material records.
-pub const LIBRARY_VERSION: u32 = 11;
+/// material records. Schema 12 replaces the emboss's square tile with the board length and width
+/// the map covers (U209).
+pub const LIBRARY_VERSION: u32 = 12;
 
 /// The roughness a record that names none is: the tracer's matte, not a number invented here.
 const MATTE_ROUGHNESS: f32 = 1.0;
@@ -108,8 +109,16 @@ pub(crate) struct EmbossWire {
     /// The raw generator settings of a custom emboss; absent while a preset is named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) settings: Option<EmbossSettingsWire>,
-    /// How many millimetres of surface one map tile covers.
-    pub(crate) scale_um: i64,
+    /// The board length along the grain the map covers, in micrometres (schema 12).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) length_um: Option<i64>,
+    /// The board width across the grain the map covers, in micrometres (schema 12).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) width_um: Option<i64>,
+    /// The former square tile size, read only when upgrading a schema-11 file and never written
+    /// by this build (U209).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) scale_um: Option<i64>,
     /// The physical relief depth in micrometres.
     pub(crate) depth_um: i64,
     /// The rotation of the pattern in the surface plane, in millidegrees.
@@ -579,10 +588,11 @@ pub(crate) fn parse_library_text(text: &str, path: &Path) -> Result<Library, Loa
 /// turns and optional direction with one continuous grain direction `0..360°` (U200). Schema 9 adds
 /// the Light asset's own emission controls and moves a Light record's emission out of its base
 /// (Y18). Schema 10 adds the Surface record's optional emboss (Y19). Schema 11 adds the normal
-/// map's own placement and the named workspace procedural maps (U205).
+/// map's own placement and the named workspace procedural maps (U205). Schema 12 gives the emboss
+/// a board length and width instead of a square tile (U209).
 /// Schema 1 renamed `covers_um` to `width_um` and is not readable by this build, so it is refused
 /// rather than guessed.
-pub(crate) const UPGRADABLE: &[u32] = &[2, 3, 4, 5, 6, 7, 8, 9, 10];
+pub(crate) const UPGRADABLE: &[u32] = &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
 
 /// Whether `version` is an older schema this build can convert into the one it reads.
 pub(crate) fn upgradable(version: u32) -> bool {
@@ -706,8 +716,23 @@ impl EmbossWire {
             let preset = EmbossPreset::from_code(&self.kind).ok_or(MaterialError::EmbossKind { code: self.kind })?;
             EmbossKind::Preset(preset)
         };
+        let (length, width) = match (self.length_um, self.width_um) {
+            (Some(length), Some(width)) => (length, width),
+            (None, None) => match self.scale_um {
+                Some(scale) => (scale, scale),
+                None => {
+                    return Err(MaterialError::EmbossBoard { length: Length::ZERO, width: Length::ZERO });
+                }
+            },
+            _ => {
+                return Err(MaterialError::EmbossBoard {
+                    length: Length::from_micrometres(self.length_um.unwrap_or(0)),
+                    width: Length::from_micrometres(self.width_um.unwrap_or(0)),
+                });
+            }
+        };
         let emboss = Emboss::new(kind)?
-            .with_scale(Length::from_micrometres(self.scale_um))?
+            .with_board(Length::from_micrometres(length), Length::from_micrometres(width))?
             .with_depth(Length::from_micrometres(self.depth_um))?
             .with_grain_angle(self.grain_angle)?
             .with_roughness(self.roughness)?
@@ -724,7 +749,9 @@ impl EmbossWire {
         Self {
             kind,
             settings,
-            scale_um: emboss.scale().micrometres(),
+            length_um: Some(emboss.length().micrometres()),
+            width_um: Some(emboss.width().micrometres()),
+            scale_um: None,
             depth_um: emboss.depth().micrometres(),
             grain_angle: emboss.grain_angle(),
             seed: emboss.seed(),
@@ -1251,7 +1278,9 @@ mod tests {
             .expect("an emboss");
         let text = serde_json::to_string(&preset.to_wire()).expect("serialise");
         assert!(text.contains("\"kind\":\"st10\""), "{text}");
-        assert!(text.contains("\"scale_um\":240000"), "{text}");
+        assert!(text.contains("\"length_um\":2800000"), "{text}");
+        assert!(text.contains("\"width_um\":1200000"), "{text}");
+        assert!(!text.contains("\"scale_um\""), "the square tile field is never written by schema 12: {text}");
         assert!(text.contains("\"depth_um\":400"), "{text}");
         assert!(text.contains("\"grain_angle\":45000"), "{text}");
         let read: MaterialWire = serde_json::from_str(&text).expect("parse");
@@ -1307,7 +1336,7 @@ mod tests {
         assert!(error.to_string().contains("base roughness") && error.to_string().contains("2"), "{error}");
     }
     #[test]
-    fn schema_ten_normal_maps_inherit_the_decor_placement_and_schema_eleven_round_trips() {
+    fn schema_ten_normal_maps_inherit_the_decor_placement_and_schema_twelve_round_trips() {
         let old = r#"{
             "version": 10,
             "materials": [{
@@ -1338,7 +1367,7 @@ mod tests {
         assert_eq!(normal.direction(), DecorDirection::Angle(Degrees::from_millidegrees(45_000)));
         assert_eq!(normal.projection(), DecorProjection::Box);
         let text = serde_json::to_string(&upgraded.to_wire()).expect("serialise");
-        assert!(text.contains("\"version\":11"), "written in the current schema: {text}");
+        assert!(text.contains("\"version\":12"), "written in the current schema: {text}");
         assert!(text.contains("\"width_um\":300000"), "the normal map now carries its own mapping: {text}");
         let read = parse_library_text(&text, Path::new("library.json")).expect("the current schema reads");
         assert_eq!(
@@ -1346,6 +1375,26 @@ mod tests {
             upgraded.get(MaterialId::new(1).expect("an id")),
             "the mapped normal map round-trips"
         );
+    }
+
+    #[test]
+    fn schema_eleven_emboss_tile_upgrades_to_a_square_board() {
+        let old = r#"{ "version": 11, "materials": [ { "id": 1, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3] },
+            "emboss": { "kind": "st10", "scale_um": 300000, "depth_um": 400, "roughness": 0.56, "contrast": 0.25 } } ] }"#;
+        let upgraded = parse_library_for_upgrade(old, Path::new("library.json")).expect("schema 11 upgrades");
+        let emboss = upgraded
+            .get(MaterialId::new(1).expect("an id"))
+            .and_then(|record| record.emboss())
+            .expect("the emboss survives");
+        assert_eq!(emboss.length(), Length::from_micrometres(300_000), "the old tile becomes the board length");
+        assert_eq!(emboss.width(), Length::from_micrometres(300_000), "and the board width");
+        let text = serde_json::to_string(&upgraded.to_wire()).expect("serialise");
+        assert!(text.contains("\"length_um\":300000"), "{text}");
+        assert!(text.contains("\"width_um\":300000"), "{text}");
+        assert!(!text.contains("\"scale_um\""), "the old tile field is not written: {text}");
+        let missing = r#"{ "id": 2, "name": "Bad", "base": { "colour": [0.5, 0.4, 0.3] }, "emboss": { "kind": "st10", "depth_um": 100, "roughness": 0.5 } }"#;
+        let refusal = record_from_value(serde_json::from_str(missing).expect("a value")).expect_err("no board");
+        assert!(refusal.to_string().contains("emboss board"), "{refusal}");
     }
 
     #[test]

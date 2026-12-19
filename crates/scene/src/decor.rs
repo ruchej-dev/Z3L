@@ -580,6 +580,17 @@ pub fn tile_uv(local: DVec3, normal: DVec3, tile_mm: f64) -> [f32; 2] {
     [(u / tile) as f32, (v / tile) as f32]
 }
 
+/// The coordinate of `local` in the surface's own frame, one board of `length_mm` by `width_mm`
+/// covering the whole map once.
+pub fn board_uv(local: DVec3, normal: DVec3, length_mm: f64, width_mm: f64) -> [f32; 2] {
+    let across = if length_mm.is_finite() && length_mm > 1.0e-6 { length_mm } else { 1.0 };
+    let down = if width_mm.is_finite() && width_mm > 1.0e-6 { width_mm } else { 1.0 };
+    let (u, v) = planar_axes(local, normal);
+    // The board is centred on the surface origin: a panel's zero corner reads the middle of the
+    // board, and a centred object or preview board never crosses the wrap seam.
+    [(u / across + 0.5) as f32, (v / down + 0.5) as f32]
+}
+
 /// The mask coordinate of `local` in the surface's own frame, in tiles of [`MASK_TILE_MM`].
 ///
 /// An emitting face reads its mask at the decor coordinate when it is also faced with a decor; a
@@ -972,12 +983,16 @@ impl Decors {
 
     /// The generated relief map the material `key` names, generating it with `load` the first time
     /// (Y19). The map is cached for the library generation, so one record generates once.
-    pub fn emboss(&mut self, key: u64, load: impl FnOnce() -> Option<(Arc<DecorImage>, Length)>) -> Option<EmbossMap> {
+    pub fn emboss(
+        &mut self,
+        key: u64,
+        load: impl FnOnce() -> Option<(Arc<DecorImage>, Length, Length)>,
+    ) -> Option<EmbossMap> {
         if !self.embosses.contains_key(&key) {
-            let entry = load().and_then(|(image, covers)| {
+            let entry = load().and_then(|(image, length, width)| {
                 self.next = self.next.wrapping_add(1);
                 let id = DecorId::new(self.next)?;
-                Some(EmbossMap::new(id, image, covers))
+                Some(EmbossMap::new(id, image, length, width))
             });
             self.embosses.insert(key, entry);
         }

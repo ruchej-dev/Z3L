@@ -15,10 +15,11 @@ needs the same relief, but it must come from our own data.
 
 ## Algorithm
 
-1. **Periodic height field `h(x,y)` in millimetres** over a tile (preview 240 mm; production
-   300–600 mm). All noise is periodic (FFT spectral synthesis), so the tile is seamless.
-2. **Spectral noise** `spectral(beta, stretch, angle)`: `beta` sets fractal scale, `stretch`
-   elongates along the grain, `warp` bends coordinates with a low-frequency field.
+1. **Non-periodic height field `h(x,y)` in millimetres** over the board rectangle (default
+   2800 × 1200 mm): every noise field is analytic value noise evaluated in board millimetres,
+   so no small tile repeats inside the board.
+2. **Value/fractal noise**: `stretch` elongates features along the grain, `warp` bends the
+   wood stream function with a low-frequency field.
 3. **Components**:
    - `micro(sigma)` — fine isotropic grain (lacquer/matte film, ST2/ST9/ST15/PM/SM/HG/PG);
    - `wood_grain()` — stream function `psi = v + warp + sum(knot_amp * exp(-r2))`; `fibre_stretch`
@@ -80,18 +81,22 @@ descriptions; the owner reviews the previews and finishes tuning the presets tog
 ## As built (Y19)
 
 The generator is a pure function of the descriptor in `crates/materials/src/emboss.rs`: no file,
-no GPU and no clock. One tile is `MAP_SIDE = 256` texels square, and every noise field is
-synthesised in the frequency domain (a radix-2 FFT on the 256 square, SplitMix64 white noise
-shaped by a power-law filter with stretch and angle), so the tile repeats seamlessly; pores,
-cracks and knots are wrapped windows on the same tile.
+no GPU and no clock. It builds one non-periodic map over the board rectangle: output resolution is
+about 1 texel per millimetre with the long side capped at `MAX_MAP_SIDE = 2048` and the total count
+at `MAX_MAP_TEXELS = 2_097_152` (default 2800 × 1200 mm gives 2048 × 878), and the analytic value
+noise is evaluated directly in board millimetres. The wood figure is normalised across the board
+width, so the preset bands, fine lines, warp and cathedral arches take the board's full scale;
+pores, cracks and knots are physical millimetres on the board, with pore and crack counts scaled by
+board area and capped at `MAX_BODIES`.
 
-The record's descriptor (`materials::Emboss`, and named workspace procedural maps in library schema 11, U205):
+The record's descriptor (`materials::Emboss`, and named workspace procedural maps in library schema 12, U209):
 
 | Field | Meaning | Range |
 |---|---|---|
 | `kind` | a built-in preset code (`pg`, `hg`, `pm`, `sm`, `st2`, `st15`, `st9`, `st10`, `st12`, `st22`, `st28`, `st29`, `st38`, `st37`, `st33`, `st36`) or `custom` with a row of raw settings | — |
-| `scale` | how many millimetres of surface one tile covers | 10 mm .. 2 m (default 240 mm) |
-| `depth` | the physical relief depth; it sets the normal slope (`depth / scale`) | 0 .. 2 mm |
+| `length` | the board length along the grain the map covers | 10 mm .. 6 m (default 2800 mm) |
+| `width` | the board width across the grain the map covers | 10 mm .. 6 m (default 1200 mm) |
+| `depth` | the physical relief depth; it sets the normal slope | 0 .. 2 mm |
 | `grain_angle` | the rotation of the whole pattern in the surface plane | `0..<360°` |
 | `seed` | the generator seed; one descriptor generates one map | any `u32` |
 | `roughness` | the roughness the ridges have, written into the map's alpha | 0 .. 1 |
@@ -103,14 +108,14 @@ A custom row's editable settings (`EmbossSettings`) are the prototype's knobs: `
 `pore_length`, `pore_width`, `pore_depth`, `pore_jitter`, `pore_shape`), cracks (`cracks`,
 `crack_length`, `crack_width`, `crack_depth`), up to four `knots` (`u`, `v`, `radius`, `depth`,
 `swirl`, `rings`) and `rough_micro` for the roughness noise. Lengths in the row are physical
-millimetres on the 240 mm reference tile: the generator works in tile units (feature physical size
-= setting × `scale / 240 mm`) and the normal slope is physical (`depth / scale`).
+millimetres on the 240 mm reference tile; the generator evaluates them in board millimetres and
+the normal slope is physical (`depth × height gradient`).
 
 The map is RGBA: RGB is the tangent-space normal encoded `0.5 + 0.5·n` (winding-consistent with the
 surface's own tangent frame built from the emboss coordinate) and A is the finished roughness. The
 tracer reads it as a picture in the decor table (`scene::EmbossMap` on the drawable, sampled at the
-surface's own local coordinate divided by `scale`), tilts the shading normal and replaces the
-scalar roughness with the alpha; the preview reads the same generated map.
+surface's own local coordinate divided by the board length and width once), tilts the shading
+normal and replaces the scalar roughness with the alpha; the preview reads the same generated map.
 
 The generator is cached per material revision in the frame's `scene::Decors` set: one library
 generation generates one map per record and a newer revision clears it. Built-in presets are the

@@ -429,8 +429,8 @@ fn scene_of(material: &Material, catalog: Option<&Catalog>, spec: &PreviewSpec) 
     // reads, so the swatch shows the pores, grain and knots the board will (Y19).
     let emboss = material.emboss().and_then(|emboss| {
         let maps = emboss.generate();
-        let image = DecorImage::from_rgba8(maps.side, maps.side, &maps.rgba()).ok()?;
-        Some(scene::EmbossMap::new(DecorId::new(4)?, Arc::new(image), emboss.scale()))
+        let image = DecorImage::from_rgba8(maps.width, maps.height, &maps.rgba()).ok()?;
+        Some(scene::EmbossMap::new(DecorId::new(4)?, Arc::new(image), emboss.length(), emboss.width()))
     });
     let mask = material.light_block().and_then(materials::Light::mask).and_then(|_| {
         let catalog = catalog?;
@@ -981,7 +981,7 @@ mod tests {
                 preset.clone().with_kind(materials::EmbossKind::Preset(materials::EmbossPreset::St38)).expect("kind"),
             ),
             ("depth", preset.clone().with_depth(mm(1)).expect("depth")),
-            ("scale", preset.clone().with_scale(mm(480)).expect("scale")),
+            ("board", preset.clone().with_board(mm(1400), mm(600)).expect("board")),
             ("grain angle", preset.clone().with_grain_angle(units::Degrees::from_millidegrees(45_000)).expect("angle")),
             ("seed", preset.clone().with_seed(99)),
             ("contrast", preset.clone().with_contrast(0.9).expect("contrast")),

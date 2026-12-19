@@ -231,11 +231,13 @@ pub enum MaterialError {
     /// A custom emboss with no generator settings row.
     #[error("a custom emboss needs its generator settings row")]
     EmbossSettingsMissing,
-    /// An emboss tile outside the accepted size.
-    #[error("an emboss tile of {scale} is outside the accepted range 10 mm to 2 m")]
-    EmbossScale {
-        /// The tile size the record named.
-        scale: Length,
+    /// An emboss board outside the accepted size.
+    #[error("an emboss board of {length} × {width} is outside the accepted range 10 mm to 6 m per side")]
+    EmbossBoard {
+        /// The board length the record named.
+        length: Length,
+        /// The board width the record named.
+        width: Length,
     },
     /// An emboss relief depth outside the accepted range.
     #[error("an emboss depth of {depth} is outside the accepted range 0 to 2 mm")]

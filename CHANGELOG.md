@@ -241,6 +241,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Procedural emboss now covers the whole board once instead of repeating a 240 mm tile: the Emboss card carries Board length and Board width (default 2800 × 1200 mm), the generator builds one non-periodic map at about 1 mm per texel with the long side capped at 2048, and wood figures stretch across the full board without a frequent repeat; an older workshop library (schema 11) must be upgraded to schema 12, and `--emboss-length-mm`/`--emboss-width-mm` replace `--emboss-scale-mm` (U209, ADR 0340).
+
 - Emboss wood structures now run in long, flat-sawn grain: the Emboss card shows a Grain stretch control for every pattern, the wood presets carry values from 16 to 22 for long straight fibres and cathedral arches, and editing the stretch on a preset turns the draft into a custom row (U208, ADR 0339).
 
 - The Learned denoise checkbox now says `next render` and its tooltip explains it refines the filtered picture on the next render, most visibly at 8–32 samples, because it needs the linear samples and cannot re-blend a kept picture live (Y20).

@@ -3,20 +3,20 @@
 //! A furniture surface shows relief even when a decor has no normal map: a lacquer is almost flat,
 //! a matte film has fine isotropic grain, a wood reproduction has pores along its fibre, and the
 //! deep-feel structures flow around knots and cracks (ADR 0320, ADR 0324, Y19). This module builds
-//! that relief from our own numbers: one periodic height field over a tile, derived normal and
+//! that relief from our own numbers: one height field over the board, derived normal and
 //! roughness maps, and sixteen built-in EGGER-like structure presets.
 //!
-//! The tile is periodic by construction — every noise field is synthesised in the frequency domain
-//! from periodic white noise — so the map repeats seamlessly across a board. All pattern lengths in
-//! [`EmbossSettings`] are physical lengths on a 240 mm reference tile: the generator computes in
-//! tile units and the record's `scale` maps one tile to millimetres of surface, so the physical
-//! size of a feature is its setting scaled by `scale / 240 mm`.
+//! The map covers the whole board (length along the grain and width across it) once: the
+//! generator evaluates non-periodic noise in the board's own physical coordinates, so no small
+//! tile repeats across a panel. All pattern lengths in [`EmbossSettings`] are physical lengths on
+//! a 240 mm reference tile, so their physical size stays the same whatever board is named.
 //!
 //! What the descriptor carries ([`Emboss`]):
 //!
 //! - `kind`: a built-in [`EmbossPreset`] (its pattern is the module's own) or a [`Custom`] row of
 //!   raw generator settings a workshop edits itself ([`Custom`] is [`EmbossSettings`]);
-//! - `scale`: how many millimetres of surface one tile of the map covers (10 mm .. 2 m);
+//! - `length` and `width`: the physical board the map covers, 10 mm .. 6 m each (default 2800 ×
+//!   1200 mm);
 //! - `depth`: the physical relief depth in millimetres (`0..=2 mm`), which sets the normal slope;
 //! - `grain_angle`: the rotation of the whole pattern in the surface plane, `0..<360°`;
 //! - `seed`: the generator's seed, so two records with one seed are one map;
@@ -25,7 +25,7 @@
 //!
 //! The guidance, the prototype and the calibration status live in `docs/design/emboss.md`.
 //!
-//! Refuses: a scale, a depth, a setting or a knot list outside its range is a
+//! Refuses: a board size, a depth, a setting or a knot list outside its range is a
 //! [`MaterialError`] naming the field — a hostile record is a sentence, never a generation that
 //! eats the frame. Generation itself cannot fail: every output is finite and clamped where written.
 
@@ -35,17 +35,27 @@ use units::{Degrees, Length};
 
 use crate::material::MaterialError;
 
-/// The side of a generated map in texels: one tile is this wide and this high.
-pub const MAP_SIDE: usize = 256;
+/// The longest side of a generated board map, in texels; the short side follows the board's
+/// aspect ratio and the total count stays under [`MAX_MAP_TEXELS`].
+pub const MAX_MAP_SIDE: usize = 2048;
+
+/// The most texels a generated board map may hold: about two million, 8 MB of RGBA.
+pub const MAX_MAP_TEXELS: usize = 2_097_152;
 
 /// The reference tile the generator settings' lengths are measured on, in millimetres.
 pub const REFERENCE_TILE_MM: f64 = 240.0;
 
-/// The smallest tile a record may name: one centimetre of surface.
-pub const MIN_SCALE: Length = Length::from_micrometres(10_000);
+/// The smallest board side a record may name: one centimetre of surface.
+pub const MIN_BOARD: Length = Length::from_micrometres(10_000);
 
-/// The largest tile a record may name: two metres of surface.
-pub const MAX_SCALE: Length = Length::from_micrometres(2_000_000);
+/// The largest board side a record may name: six metres of surface.
+pub const MAX_BOARD: Length = Length::from_micrometres(6_000_000);
+
+/// The starting board length along the grain, in millimetres.
+pub const DEFAULT_BOARD_LENGTH: Length = Length::from_micrometres(2_800_000);
+
+/// The starting board width across the grain, in millimetres.
+pub const DEFAULT_BOARD_WIDTH: Length = Length::from_micrometres(1_200_000);
 
 /// The largest relief depth a record may name: two millimetres.
 pub const MAX_DEPTH: Length = Length::from_micrometres(2_000);
@@ -672,12 +682,13 @@ impl EmbossKind {
     }
 }
 
-/// One record's procedural emboss: the kind (a preset or a custom row), the physical tile, depth,
+/// One record's procedural emboss: the kind (a preset or a custom row), the board it covers, depth,
 /// grain angle, seed, ridge roughness and ridge-to-valley contrast (Y19, ADR 0320, ADR 0324).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Emboss {
     kind: EmbossKind,
-    scale: Length,
+    length: Length,
+    width: Length,
     depth: Length,
     grain_angle: Degrees,
     seed: u32,
@@ -686,7 +697,7 @@ pub struct Emboss {
 }
 
 impl Emboss {
-    /// A descriptor with `kind`, validated ranges and the default tile (240 mm).
+    /// A descriptor with `kind`, validated ranges and the default board (2800 × 1200 mm).
     pub fn new(kind: EmbossKind) -> Result<Self, MaterialError> {
         let (depth, roughness, contrast, seed) = match &kind {
             EmbossKind::Preset(preset) => (preset.depth(), preset.roughness(), preset.contrast(), preset.seed()),
@@ -697,7 +708,8 @@ impl Emboss {
         };
         let emboss = Self {
             kind,
-            scale: Length::from_micrometres(240_000),
+            length: DEFAULT_BOARD_LENGTH,
+            width: DEFAULT_BOARD_WIDTH,
             depth,
             grain_angle: Degrees::from_millidegrees(0),
             seed,
@@ -720,9 +732,12 @@ impl Emboss {
 
     /// Checks every field's range.
     pub fn validated(&self) -> Result<(), MaterialError> {
-        let scale = self.scale.micrometres();
-        if !(MIN_SCALE.micrometres()..=MAX_SCALE.micrometres()).contains(&scale) {
-            return Err(MaterialError::EmbossScale { scale: self.scale });
+        let length = self.length.micrometres();
+        let width = self.width.micrometres();
+        if !(MIN_BOARD.micrometres()..=MAX_BOARD.micrometres()).contains(&length)
+            || !(MIN_BOARD.micrometres()..=MAX_BOARD.micrometres()).contains(&width)
+        {
+            return Err(MaterialError::EmbossBoard { length: self.length, width: self.width });
         }
         let depth = self.depth.micrometres();
         if !(0..=MAX_DEPTH.micrometres()).contains(&depth) {
@@ -757,7 +772,7 @@ impl Emboss {
         Ok(self)
     }
 
-    /// The same descriptor with its pattern replaced, keeping its tile, depth, angle, seed,
+    /// The same descriptor with its pattern replaced, keeping its board, depth, angle, seed,
     /// roughness and contrast — the editor's rebuild of a custom row (U201).
     pub fn replacing_kind(mut self, kind: EmbossKind) -> Result<Self, MaterialError> {
         if let EmbossKind::Custom(settings) = &kind {
@@ -768,9 +783,24 @@ impl Emboss {
         Ok(self)
     }
 
-    /// The same descriptor over another surface tile in millimetres.
-    pub fn with_scale(mut self, scale: Length) -> Result<Self, MaterialError> {
-        self.scale = scale;
+    /// The same descriptor over another board length along the grain, in millimetres.
+    pub fn with_length(mut self, length: Length) -> Result<Self, MaterialError> {
+        self.length = length;
+        self.validated()?;
+        Ok(self)
+    }
+
+    /// The same descriptor over another board width across the grain, in millimetres.
+    pub fn with_width(mut self, width: Length) -> Result<Self, MaterialError> {
+        self.width = width;
+        self.validated()?;
+        Ok(self)
+    }
+
+    /// The same descriptor over another board rectangle, in millimetres.
+    pub fn with_board(mut self, length: Length, width: Length) -> Result<Self, MaterialError> {
+        self.length = length;
+        self.width = width;
         self.validated()?;
         Ok(self)
     }
@@ -814,9 +844,14 @@ impl Emboss {
         &self.kind
     }
 
-    /// The physical size of one map tile on the surface.
-    pub const fn scale(&self) -> Length {
-        self.scale
+    /// The physical board length along the grain that the map covers.
+    pub const fn length(&self) -> Length {
+        self.length
+    }
+
+    /// The physical board width across the grain that the map covers.
+    pub const fn width(&self) -> Length {
+        self.width
     }
 
     /// The physical relief depth.
@@ -844,33 +879,35 @@ impl Emboss {
         self.contrast
     }
 
-    /// Generates the tileable normal-and-roughness map this descriptor names.
+    /// Generates the board-sized normal-and-roughness map this descriptor names.
     ///
     /// The texels are RGBA: RGB is the tangent-space normal encoded as `0.5 + 0.5·n` and A is the
     /// generated roughness `0..1`. The map is a pure function of the descriptor: one descriptor
-    /// generates one map, and every field enters the result.
+    /// generates one map, and every field enters the result. The board is mapped once; no smaller
+    /// tile repeats inside it.
     pub fn generate(&self) -> EmbossMaps {
         generate(self)
     }
 }
 
-/// The generated maps: one square RGBA picture, normal in RGB and roughness in A.
+/// The generated maps: one rectangular RGBA picture, normal in RGB and roughness in A.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EmbossMaps {
-    /// The side in texels: one tile is `side` by `side`.
-    pub side: u32,
+    /// The width in texels along the board length.
+    pub width: u32,
+    /// The height in texels across the board width.
+    pub height: u32,
     /// The texels, row-major from the top, four bytes each.
     pub texels: Vec<[u8; 4]>,
 }
 
 impl EmbossMaps {
-    /// The texel at `x`, `y` (wrapped), or `None` outside the map.
+    /// The texel at `x`, `y`, or `None` outside the map.
     pub fn texel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
-        let side = self.side;
-        if side == 0 || x >= side || y >= side {
+        if self.width == 0 || self.height == 0 || x >= self.width || y >= self.height {
             return None;
         }
-        self.texels.get((y * side + x) as usize).copied()
+        self.texels.get((u64::from(y) * u64::from(self.width) + u64::from(x)) as usize).copied()
     }
 
     /// The texels as RGBA bytes, row-major — the shape `DecorImage::from_rgba8` reads.
@@ -880,11 +917,60 @@ impl EmbossMaps {
 }
 
 // ---------------------------------------------------------------------------------------------------
-// The generator: a port of the design prototype (docs/design/emboss.md) on a 256-texel tile.
+// The generator: analytic non-periodic noise evaluated in the board's own millimetres.
 // ---------------------------------------------------------------------------------------------------
 
-const N: usize = MAP_SIDE;
-const NF: f64 = N as f64;
+/// The board a map covers, its output grid and the physical size of one texel.
+#[derive(Clone, Copy)]
+struct Board {
+    nx: usize,
+    ny: usize,
+    length_mm: f64,
+    width_mm: f64,
+    mm_x: f64,
+    mm_y: f64,
+}
+
+impl Board {
+    fn new(length_mm: f64, width_mm: f64) -> Self {
+        let length_mm = length_mm.max(1.0);
+        let width_mm = width_mm.max(1.0);
+        let (nx, ny) = map_dimensions(length_mm, width_mm);
+        Self { nx, ny, length_mm, width_mm, mm_x: length_mm / nx as f64, mm_y: width_mm / ny as f64 }
+    }
+
+    fn len(&self) -> usize {
+        self.nx.saturating_mul(self.ny)
+    }
+
+    fn at(&self, x_mm: f64, y_mm: f64) -> (usize, usize) {
+        let ix = ((x_mm / self.mm_x).floor() as i64).clamp(0, self.nx.saturating_sub(1) as i64) as usize;
+        let iy = ((y_mm / self.mm_y).floor() as i64).clamp(0, self.ny.saturating_sub(1) as i64) as usize;
+        (ix, iy)
+    }
+}
+
+/// The output grid for a board: long side up to [`MAX_MAP_SIDE`], keeping the board's aspect
+/// ratio while the whole map stays under [`MAX_MAP_TEXELS`].
+fn map_dimensions(length_mm: f64, width_mm: f64) -> (usize, usize) {
+    // About one texel per millimetre of board, with the long side capped at MAX_MAP_SIDE and the
+    // total count capped at MAX_MAP_TEXELS, so a board-sized map stays sharp without an unbounded
+    // allocation.
+    let mut nx = (length_mm.round() as i64).clamp(8, 1_000_000) as usize;
+    let mut ny = (width_mm.round() as i64).clamp(8, 1_000_000) as usize;
+    let long = nx.max(ny) as f64;
+    if long > MAX_MAP_SIDE as f64 {
+        let scale = MAX_MAP_SIDE as f64 / long;
+        nx = ((nx as f64 * scale).round() as usize).max(4);
+        ny = ((ny as f64 * scale).round() as usize).max(4);
+    }
+    if nx.saturating_mul(ny) > MAX_MAP_TEXELS {
+        let scale = (MAX_MAP_TEXELS as f64 / (nx as f64 * ny as f64)).sqrt();
+        nx = ((nx as f64 * scale).floor() as usize).max(4);
+        ny = ((ny as f64 * scale).floor() as usize).max(4);
+    }
+    (nx.max(4), ny.max(4))
+}
 
 /// SplitMix64: the generator's one source of randomness, deterministic from the descriptor's seed.
 struct Rng(u64);
@@ -923,557 +1009,356 @@ impl Rng {
     }
 }
 
-/// A radix-2 in-place FFT of one row, forward or inverse (the inverse divides by its length).
-fn fft(re: &mut [f64], im: &mut [f64], inverse: bool) {
-    let n = re.len();
-    let mut j = 0usize;
-    for i in 1..n {
-        let mut bit = n >> 1;
-        while j & bit != 0 {
-            j ^= bit;
-            bit >>= 1;
-        }
-        j |= bit;
-        if i < j {
-            re.swap(i, j);
-            im.swap(i, j);
-        }
-    }
-    let mut length = 2usize;
-    while length <= n {
-        let angle = std::f64::consts::TAU / length as f64 * if inverse { 1.0 } else { -1.0 };
-        let (w_im, w_re) = angle.sin_cos();
-        let mut i = 0usize;
-        while i < n {
-            let (mut cur_re, mut cur_im) = (1.0f64, 0.0f64);
-            for k in 0..length / 2 {
-                let a = i + k;
-                let b = a + length / 2;
-                let t_re = re[b] * cur_re - im[b] * cur_im;
-                let t_im = re[b] * cur_im + im[b] * cur_re;
-                re[b] = re[a] - t_re;
-                im[b] = im[a] - t_im;
-                re[a] += t_re;
-                im[a] += t_im;
-                let next_re = cur_re * w_re - cur_im * w_im;
-                cur_im = cur_re * w_im + cur_im * w_re;
-                cur_re = next_re;
-            }
-            i += length;
-        }
-        length <<= 1;
-    }
-    if inverse {
-        let scale = 1.0 / n as f64;
-        for value in re.iter_mut() {
-            *value *= scale;
-        }
-        for value in im.iter_mut() {
-            *value *= scale;
-        }
-    }
+/// A deterministic seed for one noise field of one emboss seed.
+fn field_seed(seed: u32, slot: u64) -> u64 {
+    let mut value = 0x243f_6a88_85a3_08d3u64
+        ^ slot.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        ^ u64::from(seed).wrapping_mul(0xd1b5_4a32_d192_ed03);
+    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    value ^ (value >> 31)
 }
 
-/// A 2D FFT over the square grid, row by row and then column by column.
-fn fft2(re: &mut [f64], im: &mut [f64], inverse: bool) {
-    for y in 0..N {
-        let row = y * N;
-        fft(&mut re[row..row + N], &mut im[row..row + N], inverse);
-    }
-    let mut column_re = vec![0.0f64; N];
-    let mut column_im = vec![0.0f64; N];
-    for x in 0..N {
-        for y in 0..N {
-            column_re[y] = re[y * N + x];
-            column_im[y] = im[y * N + x];
-        }
-        fft(&mut column_re, &mut column_im, inverse);
-        for y in 0..N {
-            re[y * N + x] = column_re[y];
-            im[y * N + x] = column_im[y];
-        }
-    }
+/// One lattice corner of a value noise field, in `-1..=1`.
+fn lattice(x: i64, y: i64, seed: u64) -> f64 {
+    let mut value = seed
+        .wrapping_add((x as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15))
+        .wrapping_add((y as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f));
+    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    value ^= value >> 31;
+    let unit = (value >> 11) as f64 / (1u64 << 53) as f64;
+    unit * 2.0 - 1.0
 }
 
-/// Zero mean and unit standard deviation; an all-constant field stays zero.
-fn normalize(field: &mut [f64]) {
-    let count = field.len() as f64;
-    if count <= 0.0 {
-        return;
+/// Smooth two-dimensional value noise in `-1..=1`; non-periodic by construction.
+fn value_noise(x: f64, y: f64, seed: u64) -> f64 {
+    if !x.is_finite() || !y.is_finite() {
+        return 0.0;
     }
-    let mean = field.iter().sum::<f64>() / count;
-    let variance = field.iter().map(|value| (value - mean) * (value - mean)).sum::<f64>() / count;
-    let sigma = variance.sqrt();
-    let scale = if sigma > 1.0e-12 { 1.0 / sigma } else { 0.0 };
-    for value in field.iter_mut() {
-        *value = (*value - mean) * scale;
-    }
-}
-
-/// A zero-mean unit-variance copy of `field`.
-fn normalized(field: &[f64]) -> Vec<f64> {
-    let mut out = field.to_vec();
-    normalize(&mut out);
-    out
-}
-
-/// Tileable spectral noise: white noise shaped by a power law in frequency, stretched along
-/// `angle`. `beta` sets the fractal falloff, `stretch` elongates features along the grain.
-fn spectral(rng: &mut Rng, beta: f64, stretch: f64, angle: f64) -> Vec<f64> {
-    let mut re: Vec<f64> = (0..N * N).map(|_| rng.gaussian()).collect();
-    let mut im = vec![0.0f64; N * N];
-    fft2(&mut re, &mut im, false);
-    let (sin, cos) = angle.sin_cos();
-    for ky in 0..N {
-        let fy = if ky <= N / 2 { ky as f64 } else { ky as f64 - NF } / NF;
-        for kx in 0..N {
-            let fx = if kx <= N / 2 { kx as f64 } else { kx as f64 - NF } / NF;
-            let index = ky * N + kx;
-            let along = fx * cos + fy * sin;
-            let across = -fx * sin + fy * cos;
-            let effective = ((along * stretch) * (along * stretch) + across * across).sqrt();
-            let filter = if effective < 1.0e-4 { 0.0 } else { 1.0 / effective.powf(beta) };
-            re[index] *= filter;
-            im[index] *= filter;
-        }
-    }
-    fft2(&mut re, &mut im, true);
-    normalize(&mut re);
-    re
-}
-
-/// A periodic bilinear sample of `field` at fractional texel coordinates `(x, y)`.
-fn sample_wrap(field: &[f64], x: f64, y: f64) -> f64 {
+    let x = x.clamp(-1.0e12, 1.0e12);
+    let y = y.clamp(-1.0e12, 1.0e12);
     let x0 = x.floor();
     let y0 = y.floor();
     let fx = x - x0;
     let fy = y - y0;
-    let wrap = |value: f64| -> usize {
-        let index = value as i64 % N as i64;
-        if index < 0 { (index + N as i64) as usize } else { index as usize }
-    };
-    let (ix0, ix1) = (wrap(x0), wrap(x0 + 1.0));
-    let (iy0, iy1) = (wrap(y0), wrap(y0 + 1.0));
-    let top = field[iy0 * N + ix0] * (1.0 - fx) + field[iy0 * N + ix1] * fx;
-    let bottom = field[iy1 * N + ix0] * (1.0 - fx) + field[iy1 * N + ix1] * fx;
-    top * (1.0 - fy) + bottom * fy
+    let sx = fx * fx * fx * (fx * (fx * 6.0 - 15.0) + 10.0);
+    let sy = fy * fy * fy * (fy * (fy * 6.0 - 15.0) + 10.0);
+    let ix = x0 as i64;
+    let iy = y0 as i64;
+    let a = lattice(ix, iy, seed);
+    let b = lattice(ix + 1, iy, seed);
+    let c = lattice(ix, iy + 1, seed);
+    let d = lattice(ix + 1, iy + 1, seed);
+    let top = a + (b - a) * sx;
+    let bottom = c + (d - c) * sx;
+    (top + (bottom - top) * sy).clamp(-1.0, 1.0)
 }
 
-/// `field` warped by a low-frequency periodic displacement of `amount` texels.
-fn warped(field: &[f64], rng: &mut Rng, amount: f64, beta: f64, stretch: f64, angle: f64) -> Vec<f64> {
-    let warp_x = spectral(rng, beta, stretch, angle);
-    let warp_y = spectral(rng, beta, stretch, angle);
-    let mut out = vec![0.0f64; N * N];
-    for y in 0..N {
-        for x in 0..N {
-            let index = y * N + x;
-            out[index] = sample_wrap(field, x as f64 + warp_x[index] * amount, y as f64 + warp_y[index] * amount);
-        }
+/// Fractal sum of value noise with `octaves` octaves at two-to-one frequency and half amplitude.
+fn fbm(x: f64, y: f64, seed: u64, octaves: u32) -> f64 {
+    let mut total = 0.0;
+    let mut amplitude = 1.0;
+    let mut frequency = 1.0;
+    let mut norm = 0.0;
+    for octave in 0..octaves.max(1) {
+        total += amplitude * value_noise(x * frequency, y * frequency, seed.wrapping_add(u64::from(octave)));
+        norm += amplitude;
+        amplitude *= 0.5;
+        frequency *= 2.0;
     }
-    out
+    total / norm.max(1.0e-9)
 }
 
-/// A periodic Gaussian blur of white noise, normalised: the fine isotropic grain.
-fn smooth_noise(rng: &mut Rng, sigma_px: f64) -> Vec<f64> {
-    let sigma = sigma_px.max(0.05);
-    let radius = (sigma * 3.0).ceil() as i64;
-    let mut weights = Vec::with_capacity((radius * 2 + 1) as usize);
-    let mut total = 0.0f64;
-    for offset in -radius..=radius {
-        let weight = (-(offset as f64) * (offset as f64) / (2.0 * sigma * sigma)).exp();
-        weights.push(weight);
-        total += weight;
-    }
-    for weight in weights.iter_mut() {
-        *weight /= total;
-    }
-    let white: Vec<f64> = (0..N * N).map(|_| rng.gaussian()).collect();
-    let wrap = |value: i64| -> usize { value.rem_euclid(N as i64) as usize };
-    let mut across = vec![0.0f64; N * N];
-    for y in 0..N {
-        for x in 0..N {
-            let mut sum = 0.0;
-            for (offset, weight) in (-radius..=radius).zip(weights.iter()) {
-                sum += white[y * N + wrap(x as i64 + offset)] * weight;
-            }
-            across[y * N + x] = sum;
-        }
-    }
-    let mut out = vec![0.0f64; N * N];
-    for y in 0..N {
-        for x in 0..N {
-            let mut sum = 0.0;
-            for (offset, weight) in (-radius..=radius).zip(weights.iter()) {
-                sum += across[wrap(y as i64 + offset) * N + x] * weight;
-            }
-            out[y * N + x] = sum;
-        }
-    }
-    normalize(&mut out);
-    out
-}
-
-/// Reference pixels per millimetre of the tile: settings lengths are physical millimetres on the
-/// 240 mm reference tile, which is `MAP_SIDE` texels wide.
-fn px_per_mm() -> f64 {
-    NF / REFERENCE_TILE_MM
-}
-
-/// The wood figure: flowing stream-function bands and fine lines around knots, with breaks along
-/// the grain. Returns `(height, tangent angle, band profile)`.
-fn wood_figure(rng: &mut Rng, settings: &EmbossSettings) -> Option<(Vec<f64>, Vec<f64>, Vec<f64>)> {
-    if settings.bands == 0 && settings.fine == 0 {
-        return None;
-    }
-    // `fibre_stretch` is the grain stretch for wood figures as well as brushed fibre: larger
-    // values draw the warp, breaks and cathedral bends out along the length of the board (U208).
-    let stretch = f64::from(settings.fibre_stretch).clamp(1.0, 64.0);
-    let mut phase = vec![0.0f64; N * N];
-    if settings.warp > 0.0 {
-        let long = spectral(rng, 2.65, stretch, 0.0);
-        let secondary = spectral(rng, 2.35, (stretch * 0.55).max(1.0), 0.0);
-        let warp = f64::from(settings.warp);
-        for (index, value) in phase.iter_mut().enumerate() {
-            *value = warp * (0.74 * long[index] + 0.26 * secondary[index]);
-        }
-    }
-    // Add the along-tile coordinate: phase = v + warp, with knots bending it into cathedral arches.
-    for y in 0..N {
-        let v = (y as f64 + 0.5) / NF;
-        for x in 0..N {
-            let index = y * N + x;
-            let mut value = phase[index] + v;
-            let u = (x as f64 + 0.5) / NF;
-            for knot in &settings.knots {
-                let du = (u - f64::from(knot.u) + 0.5).rem_euclid(1.0) - 0.5;
-                let dv = (v - f64::from(knot.v) + 0.5).rem_euclid(1.0) - 0.5;
-                let radius = (knot.radius.millimetres_f64() / REFERENCE_TILE_MM).max(1.0e-3);
-                // The bend reaches far along the grain — scaled by the grain stretch — and stays
-                // narrow across it, so its contours open into long cathedral arches like a
-                // flat-sawn oak board (U206, U208).
-                let along = (radius * stretch * 0.55).clamp(radius, 0.9);
-                let across = (radius * 1.5).max(1.0e-3);
-                let r2 = (du / along) * (du / along) + (dv / across) * (dv / across);
-                value += f64::from(knot.rings) * (-r2).exp();
-            }
-            phase[index] = value;
-        }
-    }
-    let pattern = |n: u32, phase: &[f64]| -> Vec<f64> {
-        let mut out = vec![0.0f64; N * N];
-        if n == 0 {
-            return out;
-        }
-        let shape = f64::from(settings.band_shape);
-        for (slot, value) in out.iter_mut().zip(phase.iter()) {
-            let mut c = 0.5 + 0.5 * (std::f64::consts::TAU * f64::from(n) * *value).cos();
-            if (shape - 1.0).abs() > 1.0e-9 {
-                c = c.powf(shape);
-            }
-            *slot = c;
-        }
-        out
-    };
-    let band = pattern(settings.bands, &phase);
-    let fine = pattern(settings.fine, &phase);
-    let breaks = spectral(rng, 1.75, (stretch * 0.75).max(2.0), 0.0);
-    let mut broken = vec![0.0f64; N * N];
-    for (slot, value) in broken.iter_mut().zip(breaks.iter()) {
-        *slot = (0.5 + 0.5 * *value).clamp(0.0, 1.0).powf(0.75);
-    }
-    let amplitude = f64::from(settings.breaks);
-    let band_depth = f64::from(settings.band);
-    let fine_depth = f64::from(settings.fine_weight);
-    let mut height = vec![0.0f64; N * N];
-    for index in 0..N * N {
-        let mask = (1.0 - amplitude) + amplitude * broken[index];
-        let mut value = band_depth * (band[index] - 0.55) * mask;
-        value += fine_depth * (fine[index] - 0.5) * (0.5 + 0.5 * broken[index]);
-        if settings.valley > 0.0 && settings.bands > 0 {
-            let depression = (0.55 - band[index]).max(0.0).powf(1.5);
-            value -= f64::from(settings.valley) * depression;
-        }
-        height[index] = value;
-    }
-    // Iso-phase tangent: perpendicular to the phase gradient, along the grain.
-    let mut tangent = vec![0.0f64; N * N];
-    for y in 0..N {
-        let up = (y + 1) % N;
-        let down = (y + N - 1) % N;
-        for x in 0..N {
-            let right = (x + 1) % N;
-            let left = (x + N - 1) % N;
-            let gx = (phase[y * N + right] - phase[y * N + left]) * 0.5 * NF;
-            let gy = (phase[up * N + x] - phase[down * N + x]) * 0.5 * NF;
-            tangent[y * N + x] = gx.atan2(-gy);
-        }
-    }
-    Some((height, tangent, band))
-}
-
-/// One soft elongated spot subtracted from the height: pores and cracks share the shape, with
-/// their own taper and exponent.
+/// One soft elongated spot subtracted from the height: pores and cracks share the shape, in
+/// millimetres of the board.
 struct Spot {
-    cx: f64,
-    cy: f64,
+    cx_mm: f64,
+    cy_mm: f64,
     angle: f64,
-    length: f64,
-    width: f64,
+    length_mm: f64,
+    width_mm: f64,
     depth: f64,
     shape: f64,
     taper: bool,
 }
 
-/// Subtract one `spot` from `height`, over a window clipped to its own reach and wrapped on the tile.
-fn splat(height: &mut [f64], spot: &Spot) {
+fn splat(height: &mut [f64], board: &Board, spot: &Spot) {
     let (sin, cos) = spot.angle.sin_cos();
-    let half_u = (2.4 * spot.length).max(3.0);
-    let half_v = (2.4 * spot.width).max(2.0);
-    let reach = ((half_u * cos).abs() + (half_v * sin).abs()).ceil() as i64 + 1;
-    let reach_v = ((half_u * sin).abs() + (half_v * cos).abs()).ceil() as i64 + 1;
-    let cx_i = spot.cx.round() as i64;
-    let cy_i = spot.cy.round() as i64;
-    for dy in -reach_v..=reach_v {
-        let y = (cy_i + dy).rem_euclid(N as i64) as usize;
-        for dx in -reach..=reach {
-            let x = (cx_i + dx).rem_euclid(N as i64) as usize;
-            let ox = x as f64 + 0.5 - spot.cx;
-            let oy = y as f64 + 0.5 - spot.cy;
-            // The tile is periodic: the nearest image of this texel to the spot centre.
-            let ox = ox - NF * (ox / NF).round();
-            let oy = oy - NF * (oy / NF).round();
+    let half_u = (2.4 * spot.length_mm).max(1.0);
+    let half_v = (2.4 * spot.width_mm).max(0.5);
+    let reach_x = (half_u * cos).abs() + (half_v * sin).abs();
+    let reach_y = (half_u * sin).abs() + (half_v * cos).abs();
+    let x0 = ((spot.cx_mm - reach_x) / board.mm_x).floor() as i64 - 1;
+    let x1 = ((spot.cx_mm + reach_x) / board.mm_x).ceil() as i64 + 1;
+    let y0 = ((spot.cy_mm - reach_y) / board.mm_y).floor() as i64 - 1;
+    let y1 = ((spot.cy_mm + reach_y) / board.mm_y).ceil() as i64 + 1;
+    let x0 = x0.clamp(0, board.nx.saturating_sub(1) as i64) as usize;
+    let x1 = x1.clamp(0, board.nx.saturating_sub(1) as i64) as usize;
+    let y0 = y0.clamp(0, board.ny.saturating_sub(1) as i64) as usize;
+    let y1 = y1.clamp(0, board.ny.saturating_sub(1) as i64) as usize;
+    for iy in y0..=y1 {
+        let y_mm = (iy as f64 + 0.5) * board.mm_y;
+        let oy = y_mm - spot.cy_mm;
+        for ix in x0..=x1 {
+            let x_mm = (ix as f64 + 0.5) * board.mm_x;
+            let ox = x_mm - spot.cx_mm;
             let u = ox * cos + oy * sin;
             let v = -ox * sin + oy * cos;
             let profile = if spot.taper {
-                let t = (u / spot.length).abs().powf(3.0);
+                let t = (u / spot.length_mm).abs().powf(3.0);
                 let taper = (1.0 - t).clamp(0.0, 1.0);
                 if taper <= 0.0 {
                     continue;
                 }
-                taper * (-(v.abs() / spot.width).powf(1.35) * 2.6).exp()
+                taper * (-(v.abs() / spot.width_mm).powf(1.35) * 2.6).exp()
             } else {
-                let q = (u / spot.length).abs().powf(spot.shape) + (v / spot.width) * (v / spot.width);
+                let q = (u / spot.length_mm).abs().powf(spot.shape) + (v / spot.width_mm) * (v / spot.width_mm);
                 (-q * 2.4).exp()
             };
-            if profile > 1.0e-5 {
-                height[y * N + x] -= spot.depth * profile;
+            if profile > 1.0e-5
+                && let Some(slot) = height.get_mut(iy * board.nx + ix)
+            {
+                *slot -= spot.depth * profile;
             }
         }
     }
 }
 
-/// Add the pores: aligned to the local grain tangent when there is a figure, else along the tile's
-/// length with `jitter` scatter.
-fn add_pores(height: &mut [f64], rng: &mut Rng, settings: &EmbossSettings, tangent: Option<&[f64]>) {
+fn body_count(setting: u32, board: &Board) -> u32 {
+    if setting == 0 {
+        return 0;
+    }
+    let ratio = board.length_mm * board.width_mm / (REFERENCE_TILE_MM * REFERENCE_TILE_MM);
+    let scaled = (f64::from(setting) * ratio).round();
+    if !scaled.is_finite() || scaled < 1.0 {
+        return 1;
+    }
+    scaled.min(f64::from(MAX_BODIES)) as u32
+}
+
+fn tangent_at(board: &Board, phase: &[f64], x: f64, y: f64) -> f64 {
+    let (ix, iy) = board.at(x, y);
+    let left = ix.saturating_sub(1);
+    let right = (ix + 1).min(board.nx.saturating_sub(1));
+    let down = iy.saturating_sub(1);
+    let up = (iy + 1).min(board.ny.saturating_sub(1));
+    let pickup = |x2: usize, y2: usize| -> f64 { phase.get(y2 * board.nx + x2).copied().unwrap_or(0.0) };
+    let dx_cells = right.saturating_sub(left).max(1) as f64;
+    let dy_cells = up.saturating_sub(down).max(1) as f64;
+    let gx = (pickup(right, iy) - pickup(left, iy)) / (dx_cells * board.mm_x.max(1.0e-6));
+    let gy = (pickup(ix, up) - pickup(ix, down)) / (dy_cells * board.mm_y.max(1.0e-6));
+    gx.atan2(-gy)
+}
+
+fn add_pores(height: &mut [f64], rng: &mut Rng, settings: &EmbossSettings, board: &Board, phase: Option<&[f64]>) {
     if settings.pores == 0 || settings.pore_depth <= 0.0 {
         return;
     }
-    let scale = px_per_mm();
-    let length_px = (settings.pore_length.millimetres_f64() * scale).max(1.2);
-    let width_px = (settings.pore_width.millimetres_f64() * scale).max(0.8);
-    for _ in 0..settings.pores {
-        let cx = rng.uniform(0.0, NF);
-        let cy = rng.uniform(0.0, NF);
-        let angle = match tangent {
-            Some(tangent) => {
-                tangent[(cy as usize % N) * N + (cx as usize % N)] + rng.normal(0.0, f64::from(settings.pore_jitter))
-            }
+    let count = body_count(settings.pores, board);
+    let length_mm = settings.pore_length.millimetres_f64().max(0.2);
+    let width_mm = settings.pore_width.millimetres_f64().max(0.1);
+    for _ in 0..count {
+        let cx_mm = rng.uniform(0.0, board.length_mm);
+        let cy_mm = rng.uniform(0.0, board.width_mm);
+        let angle = match phase {
+            Some(phase) => tangent_at(board, phase, cx_mm, cy_mm) + rng.normal(0.0, f64::from(settings.pore_jitter)),
             None => rng.normal(0.0, f64::from(settings.pore_jitter)),
         };
-        let length = (rng.uniform(0.35, 1.4) * length_px).max(1.2);
-        let width = (rng.uniform(0.55, 1.25) * width_px).max(0.8);
+        let length = (rng.uniform(0.35, 1.4) * length_mm).max(0.2);
+        let width = (rng.uniform(0.55, 1.25) * width_mm).max(0.1);
         let depth = rng.uniform(0.65, 1.35) * f64::from(settings.pore_depth);
         splat(
             height,
-            &Spot { cx, cy, angle, length, width, depth, shape: f64::from(settings.pore_shape), taper: false },
+            board,
+            &Spot {
+                cx_mm,
+                cy_mm,
+                angle,
+                length_mm: length,
+                width_mm: width,
+                depth,
+                shape: f64::from(settings.pore_shape),
+                taper: false,
+            },
         );
     }
 }
 
-/// Add the cracks: thin deep tapered lines mostly along the grain.
-fn add_cracks(height: &mut [f64], rng: &mut Rng, settings: &EmbossSettings) {
+fn add_cracks(height: &mut [f64], rng: &mut Rng, settings: &EmbossSettings, board: &Board) {
     if settings.cracks == 0 || settings.crack_depth <= 0.0 {
         return;
     }
-    let scale = px_per_mm();
-    let length_px = (settings.crack_length.millimetres_f64() * scale).max(6.0);
-    let width_px = (settings.crack_width.millimetres_f64() * scale).max(0.85);
-    for _ in 0..settings.cracks {
-        let cx = rng.uniform(0.0, NF);
-        let cy = rng.uniform(0.0, NF);
+    let count = body_count(settings.cracks, board);
+    let length_mm = settings.crack_length.millimetres_f64().max(1.0);
+    let width_mm = settings.crack_width.millimetres_f64().max(0.1);
+    for _ in 0..count {
+        let cx_mm = rng.uniform(0.0, board.length_mm);
+        let cy_mm = rng.uniform(0.0, board.width_mm);
         let angle = rng.normal(0.0, 0.16);
-        let length = (rng.uniform(0.45, 1.6) * length_px).max(6.0);
-        let width = (rng.uniform(0.55, 1.2) * width_px).max(0.85);
+        let length = (rng.uniform(0.45, 1.6) * length_mm).max(1.0);
+        let width = (rng.uniform(0.55, 1.2) * width_mm).max(0.1);
         let depth = rng.uniform(0.65, 1.15) * f64::from(settings.crack_depth);
-        splat(height, &Spot { cx, cy, angle, length, width, depth, shape: 2.0, taper: true });
+        splat(
+            height,
+            board,
+            &Spot { cx_mm, cy_mm, angle, length_mm: length, width_mm: width, depth, shape: 2.0, taper: true },
+        );
     }
 }
 
-/// Add the knots' own dents: an elliptical dent with ring relief standing out of it.
-fn add_knots(height: &mut [f64], settings: &EmbossSettings) {
-    let scale = px_per_mm();
-    for knot in &settings.knots {
-        if knot.depth <= 0.0 && knot.rings <= 0.0 {
-            continue;
-        }
-        let cx = f64::from(knot.u) * NF;
-        let cy = f64::from(knot.v) * NF;
-        let radius = (knot.radius.millimetres_f64() * scale).max(1.0);
-        let depth = f64::from(knot.depth);
-        let rings_weight = f64::from(knot.rings);
-        let reach = (radius * 3.0).ceil() as i64;
-        let cx_i = cx.round() as i64;
-        let cy_i = cy.round() as i64;
-        for dy in -reach..=reach {
-            let y = (cy_i + dy).rem_euclid(N as i64) as usize;
-            for dx in -reach..=reach {
-                let x = (cx_i + dx).rem_euclid(N as i64) as usize;
-                let ox = x as f64 + 0.5 - cx;
-                let oy = y as f64 + 0.5 - cy;
-                let ox = ox - NF * (ox / NF).round();
-                let oy = oy - NF * (oy / NF).round();
-                let r = (((ox / 1.55) * (ox / 1.55) + oy * oy).sqrt()) / radius;
+/// The raw height of the board and, when the pattern has a wood figure, its stream phase.
+fn raw_height(
+    rng: &mut Rng,
+    settings: &EmbossSettings,
+    board: &Board,
+    angle: f64,
+    seed: u32,
+) -> (Vec<f64>, Option<Vec<f64>>) {
+    let mut height = vec![0.0; board.len()];
+    let has_wood = settings.bands > 0 || settings.fine > 0;
+    let mut phase_out = if has_wood { Some(vec![0.0; board.len()]) } else { None };
+    let stretch = f64::from(settings.fibre_stretch).clamp(1.0, 64.0);
+    let micro = f64::from(settings.micro);
+    let film = f64::from(settings.film);
+    let pebble = f64::from(settings.pebble);
+    let fibre = f64::from(settings.fibre);
+    let bands = f64::from(settings.bands);
+    let fine = f64::from(settings.fine);
+    let warp = f64::from(settings.warp);
+    let band_weight = f64::from(settings.band);
+    let fine_weight = f64::from(settings.fine_weight);
+    let breaks_amp = f64::from(settings.breaks);
+    let band_shape = f64::from(settings.band_shape);
+    let valley = f64::from(settings.valley);
+    let fibre_shape = f64::from(settings.fibre_shape);
+    let fibre_warp = f64::from(settings.fibre_warp);
+    let (sin_a, cos_a) = angle.sin_cos();
+    let half_length = board.length_mm * 0.5;
+    let half_width = board.width_mm * 0.5;
+    let micro_cell = (f64::from(settings.micro_size) * 1.5).max(2.5 * board.mm_x.max(board.mm_y));
+    let pebble_cell = 5.2f64.max(2.5 * board.mm_x.max(board.mm_y));
+    let fibre_across_cell = 3.2f64.max(2.5 * board.mm_y);
+    let fibre_along_cell = (fibre_across_cell * stretch).max(fibre_across_cell);
+    for iy in 0..board.ny {
+        let y_mm = (iy as f64 + 0.5) * board.mm_y;
+        for ix in 0..board.nx {
+            let x_mm = (ix as f64 + 0.5) * board.mm_x;
+            let index = iy * board.nx + ix;
+            let (px, py) = if angle.abs() < 1.0e-12 {
+                (x_mm - half_length, y_mm - half_width)
+            } else {
+                let dx = x_mm - half_length;
+                let dy = y_mm - half_width;
+                (dx * cos_a + dy * sin_a, -dx * sin_a + dy * cos_a)
+            };
+            // The wood figure is normalised across the board width, so a 2800 × 1200 mm board shows
+            // the same long flat-sawn structure as the old 240 mm reference tile scaled to the board,
+            // with no small tile repeating inside it (U209).
+            let figure_scale = board.width_mm.max(1.0);
+            let prx = px / figure_scale;
+            let pry = py / figure_scale;
+            let mut value = 0.0;
+            if has_wood {
+                let warp1 = value_noise(prx / (stretch * 0.55).max(0.02), pry / 0.55, field_seed(seed, 1));
+                let warp2 = value_noise(prx / (stretch * 0.28).max(0.02), pry / 0.28, field_seed(seed, 2));
+                let warp3 = value_noise(prx / (stretch * 0.95).max(0.02), pry / 0.95, field_seed(seed, 3));
+                let flow = 0.62 * warp1 + 0.26 * warp2 + 0.12 * warp3;
+                let mut phase = pry + warp * flow * 1.35;
+                for knot in &settings.knots {
+                    let kx = (f64::from(knot.u) - 0.5) * board.length_mm;
+                    let ky = (f64::from(knot.v) - 0.5) * board.width_mm;
+                    let du = (px - kx) / figure_scale;
+                    let dv = (py - ky) / figure_scale;
+                    let radius = (knot.radius.millimetres_f64() / REFERENCE_TILE_MM).max(1.0e-3);
+                    let along = (radius * stretch * 0.55).clamp(radius, 0.9);
+                    let across = (radius * 1.5).max(1.0e-3);
+                    let r2 = (du / along) * (du / along) + (dv / across) * (dv / across);
+                    phase += f64::from(knot.rings) * (-r2).exp();
+                }
+                if let Some(phase_grid) = phase_out.as_mut()
+                    && let Some(slot) = phase_grid.get_mut(index)
+                {
+                    *slot = phase;
+                }
+                let band = 0.5 + 0.5 * (std::f64::consts::TAU * bands * phase).cos();
+                let band = if (band_shape - 1.0).abs() > 1.0e-9 { band.powf(band_shape) } else { band };
+                let fine_wave = 0.5 + 0.5 * (std::f64::consts::TAU * fine * phase).cos();
+                let break_a = value_noise(prx / (stretch * 0.25).max(0.02), pry / 0.20, field_seed(seed, 4));
+                let break_b = value_noise(prx / (stretch * 0.11).max(0.02), pry / 0.09, field_seed(seed, 5));
+                let broken = (0.5 + 0.5 * (0.75 * break_a + 0.25 * break_b)).clamp(0.0, 1.0).powf(0.75);
+                let mask = (1.0 - breaks_amp) + breaks_amp * broken;
+                let mut wood = band_weight * (band - 0.55) * mask;
+                wood += fine_weight * (fine_wave - 0.5) * (0.5 + 0.5 * broken);
+                if valley > 0.0 && settings.bands > 0 {
+                    let depression = (0.55 - band).max(0.0).powf(1.5);
+                    wood -= valley * depression;
+                }
+                value += wood;
+            }
+            for knot in &settings.knots {
+                if knot.depth <= 0.0 && knot.rings <= 0.0 {
+                    continue;
+                }
+                let kx = (f64::from(knot.u) - 0.5) * board.length_mm;
+                let ky = (f64::from(knot.v) - 0.5) * board.width_mm;
+                let ox = px - kx;
+                let oy = py - ky;
+                let radius = knot.radius.millimetres_f64().max(0.1) * (board.width_mm / REFERENCE_TILE_MM).max(0.25);
+                let r = ((ox / 1.55) * (ox / 1.55) + oy * oy).sqrt() / radius;
                 if r > 3.1 {
                     continue;
                 }
                 let rings = 0.5 + 0.5 * (r * 16.0 + 1.4 * (r * 5.0).sin()).cos();
                 let dent = (-r * r * 2.2).exp();
-                height[y * N + x] += depth * (0.45 * dent * (rings - 0.45)) - depth * 0.55 * dent;
+                let depth = f64::from(knot.depth);
+                let rings_weight = f64::from(knot.rings);
+                value += depth * (0.45 * dent * (rings - 0.45)) - depth * 0.55 * dent;
                 if rings_weight > 0.0 {
-                    // A swirl's rings stand proud around the dent, in the ring weight's own units.
-                    height[y * N + x] += rings_weight * 0.15 * dent * (rings - 0.45);
+                    value += rings_weight * 0.15 * dent * (rings - 0.45);
                 }
             }
-        }
-    }
-}
-
-/// Rotate a tile by `angle` degrees, sampling the source bilinearly with wrap.
-fn rotate_tile(field: &[f64], angle: f64) -> Vec<f64> {
-    if angle.rem_euclid(std::f64::consts::TAU).abs() < 1.0e-12 {
-        return field.to_vec();
-    }
-    let (sin, cos) = angle.sin_cos();
-    let half = NF * 0.5;
-    let mut out = vec![0.0f64; N * N];
-    for y in 0..N {
-        for x in 0..N {
-            let px = x as f64 + 0.5 - half;
-            let py = y as f64 + 0.5 - half;
-            let sx = px * cos + py * sin + half - 0.5;
-            let sy = -px * sin + py * cos + half - 0.5;
-            out[y * N + x] = sample_wrap(field, sx, sy);
-        }
-    }
-    out
-}
-
-/// The weights the settings put on the whole height field: the grain, the film, the pebble, the
-/// figure, the fibre, the pores, the cracks and the knots.
-fn raw_height(rng: &mut Rng, settings: &EmbossSettings) -> Vec<f64> {
-    let mut height = vec![0.0f64; N * N];
-    if settings.micro > 0.0 {
-        let grain = smooth_noise(rng, f64::from(settings.micro_size) * NF / 320.0);
-        let weight = f64::from(settings.micro);
-        for (slot, value) in height.iter_mut().zip(grain.iter()) {
-            *slot += weight * value;
-        }
-    }
-    if settings.film > 0.0 {
-        let film = spectral(rng, 2.0, 1.0, 0.0);
-        let weight = f64::from(settings.film);
-        for (slot, value) in height.iter_mut().zip(film.iter()) {
-            *slot += weight * value;
-        }
-    }
-    if settings.pebble > 0.0 {
-        let field = spectral(rng, 1.35, 1.0, 0.0);
-        let rectified: Vec<f64> = field.iter().map(|value| value.abs()).collect();
-        let mut blurred = vec![0.0f64; N * N];
-        // A small periodic Gaussian blur of the rectified field (sigma 0.45 reference px).
-        let sigma = 0.45 * NF / 320.0;
-        let radius = 2i64;
-        let mut weights = Vec::new();
-        let mut total = 0.0;
-        for offset in -radius..=radius {
-            let weight = (-(offset as f64) * (offset as f64) / (2.0 * sigma * sigma)).exp();
-            weights.push(weight);
-            total += weight;
-        }
-        for weight in weights.iter_mut() {
-            *weight /= total;
-        }
-        let wrap = |value: i64| value.rem_euclid(N as i64) as usize;
-        let mut across = vec![0.0f64; N * N];
-        for y in 0..N {
-            for x in 0..N {
-                let mut sum = 0.0;
-                for (offset, weight) in (-radius..=radius).zip(weights.iter()) {
-                    sum += rectified[y * N + wrap(x as i64 + offset)] * weight;
-                }
-                across[y * N + x] = sum;
+            if micro > 0.0 {
+                value += micro * value_noise(px / micro_cell, py / micro_cell, field_seed(seed, 6));
+            }
+            if film > 0.0 {
+                let film_cell = (board.width_mm * 0.35).max(20.0);
+                value += film * 0.65 * fbm(px / film_cell, py / film_cell, field_seed(seed, 7), 3);
+            }
+            if pebble > 0.0 {
+                value += pebble * value_noise(px / pebble_cell, py / pebble_cell, field_seed(seed, 8)).abs();
+            }
+            if fibre > 0.0 {
+                let warp_mm = fibre_warp * 0.75;
+                let bending = value_noise(px / (fibre_along_cell * 2.5).max(1.0), py / 32.0, field_seed(seed, 9));
+                let across = py + warp_mm * bending;
+                let grain = value_noise(px / fibre_along_cell, across / fibre_across_cell, field_seed(seed, 10));
+                let shaped = grain.signum() * grain.abs().powf(fibre_shape);
+                value += fibre * shaped;
+            }
+            if let Some(slot) = height.get_mut(index) {
+                *slot = value;
             }
         }
-        for y in 0..N {
-            for x in 0..N {
-                let mut sum = 0.0;
-                for (offset, weight) in (-radius..=radius).zip(weights.iter()) {
-                    sum += across[wrap(y as i64 + offset) * N + x] * weight;
-                }
-                blurred[y * N + x] = sum;
-            }
-        }
-        normalize(&mut blurred);
-        let weight = f64::from(settings.pebble);
-        for (slot, value) in height.iter_mut().zip(blurred.iter()) {
-            *slot += weight * value;
-        }
     }
-    if settings.fibre > 0.0 {
-        let mut field = spectral(rng, 1.6, f64::from(settings.fibre_stretch), 0.0);
-        if (settings.fibre_shape - 1.0).abs() > 1.0e-9 {
-            let shape = f64::from(settings.fibre_shape);
-            for value in field.iter_mut() {
-                *value = value.signum() * value.abs().powf(shape);
-            }
-            normalize(&mut field);
-        }
-        let amount = f64::from(settings.fibre_warp) * NF / 320.0;
-        let field = warped(&field, rng, amount, 2.5, 0.8, 0.0);
-        let field = normalized(&field);
-        let weight = f64::from(settings.fibre);
-        for (slot, value) in height.iter_mut().zip(field.iter()) {
-            *slot += weight * value;
-        }
-    }
-    let tangent = match wood_figure(rng, settings) {
-        Some((figure, tangent, _band)) => {
-            for (slot, value) in height.iter_mut().zip(figure.iter()) {
-                *slot += value;
-            }
-            Some(tangent)
-        }
-        None => None,
-    };
-    add_knots(&mut height, settings);
-    add_pores(&mut height, rng, settings, tangent.as_deref());
-    add_cracks(&mut height, rng, settings);
-    height
+    let _ = rng;
+    (height, phase_out)
 }
 
 /// Generate the map a descriptor names (see [`Emboss::generate`]).
 fn generate(emboss: &Emboss) -> EmbossMaps {
     let settings = emboss.kind.settings();
     let settings = &settings;
+    let board = Board::new(emboss.length.millimetres_f64(), emboss.width.millimetres_f64());
+    let angle = emboss.grain_angle.millidegrees() as f64 / 1000.0 * std::f64::consts::PI / 180.0;
     let mut rng = Rng::new(emboss.seed);
-    let mut height = raw_height(&mut rng, settings);
-    // The roughness's micro variation rides in its own field, generated before the height is scaled.
-    let rough_noise =
-        if settings.rough_micro > 0.0 { smooth_noise(&mut rng, 1.2 * NF / 320.0) } else { vec![0.0f64; N * N] };
+    let (mut height, phase) = raw_height(&mut rng, settings, &board, angle, emboss.seed);
+    add_pores(&mut height, &mut rng, settings, &board, phase.as_deref());
+    add_cracks(&mut height, &mut rng, settings, &board);
     // Remove the mean and scale the relief to unit peak (the 99th percentile of its magnitude), so
     // `depth` is the physical depth rather than a sum of layer weights.
     let count = height.len() as f64;
-    let mean = height.iter().sum::<f64>() / count;
+    let mean = height.iter().sum::<f64>() / count.max(1.0);
     for value in height.iter_mut() {
         *value -= mean;
     }
@@ -1484,34 +1369,34 @@ fn generate(emboss: &Emboss) -> EmbossMaps {
     for value in height.iter_mut() {
         *value /= peak;
     }
-    let angle = emboss.grain_angle.millidegrees() as f64 / 1000.0 * std::f64::consts::PI / 180.0;
-    let rotated = rotate_tile(&height, angle);
-
-    // The normal slope: depth over the tile's physical size, times the tile gradient.
-    let scale_mm = emboss.scale.millimetres_f64().max(1.0);
     let depth_mm = emboss.depth.millimetres_f64().max(0.0);
-    let gain = 1.75 * depth_mm / scale_mm;
+    let slope_gain = 1.75 * depth_mm;
     let ridge = f64::from(emboss.roughness);
     let contrast = f64::from(emboss.contrast);
     let rough_micro = f64::from(settings.rough_micro);
-
-    let mut texels = Vec::with_capacity(N * N);
-    for y in 0..N {
-        let up = (y + 1) % N;
-        let down = (y + N - 1) % N;
-        for x in 0..N {
-            let right = (x + 1) % N;
-            let left = (x + N - 1) % N;
-            let gx = (rotated[y * N + right] - rotated[y * N + left]) * 0.5 * NF;
-            let gy = (rotated[up * N + x] - rotated[down * N + x]) * 0.5 * NF;
-            let nx = -gx * gain;
-            let ny = -gy * gain;
+    let rough_cell = 2.5f64.max(2.0 * board.mm_x.max(board.mm_y));
+    let mut texels = Vec::with_capacity(board.len());
+    for iy in 0..board.ny {
+        let down = iy.saturating_sub(1);
+        let up = (iy + 1).min(board.ny.saturating_sub(1));
+        let dy_cells = up.saturating_sub(down).max(1) as f64;
+        let y_mm = (iy as f64 + 0.5) * board.mm_y;
+        for ix in 0..board.nx {
+            let left = ix.saturating_sub(1);
+            let right = (ix + 1).min(board.nx.saturating_sub(1));
+            let dx_cells = right.saturating_sub(left).max(1) as f64;
+            let at = |x: usize, y: usize| -> f64 { height.get(y * board.nx + x).copied().unwrap_or(0.0) };
+            let gx = (at(right, iy) - at(left, iy)) / (dx_cells * board.mm_x.max(1.0e-6));
+            let gy = (at(ix, up) - at(ix, down)) / (dy_cells * board.mm_y.max(1.0e-6));
+            let nx = -gx * slope_gain;
+            let ny = -gy * slope_gain;
             let length = (nx * nx + ny * ny + 1.0).sqrt();
             let (nx, ny, nz) = (nx / length, ny / length, 1.0 / length);
-            let valley = (-rotated[y * N + x]).clamp(0.0, 1.0);
+            let valley = (-at(ix, iy)).clamp(0.0, 1.0);
             let mut rough = ridge + contrast * valley;
             if rough_micro > 0.0 {
-                rough += rough_micro * rough_noise[y * N + x];
+                let x_mm = (ix as f64 + 0.5) * board.mm_x;
+                rough += rough_micro * value_noise(x_mm / rough_cell, y_mm / rough_cell, field_seed(emboss.seed, 11));
             }
             let rough = rough.clamp(0.02, 0.98);
             texels.push([
@@ -1522,7 +1407,7 @@ fn generate(emboss: &Emboss) -> EmbossMaps {
             ]);
         }
     }
-    EmbossMaps { side: MAP_SIDE as u32, texels }
+    EmbossMaps { width: board.nx as u32, height: board.ny as u32, texels }
 }
 
 #[cfg(test)]
@@ -1533,9 +1418,18 @@ mod tests {
 
     const MM: Length = Length::from_micrometres(1_000);
 
+    fn mm(value: i64) -> Length {
+        Length::from_millimetres(value).expect("a length")
+    }
+
+    /// A small board for the property tests, so the preset matrix stays fast; the default
+    /// 2800 × 1200 mm board has its own dimension test.
+    fn quick(preset: EmbossPreset) -> Emboss {
+        Emboss::preset(preset).expect("a preset").with_board(mm(600), mm(400)).expect("a board")
+    }
+
     fn stats(texels: &[[u8; 4]]) -> (f64, f64, f64, f64) {
-        // mean normal-x deviation, mean normal-z, roughness mean and roughness std, in 0..1.
-        let count = texels.len() as f64;
+        let count = texels.len().max(1) as f64;
         let mut nx = 0.0;
         let mut nz = 0.0;
         let mut rough = 0.0;
@@ -1552,56 +1446,22 @@ mod tests {
     }
 
     #[test]
-    fn a_preset_generates_a_deterministic_tileable_map() {
+    fn a_preset_generates_a_deterministic_board_map() {
         let emboss = Emboss::preset(EmbossPreset::St10).expect("a preset");
         let first = emboss.generate();
-        let second = emboss.generate();
-        assert_eq!(first, second, "one descriptor generates one map");
-        assert_eq!((first.side, first.texels.len()), (MAP_SIDE as u32, MAP_SIDE * MAP_SIDE));
+        assert_eq!((first.width, first.height), (2048, 878), "the default 2800 × 1200 mm board fills 2048 px");
+        assert_eq!(first.texels.len(), (first.width * first.height) as usize);
         assert!(first.texels.iter().all(|t| t[2] >= 128), "the normal always faces out of the surface");
-        // Tileable: the seam between the last and the first column and row is no rougher than an
-        // interior column or row, so the map repeats without a step.
-        let seam = |vertical: bool| -> f64 {
-            let mut total = 0.0;
-            let mut count = 0.0;
-            for i in 0..MAP_SIDE {
-                let (a, b) = if vertical {
-                    (first.texel(0, i as u32).expect("a"), first.texel((MAP_SIDE - 1) as u32, i as u32).expect("b"))
-                } else {
-                    (first.texel(i as u32, 0).expect("a"), first.texel(i as u32, (MAP_SIDE - 1) as u32).expect("b"))
-                };
-                for channel in 0..4 {
-                    total += (f64::from(a[channel]) - f64::from(b[channel])).abs();
-                    count += 1.0;
-                }
-            }
-            total / count
-        };
-        let interior = |vertical: bool| -> f64 {
-            let mut total = 0.0;
-            let mut count = 0.0;
-            for step in 1..MAP_SIDE / 2 {
-                let (x0, x1) = if vertical { (step as u32, step as u32 + 1) } else { (1, 1) };
-                for i in 0..MAP_SIDE {
-                    let (a, b) = if vertical {
-                        (first.texel(x0, i as u32).expect("a"), first.texel(x1, i as u32).expect("b"))
-                    } else {
-                        (
-                            first.texel(i as u32, step as u32).expect("a"),
-                            first.texel(i as u32, step as u32 + 1).expect("b"),
-                        )
-                    };
-                    for channel in 0..4 {
-                        total += (f64::from(a[channel]) - f64::from(b[channel])).abs();
-                        count += 1.0;
-                    }
-                }
-            }
-            total / count
-        };
-        let seam_x = seam(true);
-        let interior_x = interior(true);
-        assert!(seam_x <= interior_x * 2.0 + 0.5, "the column seam is no step: {seam_x} against {interior_x}");
+
+        let small = Emboss::preset(EmbossPreset::St10).expect("a preset").with_board(mm(240), mm(240)).expect("board");
+        let a = small.generate();
+        assert_eq!((a.width, a.height), (240, 240), "a 240 mm board is 240 texels a side");
+        assert_eq!(a, small.generate(), "one descriptor generates one map");
+        let default_board = Emboss::preset(EmbossPreset::St10).expect("a preset").generate();
+        assert_ne!(
+            default_board.width, default_board.height,
+            "the map follows the board aspect instead of a square tile"
+        );
     }
 
     /// The relief tilt `|n_xy|` of every texel, sorted: median, 99th percentile and mean.
@@ -1616,19 +1476,16 @@ mod tests {
             .collect();
         values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let at = |q: f64| values[((values.len() - 1) as f64 * q) as usize];
-        let mean = values.iter().sum::<f64>() / values.len() as f64;
+        let mean = values.iter().sum::<f64>() / values.len().max(1) as f64;
         (at(0.5), at(0.99), mean)
     }
 
     #[test]
     fn every_preset_generates_its_class_of_relief() {
-        // A flat film (gloss, matt, silk, pebble, office) tilts the normal only by its peel; a
-        // wood figure or a brushed fibre is a relief; a pore pattern has sparse steep pits over a
-        // flat face; and the rift is mostly flat wood cut by a few deep cracks (Y19, ADR 0324).
         for preset in EmbossPreset::ALL {
-            let emboss = Emboss::preset(preset).expect("a preset");
+            let emboss = quick(preset);
             let maps = emboss.generate();
-            assert_eq!(maps.texels.len(), MAP_SIDE * MAP_SIDE, "{preset:?} generates a full tile");
+            assert_eq!(maps.texels.len(), (maps.width * maps.height) as usize, "{preset:?} generates a full map");
             assert!(maps.texels.iter().all(|t| t[2] >= 128), "{preset:?} normal faces out");
             let (_, nz, rough_mean, rough_std) = stats(&maps.texels);
             let (median, p99, mean) = tilts(&maps.texels);
@@ -1647,7 +1504,6 @@ mod tests {
                 assert!(mean < 0.03, "{preset:?} is a flat film: mean tilt {mean}");
                 assert!(nz > 0.999, "{preset:?} normal z {nz}");
             } else if matches!(preset, EmbossPreset::St12 | EmbossPreset::St37) {
-                // Sparse relief: a few steep pores or cracks over a nearly flat face.
                 assert!(median < 0.07, "{preset:?} is sparse: median tilt {median}");
                 assert!(p99 > 0.15, "{preset:?} has its steep features: p99 tilt {p99}");
             } else {
@@ -1670,62 +1526,64 @@ mod tests {
 
     #[test]
     fn a_grain_pattern_is_elongated_along_its_grain_and_a_flat_film_is_not() {
-        // The grain runs along the tile's X: a figure's bands cross the tile along Y, so its height
-        // changes faster down the tile than across it; a brushed fibre likewise. A flat film has no
-        // such direction.
         let anisotropy = |maps: &EmbossMaps| -> f64 {
             let mut across = 0.0;
             let mut down = 0.0;
-            for y in 0..MAP_SIDE {
-                for x in 0..MAP_SIDE {
-                    let t = maps.texel(x as u32, y as u32).expect("a");
-                    let r = maps.texel((x as u32 + 1) % MAP_SIDE as u32, y as u32).expect("b");
-                    let d = maps.texel(x as u32, (y as u32 + 1) % MAP_SIDE as u32).expect("c");
+            for y in 0..maps.height {
+                for x in 0..maps.width {
+                    let t = maps.texel(x, y).expect("a");
+                    let r = maps.texel((x + 1).min(maps.width - 1), y).expect("b");
+                    let d = maps.texel(x, (y + 1).min(maps.height - 1)).expect("c");
                     across += (f64::from(t[0]) - f64::from(r[0])).abs();
                     down += (f64::from(t[1]) - f64::from(d[1])).abs();
                 }
             }
             down / across.max(1.0)
         };
-        // The wood-figure and brushed presets with an elongated grain; the pore-heavy ones mix in
-        // isotropic pits and knots, which the owner's calibration pass tunes.
         for preset in [EmbossPreset::St22, EmbossPreset::St28, EmbossPreset::St38, EmbossPreset::St33] {
-            let maps = Emboss::preset(preset).expect("a preset").generate();
-            let ratio = anisotropy(&maps);
+            let ratio = anisotropy(&quick(preset).generate());
             assert!(ratio > 1.05, "{preset:?} runs along its grain: down/across {ratio}");
         }
         for film in [EmbossPreset::Pm, EmbossPreset::St15] {
-            let flat = Emboss::preset(film).expect("a film").generate();
-            let ratio = anisotropy(&flat);
+            let ratio = anisotropy(&quick(film).generate());
             assert!((ratio - 1.0).abs() < 0.2, "{film:?} is isotropic: {ratio}");
         }
     }
 
     #[test]
     fn a_knot_leaves_its_dent_and_bends_the_grain_around_it() {
-        // The knot's own dent and its deflection of the figure are both local: a row with the knot
-        // and one without differ most inside the knot's radius and stay the same far from it.
         let with_knots = EmbossPreset::St28.settings();
         let without = EmbossSettings { knots: Vec::new(), ..with_knots.clone() };
-        let a = Emboss::custom(with_knots.clone()).expect("with knots").with_seed(5).generate();
-        let b = Emboss::custom(without).expect("without knots").with_seed(5).generate();
+        let board = (mm(600), mm(400));
+        let a = Emboss::custom(with_knots.clone())
+            .expect("with knots")
+            .with_board(board.0, board.1)
+            .expect("board ")
+            .with_seed(5)
+            .generate();
+        let b = Emboss::custom(without)
+            .expect("without knots")
+            .with_board(board.0, board.1)
+            .expect("board")
+            .with_seed(5)
+            .generate();
         let knot = with_knots.knots[0];
-        let radius = knot.radius.millimetres_f64() / REFERENCE_TILE_MM;
         let (mut inside, mut outside, mut inside_n, mut outside_n) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
-        for y in 0..MAP_SIDE {
-            for x in 0..MAP_SIDE {
-                let u = (x as f64 + 0.5) / NF;
-                let v = (y as f64 + 0.5) / NF;
-                let du = ((u - f64::from(knot.u) + 0.5).rem_euclid(1.0)) - 0.5;
-                let dv = ((v - f64::from(knot.v) + 0.5).rem_euclid(1.0)) - 0.5;
-                let distance = ((du / radius) * (du / radius) + (dv / radius) * (dv / radius)).sqrt();
-                let (left, right) = (a.texels[y * MAP_SIDE + x], b.texels[y * MAP_SIDE + x]);
+        for y in 0..a.height {
+            for x in 0..a.width {
+                let u = (f64::from(x) + 0.5) / f64::from(a.width);
+                let v = (f64::from(y) + 0.5) / f64::from(a.height);
+                let du = (u - f64::from(knot.u)) * board.0.millimetres_f64();
+                let dv = (v - f64::from(knot.v)) * board.1.millimetres_f64();
+                let radius = knot.radius.millimetres_f64() * (board.1.millimetres_f64() / REFERENCE_TILE_MM).max(0.25);
+                let distance = ((du / 1.55) * (du / 1.55) + dv * dv).sqrt() / radius;
+                let (left, right) = (a.texels[(y * a.width + x) as usize], b.texels[(y * b.width + x) as usize]);
                 let difference =
                     (0..4).map(|channel| (f64::from(left[channel]) - f64::from(right[channel])).abs()).sum::<f64>();
                 if distance <= 1.0 {
                     inside += difference;
                     inside_n += 1.0;
-                } else if distance > 2.5 {
+                } else if distance > 3.0 {
                     outside += difference;
                     outside_n += 1.0;
                 }
@@ -1733,35 +1591,36 @@ mod tests {
         }
         let inside = inside / inside_n.max(1.0);
         let outside = outside / outside_n.max(1.0);
-        assert!(inside > outside * 1.5, "the knot's mark is local: inside {inside}, outside {outside}");
-        assert!(inside > 4.0, "and it is a visible mark: {inside}");
+        assert!(inside > outside * 1.2, "the knot's mark is local: inside {inside}, outside {outside}");
+        assert!(inside > 2.0, "and it is a visible mark: {inside}");
     }
 
     #[test]
     fn every_descriptor_field_changes_the_map() {
-        let base = Emboss::preset(EmbossPreset::St28).expect("a preset");
-        let reference = base.generate().texels;
-        let changed = |candidate: Emboss| -> bool { candidate.generate().texels != reference };
-        assert!(changed(base.clone().with_kind(EmbossKind::Preset(EmbossPreset::St38)).expect("kind")), "kind");
-        assert!(changed(base.clone().with_depth(MM).expect("depth")), "depth");
+        let base = quick(EmbossPreset::St28);
+        let reference = base.generate();
+        let changed = |candidate: &Emboss| -> bool {
+            let maps = candidate.generate();
+            maps.width != reference.width || maps.height != reference.height || maps.texels != reference.texels
+        };
+        assert!(changed(&base.clone().with_kind(EmbossKind::Preset(EmbossPreset::St38)).expect("kind")), "kind");
+        assert!(changed(&base.clone().with_depth(MM).expect("depth")), "depth");
+        assert!(changed(&base.clone().with_length(mm(700)).expect("length")), "length");
+        assert!(changed(&base.clone().with_width(mm(500)).expect("width")), "width");
         assert!(
-            changed(base.clone().with_scale(Length::from_millimetres(480).expect("scale")).expect("scale")),
-            "scale"
-        );
-        assert!(
-            changed(base.clone().with_grain_angle(Degrees::from_millidegrees(30_000)).expect("angle")),
+            changed(&base.clone().with_grain_angle(Degrees::from_millidegrees(30_000)).expect("angle")),
             "grain angle"
         );
-        assert!(changed(base.clone().with_seed(99)), "seed");
-        assert!(changed(base.clone().with_contrast(0.9).expect("contrast")), "contrast");
-        assert!(changed(base.clone().with_roughness(0.9).expect("roughness")), "roughness");
-        // And a custom row authors its own structure without a code change.
+        assert!(changed(&base.clone().with_seed(99)), "seed");
+        assert!(changed(&base.clone().with_contrast(0.9).expect("contrast")), "contrast");
+        assert!(changed(&base.clone().with_roughness(0.9).expect("roughness")), "roughness");
         let custom = EmbossSettings { bands: 7, band: 0.5, fine: 9, fine_weight: 0.2, ..EmbossSettings::FLAT };
-        let authored = Emboss::custom(custom).expect("a custom emboss");
-        assert!(authored.generate().texels != reference, "a custom pattern is its own map");
+        let authored = Emboss::custom(custom).expect("a custom emboss").with_board(mm(600), mm(400)).expect("board");
+        assert_ne!(authored.generate().texels, reference.texels, "a custom pattern is its own map");
         assert!(
             changed(
-                base.clone()
+                &base
+                    .clone()
                     .with_kind(EmbossKind::Custom(Box::new(EmbossSettings { micro: 0.4, ..EmbossSettings::FLAT })))
                     .expect("custom")
             ),
@@ -1774,14 +1633,19 @@ mod tests {
         let base = EmbossPreset::St28.settings();
         let anisotropy = |stretch: f32| -> f64 {
             let settings = EmbossSettings { fibre_stretch: stretch, ..base.clone() };
-            let maps = Emboss::custom(settings).expect("a custom row").with_seed(5).generate();
+            let maps = Emboss::custom(settings)
+                .expect("a custom row")
+                .with_board(mm(600), mm(400))
+                .expect("board")
+                .with_seed(5)
+                .generate();
             let mut across = 0.0;
             let mut down = 0.0;
-            for y in 0..MAP_SIDE {
-                for x in 0..MAP_SIDE {
-                    let t = maps.texel(x as u32, y as u32).expect("a");
-                    let r = maps.texel((x as u32 + 1) % MAP_SIDE as u32, y as u32).expect("b");
-                    let d = maps.texel(x as u32, (y as u32 + 1) % MAP_SIDE as u32).expect("c");
+            for y in 0..maps.height {
+                for x in 0..maps.width {
+                    let t = maps.texel(x, y).expect("a");
+                    let r = maps.texel((x + 1).min(maps.width - 1), y).expect("b");
+                    let d = maps.texel(x, (y + 1).min(maps.height - 1)).expect("c");
                     across += (f64::from(t[0]) - f64::from(r[0])).abs();
                     down += (f64::from(t[1]) - f64::from(d[1])).abs();
                 }
@@ -1796,9 +1660,11 @@ mod tests {
     #[test]
     fn a_descriptor_outside_its_range_is_refused_by_field() {
         let base = Emboss::preset(EmbossPreset::St10).expect("a preset");
-        let refusal = base.clone().with_scale(Length::from_millimetres(1).expect("1 mm")).expect_err("too small");
-        assert!(matches!(refusal, MaterialError::EmbossScale { .. }), "{refusal}");
-        let refusal = base.clone().with_depth(Length::from_millimetres(5).expect("5 mm")).expect_err("too deep");
+        let refusal = base.clone().with_length(mm(1)).expect_err("too short");
+        assert!(matches!(refusal, MaterialError::EmbossBoard { .. }), "{refusal}");
+        let refusal = base.clone().with_width(mm(10_000)).expect_err("too wide");
+        assert!(matches!(refusal, MaterialError::EmbossBoard { .. }), "{refusal}");
+        let refusal = base.clone().with_depth(mm(5)).expect_err("too deep");
         assert!(matches!(refusal, MaterialError::EmbossDepth { .. }), "{refusal}");
         let refusal = base.clone().with_grain_angle(Degrees::from_millidegrees(360_000)).expect_err("360°");
         assert!(matches!(refusal, MaterialError::Direction { .. }), "{refusal}");

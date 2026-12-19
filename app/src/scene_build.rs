@@ -232,8 +232,8 @@ impl<'a> FrameMaterials<'a> {
         let emboss = record.emboss()?.clone();
         self.decors.emboss(u64::from(reference.get()), || {
             let maps = emboss.generate();
-            let image = DecorImage::from_rgba8(maps.side, maps.side, &maps.rgba()).ok()?;
-            Some((Arc::new(image), emboss.scale()))
+            let image = DecorImage::from_rgba8(maps.width, maps.height, &maps.rgba()).ok()?;
+            Some((Arc::new(image), emboss.length(), emboss.width()))
         })
     }
 
@@ -3613,11 +3613,12 @@ mod tests {
         let drawable = first.frame.drawables.first().expect("the shelf draws");
         let map = drawable.emboss.as_ref().expect("the record's emboss reaches the frame");
         assert!(map.id().get() > 0, "the generated map has its own picture id");
-        assert_eq!(map.covers(), emboss.scale(), "the frame carries the map's tile size");
+        assert_eq!(map.length(), emboss.length(), "the frame carries the map's board length");
+        assert_eq!(map.width(), emboss.width(), "the frame carries the map's board width");
         assert_eq!(
             (map.image().width(), map.image().height()),
-            (materials::MAP_SIDE as u32, materials::MAP_SIDE as u32),
-            "the generated map is the tile's square"
+            (2048, 878),
+            "the generated map covers the 2800 × 1200 mm board at its capped resolution"
         );
         let again = paint_once(&session, &mut cache, &mut kernel, &mut decors);
         let same = again.frame.drawables.first().expect("the shelf draws").emboss.as_ref().expect("a map");
