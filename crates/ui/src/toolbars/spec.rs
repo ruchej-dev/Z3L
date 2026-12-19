@@ -115,6 +115,9 @@ pub enum ToolKind {
     /// pointer, its angle is edited on the tool card and Enter or a click commits it in one undo
     /// entry (F1, ADR 0353).
     Sweep,
+    /// Creates one automatic plinth across every floor-standing product's facade lower edges: a
+    /// 100 mm panel plinth, or the profile kind chosen on the card (N43, ADR 0355).
+    Plinth,
     /// Arms one contour boolean over the selected closed rings: the operation the ✓ will store, with
     /// the base ring and every further picked ring as its operands (G3, ADR 0194).
     ContourBoolean(ContourOp),
@@ -1014,6 +1017,16 @@ const FURNITURE: [GroupSpec; 6] = [
                 method: Some(Message::PanelPointsThree),
                 variants: PANEL_POINTS_RING,
             },
+            // K3's plinth: one press builds the 100 mm panel plinth along every floor-standing
+            // product's facade lower edges; the card changes its kind (N43, ADR 0355).
+            ToolSpec {
+                id: "furniture.panels.plinth",
+                label: Message::ToolPlinth,
+                icon: Some(icons::scene::PLINTH),
+                run: Some(ToolKind::Plinth),
+                method: None,
+                variants: &[],
+            },
         ],
     },
     GroupSpec {
@@ -1488,6 +1501,7 @@ mod tests {
                 "furniture.machining.remove",
                 "furniture.panels.contour",
                 "furniture.panels.panel",
+                "furniture.panels.plinth",
                 "furniture.panels.points",
                 "furniture.product.frame",
             ],
@@ -1728,6 +1742,7 @@ mod tests {
             ToolKind::Extrude,
             ToolKind::Profile,
             ToolKind::Sweep,
+            ToolKind::Plinth,
             ToolKind::AreaPull,
             ToolKind::Product,
             ToolKind::ProductBox(DrawTool::Rectangle),
@@ -1823,9 +1838,9 @@ mod tests {
         // The planned groups draw nothing, so the Model tab is the four primitives, the profile
         // member, the extrusion, the sweep and the three body booleans (W1, N42, F1).
         assert_eq!(tab("model").expect("model").columns(), 10);
-        // The Products group's one cell, the Panels group's three live ones (U123, U126) and the
-        // machining group's three: the drill and its two common-panel buttons (K10, U131).
-        assert_eq!(tab("furniture").expect("furniture").columns(), 7);
+        // The Products group's one cell, the Panels group's four live ones (U123, U126, N43) and
+        // the machining group's three: the drill and its two common-panel buttons (K10, U131).
+        assert_eq!(tab("furniture").expect("furniture").columns(), 8);
         assert_eq!(tab("scene").expect("scene").columns(), 3);
         // The View tab's four cells beside the groups are the projection pair and the two display
         // switches: the Snaps group of twelve cells is the second row.

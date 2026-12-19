@@ -18,11 +18,16 @@ use engine::object_cmds::{OBJECT_PRIMITIVE_CREATE_ID, OBJECT_PRIMITIVE_REPLACE_I
 use engine::panel_cmds::CREATE_ID as PANEL_CREATE_ID;
 use engine::product_cmds::{PRODUCT_CREATE_ID, ProductCreate};
 use engine::profile_cmds::{OBJECT_PROFILE_CREATE_ID, ObjectProfileCreate};
+
 use engine::scene_cmds::{CAMERA_CREATE_ID, LIGHT_CREATE_ID};
-use engine::{AssemblyCreate, CameraCreate, EditScope, LightCreate, ObjectPrimitiveCreate, PanelCreate, Session};
+use engine::{
+    AssemblyCreate, CameraCreate, EditScope, LightCreate, OBJECT_PLINTH_CREATE_ID, ObjectPlinthCreate,
+    ObjectPrimitiveCreate, PanelCreate, Session,
+};
 use model::{
     CameraProjection, ClassCode, EdgeBevel, Envelope, Id, ItemId, LightKind, LightSize, PanelNominalSize, PanelOutline,
-    PanelType, Path, Placement, PrimitiveShape, ProfileEnds, ProfileGuide, Project, SectionPlacement,
+    PanelType, Path, Placement, PlinthKind, PlinthSource, PrimitiveShape, ProfileEnds, ProfileGuide, Project,
+    SectionPlacement,
 };
 use text::{Lang, Message};
 use units::Length;
@@ -398,6 +403,18 @@ impl Editor {
         Ok(())
     }
 
+    /// Dispatches `object.plinth.create` for K3's automatic 100 mm panel plinth: along the lower
+    /// edges of every floor-standing product's facade panels, in the first catalogue board when one
+    /// exists. One command, one undo entry; the new plinth becomes the selection (N43, ADR 0355).
+    pub(super) fn create_plinth(&mut self, session: &mut Session, parent: Id, lang: Lang) -> Result<(), String> {
+        let material = session.catalogue().boards().next().map(|board| board.id);
+        let name = Self::free_name(session, parent, Message::ToolPlinth.text(lang));
+        let params = default_plinth_create(parent, name, material)?;
+        let outcome = dispatch(session, OBJECT_PLINTH_CREATE_ID, &json(&params)?)?;
+        self.select_created(outcome.created_id());
+        Ok(())
+    }
+
     /// Selects the node a create command returned and marks the editor as initialised.
     pub(super) fn select_created(&mut self, id: Option<Id>) {
         let Some(id) = id else {
@@ -430,5 +447,23 @@ pub(crate) fn default_profile_create(parent: Id, name: String) -> Result<ObjectP
         section_placement: SectionPlacement::IDENTITY,
         orientation: units::Degrees::ZERO,
         ends: ProfileEnds::NONE,
+    })
+}
+
+/// The plinth the ribbon cell and the palette create: K3's automatic 100 mm panel plinth along
+/// every floor-standing product's facade lower edges, in the first catalogue board when one exists.
+pub(crate) fn default_plinth_create(
+    parent: Id,
+    name: String,
+    material: Option<ItemId>,
+) -> Result<ObjectPlinthCreate, String> {
+    Ok(ObjectPlinthCreate {
+        parent,
+        name,
+        source: PlinthSource::Automatic,
+        kind: PlinthKind::Panel { height: Length::from_micrometres(100_000) },
+        section: None,
+        material,
+        thickness: None,
     })
 }

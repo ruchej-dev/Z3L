@@ -43,6 +43,9 @@ pub enum ProjectError {
     /// A profile member's section, guide or ends are invalid.
     #[error("invalid profile member geometry: {0}")]
     InvalidProfileMember(#[from] MemberError),
+    /// A plinth's run, kind or entity is invalid.
+    #[error("invalid plinth construction: {0}")]
+    InvalidPlinth(#[from] PlinthError),
     /// An authored camera could not be built.
     #[error(transparent)]
     Camera(#[from] CameraError),

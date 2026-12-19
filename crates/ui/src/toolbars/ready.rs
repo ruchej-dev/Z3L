@@ -261,6 +261,14 @@ pub(super) fn ready(kind: ToolKind, tool: &ToolSpec, state: &Toolbars, context: 
             hint: tool_hint(tool.label.text(lang), tool.key()),
             action: Some(ToolAction::Sweep),
         },
+        // One press builds the automatic plinth: no selection and no material is needed for the
+        // command to run, and an empty scene is the command's own sentence in the status bar (N43).
+        ToolKind::Plinth => Ready {
+            enabled: true,
+            armed: false,
+            hint: tool_hint(tool.label.text(lang), tool.key()),
+            action: Some(ToolAction::CreatePlinth),
+        },
         ToolKind::Profile => Ready {
             enabled: true,
             armed: false,

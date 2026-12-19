@@ -7,6 +7,7 @@
 //! state owned by the shell, never document data.
 
 use egui::{Align, Context, Id, Key, Layout, Modifiers, RichText, Sense, TextEdit, Ui, Vec2};
+use engine::OBJECT_PLINTH_CREATE_ID;
 use engine::OBJECT_SWEEP_CREATE_ID;
 use engine::node_cmds::{
     NODE_COMPONENT_CONVERT_TO_GROUP_ID, NODE_DELETE_ID, NODE_DELETE_MANY_ID, NODE_DUPLICATE_ID, NODE_GROUP_ID,
@@ -547,6 +548,15 @@ fn params_for(id: &str, session: &Session, context: &PaletteContext, lang: Lang)
             Message::ToolProfile.text(lang).to_owned(),
         )
         .and_then(|params| json(&params)),
+        OBJECT_PLINTH_CREATE_ID => {
+            let material = session.catalogue().boards().next().map(|board| board.id);
+            crate::editor::default_plinth_create(
+                create_parent(session, context),
+                Message::ToolPlinth.text(lang).to_owned(),
+                material,
+            )
+            .and_then(|params| json(&params))
+        }
         OBJECT_SWEEP_CREATE_ID => crate::sweep_tool::SweepDraft::flame(Placement::IDENTITY)
             .map(|draft| {
                 draft.create_request(create_parent(session, context), Message::ToolSweep.text(lang).to_owned())

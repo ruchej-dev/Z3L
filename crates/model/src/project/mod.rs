@@ -25,6 +25,7 @@ mod niche;
 mod node_cmds;
 mod object_cmds;
 mod panel_cmds;
+mod plinth_cmds;
 mod product_cmds;
 mod property_cmds;
 mod query;

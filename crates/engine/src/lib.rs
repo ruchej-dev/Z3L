@@ -33,6 +33,7 @@ pub mod object_cmds;
 pub mod panel_cmds;
 mod param_echo;
 pub mod parts;
+mod plinth_cmds;
 mod preview;
 pub mod product_cmds;
 pub mod profile_cmds;
@@ -105,6 +106,10 @@ pub use param_echo::{ParamEcho, ParamLine, echo_params};
 pub use parts::{
     InstanceResolve, InstanceState, MAX_PART_BUDGET, MAX_PART_DEPTH, NoParts, PartCache, PartRead, PartSource, Resolve,
     resolve,
+};
+pub use plinth_cmds::{
+    OBJECT_PLINTH_CREATE_ID, OBJECT_PLINTH_CREATE_LABEL, OBJECT_PLINTH_TYPE_SET_ID, OBJECT_PLINTH_TYPE_SET_LABEL,
+    ObjectPlinthCreate, ObjectPlinthTypeSet,
 };
 pub use preview::Preview;
 pub use product_cmds::{ProductCreate, ProductEnvelopeSet};

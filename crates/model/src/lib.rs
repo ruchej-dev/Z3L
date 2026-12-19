@@ -46,6 +46,7 @@ mod panel;
 mod panel_features;
 mod panel_type;
 mod placement;
+mod plinth;
 mod primitive;
 mod profile;
 mod profile_member;
@@ -122,6 +123,12 @@ pub use panel_features::{
 };
 pub use panel_type::PanelType;
 pub use placement::{EulerAngles, MAX_PLACEMENT_COORDINATE_MM, PivotLocal, Placement, PlacementError};
+pub use plinth::{
+    DEFAULT_PLINTH_SECTION_HEIGHT_MM, DEFAULT_PLINTH_SECTION_WIDTH_MM, DEFAULT_PLINTH_THICKNESS_MM, PLINTH_CLASS,
+    PLINTH_HEIGHTS_MM, PLINTH_JOIN_TOLERANCE_MM, PlinthBend, PlinthError, PlinthKind, PlinthRun, PlinthSource,
+    default_plinth_section, is_plinth, panel_bend_of, panel_placement_of, plinth_class, plinth_runs, profile_guide_of,
+    run_of_panel, run_of_profile,
+};
 pub use primitive::{
     Cone, DEFAULT_BANDS, DEFAULT_SEGMENTS, MAX_BANDS, MAX_PRIMITIVE_SIZE, MAX_SEGMENTS, MIN_BANDS, MIN_PRIMITIVE_SIZE,
     MIN_SEGMENTS, Primitive, PrimitiveError, PrimitiveKind, PrimitiveShape, Sphere,

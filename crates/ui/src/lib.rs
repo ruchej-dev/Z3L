@@ -58,6 +58,7 @@ mod panel_card;
 mod panel_points;
 mod pivot_card;
 mod placement_card;
+mod plinth_row;
 mod point_fields;
 pub mod product_card;
 mod properties_card;

@@ -1360,6 +1360,11 @@ impl ObjectCard {
         // plinths, cornices, edge profiles, fillers, rails and sliding-door profiles — and the
         // render record is the same material slot every object wears (N44, ADR 0354).
         ui.label(RichText::new(Message::ProfileGroupFinishes.text(lang)).strong());
+        let mut plinth_errors: Vec<String> = Vec::new();
+        crate::plinth_row::kind_row(ui, session, object_id, &mut plinth_errors);
+        if let Some(error) = plinth_errors.into_iter().next() {
+            self.error = Some(error);
+        }
         let class = session.project().class(object_id).unwrap_or(ClassCode::UNCLASSIFIED);
         form::labeled(ui, Message::PropertyKindClass.text(lang), |ui| {
             ui.label(class_caption(class, lang));

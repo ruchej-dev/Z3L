@@ -18,6 +18,7 @@ use crate::mesh_cmds;
 use crate::node_cmds;
 use crate::object_cmds;
 use crate::panel_cmds;
+use crate::plinth_cmds;
 use crate::product_cmds;
 use crate::profile_cmds;
 use crate::scene_cmds;
@@ -340,6 +341,8 @@ static COMMANDS: &[CommandSpec] = &[
     panel_cmds::BEVEL_CLEAR,
     panel_cmds::BEND_SET,
     panel_cmds::BEND_CLEAR,
+    plinth_cmds::OBJECT_PLINTH_CREATE,
+    plinth_cmds::OBJECT_PLINTH_TYPE_SET,
     panel_cmds::EDGE_PROFILE_SET,
     panel_cmds::EDGE_PROFILE_CLEAR,
     panel_cmds::MACHINING_ADD,
@@ -1085,7 +1088,7 @@ mod tests {
         assert_eq!(environment.label().text(Lang::En), "Set scene environment");
         let ies = registry.get("light.ies.set").expect("light.ies.set is registered");
         assert_eq!(ies.label().text(Lang::En), "Set light photometry");
-        assert_eq!(registry.specs().len(), 121);
+        assert_eq!(registry.specs().len(), 123);
     }
 
     #[test]

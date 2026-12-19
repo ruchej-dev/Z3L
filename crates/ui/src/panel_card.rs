@@ -996,6 +996,11 @@ impl PanelCard {
                         }
                     }
                 }
+                // A plinth shows its kind next to its nominal size: K3's three panel heights or the
+                // furniture profile, and picking one swaps the entity in place (N43, ADR 0355).
+                let mut plinth_errors = Vec::new();
+                crate::plinth_row::kind_row(ui, session, panel_id, &mut plinth_errors);
+                errors.extend(plinth_errors);
             }
             PanelCategory::Material => {
                 if let Some(state) = self.material.as_mut() {

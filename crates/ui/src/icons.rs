@@ -408,6 +408,7 @@ icons!(Scene, "scene", Scene, scene {
     FIT => "fit",
     POST => "post",
     SHELF => "shelf",
+    PLINTH => "plinth",
     WALL => "wall",
     VOID => "void": Reference,
     ASSEMBLY => "assembly",
@@ -1357,7 +1358,7 @@ mod tests {
                 assert!(seen.insert(icon.uri()), "duplicate icon uri {}", icon.uri());
             }
         }
-        assert_eq!(seen.len(), 154);
+        assert_eq!(seen.len(), 155);
     }
 
     #[test]

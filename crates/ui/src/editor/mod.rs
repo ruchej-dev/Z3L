@@ -40,7 +40,7 @@ use crate::view_flags::ViewFlags;
 
 pub use self::boolean::{BooleanArm, BooleanOperand};
 pub use self::creation::PanelShape;
-pub(crate) use self::creation::default_profile_create;
+pub(crate) use self::creation::{default_plinth_create, default_profile_create};
 pub use self::fill::{FILL_CLASSES, FillArm, FillSpread, PanelBuild};
 pub use self::insert::{InsertArm, InsertPreview, InsertRefusal, InsertSurface};
 pub use self::selection::{BandRule, BandView, SelectionBand};

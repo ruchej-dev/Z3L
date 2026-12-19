@@ -142,6 +142,8 @@ pub enum ToolAction {
     CreateProfile,
     /// Arms the sweep tool behind the `model.create.sweep` cell (F1).
     Sweep,
+    /// Creates one automatic plinth along every floor-standing product's facade lower edges (N43).
+    CreatePlinth,
     /// Closes the running drawing into a ring.
     CloseDrawing,
     /// Drops the running drawing; the document never changed.
@@ -1117,6 +1119,7 @@ mod tests {
                     "Panel by points: Three points",
                     "Panel from contour: click the outline, then close the ring",
                     "Panel: Rectangle",
+                    "Plinth",
                     "Product frame",
                     "Remove drilling",
                 ],
@@ -2182,10 +2185,10 @@ mod tests {
     }
 
     #[test]
-    fn the_panels_group_is_three_cells_and_nothing_else() {
-        // The owner's group (U123): the panel, the contour board and the by-points board. The post,
-        // shelf, wall and niche cells and the three `.shape` rows retire, and a workspace that pinned
-        // one of them loads as no pin.
+    fn the_panels_group_is_four_cells_and_nothing_else() {
+        // The owner's group (U123): the panel, the contour board, the by-points board and K3's
+        // plinth (N43). The post, shelf, wall and niche cells and the three `.shape` rows retire,
+        // and a workspace that pinned one of them loads as no pin.
         let group = spec::tabs()
             .iter()
             .flat_map(|tab| tab.groups)
@@ -2193,8 +2196,13 @@ mod tests {
             .expect("the panels group");
         assert_eq!(
             group.tools.iter().map(|tool| tool.id).collect::<Vec<_>>(),
-            ["furniture.panels.panel", "furniture.panels.contour", "furniture.panels.points"],
-            "three cells, in that order"
+            [
+                "furniture.panels.panel",
+                "furniture.panels.contour",
+                "furniture.panels.points",
+                "furniture.panels.plinth"
+            ],
+            "four cells, in that order"
         );
         for retired in [
             "furniture.panels.post",

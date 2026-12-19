@@ -3696,3 +3696,56 @@ fn naming_a_node_by_geometry_from_its_menu_entry_writes_one_undo_entry() {
     session.undo().expect("one undo");
     assert_eq!(session.project().panel(panel).map(model::Panel::name), Some("Part 9"));
 }
+
+#[test]
+fn the_plinth_cell_builds_a_panel_plinth_along_floor_standing_facades_in_one_undo_entry() {
+    use model::{ClassCode, Envelope, PanelNominalSize, PanelType, Placement, PropertyValue, SYSTEM_CLASS};
+
+    fn floor_cabinet(project: &mut Project, name: &str, x: f64, width: i64) -> model::Id {
+        let root = project.root().id();
+        let class: ClassCode = "10.01".parse().expect("a cabinet class");
+        let envelope = Envelope::new(millimetres(width), millimetres(500), millimetres(850)).expect("an envelope");
+        let placement = Placement::new(DVec3::new(x, 0.0, 0.0), DQuat::IDENTITY).expect("a placement");
+        let container = project.add_product(root, name, class, envelope, placement).expect("a floor cabinet");
+        let facade_class: ClassCode = "10.20".parse().expect("a facade class");
+        let rotation = geom::DMat3::from_cols(DVec3::X, DVec3::Z, DVec3::new(0.0, -1.0, 0.0));
+        let facade_place =
+            Placement::new(DVec3::ZERO, DQuat::from_mat3(&rotation)).expect("an upright facade placement");
+        let facade = project
+            .add_panel_of_kind(
+                container,
+                "Facade",
+                PanelNominalSize::new(millimetres(width), millimetres(720)).expect("a facade size"),
+                None,
+                millimetres(18),
+                facade_place,
+                PanelType::Shelf,
+            )
+            .expect("a facade panel");
+        project.set_property(facade, SYSTEM_CLASS, PropertyValue::class(facade_class)).expect("the facade class");
+        facade
+    }
+
+    let mut project = sample_project();
+    floor_cabinet(&mut project, "Cabinet A", 0.0, 400);
+    floor_cabinet(&mut project, "Cabinet B", 400.0, 400);
+    let mut session = Session::with_directory(project, sample_catalog());
+    let mut editor = Editor::new();
+    let before = session.project().revision();
+    let children = session.project().root().children().len();
+    editor
+        .apply_ribbon_actions(&mut session, vec![ToolAction::CreatePlinth], crate::Lang::En)
+        .expect("the plinth cell builds the automatic plinth");
+    assert_eq!(session.project().revision(), before.checked_next().expect("one revision"), "one undo entry");
+    assert_eq!(session.project().root().children().len(), children + 1, "the two runs joined into one node");
+    let created = editor.selection.primary().expect("the new plinth is selected");
+    let panel = session.project().panel(created).expect("a panel plinth");
+    assert_eq!(panel.nominal_size().length(), millimetres(800), "the two facade lower edges joined");
+    assert_eq!(panel.nominal_size().width(), millimetres(100), "K3's 100 mm panel plinth");
+    assert_eq!(session.project().class(created), Some("20.02".parse().expect("the plinth class")));
+    assert_eq!(panel.name(), "Plinth", "the first plinth takes the tool's word");
+    session.undo().expect("one undo removes it");
+    assert!(session.project().panel(created).is_none(), "the plinth is gone");
+    assert_eq!(session.project().root().children().len(), children, "the tree is back");
+    assert!(!session.can_undo(), "the build was one undo entry");
+}

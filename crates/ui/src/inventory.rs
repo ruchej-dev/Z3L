@@ -1031,6 +1031,20 @@ pub const ROWS: &[Row] = &[
         icon: None,
     },
     Row {
+        id: "object.plinth.create",
+        label: Message::CmdCreatePlinth,
+        places: &[Place::Ribbon, Place::Palette],
+        applies: Applies::Always,
+        icon: Some(crate::icons::scene::PLINTH),
+    },
+    Row {
+        id: "object.plinth.type.set",
+        label: Message::CmdSetPlinthType,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
         id: "object.sweep.create",
         label: Message::CmdCreateSweep,
         places: &[Place::Ribbon, Place::ToolCard, Place::Palette],
@@ -1549,12 +1563,12 @@ mod tests {
 
     #[test]
     fn the_palette_runs_exactly_the_commands_it_builds_parameters_for() {
-        // The eighteen ids `Palette::params_for` answers for — with parameters or with a sentence
+        // The nineteen ids `Palette::params_for` answers for — with parameters or with a sentence
         // naming the surface that owns the value (rename and the material slot). The table is the
         // record of that set, so a builder that grows or shrinks has to change the column with it
         // (U94).
         let answered = in_place(Place::Palette).count();
-        assert_eq!(answered, 18, "the palette row count moved");
+        assert_eq!(answered, 19, "the palette row count moved");
         for row in in_place(Place::Palette) {
             assert!(!row.has(Place::Api), "`{}` is not reachable from the palette", row.id);
         }
