@@ -2287,7 +2287,8 @@ fn cache_lookup(point: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
                 if (!(accumulated.w > 0.0)) {
                     continue;
                 }
-                let weight = trilinear * cosine * cosine;
+                let falloff = max(0.0, 1.0 - distance / radius);
+                let weight = trilinear * cosine * cosine * falloff * falloff;
                 sum = sum + (accumulated.xyz / accumulated.w) * weight;
                 total = total + weight;
             }
@@ -2432,12 +2433,16 @@ fn trace_path(
         // A cache-on run replaces a diffuse first bounce with the interpolated irradiance of its
         // world-space cache point when one matches; a miss, a glossy or specular pick and a
         // cache-off run all continue the raw path exactly as before (Y25).
-        if (allow_cache && bounce == 0u && scatter.diffuse && indirect_path && camera.cache_dims.w != 0u) {
+        if (allow_cache && bounce == 0u && scatter.diffuse && camera.cache_dims.w != 0u) {
             let cached = cache_lookup(position, shading);
             if (cached.w > 0.0) {
                 let term = throughput * scatter.weight * cached.xyz;
                 radiance = radiance + term;
-                indirect_sum = indirect_sum + term;
+                if (indirect_path) {
+                    indirect_sum = indirect_sum + term;
+                } else {
+                    direct_sum = direct_sum + term;
+                }
                 break;
             }
         }
@@ -2471,17 +2476,20 @@ fn trace_path(
     );
 }
 
-// Fills one cache cell: samples the cosine hemisphere about the cell's stored normal and traces one
-// path, adding its incoming radiance into the cell's sum. Each invocation owns one cell, so no
-// atomics are needed and sequential sample dispatches accumulate without contention (Y25).
-@compute @workgroup_size(64, 1, 1)
-fn fill(@builtin(global_invocation_id) id: vec3<u32>) {
+// The per-lane sums of one workgroup filling one cache cell (Y25).
+var<workgroup> fill_shared: array<vec4<f32>, 256>;
+
+// Fills one cache cell: one workgroup per cell, each of its 256 lanes traces a share of the
+// cosine-sampled paths and one fixed-order reduction writes the cell's sum and count. No atomics
+// and no contention, and a cell is filled in parallel instead of serially by one invocation.
+@compute @workgroup_size(256, 1, 1)
+fn fill(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
     if (camera.cache_dims.w == 0u) {
         return;
     }
     let dims = vec3<u32>(camera.cache_dims.x, camera.cache_dims.y, camera.cache_dims.z);
     let cells = dims.x * dims.y * dims.z;
-    let cell = id.x;
+    let cell = wg.x;
     if (cell >= cells) {
         return;
     }
@@ -2498,19 +2506,27 @@ fn fill(@builtin(global_invocation_id) id: vec3<u32>) {
     let sample_ceiling = clamp(camera.frame.w, 1.0e-6, MAX_SAMPLE_RADIANCE);
     let origin = position_entry.xyz + normal * SURFACE_BIAS;
     let count = max(camera.cache_base.z, 1u);
-    var sum = vec3<f32>(0.0);
-    for (var i = 0u; i < count; i = i + 1u) {
+    var local_sum = vec3<f32>(0.0);
+    for (var i = lane; i < count; i = i + 256u) {
         let sample = camera.cache_base.y + i;
         let local = sample_cosine(sample_pair(0u, sample, seed));
         let direction = to_world(frame, local);
         let ray = make_ray(origin, direction);
         let previous_pdf = local.z / PI;
         let path = trace_path(ray, seed, sample, max_bounces, sample_ceiling, 1u, previous_pdf, false);
-        sum = sum + path.radiance;
+        local_sum = local_sum + path.radiance;
     }
-    let accumulated = bitcast<vec4<f32>>(emitters[at]);
-    let next = vec4<f32>(accumulated.xyz + sum, accumulated.w + f32(count));
-    emitters[at] = bitcast<vec4<u32>>(next);
+    fill_shared[lane] = vec4<f32>(local_sum, 0.0);
+    workgroupBarrier();
+    if (lane == 0u) {
+        var sum = vec3<f32>(0.0);
+        for (var k = 0u; k < 256u; k = k + 1u) {
+            sum = sum + fill_shared[k].xyz;
+        }
+        let accumulated = bitcast<vec4<f32>>(emitters[at]);
+        let next = vec4<f32>(accumulated.xyz + sum, accumulated.w + f32(count));
+        emitters[at] = bitcast<vec4<u32>>(next);
+    }
 }
 
 @compute @workgroup_size(8, 8, 1)
