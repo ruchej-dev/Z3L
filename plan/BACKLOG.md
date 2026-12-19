@@ -89,6 +89,20 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **U210** emboss scale matches the 1300 × 2800 decor scans
+  Why: The board-sized emboss still normalises its wood figure to the board width and floors
+   micro/fibre cells to the map grid, so its grain is several times coarser than the EGGER 72
+   dpi decor scans (H3078_ST22, H1278…H1713) and the library records carry no emboss.
+  Shape: Keep the non-periodic board map; evaluate every pattern cell at the 240 mm reference
+   physical scale, tune ST22/ST9/ST10 wood presets to the scans' grain spacing and waviness,
+   render proofs with the actual decors, and write matching emboss records into the workshop
+   material library.
+  Done: Every wood preset's grain spacing and waviness matches the 1300 × 2800 mm scans; ST22,
+   ST9 and ST10 records for the six existing EGGER materials carry calibrated board-sized
+   emboss; preview and full-board proofs show the grain at texture scale; cargo xtask ci is
+   green.
+  `files: crates/materials/src/emboss.rs,crates/ui/src/material_window.rs,docs/design/emboss.md,CHANGELOG.md` — `b80874a`
+
 - `[x]` **U209** procedural emboss covers the whole board once
   Why: Owner request, 2026-12-19: the emboss should not repeat a small 240 mm/256 px tile
    across a panel but cover the board itself, for example 2800 x 1200 mm, so the grain appears
