@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=D9 state=doing base=8ddb913 updated=2026-12-19
+STATE: milestone=M7 phase=T task=- state=idle base=d192b8e updated=2026-12-19
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -55,8 +55,7 @@ contour ring segments — in one revision and one undo entry (`panel.edge_bandin
 
 ## Next
 
-D9 is next: A bent panel is a flat panel with a bend applied to its finished body, as K3's bent wall
-and wall-arc
+Nothing is scheduled: 14 open tasks wait in `## Next`.
 
 ## Index
 
