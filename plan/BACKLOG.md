@@ -47,41 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[~]` **F1** A section is swept along a 3D path with per-station scale and twist, as a parametric body
-  Why: Observation: the Create group lists `model.create.sweep` as a planned cell
-   (`crates/ui/src/toolbars/spec.rs`) and `plan/questions.md` notes the kernel has no sweep
-   feature beyond straight extrusion; the current toolkit can only extrude a flat contour along
-   local Z. The owner asked for realistic flame tongues and similar objects after the
-   2026-12-19 kitchen scene used 18 cones; D9 is a bend applied to a panel and N42 is a
-   furniture profile linear member along a straight or bent guide, so neither gives a reusable
-   geometry-body sweep with a varying section. A flame tongue is one closed section (teardrop)
-   swept along an S-shaped spine with taper and twist, and the same operation covers curved
-   trim, pipe runs and extruded profiles.
-  Shape: Add a `Feature::Sweep` to a constructive body in `crates/model/src/object.rs`: a
-   closed planar section contour with stable segment ids, an ordered 3D guide path (line and
-   arc segments in millimetres; straight or curved, open), per-station section scale and twist,
-   and a section orientation to the guide tangent — perpendicular by default, or one fixed
-   angle to the tangent applied to every station (an oblique sweep, refused at or past 90°
-   where the section degenerates) — and an optional end cap/start-end collapse, and a frame
-   rule that carries the section along the guide without flipping. Extend the kernel port and
-   truck adapter with the sweep (and the straight case as the same operation), build the mesh
-   in `crates/param`, carry revision/cache inputs in `crates/mesh`, add create and edit
-   commands (`object.sweep.create` and section/guide/scale/twist/orientation edit commands, one
-   undo entry each), query/export of the feature, and a tool plus parameter card behind the
-   planned `model.create.sweep` cell with live preview, Enter/Escape and the design-operation
-   rules. Record the section-frame, tangent-orientation and degenerate-section rules in an ADR
-   before the first edit. N44 furniture profiles (and N43's plinth) build on this same sweep
-   geometry rather than a second one.
-  Done: Tests sweep a closed section along a straight and a curved 3D guide and assert bounds,
-   volume and closed caps; changing a station scale tapers the body and changing twist turns
-   the section; sweeping with the default orientation stays perpendicular to the tangent while
-   a fixed tangent angle keeps the section oblique along the whole curve; zero-length or
-   self-crossing guides, non-closed or empty sections, a tangent angle at or past 90° and a
-   section that cannot be swept are named refusals; a sweep round-trips in the scene file, an
-   edit rebuilds only that mesh cache entry, undo/redo restores the prior sweep, and the
-   viewport and final tracer draw the same solid; a flame-like teardrop sweep is previewed in
-   the UI; cargo xtask ci is green.
-  `files: crates/model/src/object.rs,crates/kernel/src/lib.rs,crates/kernel-truck/src/lib.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/engine/src,crates/ui/src/draw.rs,crates/ui/src/toolbars/spec.rs`
 - `[ ]` **N44** A furniture profile is built on the shared sweep, chooses its section contour and fits its card
   Why: Owner decision, 2026-12-19: the N42 profile member is the K3 furniture profile
    (мебельный профиль) and belongs on one shared sweep rather than its own quarter-arc sweep.
@@ -405,6 +370,42 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/final/src/device_tests.rs,crates/final/src/denoise.rs,crates/final/src/lib.rs`
 
 ## Done
+
+- `[x]` **F1** A section is swept along a 3D path with per-station scale and twist, as a parametric body
+  Why: Observation: the Create group lists `model.create.sweep` as a planned cell
+   (`crates/ui/src/toolbars/spec.rs`) and `plan/questions.md` notes the kernel has no sweep
+   feature beyond straight extrusion; the current toolkit can only extrude a flat contour along
+   local Z. The owner asked for realistic flame tongues and similar objects after the
+   2026-12-19 kitchen scene used 18 cones; D9 is a bend applied to a panel and N42 is a
+   furniture profile linear member along a straight or bent guide, so neither gives a reusable
+   geometry-body sweep with a varying section. A flame tongue is one closed section (teardrop)
+   swept along an S-shaped spine with taper and twist, and the same operation covers curved
+   trim, pipe runs and extruded profiles.
+  Shape: Add a `Feature::Sweep` to a constructive body in `crates/model/src/object.rs`: a
+   closed planar section contour with stable segment ids, an ordered 3D guide path (line and
+   arc segments in millimetres; straight or curved, open), per-station section scale and twist,
+   and a section orientation to the guide tangent — perpendicular by default, or one fixed
+   angle to the tangent applied to every station (an oblique sweep, refused at or past 90°
+   where the section degenerates) — and an optional end cap/start-end collapse, and a frame
+   rule that carries the section along the guide without flipping. Extend the kernel port and
+   truck adapter with the sweep (and the straight case as the same operation), build the mesh
+   in `crates/param`, carry revision/cache inputs in `crates/mesh`, add create and edit
+   commands (`object.sweep.create` and section/guide/scale/twist/orientation edit commands, one
+   undo entry each), query/export of the feature, and a tool plus parameter card behind the
+   planned `model.create.sweep` cell with live preview, Enter/Escape and the design-operation
+   rules. Record the section-frame, tangent-orientation and degenerate-section rules in an ADR
+   before the first edit. N44 furniture profiles (and N43's plinth) build on this same sweep
+   geometry rather than a second one.
+  Done: Tests sweep a closed section along a straight and a curved 3D guide and assert bounds,
+   volume and closed caps; changing a station scale tapers the body and changing twist turns
+   the section; sweeping with the default orientation stays perpendicular to the tangent while
+   a fixed tangent angle keeps the section oblique along the whole curve; zero-length or
+   self-crossing guides, non-closed or empty sections, a tangent angle at or past 90° and a
+   section that cannot be swept are named refusals; a sweep round-trips in the scene file, an
+   edit rebuilds only that mesh cache entry, undo/redo restores the prior sweep, and the
+   viewport and final tracer draw the same solid; a flame-like teardrop sweep is previewed in
+   the UI; cargo xtask ci is green.
+  `files: crates/model/src/object.rs,crates/kernel/src/lib.rs,crates/kernel-truck/src/lib.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/engine/src,crates/ui/src/draw.rs,crates/ui/src/toolbars/spec.rs` — `d479f61`
 
 - `[x]` **Y32** Studio lighting: an HDRI environment, physical sky and IES photometry light the final render
   Why: Maxwell quality depends most on light: an image-based environment, a physical sun and
