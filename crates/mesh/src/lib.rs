@@ -32,7 +32,7 @@ use model::{
     Id, ItemId, Machining, Mesh, Object, Panel, PanelGeometry, PanelNominalSize, PanelOutline, PanelTrims, Path,
     Placement, Primitive, Revision, RingBanding, SegmentSource, derive_holes,
 };
-use param::{EdgeBandProfile, ParamError, build_constructive_mesh, build_panel_parts_with};
+use param::{BandSource, EdgeBandProfile, ParamError, build_constructive_mesh, build_panel_parts_with};
 use thiserror::Error;
 use units::Length;
 
@@ -473,6 +473,7 @@ pub struct NodeGeometry {
     band_bounds: Vec<Option<Aabb>>,
     band_edges: Vec<Arc<[u32]>>,
     band_all_edges: Vec<Arc<[u32]>>,
+    band_materials: Vec<Option<ItemId>>,
     polylines: Vec<Arc<[DVec3]>>,
 }
 
@@ -519,6 +520,14 @@ impl NodeGeometry {
     /// Every triangle edge of each evaluated band, in the same order as [`NodeGeometry::bands`].
     pub fn band_all_edges(&self) -> &[Arc<[u32]>] {
         &self.band_all_edges
+    }
+
+    /// The catalogue record each evaluated band names, in the same order as [`NodeGeometry::bands`].
+    ///
+    /// A band's render appearance is the record's own, not the board's, so the frame needs this id
+    /// beside the mesh. `None` is a band whose record vanished while the cache held its mesh.
+    pub fn band_materials(&self) -> &[Option<ItemId>] {
+        &self.band_materials
     }
 
     /// The line chains of a drawing object, when the node has no solid.
@@ -928,6 +937,7 @@ impl EvaluationCache {
         let mut band_bounds = Vec::with_capacity(parts.bands().len());
         let mut band_edges = Vec::with_capacity(parts.bands().len());
         let mut band_all_edges = Vec::with_capacity(parts.bands().len());
+        let mut band_materials = Vec::with_capacity(parts.bands().len());
         for part in parts.bands() {
             let mesh = tessellate_panel(&*kernel, part.body(), options)?;
             band_edges.push(Arc::from(mesh_edges(&mesh)));
@@ -937,6 +947,14 @@ impl EvaluationCache {
             } else {
                 band_bounds.push(None);
             }
+            let material = match part.source() {
+                BandSource::Edge(edge) => {
+                    panel.edge_banding().iter().find(|band| band.edge() == edge).map(EdgeBanding::material)
+                }
+                BandSource::Corner(corner) => panel.corner_banding_at(corner).map(|band| band.material()),
+                BandSource::Ring(segment) => panel.ring_banding_at(segment).map(|band| band.material()),
+            };
+            band_materials.push(material);
             bands.push(Arc::new(mesh));
         }
         kernel.clear();
@@ -949,6 +967,7 @@ impl EvaluationCache {
             band_bounds,
             band_edges,
             band_all_edges,
+            band_materials,
             polylines: Vec::new(),
         };
         self.store(
