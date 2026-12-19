@@ -48,24 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **X166** An edge band draws with its own catalogue record's render appearance, not the panel body's
-  Why: Observation: measured in `app/src/scene_build.rs::collect_panel_in` during the
-   2026-12-19 kitchen session: each band drawable takes `band_color =
-   paint.map_or(EDGE_BAND_COLOR, |paint| paint.color)` and the panel body's surface, decor,
-   normal, mask and emboss, so the banding item's own `ItemId` and any render appearance it
-   names are ignored; `crates/catalog/src/view.rs` already answers `Catalogue::material(id)`
-   for a banding record (O16), and the band would draw in the body colour on Pale Oak facades.
-   Expectation: every band strip draws with the render appearance of the catalogue record it
-   names, with `EDGE_BAND_COLOR` only when the record names none or is missing.
-  Shape: Resolve each band record's `ItemId` through the catalogue and the workshop render
-   library in `scene_build`, and give every band drawable its own colour, surface, decor
-   mapping, normal, mask and emboss; keep the panel body and the band's own geometry unchanged,
-   and keep a readable fallback for a missing record or library number.
-  Done: A test builds a panel with two bands naming two catalogue records with different render
-   colours and asserts the frame holds two band drawables carrying those colours and materials;
-   a band record with no render material keeps the fallback; the panel body material is
-   unchanged; cargo xtask ci is green.
-  `files: app/src/scene_build.rs,crates/catalog/src/view.rs,crates/engine/src/resolve.rs,crates/model/src/panel/banding.rs`
 - `[ ]` **X167** The roughness-noise scale refusal names the unit the request speaks, not millimetres
   Why: Observation: creating render materials during the 2026-12-19 kitchen session passed
    roughness-noise `scale` as a `Length` in micrometres (400 means 0.4 mm) and received
@@ -353,8 +335,86 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    conventions, file anchors and diagnosis steps it teaches; no skill depends on a disabled pi
    MCP configuration; a new interface skill is listed in `AGENTS.md` §1.3 as the gate requires.
   `files: .pi/skills,crates/mcp/src/skills.rs,AGENTS.md`
+- `[ ]` **F1** A section is swept along a 3D path with per-station scale and twist, as a parametric body
+  Why: Observation: the Create group lists `model.create.sweep` as a planned cell
+   (`crates/ui/src/toolbars/spec.rs`) and `plan/questions.md` notes the kernel has no sweep
+   feature beyond straight extrusion; the current toolkit can only extrude a flat contour along
+   local Z. The owner asked for realistic flame tongues and similar objects after the
+   2026-12-19 kitchen scene used 18 cones; D9 is a bend applied to a panel and N42 is a
+   furniture profile linear member along a straight or bent guide, so neither gives a reusable
+   geometry-body sweep with a varying section. A flame tongue is one closed section (teardrop)
+   swept along an S-shaped spine with taper and twist, and the same operation covers curved
+   trim, pipe runs and extruded profiles.
+  Shape: Add a `Feature::Sweep` to a constructive body in `crates/model/src/object.rs`: a
+   closed planar section contour with stable segment ids, an ordered 3D guide path (line and
+   arc segments in millimetres; straight or curved, open), per-station section scale and twist
+   (and an optional end cap/start-end collapse), and a frame rule that carries the section
+   along the guide without flipping. Extend the kernel port and truck adapter with the sweep
+   (and the straight case as the same operation), build the mesh in `crates/param`, carry
+   revision/cache inputs in `crates/mesh`, add create and edit commands (`object.sweep.create`
+   and section/guide/scale/twist edit commands, one undo entry each), query/export of the
+   feature, and a tool plus parameter card behind the planned `model.create.sweep` cell with
+   live preview, Enter/Escape and the design-operation rules. Record the section-frame and
+   degenerate-section rules in an ADR before the first edit. N42 can then build its profile
+   linear member on the same kernel sweep rather than a second one.
+  Done: Tests sweep a closed section along a straight and a curved 3D guide and assert bounds,
+   volume and closed caps; changing a station scale tapers the body and changing twist turns
+   the section; zero-length or self-crossing guides, non-closed or empty sections and a section
+   that cannot be swept are named refusals; a sweep round-trips in the scene file, an edit
+   rebuilds only that mesh cache entry, undo/redo restores the prior sweep, and the viewport
+   and final tracer draw the same solid; a flame-like teardrop sweep is previewed in the UI;
+   cargo xtask ci is green.
+  `files: crates/model/src/object.rs,crates/kernel/src/lib.rs,crates/kernel-truck/src/lib.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/engine/src,crates/ui/src/draw.rs,crates/ui/src/toolbars/spec.rs`
+- `[ ]` **F2** A solid is lofted through two or more ordered closed planar sections, with caps and editable section data
+  Why: Observation: `model.create.loft` is a planned cell in the Create group and U102 kept the
+   selection order in the session explicitly so "a loft through several sections needs to know
+   which profile came first", but no `Feature::Loft` exists and the body only extrudes one flat
+   contour along Z. The owner asked for a realistic flame/plume tool after the kitchen flame
+   was built from cones; a loft through teardrop sections along a curved spine gives a shaped
+   tongue that a sweep with one section cannot express alone, and the same tool builds tapered
+   legs, handles, bottles and transition pieces. D9 and N42 cover bent panels and furniture
+   profile members, not a geometry-body loft through arbitrary ordered sections.
+  Shape: Add `Feature::Loft` to a constructive body in `crates/model/src/object.rs`: two or
+   more closed planar section contours (captured from selected contour/path objects in the
+   session selection order, frozen into the feature like a boolean tool), each with its
+   placement/frame, winding and stable segment ids, an optional cap flag at each end and an
+   optional guide/spine; define the correspondence between consecutive rings and the refusal
+   rules (fewer than two sections, self-crossing rings, incompatible winding or an empty
+   result) in an ADR before the first edit. Extend the kernel port and truck adapter with loft,
+   build the mesh in `crates/param`, include sections in the mesh cache revision inputs, add
+   `object.loft.create` and section add/remove/reorder/edit commands (one undo entry each),
+   expose the feature in query and the scene file, and wire the planned `model.create.loft`
+   cell to a tool/card that shows the section order, caps and a live preview with Enter/Escape.
+   Reuse the sweep frame and ring sampling where they meet.
+  Done: Tests loft through two and three ordered teardrop/circle sections along a curved spine
+   and assert a closed solid, bounds, volume and caps; reversing the section order changes the
+   solid and a single-section loft is refused by name; an incompatible winding, self-crossing
+   section or empty loft is a named refusal; section reorder/edit is one undo entry, an edit
+   rebuilds only that mesh cache entry, the structure round-trips in the scene file, and
+   viewport and final tracer draw the same solid; the UI card shows the ordered sections and a
+   live preview; cargo xtask ci is green.
+  `files: crates/model/src/object.rs,crates/geom/src,crates/kernel/src/lib.rs,crates/kernel-truck/src/lib.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/engine/src,crates/ui/src/draw.rs,crates/ui/src/toolbars/spec.rs`
 
 ## Done
+
+- `[x]` **X166** An edge band draws with its own catalogue record's render appearance, not the panel body's
+  Why: Observation: measured in `app/src/scene_build.rs::collect_panel_in` during the
+   2026-12-19 kitchen session: each band drawable takes `band_color =
+   paint.map_or(EDGE_BAND_COLOR, |paint| paint.color)` and the panel body's surface, decor,
+   normal, mask and emboss, so the banding item's own `ItemId` and any render appearance it
+   names are ignored; `crates/catalog/src/view.rs` already answers `Catalogue::material(id)`
+   for a banding record (O16), and the band would draw in the body colour on Pale Oak facades.
+   Expectation: every band strip draws with the render appearance of the catalogue record it
+   names, with `EDGE_BAND_COLOR` only when the record names none or is missing.
+  Shape: Resolve each band record's `ItemId` through the catalogue and the workshop render
+   library in `scene_build`, and give every band drawable its own colour, surface, decor
+   mapping, normal, mask and emboss; keep the panel body and the band's own geometry unchanged,
+   and keep a readable fallback for a missing record or library number.
+  Done: A test builds a panel with two bands naming two catalogue records with different render
+   colours and asserts the frame holds two band drawables carrying those colours and materials;
+   a band record with no render material keeps the fallback; the panel body material is
+   unchanged; cargo xtask ci is green.
+  `files: app/src/scene_build.rs,crates/catalog/src/view.rs,crates/engine/src/resolve.rs,crates/model/src/panel/banding.rs` — `a7168d7`
 
 - `[x]` **X165** A viewport picture and the final render of the same scene agree on exposure and light
   Why: Observation: owner report, 2026-12-19 on kitchen-photo: `render_preview`

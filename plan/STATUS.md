@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=X166 state=idle base=3003597 updated=2026-12-19
+STATE: milestone=M7 phase=T task=X167 state=idle base=a7168d7 updated=2026-12-19
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -56,7 +56,7 @@ names the same share on the command line (Y23).
 
 ## Next
 
-X166 is next: an edge band draws with its own catalogue record
+X167 is next: the roughness-noise scale refusal names its unit
 
 ## Index
 
