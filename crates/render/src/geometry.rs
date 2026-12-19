@@ -88,19 +88,32 @@ pub(crate) struct MeshVertex {
     pub(crate) color: [f32; 4],
 }
 
-/// One triangle vertex: a [`MeshVertex`] and the texture coordinate its decor is read at.
+/// One triangle vertex: a [`MeshVertex`], the texture coordinate its decor is read at and the
+/// emission its surface carries.
 ///
-/// The coordinate is the fourth attribute and only the face pipelines read it, so the lines, the
-/// grid and the plate keep the smaller vertex they had: an edge list is the biggest buffer a dense
-/// frame holds, and eight bytes a vertex spent on a coordinate no line samples would be a third of
-/// the wireframe's memory for nothing.
+/// The coordinate and emission are the last two attributes and only the face pipelines read them,
+/// so the lines, the grid and the plate keep the smaller vertex they had: an edge list is the
+/// biggest buffer a dense frame holds, and bytes a vertex spends on fields no line samples would be
+/// a third of the wireframe's memory for nothing.
+///
+/// `emission` is `rgb` = linear emission colour and `a` = the surface's emission strength. The
+/// final tracer reads the same surface from the frame; the viewport needs it in the vertex because
+/// a Light material is black in albedo and would otherwise draw as an invisible cone.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub(crate) struct FaceVertex {
     pub(crate) position: [f32; 3],
     pub(crate) normal: [f32; 3],
     pub(crate) color: [f32; 4],
+    pub(crate) emission: [f32; 4],
     pub(crate) uv: [f32; 2],
+}
+
+/// Clamps an emission colour and strength to the finite range the viewport shader may multiply.
+fn sanitize_emission(emission: [f32; 4]) -> [f32; 4] {
+    let channel = |value: f32| if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 };
+    let strength = if emission[3].is_finite() { emission[3].clamp(0.0, 1_000.0) } else { 0.0 };
+    [channel(emission[0]), channel(emission[1]), channel(emission[2]), strength]
 }
 
 /// The world-space centre of a built face list, which is what orders translucent drawables.
@@ -411,6 +424,7 @@ pub(crate) fn world_vertices(
     mesh: &MeshData,
     transform: DMat4,
     color: [f32; 4],
+    emission: [f32; 4],
     faced: Option<Faced<'_>>,
 ) -> Result<(Vec<FaceVertex>, Vec<u32>), RenderError> {
     if mesh.positions.is_empty() || mesh.indices.is_empty() || !mesh.indices.len().is_multiple_of(3) {
@@ -431,9 +445,10 @@ pub(crate) fn world_vertices(
         return Err(RenderError::InvalidMesh { index });
     }
     let color = sanitize_color(color);
+    let emission = sanitize_emission(emission);
 
     if mesh.normals.is_empty() {
-        return flat_vertices(index, mesh, transform, color, faced);
+        return flat_vertices(index, mesh, transform, color, emission, faced);
     }
 
     let mut vertices = Vec::with_capacity(mesh.positions.len());
@@ -449,6 +464,7 @@ pub(crate) fn world_vertices(
             position: to_array(position),
             normal: to_array(normal),
             color,
+            emission,
             uv: face_uv(faced, local, local_normal),
         });
     }
@@ -460,6 +476,7 @@ fn flat_vertices(
     mesh: &MeshData,
     transform: DMat4,
     color: [f32; 4],
+    emission: [f32; 4],
     faced: Option<Faced<'_>>,
 ) -> Result<(Vec<FaceVertex>, Vec<u32>), RenderError> {
     let triangle_count = mesh.indices.len() / 3;
@@ -491,6 +508,7 @@ fn flat_vertices(
                 position: to_array(position),
                 normal: to_array(normal),
                 color,
+                emission,
                 uv: face_uv(faced, local, local_normal),
             });
         }

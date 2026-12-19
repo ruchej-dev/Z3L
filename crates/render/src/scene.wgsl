@@ -69,7 +69,8 @@ struct FaceVertexIn {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) color: vec4<f32>,
-    @location(3) uv: vec2<f32>,
+    @location(3) emission: vec4<f32>,
+    @location(4) uv: vec2<f32>,
 };
 
 struct MeshOut {
@@ -77,7 +78,8 @@ struct MeshOut {
     @location(0) normal: vec3<f32>,
     @location(1) world_position: vec3<f32>,
     @location(2) color: vec4<f32>,
-    @location(3) uv: vec2<f32>,
+    @location(3) emission: vec4<f32>,
+    @location(4) uv: vec2<f32>,
 };
 
 @vertex
@@ -87,6 +89,7 @@ fn vs_mesh(vertex: FaceVertexIn) -> MeshOut {
     out.normal = vertex.normal;
     out.world_position = vertex.position;
     out.color = vertex.color;
+    out.emission = vertex.emission;
     out.uv = vertex.uv;
     return out;
 }
@@ -174,7 +177,8 @@ struct MeshIn {
     @location(0) normal: vec3<f32>,
     @location(1) world_position: vec3<f32>,
     @location(2) color: vec4<f32>,
-    @location(3) uv: vec2<f32>,
+    @location(3) emission: vec4<f32>,
+    @location(4) uv: vec2<f32>,
     @builtin(front_facing) front_facing: bool,
 };
 
@@ -222,11 +226,23 @@ fn board_of(
     front_facing: bool,
     world_position: vec3<f32>,
     color: vec4<f32>,
+    emission: vec4<f32>,
     uv: vec2<f32>,
 ) -> vec3<f32> {
-    let rgb = gamma_encode(shade_surface(normal, front_facing, world_position, color));
+    let rgb = gamma_encode(shade_surface(normal, front_facing, world_position, color, emission));
     let guide = decor_tiling(uv) * camera.decor_grid.x * decor_layer.x;
     return mix(rgb, camera.decor_grid_ink.rgb, guide * camera.decor_grid_ink.a);
+}
+
+// The emission a surface shows in the viewport: linear `rgb` scaled by strength `a`, compressed to
+// the display's unit range while keeping its hue. The final tracer adds emission as radiance and
+// tone-maps the image; the viewport has no tone map, so a strength above one would clip to white
+// and a blue flame would lose the colour that tells a person it is a flame. A strength of zero is
+// black, as it is in the tracer.
+fn emission_of(emission: vec4<f32>) -> vec3<f32> {
+    let radiance = max(emission.rgb, vec3<f32>(0.0)) * max(emission.a, 0.0);
+    let peak = max(max(radiance.r, radiance.g), max(radiance.b, 1.0e-6));
+    return radiance * min(1.0, 1.0 / peak);
 }
 
 // Linear colour of one shaded surface, before the gamma encode the target and egui expect.
@@ -235,6 +251,7 @@ fn shade_surface(
     front_facing: bool,
     world_position: vec3<f32>,
     color: vec4<f32>,
+    emission: vec4<f32>,
 ) -> vec3<f32> {
     // Panels are open on both faces, so flip the normal for back-facing triangles instead of
     // culling them or lighting the inside of a cutout black.
@@ -253,7 +270,7 @@ fn shade_surface(
     }
     let key = camera.light_color.rgb * (diffuse * occlusion) + vec3<f32>(camera.light_color.a);
     let points = point_lighting(normal, world_position, view_direction);
-    return color.rgb * (key + points) + vec3<f32>(specular * occlusion);
+    return color.rgb * (key + points) + vec3<f32>(specular * occlusion) + emission_of(emission);
 }
 
 // The offscreen target is Rgba8Unorm, which is what egui registers as a native texture.
@@ -265,7 +282,7 @@ fn gamma_encode(rgb: vec3<f32>) -> vec3<f32> {
 @fragment
 fn fs_mesh(fragment: MeshIn) -> @location(0) vec4<f32> {
     let color = vec4<f32>(albedo_of(fragment.color, fragment.uv), fragment.color.a);
-    let rgb = board_of(fragment.normal, fragment.front_facing, fragment.world_position, color, fragment.uv);
+    let rgb = board_of(fragment.normal, fragment.front_facing, fragment.world_position, color, fragment.emission, fragment.uv);
     return vec4<f32>(rgb, fragment.color.a);
 }
 
@@ -276,7 +293,7 @@ const GHOST_ALPHA: f32 = 0.22;
 @fragment
 fn fs_mesh_translucent(fragment: MeshIn) -> @location(0) vec4<f32> {
     let color = vec4<f32>(albedo_of(fragment.color, fragment.uv), fragment.color.a);
-    let rgb = board_of(fragment.normal, fragment.front_facing, fragment.world_position, color, fragment.uv);
+    let rgb = board_of(fragment.normal, fragment.front_facing, fragment.world_position, color, fragment.emission, fragment.uv);
     return vec4<f32>(rgb, min(fragment.color.a, GHOST_ALPHA));
 }
 

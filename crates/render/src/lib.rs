@@ -841,8 +841,15 @@ impl ViewportRenderer {
                     .slot(decor.id(), || Ok(DecorGroup::of(device, queue, &decor_layout, &decor_sampler, decor)))?,
                 None => Arc::clone(&white),
             };
+            let emission = [
+                drawable.surface.emission[0],
+                drawable.surface.emission[1],
+                drawable.surface.emission[2],
+                drawable.surface.emission_strength,
+            ];
             let faces = self.faces.slot(
-                FaceKey::new(&drawable.mesh, drawable.world_transform, drawable.color, drawable.faced()),
+                FaceKey::new(&drawable.mesh, drawable.world_transform, drawable.color, drawable.faced())
+                    .with_emission(emission),
                 || {
                     build_mesh(
                         device,
@@ -850,6 +857,7 @@ impl ViewportRenderer {
                         &drawable.mesh,
                         drawable.world_transform,
                         drawable.color,
+                        emission,
                         drawable.faced(),
                     )
                 },
@@ -1313,9 +1321,10 @@ fn build_mesh(
     mesh: &MeshData,
     transform: DMat4,
     color: [f32; 4],
+    emission: [f32; 4],
     faced: Option<Faced<'_>>,
 ) -> Result<GpuMesh, RenderError> {
-    let (vertices, indices) = world_vertices(index, mesh, transform, color, faced)?;
+    let (vertices, indices) = world_vertices(index, mesh, transform, color, emission, faced)?;
     let index_count = u32::try_from(indices.len()).map_err(|_| RenderError::MeshTooLarge { index })?;
     let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("Z3L drawable vertices"),
@@ -1398,6 +1407,16 @@ mod tests {
             .expect("the exposure is a number");
         assert!((value - scene::LIGHT_EXPOSURE).abs() < f32::EPSILON, "{value} is not `scene::LIGHT_EXPOSURE`");
         assert!(source.contains("metres_squared"), "a lamp's falloff is in the unit watts are defined in");
+    }
+
+    #[test]
+    fn the_viewport_shader_adds_emission_to_the_shaded_colour() {
+        let source = include_str!("scene.wgsl");
+        assert!(source.contains("fn emission_of"), "the viewport maps emission into the display range");
+        assert!(
+            source.contains("color.rgb * (key + points) + vec3<f32>(specular * occlusion) + emission_of(emission)"),
+            "the shaded face adds its surface emission"
+        );
     }
 
     fn triangle() -> MeshData {
@@ -1527,7 +1546,8 @@ mod tests {
     fn vertices_are_transformed_into_world_space() {
         let mesh = triangle();
         let transform = DMat4::from_translation(DVec3::new(100.0, 20.0, 5.0));
-        let (vertices, indices) = world_vertices(0, &mesh, transform, [1.0, 0.5, 0.25, 1.0], None).expect("valid mesh");
+        let (vertices, indices) =
+            world_vertices(0, &mesh, transform, [1.0, 0.5, 0.25, 1.0], [0.0; 4], None).expect("valid mesh");
 
         assert_eq!(indices, vec![0, 1, 2]);
         assert_eq!(vertices.len(), 3);
@@ -1538,13 +1558,26 @@ mod tests {
     }
 
     #[test]
+    fn emission_reaches_the_face_vertices_and_hostile_values_are_clamped() {
+        let mesh = triangle();
+        let emission = [0.05, 0.22, 1.0, 5.0];
+        let (vertices, _) =
+            world_vertices(0, &mesh, DMat4::IDENTITY, [0.0, 0.0, 0.0, 1.0], emission, None).expect("valid mesh");
+        assert_eq!(vertices[0].emission, emission, "a Light material's colour reaches the viewport vertex");
+        let hostile = [f32::NAN, -1.0, 2.0, f32::INFINITY];
+        let (vertices, _) = world_vertices(0, &mesh, DMat4::IDENTITY, [0.0; 4], hostile, None).expect("valid mesh");
+        assert_eq!(vertices[0].emission, [0.0, 0.0, 1.0, 0.0], "a non-finite emission cannot poison the shader");
+    }
+
+    #[test]
     fn meshes_without_normals_are_expanded_for_flat_shading() {
         let mesh = MeshData {
             positions: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]],
             normals: Vec::new(),
             indices: vec![0, 1, 2],
         };
-        let (vertices, indices) = world_vertices(0, &mesh, DMat4::IDENTITY, [1.0; 4], None).expect("valid mesh");
+        let (vertices, indices) =
+            world_vertices(0, &mesh, DMat4::IDENTITY, [1.0; 4], [0.0; 4], None).expect("valid mesh");
         assert_eq!(vertices.len(), 3);
         assert_eq!(indices, vec![0, 1, 2]);
         assert!((vertices[0].normal[2] - 1.0).abs() < 1.0e-6);
@@ -1744,20 +1777,20 @@ mod tests {
         let mut mesh = triangle();
         mesh.indices[2] = 3;
         assert_eq!(
-            world_vertices(4, &mesh, DMat4::IDENTITY, [1.0; 4], None),
+            world_vertices(4, &mesh, DMat4::IDENTITY, [1.0; 4], [0.0; 4], None),
             Err(RenderError::InvalidMesh { index: 4 })
         );
 
         let mut mesh = triangle();
         mesh.normals.pop();
         assert_eq!(
-            world_vertices(0, &mesh, DMat4::IDENTITY, [1.0; 4], None),
+            world_vertices(0, &mesh, DMat4::IDENTITY, [1.0; 4], [0.0; 4], None),
             Err(RenderError::InvalidMesh { index: 0 })
         );
 
         let empty = MeshData::default();
         assert_eq!(
-            world_vertices(0, &empty, DMat4::IDENTITY, [1.0; 4], None),
+            world_vertices(0, &empty, DMat4::IDENTITY, [1.0; 4], [0.0; 4], None),
             Err(RenderError::EmptyMesh { index: 0 })
         );
     }
@@ -2145,7 +2178,7 @@ mod tests {
     #[test]
     fn a_drawable_centre_is_the_world_space_centre_of_its_bounds() {
         let transform = DMat4::from_translation(DVec3::new(100.0, 20.0, 5.0));
-        let (vertices, _) = world_vertices(0, &triangle(), transform, [1.0; 4], None).expect("a valid mesh");
+        let (vertices, _) = world_vertices(0, &triangle(), transform, [1.0; 4], [0.0; 4], None).expect("a valid mesh");
         let centre = faces_centre(&vertices);
         assert!((centre - DVec3::new(105.0, 25.0, 5.0)).length() < 1.0e-9);
         assert_eq!(faces_centre(&[]), DVec3::ZERO, "a drawable with no vertex sorts at the origin");
