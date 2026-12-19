@@ -47,7 +47,7 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **F1** A section is swept along a 3D path with per-station scale and twist, as a parametric body
+- `[~]` **F1** A section is swept along a 3D path with per-station scale and twist, as a parametric body
   Why: Observation: the Create group lists `model.create.sweep` as a planned cell
    (`crates/ui/src/toolbars/spec.rs`) and `plan/questions.md` notes the kernel has no sweep
    feature beyond straight extrusion; the current toolkit can only extrude a flat contour along
@@ -342,41 +342,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    conventions, file anchors and diagnosis steps it teaches; no skill depends on a disabled pi
    MCP configuration; a new interface skill is listed in `AGENTS.md` §1.3 as the gate requires.
   `files: .pi/skills,crates/mcp/src/skills.rs,AGENTS.md`
-- `[ ]` **Y31** A photographic camera controls depth of field, focus and the lens of a final render
-  Why: The owner wants Maxwell quality: in Maxwell the camera is a physical lens with aperture,
-   focal length and focus distance, not only an exposure stop. Our final render has exposure
-   stops and post lens effects (glare, vignette, fringing) but no depth of field, so a
-   furniture still cannot focus on a detail and soften the background.
-  Shape: Add physical lens fields to the render request and to the camera card and Render
-   place: aperture f-stop, focal length in millimetres derived from the sensor and FOV, and
-   focus distance in millimetres. Trace through a thin-lens aperture disc jittered per sample;
-   keep the pinhole model when the aperture is off so existing renders stay byte-identical;
-   validate and refuse hostile numbers by name; record an ADR for the camera model and frame
-   format change.
-  Done: Tests trace a scene with a near and a far marker: aperture off stays byte-identical,
-   aperture on blurs the near marker past the circle-of-confusion bound while the marker at the
-   focus distance stays sharp; changing the focus distance moves the sharp plane; a hostile
-   f-stop or focus distance is a named refusal; the Render place sends the same values as the
-   CLI; cargo xtask ci is green.
-  `files: crates/final/src/job.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/view.rs,crates/model/src/camera.rs,crates/scene/src/lib.rs,crates/ui/src/render_page.rs,app/src/render_place.rs`
-- `[ ]` **Y32** Studio lighting: an HDRI environment, physical sky and IES photometry light the final render
-  Why: Maxwell quality depends most on light: an image-based environment, a physical sun and
-   sky, and IES photometry for practical luminaires. Our frame carries point, rectangle and key
-   lights plus a uniform environment and masked emissive faces, so interior daylight and real
-   lamps cannot be matched.
-  Shape: Extend the frame lighting with an equirectangular HDR environment map (rotatable, with
-   importance sampling of bright texels), a physical sky and sun model (direction, turbidity,
-   radiance), and an IES photometric profile on a point or rectangular light. Keep the current
-   uniform environment and the existing lights byte-identical when the new fields are absent;
-   validate and refuse hostile sizes, profiles or sky numbers by name; add controls in the
-   Render place and the CLI; record an ADR for the light model and sampling.
-  Done: Tests light a fixture with an HDR environment and with the physical sky and compare
-   against a uniform-environment baseline, assert bright texels are sampled with bounded
-   variance and that a missing field keeps the old picture byte-identical; an IES profile with
-   a known distribution matches its analytic intensity; a hostile map size or malformed profile
-   is a named refusal; the CLI and the Render place carry the same fields; cargo xtask ci is
-   green.
-  `files: crates/final/src/light.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/scene/src/lib.rs,crates/model/src/light.rs,crates/ui/src/render_page.rs,app/src/cli/render.rs`
 - `[ ]` **Y33** The photon map becomes production quality and path guiding cleans hard indirect light
   Why: Y26 proved a photon map prototype for diffuse indirect light and glass caustics behind a
    switch, and the owner wants Maxwell-quality convergence without hiding noise behind the
@@ -440,6 +405,43 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/final/src/device_tests.rs,crates/final/src/denoise.rs,crates/final/src/lib.rs`
 
 ## Done
+
+- `[x]` **Y32** Studio lighting: an HDRI environment, physical sky and IES photometry light the final render
+  Why: Maxwell quality depends most on light: an image-based environment, a physical sun and
+   sky, and IES photometry for practical luminaires. Our frame carries point, rectangle and key
+   lights plus a uniform environment and masked emissive faces, so interior daylight and real
+   lamps cannot be matched.
+  Shape: Extend the frame lighting with an equirectangular HDR environment map (rotatable, with
+   importance sampling of bright texels), a physical sky and sun model (direction, turbidity,
+   radiance), and an IES photometric profile on a point or rectangular light. Keep the current
+   uniform environment and the existing lights byte-identical when the new fields are absent;
+   validate and refuse hostile sizes, profiles or sky numbers by name; add controls in the
+   Render place and the CLI; record an ADR for the light model and sampling.
+  Done: Tests light a fixture with an HDR environment and with the physical sky and compare
+   against a uniform-environment baseline, assert bright texels are sampled with bounded
+   variance and that a missing field keeps the old picture byte-identical; an IES profile with
+   a known distribution matches its analytic intensity; a hostile map size or malformed profile
+   is a named refusal; the CLI and the Render place carry the same fields; cargo xtask ci is
+   green.
+  `files: crates/final/src/light.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/scene/src/lib.rs,crates/model/src/light.rs,crates/ui/src/render_page.rs,app/src/cli/render.rs` — `65a0feb`
+
+- `[x]` **Y31** A photographic camera controls depth of field, focus and the lens of a final render
+  Why: The owner wants Maxwell quality: in Maxwell the camera is a physical lens with aperture,
+   focal length and focus distance, not only an exposure stop. Our final render has exposure
+   stops and post lens effects (glare, vignette, fringing) but no depth of field, so a
+   furniture still cannot focus on a detail and soften the background.
+  Shape: Add physical lens fields to the render request and to the camera card and Render
+   place: aperture f-stop, focal length in millimetres derived from the sensor and FOV, and
+   focus distance in millimetres. Trace through a thin-lens aperture disc jittered per sample;
+   keep the pinhole model when the aperture is off so existing renders stay byte-identical;
+   validate and refuse hostile numbers by name; record an ADR for the camera model and frame
+   format change.
+  Done: Tests trace a scene with a near and a far marker: aperture off stays byte-identical,
+   aperture on blurs the near marker past the circle-of-confusion bound while the marker at the
+   focus distance stays sharp; changing the focus distance moves the sharp plane; a hostile
+   f-stop or focus distance is a named refusal; the Render place sends the same values as the
+   CLI; cargo xtask ci is green.
+  `files: crates/final/src/job.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/view.rs,crates/model/src/camera.rs,crates/scene/src/lib.rs,crates/ui/src/render_page.rs,app/src/render_place.rs` — `946e7b4`
 
 - `[x]` **X170** A profile card fits both languages and chooses its section contour
   Why: Observation: the N42 profile card was audited only on English offscreen shots, so the

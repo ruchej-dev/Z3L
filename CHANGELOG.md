@@ -22,6 +22,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- The final render can be lit by an HDRI environment or a physical sun and sky, and a point or rectangular lamp can carry an IES photometric profile: the Render place gains an Environment card and the Light card a Photometry section, both editing the scene in one undo entry, while the CLI carries the scene's environment and a missing field leaves the old picture byte-identical (Y32, ADR 0352). A scene file written before schema 56 no longer opens directly.
+
+- A camera's lens reads in photographic numbers: the camera card edits focal length in millimetres, f-stop, sensor height and focus distance, converts them to the stored aperture and field of view, and disables the f-stop in orthographic view with a sentence (Y31, ADR 0350).
+
 - The Model tab gains a Profile cell in its Create group and the command palette gains the same entry: one press creates a profile member with a 40 × 20 mm section and a 600 mm straight guide in one undo entry, ready to edit on its card (X169). A new kind of object now always ships with its creation control, not only a command (AGENTS.md §1.3).
 
 - A profile is a body of its own, as in K3-Mebel: a closed section contour is swept along a straight or quarter-arc bent guide with section placement (mirror X/Y, turn, offset) and trimmed or angle-cut ends, the object card gains a Profile section with the guide, section and end groups, and `object.profile.create`/`guide.set`/`section.set`/`ends.set` undo in one step (N42, ADR 0349). A scene file written before schema 54 no longer opens directly.
