@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- One command bands a matched panel set's edges, chamfered corners and contour ring segments from one catalogue record in one revision and one undo entry (`panel.edge_banding.set_many`), and a catalogue record's length starts at 0.4 mm so a 0.5 mm edge band can be stored (N41).
+
 - A rectangular light behind a wall opening is sampled through the aperture itself, so a window behind its frame renders at 32 samples as clean and as bright as the same light standing in the opening (Y24, ADR 0345).
 
 - The Frame card now carries Bounces (1 to 2048 paths deep, 24 by default) and Sample clamp (0 off, a linear-radiance ceiling on one sample), with `--bounces`, `--clamp` and the matching render-batch sweep keys, so a maker can trade indirect depth and fireflies for clean fast plates (ADR 0344).

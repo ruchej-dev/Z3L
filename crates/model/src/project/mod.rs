@@ -44,6 +44,7 @@ pub use move_query::{
     SnapSettings, SnapSurface, Stop,
 };
 pub use niche::{Niche, NichePlane, NicheRefusal, NicheShape, Probe, ProbeFace, ProbeHit};
+pub use panel_cmds::PanelBandingSet;
 pub use query::{
     DEGENERATE_EXTRUSION_HEIGHT_MM, DEGENERATE_PATH_MM, DEGENERATE_PATH_SIDE_MM, FLAT_FRAGMENT_MAX_SIDE_MM,
     FLAT_FRAGMENT_THICKNESS_MM, Leftover, NodeEntry, SMALL_MESH_MM, SMALL_MESH_VERTICES,

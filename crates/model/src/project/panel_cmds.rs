@@ -34,6 +34,40 @@ fn trim_profile_band(panel: &mut Panel, target: ProfileTarget) -> Result<(), Pro
     Ok(())
 }
 
+/// One panel and the banding records a bulk write sets on it (`panel.edge_banding.set_many`).
+///
+/// Every record replaces the one on its own segment. The engine builds one entry per matched
+/// panel, and [`Project::set_panel_banding_many`] validates every entry before writing any.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PanelBandingSet {
+    /// The panel that receives the records.
+    pub panel: Id,
+    /// Edge-banding records to set, each replacing the record on its edge.
+    pub edges: Vec<EdgeBanding>,
+    /// Corner-banding records to set, each needing a corner feature on its corner.
+    pub corners: Vec<CornerBanding>,
+    /// Ring-banding records to set, each needing a segment of the stored contour ring.
+    pub rings: Vec<RingBanding>,
+}
+
+impl PanelBandingSet {
+    /// Whether the entry sets no record at all.
+    pub fn is_empty(&self) -> bool {
+        self.edges.is_empty() && self.corners.is_empty() && self.rings.is_empty()
+    }
+}
+
+/// Checks that a band may share its segment with the bevel and profile records already stored.
+fn validate_band_placement(panel: &Panel, id: Id, on: EdgeRef) -> Result<(), ProjectError> {
+    if panel.bevel_at(on).is_some() {
+        return Err(ProjectError::BandOnBeveledEdge { panel: id, on });
+    }
+    if panel.profile_covers_edge(on) {
+        return Err(ProjectError::BandOnProfiledEdge { panel: id, on });
+    }
+    Ok(())
+}
+
 impl Project {
     /// Checks whether a panel can take a new nominal size without invalidating its machining.
     pub fn validate_panel_resize(&self, id: Id, nominal_size: PanelNominalSize) -> Result<(), ProjectError> {
@@ -357,12 +391,7 @@ impl Project {
     pub fn validate_edge_banding(&self, id: Id, band: EdgeBanding) -> Result<(), ProjectError> {
         let panel = self.panel(id).ok_or(ProjectError::PanelNotFound { id })?;
         let on = EdgeRef::Rect { edge: band.edge() };
-        if panel.bevel_at(on).is_some() {
-            return Err(ProjectError::BandOnBeveledEdge { panel: id, on });
-        }
-        if panel.profile_covers_edge(on) {
-            return Err(ProjectError::BandOnProfiledEdge { panel: id, on });
-        }
+        validate_band_placement(panel, id, on)?;
         let mut candidate = panel.clone();
         candidate.apply_edge_banding(band)?;
         candidate.geometry_with_fallbacks()?;
@@ -650,12 +679,7 @@ impl Project {
     pub fn validate_ring_banding(&self, id: Id, band: RingBanding) -> Result<(), ProjectError> {
         let panel = self.panel(id).ok_or(ProjectError::PanelNotFound { id })?;
         let on = EdgeRef::Ring { segment: band.segment() };
-        if panel.bevel_at(on).is_some() {
-            return Err(ProjectError::BandOnBeveledEdge { panel: id, on });
-        }
-        if panel.profile_covers_edge(on) {
-            return Err(ProjectError::BandOnProfiledEdge { panel: id, on });
-        }
+        validate_band_placement(panel, id, on)?;
         let mut candidate = panel.clone();
         candidate.apply_ring_banding(band)?;
         candidate.geometry_with_fallbacks()?;
@@ -690,6 +714,88 @@ impl Project {
         panel.remove_band_source(SegmentSource::Ring(segment));
         self.revision = next_revision;
         Ok(next_revision)
+    }
+
+    /// Checks a bulk banding write without changing the document.
+    ///
+    /// Every record is validated against its panel with all of that panel's records applied at
+    /// once, because banding thicknesses that are included in the size add up: four bands that are
+    /// each fine alone may empty the core together. A refusal names the panel and the segment,
+    /// corner or ring segment that failed.
+    pub fn validate_panel_banding_many(&self, batches: &[PanelBandingSet]) -> Result<(), ProjectError> {
+        let mut seen = HashSet::new();
+        for batch in batches {
+            if !seen.insert(batch.panel) {
+                return Err(ProjectError::DuplicateNode { id: batch.panel });
+            }
+            self.validate_panel_banding_set(batch)?;
+        }
+        Ok(())
+    }
+
+    /// Sets edge, corner and ring banding on many panels in one revision.
+    ///
+    /// Every entry is validated before any record is written, so a band that a segment cannot
+    /// take (a beveled or profiled edge, a corner without its feature, a ring segment outside the
+    /// ring) or one that would leave a panel's core non-positive refuses the whole call and leaves
+    /// the document, its revision and its history unchanged. One call bumps the revision once, so
+    /// a whole matched panel set is one undo entry.
+    pub fn set_panel_banding_many(&mut self, batches: &[PanelBandingSet]) -> Result<Revision, ProjectError> {
+        if batches.is_empty() {
+            return Ok(self.revision);
+        }
+        self.validate_panel_banding_many(batches)?;
+        let next_revision = self.next_revision()?;
+        for batch in batches {
+            let Some((_depth, panel)) = self.panel_mut(batch.panel) else {
+                return Err(ProjectError::PanelNotFound { id: batch.panel });
+            };
+            for band in &batch.edges {
+                let edge = band.edge();
+                panel.apply_edge_banding(band.clone())?;
+                panel.add_band_source(SegmentSource::Edge(edge));
+            }
+            for band in &batch.corners {
+                let corner = band.corner();
+                panel.upsert_corner_banding(band.clone());
+                panel.add_band_source(SegmentSource::Corner(corner));
+            }
+            for band in &batch.rings {
+                let segment = band.segment();
+                panel.apply_ring_banding(band.clone())?;
+                panel.add_band_source(SegmentSource::Ring(segment));
+            }
+        }
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
+    fn validate_panel_banding_set(&self, batch: &PanelBandingSet) -> Result<(), ProjectError> {
+        let id = batch.panel;
+        let panel = self.panel(id).ok_or(ProjectError::PanelNotFound { id })?;
+        let mut candidate = panel.clone();
+        for band in &batch.edges {
+            validate_band_placement(panel, id, EdgeRef::Rect { edge: band.edge() })?;
+            candidate.apply_edge_banding(band.clone())?;
+        }
+        for band in &batch.corners {
+            let corner = band.corner();
+            if !(1..=4).contains(&corner.get()) {
+                return Err(ProjectError::UnsupportedCornerBanding { panel: id, corner });
+            }
+            if panel.corner_feature(corner).is_none() {
+                return Err(ProjectError::CornerFeatureNotFound { panel: id, corner });
+            }
+            candidate.upsert_corner_banding(band.clone());
+        }
+        for band in &batch.rings {
+            validate_band_placement(panel, id, EdgeRef::Ring { segment: band.segment() })?;
+            candidate.apply_ring_banding(band.clone())?;
+        }
+        if let Some(error) = banded_core_error(&candidate) {
+            return Err(banding_geometry_refusal(panel, batch, error));
+        }
+        Ok(())
     }
 
     /// Adds a face-anchored cutout and bumps the revision once.
@@ -1184,6 +1290,65 @@ pub(super) fn validate_panel_banding(panel: &Panel) -> Result<(), ProjectError> 
         }
     }
     Ok(())
+}
+
+/// The geometry error of a panel whose bands are applied, when the core is gone.
+///
+/// Opposing included bands that meet do not always make the offset contour error: the offset
+/// lines cross and the joined polygon can come out inverted with positive bounds, so the core's
+/// signed area is checked too (a valid core of the counter-clockwise outline stays positive).
+fn banded_core_error(panel: &Panel) -> Option<PanelGeometryError> {
+    if let Err(error) = panel.geometry_with_fallbacks() {
+        return Some(error);
+    }
+    let core = panel.core_contour_for_with(panel.nominal_size(), |spec| spec.last_known_thickness());
+    match core {
+        Ok(contour) if contour.signed_area().is_some_and(|area| area > 0.0) => None,
+        Ok(_) | Err(_) => Some(PanelGeometryError::Contour),
+    }
+}
+
+/// Names the record that left a panel without a positive core, replaying the batch one record at
+/// a time only after the whole batch already failed its core check.
+fn banding_geometry_refusal(panel: &Panel, batch: &PanelBandingSet, error: PanelGeometryError) -> ProjectError {
+    let id = panel.id();
+    let mut candidate = panel.clone();
+    for band in &batch.edges {
+        let segment = SegmentSource::Edge(band.edge());
+        if let Err(apply_error) = candidate.apply_edge_banding(band.clone()) {
+            return ProjectError::from(apply_error);
+        }
+        if let Some(error) = banded_core_error(&candidate) {
+            return named_banding_refusal(id, segment, error);
+        }
+    }
+    for band in &batch.corners {
+        let segment = SegmentSource::Corner(band.corner());
+        candidate.upsert_corner_banding(band.clone());
+        if let Some(error) = banded_core_error(&candidate) {
+            return named_banding_refusal(id, segment, error);
+        }
+    }
+    for band in &batch.rings {
+        let segment = SegmentSource::Ring(band.segment());
+        if let Err(apply_error) = candidate.apply_ring_banding(band.clone()) {
+            return ProjectError::from(apply_error);
+        }
+        if let Some(error) = banded_core_error(&candidate) {
+            return named_banding_refusal(id, segment, error);
+        }
+    }
+    ProjectError::PanelGeometry(error)
+}
+
+/// A core that is gone names the segment whose band crossed it; any other geometry error passes on.
+fn named_banding_refusal(panel: Id, segment: SegmentSource, error: PanelGeometryError) -> ProjectError {
+    match error {
+        PanelGeometryError::NonPositive { .. } | PanelGeometryError::Contour => {
+            ProjectError::BandingEmptiesCore { panel, segment }
+        }
+        other => ProjectError::PanelGeometry(other),
+    }
 }
 
 fn validate_panel_machining(panel: &Panel, geometry: &PanelGeometry) -> Result<(), ProjectError> {

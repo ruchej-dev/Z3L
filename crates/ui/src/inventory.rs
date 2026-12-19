@@ -562,6 +562,13 @@ pub const ROWS: &[Row] = &[
         icon: None,
     },
     Row {
+        id: "panel.edge_banding.set_many",
+        label: Message::CmdSetEdgeBandingSelection,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
+    Row {
         id: "panel.edge_banding.clear",
         label: Message::CmdClearEdgeBanding,
         places: &[Place::Card],

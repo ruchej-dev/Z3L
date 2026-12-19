@@ -560,6 +560,16 @@ All changes are `engine` commands with stable ids and typed parameters. The UI n
   the list without changing the id.
 - `panel.edge_banding.set` — panel, edge, material, included_in_size. The command applies to that edge segment only. A new banding is appended to the order; editing an existing one keeps its position.
 - `panel.edge_banding.clear` — panel, edge. Removes that edge's banding.
+- `panel.edge_banding.set_many` — a shared `NodeSelector`, edge-banding material, `included_in_size`
+  and an `edges` rule (`all`, `edge { edge }` or `existing`). Replaces the banding of every matched
+  panel in one revision and one undo entry: `all` bands every rectangle edge and every corner that
+  has a corner feature, or every ring segment of a contour panel; `edge` bands one named rectangle
+  edge (`1..=4`); `existing` replaces only the segments that already carry a record. The catalogue
+  record supplies each band's thickness and width. Every matched panel is validated with all its
+  records applied before anything is written, so a band on a beveled or profiled segment or one that
+  would leave a panel's core non-positive refuses the whole command naming the panel and the
+  segment; a selector matching no node, no panel or no segment is refused, and a non-panel the
+  selector also matched is left alone.
 - `panel.corner_banding.set` — panel, corner `VertexId`, material, included_in_size. The corner must currently have a chamfer or radius segment. A new banding is appended; editing keeps its position.
 - `panel.corner_banding.clear` — panel, corner `VertexId`. Removes the corner segment's banding.
 - `panel.ring_banding.set` — contour panel, ring segment `ContourSegmentId`, material and
@@ -588,14 +598,15 @@ All changes are `engine` commands with stable ids and typed parameters. The UI n
 A panel owns its cutouts, banding and machining; the scene tree never splits it into child nodes. Panels and assemblies can be grouped, but only groups can be ungrouped: an assembly is a furniture component with its own identity, and dismantling it is a separate operation. Grouping is sibling-only: nodes under different parents need an explicit reparent operation, which is not part of this stage.
 
 An outline command is closed over its variant. A contour panel rejects `panel.resize`, `panel.corner.*`,
-`panel.bow.*`, `panel.edge_banding.*` and `panel.corner_banding.*`; a rectangle panel rejects
+`panel.bow.*`, `panel.edge_banding.set`, `panel.edge_banding.clear` and `panel.corner_banding.*`;
+`panel.edge_banding.set_many` instead bands a contour panel's ring segments. A rectangle panel rejects
 `panel.outline.set` and `panel.ring_banding.*`. `panel.contour.create` validates the source object and
 the ring before it allocates an id. `panel.outline.set` runs the full ring validation — closed,
 non-empty, non-zero area, no self-intersection, a usable panel size — and refuses an edit
 that would drop a ring segment carrying banding, so no band is lost silently. A failed outline command
 leaves the document, its revision and the id counter unchanged.
 
-Commands reject unknown ids, unknown catalogue materials, a non-positive resulting core, a resize that would leave a through cutout entirely outside the core or split the remaining core, and a corner feature that no longer fits. Machining commands reject an unknown machining id, an anchor the operation does not accept, and a move index outside `0..len`; a failed command consumes no id and bumps no revision. A shape command is never rejected by banding or machining: edge records stay on their edges, while a corner banding belongs to its corner segment and is deleted when the corner becomes a point. A valid `panel.material.set` or `panel.edge_banding.set` that only makes machining invalid is accepted: the data stays and the panel becomes a problem panel. Loading a scene with a non-positive core, a cutout outside the core, or a core split by cutouts preserves the panel as a problem panel; those conditions are diagnostics, not load errors. A cutout is accepted on every outline kind and subtracted from the resolved core body; shaping a panel that already has machining keeps the cutout tools and re-traces them against the new core. A successful command is one undo entry; a failed command leaves the document unchanged. Tree
+Commands reject unknown ids, unknown catalogue materials, a non-positive resulting core, a resize that would leave a through cutout entirely outside the core or split the remaining core, and a corner feature that no longer fits. A bulk banding write (`panel.edge_banding.set_many`) checks every matched panel with all of its records applied before writing any, so one panel that would lose its core refuses the whole command with the panel and the edge, corner or ring segment named. Machining commands reject an unknown machining id, an anchor the operation does not accept, and a move index outside `0..len`; a failed command consumes no id and bumps no revision. A shape command is never rejected by banding or machining: edge records stay on their edges, while a corner banding belongs to its corner segment and is deleted when the corner becomes a point. A valid `panel.material.set` or `panel.edge_banding.set` that only makes machining invalid is accepted: the data stays and the panel becomes a problem panel. Loading a scene with a non-positive core, a cutout outside the core, or a core split by cutouts preserves the panel as a problem panel; those conditions are diagnostics, not load errors. A cutout is accepted on every outline kind and subtracted from the resolved core body; shaping a panel that already has machining keeps the cutout tools and re-traces them against the new core. A successful command is one undo entry; a failed command leaves the document unchanged. Tree
 commands keep the root immutable and preserve world transforms when a group is created or flattened.
 
 ## 10. Panel tests

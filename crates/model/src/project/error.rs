@@ -572,6 +572,14 @@ pub enum ProjectError {
         /// The outline edge that is profiled.
         on: EdgeRef,
     },
+    /// A banding batch would leave a panel's core non-positive.
+    #[error("panel {panel} would lose its core with banding on {segment}")]
+    BandingEmptiesCore {
+        /// The panel whose core the banding would consume.
+        panel: Id,
+        /// The edge, corner or ring segment whose band empties the core.
+        segment: SegmentSource,
+    },
     /// A through cutout does not reach the core, or a blind cutout is not fully inside it.
     #[error("cutout on panel {panel} lies outside the core")]
     CutoutOutsidePanel {

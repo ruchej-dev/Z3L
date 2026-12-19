@@ -324,6 +324,7 @@ static COMMANDS: &[CommandSpec] = &[
     panel_cmds::MATERIAL_SET,
     panel_cmds::THICKNESS_SET,
     panel_cmds::EDGE_BANDING_SET,
+    panel_cmds::EDGE_BANDING_SET_MANY,
     panel_cmds::EDGE_BANDING_CLEAR,
     panel_cmds::CORNER_BANDING_SET,
     panel_cmds::CORNER_BANDING_CLEAR,
@@ -841,6 +842,9 @@ mod tests {
         let clear = registry.get("panel.edge_banding.clear").expect("panel.edge_banding.clear is registered");
         assert_eq!(clear.id(), "panel.edge_banding.clear");
         assert_eq!(clear.label().text(Lang::En), "Clear edge banding");
+        let band_many = registry.get("panel.edge_banding.set_many").expect("panel.edge_banding.set_many is registered");
+        assert_eq!(band_many.id(), "panel.edge_banding.set_many");
+        assert_eq!(band_many.label().text(Lang::En), "Assign edge banding to selection");
         let corner_band_set = registry.get("panel.corner_banding.set").expect("panel.corner_banding.set is registered");
         assert_eq!(corner_band_set.id(), "panel.corner_banding.set");
         assert_eq!(corner_band_set.label().text(Lang::En), "Set corner banding");
@@ -1052,7 +1056,7 @@ mod tests {
         // placeholders or an explicit list (U182).
         let name = registry.get("node.name.auto").expect("node.name.auto is registered");
         assert_eq!(name.label().text(Lang::En), "Name by geometry");
-        assert_eq!(registry.specs().len(), 103);
+        assert_eq!(registry.specs().len(), 104);
     }
 
     #[test]

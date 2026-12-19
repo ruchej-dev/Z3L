@@ -2956,6 +2956,7 @@ messages! {
     FieldTool = ["Tool", "Инструмент"],
     CmdRemoveBoolean = ["Remove boolean", "Удалить булеву операцию"],
     CmdSetEdgeBanding = ["Set edge banding", "Задать кромку"],
+    CmdSetEdgeBandingSelection = ["Assign edge banding to selection", "Назначить кромку выделению"],
     CmdClearEdgeBanding = ["Clear edge banding", "Убрать кромку"],
     CmdSetCornerBanding = ["Set corner banding", "Задать кромку угла"],
     CmdClearCornerBanding = ["Clear corner banding", "Убрать кромку угла"],
