@@ -38,15 +38,18 @@ use engine::profile_cmds::{
     OBJECT_PROFILE_ORIENTATION_SET_ID, OBJECT_PROFILE_SECTION_SET_ID,
 };
 use engine::{
-    EditScope, NodeMaterialSet, ObjectBooleanRemove, ObjectCollapse, ObjectContourReplace, ObjectExtrudeHeightSet,
+    EditScope, NodeMaterialSet, OBJECT_SWEEP_ENDS_SET_ID, OBJECT_SWEEP_ORIENTATION_SET_ID, OBJECT_SWEEP_SCALE_SET_ID,
+    OBJECT_SWEEP_TWIST_SET_ID, ObjectBooleanRemove, ObjectCollapse, ObjectContourReplace, ObjectExtrudeHeightSet,
     ObjectPathReplace, ObjectPrimitiveReplace, ObjectProfileContourSet, ObjectProfileEndsSet, ObjectProfileGuideSet,
-    ObjectProfileOrientationSet, ObjectProfileSectionSet, ObjectToolSet, Session,
+    ObjectProfileOrientationSet, ObjectProfileSectionSet, ObjectSweepEndsSet, ObjectSweepOrientationSet,
+    ObjectSweepScaleSet, ObjectSweepTwistSet, ObjectToolSet, Session,
 };
 use model::{
     ClassCode, Contour, ContourEditError, ContourSegment, ContourSegmentId, EndCut, EndTreatment, Geometry, Id, ItemId,
-    MAX_BANDS, MAX_CUT_MILLIDEGREES, MAX_POLYGON_SIDES, MAX_PRIMITIVE_SIZE, MAX_SEGMENTS, MIN_BANDS, MIN_POLYGON_SIDES,
-    MIN_PRIMITIVE_SIZE, MIN_SEGMENTS, NodeQuery, Path, PathShape, Primitive, PrimitiveShape, ProfileEnds, ProfileGuide,
-    ProfileMember, Project, SectionPlacement,
+    MAX_BANDS, MAX_CUT_MILLIDEGREES, MAX_POLYGON_SIDES, MAX_PRIMITIVE_SIZE, MAX_SEGMENTS, MAX_SWEEP_SCALE,
+    MAX_SWEEP_TANGENT_MILLIDEGREES, MAX_SWEEP_TWIST_MILLIDEGREES, MIN_BANDS, MIN_POLYGON_SIDES, MIN_PRIMITIVE_SIZE,
+    MIN_SEGMENTS, MIN_SWEEP_SCALE, NodeQuery, Path, PathShape, Primitive, PrimitiveShape, ProfileEnds, ProfileGuide,
+    ProfileMember, Project, SectionPlacement, Sweep, SweepEnd, SweepEnds,
 };
 use text::{Lang, Message};
 use units::{Degrees, Length};
@@ -359,6 +362,39 @@ struct ProfileFrame {
     refused: Option<String>,
 }
 
+/// One accepted edit of a sweep body's parameters (F3, ADR 0358).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SweepEdit {
+    /// The fixed angle of the section plane to the guide tangent.
+    Orientation(Degrees),
+    /// The treatment of the two ends.
+    Ends(SweepEnds),
+    /// One station's section scale, in permille.
+    Scale { station: usize, scale: u32 },
+    /// One station's twist about the guide tangent.
+    Twist { station: usize, twist: Degrees },
+}
+
+/// What the sweep section reported this frame: accepted edits and any refusal.
+#[derive(Debug, Default)]
+struct SweepFrame {
+    edits: Vec<(SweepEdit, Option<EditScope>)>,
+    cancelled: Vec<EditScope>,
+    refused: Option<String>,
+}
+
+impl SweepFrame {
+    /// Folds one field's outcome in and answers whether it committed, with its undo scope.
+    fn absorb(&mut self, report: FieldReport, lang: Lang) -> (bool, Option<EditScope>) {
+        let FieldReport { committed, scope, cancelled, refused } = report;
+        self.cancelled.extend(cancelled);
+        if let Some(message) = refused {
+            self.refused = Some(message.text(lang).to_owned());
+        }
+        (committed, scope)
+    }
+}
+
 /// The figure a path was drawn as, and the fields the card exposes for it.
 ///
 /// A tagged figure stores its own constraint set rather than a dimension (ADR 0073), so the fields
@@ -534,6 +570,8 @@ struct ObjectSummary {
     primitive: Option<PrimitiveShape>,
     /// The profile member record, when the payload is one.
     profile: Option<ProfileMember>,
+    /// The sweep feature of a swept constructive body (F3), when the body is one.
+    sweep: Option<Sweep>,
 }
 
 fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
@@ -549,6 +587,7 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             height: None,
             primitive: None,
             profile: None,
+            sweep: None,
         }),
         Geometry::Primitive(primitive) => Some(ObjectSummary {
             kind: Message::PrimitiveBadgePrimitive,
@@ -560,6 +599,7 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             height: None,
             primitive: Some(primitive.base()),
             profile: None,
+            sweep: None,
         }),
         Geometry::Constructive(constructive) => Some(ObjectSummary {
             kind: Message::PrimitiveBadgeConstructive,
@@ -571,6 +611,7 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             height: constructive.height(),
             primitive: None,
             profile: None,
+            sweep: constructive.sweep_feature().cloned(),
         }),
         Geometry::Path(path) => Some(ObjectSummary {
             kind: Message::PrimitiveBadgePath,
@@ -582,6 +623,7 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             height: None,
             primitive: None,
             profile: None,
+            sweep: None,
         }),
         // A set has no single ring to reshape and no solid to measure: it is the drawing a contour
         // boolean left, and the card names it rather than inventing a shape (G3).
@@ -595,6 +637,7 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             height: None,
             primitive: None,
             profile: None,
+            sweep: None,
         }),
         Geometry::Profile(member) => Some(ObjectSummary {
             kind: Message::PrimitiveBadgeProfile,
@@ -606,6 +649,7 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             height: None,
             primitive: None,
             profile: Some(member.clone()),
+            sweep: None,
         }),
     }
 }
@@ -672,6 +716,8 @@ fn measure_line(summary: &ObjectSummary, lang: Lang) -> String {
 fn source_truth(summary: &ObjectSummary) -> Message {
     if summary.profile.is_some() {
         Message::ProfileSourceTruth
+    } else if summary.sweep.is_some() {
+        Message::SweepSourceTruth
     } else if summary.primitive.is_some() {
         Message::PrimitiveSourceTruth
     } else if summary.contour.is_some() {
@@ -794,6 +840,7 @@ impl ObjectCard {
         // collapse would silently make that copy stale.
         let (primitive_result, primitive_report) = self.primitive_fields(ui, &summary, fresh);
         let profile_frame = self.profile_fields(ui, session, &summary, fresh);
+        let sweep_frame = self.sweep_fields(ui, &summary, fresh);
         let contour_result =
             if contour_editing || self.figure_draft.is_some() { None } else { self.contour_text(ui, &summary) };
         let row = self.action_row(ui, object_id, &summary, mesh_edit, contour_editing, single_selection);
@@ -859,6 +906,22 @@ impl ObjectCard {
             }
             for (edit, scope) in profile_frame.edits {
                 match replace_profile(session, object_id, edit, scope) {
+                    Ok(()) => self.error = None,
+                    Err(error) => self.error = Some(error),
+                }
+            }
+            ui.ctx().request_repaint();
+            return action;
+        }
+        if !sweep_frame.edits.is_empty() || sweep_frame.refused.is_some() {
+            for scope in &sweep_frame.cancelled {
+                session.cancel_edit(*scope);
+            }
+            if let Some(message) = sweep_frame.refused {
+                self.error = Some(message);
+            }
+            for (edit, scope) in sweep_frame.edits {
+                match replace_sweep(session, object_id, edit, scope) {
                     Ok(()) => self.error = None,
                     Err(error) => self.error = Some(error),
                 }
@@ -1123,6 +1186,96 @@ impl ObjectCard {
         }
         let height = scrub::millimetres(draft.millimetres);
         (Some(height.ok_or_else(|| Message::LengthErrorOutOfRange.text(lang).to_owned())), report)
+    }
+
+    /// Draws the Sweep section of a swept body — the tangent angle, the two end closures and one
+    /// scale and twist row per station — and returns the edits its fields accepted this frame
+    /// (F3, ADR 0358).
+    fn sweep_fields(&mut self, ui: &mut Ui, summary: &ObjectSummary, fresh: EditScope) -> SweepFrame {
+        let mut frame = SweepFrame::default();
+        let Some(sweep) = &summary.sweep else {
+            return frame;
+        };
+        let lang = crate::language(ui.ctx());
+        ui.separator();
+        ui.label(RichText::new(Message::ToolSweep.text(lang)).strong());
+        let angle_limit = MAX_SWEEP_TANGENT_MILLIDEGREES as f64 / 1000.0;
+        let mut orientation = sweep.orientation().degrees_f64();
+        let mut report = FieldReport::default();
+        report.absorb(profile_angle_row(
+            ui,
+            Message::ProfileOrientation.text(lang),
+            &mut orientation,
+            angle_limit,
+            fresh,
+        ));
+        let (committed, scope) = frame.absorb(report, lang);
+        if committed && let Some(orientation) = scrub::degrees(orientation) {
+            frame.edits.push((SweepEdit::Orientation(orientation), scope));
+        }
+
+        let mut start_collapse = sweep.ends().start == SweepEnd::Collapse;
+        let mut end_collapse = sweep.ends().end == SweepEnd::Collapse;
+        let mut ends_changed = false;
+        for (index, (caption, collapsed)) in
+            [(Message::ProfileStart, &mut start_collapse), (Message::ProfileEnd, &mut end_collapse)]
+                .into_iter()
+                .enumerate()
+        {
+            form::labeled(ui, caption.text(lang), |ui| {
+                let shown = if *collapsed { Message::SweepEndCollapse } else { Message::SweepEndCap };
+                egui::ComboBox::from_id_salt(("sweep_end", index))
+                    .selected_text(shown.text(lang))
+                    .width(170.0)
+                    .show_ui(ui, |ui| {
+                        ends_changed |=
+                            ui.selectable_value(collapsed, false, Message::SweepEndCap.text(lang)).changed();
+                        ends_changed |=
+                            ui.selectable_value(collapsed, true, Message::SweepEndCollapse.text(lang)).changed();
+                    });
+            });
+        }
+        if ends_changed {
+            frame.edits.push((
+                SweepEdit::Ends(SweepEnds {
+                    start: if start_collapse { SweepEnd::Collapse } else { SweepEnd::Cap },
+                    end: if end_collapse { SweepEnd::Collapse } else { SweepEnd::Cap },
+                }),
+                None,
+            ));
+        }
+
+        let twist_limit = MAX_SWEEP_TWIST_MILLIDEGREES as f64 / 1000.0;
+        let scale_min = MIN_SWEEP_SCALE as f64 / 10.0;
+        let scale_max = MAX_SWEEP_SCALE as f64 / 10.0;
+        for (index, station) in sweep.stations().iter().enumerate() {
+            ui.label(RichText::new(Message::SweepStation.with(lang, [index + 1])).strong());
+            let mut percent = station.scale as f64 / 10.0;
+            let mut report = FieldReport::default();
+            report.absorb(form::labeled(ui, Message::ToolScale.text(lang), |ui| {
+                Scrub::new(&mut percent)
+                    .speed(0.5)
+                    .range(scale_min..=scale_max)
+                    .decimals(1)
+                    .unit("%")
+                    .policy(CommitPolicy::OnRelease)
+                    .edit(fresh)
+                    .show(ui)
+            }));
+            let (committed, scope) = frame.absorb(report, lang);
+            if committed {
+                let scale = (percent * 10.0).round().clamp(scale_min * 10.0, scale_max * 10.0) as u32;
+                frame.edits.push((SweepEdit::Scale { station: index, scale }, scope));
+            }
+            let mut twist = station.twist.degrees_f64();
+            let mut report = FieldReport::default();
+            report.absorb(profile_angle_row(ui, Message::SweepTwist.text(lang), &mut twist, twist_limit, fresh));
+            let (committed, scope) = frame.absorb(report, lang);
+            if committed && let Some(twist) = scrub::degrees(twist) {
+                frame.edits.push((SweepEdit::Twist { station: index, twist }, scope));
+            }
+        }
+        frame
     }
 
     /// Draws the profile member's three groups — guide, section placement and end treatment — and
@@ -1981,6 +2134,28 @@ fn replace_profile(
         ProfileEdit::Ends(ends) => {
             let params = json(&ObjectProfileEndsSet { object, ends })?;
             dispatch_in(scope, session, OBJECT_PROFILE_ENDS_SET_ID, &params).map(|_| ())
+        }
+    }
+}
+
+/// Stores one accepted sweep edit as its one command, inside the field's drag scope.
+fn replace_sweep(session: &mut Session, object: Id, edit: SweepEdit, scope: Option<EditScope>) -> Result<(), String> {
+    match edit {
+        SweepEdit::Orientation(orientation) => {
+            let params = json(&ObjectSweepOrientationSet { object, orientation })?;
+            dispatch_in(scope, session, OBJECT_SWEEP_ORIENTATION_SET_ID, &params).map(|_| ())
+        }
+        SweepEdit::Ends(ends) => {
+            let params = json(&ObjectSweepEndsSet { object, ends })?;
+            dispatch_in(scope, session, OBJECT_SWEEP_ENDS_SET_ID, &params).map(|_| ())
+        }
+        SweepEdit::Scale { station, scale } => {
+            let params = json(&ObjectSweepScaleSet { object, station, scale })?;
+            dispatch_in(scope, session, OBJECT_SWEEP_SCALE_SET_ID, &params).map(|_| ())
+        }
+        SweepEdit::Twist { station, twist } => {
+            let params = json(&ObjectSweepTwistSet { object, station, twist })?;
+            dispatch_in(scope, session, OBJECT_SWEEP_TWIST_SET_ID, &params).map(|_| ())
         }
     }
 }
@@ -3025,6 +3200,64 @@ mod tests {
         };
         let refused = replace_profile(&mut session, id, ProfileEdit::Ends(too_much), None);
         assert!(refused.is_err(), "trims past the guide length are refused");
+        assert_eq!(session.project().revision(), before, "a refusal writes nothing");
+    }
+
+    /// A sweep body swept straight up 100 mm from a 20 x 10 mm rectangle section (F3).
+    fn sweep_card_session() -> (Session, Id) {
+        let section =
+            Path::rectangle([Length::ZERO, Length::ZERO], [millimetres(20), millimetres(10)]).expect("section");
+        let stations = vec![
+            model::SweepStation::at([Length::ZERO; 3]),
+            model::SweepStation::at([Length::ZERO, Length::ZERO, millimetres(100)]),
+        ];
+        let sweep = model::Sweep::new(stations, Degrees::ZERO, model::SweepEnds::NONE).expect("sweep");
+        let body = Constructive::new(section, Vec::new(), vec![model::Feature::Sweep(sweep)]).expect("body");
+        let mut project = sample_project();
+        let root = project.root().id();
+        let id = project.add_object(root, "Swept", Placement::IDENTITY, Geometry::Constructive(body)).expect("object");
+        (Session::with_directory(project, sample_catalog()), id)
+    }
+
+    #[test]
+    fn the_sweep_card_shows_its_parameters_and_edits_through_the_sweep_commands() {
+        let (mut session, id) = sweep_card_session();
+        let texts = drew_card(&mut session, id);
+        for label in ["Sweep", "Tangent angle", "Start", "End", "Station 1", "Station 2", "Scale", "Twist"] {
+            assert!(drew(&texts, label), "the sweep card is missing {label}: {texts:?}");
+        }
+        assert_eq!(count_exactly(&texts, "Scale"), 2, "one scale row per station: {texts:?}");
+        assert_eq!(count_exactly(&texts, "Twist"), 2, "one twist row per station: {texts:?}");
+
+        // Each accepted row is one command and one undo entry: the angle, an end closure, a scale
+        // and a twist all land in the stored sweep.
+        let orientation = Degrees::from_millidegrees(25_000);
+        replace_sweep(&mut session, id, SweepEdit::Orientation(orientation), None).expect("set the angle");
+        assert_eq!(session.project().object_sweep(id).expect("sweep").orientation(), orientation);
+        session.undo().expect("one undo");
+        assert_eq!(session.project().object_sweep(id).expect("sweep").orientation(), Degrees::ZERO);
+
+        let ends = model::SweepEnds { start: model::SweepEnd::Cap, end: model::SweepEnd::Collapse };
+        replace_sweep(&mut session, id, SweepEdit::Ends(ends), None).expect("set the ends");
+        assert_eq!(session.project().object_sweep(id).expect("sweep").ends(), ends);
+        session.undo().expect("one undo");
+        assert_eq!(session.project().object_sweep(id).expect("sweep").ends(), model::SweepEnds::NONE);
+
+        replace_sweep(&mut session, id, SweepEdit::Scale { station: 1, scale: 400 }, None).expect("taper");
+        assert_eq!(session.project().object_sweep(id).expect("sweep").stations()[1].scale, 400);
+        session.undo().expect("one undo");
+        assert_eq!(session.project().object_sweep(id).expect("sweep").stations()[1].scale, 1_000);
+
+        let twist = Degrees::from_millidegrees(45_000);
+        replace_sweep(&mut session, id, SweepEdit::Twist { station: 1, twist }, None).expect("twist");
+        assert_eq!(session.project().object_sweep(id).expect("sweep").stations()[1].twist, twist);
+        session.undo().expect("one undo");
+        assert_eq!(session.project().object_sweep(id).expect("sweep").stations()[1].twist, Degrees::ZERO);
+
+        // A value the document refuses writes nothing and leaves the sweep as it stood.
+        let before = session.project().revision();
+        let refused = replace_sweep(&mut session, id, SweepEdit::Orientation(Degrees::from_millidegrees(90_000)), None);
+        assert!(refused.is_err(), "a right tangent angle is refused");
         assert_eq!(session.project().revision(), before, "a refusal writes nothing");
     }
 }

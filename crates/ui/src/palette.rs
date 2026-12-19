@@ -8,7 +8,6 @@
 
 use egui::{Align, Context, Id, Key, Layout, Modifiers, RichText, Sense, TextEdit, Ui, Vec2};
 use engine::OBJECT_PLINTH_CREATE_ID;
-use engine::OBJECT_SWEEP_CREATE_ID;
 use engine::node_cmds::{
     NODE_COMPONENT_CONVERT_TO_GROUP_ID, NODE_DELETE_ID, NODE_DELETE_MANY_ID, NODE_DUPLICATE_ID, NODE_GROUP_ID,
     NODE_MATERIAL_SET_ID, NODE_NAME_AUTO_ID, NODE_PIVOT_CENTER_ID, NODE_RENAME_ID, NODE_UNGROUP_ID,
@@ -21,6 +20,7 @@ use engine::{
     NodeComponentConvertToGroup, NodeDelete, NodeDeleteMany, NodeDuplicate, NodeGroup, NodeNameAuto, NodePivotCenter,
     NodeUngroup, PanelCreate, SceneActiveCameraSet, Session,
 };
+use engine::{OBJECT_SWEEP_FROM_PATHS_ID, ObjectSweepFromPaths, is_sweep_profile, is_sweep_trajectory};
 use model::{CameraProjection, Id as NodeId, LightKind, LightSize, Placement};
 use serde_json::Value;
 use text::{Counted, Lang, Message};
@@ -557,12 +557,24 @@ fn params_for(id: &str, session: &Session, context: &PaletteContext, lang: Lang)
             )
             .and_then(|params| json(&params))
         }
-        OBJECT_SWEEP_CREATE_ID => crate::sweep_tool::SweepDraft::flame(Placement::IDENTITY)
-            .map(|draft| {
-                draft.create_request(create_parent(session, context), Message::ToolSweep.text(lang).to_owned())
-            })
-            .map(|params| json(&params))
-            .unwrap_or_else(|| Err(Message::PaletteNeedsSelection.text(lang).to_owned())),
+        OBJECT_SWEEP_FROM_PATHS_ID => {
+            let project = session.project();
+            let mut profile = None;
+            let mut trajectory = None;
+            for &id in &context.selection {
+                if is_sweep_profile(project, id) {
+                    profile = Some(id);
+                } else if is_sweep_trajectory(project, id) {
+                    trajectory = Some(id);
+                }
+            }
+            match (profile, trajectory) {
+                (Some(profile), Some(trajectory)) => {
+                    json(&ObjectSweepFromPaths { profile, trajectory, name: Message::ToolSweep.text(lang).to_owned() })
+                }
+                _ => Err(Message::SweepNeedsProfile.text(lang).to_owned()),
+            }
+        }
         LIGHT_CREATE_ID => json(&LightCreate {
             parent: create_parent(session, context),
             name: Message::ToolLight.text(lang).to_owned(),
@@ -651,6 +663,49 @@ mod tests {
         assert_eq!((max[0] - min[0], max[1] - min[1]), (40_000, 20_000), "a 40 × 20 mm section");
         session.undo().expect("one undo removes it");
         assert!(session.project().object(created).is_none());
+    }
+
+    #[test]
+    fn the_sweep_row_needs_both_drawings_and_creates_the_same_body_as_the_cell() {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let profile = model::Path::rectangle(
+            [units::Length::ZERO, units::Length::ZERO],
+            [testkit::millimetres(20), testkit::millimetres(10)],
+        )
+        .expect("profile");
+        let profile = project
+            .add_object(root, "Profile", model::Placement::IDENTITY, model::Geometry::Path(profile))
+            .expect("profile node");
+        let spine = model::Path::polyline(
+            vec![[units::Length::ZERO, units::Length::ZERO], [units::Length::ZERO, testkit::millimetres(80)]],
+            false,
+        )
+        .expect("spine");
+        let upright =
+            model::Placement::new(geom::DVec3::ZERO, geom::DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2))
+                .expect("upright");
+        let trajectory = project.add_object(root, "Spine", upright, model::Geometry::Path(spine)).expect("spine node");
+        let mut session = Session::with_directory(project, sample_catalog());
+        let mut palette = Palette::new();
+        palette.open();
+
+        let only_profile = PaletteContext::new(vec![profile], root);
+        assert!(
+            palette.activate(&mut session, &only_profile, OBJECT_SWEEP_FROM_PATHS_ID).is_err(),
+            "the palette needs both drawings"
+        );
+        let context = PaletteContext::new(vec![profile, trajectory], root);
+        let created = palette
+            .activate(&mut session, &context, OBJECT_SWEEP_FROM_PATHS_ID)
+            .expect("the palette sweeps the two drawings")
+            .created_id()
+            .expect("a body is created");
+        let sweep = session.project().object_sweep(created).expect("a sweep body");
+        assert_eq!(sweep.stations().len(), 2);
+        assert!(session.project().object(profile).is_none() && session.project().object(trajectory).is_none());
+        session.undo().expect("one undo restores the drawings");
+        assert!(session.project().object(profile).is_some() && session.project().object(trajectory).is_some());
     }
 
     #[test]

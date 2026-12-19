@@ -1045,11 +1045,21 @@ pub const ROWS: &[Row] = &[
         icon: None,
     },
     Row {
-        id: "object.sweep.create",
-        label: Message::CmdCreateSweep,
+        id: "object.sweep.from_paths",
+        label: Message::CmdSweepFromPaths,
         places: &[Place::Ribbon, Place::ToolCard, Place::Palette],
         applies: Applies::Always,
         icon: Some(crate::icons::bodies::SWEEP),
+    },
+    Row {
+        id: "object.sweep.create",
+        // The explicit-data form of the same body: the armed mode drives
+        // `object.sweep.from_paths`, and a caller that already holds the section and the stations
+        // reaches this one by id (F3; `plan/debt.md`).
+        label: Message::CmdCreateSweep,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
     },
     Row {
         id: "object.sweep.section.set",

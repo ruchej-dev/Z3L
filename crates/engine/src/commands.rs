@@ -391,6 +391,7 @@ static COMMANDS: &[CommandSpec] = &[
     profile_cmds::OBJECT_PROFILE_ENDS_SET,
     profile_cmds::OBJECT_PROFILE_ORIENTATION_SET,
     sweep_cmds::OBJECT_SWEEP_CREATE,
+    sweep_cmds::OBJECT_SWEEP_FROM_PATHS,
     sweep_cmds::OBJECT_SWEEP_SECTION_SET,
     sweep_cmds::OBJECT_SWEEP_GUIDE_SET,
     sweep_cmds::OBJECT_SWEEP_SCALE_SET,
@@ -1088,7 +1089,7 @@ mod tests {
         assert_eq!(environment.label().text(Lang::En), "Set scene environment");
         let ies = registry.get("light.ies.set").expect("light.ies.set is registered");
         assert_eq!(ies.label().text(Lang::En), "Set light photometry");
-        assert_eq!(registry.specs().len(), 123);
+        assert_eq!(registry.specs().len(), 124);
     }
 
     #[test]

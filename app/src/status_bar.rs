@@ -717,6 +717,12 @@ impl Document {
         if let Some(arm) = self.editor.boolean_arm() {
             return Some(Step { words: arm.hint(), refusal: arm.refusal_message() });
         }
+        if let Some(arm) = self.editor.sweep_arm() {
+            // The sweep's own step: the profile, the trajectory, or the check, with the keys each
+            // one takes (F3). A refusal's sentence is the bar's error line, so the step stays the
+            // next thing to do rather than repeating it.
+            return Some(Step { words: arm.hint(), refusal: None });
+        }
         self.extrude_gizmo.hint().map(|words| Step { words, refusal: None })
     }
 

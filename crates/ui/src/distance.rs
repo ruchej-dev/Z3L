@@ -97,8 +97,7 @@ impl Side {
             | ToolParam::LineLength
             | ToolParam::FirstOffset
             | ToolParam::SecondOffset
-            | ToolParam::Pitch
-            | ToolParam::SweepAngle => None,
+            | ToolParam::Pitch => None,
         }
     }
 }

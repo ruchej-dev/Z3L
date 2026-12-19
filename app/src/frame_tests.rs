@@ -13322,63 +13322,154 @@ fn the_kitchen_worktops_take_the_profile_and_trim_their_bands() {
 }
 
 #[test]
-fn the_sweep_tool_previews_the_default_flame_and_commits_it_in_one_undo_entry() {
-    let mut harness = Harness::new("sweep-tool");
+fn the_sweep_tool_hints_every_step_previews_the_picked_drawings_and_commits_one_undo_entry() {
+    // F3, ADR 0358, the owner's 3ds Max rule: press Sweep, pick the closed profile drawing, then
+    // the open trajectory path; the bar names every step, the body replaces the profile drawing in
+    // the preview, and Enter stores it in one undo entry.
+    let mut session = crate::scene_build::empty_session().expect("an empty scene");
+    let root = session.project().root().id();
+    let profile_path = model::Path::polyline(
+        vec![
+            [testkit::millimetres(0), testkit::millimetres(12)],
+            [testkit::millimetres(5), testkit::millimetres(3)],
+            [testkit::millimetres(4), testkit::millimetres(-6)],
+            [testkit::millimetres(0), testkit::millimetres(-8)],
+            [testkit::millimetres(-4), testkit::millimetres(-6)],
+            [testkit::millimetres(-5), testkit::millimetres(3)],
+        ],
+        true,
+    )
+    .expect("a teardrop profile");
+    let profile = session
+        .dispatch(
+            "object.path.create",
+            &serde_json::json!({
+                "parent": root,
+                "name": "Profile",
+                "placement": model::Placement::IDENTITY,
+                "path": profile_path,
+            }),
+        )
+        .expect("profile node")
+        .created_id()
+        .expect("profile id");
+    let spine_path = model::Path::polyline(
+        vec![
+            [testkit::millimetres(0), testkit::millimetres(0)],
+            [testkit::millimetres(14), testkit::millimetres(52)],
+            [testkit::millimetres(-2), testkit::millimetres(118)],
+        ],
+        false,
+    )
+    .expect("an S-shaped spine");
+    let upright = model::Placement::new(geom::DVec3::ZERO, geom::DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2))
+        .expect("upright");
+    let trajectory = session
+        .dispatch(
+            "object.path.create",
+            &serde_json::json!({
+                "parent": root,
+                "name": "Spine",
+                "placement": upright,
+                "path": spine_path,
+            }),
+        )
+        .expect("trajectory node")
+        .created_id()
+        .expect("trajectory id");
+
+    let mut harness = Harness::with_session("sweep-tool", session);
+    if let Some(tab) = ui::toolbars::spec::tab("model") {
+        harness.app.tabs.active_mut().editor.set_ribbon_tab(tab);
+    }
     harness.settle();
     let before = harness.revision();
-    {
-        let document = harness.app.tabs.active_mut();
-        document.editor.start_sweep().expect("the sweep cell arms the tool");
-        assert_eq!(document.session.project().revision(), before, "arming a tool writes nothing");
-        let draft = document.editor.sweep_draft().cloned().expect("the draft is armed");
-        let body = draft.constructive().expect("the default flame is a valid swept body");
-        let mesh = param::build_sweep_mesh(&body).expect("the preview is the body's own mesh");
-        assert!(mesh.faces().len() > 20, "the flame is a swept teardrop, not a box: {} faces", mesh.faces().len());
-        let (min, max) = mesh.bounds_micrometres();
-        assert!(max[2] - min[2] >= 118_000, "the flame reaches its spine's tip: {:?}..{:?}", min, max);
-    }
-    // The pointer places the ghost on the work plane without writing a revision.
-    let rect = harness.app.tabs.active().scene_rect().expect("the scene rectangle");
-    harness.hover(rect.center());
-    let document = harness.app.tabs.active();
-    assert_eq!(document.session.project().revision(), before, "moving the preview writes nothing");
-    let placed = document.editor.sweep_draft().expect("the tool is still armed").placement();
-    assert!(placed.translation().length() > 1.0, "the pointer placed the flame away from the origin");
-    // The tool card carries the sweep's one number and its pair of commit buttons.
-    let view = document.card_view(Lang::En).expect("the sweep card shows");
-    assert_eq!(view.title, Some(Message::ToolSweep));
-    assert_eq!(view.rows.len(), 1);
-    assert_eq!(view.rows[0].param, ui::ToolParam::SweepAngle);
-    assert_eq!(view.rows[0].range, -89.0..=89.0);
-    // A typed angle turns the previewed section plane without writing the document.
-    harness.app.tabs.active_mut().editor.set_sweep_angle(25.0);
-    assert_eq!(harness.app.tabs.active().editor.sweep_draft().expect("still armed").orientation().degrees_f64(), 25.0);
-    assert_eq!(harness.app.tabs.active().session.project().revision(), before);
+    assert!(
+        !harness.drew(Message::SweepStepProfile.text(Lang::En)),
+        "an idle bar does not ask for a profile: {:?}",
+        harness.drawn
+    );
 
-    // Enter commits the previewed body in one undo entry and selects it.
+    // Step 1: the ribbon cell arms the mode and the bar asks for the closed profile.
+    let cell = harness.face(Message::ToolSweep.text(Lang::En)).expect("the Sweep cell is on the Model strip");
+    harness.click(cell, egui::PointerButton::Primary);
+    assert!(harness.app.tabs.active().editor.sweep_arm().is_some(), "the cell arms the sweep mode");
+    assert_eq!(harness.revision(), before, "arming writes nothing");
+    assert!(harness.drew(Message::SweepStepProfile.text(Lang::En)), "step 1 names the profile: {:?}", harness.drawn);
+
+    // Step 2: the profile pick moves the bar on to the trajectory.
+    harness.app.tabs.active_mut().editor.select_node(Some(profile));
+    harness.settle();
+    let arm = harness.app.tabs.active().editor.sweep_arm().expect("still armed").clone();
+    assert_eq!(arm.profile(), Some(profile));
+    assert_eq!(arm.hint(), Message::SweepStepPath);
+    assert!(harness.drew(Message::SweepStepPath.text(Lang::En)), "step 2 names the trajectory: {:?}", harness.drawn);
+    assert!(harness.app.tabs.active().session.preview().is_empty(), "one drawing is not a sweep yet");
+
+    // Step 3: the trajectory pick builds the body in the overlay without writing a revision, the
+    // bar asks for the check, and the card names both drawings.
+    harness.app.tabs.active_mut().editor.select_node(Some(trajectory));
+    harness.settle();
+    let document = harness.app.tabs.active();
+    let arm = document.editor.sweep_arm().expect("still armed").clone();
+    assert_eq!(arm.profile(), Some(profile), "the profile pick survives the second click");
+    assert_eq!(arm.trajectory(), Some(trajectory));
+    assert_eq!(arm.hint(), Message::SweepStepReady);
+    assert!(arm.is_ready(), "both drawings build the swept body");
+    assert!(document.session.preview().geometry(profile).is_some(), "the preview replaces the profile drawing");
+    assert_eq!(harness.revision(), before, "a preview is not an edit");
+    assert!(
+        harness.drew(Message::SweepStepReady.text(Lang::En)),
+        "step 3 names the check and the keys: {:?}",
+        harness.drawn
+    );
+    let view = document.card_view(Lang::En).expect("the sweep card shows once a body is ready");
+    assert_eq!(view.title, Some(Message::ToolSweep));
+    let note = view.note.as_deref().expect("the card names the picked drawings");
+    assert!(note.contains("Profile") && note.contains("Spine"), "the card note names both: {note}");
+    let body = document.session.drawn_geometry(profile).expect("the preview geometry");
+    let body = body.as_constructive().expect("a constructive body");
+    let mesh = param::build_sweep_mesh(body).expect("the preview mesh");
+    let (min, max) = mesh.bounds_micrometres();
+    assert!(max[2] - min[2] >= 118_000, "the body reaches the spine's tip: {:?}..{:?}", min, max);
+
+    // Enter commits the previewed body in one undo entry and selects it; both drawings are spent.
     harness.press(egui::Key::Enter, egui::Modifiers::NONE);
     let document = harness.app.tabs.active();
-    assert!(document.editor.sweep_draft().is_none(), "the tool ended with its command");
-    assert_eq!(document.session.project().revision().get(), before.get() + 1, "one command, one revision");
+    assert!(document.editor.sweep_arm().is_none(), "the tool ended with its command");
+    assert!(document.session.preview().is_empty(), "the overlay goes with the mode");
     let selected = document.editor.selected_nodes().to_vec();
     let [object] = selected.as_slice() else {
         panic!("the committed sweep is the selection: {selected:?}");
     };
-    let sweep = document.session.project().object_sweep(*object).expect("a sweep body").clone();
-    assert_eq!(sweep.orientation().degrees_f64(), 25.0, "the stored angle is the value the card showed");
-    assert_eq!(sweep.ends().end, model::SweepEnd::Collapse, "the flame tip is collapsed");
-    let stored = document.session.project().object(*object).expect("the object").placement();
-    assert!((stored.translation() - placed.translation()).length() < 1e-6, "the node stands where the ghost was");
+    let project = document.session.project();
+    assert!(project.object(profile).is_none() && project.object(trajectory).is_none(), "both drawings are consumed");
+    let sweep = project.object_sweep(*object).expect("a sweep body").clone();
+    assert_eq!(sweep.stations().len(), 3, "two line legs are three stations");
+    assert_eq!(sweep.stations()[2].at[2].micrometres(), 118_000, "the guide reaches the spine's tip in the body frame");
+    assert!(harness.revision() != before, "the command moved the revision");
+    harness.app.tabs.active_mut().session.undo().expect("one undo entry");
+    let project = harness.app.tabs.active().session.project();
+    assert!(project.object(*object).is_none(), "undo removes the body");
+    assert!(project.object(profile).is_some() && project.object(trajectory).is_some(), "undo restores both drawings");
+    harness.app.tabs.active_mut().session.redo().expect("one redo brings the one entry back");
+    let project = harness.app.tabs.active().session.project();
+    assert!(project.object_sweep(*object).is_ok(), "redo restores the body");
+    assert!(project.object(profile).is_none() && project.object(trajectory).is_none(), "and consumes both drawings");
+    harness.app.tabs.active_mut().session.undo().expect("undo again for the tail of the test");
 
-    // Escape drops the next draft for free: no revision and no node.
+    // Escape drops the next preview for free: no revision and no node.
+    let revision = harness.revision();
+    harness.app.tabs.active_mut().editor.select_nodes(vec![profile, trajectory]);
     {
         let document = harness.app.tabs.active_mut();
-        document.editor.start_sweep().expect("the sweep arms again");
+        document.editor.start_sweep(document.session.project());
     }
     harness.settle();
-    let revision = harness.revision();
+    assert!(harness.app.tabs.active().editor.sweep_arm().is_some_and(ui::SweepArm::is_ready));
     harness.press(egui::Key::Escape, egui::Modifiers::NONE);
     let document = harness.app.tabs.active();
-    assert!(document.editor.sweep_draft().is_none(), "Escape drops the draft");
-    assert_eq!(document.session.project().revision(), revision, "and writes nothing");
+    assert!(document.editor.sweep_arm().is_none(), "Escape drops the arm");
+    assert!(document.session.preview().is_empty(), "Escape drops the preview");
+    assert_eq!(harness.revision(), revision, "and writes nothing");
 }

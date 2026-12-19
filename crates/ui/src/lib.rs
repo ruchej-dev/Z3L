@@ -68,7 +68,6 @@ mod scrub;
 mod section;
 pub mod settings;
 pub mod snap;
-pub mod sweep_tool;
 mod target;
 pub mod theme;
 pub mod tool_card;
@@ -91,7 +90,7 @@ pub use draw_menu::{DraftMenu, DraftMenuChoice};
 pub use drilling::{BoreDraft, BoreKind, DrillPlane, DrillingDraft, DrillingDraftError, EDGE_STEP, EDGE_STEP_LARGE};
 pub use editor::{
     BandRule, BandView, BooleanArm, Editor, FILL_CLASSES, FillArm, FillSpread, InsertArm, InsertPreview, InsertRefusal,
-    InsertSurface, PanelBuild, PanelShape, SelectionBand,
+    InsertSurface, PanelBuild, PanelShape, SelectionBand, SweepArm,
 };
 pub use inventory::{ActsOn, Applies, NodeKind, Place, Row};
 pub use measure::{Measure, MeasureClick, MeasureStage};
@@ -102,7 +101,6 @@ pub use panel_card::{CATEGORY_STRIP_WIDTH, PanelCategory};
 pub use panel_points::{PanelPoints, PointsDraft, PointsDraftError, PointsFigure};
 pub use point_fields::{CURSOR_CLEARANCE, FieldAction, FieldEdit, FieldLabel, FieldParam, FieldRow, FieldSet};
 pub use scene_tree::Pick;
-pub use sweep_tool::SweepDraft;
 pub use text::{Counted, Lang, Message};
 pub use tool_card::{
     ToolAction, ToolChoice, ToolCommit, ToolEdit, ToolOutcome, ToolParam, ToolPick, ToolRecordRow, ToolRow, ToolToggle,
