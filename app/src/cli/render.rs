@@ -1655,6 +1655,8 @@ mod tests {
         };
         let prepared = prepare(&args, None).expect("the kitchen scene evaluates");
         let camera = camera_of(&prepared, &args);
+        let mut lighting = prepared.evaluated.frame.lighting.clone();
+        lighting.environment = [0.3; 3];
         let (device, queue) = device().expect("a GPU adapter");
         let mut tracer = Tracer::new(&device).expect("the tracer compiles");
         tracer.prepare(&device, &prepared.evaluated.frame, prepared.revision).expect("the frame uploads");
@@ -1667,7 +1669,7 @@ mod tests {
                     &device,
                     &queue,
                     camera,
-                    &prepared.evaluated.frame.lighting,
+                    &lighting,
                     request,
                     r#final::Watch {
                         progress: &progress,
@@ -1684,7 +1686,9 @@ mod tests {
         for samples in [16u32, 32] {
             let rough = render(samples, true);
             let (detail_samples, detail_guides) = rough.detail().expect("the run kept frames");
-            let wavelet = rough.denoised().to_vec();
+            let frame = r#final::denoise::Frame::new(width, height, detail_samples.to_vec(), detail_guides.to_vec())
+                .expect("a frame of the detail");
+            let wavelet = frame.denoise_learned();
             let mut features = Vec::with_capacity((width * height) as usize);
             for index in 0..(width * height) as usize {
                 features.push(r#final::neural::pixel_feature(
@@ -1780,6 +1784,8 @@ mod tests {
         };
         let prepared = prepare(&args, None).expect("the kitchen-photo scene evaluates");
         let camera = camera_of(&prepared, &args);
+        let mut lighting = prepared.evaluated.frame.lighting.clone();
+        lighting.environment = [0.3; 3];
         let mut tracer = Tracer::new(&device).expect("the tracer compiles");
         tracer.prepare(&device, &prepared.evaluated.frame, prepared.revision).expect("the frame uploads");
         let render = |samples: u32, keep: bool| {
@@ -1791,7 +1797,7 @@ mod tests {
                     &device,
                     &queue,
                     camera,
-                    &prepared.evaluated.frame.lighting,
+                    &lighting,
                     request,
                     r#final::Watch {
                         progress: &progress,
@@ -1855,7 +1861,8 @@ mod tests {
             let wavelet = rough.denoised().to_vec();
             let frame = r#final::denoise::Frame::new(width, height, detail_samples.to_vec(), detail_guides.to_vec())
                 .expect("a frame of the detail");
-            let refined = pass.refine(&device, &queue, &frame, &wavelet).expect("the learned pass runs");
+            let prior = frame.denoise_learned();
+            let refined = pass.refine(&device, &queue, &frame, &prior).expect("the learned pass runs");
             let (wavelet_psnr, wavelet_ssim) = psnr_ssim(&wavelet, &reference);
             let (learned_psnr, learned_ssim) = psnr_ssim(&refined, &reference);
             println!(
@@ -1874,7 +1881,7 @@ mod tests {
                     &device,
                     &queue,
                     camera,
-                    &prepared.evaluated.frame.lighting,
+                    &lighting,
                     request,
                     r#final::Watch {
                         progress: &progress,

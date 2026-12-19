@@ -317,12 +317,14 @@ fn trace(
     let snapshots = Snapshots::new();
     let mut tracer = Tracer::new(device).map_err(|error| error.to_string())?;
     tracer.prepare(device, shot.frame, 7).map_err(|error| error.to_string())?;
+    let mut lighting = shot.frame.lighting.clone();
+    lighting.environment = [0.3, 0.3, 0.3];
     tracer
         .render(
             device,
             queue,
             shot.camera,
-            &shot.frame.lighting,
+            &lighting,
             request,
             Watch { progress: &progress, snapshots: &snapshots, neural: false, keep_frames, budget: None },
         )
@@ -356,7 +358,9 @@ fn scene_examples(
     let (width, height) = (shot.width, shot.height);
     let rough = trace(device, queue, shot, samples, true)?;
     let (detail_samples, detail_guides) = rough.detail().ok_or("the run kept no frames")?;
-    let wavelet = rough.denoised().to_vec();
+    let frame = r#final::denoise::Frame::new(width, height, detail_samples.to_vec(), detail_guides.to_vec())
+        .map_err(|error| error.to_string())?;
+    let wavelet = frame.denoise_learned();
     let ppm = (width * height) as usize;
     let mut features = Vec::with_capacity(ppm);
     for index in 0..ppm {
@@ -529,7 +533,7 @@ fn main() -> Result<(), String> {
         let mean_t2 = (t2 / count.max(1.0)).max(1.0e-12) as f32;
         for &sample in group {
             let weight = tone[sample];
-            mult[sample] = 0.5 * weight * weight / mean_wt2 + 0.5 / mean_t2;
+            mult[sample] = 0.35 * weight * weight / mean_wt2 + 0.65 / mean_t2;
         }
     }
 
@@ -543,7 +547,7 @@ fn main() -> Result<(), String> {
     let mut m = vec![0.0f32; WEIGHTS_LEN];
     let mut v = vec![0.0f32; WEIGHTS_LEN];
     let (beta1, beta2, eps, base_lr) = (0.9f32, 0.999f32, 1.0e-8f32, 0.0005f32);
-    let epochs = 120usize;
+    let epochs = 240usize;
     let batch = 128usize;
     let per_group = 12000usize;
     let mut step = 0u64;
@@ -588,7 +592,7 @@ fn main() -> Result<(), String> {
             let swap = (rng.next_u32() as usize) % (index + 1);
             order.swap(index, swap);
         }
-        let lr = base_lr * 0.5f32.powf(epoch as f32 / 60.0);
+        let lr = base_lr * 0.5f32.powf(epoch as f32 / 120.0);
         let mut trained_loss = 0.0f64;
         for start in (0..order.len()).step_by(batch) {
             let end = (start + batch).min(order.len());
@@ -724,7 +728,10 @@ fn main() -> Result<(), String> {
         for samples in [16u32, 32] {
             let rough = trace(&device, &queue, &shot, samples, true)?;
             let (detail_samples, detail_guides) = rough.detail().ok_or("the run kept no frames")?;
-            let wavelet = rough.denoised().to_vec();
+            let x_frame =
+                r#final::denoise::Frame::new(*width, *height, detail_samples.to_vec(), detail_guides.to_vec())
+                    .map_err(|error| error.to_string())?;
+            let wavelet = x_frame.denoise_learned();
             let mut ppm = (width * height) as usize;
             let mut features = Vec::with_capacity(ppm);
             for index in 0..ppm {
@@ -773,7 +780,9 @@ fn main() -> Result<(), String> {
     for samples in [16u32, 32] {
         let rough = trace(&device, &queue, &shot, samples, true)?;
         let (detail_samples, detail_guides) = rough.detail().ok_or("the run kept no frames")?;
-        let wavelet = rough.denoised().to_vec();
+        let x_frame = r#final::denoise::Frame::new(128, 96, detail_samples.to_vec(), detail_guides.to_vec())
+            .map_err(|error| error.to_string())?;
+        let wavelet = x_frame.denoise_learned();
         let mut features = Vec::with_capacity(128 * 96);
         for index in 0..(128 * 96) as usize {
             features.push(pixel_feature_at(detail_samples, detail_guides, &wavelet, index));

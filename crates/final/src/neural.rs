@@ -33,7 +33,7 @@ pub const INPUTS: usize = 16;
 /// The number of taps in the three-by-three patch.
 pub const PATCH: usize = 9;
 /// The hidden units of the residual network.
-pub const HIDDEN: usize = 24;
+pub const HIDDEN: usize = 48;
 /// The output channels: one residual per linear RGB channel.
 pub const OUTPUTS: usize = 3;
 /// The first-layer weight count: `HIDDEN × PATCH × INPUTS`.
@@ -670,7 +670,7 @@ mod tests {
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all());
         validator.validate(&module).expect("the learned denoiser validates");
         assert!(module.entry_points.iter().any(|entry| entry.name == "main"));
-        assert!(source.contains("const HIDDEN: u32 = 24u"), "the shader matches the network shape");
+        assert!(source.contains("const HIDDEN: u32 = 48u"), "the shader matches the network shape");
     }
 
     #[test]

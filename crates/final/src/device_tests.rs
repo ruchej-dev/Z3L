@@ -1185,6 +1185,7 @@ fn two_boards() -> (SceneFrame, Camera) {
     frame.push(Drawable::new(id(2), plate(0.0, -500.0, 500.0, 500.0, 0.0), DMat4::IDENTITY, [0.05, 0.05, 0.05, 1.0]));
     frame.lighting.key_color = [1.0, 1.0, 1.0];
     frame.lighting.key_direction = DVec3::new(-0.2, 0.2, 1.0).try_normalize().unwrap_or(DVec3::Z);
+    frame.lighting.environment = [0.3, 0.3, 0.3];
     // Three lamps, so a sample draws one of them by power instead of adding all of them: that draw is
     // what makes the estimate noisy, which is the thing the filter exists for.
     for (position, colour, power) in [
@@ -2251,8 +2252,9 @@ fn the_learned_denoiser_beats_the_wavelet_filter_on_the_board_fixture() {
         let x_frame = crate::denoise::Frame::new(width, height, detail_samples.to_vec(), detail_guides.to_vec())
             .expect("a frame of the detail");
         let pass = crate::neural::NeuralPass::new(&device).expect("the learned pass compiles");
-        let refined = pass.refine(&device, &queue, &x_frame, &wavelet).expect("the pass runs");
-        let refined_again = pass.refine(&device, &queue, &x_frame, &wavelet).expect("the pass runs twice");
+        let prior = x_frame.denoise_learned();
+        let refined = pass.refine(&device, &queue, &x_frame, &prior).expect("the pass runs");
+        let refined_again = pass.refine(&device, &queue, &x_frame, &prior).expect("the pass runs twice");
         assert_eq!(refined, refined_again, "two learned runs at one sample count are identical");
         let (wavelet_psnr, wavelet_ssim) = psnr_ssim(&wavelet, &reference, width, height);
         let (learned_psnr, learned_ssim) = psnr_ssim(&refined, &reference, width, height);
@@ -2299,6 +2301,7 @@ fn four_stripes() -> (SceneFrame, Camera) {
     }
     frame.lighting.key_color = [1.0, 1.0, 1.0];
     frame.lighting.key_direction = DVec3::new(-0.2, 0.2, 1.0).try_normalize().unwrap_or(DVec3::Z);
+    frame.lighting.environment = [0.3, 0.3, 0.3];
     for (position, colour, power) in [
         (DVec3::new(-300.0, -300.0, 900.0), [1.0, 0.95, 0.9], 2.0e6),
         (DVec3::new(350.0, 250.0, 700.0), [0.9, 0.95, 1.0], 1.2e6),
@@ -2342,7 +2345,8 @@ fn the_learned_denoiser_leaves_every_stripe_edge_column_where_the_wavelet_filter
     let host =
         crate::denoise::Frame::new(width, height, detail_samples.to_vec(), detail_guides.to_vec()).expect("a frame");
     let pass = crate::neural::NeuralPass::new(&device).expect("the learned pass compiles");
-    let refined = pass.refine(&device, &queue, &host, &wavelet).expect("the pass runs");
+    let prior = host.denoise_learned();
+    let refined = pass.refine(&device, &queue, &host, &prior).expect("the pass runs");
     let column_mean = |picture: &[[f32; 3]], column: u32| -> f32 {
         let mut total = 0.0f32;
         for row in 8..height - 8 {
@@ -2363,6 +2367,12 @@ fn the_learned_denoiser_leaves_every_stripe_edge_column_where_the_wavelet_filter
                 (near - far).abs() > 0.5 * (right - left).abs()
             })
         };
+        println!(
+            "stripe {boundary}: wavelet {:?}, prior {:?}, refined {:?}",
+            crossing(&wavelet),
+            crossing(&prior),
+            crossing(&refined)
+        );
         assert_eq!(crossing(&refined), crossing(&wavelet), "boundary {boundary} moved");
     }
 }

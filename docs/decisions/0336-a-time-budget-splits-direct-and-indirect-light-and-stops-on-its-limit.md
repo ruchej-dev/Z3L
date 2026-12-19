@@ -49,11 +49,11 @@ from direct light and remultiplied by its albedo.
 Against a 512-sample reference, single-buffer wavelet vs the split filter of the same accumulation,
 on the eight-bit display picture:
 
-- Two boards with pale side and back walls (fixture for the in-tree device test), 128x96:
-  16 spp PSNR 47.46 -> 47.75 dB, SSIM 0.9851 -> 0.9855; 32 spp PSNR 48.29 -> 49.29 dB,
-  SSIM 0.9869 -> 0.9888.
-- Owner's `kitchen-photo.z3l` through the scene camera, 160x120: 16 spp PSNR 26.01 -> 26.53 dB,
-  SSIM 0.7945 -> 0.8199; 32 spp PSNR 27.71 -> 27.85 dB, SSIM 0.8362 -> 0.8400.
+- Two boards with pale side and back walls (fixture for the in-tree device test), 128x96, with
+  the variance-guided filter and 30 % studio: 16 spp PSNR 46.47 -> 47.44 dB, SSIM 0.9843 -> 0.9847;
+  32 spp PSNR 44.24 -> 48.42 dB, SSIM 0.9803 -> 0.9871.
+- Owner's `kitchen-photo.z3l` through the scene camera, 160x120: 16 spp PSNR 27.43 -> 27.73 dB,
+  SSIM 0.8324 -> 0.8456; 32 spp PSNR 28.98 -> 29.04 dB, SSIM 0.8601 -> 0.8662.
 - A budget of zero seconds takes one sample and reports it; a 0.0001 s budget on a 4096-sample
   request ends early with the taken count in `Pictures::samples_taken()` and in the last published
   snapshot; a request with no budget is the wavelet path (`Frame::denoise`) byte for byte.
