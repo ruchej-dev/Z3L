@@ -767,6 +767,7 @@ pub fn authored_lighting_with(project: &Project, previewed: &[(Id, Placement)], 
                 let color = light.color();
                 lighting.key_direction = direction;
                 lighting.key_color = [color[0] * intensity, color[1] * intensity, color[2] * intensity];
+                lighting.key_is_default = false;
                 key_set = true;
                 any_authored = true;
             }
@@ -777,6 +778,7 @@ pub fn authored_lighting_with(project: &Project, previewed: &[(Id, Placement)], 
                         position: world.translation(),
                         color: light.color(),
                         power: light.intensity(),
+                        proxy: false,
                     });
                 }
                 any_authored = true;
@@ -805,6 +807,7 @@ pub fn authored_lighting_with(project: &Project, previewed: &[(Id, Placement)], 
                         position: world.translation(),
                         color: light.color(),
                         power: light.intensity(),
+                        proxy: true,
                     });
                 }
                 any_authored = true;
@@ -2071,9 +2074,11 @@ mod tests {
             .expect("point light");
         let lighting = authored_lighting(&project).expect("a point light lights the frame");
         assert_eq!(lighting.key_color, Lighting::default().key_color, "a point-only scene keeps the built-in key");
+        assert!(lighting.key_is_default, "the point-only key is the built-in global light");
         assert_eq!(lighting.points.len(), 1);
         assert_eq!(lighting.points[0].power, 1000.0);
         assert_eq!(lighting.points[0].color, [0.2, 0.3, 0.4]);
+        assert!(!lighting.points[0].proxy, "an authored point light is a real point light");
 
         let spin = DQuat::from_rotation_y(FRAC_PI_2);
         let placement = Placement::new(DVec3::new(10.0, 20.0, 30.0), spin).expect("placement");
@@ -2084,6 +2089,7 @@ mod tests {
             "a sun emits along local -Z, so the direction towards it is +Z turned into +X: {lighting:?}"
         );
         assert_eq!(lighting.key_color, [2.0, 1.0, 0.5]);
+        assert!(!lighting.key_is_default, "an authored sun is not the built-in global light");
         assert_eq!(lighting.ambient, Lighting::default().ambient);
 
         // The direction follows the whole parent chain, not only the light's own placement.
@@ -2212,7 +2218,9 @@ mod tests {
         assert_eq!(lighting.points.len(), 1);
         assert_eq!(lighting.points[0].position, DVec3::new(0.0, 500.0, 2_000.0));
         assert_eq!(lighting.points[0].power, 40.0);
+        assert!(lighting.points[0].proxy, "the viewport's area centre is a proxy, never a final point light");
         assert_eq!(lighting.key_color, Lighting::default().key_color, "a window is not the key light");
+        assert!(lighting.key_is_default, "the window-only key is the built-in global light");
 
         // The frame carries the pane and its outline under the light's own id, so the viewport draws
         // it and a click picks it.

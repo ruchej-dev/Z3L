@@ -484,6 +484,7 @@ impl RenderPlace {
     fn base_settings(&self, request: r#final::Request) -> Result<RenderSettings, String> {
         RenderSettings::new(request, self.settings.exposure)
             .and_then(|settings| settings.with_environment(self.settings.studio / 100.0))
+            .map(|settings| settings.with_global_light(self.settings.global_light))
             .and_then(|settings| settings.with_denoise_strength(self.noise_look().strength))
             .map(|settings| if self.settings.denoise { settings } else { settings.without_denoise() })
             .map_err(|error| error.to_string())
@@ -1107,6 +1108,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn global_light_starts_off_and_reaches_the_render_settings() {
+        let mut place = RenderPlace::new();
+        assert!(!place.settings.global_light, "global light is off out of the box");
+        let request = r#final::Request::new(64, 64, 1).expect("a request");
+        assert!(!place.render_settings(request).expect("a setting").global_light());
+        place.settings.global_light = true;
+        assert!(place.render_settings(request).expect("a setting").global_light());
+        assert!(place.draft_settings(request).expect("a draft setting").global_light());
+    }
+
+    #[test]
     fn a_place_starts_with_the_draft_and_nothing_to_save() {
         let mut place = RenderPlace::new();
         assert!(!place.is_running());
@@ -1169,6 +1181,9 @@ mod tests {
         ));
         frame.lighting.key_direction = geom::DVec3::new(0.0, -0.7, 0.7).try_normalize().unwrap_or(geom::DVec3::Z);
         frame.lighting.key_color = [1.0, 1.0, 1.0];
+        // The fixture's key stands for an authored sun, so it is not the built-in global light and
+        // the place's default global-light-off leaves it in the picture.
+        frame.lighting.key_is_default = false;
         let camera = scene::Camera::new(geom::DVec3::new(0.0, 2000.0, 300.0), 3000.0).expect("a camera");
         (frame, camera)
     }
@@ -1381,17 +1396,17 @@ mod tests {
         let directory = testkit::scratch_dir("render-place-look");
         place.settings.width = 48;
         place.settings.height = 32;
-        place.settings.samples = 2;
+        place.settings.samples = 32;
         place.start(&ctx, Some(&state), frame, camera, 1).expect("the run starts");
         place.wait(&ctx, Some(&state));
         assert!(!place.is_running());
         let kept = place.kept.as_ref().expect("the run keeps both linear pictures");
         let raw = kept.pictures.raw().clone();
         let filtered = kept.pictures.filtered().clone();
-        assert_ne!(raw, filtered, "the two-sample fixture is noisy enough for the filter to move it");
+        assert_ne!(raw, filtered, "the 32-sample fixture is at the filter's floor and the filter moves it");
         let exposure = place.settings.exposure;
         let shown_filtered = place.shown.as_ref().expect("the finished picture is shown").image.clone();
-        assert_eq!(shown_filtered, Snapshot::of(&filtered, 2).expect("a snapshot").image().clone());
+        assert_eq!(shown_filtered, Snapshot::of(&filtered, 32).expect("a snapshot").image().clone());
 
         // Off is the raw samples: the shown picture and the next saved file both move, and no run
         // starts behind it.

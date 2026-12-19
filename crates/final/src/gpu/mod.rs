@@ -490,7 +490,7 @@ impl Tracer {
                     None => direct_plain,
                 };
                 let (demodulated, albedo) = indirect.demodulate();
-                let indirect_plain = demodulated.denoise_with(crate::denoise::DEMODULATED_SIGNAL_SIGMA, 2, 0.0);
+                let indirect_plain = demodulated.denoise_with_signal_sigma(crate::denoise::DEMODULATED_SIGNAL_SIGMA);
                 let indirect_final = match &neural_pass {
                     Some(pass) => {
                         let prior = demodulated.denoise_learned_demodulated();

@@ -63,12 +63,12 @@ usage: z3l                 open the editor
        z3l export <scene.z3l> --out <path> [--format bundle|single] [--no-timestamp]
                     [--price-max-age <days>]
        z3l render <scene.z3l> --out <path> [--size <w>x<h>] [--samples <n>] [--exposure <stops>]
-                    [--studio <percent>] [--camera scene|fit] [--no-denoise]
+                    [--studio <percent>] [--global-light] [--camera scene|fit] [--no-denoise]
                     [--denoise-strength <percent>] [--only <node>] [--hide <node>]...
                     [--crop x,y,w,h | --region <node>]
        z3l render-batch <scene.z3l> --out <dir> [--sweep <key>=<v1>,<v2>...]... [--manifest <json>]
                     [--size <w>x<h>] [--samples <n>] [--exposure <stops>] [--studio <percent>]
-                    [--camera scene|fit] [--no-denoise] [--denoise-strength <percent>]
+                    [--global-light] [--camera scene|fit] [--no-denoise] [--denoise-strength <percent>]
                     [--only <node>] [--hide <node>]... [--crop x,y,w,h | --region <node>]
        z3l viewport <scene.z3l> --out <path> [--size <w>x<h>]
        z3l guide           print the domain guide a caller reads before it builds
@@ -631,6 +631,8 @@ pub struct RenderArgs {
     pub exposure: f32,
     /// The studio behind the scene, in percent of a white room.
     pub studio: f32,
+    /// Whether the built-in key and studio environment are in the render; off, only scene lights are.
+    pub global_light: bool,
     /// Which camera the image is drawn from.
     pub camera: CameraChoice,
     /// Whether the finished image is left unfiltered, which keeps a board's own texture sharp.
@@ -696,6 +698,8 @@ pub struct RenderBatchArgs {
     pub exposure: f32,
     /// The studio behind the scene for the base variant, in percent.
     pub studio: f32,
+    /// Whether the built-in key and studio environment are in the base variant.
+    pub global_light: bool,
     /// Which camera the base variant is drawn from.
     pub camera: CameraChoice,
     /// Whether the base variant is left unfiltered.
@@ -969,6 +973,7 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
     let mut samples = render::DEFAULT_SAMPLES;
     let mut exposure = 1.0f32;
     let mut studio = 30.0f32;
+    let mut global_light = false;
     let mut camera = CameraChoice::Scene;
     let mut no_denoise = false;
     let mut denoise_strength = 100.0f32;
@@ -992,6 +997,7 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
             "--samples" => samples = count(value(&mut words, "--samples")?, "--samples")?,
             "--exposure" => exposure = stops(value(&mut words, "--exposure")?)?,
             "--studio" => studio = percent(value(&mut words, "--studio")?)?,
+            "--global-light" => global_light = true,
             "--camera" => camera = CameraChoice::parse(value(&mut words, "--camera")?)?,
             "--no-denoise" => no_denoise = true,
             "--neural-denoise" => neural_denoise = true,
@@ -1026,6 +1032,7 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
         samples,
         exposure,
         studio,
+        global_light,
         camera,
         no_denoise,
         denoise_strength,
@@ -1050,6 +1057,7 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
     let mut samples = render::DEFAULT_SAMPLES;
     let mut exposure = 1.0f32;
     let mut studio = 30.0f32;
+    let mut global_light = false;
     let mut camera = CameraChoice::Scene;
     let mut no_denoise = false;
     let mut denoise_strength = 100.0f32;
@@ -1081,6 +1089,7 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
             "--samples" => samples = count(value(&mut words, "--samples")?, "--samples")?,
             "--exposure" => exposure = stops(value(&mut words, "--exposure")?)?,
             "--studio" => studio = percent(value(&mut words, "--studio")?)?,
+            "--global-light" => global_light = true,
             "--camera" => camera = CameraChoice::parse(value(&mut words, "--camera")?)?,
             "--no-denoise" => no_denoise = true,
             "--neural-denoise" => neural_denoise = true,
@@ -1125,6 +1134,7 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
         samples,
         exposure,
         studio,
+        global_light,
         camera,
         no_denoise,
         denoise_strength,
@@ -3330,6 +3340,7 @@ mod tests {
                 samples: render::DEFAULT_SAMPLES,
                 exposure: 1.0,
                 studio: 30.0,
+                global_light: false,
                 camera: CameraChoice::Scene,
                 no_denoise: false,
                 denoise_strength: 100.0,
@@ -3355,6 +3366,7 @@ mod tests {
             "1.5",
             "--studio",
             "40",
+            "--global-light",
             "--camera",
             "fit",
             "--no-denoise",
@@ -3370,6 +3382,7 @@ mod tests {
                 samples: 512,
                 exposure: 1.5,
                 studio: 40.0,
+                global_light: true,
                 camera: CameraChoice::Fit,
                 no_denoise: true,
                 denoise_strength: 100.0,
@@ -3395,6 +3408,7 @@ mod tests {
                 samples: render::DEFAULT_SAMPLES,
                 exposure: 1.0,
                 studio: 30.0,
+                global_light: false,
                 camera: CameraChoice::Scene,
                 no_denoise: false,
                 denoise_strength: 100.0,

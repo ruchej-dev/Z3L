@@ -657,11 +657,12 @@ pub fn retires(count: f32, mean: [f32; 3], variance: [f32; 3]) -> bool {
 /// How much of the filtered pixel replaces the raw one: `α = r² / (r² + t²)`.
 ///
 /// Zero for a converged pixel, one for a pixel whose error is far above the target, and one half at
-/// the target itself. A pixel that has taken fewer than [`MIN_SAMPLES`] has no error bar yet and takes
-/// the filtered value whole — it is the noisiest pixel there is.
+/// the target itself. A pixel that has taken fewer than [`MIN_SAMPLES`] has no error bar yet, and a
+/// few samples are too thin to average across a sixteen-pixel kernel: there the raw grain is shown
+/// whole rather than smeared into a blotch.
 pub fn blend_weight(count: u32, mean: [f32; 3], variance: [f32; 3]) -> f32 {
     if count < MIN_SAMPLES {
-        return 1.0;
+        return 0.0;
     }
     let error = relative_error(mean, variance);
     let target = TARGET_RELATIVE_ERROR;
@@ -822,8 +823,9 @@ mod tests {
         assert!((blend_weight(64, mean, [width * width; 3]) - 0.5).abs() < 1.0e-6);
         assert!(blend_weight(64, mean, [width * 0.1 * width * 0.1; 3]) < 0.01);
         assert!(blend_weight(64, mean, [width * 10.0 * width * 10.0; 3]) > 0.99);
-        // A pixel with no error bar yet takes the filtered value whole, and a broken one does too.
-        assert_eq!(blend_weight(1, mean, [0.0; 3]), 1.0);
+        // A pixel with no error bar yet keeps its grain, and a broken error bar takes the filter whole.
+        assert_eq!(blend_weight(1, mean, [0.0; 3]), 0.0, "a one-sample picture keeps its grain, not a blotch");
+        assert_eq!(blend_weight(MIN_SAMPLES - 1, mean, [0.0; 3]), 0.0);
         assert_eq!(blend_weight(64, mean, [f32::INFINITY; 3]), 1.0);
     }
 

@@ -2543,6 +2543,24 @@ impl Document {
         &self.scene
     }
 
+    /// Switches one light node on or off for this session, the way its tree eye does.
+    ///
+    /// The flag is session view state, never a document edit: a hidden light contributes nothing to
+    /// the frame, so the render place can offer the switch beside the picture and the next run uses
+    /// it. A failure to rebuild the frame lands on the tab's error line instead of a panic.
+    pub(crate) fn set_light_visible(&mut self, id: Id, on: bool) {
+        if self.session.project().light(id).is_none() {
+            return;
+        }
+        if self.editor.flags().is_hidden(id) == !on {
+            return;
+        }
+        self.editor.set_hidden(id, !on);
+        if let Err(error) = self.refresh() {
+            self.last_error = Some(error);
+        }
+    }
+
     /// The frame the viewport draws, for a surface that needs the scene as data rather than as
     /// pixels.
     ///
@@ -8174,6 +8192,32 @@ mod tests {
     use crate::icons;
     use crate::scene_build::evaluate;
     use crate::view_cluster::projection_button;
+
+    #[test]
+    fn switching_a_light_from_the_render_place_is_session_visibility_not_a_document_edit() {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let light =
+            project.add_light(root, "Key", Placement::IDENTITY, LightSpec::sun([1.0; 3], 1.5)).expect("a light");
+        let session = engine::Session::with_directory(project, testkit::sample_catalog());
+        let settings = Settings::default();
+        let shell = Shell::default();
+        let mut document =
+            Document::new(None, &settings, &shell, session, PreservedSections::new(), None).expect("a document");
+        let revision = document.session.project().revision();
+        assert!(!document.editor.flags().is_hidden(light));
+        assert!(!document.drawn_frame().lighting.key_is_default, "the authored sun is the key");
+
+        document.set_light_visible(light, false);
+        assert!(document.editor.flags().is_hidden(light));
+        assert!(document.drawn_frame().lighting.key_is_default, "with the sun hidden the frame has only the default");
+        assert_eq!(document.session.project().revision(), revision, "the switch is not a document edit");
+
+        document.set_light_visible(light, true);
+        assert!(!document.editor.flags().is_hidden(light));
+        assert!(!document.drawn_frame().lighting.key_is_default, "showing the light brings the authored sun back");
+        assert_eq!(document.session.project().revision(), revision);
+    }
 
     #[test]
     fn a_typed_move_distance_pins_the_gap_to_the_next_surface() {

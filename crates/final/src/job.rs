@@ -47,6 +47,8 @@ pub struct Settings {
     request: Request,
     exposure: f32,
     environment: f32,
+    /// Whether the built-in default key and the studio environment may enter the render.
+    global_light: bool,
     denoise: bool,
     denoise_strength: f32,
     neural: bool,
@@ -68,6 +70,7 @@ impl Settings {
             request,
             exposure,
             environment: 0.0,
+            global_light: true,
             denoise: true,
             denoise_strength: 1.0,
             neural: false,
@@ -168,6 +171,23 @@ impl Settings {
         [self.environment; 3]
     }
 
+    /// The same render with the built-in global light kept or left out.
+    ///
+    /// The built-in global light is the default key of a frame that has no authored sun and the
+    /// studio environment; an authored sun, point light or area light is never touched. Off, a
+    /// scene whose lights are all hidden renders black (or only what emitting surfaces give); on,
+    /// the frame's own key and the studio fill the room as before. Default is on for the low-level
+    /// crate, while the shell starts with it off so a scene's own lamps are the whole lighting.
+    pub fn with_global_light(mut self, global_light: bool) -> Self {
+        self.global_light = global_light;
+        self
+    }
+
+    /// Whether the built-in default key and the studio environment are in this render.
+    pub fn global_light(&self) -> bool {
+        self.global_light
+    }
+
     /// The image size and sample count.
     pub fn request(&self) -> Request {
         self.request
@@ -218,7 +238,14 @@ pub fn run(
     // The frame's lights are the scene's; the studio is this render's, so it is written over the
     // frame's own value on the copy the tracer reads and never into the frame a viewport shares.
     let mut lighting = frame.lighting.clone();
-    lighting.environment = settings.environment();
+    if settings.global_light {
+        lighting.environment = settings.environment();
+    } else {
+        if lighting.key_is_default {
+            lighting.key_color = [0.0; 3];
+        }
+        lighting.environment = [0.0; 3];
+    }
     let neural = settings.neural && settings.denoise;
     let budget = if settings.time_budget > 0.0 { Some(Duration::from_secs_f32(settings.time_budget)) } else { None };
     let accumulation = tracer.render(
@@ -327,6 +354,10 @@ mod tests {
         let defaults = Settings::default_for(request).expect("one stop");
         assert_eq!(defaults.exposure(), 1.0);
         assert_eq!(defaults.environment(), [0.0; 3], "a render that names no studio is black");
+        assert!(defaults.global_light(), "the low-level default keeps the frame's own key");
+        let bare = Settings::default_for(request).expect("one stop").with_global_light(false);
+        assert!(!bare.global_light(), "the shell turns the built-in global light off");
+        assert_eq!(bare.exposure(), defaults.exposure(), "the switch touches no other setting");
     }
 
     #[test]

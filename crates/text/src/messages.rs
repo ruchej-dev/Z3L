@@ -1184,6 +1184,24 @@ messages! {
     ],
     ShortcutRenderImage = ["Render image", "Рендер изображения"],
     RenderBack = ["Back to the scene", "Вернуться в сцену"],
+    RenderGlobalLight = ["Global light", "Общий свет"],
+    RenderGlobalLightHint = [
+        "Built-in key light and studio fill the scene; off, only the scene's own lights illuminate the render",
+        "Встроенный основной и студийный свет освещают сцену; выключено — только источники света сцены"
+    ],
+    RenderGlobalLightOff = [
+        "Global light is off: only the scene's own lights illuminate the render",
+        "Общий свет выключен: сцену освещают только источники света сцены"
+    ],
+    RenderSceneLights = ["Scene lights", "Источники света сцены"],
+    RenderSceneLightsEmpty = ["This scene has no lights.", "В сцене нет источников света."],
+    RenderLightParentHidden = [
+        "Hidden with its parent in the tree; show the parent first",
+        "Скрыт вместе с родителем в дереве; сначала покажите родителя"
+    ],
+    RenderLightSun = ["Sun", "Солнце"],
+    RenderLightPoint = ["Point", "Точка"],
+    RenderLightArea = ["Area", "Площадь"],
     RenderAtmosphere = ["Atmosphere", "Атмосфера"],
     RenderAtmosphereNone = ["None", "Нет"],
     RenderAtmosphereSoft = ["Soft studio", "Мягкая студия"],
