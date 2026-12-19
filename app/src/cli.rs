@@ -683,18 +683,7 @@ pub struct RenderArgs {
     pub region: Option<Id>,
 }
 
-/// A rectangle of a full render frame, in pixels from its top-left corner (U192).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CropRect {
-    /// The first column.
-    pub x: u32,
-    /// The first row.
-    pub y: u32,
-    /// The width, which is also the output image's width.
-    pub width: u32,
-    /// The height, which is also the output image's height.
-    pub height: u32,
-}
+pub(crate) use crate::render_plan::CropRect;
 
 /// One swept key and its list of values, in the order the line wrote them (U192).
 #[derive(Clone, Debug, PartialEq, Eq)]

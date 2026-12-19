@@ -1239,6 +1239,34 @@ messages! {
     RenderLightSun = ["Sun", "Солнце"],
     RenderLightPoint = ["Point", "Точка"],
     RenderLightArea = ["Area", "Площадь"],
+    RenderArea = ["Area", "Область"],
+    RenderAreaFull = ["Whole frame", "Весь кадр"],
+    RenderAreaCrop = ["Crop rectangle", "Фрагмент"],
+    RenderAreaRegion = ["Around node", "Вокруг узла"],
+    RenderCropX = ["X", "X"],
+    RenderCropY = ["Y", "Y"],
+    RenderCropWidth = ["Width", "Ширина"],
+    RenderCropHeight = ["Height", "Высота"],
+    RenderRegion = ["Node", "Узел"],
+    RenderRegionNone = ["Choose a node", "Выберите узел"],
+    RenderRegionEmpty = ["This scene has no node to frame.", "В сцене нет узла для кадра."],
+    RenderRegionMissing = ["Choose a node to frame", "Выберите узел для кадра"],
+    RenderCropDisabled = [
+        "Choose Crop rectangle above to edit the rectangle",
+        "Выберите «Фрагмент» выше, чтобы изменить прямоугольник"
+    ],
+    RenderRegionDisabled = [
+        "Choose Around node above to pick a node",
+        "Выберите «Вокруг узла» выше, чтобы указать узел"
+    ],
+    RenderCropOutside = [
+        "The crop {}×{} at {},{} leaves the {}×{} frame",
+        "Фрагмент {}×{} в точке {},{} выходит за кадр {}×{}"
+    ],
+    RenderCropTooSmall = [
+        "A crop side is at least {} pixels, and {}×{} was asked for",
+        "Сторона фрагмента не меньше {} пикселей, а задано {}×{}"
+    ],
     RenderLightMix = ["Light mix", "Смесь света"],
     RenderLightMixHint = [
         "The next render keeps each scene light separately, so the switches, strength and colour below recompose the kept picture without tracing again; the scene's lights are unchanged",

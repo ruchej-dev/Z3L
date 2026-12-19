@@ -68,6 +68,7 @@ mod points_gizmo;
 mod preview;
 mod render_menu;
 mod render_place;
+mod render_plan;
 mod rotate_gizmo;
 mod scene_build;
 mod scene_gizmo;
@@ -2742,7 +2743,7 @@ impl App {
     /// image under it (ADR 0210, ADR 0211).
     fn render_page(&mut self, ui: &mut egui::Ui) {
         let lang = ui::language(ui.ctx());
-        let (scene, camera_free, cameras, camera_selected, camera_size, camera_base, lights, environment) = {
+        let (scene, camera_free, cameras, camera_selected, camera_size, camera_base, lights, regions, environment) = {
             let document = self.tabs.active();
             let project = document.session.project();
             let mut cameras: Vec<ui::render_page::CameraOption> = project
@@ -2794,6 +2795,26 @@ impl App {
                     })
                 })
                 .collect();
+            // The nodes the region picker can frame: every named panel, object and container with
+            // a world box, in tree order (Y28).
+            let regions: Vec<ui::render_page::RegionOption> = project
+                .query(&model::NodeQuery::any())
+                .into_iter()
+                .filter(|id| *id != project.root().id())
+                .filter_map(|id| {
+                    project.bounds_world(id)?;
+                    let node = project.node(id)?;
+                    match node {
+                        model::Node::Container(_)
+                        | model::Node::Panel(_)
+                        | model::Node::Object(_)
+                        | model::Node::Instance(_) => {
+                            Some(ui::render_page::RegionOption { id, name: node.name().to_owned() })
+                        }
+                        _ => None,
+                    }
+                })
+                .collect();
             (
                 document.file_name(lang),
                 document.render_place.is_free_camera(),
@@ -2802,6 +2823,7 @@ impl App {
                 camera_size,
                 camera_base,
                 lights,
+                regions,
                 project.environment().clone(),
             )
         };
@@ -2819,6 +2841,7 @@ impl App {
                 scene: &scene,
                 cameras: &cameras,
                 lights: &lights,
+                regions: &regions,
                 camera_selected,
                 camera_size,
                 camera_free,
@@ -2896,7 +2919,7 @@ impl App {
 
     /// Starts the run the page asked for, or reports on the place why it could not.
     fn start_render(&mut self, ctx: &egui::Context) {
-        let (frame, camera, revision, light_ids, light_bases) = {
+        let (frame, camera, revision, light_ids, light_bases, plan) = {
             let document = self.tabs.active();
             let project = document.session.project();
             let choice = document
@@ -2912,11 +2935,13 @@ impl App {
                 .into_iter()
                 .filter_map(|id| project.light(id).map(|light| (id.get(), light.color())))
                 .collect();
-            (document.drawn_frame().clone(), camera, project.revision().get(), light_ids, light_bases)
+            let plan = document.render_place.plan(camera, Some(project));
+            (document.drawn_frame().clone(), camera, project.revision().get(), light_ids, light_bases, plan)
         };
         let document = self.tabs.active_mut();
         document.render_place.set_light_ids(light_ids);
         document.render_place.set_light_bases(light_bases);
+        document.render_place.set_plan(plan);
         let state = self.render_state.clone();
         match crate::environment_load::load_environment_map(document.path(), document.session.project().environment()) {
             Ok(map) => document.render_place.set_environment_map(map),

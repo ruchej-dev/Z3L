@@ -62,6 +62,8 @@ struct Job {
     total: u32,
     /// When it started, which is what the status row's clock counts from.
     started: Instant,
+    /// The crop inside the traced window, when the run renders a crop or region (Y28).
+    inner: Option<[u32; 4]>,
 }
 
 /// One worker's setup, passed as one value so the spawn call stays readable.
@@ -260,6 +262,8 @@ pub(crate) struct RenderPlace {
     mix: Option<MixState>,
     /// The scene light node ids aligned with the frame lighting, for the next mixed run (Y27).
     light_ids: r#final::LightIds,
+    /// The traced-window plan the shell computed for the next run, or the reason it refused (Y28).
+    pending_plan: Option<Result<crate::render_plan::WindowPlan, String>>,
     /// Each scene light's own linear colour by node id, for turning a chosen colour into a scale (Y27).
     light_bases: Vec<(u64, [f32; 3])>,
 }
@@ -288,6 +292,7 @@ impl RenderPlace {
             environment_map: None,
             mix: None,
             light_ids: r#final::LightIds::default(),
+            pending_plan: None,
             light_bases: Vec::new(),
         }
     }
@@ -300,6 +305,23 @@ impl RenderPlace {
     /// Stores each scene light's own linear colour, for the kept mix's colour rows (Y27).
     pub(crate) fn set_light_bases(&mut self, bases: Vec<(u64, [f32; 3])>) {
         self.light_bases = bases;
+    }
+
+    /// The traced-window plan these settings, the chosen camera and the scene ask for (Y28).
+    ///
+    /// The shell resolves a region node against the document here; a rectangle out of the frame,
+    /// with a side below the tracer's floor or a region node with no box is a readable refusal.
+    pub(crate) fn plan(
+        &self,
+        camera: scene::Camera,
+        project: Option<&model::Project>,
+    ) -> Result<crate::render_plan::WindowPlan, String> {
+        crate::render_plan::from_settings(&self.settings, camera, project)
+    }
+
+    /// Hands the next start the plan the shell computed with the scene in hand (Y28).
+    pub(crate) fn set_plan(&mut self, plan: Result<crate::render_plan::WindowPlan, String>) {
+        self.pending_plan = Some(plan);
     }
 
     /// The kept-mix row of one scene light, when the place holds a mixed picture for it (Y27).
@@ -828,6 +850,19 @@ impl RenderPlace {
                 self.adopt_tracer(tracer);
                 match pictures {
                     Ok(pictures) => {
+                        // A crop or region run traced its padded window for the filter; the output
+                        // image is the requested rectangle, and the crop stays with the kept pair so
+                        // a light-mix recombination cuts to the same rectangle (Y28).
+                        let pictures = match job.inner {
+                            Some([x, y, width, height]) => match pictures.cropped(x, y, width, height) {
+                                Ok(pictures) => pictures,
+                                Err(error) => {
+                                    self.finished = Stage::Failed(error.to_string());
+                                    return true;
+                                }
+                            },
+                            None => pictures,
+                        };
                         let run = Run {
                             width: pictures.raw().width(),
                             height: pictures.raw().height(),
@@ -897,7 +932,11 @@ impl RenderPlace {
     /// finished draft is denoised and shown from [`Self::take_finished_draft`] (U167).
     fn take_running_snapshots(&mut self, state: &egui_wgpu::RenderState) -> bool {
         let mut changed = false;
-        let full = self.job.as_ref().filter(|job| !job.progress.cancelled()).and_then(|job| job.snapshots.take());
+        let full = self
+            .job
+            .as_ref()
+            .filter(|job| !job.progress.cancelled() && job.inner.is_none())
+            .and_then(|job| job.snapshots.take());
         if let Some(snapshot) = full
             && self.kept.is_none()
             && !self.preview_active
@@ -1066,8 +1105,13 @@ impl RenderPlace {
         let Some(render_state) = render_state else {
             return Err("this machine has no device to render with".to_owned());
         };
-        let request = r#final::Request::new(self.settings.width, self.settings.height, self.settings.samples)
-            .map_err(|error| error.to_string())?;
+        let plan = match self.pending_plan.take() {
+            Some(plan) => plan,
+            None => self.plan(camera, None),
+        }?;
+        let request = plan.request;
+        let (output_width, output_height) = plan.output_size();
+        let inner = plan.inner.map(|(x, y, rect)| [x, y, rect.width, rect.height]);
         // The page speaks percent of a white room and the render speaks linear radiance: the one
         // place the two vocabularies meet is here.
         let settings = self.render_settings(request)?;
@@ -1094,10 +1138,11 @@ impl RenderPlace {
                     progress,
                     snapshots,
                     thread,
-                    width: request.width(),
-                    height: request.height(),
+                    width: output_width,
+                    height: output_height,
                     total: request.samples(),
                     started: Instant::now(),
+                    inner,
                 });
                 Ok(())
             }
@@ -1156,6 +1201,7 @@ impl RenderPlace {
                     height: request.height(),
                     total: request.samples(),
                     started: Instant::now(),
+                    inner: None,
                 });
                 Ok(())
             }
@@ -1847,7 +1893,16 @@ mod tests {
         let progress = Arc::new(Progress::new(512));
         let snapshots = Arc::new(Snapshots::new());
         let thread = std::thread::spawn(move || (Ok(pictures), None));
-        place.job = Some(Job { progress, snapshots, thread, width: 8, height: 8, total: 512, started: Instant::now() });
+        place.job = Some(Job {
+            progress,
+            snapshots,
+            thread,
+            width: 8,
+            height: 8,
+            total: 512,
+            started: Instant::now(),
+            inner: None,
+        });
         while place.job.as_ref().is_some_and(|job| !job.thread.is_finished()) {
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -2086,5 +2141,155 @@ mod tests {
         place.wait(ctx, Some(state));
         let kept = place.kept.as_ref().expect("the all-on picture is kept");
         AllOn { raw: kept.pictures.raw().clone(), filtered: kept.pictures.filtered().clone() }
+    }
+    #[test]
+    fn the_render_place_plan_carries_a_crop_and_a_region() {
+        // Y28: the shell's plan turns the page's area settings into the one tracer request: the
+        // camera frame stays the chosen size, the output is the rectangle, and the request is
+        // padded for the filter. A rectangle outside the frame is a sentence with its numbers.
+        let (frame, camera) = fixture();
+        let _ = frame;
+        let mut place = RenderPlace::new();
+        {
+            let (settings, _, _, _) = place.page_parts();
+            settings.width = 64;
+            settings.height = 48;
+            settings.samples = 4;
+            settings.auto_size = false;
+            settings.denoise = true;
+            settings.area = ui::render_page::RenderArea::Crop;
+            settings.crop_x = 16;
+            settings.crop_y = 16;
+            settings.crop_width = 24;
+            settings.crop_height = 16;
+        }
+        let plan = place.plan(camera, None).expect("the crop plans");
+        assert_eq!(plan.output_size(), (24, 16), "the output image is the rectangle's size");
+        assert_eq!((plan.request.frame_width(), plan.request.frame_height()), (64, 48), "the camera frame is whole");
+        let window = plan.request.window();
+        let pad = r#final::denoise_pad_rows();
+        assert_eq!(
+            (window.x, window.y, window.width, window.height),
+            (16 - pad, 16 - pad, 24 + 2 * pad, 16 + 2 * pad),
+            "the traced window is the rectangle with its filter margin"
+        );
+        assert_eq!((plan.request.width(), plan.request.height()), (window.width, window.height));
+        assert!(plan.inner.is_some());
+
+        // Without the filter there is no margin: the request is the rectangle itself.
+        place.settings.denoise = false;
+        let bare = place.plan(camera, None).expect("the unfiltered crop plans");
+        assert_eq!(
+            (bare.request.window().x, bare.request.window().y, bare.request.width(), bare.request.height()),
+            (16, 16, 24, 16)
+        );
+
+        // A rectangle leaving the frame is refused with a sentence naming the numbers.
+        place.settings.crop_x = 50;
+        let error = place.plan(camera, None).expect_err("a crop outside the frame is refused");
+        assert!(error.contains("24") && error.contains("50") && error.contains("64"), "{error}");
+        assert!(error.contains("frame"), "{error}");
+
+        // A region frames the chosen node's projected world box with the same plan.
+        let project = testkit::sample_project();
+        let region = project
+            .query(&model::NodeQuery::any())
+            .into_iter()
+            .find(|id| *id != project.root().id() && project.bounds_world(*id).is_some())
+            .expect("the sample project has a node with a box");
+        let (min, max) = project.bounds_world(region).expect("a box");
+        let centre = (min + max) * 0.5;
+        let radius = (max - min).length().max(100.0);
+        let camera = scene::Camera::new(centre, radius * 2.5 + 500.0).expect("a fitting camera");
+        {
+            let (settings, _, _, _) = place.page_parts();
+            settings.width = 256;
+            settings.height = 192;
+            settings.area = ui::render_page::RenderArea::Region;
+            settings.region = Some(region);
+            settings.denoise = true;
+        }
+        let plan = place.plan(camera, Some(&project)).expect("the region plans");
+        let rect = crate::render_plan::region_rect(&project, region, camera, 256, 192).expect("the region rect");
+        assert_eq!(plan.output_size(), (rect.width, rect.height), "the output is the node's region");
+        assert!(plan.request.window().width >= rect.width);
+        // A region with no node chosen is a sentence, not the whole frame by accident.
+        place.settings.region = None;
+        let error = place.plan(camera, Some(&project)).expect_err("a region needs a node");
+        assert!(error.contains("node"), "{error}");
+    }
+
+    #[test]
+    fn a_crop_render_outputs_the_rectangle_and_matches_the_full_render_pixels() {
+        // Y28: the Render place renders the same request the CLI builds for a crop; the output is
+        // the rectangle's own pixels, and with the filter on the padded margin makes them the full
+        // render's pixels over that rectangle.
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to render a crop on");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera) = fixture();
+        let render = |place: &mut RenderPlace| {
+            place.settings.width = 64;
+            place.settings.height = 48;
+            place.settings.samples = 4;
+            place.settings.auto_size = false;
+            place.settings.denoise = true;
+            let plan = place.plan(camera, None).expect("the plan");
+            place.set_plan(Ok(plan));
+            place.start(&ctx, Some(&state), frame.clone(), camera, 1).expect("the run starts");
+            place.wait(&ctx, Some(&state));
+        };
+        let mut full = RenderPlace::new();
+        full.settings.area = ui::render_page::RenderArea::Full;
+        render(&mut full);
+        let full_raw = full.kept.as_ref().expect("the full picture").pictures.raw().clone();
+        let full_filtered = full.kept.as_ref().expect("the full picture").pictures.filtered().clone();
+        assert_eq!((full_raw.width(), full_raw.height()), (64, 48));
+
+        let (crop_x, crop_y, crop_width, crop_height) = (16, 16, 24, 16);
+        let mut cropped = RenderPlace::new();
+        {
+            let (settings, _, _, _) = cropped.page_parts();
+            settings.area = ui::render_page::RenderArea::Crop;
+            settings.crop_x = crop_x;
+            settings.crop_y = crop_y;
+            settings.crop_width = crop_width;
+            settings.crop_height = crop_height;
+        }
+        render(&mut cropped);
+        match cropped.stage() {
+            Stage::Done(run) => assert_eq!((run.width, run.height, run.done), (24, 16, 4)),
+            other => panic!("the crop run reported {other:?}"),
+        }
+        let picture = cropped.kept.as_ref().expect("the crop picture").pictures.clone();
+        assert_eq!((picture.raw().width(), picture.raw().height()), (24, 16), "the output image is the crop");
+        let raw = picture.raw();
+        let filtered = picture.filtered();
+        for y in 0..crop_height {
+            for x in 0..crop_width {
+                let expected = full_raw.radiance_at(crop_x + x, crop_y + y).expect("the full pixel");
+                assert_eq!(
+                    raw.radiance_at(x, y).expect("the crop pixel"),
+                    expected,
+                    "the raw crop pixel ({x},{y}) is the full render's own"
+                );
+                let expected_filtered =
+                    full_filtered.radiance_at(crop_x + x, crop_y + y).expect("the full filtered pixel");
+                assert_eq!(
+                    filtered.radiance_at(x, y).expect("the crop filtered pixel"),
+                    expected_filtered,
+                    "the filtered crop pixel ({x},{y}) is the full render's own"
+                );
+            }
+        }
+        assert_eq!(
+            cropped.picture().map(|picture| (picture.width, picture.height)),
+            Some((24, 16)),
+            "the page draws the crop at the rectangle's own size"
+        );
+        full.release(&state);
+        cropped.release(&state);
     }
 }

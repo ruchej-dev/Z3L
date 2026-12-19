@@ -484,6 +484,18 @@ pub struct Settings {
     /// Whether the next run keeps one radiance channel per scene light (Y27), off by default;
     /// the kept picture's Scene lights rows then switch and scale a light without tracing again.
     pub light_mix: bool,
+    /// Which part of the camera frame the render outputs (Y28).
+    pub area: RenderArea,
+    /// The crop rectangle's first column, in whole pixels of the frame.
+    pub crop_x: u32,
+    /// The crop rectangle's first row, in whole pixels of the frame.
+    pub crop_y: u32,
+    /// The crop rectangle's width in pixels, which is also the output image's width.
+    pub crop_width: u32,
+    /// The crop rectangle's height in pixels, which is also the output image's height.
+    pub crop_height: u32,
+    /// The node whose projected bounds the region area frames.
+    pub region: Option<model::Id>,
     /// The scene environment draft the Render place edits (Y32).
     pub environment: EnvironmentEdit,
     /// Why the last environment edit was refused, if one was.
@@ -519,6 +531,12 @@ impl Settings {
             vignette: 0.0,
             aberration: 0.0,
             light_mix: false,
+            area: RenderArea::Full,
+            crop_x: 0,
+            crop_y: 0,
+            crop_width: width,
+            crop_height: height,
+            region: None,
             environment: EnvironmentEdit::from_environment(&model::Environment::None),
             environment_error: None,
         }
@@ -551,6 +569,12 @@ impl Settings {
         self.height = height;
         self.samples = samples;
         self.auto_size = matches!(preset, Preset::Draft);
+        if self.area == RenderArea::Full {
+            self.crop_x = 0;
+            self.crop_y = 0;
+            self.crop_width = width;
+            self.crop_height = height;
+        }
     }
 
     /// Keeps every number inside `bounds`, so the page can never ask for an image the tracer refuses.
@@ -589,6 +613,50 @@ impl Settings {
         self.budget_seconds = self.budget_seconds.min(MAX_TIME_BUDGET_SECONDS);
         self.bounces = self.bounces.clamp(bounds.min_bounces, bounds.max_bounces);
         self.sample_clamp = finite_or(self.sample_clamp, 0.0).clamp(0.0, bounds.max_clamp);
+        self.crop_x = self.crop_x.min(bounds.max_side);
+        self.crop_y = self.crop_y.min(bounds.max_side);
+        self.crop_width = self.crop_width.min(bounds.max_side);
+        self.crop_height = self.crop_height.min(bounds.max_side);
+    }
+
+    /// Why the chosen crop or region cannot be rendered, as a readable sentence (Y28).
+    ///
+    /// A rectangle outside the frame or with a side under the tracer's floor, and a region with no
+    /// node chosen, are refused here so the Frame card says why and the Render button is disabled.
+    pub fn area_error(&self, bounds: Bounds, lang: text::Lang) -> Option<String> {
+        match self.area {
+            RenderArea::Full => None,
+            RenderArea::Crop => {
+                if self.crop_width < bounds.min_side || self.crop_height < bounds.min_side {
+                    return Some(Message::RenderCropTooSmall.with(
+                        lang,
+                        [bounds.min_side.to_string(), self.crop_width.to_string(), self.crop_height.to_string()],
+                    ));
+                }
+                let right = self.crop_x.checked_add(self.crop_width);
+                let bottom = self.crop_y.checked_add(self.crop_height);
+                if right.is_none_or(|right| right > self.width) || bottom.is_none_or(|bottom| bottom > self.height) {
+                    return Some(Message::RenderCropOutside.with(
+                        lang,
+                        [
+                            self.crop_width.to_string(),
+                            self.crop_height.to_string(),
+                            self.crop_x.to_string(),
+                            self.crop_y.to_string(),
+                            self.width.to_string(),
+                            self.height.to_string(),
+                        ],
+                    ));
+                }
+                None
+            }
+            RenderArea::Region => self.region.is_none().then(|| Message::RenderRegionMissing.text(lang).to_owned()),
+        }
+    }
+
+    /// The reason a run cannot start, as a sentence: the frame size first, then the area (Y28).
+    pub fn refusal_text(&self, bounds: Bounds, lang: text::Lang) -> Option<String> {
+        self.refusal().map(|message| message.text(lang).to_owned()).or_else(|| self.area_error(bounds, lang))
     }
 
     /// Why this render cannot start, if it cannot.
@@ -850,6 +918,8 @@ pub struct Page<'a> {
     pub cameras: &'a [CameraOption],
     /// Every light node of the scene, in tree order.
     pub lights: &'a [LightOption],
+    /// Every scene node the region selector can frame, in tree order (Y28).
+    pub regions: &'a [RegionOption],
     /// The camera the render is currently from.
     pub camera_selected: CameraChoice,
     /// The chosen authored camera's own pixel frame, when the choice is a scene camera.
@@ -885,6 +955,41 @@ pub enum Saved {
     Written(PathBuf),
     /// The write refused, with the sentence that says why; the image is still held.
     Refused(String),
+}
+
+/// Which part of the camera frame the render outputs (Y28).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RenderArea {
+    /// The whole camera frame at the chosen size.
+    #[default]
+    Full,
+    /// A typed rectangle of the frame, in whole pixels.
+    Crop,
+    /// The rectangle that frames a chosen scene node's world bounds.
+    Region,
+}
+
+impl RenderArea {
+    /// The selector's order: the whole frame first, then the two narrower kinds.
+    pub const ALL: [Self; 3] = [Self::Full, Self::Crop, Self::Region];
+
+    /// The words the selector prints for this area.
+    pub fn label(self) -> Message {
+        match self {
+            Self::Full => Message::RenderAreaFull,
+            Self::Crop => Message::RenderAreaCrop,
+            Self::Region => Message::RenderAreaRegion,
+        }
+    }
+}
+
+/// One scene node the region selector can frame, by id and name (Y28).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegionOption {
+    /// The node's stable id.
+    pub id: model::Id,
+    /// The node's user-visible name.
+    pub name: String,
 }
 
 /// One mouse gesture over the picture, which moves the render's own camera (U163).
@@ -983,6 +1088,7 @@ pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
         scene,
         cameras,
         lights,
+        regions,
         camera_selected,
         camera_size,
         camera_free,
@@ -1040,6 +1146,7 @@ pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
                     scene,
                     cameras,
                     lights,
+                    regions,
                     camera_selected,
                     camera_size,
                     camera_free,
@@ -1420,6 +1527,7 @@ struct Rail<'a> {
     scene: &'a str,
     cameras: &'a [CameraOption],
     lights: &'a [LightOption],
+    regions: &'a [RegionOption],
     camera_selected: CameraChoice,
     camera_size: Option<model::CameraSize>,
     camera_free: bool,
@@ -1518,7 +1626,7 @@ fn rail_content(ui: &mut Ui, rail: &mut Rail<'_>) {
     ui.add_space(theme::STEP * 2.0);
     // The one primary action stays fixed above the scroll: Render while nothing runs, Cancel while
     // it does. It never hides below a card (U161, U167).
-    run_row(ui, rail.settings, rail.stage, rail.action, lang);
+    run_row(ui, rail.settings, rail.bounds, rail.stage, rail.action, lang);
     ui.add_space(theme::STEP * 2.0);
     ui.separator();
     let remaining = ui.available_height().max(0.0);
@@ -1527,11 +1635,24 @@ fn rail_content(ui: &mut Ui, rail: &mut Rail<'_>) {
         |ui| {
             ui.set_width(ui.available_width().max(0.0));
             ui.spacing_mut().item_spacing.y = theme::STEP * 2.0;
-            card(ui, Message::RenderCardFrame.text(lang), |ui| {
-                frame_card(ui, rail.settings, rail.bounds, rail.stage, rail.camera_size, rail.action, lang)
-            });
+            // Save and Materials stay above the Frame card: it grows with its area rows, and a
+            // door or a save that scrolls below the fold is one a maker stops seeing.
             card(ui, Message::RenderSave.text(lang), |ui| save_card(ui, rail.has_image, rail.saved, rail.action, lang));
             card(ui, Message::MaterialsTitle.text(lang), |ui| materials_card(ui, rail.action, lang));
+            card(ui, Message::RenderCardFrame.text(lang), |ui| {
+                frame_card(
+                    ui,
+                    FrameCard {
+                        settings: rail.settings,
+                        bounds: rail.bounds,
+                        stage: rail.stage,
+                        camera_size: rail.camera_size,
+                        regions: rail.regions,
+                        action: rail.action,
+                        lang,
+                    },
+                )
+            });
             card(ui, Message::RenderCardEnvironment.text(lang), |ui| {
                 environment_card(ui, rail.settings, rail.action, lang)
             });
@@ -1550,15 +1671,18 @@ fn rail_content(ui: &mut Ui, rail: &mut Rail<'_>) {
 /// draft, four screen resolutions and the A4/A5/photo plates at 300 dpi, and a selector keeps the
 /// card one column wide as the list grows (U167). Under it, the chosen scene camera's own frame is
 /// one press away; the numbers below remain the source of truth and can be typed or scrubbed.
-fn frame_card(
-    ui: &mut Ui,
-    settings: &mut Settings,
+struct FrameCard<'a> {
+    settings: &'a mut Settings,
     bounds: Bounds,
-    stage: &Stage,
+    stage: &'a Stage,
     camera_size: Option<model::CameraSize>,
-    action: &mut Option<Action>,
+    regions: &'a [RegionOption],
+    action: &'a mut Option<Action>,
     lang: text::Lang,
-) {
+}
+
+fn frame_card(ui: &mut Ui, card: FrameCard<'_>) {
+    let FrameCard { settings, bounds, stage, camera_size, regions, action, lang } = card;
     let width = ui.available_width().max(0.0);
     ui.label(RichText::new(Message::RenderPresetLabel.text(lang)).color(theme::text_dim(ui)));
     let current = Preset::matching(settings);
@@ -1665,6 +1789,107 @@ fn frame_card(
     // A size a person typed is theirs: the draft stops following the window.
     if (settings.width, settings.height) != typed_before {
         settings.auto_size = false;
+    }
+    // The area of the frame this render outputs (Y28): the whole frame, a typed rectangle or the
+    // rectangle around a scene node. The area row and every field stay in place in every mode; a
+    // field that does not belong to the chosen mode is disabled with its reason.
+    ui.add_space(theme::STEP);
+    let crop_enabled = settings.area == RenderArea::Crop;
+    let region_enabled = settings.area == RenderArea::Region;
+    egui::Grid::new("render.area").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(ui, |ui| {
+        ui.label(Message::RenderArea.text(lang));
+        egui::ComboBox::from_id_salt("render.area.kind")
+            .width(150.0f32.min(ui.available_width().max(0.0)))
+            .selected_text(RichText::new(settings.area.label().text(lang)).color(theme::text(ui)))
+            .show_ui(ui, |ui| {
+                ui.set_max_width(160.0f32.max(ui.available_width()));
+                for area in RenderArea::ALL {
+                    let row = ui.add(
+                        egui::Button::new(RichText::new(area.label().text(lang)).color(theme::text(ui)))
+                            .selected(settings.area == area)
+                            .min_size(egui::vec2(ui.available_width().max(0.0), 24.0)),
+                    );
+                    if row.clicked() {
+                        settings.area = area;
+                        ui.close();
+                    }
+                }
+            });
+        ui.end_row();
+        let field = |ui: &mut Ui, label: Message, enabled: bool, value: &mut u32, reason: Message| {
+            ui.label(label.text(lang));
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(enabled, |ui| {
+                    let outcome = Scrub::new(value)
+                        .decimals(0)
+                        .speed(1.0)
+                        .range(0..=bounds.max_side)
+                        .policy(CommitPolicy::Live)
+                        .unit("px")
+                        .show(ui);
+                    let _ = if enabled {
+                        outcome.response
+                    } else {
+                        outcome.response.on_disabled_hover_text(reason.text(lang))
+                    };
+                });
+            });
+            ui.end_row();
+        };
+        field(ui, Message::RenderCropX, crop_enabled, &mut settings.crop_x, Message::RenderCropDisabled);
+        field(ui, Message::RenderCropY, crop_enabled, &mut settings.crop_y, Message::RenderCropDisabled);
+        field(ui, Message::RenderCropWidth, crop_enabled, &mut settings.crop_width, Message::RenderCropDisabled);
+        field(ui, Message::RenderCropHeight, crop_enabled, &mut settings.crop_height, Message::RenderCropDisabled);
+        ui.label(Message::RenderRegion.text(lang));
+        ui.add_enabled_ui(region_enabled, |ui| {
+            let selected = settings
+                .region
+                .and_then(|id| regions.iter().find(|option| option.id == id))
+                .map(|option| short_label(&option.name, 24));
+            let text = selected.clone().unwrap_or_else(|| Message::RenderRegionNone.text(lang).to_owned());
+            let combo = egui::ComboBox::from_id_salt("render.area.region")
+                .width(150.0f32.min(ui.available_width().max(0.0)))
+                .selected_text(RichText::new(text).color(theme::text(ui)))
+                .show_ui(ui, |ui| {
+                    ui.set_max_width(ui.available_width().max(160.0));
+                    for option in regions {
+                        let name = short_label(&option.name, 32);
+                        let row = ui.add(
+                            egui::Button::new(RichText::new(name).color(theme::text(ui)))
+                                .selected(settings.region == Some(option.id))
+                                .min_size(egui::vec2(ui.available_width().max(0.0), 24.0)),
+                        );
+                        let row = row.on_hover_text(option.name.clone());
+                        if row.clicked() {
+                            settings.region = Some(option.id);
+                            ui.close();
+                        }
+                    }
+                });
+            if !region_enabled {
+                combo.response.on_disabled_hover_text(Message::RenderRegionDisabled.text(lang));
+            } else if let Some(name) = selected.and_then(|_| {
+                settings
+                    .region
+                    .and_then(|id| regions.iter().find(|option| option.id == id))
+                    .map(|option| option.name.clone())
+            }) {
+                combo.response.on_hover_text(name);
+            }
+        });
+        ui.end_row();
+    });
+    if regions.is_empty() && region_enabled {
+        ui.add(
+            egui::Label::new(RichText::new(Message::RenderRegionEmpty.text(lang)).small().color(theme::text_dim(ui)))
+                .wrap_mode(egui::TextWrapMode::Wrap),
+        );
+    }
+    if let Some(reason) = settings.area_error(bounds, lang) {
+        ui.add(
+            egui::Label::new(RichText::new(reason).small().color(theme::danger(ui)))
+                .wrap_mode(egui::TextWrapMode::Wrap),
+        );
     }
 }
 
@@ -2141,7 +2366,14 @@ fn materials_card(ui: &mut Ui, action: &mut Option<Action>, lang: text::Lang) {
 ///
 /// One full-width control in the accent fill, fixed above the cards, so the surface has one primary
 /// action and it is always where the eye returns (U167).
-fn run_row(ui: &mut Ui, settings: &Settings, stage: &Stage, action: &mut Option<Action>, lang: text::Lang) {
+fn run_row(
+    ui: &mut Ui,
+    settings: &Settings,
+    bounds: Bounds,
+    stage: &Stage,
+    action: &mut Option<Action>,
+    lang: text::Lang,
+) {
     let width = ui.available_width().max(0.0);
     if stage.is_running() {
         let button = egui::Button::new(RichText::new(Message::RenderCancel.text(lang)).color(theme::danger(ui)))
@@ -2151,7 +2383,7 @@ fn run_row(ui: &mut Ui, settings: &Settings, stage: &Stage, action: &mut Option<
         }
         return;
     }
-    let why = settings.refusal();
+    let why = settings.refusal_text(bounds, lang);
     let button =
         egui::Button::new(RichText::new(Message::RenderStart.text(lang)).strong().size(14.0).color(theme::text(ui)))
             .fill(theme::accent_fill(ui))
@@ -2159,15 +2391,12 @@ fn run_row(ui: &mut Ui, settings: &Settings, stage: &Stage, action: &mut Option<
             .min_size(egui::vec2(width, 32.0));
     let enabled = why.is_none();
     let response = ui.add_enabled(enabled, button);
-    let response = if let Some(why) = why { response.on_disabled_hover_text(why.text(lang)) } else { response };
+    let response = if let Some(why) = why.as_deref() { response.on_disabled_hover_text(why) } else { response };
     if response.clicked() {
         *action = Some(Action::Render);
     }
     if let Some(why) = why {
-        ui.add(
-            egui::Label::new(RichText::new(why.text(lang)).color(theme::text_dim(ui)))
-                .wrap_mode(egui::TextWrapMode::Wrap),
-        );
+        ui.add(egui::Label::new(RichText::new(why).color(theme::text_dim(ui))).wrap_mode(egui::TextWrapMode::Wrap));
     }
 }
 
@@ -2273,6 +2502,7 @@ mod tests {
         draft: bool,
         cameras: Vec<CameraOption>,
         lights: Vec<LightOption>,
+        regions: Vec<RegionOption>,
         camera_selected: CameraChoice,
         camera_size: Option<model::CameraSize>,
         environment: model::Environment,
@@ -2298,6 +2528,7 @@ mod tests {
                 draft: false,
                 cameras,
                 lights: Vec::new(),
+                regions: Vec::new(),
                 camera_selected: CameraChoice::View,
                 camera_size: None,
                 environment: model::Environment::None,
@@ -2316,6 +2547,7 @@ mod tests {
                         scene: "Cabinet",
                         cameras: &self.cameras,
                         lights: &self.lights,
+                        regions: &self.regions,
                         camera_selected: self.camera_selected,
                         camera_size: self.camera_size,
                         camera_free: false,
@@ -2548,6 +2780,7 @@ mod tests {
                         scene: "Cabinet",
                         cameras: &[],
                         lights: &[],
+                        regions: &[],
                         camera_selected: CameraChoice::View,
                         camera_size: None,
                         camera_free: false,
@@ -2601,6 +2834,7 @@ mod tests {
                             scene: "Cabinet",
                             cameras: &[],
                             lights: &[],
+                            regions: &[],
                             camera_selected: CameraChoice::View,
                             camera_size: None,
                             camera_free: false,
@@ -2708,7 +2942,7 @@ mod tests {
         // The render place shows the scene's own lamps with one switch each; the built-in global
         // light is off at start, and its switch turns the atmosphere and studio rows back on.
         let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
-        page.screen = egui::vec2(1400.0, 1600.0);
+        page.screen = egui::vec2(1400.0, 2000.0);
         let sun = model::Id::new(6909).expect("a light id");
         let lamp = model::Id::new(6911).expect("a light id");
         page.lights = vec![
@@ -2757,7 +2991,7 @@ mod tests {
         // Y27: the Light mix tick is the next render's opt-in; once a mixed picture is kept, a
         // light row's switch and its strength edit the kept mix instead of session visibility.
         let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
-        page.screen = egui::vec2(1400.0, 1800.0);
+        page.screen = egui::vec2(1400.0, 2000.0);
         let sun = model::Id::new(6909).expect("a light id");
         let lamp = model::Id::new(6911).expect("a light id");
         page.lights = vec![
@@ -2852,6 +3086,7 @@ mod tests {
                             scene: "Кухня.z3l",
                             cameras: &cameras,
                             lights: &lights,
+                            regions: &[],
                             camera_selected: CameraChoice::View,
                             camera_size: None,
                             camera_free: false,
@@ -2891,9 +3126,111 @@ mod tests {
     }
 
     #[test]
+    fn the_area_rows_set_a_crop_rectangle_and_a_region_node() {
+        // Y28: the Frame card's Area selector chooses the whole frame, a typed crop rectangle or a
+        // scene node to frame; a bad rectangle says why in a sentence and disables Render.
+        let mut page = PageRun::new(Stage::Idle, false);
+        page.screen = egui::vec2(1400.0, 1300.0);
+        let door = model::Id::new(7).expect("a node id");
+        let left = model::Id::new(8).expect("a node id");
+        page.regions = vec![
+            RegionOption { id: door, name: "Door".to_owned() },
+            RegionOption { id: left, name: "Left group".to_owned() },
+        ];
+        page.settings.width = 64;
+        page.settings.height = 48;
+        page.settings.samples = 4;
+        page.settings.auto_size = false;
+        assert_eq!(page.settings.area, RenderArea::Full);
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let enter = || egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let type_into = |page: &mut PageRun, field: egui::Pos2, text: &str| {
+            let _ = page.frame(vec![egui::Event::PointerMoved(field)]);
+            let _ = page.frame(vec![press(field, true)]);
+            let _ = page.frame(vec![press(field, false)]);
+            let _ = page.frame(vec![egui::Event::Text(text.to_owned())]);
+            let _ = page.frame(vec![enter()]);
+        };
+        let area_label = Message::RenderArea.text(text::Lang::En);
+        let (_, output) = page.frame(Vec::new());
+        let area_at = text_center_where(&output, |text| text == area_label).expect("the Area row is drawn");
+        let _ = text_center_near(&output, Message::RenderAreaFull.text(text::Lang::En), area_at.y)
+            .expect("the area starts at the whole frame");
+        // Open the Area selector and choose the crop rectangle.
+        assert_eq!(page.click(Message::RenderAreaFull.text(text::Lang::En)), None);
+        assert_eq!(page.click(Message::RenderAreaCrop.text(text::Lang::En)), None);
+        assert_eq!(page.settings.area, RenderArea::Crop);
+
+        // Type a valid rectangle: 32 × 24 at 4, 3 inside a 64 × 48 frame.
+        let (_, output) = page.frame(Vec::new());
+        let row = |output: &egui::FullOutput, label: &str| {
+            text_center_where(output, |text| text == label).unwrap_or_else(|| panic!("{label} row"))
+        };
+        let x = text_center_near(&output, "0", row(&output, "X").y).expect("X field");
+        type_into(&mut page, x, "4");
+        let (_, output) = page.frame(Vec::new());
+        let y = text_center_near(&output, "0", row(&output, "Y").y).expect("Y field");
+        type_into(&mut page, y, "3");
+        let (_, output) = page.frame(Vec::new());
+        let w = text_center_near(&output, "1920", row(&output, "Width").y).expect("Width field");
+        type_into(&mut page, w, "32");
+        let (_, output) = page.frame(Vec::new());
+        let h = text_center_near(&output, "1080", row(&output, "Height").y).expect("Height field");
+        type_into(&mut page, h, "24");
+        assert_eq!(
+            (page.settings.crop_x, page.settings.crop_y, page.settings.crop_width, page.settings.crop_height),
+            (4, 3, 32, 24)
+        );
+        assert_eq!(page.settings.area_error(bounds(), text::Lang::En), None);
+        assert_eq!(page.click(Message::RenderStart.text(text::Lang::En)), Some(Action::Render));
+
+        // A crop leaving the frame is refused with a sentence naming its numbers, and Render is off.
+        let (_, output) = page.frame(Vec::new());
+        let w = text_center_near(&output, "32", row(&output, "Width").y).expect("Width field");
+        type_into(&mut page, w, "62");
+        assert_eq!(page.settings.crop_width, 62);
+        let bad = Message::RenderCropOutside.with(text::Lang::En, ["62", "24", "4", "3", "64", "48"]);
+        let (_, output) = page.frame(Vec::new());
+        assert!(text_center_where(&output, |text| text == bad).is_some(), "the card says why the crop is refused");
+        assert_eq!(page.click(Message::RenderStart.text(text::Lang::En)), None, "a bad crop disables Render");
+        page.settings.crop_width = 32;
+        assert_eq!(page.settings.area_error(bounds(), text::Lang::En), None);
+
+        // Choose Around node and pick a scene node: the selection is kept in the render settings.
+        let (_, output) = page.frame(Vec::new());
+        let _ = text_center_where(&output, |text| text == area_label).expect("Area row");
+        assert_eq!(page.click(Message::RenderAreaCrop.text(text::Lang::En)), None);
+        assert_eq!(page.click(Message::RenderAreaRegion.text(text::Lang::En)), None);
+        assert_eq!(page.settings.area, RenderArea::Region);
+        assert_eq!(
+            page.settings.area_error(bounds(), text::Lang::En),
+            Some(Message::RenderRegionMissing.text(text::Lang::En).to_owned())
+        );
+        let (_, output) = page.frame(Vec::new());
+        let _ = text_center_where(&output, |text| text == Message::RenderRegion.text(text::Lang::En))
+            .expect("the Node row");
+        assert_eq!(page.click(Message::RenderRegionNone.text(text::Lang::En)), None);
+        assert_eq!(page.click("Left group"), None);
+        assert_eq!(page.settings.region, Some(left));
+        assert_eq!(page.settings.area_error(bounds(), text::Lang::En), None);
+        assert_eq!(page.click(Message::RenderStart.text(text::Lang::En)), Some(Action::Render));
+    }
+
+    #[test]
     fn the_scene_lights_card_says_when_the_scene_has_no_lights() {
         let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
-        page.screen = egui::vec2(1400.0, 1500.0);
+        page.screen = egui::vec2(1400.0, 2000.0);
         let (_, output) = page.frame(Vec::new());
         assert!(
             text_center_where(&output, |text| text == Message::RenderSceneLightsEmpty.text(text::Lang::En)).is_some(),
@@ -3322,6 +3659,7 @@ mod tests {
                                 scene: long_scene,
                                 cameras: &cameras,
                                 lights: &[],
+                                regions: &[],
                                 camera_selected: CameraChoice::Camera(camera_id),
                                 camera_size: Some(model::CameraSize::DEFAULT),
                                 camera_free: true,

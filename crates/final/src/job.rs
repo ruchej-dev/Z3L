@@ -478,7 +478,7 @@ pub fn run(
         total_raw: raw.clone(),
         total_filtered: filtered.clone(),
     });
-    let pictures = Pictures { raw, filtered, samples_taken: taken, mix: kept_mix.map(Arc::new) };
+    let pictures = Pictures { raw, filtered, samples_taken: taken, mix: kept_mix.map(Arc::new), crop: None };
     let image = pictures.finished(settings)?;
     // The finished picture is published as the run's last checkpoint: a surface that keeps the
     // newest snapshot keeps the image the caller is handed, not a picture beside it (Y6).
@@ -499,6 +499,9 @@ pub struct Pictures {
     filtered: Image,
     samples_taken: u32,
     mix: Option<Arc<KeptMix>>,
+    /// The sub-rectangle of the traced window these pictures output, when a crop or region was
+    /// rendered (Y28); every recombination crops its result to the same rectangle.
+    crop: Option<[u32; 4]>,
 }
 
 /// The per-light linear pictures of one mixed run, kept so the shell can recombine and re-filter
@@ -532,7 +535,31 @@ impl Pictures {
                 other_height: filtered.height(),
             });
         }
-        Ok(Self { raw, filtered, samples_taken, mix: None })
+        Ok(Self { raw, filtered, samples_taken, mix: None, crop: None })
+    }
+
+    /// The same pictures cut to the rectangle `(x, y, width, height)` of the traced window (Y28).
+    ///
+    /// A crop or region render traces a padded window so the filter sees full-frame neighbours,
+    /// then hands back only the requested rectangle; the crop is remembered so a later light-mix
+    /// recombination crops its result to the same rectangle. A rectangle outside the picture or
+    /// with a zero side is refused by name.
+    pub fn cropped(&self, x: u32, y: u32, width: u32, height: u32) -> Result<Self, FinalError> {
+        let (image_width, image_height) = (self.raw.width(), self.raw.height());
+        let fits = width > 0
+            && height > 0
+            && x.checked_add(width).is_some_and(|right| right <= image_width)
+            && y.checked_add(height).is_some_and(|bottom| bottom <= image_height);
+        if !fits {
+            return Err(FinalError::CropOutsideImage { x, y, width, height, image_width, image_height });
+        }
+        Ok(Self {
+            raw: self.raw.crop(x, y, width, height)?,
+            filtered: self.filtered.crop(x, y, width, height)?,
+            samples_taken: self.samples_taken,
+            mix: self.mix.clone(),
+            crop: Some([x, y, width, height]),
+        })
     }
 
     /// Whether this render kept one channel per scene light.
@@ -574,12 +601,19 @@ impl Pictures {
                 *slot = factor.scale;
             }
         }
+        let crop = |image: Image| -> Result<Image, FinalError> {
+            match self.crop {
+                Some([x, y, width, height]) => image.crop(x, y, width, height),
+                None => Ok(image),
+            }
+        };
         if scales.iter().all(|scale| *scale == [1.0, 1.0, 1.0]) {
             return Ok(Self {
-                raw: mix.total_raw.clone(),
-                filtered: mix.total_filtered.clone(),
+                raw: crop(mix.total_raw.clone())?,
+                filtered: crop(mix.total_filtered.clone())?,
                 samples_taken: self.samples_taken,
                 mix: Some(Arc::clone(kept)),
+                crop: self.crop,
             });
         }
         let width = self.raw.width();
@@ -615,11 +649,14 @@ impl Pictures {
         }
         let frame = crate::denoise::Frame::new(width, height, samples, mix.guides.clone())?;
         let filtered = frame.denoise();
+        let raw = Image::from_linear(width, height, &radiance)?;
+        let filtered = Image::from_linear(width, height, &filtered)?;
         Ok(Self {
-            raw: Image::from_linear(width, height, &radiance)?,
-            filtered: Image::from_linear(width, height, &filtered)?,
+            raw: crop(raw)?,
+            filtered: crop(filtered)?,
             samples_taken: self.samples_taken,
             mix: Some(Arc::clone(kept)),
+            crop: self.crop,
         })
     }
 
