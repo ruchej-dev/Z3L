@@ -47,29 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **N43** A plinth is built as K3 builds it: panel or profile type, along contact lines, free or bent
-  Why: Observation: K3 wiki «Построение цоколя» and «Параметры профильных длинномеров»: a
-   plinth is a linear member whose type is panel (heights 100, 120 or 150 mm) or profile (a
-   plastic plinth type); it is built along the lower edges of facades in the by-objects mode,
-   automatically for every floor-standing product, or free between two points, with a bent mode
-   in free construction that asks for the bend radius, and its card changes with the type and
-   carries the linear-member tabs (parameters, section and end treatment, finishes,
-   accessories). Our class 20.02 knows only a linear panel; there is no plinth construction
-   tool, no profile variant and no bent plinth. Owner decision, 2026-12-19: plinths are
-   introduced as K3 has them.
-  Shape: Add plinth creation commands and a tool that build along selected facade lower edges
-   (the contact line), across all floor-standing products, or between two points in free mode
-   with an optional bent flag and radius; a panel-type plinth is a panel of the K3 heights
-   (100/120/150 mm), a profile-type plinth is a furniture profile (N44) whose catalogue section
-   is the chosen plastic plinth; adjacent runs join into one plinth, each construction is one
-   undo entry, and the card carries the type switch and the K3 linear-member tabs; record the
-   construction in an ADR before the first edit.
-  Done: Tests build a plinth along a cabinet's facade lower edges, one automatically across two
-   floor-standing cabinets, one free straight and one free bent with a radius, and assert the
-   panel or profile entity, length, joined runs, one undo entry per build and that the bent
-   plinth follows its arc; changing the type swaps the entity and card as K3 does; a missing or
-   unfilled contact edge is a named refusal; cargo xtask ci is green.
-  `files: crates/engine/src,crates/model/src,crates/ui/src,crates/param/src`
 - `[ ]` **F2** A solid is lofted through two or more ordered closed planar sections, with caps and editable section data
   Why: Observation: `model.create.loft` is a planned cell in the Create group and U102 kept the
    selection order in the session explicitly so "a loft through several sections needs to know
@@ -342,6 +319,30 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/final/src/device_tests.rs,crates/final/src/denoise.rs,crates/final/src/lib.rs`
 
 ## Done
+
+- `[x]` **N43** A plinth is built as K3 builds it: panel or profile type, along contact lines, free or bent
+  Why: Observation: K3 wiki «Построение цоколя» and «Параметры профильных длинномеров»: a
+   plinth is a linear member whose type is panel (heights 100, 120 or 150 mm) or profile (a
+   plastic plinth type); it is built along the lower edges of facades in the by-objects mode,
+   automatically for every floor-standing product, or free between two points, with a bent mode
+   in free construction that asks for the bend radius, and its card changes with the type and
+   carries the linear-member tabs (parameters, section and end treatment, finishes,
+   accessories). Our class 20.02 knows only a linear panel; there is no plinth construction
+   tool, no profile variant and no bent plinth. Owner decision, 2026-12-19: plinths are
+   introduced as K3 has them.
+  Shape: Add plinth creation commands and a tool that build along selected facade lower edges
+   (the contact line), across all floor-standing products, or between two points in free mode
+   with an optional bent flag and radius; a panel-type plinth is a panel of the K3 heights
+   (100/120/150 mm), a profile-type plinth is a furniture profile (N44) whose catalogue section
+   is the chosen plastic plinth; adjacent runs join into one plinth, each construction is one
+   undo entry, and the card carries the type switch and the K3 linear-member tabs; record the
+   construction in an ADR before the first edit.
+  Done: Tests build a plinth along a cabinet's facade lower edges, one automatically across two
+   floor-standing cabinets, one free straight and one free bent with a radius, and assert the
+   panel or profile entity, length, joined runs, one undo entry per build and that the bent
+   plinth follows its arc; changing the type swaps the entity and card as K3 does; a missing or
+   unfilled contact edge is a named refusal; cargo xtask ci is green.
+  `files: crates/engine/src,crates/model/src,crates/ui/src,crates/param/src` — `6276ba5`
 
 - `[x]` **N44** A furniture profile is built on the shared sweep, chooses its section contour and fits its card
   Why: Owner decision, 2026-12-19: the N42 profile member is the K3 furniture profile
