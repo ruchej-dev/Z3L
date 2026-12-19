@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=X170 state=doing base=31e7000 updated=2026-12-19
+STATE: milestone=M7 phase=T task=F1 state=idle base=6ce419c updated=2026-12-19
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -52,7 +52,8 @@ light and glass and metal caustics at low samples, off by default (Y26, ADR 0348
 
 ## Next
 
-X170 is next: A profile card fits both languages and chooses its section contour
+F1 is next: A section is swept along a 3D path with per-station scale and twist, as a parametric
+body
 
 ## Index
 

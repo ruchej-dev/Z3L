@@ -47,27 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[~]` **X170** A profile card fits both languages and chooses its section contour
-  Why: Observation: the N42 profile card was audited only on English offscreen shots, so the
-   Russian worst case was never seen: «Симметрия по X»/«Симметрия по Y» and the three end-cut
-   choices «Без подрезки / Срез по ширине / Срез по высоте» overflow the inspector column, and
-   the card has no control at all to choose or replace the section contour — the section is
-   only an inline rectangle or a catalogue record chosen at creation.
-  Shape: Fix the Profile section layout for the Russian worst case (one checkbox per row or a
-   fitting pair, end-cut choice that fits the column with short labels or a vertical choice,
-   every field measured in both languages and both themes), add a section row that shows the
-   current contour and its bounds and lets the maker pick a closed contour object from the
-   scene or a catalogue profile record (searchable bounded list, contour preview), backed by
-   one new validated command replacing the section contour and record in one revision and one
-   undo entry; keep the three-group reading order, update the inventory and messages, and
-   record the pre-flight and post-flight audits with both-language offscreen shots.
-  Done: The Profile card fits the 300 pt inspector column with the longest Russian labels
-   (checked in dark and light offscreen shots in both languages), the section row shows the
-   contour size and replaces it from a scene closed contour or a catalogue profile record
-   through one command and one undo entry, a bad or open contour is a named refusal, tests
-   cover the picker command and the layout texts, and cargo xtask ci is green.
-  `files: crates/ui/src/object_card.rs,crates/engine/src/profile_cmds.rs,crates/model/src/project/object_cmds.rs,crates/model/src/profile_member.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs`
-
 - `[ ]` **F1** A section is swept along a 3D path with per-station scale and twist, as a parametric body
   Why: Observation: the Create group lists `model.create.sweep` as a planned cell
    (`crates/ui/src/toolbars/spec.rs`) and `plan/questions.md` notes the kernel has no sweep
@@ -461,6 +440,27 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/final/src/device_tests.rs,crates/final/src/denoise.rs,crates/final/src/lib.rs`
 
 ## Done
+
+- `[x]` **X170** A profile card fits both languages and chooses its section contour
+  Why: Observation: the N42 profile card was audited only on English offscreen shots, so the
+   Russian worst case was never seen: «Симметрия по X»/«Симметрия по Y» and the three end-cut
+   choices «Без подрезки / Срез по ширине / Срез по высоте» overflow the inspector column, and
+   the card has no control at all to choose or replace the section contour — the section is
+   only an inline rectangle or a catalogue record chosen at creation.
+  Shape: Fix the Profile section layout for the Russian worst case (one checkbox per row or a
+   fitting pair, end-cut choice that fits the column with short labels or a vertical choice,
+   every field measured in both languages and both themes), add a section row that shows the
+   current contour and its bounds and lets the maker pick a closed contour object from the
+   scene or a catalogue profile record (searchable bounded list, contour preview), backed by
+   one new validated command replacing the section contour and record in one revision and one
+   undo entry; keep the three-group reading order, update the inventory and messages, and
+   record the pre-flight and post-flight audits with both-language offscreen shots.
+  Done: The Profile card fits the 300 pt inspector column with the longest Russian labels
+   (checked in dark and light offscreen shots in both languages), the section row shows the
+   contour size and replaces it from a scene closed contour or a catalogue profile record
+   through one command and one undo entry, a bad or open contour is a named refusal, tests
+   cover the picker command and the layout texts, and cargo xtask ci is green.
+  `files: crates/ui/src/object_card.rs,crates/engine/src/profile_cmds.rs,crates/model/src/project/object_cmds.rs,crates/model/src/profile_member.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs` — `6ce419c`
 
 - `[x]` **X169** A profile member has its creation button in the Model ribbon, and a new kind of object must ship with its creation control
   Why: Observation: N42 delivered the profile member, its commands and the object card's
