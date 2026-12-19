@@ -48,28 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[~]` **N41** One command replaces a matched panel set's edge banding with one catalogue band
-  Why: Observation: the owner request from the 2026-12-19 kitchen scene — banding in the facade
-   colour, 0.5 mm on the body and 2.0 mm on the facades — could not be done without calling
-   `panel.edge_banding.set` per panel edge; the command takes one panel and one edge while the
-   shared selector of U173 can match a panel set by class, material, size, subtree or name, and
-   the imported scene kept legacy 1 mm band ids. Expectation: a matched panel set takes one
-   banding record on its edges in one command, one revision and one undo entry, with the band's
-   thickness and width resolved from the catalogue record it names.
-  Shape: Add `panel.edge_banding.set_many` built on the shared `NodeSelector`: replace the edge
-   banding of every matched panel with one banding spec (material id, included-in-size flag and
-   fallback width, with the edge rule deciding all rectangle edges, a named edge or existing
-   bands) and the same for ring/corner bands where the panel has them; validate every panel
-   before writing so one that would lose its core refuses the whole command with the panel and
-   edge named; keep the single-panel command unchanged; list the command in the command guide
-   and the inventory where bulk commands live.
-  Done: A test selects body panels and facade panels by the shared selector, applies 0.5 mm and
-   2.0 mm band records in two commands and asserts one revision and one undo entry each, the
-   two catalogue thicknesses resolved on every matched panel, and an unmatched selector
-   refused; a band that empties one panel core refuses and writes nothing; undo restores every
-   band; cargo xtask ci is green.
-  `files: crates/engine/src/panel_cmds/banding.rs,crates/engine/src/node_cmds.rs,crates/engine/src/commands.rs,crates/model/src/project/panel_cmds.rs,crates/ui/src/inventory.rs`
-
 ## Bugs
 
 ## Next
@@ -379,6 +357,28 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/model/src/object.rs,crates/geom/src,crates/kernel/src/lib.rs,crates/kernel-truck/src/lib.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/engine/src,crates/ui/src/draw.rs,crates/ui/src/toolbars/spec.rs`
 
 ## Done
+
+- `[x]` **N41** One command replaces a matched panel set's edge banding with one catalogue band
+  Why: Observation: the owner request from the 2026-12-19 kitchen scene — banding in the facade
+   colour, 0.5 mm on the body and 2.0 mm on the facades — could not be done without calling
+   `panel.edge_banding.set` per panel edge; the command takes one panel and one edge while the
+   shared selector of U173 can match a panel set by class, material, size, subtree or name, and
+   the imported scene kept legacy 1 mm band ids. Expectation: a matched panel set takes one
+   banding record on its edges in one command, one revision and one undo entry, with the band's
+   thickness and width resolved from the catalogue record it names.
+  Shape: Add `panel.edge_banding.set_many` built on the shared `NodeSelector`: replace the edge
+   banding of every matched panel with one banding spec (material id, included-in-size flag and
+   fallback width, with the edge rule deciding all rectangle edges, a named edge or existing
+   bands) and the same for ring/corner bands where the panel has them; validate every panel
+   before writing so one that would lose its core refuses the whole command with the panel and
+   edge named; keep the single-panel command unchanged; list the command in the command guide
+   and the inventory where bulk commands live.
+  Done: A test selects body panels and facade panels by the shared selector, applies 0.5 mm and
+   2.0 mm band records in two commands and asserts one revision and one undo entry each, the
+   two catalogue thicknesses resolved on every matched panel, and an unmatched selector
+   refused; a band that empties one panel core refuses and writes nothing; undo restores every
+   band; cargo xtask ci is green.
+  `files: crates/engine/src/panel_cmds/banding.rs,crates/engine/src/node_cmds.rs,crates/engine/src/commands.rs,crates/model/src/project/panel_cmds.rs,crates/ui/src/inventory.rs` — `8ddb913`
 
 - `[x]` **X167** The roughness-noise scale refusal names the unit the request speaks, not millimetres
   Why: Observation: creating render materials during the 2026-12-19 kitchen session passed
