@@ -284,6 +284,29 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **F3** The Sweep tool takes a drawn profile and a trajectory, like 3ds Max, with a hint on every step
+  Why: The Sweep cell stamps a hardcoded flame body, while the owner expects the 3ds Max sweep
+   gesture: choose a closed profile drawing and a trajectory path drawing, see the swept body
+   preview and commit it, with a hint on every step.
+  Shape: Add a sweep plan and command object.sweep.from_paths taking profile and trajectory
+   path ids: the section is the profile contour in its own XY, the stations are the trajectory
+   segments in the trajectory frame starting at the trajectory start (a line leg is one
+   station, an arc leg is a station with a via point), the body is placed at the trajectory
+   start with the profile's rotation and both source drawings are consumed in one undo entry.
+   Replace the hardcoded flame draft with an armed two-step mode whose picks are the selection
+   (closed path = profile, open path = trajectory), preview through the session overlay in
+   place of the profile, a status-bar hint at every step (profile, trajectory, commit),
+   Enter/check commits, Esc/cross drops, and the card names the picked profile and path. The
+   object card gains a Sweep section editing orientation, ends and per-station scale and twist
+   through object.sweep.*. ADR 0358.
+  Done: Tests pick a drawn profile and a trajectory in the armed mode, assert the status-bar
+   hint of every step, the preview geometry and its one undo entry, cancel leaving nothing, the
+   command turning a straight and an arc trajectory into stations and refusing an open profile,
+   a non-path and a self-crossing guide with named messages, and the object card editing
+   orientation, ends, scale and twist; the tool is verified in the real window with the steps
+   and preview seen; cargo xtask ci is green.
+  `files: crates/engine/src/sweep_cmds.rs,crates/engine/src/contour_cmds.rs,crates/ui/src/editor/sweep.rs,crates/ui/src/editor/boolean.rs,crates/ui/src/object_card.rs,app/src/document.rs,app/src/status_bar.rs,crates/text/src/messages.rs` — `52136dc`
+
 - `[x]` **Y28** The Render place exposes crop and region renders
   Why: The CLI already supports --crop and --region, but the Render place has no crop or region
    controls, so the maker cannot test a detail or a single group interactively (owner reported
