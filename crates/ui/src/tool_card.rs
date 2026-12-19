@@ -74,8 +74,6 @@ pub enum ToolParam {
     SecondOffset,
     /// How far a copied drilling line stands from the one it was copied from (U132).
     Pitch,
-    /// The fixed angle of the sweep's section plane to its guide tangent (F1).
-    SweepAngle,
 }
 
 /// One row of the card: a name, a number and the range the shared field keeps it inside.

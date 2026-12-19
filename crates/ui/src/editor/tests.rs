@@ -3749,3 +3749,140 @@ fn the_plinth_cell_builds_a_panel_plinth_along_floor_standing_facades_in_one_und
     assert_eq!(session.project().root().children().len(), children, "the tree is back");
     assert!(!session.can_undo(), "the build was one undo entry");
 }
+
+/// A drawn profile (20 x 10 mm rectangle at the origin) and an upright straight spine (100 mm
+/// along world +Z) — the two drawings the sweep mode takes as operands (F3, ADR 0358).
+fn sweep_pair_project() -> (Project, Id, Id) {
+    let mut project = sample_project();
+    let root = project.root().id();
+    let profile = Path::rectangle([Length::ZERO, Length::ZERO], [millimetres(20), millimetres(10)]).expect("profile");
+    let profile_id =
+        project.add_object(root, "Profile", Placement::IDENTITY, Geometry::Path(profile)).expect("profile node");
+    let spine =
+        Path::polyline(vec![[Length::ZERO, Length::ZERO], [Length::ZERO, millimetres(100)]], false).expect("spine");
+    let placement = Placement::new(DVec3::ZERO, DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2)).expect("upright");
+    let trajectory_id = project.add_object(root, "Spine", placement, Geometry::Path(spine)).expect("spine node");
+    (project, profile_id, trajectory_id)
+}
+
+#[test]
+fn the_sweep_mode_hints_each_step_and_previews_the_picked_drawings() {
+    let (project, profile, trajectory) = sweep_pair_project();
+    let mut session = Session::with_directory(project, sample_catalog());
+    let mut editor = Editor::new();
+    let revision = session.project().revision();
+
+    // Step 1: nothing picked, the bar asks for the closed profile.
+    editor.start_sweep(session.project());
+    assert_eq!(editor.sweep_arm().map(SweepArm::hint), Some(crate::Message::SweepStepProfile));
+    assert!(!editor.sweep_arm().is_some_and(SweepArm::is_ready));
+    assert_eq!(session.project().revision(), revision, "arming writes nothing");
+
+    // Step 2: the profile is picked, the bar asks for the trajectory.
+    editor.select_node(Some(profile));
+    assert!(editor.update_sweep(&mut session), "the pick changed, so the arm reads it");
+    assert_eq!(editor.sweep_arm().and_then(SweepArm::profile), Some(profile));
+    assert_eq!(editor.sweep_arm().map(SweepArm::hint), Some(crate::Message::SweepStepPath));
+    assert!(!editor.sweep_arm().is_some_and(SweepArm::is_ready), "one drawing is not a sweep yet");
+    assert!(session.preview().is_empty(), "nothing is previewed before both picks");
+
+    // Step 3: the trajectory is picked while the selection changes — the profile pick stays — and
+    // the body replaces the profile drawing in the overlay before any command runs.
+    editor.select_node(Some(trajectory));
+    assert!(editor.update_sweep(&mut session), "the second pick builds the preview");
+    assert_eq!(editor.sweep_arm().and_then(SweepArm::profile), Some(profile), "the profile pick survives the click");
+    assert_eq!(editor.sweep_arm().and_then(SweepArm::trajectory), Some(trajectory));
+    assert_eq!(editor.sweep_arm().map(SweepArm::hint), Some(crate::Message::SweepStepReady));
+    assert!(editor.sweep_arm().is_some_and(SweepArm::is_ready));
+    assert!(session.preview().geometry(profile).is_some(), "the body is drawn in place of the profile");
+    assert_eq!(session.project().revision(), revision, "a preview is not an edit");
+    let note = editor.sweep_arm().and_then(|arm| arm.note(session.project(), crate::Lang::En)).expect("a note");
+    assert!(note.contains("Profile") && note.contains("Spine"), "the card names both drawings: {note}");
+    assert!(!editor.update_sweep(&mut session), "the same picks at the same revision rebuild nothing");
+}
+
+#[test]
+fn the_sweep_mode_commits_one_body_in_one_undo_entry_and_cancel_writes_nothing() {
+    let (project, profile, trajectory) = sweep_pair_project();
+    let mut session = Session::with_directory(project, sample_catalog());
+    let mut editor = Editor::new();
+    editor.select_nodes(vec![profile, trajectory]);
+    editor.start_sweep(session.project());
+    assert_eq!(
+        editor.sweep_arm().map(SweepArm::hint),
+        Some(crate::Message::SweepStepReady),
+        "the selection prefilled both"
+    );
+    assert!(editor.update_sweep(&mut session));
+
+    let created = editor.commit_sweep(&mut session, crate::Lang::En).expect("the body is stored");
+    assert!(editor.sweep_arm().is_none(), "the mode leaves with its command");
+    assert!(session.preview().is_empty(), "the overlay goes with the mode");
+    assert_eq!(editor.selected_nodes(), &[created], "the body is selected");
+    let project = session.project();
+    assert!(project.object(profile).is_none() && project.object(trajectory).is_none(), "both drawings are consumed");
+    let sweep = project.object_sweep(created).expect("a sweep body");
+    assert_eq!(sweep.stations().len(), 2);
+    assert_eq!(sweep.stations()[1].at[2], millimetres(100), "the spine's length is the guide");
+    session.undo().expect("one undo entry");
+    assert!(session.project().object(created).is_none(), "undo removes the body");
+    assert!(session.project().object(profile).is_some(), "undo puts the profile back");
+    assert!(session.project().object(trajectory).is_some(), "undo puts the trajectory back");
+    assert!(!session.can_undo(), "the whole operation was one entry");
+    session.redo().expect("redo brings the body back");
+
+    // Re-arming from the restored drawings and cancelling leaves the document and undo untouched.
+    let (project2, profile2, trajectory2) = sweep_pair_project();
+    let mut session2 = Session::with_directory(project2, sample_catalog());
+    let mut editor2 = Editor::new();
+    editor2.select_nodes(vec![profile2, trajectory2]);
+    editor2.start_sweep(session2.project());
+    assert!(editor2.update_sweep(&mut session2));
+    let revision = session2.project().revision();
+    editor2.cancel_sweep(&mut session2);
+    assert!(editor2.sweep_arm().is_none(), "cancel ends the mode");
+    assert!(session2.preview().is_empty(), "cancel clears the overlay");
+    assert_eq!(session2.project().revision(), revision, "cancel writes nothing");
+    assert!(session2.project().object(profile2).is_some() && session2.project().object(trajectory2).is_some());
+    assert!(!session2.can_undo(), "cancel spends no undo entry");
+}
+
+#[test]
+fn the_sweep_mode_refuses_a_crossing_trajectory_and_stays_armed() {
+    let (mut project, profile, trajectory) = sweep_pair_project();
+    let root = project.root().id();
+    let crossed = Path::polyline(
+        vec![
+            [Length::ZERO, Length::ZERO],
+            [millimetres(10), Length::ZERO],
+            [millimetres(10), millimetres(10)],
+            [Length::ZERO, millimetres(10)],
+            [Length::ZERO, millimetres(-5)],
+        ],
+        false,
+    )
+    .expect("a crossing path");
+    let placement = Placement::new(DVec3::ZERO, DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2)).expect("upright");
+    let crossed_id = project.add_object(root, "Crossed", placement, Geometry::Path(crossed)).expect("crossed node");
+    let mut session = Session::with_directory(project, sample_catalog());
+    let mut editor = Editor::new();
+    editor.start_sweep(session.project());
+    editor.select_nodes(vec![profile, crossed_id]);
+    assert!(editor.update_sweep(&mut session));
+    assert!(!editor.sweep_arm().is_some_and(SweepArm::is_ready), "a crossing guide draws nothing");
+    assert!(
+        editor.sweep_arm().and_then(SweepArm::refusal).is_some_and(|reason| reason.contains("crosses itself")),
+        "the refusal names the crossing: {:?}",
+        editor.sweep_arm().and_then(SweepArm::refusal)
+    );
+    assert!(session.preview().is_empty(), "a refused preview leaves no stale body");
+    assert!(editor.commit_sweep(&mut session, crate::Lang::En).is_err(), "a refused sweep is not stored");
+    assert!(editor.sweep_arm().is_some(), "the arm stays live to fix the pick");
+
+    // Replacing the trajectory with a valid path rebuilds the preview and the commit lands.
+    editor.select_node(Some(trajectory));
+    assert!(editor.update_sweep(&mut session));
+    assert!(editor.sweep_arm().is_some_and(SweepArm::is_ready));
+    assert!(editor.sweep_arm().and_then(SweepArm::refusal).is_none());
+    assert!(editor.commit_sweep(&mut session, crate::Lang::En).is_ok());
+}

@@ -845,3 +845,5 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   for a task that is blocked, and the wait has to be smuggled into `now:`. What lands it: `blocked`
   among `task step`'s fields beside `edit::SESSION_FIELDS`, with `nothing` still the value a start
   writes (K29).
+
+- `[ui]` `object.sweep.create` is reachable only through the API: the armed Sweep cell and the palette drive `object.sweep.from_paths` from two picked drawings, while the explicit section-and-stations form has no surface that asks for its data yet; a recipe or the assistant that already holds them reaches it by id (F3, ADR 0358).

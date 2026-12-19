@@ -193,7 +193,7 @@ impl Editor {
         self.insert = None;
         self.measure = None;
         self.points = None;
-        self.sweep_draft = None;
+        self.sweep = None;
         self.drawing = Some(DrawDraft::with_sides(tool, sides));
         self.drawing_intent = DrawIntent::Path;
     }

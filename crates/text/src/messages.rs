@@ -473,6 +473,10 @@ messages! {
     PathSegmentsCount = ["Path segments {}", "Сегментов пути: {}"],
     ClosedChain = ["Closed chain", "Замкнутая цепь"],
     OpenChain = ["Open chain", "Разомкнутая цепь"],
+    SweepSourceTruth = [
+        "The section and the guide are the source of truth; the mesh is derived.",
+        "Сечение и направляющая — источник истины; сетка выводится из них."
+    ],
     PathSourceTruth = ["The drawing is the source of truth; it has no mesh yet.", "Чертёж — источник истины; сетки пока нет."],
     MeshSourceTruth = ["Editable as a mesh; undo is its only history.", "Редактируется как сетка; история — только отмена."],
     FieldRadius = ["Radius", "Радиус"],
@@ -3073,6 +3077,37 @@ messages! {
     CmdCreatePrimitive = ["Create primitive", "Создать примитив"],
     CmdReplacePrimitive = ["Replace primitive parameters", "Заменить параметры примитива"],
     CmdCreateSweep = ["Create sweep", "Создать по траектории"],
+    CmdSweepFromPaths = ["Sweep along a path", "Протянуть по траектории"],
+    // The sweep mode's steps (F3): the bar reads one sentence per step from the arm, with the keys
+    // that step takes, so a step a person meets is never one the bar forgot to name.
+    SweepStepProfile = [
+        "Sweep · pick the profile: a closed contour · Esc cancels",
+        "Протяжка · укажите профиль — замкнутый контур · Esc — отмена"
+    ],
+    SweepStepPath = [
+        "Sweep · pick the trajectory: a path · Esc cancels",
+        "Протяжка · укажите траекторию — путь · Esc — отмена"
+    ],
+    SweepStepReady = [
+        "Sweep · Enter or ✓ creates it · click another profile or path to replace · Esc cancels",
+        "Протяжка · Enter или ✓ — создать · щёлкните другой профиль или путь, чтобы заменить · Esc — отмена"
+    ],
+    SweepNeedsProfile = [
+        "Select a closed profile, then the trajectory it is swept along",
+        "Выберите замкнутый профиль, затем траекторию, по которой его протянуть"
+    ],
+    SweepNeedsPath = ["Pick the trajectory path, or Esc to cancel", "Выберите траекторию — путь, или Esc, чтобы отменить"],
+    SweepNotBuilt = [
+        "The sweep could not be built from these drawings",
+        "Протяжку из этих рисунков построить не удалось"
+    ],
+    SweepNote = ["Profile: {} · trajectory: {}", "Профиль: {} · траектория: {}"],
+    SweepMarkedProfile = ["Profile", "Профиль"],
+    SweepMarkedPath = ["Trajectory", "Траектория"],
+    SweepStation = ["Station {}", "Станция {}"],
+    SweepTwist = ["Twist", "Скрутка"],
+    SweepEndCap = ["Capped", "С торцом"],
+    SweepEndCollapse = ["Collapsed", "В точку"],
     CmdCreatePlinth = ["Create plinth", "Создать цоколь"],
     CmdSetPlinthType = ["Change plinth type", "Сменить тип цоколя"],
     ToolPlinth = ["Plinth", "Цоколь"],

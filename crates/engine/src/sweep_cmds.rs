@@ -1,20 +1,27 @@
 //! Commands that create and edit a swept body: a closed section carried along an ordered 3D guide
-//! (F1, ADR 0353).
+//! (F1, ADR 0353; F3, ADR 0358).
 //!
-//! `object.sweep.create` builds the constructive body from its section contour, guide stations,
-//! tangent orientation and end closures. Six edit commands replace one part of the feature each —
-//! the section, the guide, one station's scale, one station's twist, the tangent orientation and
-//! the two end treatments — and every command is one revision and one undo entry. The section and
-//! the guide are validated before the document changes, so a body that cannot be swept is a named
-//! refusal and never an object that evaluates to nothing.
+//! `object.sweep.from_paths` takes two drawn paths — a closed profile and an open trajectory — and
+//! sweeps the profile along the trajectory: the section is the profile's own contour in its local
+//! `XY`, the stations are the trajectory's segments (a line leg is one station, an arc leg is a
+//! station with a `via` point) read in the frame the body is born in, the body sits at the
+//! trajectory's start with the profile's rotation, and both drawings are consumed in one undo
+//! entry. `object.sweep.create` builds the same body from explicit data; six edit commands replace
+//! one part of the feature each — the section, the guide, one station's scale, one station's twist,
+//! the tangent orientation and the two end treatments — and every command is one revision and one
+//! undo entry. The section and the guide are validated before the document changes, so a body that
+//! cannot be swept is a named refusal and never an object that evaluates to nothing.
 
+use geom::DVec3;
 use model::{
-    Constructive, Feature, Geometry, Id, Path, Placement, Project, ProjectError, Sweep, SweepEnds, SweepStation,
+    Constructive, ContourSegment, DEFAULT_SWEEP_SCALE, Feature, Geometry, Id, Path, Placement, PlacementError, Project,
+    ProjectError, Sweep, SweepEnds, SweepStation,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use units::Degrees;
+use thiserror::Error;
+use units::{Degrees, Length};
 
 use crate::commands::{CommandError, CommandOutcome, CommandSpec, Deps};
 use crate::node_cmds::{parse, validate_name};
@@ -353,12 +360,269 @@ fn object_sweep_ends_set_run(
     Ok(CommandOutcome::changed())
 }
 
+/// Stable id of the sweep-from-two-drawings command.
+pub const OBJECT_SWEEP_FROM_PATHS_ID: &str = "object.sweep.from_paths";
+
+/// User-facing label of the sweep-from-two-drawings command.
+pub const OBJECT_SWEEP_FROM_PATHS_LABEL: Message = Message::CmdSweepFromPaths;
+
+/// Parameters for `object.sweep.from_paths`.
+///
+/// The two drawings are the sweep's operands: the closed profile becomes the section contour and
+/// the open trajectory becomes the guide. The result is born in the profile's container, sits at
+/// the trajectory's start with the profile's rotation, and both drawings are consumed in one undo
+/// entry (F3, ADR 0358).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectSweepFromPaths {
+    /// Id of the closed profile drawing whose contour becomes the section.
+    pub profile: Id,
+    /// Id of the open trajectory drawing that becomes the guide.
+    pub trajectory: Id,
+    /// User-visible name of the sweep the command creates.
+    pub name: String,
+}
+
+/// The `object.sweep.from_paths` command.
+pub(crate) const OBJECT_SWEEP_FROM_PATHS: CommandSpec = CommandSpec::new::<ObjectSweepFromPaths>(
+    OBJECT_SWEEP_FROM_PATHS_ID,
+    OBJECT_SWEEP_FROM_PATHS_LABEL,
+    object_sweep_from_paths_enabled,
+    object_sweep_from_paths_run,
+);
+
+/// Whether `id` is a drawn path a sweep can take as its profile: a closed chain.
+///
+/// The armed mode, the palette and the command ask this one rule, so a node that offers itself as
+/// a profile is the one the plan accepts; an open path or a body is not a profile.
+pub fn is_sweep_profile(project: &Project, id: Id) -> bool {
+    project
+        .object(id)
+        .and_then(|object| object.geometry().as_path())
+        .is_some_and(|path| path.is_closed() && path.to_contour().is_ok())
+}
+
+/// Whether `id` is a drawn path a sweep can take as its trajectory: an open chain.
+pub fn is_sweep_trajectory(project: &Project, id: Id) -> bool {
+    project.object(id).and_then(|object| object.geometry().as_path()).is_some_and(|path| !path.is_closed())
+}
+
+/// Why two drawings cannot become one sweep.
+#[derive(Clone, Debug, Error)]
+pub enum SweepPathsError {
+    /// A named node is not a drawn path.
+    #[error("node {id} is not a drawn path, so a sweep cannot take it")]
+    NotADrawing {
+        /// The node that was named.
+        id: Id,
+    },
+    /// The profile is an open chain, so it encloses no section.
+    #[error("profile {id} is open; a sweep needs a closed contour")]
+    OpenProfile {
+        /// The profile that was named.
+        id: Id,
+    },
+    /// The trajectory is a closed ring, so it has no open path to sweep along.
+    #[error("trajectory {id} is closed; a sweep needs an open path")]
+    ClosedTrajectory {
+        /// The trajectory that was named.
+        id: Id,
+    },
+    /// The same node was named as both operands.
+    #[error("the profile and the trajectory must be two different drawings")]
+    SameDrawing,
+    /// A trajectory point does not fit the document's length range.
+    #[error("a trajectory point lies outside the supported coordinate range")]
+    CoordinateOutOfRange,
+    /// A segment's own endpoints cannot be read.
+    #[error("the trajectory segment cannot be read: {0}")]
+    Segment(String),
+    /// The document refused a node or a placement.
+    #[error(transparent)]
+    Project(#[from] ProjectError),
+    /// A placement between the two drawings is not a real frame.
+    #[error(transparent)]
+    Placement(#[from] PlacementError),
+    /// The sweep the two drawings describe is not a body the document can store.
+    #[error(transparent)]
+    Body(#[from] model::ConstructiveError),
+    /// The sweep feature itself refused the guide or the section.
+    #[error(transparent)]
+    Sweep(#[from] model::SweepError),
+}
+
+/// What one sweep-from-two-drawings operation would write, computed without touching the document.
+///
+/// A preview and the command read this one value, so the body the viewport draws and the object the
+/// check stores cannot disagree (ADR 0093). The plan carries the frame, the constructive body and
+/// the two drawings the command consumes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SweepPathsPlan {
+    profile: Id,
+    trajectory: Id,
+    parent: Id,
+    placement: Placement,
+    body: Constructive,
+    consumed: Vec<Id>,
+}
+
+impl SweepPathsPlan {
+    /// Reads the two drawings, converts the trajectory into stations and validates the body.
+    pub fn new(project: &Project, params: &ObjectSweepFromPaths) -> Result<Self, SweepPathsError> {
+        if params.profile == params.trajectory {
+            return Err(SweepPathsError::SameDrawing);
+        }
+        let profile = project.object(params.profile).ok_or(ProjectError::NodeNotFound { id: params.profile })?;
+        let trajectory =
+            project.object(params.trajectory).ok_or(ProjectError::NodeNotFound { id: params.trajectory })?;
+        let profile_path =
+            profile.geometry().as_path().ok_or(SweepPathsError::NotADrawing { id: params.profile })?.clone();
+        if !profile_path.is_closed() {
+            return Err(SweepPathsError::OpenProfile { id: params.profile });
+        }
+        let trajectory_path =
+            trajectory.geometry().as_path().ok_or(SweepPathsError::NotADrawing { id: params.trajectory })?.clone();
+        if trajectory_path.is_closed() {
+            return Err(SweepPathsError::ClosedTrajectory { id: params.trajectory });
+        }
+        let parent = project.parent_of(params.profile).ok_or(ProjectError::NodeNotFound { id: params.profile })?;
+        let profile_world =
+            project.world_placement(params.profile).ok_or(ProjectError::NodeNotFound { id: params.profile })?;
+        let trajectory_world =
+            project.world_placement(params.trajectory).ok_or(ProjectError::NodeNotFound { id: params.trajectory })?;
+
+        let segments: Vec<ContourSegment> = trajectory_path.segments().collect();
+        let first = segments.first().ok_or(SweepPathsError::Segment("the trajectory has no segment".into()))?;
+        let first_start = first.start().map_err(|error| SweepPathsError::Segment(error.to_string()))?;
+        let first_local = plane_point_mm(first_start);
+        // The body is born in the profile's own frame — the frame the preview replaces in place —
+        // so the section keeps the in-plane orientation it was drawn with and the guide's points
+        // are the trajectory's world points read in that frame (ADR 0358).
+        let inverse = profile_world.inverse()?;
+        let to_local = |local: DVec3| inverse.transform_point(trajectory_world.transform_point(local));
+
+        let mut stations = Vec::with_capacity(segments.len().saturating_add(1));
+        stations.push(SweepStation::at(lengths_of(to_local(first_local))?));
+        for segment in &segments {
+            let end = segment.end().map_err(|error| SweepPathsError::Segment(error.to_string()))?;
+            let at = lengths_of(to_local(plane_point_mm(end)))?;
+            let via = match arc_midpoint(segment) {
+                Some(mid) => Some(lengths_of(to_local(mid))?),
+                None => None,
+            };
+            stations.push(SweepStation { at, via, scale: DEFAULT_SWEEP_SCALE, twist: Degrees::ZERO });
+        }
+        let sweep = Sweep::new(stations, Degrees::ZERO, SweepEnds::NONE)?;
+        let body = Constructive::new(profile_path, Vec::new(), vec![Feature::Sweep(sweep)])?;
+        let placement = profile.placement();
+
+        let mut consumed = Vec::with_capacity(2);
+        for (id, object) in [(params.profile, profile), (params.trajectory, trajectory)] {
+            if !object.is_tool() {
+                consumed.push(id);
+            }
+        }
+        Ok(Self { profile: params.profile, trajectory: params.trajectory, parent, placement, body, consumed })
+    }
+
+    /// The geometry the new object carries: the constructive sweep body.
+    pub fn geometry(&self) -> Geometry {
+        Geometry::Constructive(self.body.clone())
+    }
+
+    /// The constructive body the plan holds.
+    pub fn body(&self) -> &Constructive {
+        &self.body
+    }
+
+    /// The container the new object lands in: the profile's own.
+    pub const fn parent(&self) -> Id {
+        self.parent
+    }
+
+    /// The placement of the new object relative to its parent.
+    pub const fn placement(&self) -> Placement {
+        self.placement
+    }
+
+    /// The profile drawing the section came from.
+    pub const fn profile(&self) -> Id {
+        self.profile
+    }
+
+    /// The trajectory drawing the guide came from.
+    pub const fn trajectory(&self) -> Id {
+        self.trajectory
+    }
+
+    /// The source drawings the command consumes, profile first.
+    pub fn consumed(&self) -> &[Id] {
+        &self.consumed
+    }
+}
+
+/// One point of a drawn path in its own plane, in millimetres.
+fn plane_point_mm(point: [Length; 2]) -> DVec3 {
+    DVec3::new(point[0].millimetres_f64(), point[1].millimetres_f64(), 0.0)
+}
+
+/// A point in millimetres as the document's whole micrometre triple.
+fn lengths_of(point: DVec3) -> Result<[Length; 3], SweepPathsError> {
+    let length = |value: f64| Length::from_millimetres_f64(value).ok_or(SweepPathsError::CoordinateOutOfRange);
+    Ok([length(point.x)?, length(point.y)?, length(point.z)?])
+}
+
+/// The midpoint of an arc segment in its own plane, in millimetres; `None` for a line.
+///
+/// The midpoint is off the chord for every arc the path accepts, so the sweep's arc solver reads
+/// the same circle the drawing stored.
+fn arc_midpoint(segment: &ContourSegment) -> Option<DVec3> {
+    let ContourSegment::Arc { center, radius, start_angle, sweep } = segment else {
+        return None;
+    };
+    let middle = start_angle.radians_f64() + sweep.radians_f64() * 0.5;
+    let radius = radius.millimetres_f64();
+    Some(DVec3::new(
+        center[0].millimetres_f64() + radius * middle.cos(),
+        center[1].millimetres_f64() + radius * middle.sin(),
+        0.0,
+    ))
+}
+
+fn object_sweep_from_paths_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<ObjectSweepFromPaths>(params, OBJECT_SWEEP_FROM_PATHS_ID) else {
+        return false;
+    };
+    !params.name.trim().is_empty() && SweepPathsPlan::new(session.project(), &params).is_ok()
+}
+
+fn object_sweep_from_paths_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<ObjectSweepFromPaths>(params, OBJECT_SWEEP_FROM_PATHS_ID)?;
+    validate_name(&params.name, OBJECT_SWEEP_FROM_PATHS_ID)?;
+    let plan = SweepPathsPlan::new(project, &params).map_err(|error| CommandError::InvalidParams {
+        command: OBJECT_SWEEP_FROM_PATHS_ID,
+        message: error.to_string(),
+    })?;
+    let id = project.add_object(plan.parent(), params.name, plan.placement(), plan.geometry())?;
+    let consumed = plan.consumed();
+    if !consumed.is_empty() {
+        project.remove_nodes(consumed)?;
+    }
+    Ok(CommandOutcome::created(id))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
     use crate::commands::CommandRegistry;
+    use crate::object_cmds;
+    use geom::DQuat;
     use model::{SweepEnd, SweepEnds, SweepStation};
     use testkit::{millimetres, sample_catalog, sample_project};
     use units::Length;
@@ -520,6 +784,251 @@ mod tests {
         assert!(!scale_spec.enabled(&session, &bad_station));
         assert!(session.dispatch(OBJECT_SWEEP_SCALE_SET_ID, &bad_station).is_err());
         assert_eq!(session.project().object_sweep(id).expect("sweep").stations()[0].scale, 1_000);
+    }
+
+    fn rectangle_profile(project: &mut Project, name: &str) -> Id {
+        let path = Path::rectangle([Length::ZERO, Length::ZERO], [millimetres(20), millimetres(10)]).expect("profile");
+        project.add_object(project.root().id(), name, Placement::IDENTITY, Geometry::Path(path)).expect("profile node")
+    }
+
+    /// An XZ-plane placement: local XY maps to world XZ with +Z up, so a path drawn in its own plane
+    /// stands upright as a trajectory over a floor profile.
+    fn upright_placement(translation: [f64; 3]) -> Placement {
+        Placement::new(
+            DVec3::new(translation[0], translation[1], translation[2]),
+            DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2),
+        )
+        .expect("upright placement")
+    }
+
+    fn straight_trajectory(project: &mut Project, name: &str, placement: Placement) -> Id {
+        let path = Path::polyline(vec![[Length::ZERO, Length::ZERO], [Length::ZERO, millimetres(120)]], false)
+            .expect("a straight trajectory");
+        project.add_object(project.root().id(), name, placement, Geometry::Path(path)).expect("trajectory node")
+    }
+
+    #[test]
+    fn a_drawn_profile_and_a_straight_trajectory_become_one_sweep_and_consume_both() {
+        let mut project = sample_project();
+        let profile = rectangle_profile(&mut project, "Profile");
+        let trajectory = straight_trajectory(&mut project, "Spine", upright_placement([10.0, 0.0, 0.0]));
+        let mut session = Session::with_directory(project, sample_catalog());
+        assert!(is_sweep_profile(session.project(), profile));
+        assert!(is_sweep_trajectory(session.project(), trajectory));
+        assert!(!is_sweep_profile(session.project(), trajectory));
+        assert!(!is_sweep_trajectory(session.project(), profile));
+
+        let params = ObjectSweepFromPaths { profile, trajectory, name: "Sweep".to_owned() };
+        let plan = SweepPathsPlan::new(session.project(), &params).expect("a plan");
+        assert_eq!(plan.parent(), session.project().root().id());
+        assert_eq!(plan.profile(), profile);
+        assert_eq!(plan.trajectory(), trajectory);
+        assert_eq!(plan.consumed(), &[profile, trajectory]);
+
+        let value = serde_json::to_value(&params).expect("params serialize");
+        let spec = CommandRegistry::new().get(OBJECT_SWEEP_FROM_PATHS_ID).expect("registered");
+        assert!(spec.enabled(&session, &value));
+        let before = session.project().revision();
+        let id = session
+            .dispatch(OBJECT_SWEEP_FROM_PATHS_ID, &value)
+            .expect("create the sweep")
+            .created_id()
+            .expect("the created id");
+        assert!(session.project().revision() != before, "the command moves the revision");
+        assert!(session.project().object(profile).is_none(), "the profile drawing is consumed");
+        assert!(session.project().object(trajectory).is_none(), "the trajectory drawing is consumed");
+        let world = session.project().world_placement(id).expect("a world frame");
+        assert!(world.translation().length() < 1.0e-9, "the body keeps the profile's frame");
+        let sweep = session.project().object_sweep(id).expect("a sweep body");
+        assert_eq!(sweep.stations().len(), 2, "a straight leg is two stations");
+        assert_eq!(sweep.stations()[0].at, [millimetres(10), Length::ZERO, Length::ZERO], "at the path's start");
+        assert_eq!(sweep.stations()[1].at, [millimetres(10), Length::ZERO, millimetres(120)]);
+        assert!(sweep.stations()[1].via.is_none());
+        assert_eq!(sweep.stations()[1].scale, DEFAULT_SWEEP_SCALE, "the section as drawn");
+        assert_eq!(sweep.stations()[1].twist, Degrees::ZERO, "no twist");
+        assert_eq!(sweep.ends(), SweepEnds::NONE, "both ends capped");
+        assert_eq!(sweep.orientation(), Degrees::ZERO);
+        let body = session.project().object(id).expect("object").geometry().as_constructive().expect("body");
+        let mesh = mesh::evaluate_constructive(body).expect("the swept mesh");
+        let (min, max) = mesh.bounds_micrometres();
+        assert_eq!(max[2] - min[2], 120_000, "the body runs the path's length");
+        assert_eq!(max[0] - min[0], 20_000, "the section width is the profile's");
+        assert_eq!(max[1] - min[1], 10_000, "the section depth is the profile's");
+
+        session.undo().expect("undo removes the sweep and restores both drawings");
+        assert!(session.project().object(id).is_none(), "the body is gone");
+        assert!(session.project().object(profile).is_some(), "the profile is back");
+        assert!(session.project().object(trajectory).is_some(), "the trajectory is back");
+        session.redo().expect("redo brings the sweep back");
+        assert!(session.project().object_sweep(id).is_ok());
+    }
+
+    #[test]
+    fn an_arc_trajectory_becomes_a_via_station_and_refusals_are_named() {
+        let mut project = sample_project();
+        let profile = rectangle_profile(&mut project, "Profile");
+        // Quarter arc centred at (0, 50) in the path's own plane: (0, 0) -> (50, 50) through the
+        // 45-degree point, placed upright so it rises from the profile's origin toward +X/+Z.
+        let arc = Path::new(
+            vec![
+                ContourSegment::arc(
+                    [Length::ZERO, millimetres(50)],
+                    millimetres(50),
+                    Degrees::from_millidegrees(-90_000),
+                    Degrees::from_millidegrees(90_000),
+                )
+                .expect("an arc"),
+            ],
+            false,
+        )
+        .expect("a one-arc path");
+        let trajectory = project
+            .add_object(project.root().id(), "Arc", upright_placement([0.0; 3]), Geometry::Path(arc))
+            .expect("arc node");
+        let mut session = Session::with_directory(project, sample_catalog());
+        let params = ObjectSweepFromPaths { profile, trajectory, name: "Arc sweep".to_owned() };
+        let id = session
+            .dispatch(OBJECT_SWEEP_FROM_PATHS_ID, &serde_json::to_value(&params).expect("params"))
+            .expect("create the arc sweep")
+            .created_id()
+            .expect("id");
+        let sweep = session.project().object_sweep(id).expect("sweep");
+        assert_eq!(sweep.stations().len(), 2);
+        let via = sweep.stations()[1].via.expect("the arc leg carries a via point");
+        assert!(via[1].micrometres() == 0, "the arc lies in the XZ plane: {via:?}");
+        assert!(via[0].micrometres() > 0 && via[2].micrometres() > 0, "the via bows between the ends: {via:?}");
+        let mesh = mesh::evaluate_constructive(
+            session.project().object(id).expect("object").geometry().as_constructive().expect("body"),
+        )
+        .expect("the arc mesh");
+        assert!(!mesh.faces().is_empty());
+
+        // A closed path cannot be a trajectory; an open path cannot be a profile; a body is neither.
+        let closed = Path::rectangle([Length::ZERO, Length::ZERO], [millimetres(5), millimetres(5)]).expect("ring");
+        let ring = session
+            .dispatch(
+                object_cmds::OBJECT_PATH_CREATE_ID,
+                &serde_json::json!({
+                    "parent": session.project().root().id(),
+                    "name": "Ring",
+                    "placement": Placement::IDENTITY,
+                    "path": closed,
+                }),
+            )
+            .expect("ring node")
+            .created_id()
+            .expect("ring id");
+        let open =
+            Path::polyline(vec![[Length::ZERO, Length::ZERO], [Length::ZERO, millimetres(10)]], false).expect("open");
+        let open_path = session
+            .dispatch(
+                object_cmds::OBJECT_PATH_CREATE_ID,
+                &serde_json::json!({
+                    "parent": session.project().root().id(),
+                    "name": "Open",
+                    "placement": Placement::IDENTITY,
+                    "path": open,
+                }),
+            )
+            .expect("open node")
+            .created_id()
+            .expect("open id");
+        let body = session
+            .dispatch(
+                object_cmds::OBJECT_CUBOID_CREATE_ID,
+                &serde_json::json!({
+                    "parent": session.project().root().id(),
+                    "name": "Block",
+                    "width": millimetres(5),
+                    "depth": millimetres(5),
+                    "height": millimetres(5),
+                    "placement": Placement::IDENTITY,
+                }),
+            )
+            .expect("cuboid node")
+            .created_id()
+            .expect("cuboid id");
+        let ring2 = session
+            .dispatch(
+                object_cmds::OBJECT_PATH_CREATE_ID,
+                &serde_json::json!({
+                    "parent": session.project().root().id(),
+                    "name": "Ring 2",
+                    "placement": Placement::IDENTITY,
+                    "path": closed,
+                }),
+            )
+            .expect("ring 2 node")
+            .created_id()
+            .expect("ring 2 id");
+        let check = |profile: Id, trajectory: Id| {
+            SweepPathsPlan::new(session.project(), &ObjectSweepFromPaths { profile, trajectory, name: "x".to_owned() })
+                .map(|_| ())
+        };
+        assert!(check(open_path, ring).unwrap_err().to_string().contains("open"), "an open profile is refused");
+        assert!(check(ring, ring).unwrap_err().to_string().contains("different"));
+        assert!(check(ring, body).unwrap_err().to_string().contains("drawn path"));
+        assert!(check(body, ring).unwrap_err().to_string().contains("drawn path"));
+        assert!(check(ring, ring2).unwrap_err().to_string().contains("closed"), "a closed trajectory is refused");
+        assert!(check(ring, open_path).is_ok(), "a closed profile with an open path is a valid pair");
+
+        // A trajectory that crosses itself is a named refusal.
+        let crossed = Path::polyline(
+            vec![
+                [Length::ZERO, Length::ZERO],
+                [millimetres(10), Length::ZERO],
+                [millimetres(10), millimetres(10)],
+                [Length::ZERO, millimetres(10)],
+                [Length::ZERO, millimetres(-5)],
+            ],
+            false,
+        )
+        .expect("a crossing path");
+        let cross_node = session
+            .dispatch(
+                object_cmds::OBJECT_PATH_CREATE_ID,
+                &serde_json::json!({
+                    "parent": session.project().root().id(),
+                    "name": "Crossed",
+                    "placement": upright_placement([0.0; 3]),
+                    "path": crossed,
+                }),
+            )
+            .expect("cross node")
+            .created_id()
+            .expect("cross id");
+        let crossing = SweepPathsPlan::new(
+            session.project(),
+            &ObjectSweepFromPaths { profile: ring, trajectory: cross_node, name: "x".to_owned() },
+        )
+        .expect_err("a crossing guide is refused");
+        assert!(crossing.to_string().contains("crosses itself"), "{crossing}");
+
+        // A trajectory with more segments than the 16-station budget is refused by name too.
+        let mut points = Vec::new();
+        for step in 0..=16 {
+            points.push([millimetres(step), Length::ZERO]);
+        }
+        let long = Path::polyline(points, false).expect("a long path");
+        let long_node = session
+            .dispatch(
+                object_cmds::OBJECT_PATH_CREATE_ID,
+                &serde_json::json!({
+                    "parent": session.project().root().id(),
+                    "name": "Long",
+                    "placement": Placement::IDENTITY,
+                    "path": long,
+                }),
+            )
+            .expect("long node")
+            .created_id()
+            .expect("long id");
+        let too_long = SweepPathsPlan::new(
+            session.project(),
+            &ObjectSweepFromPaths { profile: ring, trajectory: long_node, name: "x".to_owned() },
+        )
+        .expect_err("too many stations is refused");
+        assert!(too_long.to_string().contains("stations"), "{too_long}");
     }
 
     #[test]
