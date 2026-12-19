@@ -1461,10 +1461,7 @@ mod tests {
     fn the_viewport_shader_adds_emission_to_the_shaded_colour() {
         let source = include_str!("scene.wgsl");
         assert!(source.contains("fn emission_of"), "the viewport maps emission into the display range");
-        assert!(
-            source.contains("color.rgb * (key + points) + vec3<f32>(specular * occlusion) + emission_of(emission)"),
-            "the shaded face adds its surface emission"
-        );
+        assert!(source.contains("areas.specular + emission_of(emission)"), "the shaded face adds its surface emission");
     }
 
     fn triangle() -> MeshData {
