@@ -165,6 +165,8 @@ pub(crate) struct RenderPlace {
     /// The tracer the last run left behind, kept so the next camera draft reuses its compiled
     /// pipelines and the frame's BVH instead of rebuilding them on every turn (U167).
     tracer: Option<Tracer>,
+    /// The HDRI environment map loaded from the document's path for the next run (Y32).
+    environment_map: Option<scene::EnvironmentMap>,
 }
 
 impl RenderPlace {
@@ -188,7 +190,13 @@ impl RenderPlace {
             draft_due: None,
             draft_pending: false,
             tracer: None,
+            environment_map: None,
         }
+    }
+
+    /// Stores the decoded HDRI map the document asks for before a run starts (Y32).
+    pub(crate) fn set_environment_map(&mut self, map: Option<scene::EnvironmentMap>) {
+        self.environment_map = map;
     }
 
     /// Whether the place holds a free camera of its own, detached from the scene's.
@@ -487,6 +495,7 @@ impl RenderPlace {
     fn base_settings(&self, request: r#final::Request) -> Result<RenderSettings, String> {
         RenderSettings::new(request, self.settings.exposure)
             .and_then(|settings| settings.with_environment(self.settings.studio / 100.0))
+            .map(|settings| settings.with_environment_map(self.environment_map.clone()))
             .map(|settings| settings.with_global_light(self.settings.global_light))
             .and_then(|settings| settings.with_denoise_strength(self.noise_look().strength))
             .and_then(|settings| settings.with_bounces(self.settings.bounces))
@@ -1725,5 +1734,19 @@ mod tests {
         place.reset_camera();
         assert!(!place.is_free_camera());
         assert_eq!(place.camera_for(pinned), pinned);
+    }
+
+    #[test]
+    fn a_loaded_environment_map_reaches_the_render_settings_and_no_map_keeps_them_bare() {
+        let mut place = RenderPlace::new();
+        let request = r#final::Request::new(32, 32, 1).expect("a small request");
+        assert!(place.render_settings(request).expect("the settings").environment_map().is_none());
+        let image = scene::HdriImage::new(1, 1, vec![[1.0, 1.0, 1.0]]).expect("a texel");
+        let map = scene::EnvironmentMap::new(image, 0.0, 1.0).expect("a map");
+        place.set_environment_map(Some(map.clone()));
+        let settings = place.render_settings(request).expect("the settings");
+        assert_eq!(settings.environment_map(), Some(&map), "the map reaches the tracer's render settings");
+        place.set_environment_map(None);
+        assert!(place.render_settings(request).expect("the settings").environment_map().is_none());
     }
 }

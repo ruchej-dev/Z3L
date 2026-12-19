@@ -319,6 +319,10 @@ fn render_one(
         .and_then(|settings| settings.with_photon_count(args.photon_count))
         .and_then(|settings| settings.with_photon_resolution(args.photon_resolution))
         .map_err(describe)?;
+    let environment =
+        crate::environment_load::load_environment_map(Some(&args.scene), prepared.session.project().environment())
+            .map_err(CliError::Render)?;
+    let settings = settings.with_environment_map(environment);
     let progress = Progress::new(request.samples());
     // The command line shows a percentage, not a picture: a run publishes into a mailbox nobody
     // takes, which is exactly the case the replace rule is for (Y6).
@@ -1854,6 +1858,8 @@ mod tests {
                         photon_map: false,
                         photon_count: r#final::DEFAULT_PHOTON_COUNT,
                         photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+
+                        environment_map: None,
                     },
                 )
                 .expect("the scene renders")
@@ -2002,6 +2008,8 @@ mod tests {
                         photon_map: false,
                         photon_count: r#final::DEFAULT_PHOTON_COUNT,
                         photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+
+                        environment_map: None,
                     },
                 )
                 .expect("the scene renders")
@@ -2091,6 +2099,8 @@ mod tests {
                         photon_map: false,
                         photon_count: r#final::DEFAULT_PHOTON_COUNT,
                         photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+
+                        environment_map: None,
                     },
                 )
                 .expect("the split run renders");

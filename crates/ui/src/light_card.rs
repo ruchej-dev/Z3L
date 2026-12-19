@@ -10,11 +10,11 @@
 //! [ADR 0039]: ../docs/decisions/0039-point-lights-use-watts-and-inverse-square-falloff.md
 //! [ADR 0247]: ../docs/decisions/0247-a-rectangular-light-is-a-face-at-watts.md
 
-use egui::Ui;
-use engine::scene_cmds::{LIGHT_AIM_SET_ID, LIGHT_PARAMS_SET_ID};
-use engine::{EditScope, LightAimSet, LightParamsSet, Session};
+use egui::{Button, Key, RichText, TextEdit, Ui};
+use engine::scene_cmds::{LIGHT_AIM_SET_ID, LIGHT_IES_SET_ID, LIGHT_PARAMS_SET_ID};
+use engine::{EditScope, LightAimSet, LightIesSet, LightParamsSet, Session};
 use geom::DVec3;
-use model::{Id, LightKind, LightNode, LightSize, Placement};
+use model::{Id, IesProfile, LightKind, LightNode, LightSize, Placement};
 use text::{Lang, Message};
 use units::Length;
 
@@ -43,6 +43,10 @@ const AIM_LIMIT_MM: f64 = model::MAX_CONTOUR_COORDINATE.micrometres() as f64 / 1
 pub(crate) struct LightCard {
     draft: Option<Draft>,
     error: Option<String>,
+    /// The IES path typed into the photometry section, kept between frames until Load is pressed.
+    ies_path: String,
+    /// Why the last IES load or parse was refused, shown in the section.
+    ies_error: Option<String>,
 }
 
 /// Values being edited and the light they were read from.
@@ -88,6 +92,7 @@ impl LightCard {
             return;
         };
         let world = session.project().world_placement(light_id).unwrap_or(light.placement());
+        let ies = light.ies().map(|profile| (profile.vertical_angles().len(), profile.horizontal_angles().len()));
         let base = (light.kind(), light.color(), light.intensity(), light.size(), world);
         if self.draft.as_ref().is_none_or(|draft| draft.light != light_id || draft.base != base) {
             self.error = None;
@@ -197,6 +202,52 @@ impl LightCard {
             }
         });
 
+        // Photometry: a lamp's measured IES profile, loaded from a file and stored as document
+        // data on the light (Y32). The profile shapes the beam and never changes the lamp's watts.
+        ui.separator();
+        let mut ies_load = false;
+        let mut ies_clear = false;
+        section(ui, "light.ies", Message::SectionIes.text(lang), false, |ui| {
+            match ies {
+                Some((vertical, horizontal)) => {
+                    let label = Message::LightIesShape.with(lang, [vertical.to_string(), horizontal.to_string()]);
+                    ui.label(RichText::new(label).small().color(theme::text_dim(ui)));
+                }
+                None => {
+                    ui.label(RichText::new(Message::LightIesNone.text(lang)).small().color(theme::text_dim(ui)));
+                }
+            }
+            ui.horizontal(|ui| {
+                let field = ui.add(
+                    TextEdit::singleline(&mut self.ies_path)
+                        .hint_text(Message::LightIesPathHint.text(lang))
+                        .desired_width((ui.available_width() - 132.0).max(60.0)),
+                );
+                let entered = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+                let load = ui.add_enabled(
+                    !self.ies_path.trim().is_empty(),
+                    Button::new(Message::LightIesLoad.text(lang)).min_size(egui::vec2(60.0, 24.0)),
+                );
+                if load.clicked() || entered {
+                    ies_load = true;
+                }
+                let clear = ui.add_enabled(
+                    ies.is_some(),
+                    Button::new(Message::LightIesClear.text(lang)).min_size(egui::vec2(60.0, 24.0)),
+                );
+                if clear.clicked() {
+                    ies_clear = true;
+                }
+            });
+            ui.add(
+                egui::Label::new(RichText::new(Message::LightIesHint.text(lang)).small().color(theme::text_dim(ui)))
+                    .wrap_mode(egui::TextWrapMode::Wrap),
+            );
+            if let Some(error) = &self.ies_error {
+                ui.colored_label(theme::danger(ui), error);
+            }
+        });
+
         // Take a snapshot so the document borrow ends before a command runs.
         let fields = draft.clone();
         let next_target = target_from_draft(&fields, lang);
@@ -232,6 +283,28 @@ impl LightCard {
                 Err(error) => self.error = Some(error),
             }
         }
+        if ies_load {
+            dispatched = true;
+            let result =
+                read_ies_profile(&self.ies_path, lang).and_then(|profile| apply_ies(session, light_id, Some(profile)));
+            match result {
+                Ok(()) => {
+                    self.ies_error = None;
+                    self.error = None;
+                }
+                Err(error) => self.ies_error = Some(error),
+            }
+        }
+        if ies_clear {
+            dispatched = true;
+            match apply_ies(session, light_id, None) {
+                Ok(()) => {
+                    self.ies_error = None;
+                    self.error = None;
+                }
+                Err(error) => self.ies_error = Some(error),
+            }
+        }
         if !dispatched && let Some(message) = refused {
             self.error = Some(message.text(lang).to_owned());
         }
@@ -259,6 +332,20 @@ fn apply_aim(session: &mut Session, light: Id, target: [Length; 3], scope: Optio
         }
         None => dispatch(session, LIGHT_AIM_SET_ID, &params).map(|_| ()),
     }
+}
+
+/// Reads one IESNA LM-63 profile from the path the card holds, naming the path on failure.
+fn read_ies_profile(path: &str, lang: Lang) -> Result<IesProfile, String> {
+    let path = path.trim();
+    let text = std::fs::read_to_string(path)
+        .map_err(|error| Message::LightIesReadFailed.with(lang, [&format!("{path}: {error}")]))?;
+    IesProfile::parse(&text).map_err(|error| Message::LightIesRefused.with(lang, [&error.to_string()]))
+}
+
+/// Sets or clears one light's IES profile through `light.ies.set`.
+fn apply_ies(session: &mut Session, light: Id, ies: Option<IesProfile>) -> Result<(), String> {
+    let params = json(&LightIesSet { light, ies })?;
+    dispatch(session, LIGHT_IES_SET_ID, &params).map(|_| ())
 }
 
 /// A side of a face in whole millimetres, the unit the card reads and writes.
@@ -495,5 +582,32 @@ mod tests {
         assert_eq!(node.intensity(), 4.0);
         session.undo().expect("undo");
         assert_eq!(session.project().light(light).expect("light").kind(), LightKind::Sun);
+    }
+
+    #[test]
+    fn a_light_profile_is_set_and_cleared_through_its_own_command() {
+        let (mut session, light) = light_session();
+        let profile = IesProfile::new(vec![0.0, 90.0], vec![0.0], vec![120.0, 0.0]).expect("a profile");
+        apply_ies(&mut session, light, Some(profile.clone())).expect("the profile lands");
+        assert_eq!(session.project().light(light).and_then(LightNode::ies), Some(&profile));
+        session.undo().expect("one undo entry");
+        assert!(session.project().light(light).and_then(LightNode::ies).is_none());
+        session.undo().expect("the light creation is undone too");
+    }
+
+    #[test]
+    fn a_profile_file_is_read_and_a_malformed_one_is_refused_with_a_sentence() {
+        let directory = testkit::scratch_dir("light-ies");
+        let good = directory.join("lamp.ies");
+        let text = "IESNA:LM-63-2002\nTILT=NONE\n1 1000 1 2 1 1 2 0.1 0.1 0.1\n1 1 10\n0 90\n0\n120 0\n";
+        std::fs::write(&good, text).expect("write the profile");
+        let profile = read_ies_profile(good.to_str().expect("utf-8 path"), Lang::En).expect("the profile reads");
+        assert_eq!(profile.vertical_angles(), &[0.0, 90.0]);
+        let bad = directory.join("bad.ies");
+        std::fs::write(&bad, "not an ies file").expect("write the malformed file");
+        let error = read_ies_profile(bad.to_str().expect("utf-8 path"), Lang::En).expect_err("refused");
+        assert!(error.contains("IES"), "{error}");
+        let error = read_ies_profile("/no/such/profile.ies", Lang::En).expect_err("missing");
+        assert!(error.contains("could not be read"), "{error}");
     }
 }
