@@ -713,6 +713,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- Denoise now uses a variance-guided three-level edge-avoiding filter that leaves far fewer blotches and specks at 32 samples while keeping board edges and grain lines, and the learned filter refines that same picture with a 48-unit network instead of barely changing the old wavelet (Y20, ADR 0335); a render stops publishing a snapshot when the window has not yet read the previous one.
+
 - The material window's channel previews (Base, Decor, Normal map and map slots) now draw a sharp 512 px picture instead of the 24 px list chip, and the 3D preview frames a 520 × 390 mm sample board under a raking dark-studio key so decor grain and an enabled Emboss relief are visible (U207, ADR 0338).
 
 - Rotating the camera in the render place keeps the tracer between draft previews, so each move reuses the compiled pipeline and the scene's BVH instead of rebuilding both, and a draft no longer waits behind a cancelled full render (U167).
