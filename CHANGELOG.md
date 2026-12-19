@@ -722,6 +722,7 @@ already says what happened; history before this file is `git log --oneline`.
 ### Fixed
 
 - An edge band now draws in the material its catalogue record names — its own base and finish, decor, normal map and relief — instead of borrowing the board's surface; a band record with no appearance keeps the neutral band ink (X166).
+- A refused length on a render material now names the value and bounds in micrometres — the unit the `materials` JSON request and MCP tool speak — and the materials help states that lengths are micrometres on the wire and colours are linear RGB, so `scale: 400` reads as 400 µm rather than 400 mm (X167).
 - The viewport and the saved viewport/agent preview show the scene's materials and tones as the final render does: decor pictures reach the preview again and the viewport uses the tracer's light scale and film curve, so the kitchen is no longer washed out white (X165, ADR 0347).
 
 - Denoise no longer darkens a dim room or freezes black holes: a pixel whose samples all came back black is unknown rather than converged and takes its neighbours' light, the median firefly guard fires only on a true 32-times outlier, and `z3l render --hide <lamp>` now hides the lamp from the lighting too (ADR 0344).

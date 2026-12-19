@@ -7,6 +7,10 @@
 //! the record itself uses, so a value out of range is refused with the field and the range it
 //! crossed.
 //!
+//! On the JSON wire every `Length` field is an integer count of micrometres (`scale: 400` is
+//! 0.4 mm), every `Degrees` field is integer millidegrees, and every colour channel is linear RGB
+//! in `0..=1`.
+//!
 //! The Surface and Light asset types are immutable (ADR 0319): a Light edit on a Surface is refused
 //! naming the record, and a base or coat channel on a Light is refused the same way.
 
@@ -31,13 +35,13 @@ pub struct DecorEdit {
     /// The new picture path relative to the library, or an empty string to clear the decor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<String>,
-    /// How many millimetres of board one image width spans.
+    /// One image width in micrometres (the wire Length is an integer count of micrometres).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<Length>,
-    /// How many millimetres of board one image height spans.
+    /// One image height in micrometres (the wire Length is an integer count of micrometres).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<Length>,
-    /// The shift of the picture along the surface's own X and Y, in millimetres of board.
+    /// The shift along the surface's own X and Y, in micrometres.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<[Length; 2]>,
     /// The continuous grain direction, `0..<360°`.
@@ -61,13 +65,13 @@ pub struct NormalEdit {
     /// How strongly the map bends the surface normal, `0..=2`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strength: Option<f32>,
-    /// How many millimetres of surface one map width spans.
+    /// One map width in micrometres (an integer wire Length).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<Length>,
-    /// How many millimetres of surface one map height spans.
+    /// One map height in micrometres (an integer wire Length).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<Length>,
-    /// The shift of the map along the surface's own X and Y, in millimetres.
+    /// The shift along the surface's own X and Y, in micrometres.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<[Length; 2]>,
     /// The continuous grain direction of the map, `0..<360°`.
@@ -88,7 +92,7 @@ pub struct RoughnessNoiseEdit {
     /// The share of the base roughness the noise moves it by, `0..=1`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strength: Option<f32>,
-    /// The physical size of one noise cell.
+    /// The physical size of one noise cell, in micrometres (1000..=10,000,000, the wire Length).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<Length>,
 }
@@ -106,13 +110,13 @@ pub struct EmbossEdit {
     /// Turn an existing preset's own row into an editable custom row, keeping its descriptor.
     #[serde(default)]
     pub copy_to_custom: bool,
-    /// How many millimetres of board along the grain the map covers.
+    /// The board length along the grain in micrometres (an integer wire Length).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub length: Option<Length>,
-    /// How many millimetres of board across the grain the map covers.
+    /// The board width across the grain in micrometres (an integer wire Length).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<Length>,
-    /// The physical relief depth.
+    /// The physical relief depth in micrometres (an integer wire Length, 0..=2000).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub depth: Option<Length>,
     /// The rotation of the pattern in the surface plane, `0..<360°`.
@@ -148,7 +152,7 @@ pub struct LightEdit {
     /// The directionality, `0..=1`: `0` a diffuser, `1` a column.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spread: Option<f32>,
-    /// The near fade's start and end distances, both in `0..=10 m` with start before end.
+    /// The near fade's start and end distances in micrometres (`0..=10,000,000`), with start before end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub near_fade: Option<[Length; 2]>,
     /// Whether the Light emits from both sides of its faces.

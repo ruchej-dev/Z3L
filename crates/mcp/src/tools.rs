@@ -505,7 +505,9 @@ pub fn headless_definitions() -> Vec<Tool> {
              prints; `dry_run` validates and writes nothing. The assistant never edits \
              `library.json`, `libraries.json` or `textures/` directly. To assign a material to a \
              node dispatch `node.material.set` with `command_run`, and read records back with \
-             `query` (`render_materials`) or this tool's `read`/`list`.",
+             `query` (`render_materials`) or this tool's `read`/`list`. On this wire a length is \
+             an integer count of micrometres (so `scale: 400` is 0.4 mm) and a colour channel is \
+             linear RGB, 0 to 1.",
             object_schema::<MaterialRequest>(),
         ),
     ]

@@ -456,7 +456,12 @@ impl EmbossKnot {
         }
         let radius_um = radius.micrometres();
         if !(500..=60_000).contains(&radius_um) {
-            return Err(MaterialError::EmbossSetting { field: "knot radius", value: radius });
+            return Err(MaterialError::LengthField {
+                field: "knot radius",
+                value: radius.micrometres(),
+                min: 500,
+                max: 60_000,
+            });
         }
         for (field, value) in [("emboss knot depth", depth), ("emboss knot swirl", swirl), ("emboss knot rings", rings)]
         {
@@ -650,7 +655,11 @@ impl EmbossSettings {
 
 /// A length setting inside `min..=max` micrometres, refused with the field's name.
 fn length_range(field: &'static str, value: Length, min: i64, max: i64) -> Result<(), MaterialError> {
-    if (min..=max).contains(&value.micrometres()) { Ok(()) } else { Err(MaterialError::EmbossSetting { field, value }) }
+    if (min..=max).contains(&value.micrometres()) {
+        Ok(())
+    } else {
+        Err(MaterialError::LengthField { field, value: value.micrometres(), min, max })
+    }
 }
 
 /// What an emboss pattern is made of: a built-in preset or a custom row of settings (Y19).

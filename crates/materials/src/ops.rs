@@ -34,6 +34,11 @@ pub const PREVIEW_HEIGHT: u32 = 250;
 pub const PREVIEW_SAMPLES: u32 = 12;
 
 /// One material-library request, the same vocabulary the MCP tool and the command line speak.
+///
+/// On the JSON wire every `Length` field is an integer count of micrometres (a decor tile`width`,
+/// `height`, `offset`, a roughness-noise `scale`, an emboss `length`, `width`, `depth` or a Light's
+/// `near_fade`), every `Degrees` field is integer millidegrees, and every colour channel is linear
+/// RGB in `0..=1`. A refused length reports the value and its bounds in micrometres.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MaterialRequest {
