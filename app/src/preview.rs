@@ -23,13 +23,15 @@ use eframe::egui_wgpu;
 use eframe::wgpu;
 use engine::{FrameSelection, Session};
 use kernel_truck::TruckKernel;
+use materials::PictureSource;
 use mcp::{PreviewSize, Previewer};
 use mesh::EvaluationCache;
 use render::ViewportRenderer;
 use scene::SceneFrame;
+use scene::decor::Decors;
 use ui::ViewFlags;
 
-use crate::scene_build::{evaluate, home_camera, scene_camera};
+use crate::scene_build::{FrameMaterials, evaluate_with, home_camera, scene_camera};
 
 /// A device and a queue with no surface behind them, or the sentence that says why there is none.
 ///
@@ -145,7 +147,11 @@ pub(crate) fn draw(
 ) -> Result<Vec<u8>, String> {
     let mut kernel = TruckKernel::new();
     let mut cache = EvaluationCache::new();
-    let evaluated = evaluate(&mut cache, &mut kernel, session, &ViewFlags::default(), session.active_product())?;
+    let mut decors = Decors::new();
+    let source: &dyn PictureSource = session.materials();
+    let materials = FrameMaterials::new(session.materials(), Some(source), &mut decors);
+    let evaluated =
+        evaluate_with(&mut cache, &mut kernel, session, &ViewFlags::default(), session.active_product(), materials)?;
     let project = session.project();
     let mut frame: SceneFrame = evaluated.frame;
     crate::scene_build::filter_frame(project, &mut frame, selection);
@@ -281,6 +287,179 @@ mod tests {
         );
         let png = png.expect("an empty document is still a picture");
         assert_eq!(header(&png), Some((96, 96)));
+    }
+
+    /// A session of one 600 x 400 shelf in front of an authored camera, wearing `appearance` under
+    /// `library`, with the chosen sun direction and intensity.
+    fn shelf_fixture(
+        appearance: Option<model::Appearance>,
+        library: impl Into<materials::Catalog>,
+        sun: Option<(geom::DQuat, f32)>,
+        width: u32,
+        height: u32,
+    ) -> Session {
+        let root =
+            model::Container::new(model::Id::new(1).expect("id"), "Root", model::Placement::IDENTITY, Vec::new());
+        let mut project = model::Project::new(root).expect("a project");
+        let root = project.root().id();
+        let size = model::PanelNominalSize::new(
+            units::Length::from_millimetres(600).expect("a length"),
+            units::Length::from_millimetres(400).expect("a length"),
+        )
+        .expect("a size");
+        let shelf = project
+            .add_panel(
+                root,
+                "Shelf",
+                size,
+                None,
+                units::Length::from_millimetres(18).expect("a thickness"),
+                model::Placement::IDENTITY,
+            )
+            .expect("a shelf");
+        project.set_node_material(shelf, appearance).expect("the material slot");
+        if let Some((rotation, intensity)) = sun {
+            let placement =
+                model::Placement::new(geom::DVec3::new(300.0, 200.0, 1_500.0), rotation).expect("a placement");
+            project.add_light(root, "Sun", placement, model::LightSpec::sun([1.0; 3], intensity)).expect("a sun");
+        }
+        let camera = project
+            .add_camera(
+                root,
+                "Camera",
+                model::Placement::new(geom::DVec3::new(300.0, 200.0, 1_500.0), geom::DQuat::IDENTITY)
+                    .expect("a camera placement"),
+                model::CameraProjection::DEFAULT,
+            )
+            .expect("a camera");
+        project.set_active_camera(Some(camera)).expect("the camera is active");
+        project
+            .set_camera_size(camera, model::CameraSize::new(width, height).expect("a frame size"))
+            .expect("the camera keeps its frame");
+        Session::with_directory(project, testkit::sample_catalog()).with_materials(library)
+    }
+
+    /// A matte material record under `id`.
+    fn matte_record(id: u32, colour: [f32; 3], decor: Option<materials::Decor>) -> materials::Material {
+        let base = materials::Base::new(colour, decor, 1.0, 0.0, 1.5, 0.0, [0.0; 3])
+            .expect("a matte base")
+            .with_specular(0.0)
+            .expect("no dielectric highlight");
+        materials::Material::of_base(materials::MaterialId::new(id).expect("an id"), format!("Matte {id}"), base)
+            .expect("a record")
+    }
+
+    /// The mean RGB of a `side` x `side` patch around the middle of a picture.
+    fn middle_patch(pixels: &[u8], width: u32, height: u32, side: u32) -> [f64; 3] {
+        let mut total = [0.0f64; 3];
+        let mut count = 0.0f64;
+        let x0 = width / 2 - side / 2;
+        let y0 = height / 2 - side / 2;
+        for y in y0..y0 + side {
+            for x in x0..x0 + side {
+                let at = ((y * width + x) * 4) as usize;
+                if let Some(pixel) = pixels.get(at..at + 3) {
+                    for channel in 0..3 {
+                        total[channel] += f64::from(pixel[channel]);
+                    }
+                    count += 1.0;
+                }
+            }
+        }
+        total.map(|sum| sum / count.max(1.0))
+    }
+
+    #[test]
+    fn a_materials_decor_picture_reaches_the_offscreen_preview() {
+        // X165: the preview evaluated its frame with no picture source, so a record whose colour is
+        // white and whose look lives in its decor drew flat white. Here the record is white with a
+        // red scan: the preview picture must carry the red.
+        let Some(state) = render_state().ok() else {
+            println!("this machine has no GPU adapter, so a preview cannot be drawn here");
+            return;
+        };
+        let store = materials::Store::at(testkit::scratch_dir("preview-decor"));
+        let decor = materials::Decor::new(
+            "textures/red.png",
+            units::Length::from_millimetres(600).expect("a tile size"),
+            materials::Turns::ALONG,
+        )
+        .expect("a decor");
+        let record = matte_record(1, [1.0, 1.0, 1.0], Some(decor));
+        store.write(&materials::Library::new([record]).expect("one record")).expect("the library writes");
+        std::fs::create_dir_all(store.textures()).expect("the textures folder");
+        testkit::write_png(&store.textures().join("red.png"), 1, 1, &[255, 0, 0, 255]).expect("the picture");
+        let catalog = materials::Catalog::open(Some(&store)).expect("the catalog opens");
+        let appearance = model::Appearance::base_only(model::MaterialRef::new(1).expect("a material"));
+        let session = shelf_fixture(Some(appearance), catalog, None, 96, 72);
+
+        let png = draw(&state, &session, 96, 72, &FrameSelection::default()).expect("the preview draws");
+        let (width, height, pixels) = decode(&png);
+        let [red, green, blue] = middle_patch(&pixels, width, height, 5);
+        assert!(red > green + 40.0 && red > blue + 40.0, "the red scan colours the preview: {red}, {green}, {blue}");
+    }
+
+    #[test]
+    fn the_viewport_preview_and_the_final_render_agree_on_one_matte_board() {
+        // X165: the two renderers share one light scale and one film curve. A matte board under a
+        // grazing sun and a 0.32 environment is compared in the middle of the picture, where the
+        // board covers the background and no edge is drawn.
+        let Some(state) = render_state().ok() else {
+            println!("this machine has no GPU adapter, so the parity cannot be measured here");
+            return;
+        };
+        let library = materials::Library::new([matte_record(1, [0.6, 0.5, 0.4], None)]).expect("one record");
+        // A grazing light keeps the viewport's fixed highlight far from the half vector, so the
+        // comparison measures diffuse light and the film curve rather than the fake specular lobe.
+        let theta = 1.352_f64;
+        let rotation = geom::DQuat::from_rotation_y(theta);
+        let appearance = model::Appearance::base_only(model::MaterialRef::new(1).expect("a material"));
+        let session = shelf_fixture(Some(appearance), library, Some((rotation, 1.0)), 96, 72);
+
+        let viewport_png = draw(&state, &session, 96, 72, &FrameSelection::default()).expect("the preview draws");
+        let (width, height, viewport) = decode(&viewport_png);
+        let shown = middle_patch(&viewport, width, height, 5);
+
+        let mut cache = EvaluationCache::new();
+        let mut kernel = TruckKernel::new();
+        let mut decors = Decors::new();
+        let source: &dyn PictureSource = session.materials();
+        let materials = FrameMaterials::new(session.materials(), Some(source), &mut decors);
+        let evaluated = evaluate_with(&mut cache, &mut kernel, &session, &ViewFlags::default(), None, materials)
+            .expect("the frame evaluates");
+        let fit = home_camera(evaluated.bounds).expect("a fitted view");
+        let camera = scene_camera(session.project(), fit);
+        let frame = evaluated.frame;
+        let request = r#final::Request::new(96, 72, 64).expect("a request");
+        let settings = r#final::Settings::new(request, 1.0)
+            .and_then(|settings| settings.with_environment(frame.lighting.ambient))
+            .expect("a render setting")
+            .without_denoise();
+        let mut tracer = r#final::Tracer::new(&state.device).expect("the tracer");
+        let progress = r#final::Progress::new(request.samples());
+        let snapshots = r#final::Snapshots::new();
+        let pictures = r#final::run(
+            &mut tracer,
+            &state.device,
+            &state.queue,
+            r#final::Input { frame: &frame, camera, revision: session.project().revision().get() },
+            &settings,
+            &progress,
+            &snapshots,
+        )
+        .expect("the final render");
+        let image = pictures.finished(&settings).expect("the finished picture");
+        let rendered = image.to_rgba8(1.0);
+        let traced = middle_patch(&rendered, 96, 72, 5);
+        for channel in 0..3 {
+            let difference = (shown[channel] - traced[channel]).abs();
+            assert!(
+                difference <= 14.0,
+                "channel {channel} differs by {difference:.1} levels: viewport {:?}, final {:?}",
+                shown,
+                traced
+            );
+        }
     }
 
     /// Decodes a PNG into its size and RGBA pixels.

@@ -349,7 +349,9 @@ package and upgrade perform the same operations the material window and the MCP 
 perform (J34), through one shared layer: every write validates the whole library before touching a
 file, keeps the replaced file byte for byte as a backup, logs the write and prints the same JSON
 report the MCP tool answers with. Every mutating command takes `--dry-run` and writes nothing.
-The channel flags of `create` and `edit` are:
+The channel flags of `create` and `edit` are below. Every colour flag is linear RGB in 0 to 1 per
+channel; every `--...-mm` flag is in millimetres, while the JSON wire of the MCP `materials` tool
+takes a Length as an integer count of micrometres (`scale: 400` is 0.4 mm):
   --name <text>      a new name
   --group <text>     the folder path; an empty string clears it
   --colour r,g,b     the base's linear RGB albedo, 0 to 1 per channel
@@ -380,7 +382,8 @@ The channel flags of `create` and `edit` are:
   --normal-picture <path> -normal-strength <f>  set the tangent-space normal map and its strength
   --clear-normal     remove the normal map
   --roughness-noise-pattern fine|brushed|grain|pores|cloud
-  --roughness-noise-strength <f> -roughness-noise-scale-mm <f>
+  --roughness-noise-strength <f>   share of the base roughness, 0 to 1
+  --roughness-noise-scale-mm <f>   cell size in millimetres, 1 to 10,000 mm (1000..=10,000,000 um)
   --clear-roughness-noise  remove the procedural roughness noise
   --emboss <preset>  set a built-in EGGER-like emboss preset (pg, hg, pm, sm, st2, st15, st9,
                      st10, st12, st22, st28, st29, st38, st37, st33, st36)

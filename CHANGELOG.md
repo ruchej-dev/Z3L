@@ -721,6 +721,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- An edge band now draws in the material its catalogue record names — its own base and finish, decor, normal map and relief — instead of borrowing the board's surface; a band record with no appearance keeps the neutral band ink (X166).
+- A refused length on a render material now names the value and bounds in micrometres — the unit the `materials` JSON request and MCP tool speak — and the materials help states that lengths are micrometres on the wire and colours are linear RGB, so `scale: 400` reads as 400 µm rather than 400 mm (X167).
+- The viewport and the saved viewport/agent preview show the scene's materials and tones as the final render does: decor pictures reach the preview again and the viewport uses the tracer's light scale and film curve, so the kitchen is no longer washed out white (X165, ADR 0347).
+
 - Denoise no longer darkens a dim room or freezes black holes: a pixel whose samples all came back black is unknown rather than converged and takes its neighbours' light, the median firefly guard fires only on a true 32-times outlier, and `z3l render --hide <lamp>` now hides the lamp from the lighting too (ADR 0344).
 
 - A room lit by a window, a light strip or several lamps now samples like the studio did: a pixel keeps one Sobol scramble for all its samples instead of a new one per sample, an area light no longer enters the final render twice as its viewport centre point, dead lamps are skipped before the alias table is packed so a zero watt light neither breaks the light table nor blocks rays, and Denoise leaves the raw samples alone below 32 samples instead of turning five-sample grain into large blotches (ADR 0343).

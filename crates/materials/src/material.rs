@@ -133,6 +133,22 @@ pub enum MaterialError {
         /// The largest value the channel takes.
         max: f32,
     },
+    /// A length channel outside its range, named in the micrometres a request carries (X167).
+    ///
+    /// A `Length` on the wire is an integer count of micrometres, so a refusal that printed
+    /// millimetres without saying so made `scale: 400` read as `0.4` and invited the caller to
+    /// suppose 400 mm. The sentence states the unit of value and bounds together.
+    #[error("`{field}` is {value} µm, which is not a length inside {min}..={max} µm")]
+    LengthField {
+        /// The channel, as the request names it (`roughness noise scale`).
+        field: &'static str,
+        /// The value the request carried, in micrometres.
+        value: i64,
+        /// The smallest value the channel takes, in micrometres.
+        min: i64,
+        /// The largest value the channel takes, in micrometres.
+        max: i64,
+    },
     /// A decor that names no picture.
     #[error("a decor names no picture file")]
     PictureEmpty,
@@ -149,7 +165,7 @@ pub enum MaterialError {
         picture: String,
     },
     /// A decor that covers no board.
-    #[error("a decor covers {covers:?}: it must cover more than nothing")]
+    #[error("a decor size or offset of {covers} is outside the accepted range: it must cover more than nothing")]
     Covers {
         /// The length the record named.
         covers: Length,
@@ -250,14 +266,6 @@ pub enum MaterialError {
     EmbossKnots {
         /// How many knots were named.
         count: usize,
-    },
-    /// One emboss setting outside its range.
-    #[error("the emboss setting `{field}` is {value}, outside the accepted range")]
-    EmbossSetting {
-        /// The setting's name.
-        field: &'static str,
-        /// The length it carried.
-        value: Length,
     },
     /// A Light naming both a colour and a temperature.
     #[error("a Light names a colour or a temperature, one at a time, not both")]

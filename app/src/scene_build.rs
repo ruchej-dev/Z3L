@@ -647,6 +647,7 @@ pub fn default_catalog() -> Result<catalog::Catalogue, String> {
 /// `open_product` is the session's one open product (ADR 0098), which only decides the ink of its
 /// envelope and whether the frame shows while its parts are closed (ADR 0100). The shell passes
 /// `Session::active_product`; it is view state, never document data.
+#[cfg(test)]
 pub fn evaluate(
     cache: &mut EvaluationCache,
     kernel: &mut TruckKernel,
@@ -1696,9 +1697,9 @@ impl<'a> Evaluation<'a> {
         let transform = DMat4::from_rotation_translation(world.rotation(), world.translation());
         let placeholder = PANEL_COLORS[self.palette_index % PANEL_COLORS.len()];
         self.palette_index = self.palette_index.saturating_add(1);
-        // One material for the whole board — both faces, the edges and every band — which is what a
-        // 3D object carries (Y7). A panel that names none keeps the placeholder tone, so a shop
-        // that has not filled its library still sees a board and not a black rectangle.
+        // One material for the board itself — both faces and the edges — which is what a 3D object
+        // carries (Y7). A panel that names none keeps the placeholder tone, so a shop that has not
+        // filled its library still sees a board and not a black rectangle.
         let reference = panel.render_material();
         let paint = self
             .materials
@@ -1706,7 +1707,6 @@ impl<'a> Evaluation<'a> {
             .map_err(|refusal| format!("{}: {refusal}", panel.name()))?;
         let color = paint.map_or(placeholder, |paint| paint.color);
         let surface = paint.map_or(Surface::MATTE, |paint| paint.surface);
-        let band_color = paint.map_or(EDGE_BAND_COLOR, |paint| paint.color);
         let decor = self.materials.decor_of(reference);
         let normal = self.materials.normal_of(reference);
         let mask = self.materials.mask_of(reference);
@@ -1742,20 +1742,35 @@ impl<'a> Evaluation<'a> {
             if mesh.is_empty() {
                 continue;
             }
+            // A band wears the catalogue record it names (X166): its own base and finish composed
+            // against the workshop library, and a record with no appearance keeps the neutral band
+            // ink rather than the board's colour.
+            let item = evaluated.band_materials().get(index).copied().flatten();
+            let appearance =
+                item.and_then(|item| session.catalogue().item(item)).and_then(|record| record.appearance());
+            let band_paint =
+                self.materials.paint_of(appearance).map_err(|refusal| format!("{}: {refusal}", panel.name()))?;
+            let band_color = band_paint.map_or(EDGE_BAND_COLOR, |paint| paint.color);
+            let band_surface = band_paint.map_or(Surface::MATTE, |paint| paint.surface);
+            let band_reference = appearance.map(|appearance| appearance.base());
+            let band_decor = self.materials.decor_of(band_reference);
+            let band_normal = self.materials.normal_of(band_reference);
+            let band_mask = self.materials.mask_of(band_reference);
+            let band_emboss = self.materials.emboss_of(band_reference);
             let band_bounds = evaluated.band_bounds().get(index).copied().flatten();
             include_body(&mut bounds, band_bounds, transform);
-            let drawable =
-                Drawable::with_box(pick, Arc::clone(mesh), transform, band_color, band_bounds).with_surface(surface);
-            let drawable = faced(drawable, decor.as_ref(), mapping, panel.decor_direction());
-            let drawable = match normal.as_ref() {
+            let drawable = Drawable::with_box(pick, Arc::clone(mesh), transform, band_color, band_bounds)
+                .with_surface(band_surface);
+            let drawable = faced(drawable, band_decor.as_ref(), mapping, panel.decor_direction());
+            let drawable = match band_normal.as_ref() {
                 Some(normal) => drawable.with_normal_map(normal.clone()),
                 None => drawable,
             };
-            let drawable = match mask.as_ref() {
+            let drawable = match band_mask.as_ref() {
                 Some(mask) => drawable.with_emission_mask(mask.clone()),
                 None => drawable,
             };
-            let drawable = match emboss.as_ref() {
+            let drawable = match band_emboss.as_ref() {
                 Some(emboss) => drawable.with_emboss(emboss.clone()),
                 None => drawable,
             };
@@ -2062,6 +2077,63 @@ fn add_band(
         EdgeBanding::new(edge, material, included_in_size, millimetres(2)?, millimetres(22)?).map_err(describe)?;
     project.set_edge_banding(panel, band).map_err(describe)?;
     Ok(())
+}
+
+/// A directory of edge-banding records under the starter package, each optionally naming a
+/// render appearance.
+#[cfg(test)]
+fn band_catalogue(bands: &[(u32, Option<model::MaterialRef>)]) -> catalog::Catalogue {
+    let code = |value: u16| catalog::PropertyCode::new(value).expect("a property code");
+    let slug = |text: &str| catalog::Slug::new(text).expect("a slug");
+    let bound = Length::from_micrometres(1_000_000);
+    let properties = catalog::PropertyRegistry::new([
+        catalog::Property::new(
+            code(1),
+            slug("thickness"),
+            "Thickness",
+            catalog::PropertyType::Length { min: Length::from_micrometres(1), max: bound },
+        )
+        .expect("a thickness row"),
+        catalog::Property::new(
+            code(2),
+            slug("width"),
+            "Width",
+            catalog::PropertyType::Length { min: Length::from_micrometres(1), max: bound },
+        )
+        .expect("a width row"),
+    ])
+    .expect("the property registry");
+    let kind = catalog::Kind::new(
+        catalog::KindCode::new(1).expect("a kind code"),
+        slug("edge-banding"),
+        "Edge banding",
+        [code(1), code(2)],
+        [],
+        [catalog::Trait::Banded],
+    )
+    .expect("a banding kind");
+    let kinds = catalog::KindRegistry::new([kind]).expect("the kind registry");
+    let items = bands.iter().map(|(serial, material)| {
+        let props = std::collections::BTreeMap::from([
+            (code(1), catalog::PropertyValue::Length(millimetres(2).expect("a thickness"))),
+            (code(2), catalog::PropertyValue::Length(millimetres(22).expect("a width"))),
+        ]);
+        let id = model::ItemId::new(1, *serial).expect("an item id");
+        let record = catalog::NomenclatureItem::new(
+            id,
+            catalog::KindCode::new(1).expect("a kind code"),
+            format!("Band {serial}"),
+            slug(&format!("band-{serial}")),
+            props,
+        )
+        .expect("a band record");
+        match material {
+            Some(material) => record.with_appearance(model::Appearance::base_only(*material)),
+            None => record,
+        }
+    });
+    catalog::Catalogue::new(items, catalog::Registries { kinds, properties, ..catalog::Registries::default() })
+        .expect("the band directory")
 }
 
 #[cfg(test)]
@@ -3184,6 +3256,63 @@ mod tests {
         let line = &evaluated.frame.polylines()[0];
         assert_eq!(line.points.len(), 4, "the closing segment keeps its end point");
         assert_eq!(line.points[3], line.points[0], "the chain closes on its first point");
+    }
+
+    #[test]
+    fn a_band_wears_its_own_catalogue_records_render_colour_and_fallback() {
+        let red = model::MaterialRef::new(1).expect("a material");
+        let green = model::MaterialRef::new(2).expect("a material");
+        let blue = model::MaterialRef::new(3).expect("a material");
+        let directory = band_catalogue(&[(101, Some(red)), (102, Some(green)), (103, None)]);
+        let library = materials::Library::new([
+            materials::Material::of_base(
+                materials::MaterialId::new(1).expect("id"),
+                "Band red",
+                materials::Base::matte([0.9, 0.1, 0.1]).expect("a matte"),
+            )
+            .expect("a record"),
+            materials::Material::of_base(
+                materials::MaterialId::new(2).expect("id"),
+                "Band green",
+                materials::Base::matte([0.1, 0.9, 0.1]).expect("a matte"),
+            )
+            .expect("a record"),
+            materials::Material::of_base(
+                materials::MaterialId::new(3).expect("id"),
+                "Board blue",
+                materials::Base::matte([0.1, 0.1, 0.9]).expect("a matte"),
+            )
+            .expect("a record"),
+        ])
+        .expect("a library");
+        let root = Container::new(id(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("a project");
+        let root = project.root().id();
+        let panel = project
+            .add_panel(
+                root,
+                "Shelf",
+                panel_nominal_size(600, 400).expect("a size"),
+                None,
+                millimetres(18).expect("mm"),
+                Placement::IDENTITY,
+            )
+            .expect("a shelf");
+        project.set_node_material(panel, Some(model::Appearance::base_only(blue))).expect("the board material");
+        add_band(&mut project, panel, 1, false, model::ItemId::new(1, 101).expect("an item")).expect("a band");
+        add_band(&mut project, panel, 2, false, model::ItemId::new(1, 102).expect("an item")).expect("a band");
+        add_band(&mut project, panel, 3, false, model::ItemId::new(1, 103).expect("an item")).expect("a band");
+        let session = Session::with_directory(project, directory).with_materials(library);
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        let evaluated = evaluate(&mut cache, &mut kernel, &session, &ViewFlags::default(), None).expect("evaluated");
+        let draws: Vec<_> = evaluated.frame.drawables().iter().filter(|d| d.id == panel).collect();
+        assert_eq!(draws.len(), 4, "the body and three bands draw");
+        let has = |color: [f32; 4]| draws.iter().any(|drawable| drawable.color == color);
+        assert!(has([0.1, 0.1, 0.9, 1.0]), "the panel body keeps its own blue material");
+        assert!(has([0.9, 0.1, 0.1, 1.0]), "the first band wears its record's red");
+        assert!(has([0.1, 0.9, 0.1, 1.0]), "the second band wears its record's green");
+        assert!(has(EDGE_BAND_COLOR), "a band record with no appearance keeps the neutral band ink");
     }
 
     #[test]

@@ -1,4 +1,5 @@
 const MAX_POINT_LIGHTS: u32 = 8u;
+const MAX_AREA_LIGHTS: u32 = 4u;
 const PI: f32 = 3.141592653589793;
 
 // Fixed viewport exposure: a 1000 W point light at one metre shades a white surface at about half
@@ -15,10 +16,18 @@ struct Camera {
     // rgb = key colour, a = ambient fraction
     light_color: vec4<f32>,
     point_count: vec4<u32>,
-    // xyz = world position, w = unused
+    // xyz = world position, w = one for an area light's viewport proxy, zero for a point light
     point_position: array<vec4<f32>, 8>,
     // rgb = linear colour, a = radiant power in watts
     point_color: array<vec4<f32>, 8>,
+    // x = number of rectangular emitters shaded from their centres
+    area_count: vec4<u32>,
+    // xyz = centre, w = radiant power in watts
+    area_position: array<vec4<f32>, 4>,
+    // xyz = unit normal of the emitting face, w = unused
+    area_normal: array<vec4<f32>, 4>,
+    // rgb = linear colour, a = unused
+    area_color: array<vec4<f32>, 4>,
     // rgb = gamma-space shadow colour, a = ground-shadow strength
     shadow: vec4<f32>,
     // x = half-size of the floor plate in mm, y and z = one mask texel, w = penumbra in texels
@@ -69,8 +78,7 @@ struct FaceVertexIn {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) color: vec4<f32>,
-    @location(3) emission: vec4<f32>,
-    @location(4) uv: vec2<f32>,
+    @location(3) uv: vec2<f32>,
 };
 
 struct MeshOut {
@@ -78,8 +86,7 @@ struct MeshOut {
     @location(0) normal: vec3<f32>,
     @location(1) world_position: vec3<f32>,
     @location(2) color: vec4<f32>,
-    @location(3) emission: vec4<f32>,
-    @location(4) uv: vec2<f32>,
+    @location(3) uv: vec2<f32>,
 };
 
 @vertex
@@ -89,7 +96,6 @@ fn vs_mesh(vertex: FaceVertexIn) -> MeshOut {
     out.normal = vertex.normal;
     out.world_position = vertex.position;
     out.color = vertex.color;
-    out.emission = vertex.emission;
     out.uv = vertex.uv;
     return out;
 }
@@ -99,12 +105,30 @@ fn safe_normalize(value: vec3<f32>) -> vec3<f32> {
     return select(vec3<f32>(0.0), value / length, length > 1.0e-9);
 }
 
+// The diffuse irradiance and the specular radiance a set of lamps adds to one surface.
+struct SurfaceLighting {
+    // Irradiance on the surface before the Lambertian 1/PI: colour * power * falloff * N.L.
+    diffuse: vec3<f32>,
+    // Specular radiance already in the render's linear units.
+    specular: vec3<f32>,
+};
+
+fn empty_lighting() -> SurfaceLighting {
+    return SurfaceLighting(vec3<f32>(0.0), vec3<f32>(0.0));
+}
+
 // Inverse-square falloff with no hard range cutoff. The power is in watts and the exposure maps
-// 1000 W at one metre to about half intensity.
-fn point_lighting(normal: vec3<f32>, world_position: vec3<f32>, view_direction: vec3<f32>) -> vec3<f32> {
-    var total = vec3<f32>(0.0);
+// 1000 W at one metre to about half the key light's irradiance, the same calibration the final
+// tracer and `scene::LIGHT_EXPOSURE` carry.
+fn point_lighting(normal: vec3<f32>, world_position: vec3<f32>, view_direction: vec3<f32>) -> SurfaceLighting {
+    var total = empty_lighting();
     let count = min(camera.point_count.x, MAX_POINT_LIGHTS);
     for (var index = 0u; index < count; index = index + 1u) {
+        // An area light's centre proxy is shaded by `area_lighting` with its own face normal, so
+        // counting it here too would light the window twice.
+        if (camera.point_position[index].w > 0.5) {
+            continue;
+        }
         let offset = camera.point_position[index].xyz - world_position;
         let distance_squared = max(dot(offset, offset), 1.0);
         let direction = offset * inverseSqrt(distance_squared);
@@ -116,7 +140,37 @@ fn point_lighting(normal: vec3<f32>, world_position: vec3<f32>, view_direction: 
         let diffuse = max(dot(normal, direction), 0.0);
         let half_vector = safe_normalize(direction + view_direction);
         let specular = pow(max(dot(normal, half_vector), 0.0), 32.0) * 0.12;
-        total += camera.point_color[index].rgb * (diffuse + specular) * power * attenuation;
+        let scale = camera.point_color[index].rgb * power * attenuation;
+        total.diffuse = total.diffuse + scale * diffuse;
+        total.specular = total.specular + scale * specular;
+    }
+    return total;
+}
+
+// The same light from a rectangular emitter, taken at the centre of its face: the irradiance a
+// Lambertian emitter of power P and face normal N gives a surface at distance d is
+// `P * cos(N, -d) / (PI * d^2)` in metres, which the first-order final tracer samples by solid
+// angle. A centre approximation keeps the face's one-sidedness and its cosine instead of treating
+// a window as an isotropic lamp of the same watts.
+fn area_lighting(normal: vec3<f32>, world_position: vec3<f32>, view_direction: vec3<f32>) -> SurfaceLighting {
+    var total = empty_lighting();
+    let count = min(camera.area_count.x, MAX_AREA_LIGHTS);
+    for (var index = 0u; index < count; index = index + 1u) {
+        let offset = camera.area_position[index].xyz - world_position;
+        let distance_squared = max(dot(offset, offset), 1.0);
+        let direction = offset * inverseSqrt(distance_squared);
+        let face = max(dot(camera.area_normal[index].xyz, -direction), 0.0);
+        if (face <= 0.0) {
+            continue;
+        }
+        let metres_squared = max(distance_squared * 1.0e-6, 1.0e-6);
+        let attenuation = POINT_EXPOSURE * max(camera.area_position[index].w, 0.0) * face / (PI * metres_squared);
+        let scale = camera.area_color[index].rgb * attenuation;
+        let diffuse = max(dot(normal, direction), 0.0);
+        let half_vector = safe_normalize(direction + view_direction);
+        let specular = pow(max(dot(normal, half_vector), 0.0), 32.0) * 0.12;
+        total.diffuse = total.diffuse + scale * diffuse;
+        total.specular = total.specular + scale * specular;
     }
     return total;
 }
@@ -177,8 +231,7 @@ struct MeshIn {
     @location(0) normal: vec3<f32>,
     @location(1) world_position: vec3<f32>,
     @location(2) color: vec4<f32>,
-    @location(3) emission: vec4<f32>,
-    @location(4) uv: vec2<f32>,
+    @location(3) uv: vec2<f32>,
     @builtin(front_facing) front_facing: bool,
 };
 
@@ -226,32 +279,23 @@ fn board_of(
     front_facing: bool,
     world_position: vec3<f32>,
     color: vec4<f32>,
-    emission: vec4<f32>,
     uv: vec2<f32>,
 ) -> vec3<f32> {
-    let rgb = gamma_encode(shade_surface(normal, front_facing, world_position, color, emission));
+    let rgb = display_encode(shade_surface(normal, front_facing, world_position, color));
     let guide = decor_tiling(uv) * camera.decor_grid.x * decor_layer.x;
     return mix(rgb, camera.decor_grid_ink.rgb, guide * camera.decor_grid_ink.a);
 }
 
-// The emission a surface shows in the viewport: linear `rgb` scaled by strength `a`, compressed to
-// the display's unit range while keeping its hue. The final tracer adds emission as radiance and
-// tone-maps the image; the viewport has no tone map, so a strength above one would clip to white
-// and a blue flame would lose the colour that tells a person it is a flame. A strength of zero is
-// black, as it is in the tracer.
-fn emission_of(emission: vec4<f32>) -> vec3<f32> {
-    let radiance = max(emission.rgb, vec3<f32>(0.0)) * max(emission.a, 0.0);
-    let peak = max(max(radiance.r, radiance.g), max(radiance.b, 1.0e-6));
-    return radiance * min(1.0, 1.0 / peak);
-}
-
-// Linear colour of one shaded surface, before the gamma encode the target and egui expect.
+// Linear colour of one shaded surface, in the final tracer's units: the Lambertian lobe is
+// `albedo / PI`, a point light gives `LIGHT_EXPOSURE * P / (4 PI d^2)` irradiance and a rectangle
+// gives `LIGHT_EXPOSURE * P * cos / (PI d^2)`. The ambient term is a uniform radiance fill, the
+// viewport's stand-in for the room's bounce light; it multiplies the albedo once, like an
+// environment of that radiance would.
 fn shade_surface(
     normal_input: vec3<f32>,
     front_facing: bool,
     world_position: vec3<f32>,
     color: vec4<f32>,
-    emission: vec4<f32>,
 ) -> vec3<f32> {
     // Panels are open on both faces, so flip the normal for back-facing triangles instead of
     // culling them or lighting the inside of a cutout black.
@@ -268,21 +312,42 @@ fn shade_surface(
     if (camera.shadow.a > 0.0) {
         occlusion = 1.0 - camera.shadow.a * (1.0 - shadow_factor(normal, world_position));
     }
-    let key = camera.light_color.rgb * (diffuse * occlusion) + vec3<f32>(camera.light_color.a);
+    let key_diffuse = camera.light_color.rgb * (diffuse * occlusion);
+    let key_specular = camera.light_color.rgb * (specular * occlusion);
     let points = point_lighting(normal, world_position, view_direction);
-    return color.rgb * (key + points) + vec3<f32>(specular * occlusion) + emission_of(emission);
+    let areas = area_lighting(normal, world_position, view_direction);
+    let ambient = vec3<f32>(camera.light_color.a);
+    let direct = (key_diffuse + points.diffuse + areas.diffuse) / PI + ambient;
+    return color.rgb * direct + key_specular + points.specular + areas.specular;
 }
 
-// The offscreen target is Rgba8Unorm, which is what egui registers as a native texture.
-// Encode gamma here so the viewport matches the rest of the interface.
-fn gamma_encode(rgb: vec3<f32>) -> vec3<f32> {
-    return pow(rgb, vec3<f32>(1.0 / 2.2));
+// Narkowicz's ACES filmic fit, Narkowicz 2015, the same constants `final::image::aces` uses.
+fn aces(x: f32) -> f32 {
+    let value = select(0.0, x, x > 0.0);
+    let mapped = (value * (2.51 * value + 0.03)) / (value * (2.43 * value + 0.59) + 0.14);
+    return clamp(mapped, 0.0, 1.0);
+}
+
+// The sRGB transfer function, the one the final image is encoded with.
+fn srgb_encode(linear: f32) -> f32 {
+    let value = select(0.0, linear, linear > 0.0);
+    if (value <= 0.0031308) {
+        return value * 12.92;
+    }
+    return 1.055 * pow(value, 1.0 / 2.4) - 0.055;
+}
+
+// What a shaded surface writes to the offscreen target: the final picture's filmic curve and sRGB
+// encode at the neutral exposure of one, so the viewport and the plate read one radiance as one
+// display value. The target is Rgba8Unorm, not an sRGB format, so the encode happens here.
+fn display_encode(rgb: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(srgb_encode(aces(rgb.x)), srgb_encode(aces(rgb.y)), srgb_encode(aces(rgb.z)));
 }
 
 @fragment
 fn fs_mesh(fragment: MeshIn) -> @location(0) vec4<f32> {
     let color = vec4<f32>(albedo_of(fragment.color, fragment.uv), fragment.color.a);
-    let rgb = board_of(fragment.normal, fragment.front_facing, fragment.world_position, color, fragment.emission, fragment.uv);
+    let rgb = board_of(fragment.normal, fragment.front_facing, fragment.world_position, color, fragment.uv);
     return vec4<f32>(rgb, fragment.color.a);
 }
 
@@ -293,7 +358,7 @@ const GHOST_ALPHA: f32 = 0.22;
 @fragment
 fn fs_mesh_translucent(fragment: MeshIn) -> @location(0) vec4<f32> {
     let color = vec4<f32>(albedo_of(fragment.color, fragment.uv), fragment.color.a);
-    let rgb = board_of(fragment.normal, fragment.front_facing, fragment.world_position, color, fragment.emission, fragment.uv);
+    let rgb = board_of(fragment.normal, fragment.front_facing, fragment.world_position, color, fragment.uv);
     return vec4<f32>(rgb, min(fragment.color.a, GHOST_ALPHA));
 }
 
@@ -308,7 +373,7 @@ fn fs_mesh_source(fragment: MeshIn) -> @location(0) vec4<f32> {
     if (!fragment.front_facing) {
         discard;
     }
-    return vec4<f32>(gamma_encode(albedo_of(fragment.color, fragment.uv)), fragment.color.a);
+    return vec4<f32>(display_encode(albedo_of(fragment.color, fragment.uv)), fragment.color.a);
 }
 
 struct LineOut {

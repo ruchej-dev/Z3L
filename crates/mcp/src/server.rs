@@ -68,7 +68,9 @@ the file once, and every later save reaches it. The workshop's render-material l
 through the `materials` tool: it lists, creates Surface or Light assets with immutable kinds, edits \
 every rendered channel including emboss and Light controls, manages textures, folders, external \
 libraries and library packages, and traces a material preview, with the same validation, backup \
-and refusal sentences as the material window and `z3l materials`.";
+and refusal sentences as the material window and `z3l materials`. Its length fields are integer \
+micrometres on the wire, its angles integer millidegrees, and its colour channels linear RGB in \
+0..=1.";
 
 /// The one session a served process dispatches into, where its document is written, and what draws
 /// its pictures.

@@ -61,11 +61,11 @@ impl RoughnessNoise {
             });
         }
         if scale < MIN_NOISE_SCALE || scale > MAX_NOISE_SCALE {
-            return Err(MaterialError::Field {
+            return Err(MaterialError::LengthField {
                 field: "roughness noise scale",
-                value: scale.millimetres_f64() as f32,
-                min: MIN_NOISE_SCALE.millimetres_f64() as f32,
-                max: MAX_NOISE_SCALE.millimetres_f64() as f32,
+                value: scale.micrometres(),
+                min: MIN_NOISE_SCALE.micrometres(),
+                max: MAX_NOISE_SCALE.micrometres(),
             });
         }
         Ok(Self { pattern, strength, scale })
@@ -84,5 +84,28 @@ impl RoughnessNoise {
     /// The physical size of one noise cell.
     pub const fn scale(&self) -> Length {
         self.scale
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    #[test]
+    fn a_scale_refusal_speaks_the_micrometres_the_wire_carries() {
+        let refusal = RoughnessNoise::new(RoughnessPattern::Fine, 0.2, Length::from_micrometres(400))
+            .expect_err("400 um is below the one millimetre minimum");
+        assert!(
+            matches!(
+                refusal,
+                MaterialError::LengthField { field: "roughness noise scale", value: 400, min: 1_000, max: 10_000_000 }
+            ),
+            "{refusal:?}"
+        );
+        let text = refusal.to_string();
+        assert!(text.contains("400 µm"), "the value carries its unit: {text}");
+        assert!(text.contains("1000..=10000000 µm"), "and so do both bounds: {text}");
     }
 }
