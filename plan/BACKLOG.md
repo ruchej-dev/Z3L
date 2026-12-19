@@ -315,8 +315,9 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   Done: Tests place a pendant on a ceiling and under a panel underside by opposing normals,
    slide a handle along a face, keep a chair on the floor and a sink on a worktop; lifting or
    attaching to a non-opposing/forbidden surface is refused; moving the host carries the item;
-   moving the item between two valid hosts is one preview and one undo entry; cargo xtask ci is
-   green.
+   moving the item between two valid hosts is one preview and one undo entry; the
+   `interior-placement` skill describes the contact-plane gesture and host binding and passes
+   cargo xtask skills; cargo xtask ci is green.
   `files: crates/model/src/class.rs,crates/model/src/project/move_query.rs,crates/model/src/project/node_cmds.rs,crates/project/src/part.rs,crates/engine/src/node_cmds.rs,crates/ui/src/editor/insert.rs,crates/ui/src/placement_card.rs,app/src/document.rs`
 - `[ ]` **H4** A panel or constructive body blocks by its real cutouts, and an item's cutline contour derives a cutout on its host panel
   Why: Exact contact shapes exist only for Mesh and Primitive; Panel falls back to its box and
@@ -352,7 +353,8 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    instancing the asset four times produces four scene instances naming one geometry; promoting
    a sink creates or links a nomenclature item with the same part document; placing an
    interior-only item adds no order line while the linked commodity does; hostile/corrupt
-   metadata is a named refusal; cargo xtask ci is green.
+   metadata is a named refusal; the `interior-assets` skill describes authoring and promoting
+   an asset and passes cargo xtask skills; cargo xtask ci is green.
   `files: crates/catalog/src/lib.rs,crates/catalog/src/write.rs,crates/project/src/part.rs,app/src/part_source.rs,crates/engine/src/catalogue_cmds.rs,crates/ui/src/scene_tree.rs,app/src/document.rs`
 - `[ ]` **N46** The room shell is built from constructive bodies, not furniture panels
   Why: scene.room.create currently builds floor, ceiling and walls as furniture Panels; the
