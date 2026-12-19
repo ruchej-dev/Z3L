@@ -207,6 +207,7 @@ xtask                  the host's rules and the ci gate; no plan logic
 - `render` must not depend on `egui`: the renderer is a library, the shell wires it into `egui_wgpu`. Symmetrically, `ui` must not depend on `wgpu`, and `testkit` is reachable only through `[dev-dependencies]`. `cargo xtask layers` enforces all three.
 - `ui` never mutates the document directly: it dispatches commands and renders session state.
 - `scene` is data about a frame (what to draw), `render` is the driver that draws it. The document stores placements; cameras and viewports belong to the session or the shell.
+- **The renderer core and the material library stay independent of the application** (ADR 0350): `final`, `render`, `scene` and `materials` are meant to be lifted into a standalone renderer application or another program. No new dependency from them on `model`, `project`, `catalog`, `engine`, `ui`, `mcp` or `app`; renderer-facing types (camera, lights, environment, sky, IES, textures, surfaces, geometry) live in `scene` or `materials`, and document-to-frame conversion stays in the shell or a dedicated bridge crate. The existing `scene -> model` id leak and the material-to-surface mapping in `app` are debt to remove, never a licence to add another.
 
 The assistant track (ADR 0028) adds `agent` at a new layer between `engine` and `ui`; `ui`, the shell and `testkit` move up one number in the same change. Do not create those crates or edit the layer map before the code lands.
 
