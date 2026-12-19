@@ -77,7 +77,35 @@ impl Project {
         if panel.bevel_violation(nominal_size, &geometry)?.is_some() {
             return Err(ProjectError::BevelRemovesBody { panel: id });
         }
+        if let Some(bend) = panel.bend() {
+            bend.shape(nominal_size.length()).map_err(|error| ProjectError::Bend { panel: id, error })?;
+        }
         Ok(())
+    }
+
+    /// Checks whether a panel can take this bend record, or none to stay flat.
+    ///
+    /// The panel's nominal length is the developed length, so the record is checked against it:
+    /// an arc that leaves no second straight run or a sagitta deeper than a semicircle refuses
+    /// with the panel and the bend error named (ADR 0346).
+    pub fn validate_panel_bend(&self, id: Id, bend: Option<PanelBend>) -> Result<(), ProjectError> {
+        let panel = self.panel(id).ok_or(ProjectError::PanelNotFound { id })?;
+        if let Some(bend) = bend {
+            bend.shape(panel.nominal_size().length()).map_err(|error| ProjectError::Bend { panel: id, error })?;
+        }
+        Ok(())
+    }
+
+    /// Sets or clears the bend on a panel and bumps the revision once.
+    pub fn set_panel_bend(&mut self, id: Id, bend: Option<PanelBend>) -> Result<Revision, ProjectError> {
+        self.validate_panel_bend(id, bend)?;
+        let next_revision = self.next_revision()?;
+        let Some((_depth, panel)) = self.panel_mut(id) else {
+            return Err(ProjectError::PanelNotFound { id });
+        };
+        panel.set_bend(bend);
+        self.revision = next_revision;
+        Ok(next_revision)
     }
 
     /// Replaces a panel's nominal size and bumps the revision once.
@@ -176,6 +204,9 @@ impl Project {
         candidate.set_outline(PanelOutline::Contour { contour: anchored });
         candidate.validate_bevels()?;
         candidate.validate_profiles()?;
+        if let Some(bend) = panel.bend() {
+            bend.shape(candidate.nominal_size().length()).map_err(|error| ProjectError::Bend { panel: id, error })?;
+        }
         Ok(())
     }
 

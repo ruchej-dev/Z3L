@@ -1128,9 +1128,9 @@ mod tests {
     use model::{
         Appearance, ClassCode, Constructive, Contour, ContourSegmentId, CornerFeatureKind, Cutout, CutoutDepth,
         CutoutShape, DecorMapping, EdgeId, Envelope, FaceSide, FrameAnchor, Geometry, GeometryKind, Id, Level,
-        MachiningAnchor, MachiningParams, MaterialRef, Mesh, PanelContourError, PanelNominalSize, PanelOutline, Path,
-        PivotLocal, Placement, ProjectError, PropertyValue, RectCorner, RectEdge, Revision, SYSTEM_CLASS,
-        SegmentSource, StructuralKind, Turns, VertexId,
+        MachiningAnchor, MachiningParams, MaterialRef, Mesh, PanelBend, PanelContourError, PanelNominalSize,
+        PanelOutline, Path, PivotLocal, Placement, ProjectError, PropertyValue, RectCorner, RectEdge, Revision,
+        SYSTEM_CLASS, SegmentSource, StructuralKind, Turns, VertexId,
     };
     use testkit::{
         sample_band_thickness, sample_band_width, sample_blind_depth, sample_catalog, sample_cutout_rect,
@@ -1139,7 +1139,7 @@ mod tests {
         sample_panel_nominal_size, sample_panel_thickness, sample_product_project, sample_project,
         sample_resized_panel_nominal_size, sample_thin_panel_thickness, sample_wide_band_thickness,
     };
-    use units::Length;
+    use units::{Degrees, Length};
 
     use crate::class_rules::{ClassRefusal, Dimension};
     use crate::node_cmds::{
@@ -1151,10 +1151,11 @@ mod tests {
         SelectorBox,
     };
     use crate::panel_cmds::{
-        EdgeRule, PanelBowClear, PanelBowSet, PanelContourCreate, PanelCornerBandingClear, PanelCornerBandingSet,
-        PanelCornerClear, PanelCornerSet, PanelCreate, PanelEdgeBandingClear, PanelEdgeBandingSet,
-        PanelEdgeBandingSetMany, PanelMachiningAdd, PanelMachiningUpdate, PanelMaterialSet, PanelOutlineSet,
-        PanelOutlineToContour, PanelRename, PanelResize, PanelRingBandingClear, PanelRingBandingSet,
+        EdgeRule, PanelBendClear, PanelBendSet, PanelBowClear, PanelBowSet, PanelContourCreate,
+        PanelCornerBandingClear, PanelCornerBandingSet, PanelCornerClear, PanelCornerSet, PanelCreate,
+        PanelEdgeBandingClear, PanelEdgeBandingSet, PanelEdgeBandingSetMany, PanelMachiningAdd, PanelMachiningUpdate,
+        PanelMaterialSet, PanelOutlineSet, PanelOutlineToContour, PanelRename, PanelResize, PanelRingBandingClear,
+        PanelRingBandingSet,
     };
 
     fn sample_session() -> Session {
@@ -5322,6 +5323,77 @@ mod tests {
             .expect_err("an unknown material is refused");
         assert!(matches!(error, CommandError::UnknownMaterial { .. }), "{error}");
         assert_eq!(session.project().revision(), settled, "refusals write nothing");
+    }
+
+    #[test]
+    fn the_panel_bend_commands_are_one_undo_each_and_keep_the_developed_size() {
+        let mut session = sample_session();
+        let panel_id = Id::new(2).expect("the shelf");
+        let millimetres = |value: i64| Length::from_millimetres(value).expect("a length");
+        let developed = session.project().panel(panel_id).expect("panel").nominal_size().length();
+        let wall =
+            PanelBend::wall(millimetres(200), Degrees::from_millidegrees(90_000), millimetres(150)).expect("wall");
+        let registry = CommandRegistry::new();
+        let spec = registry.get("panel.bend.set").expect("panel.bend.set is registered");
+        let before = session.project().revision();
+        assert!(spec.enabled(&session, &json_params(&PanelBendSet { panel: panel_id, bend: wall })));
+        let outcome = session
+            .dispatch("panel.bend.set", &json_params(&PanelBendSet { panel: panel_id, bend: wall }))
+            .expect("bend the shelf");
+        assert_eq!(outcome, CommandOutcome::changed());
+        assert_eq!(session.project().revision().get(), before.get() + 1, "one revision for the bend");
+        let panel = session.project().panel(panel_id).expect("panel");
+        assert_eq!(panel.bend(), Some(wall));
+        assert_eq!(panel.nominal_size().length(), developed, "the developed flat length is preserved");
+        assert_eq!(panel.geometry_with_fallbacks().expect("geometry").core_length(), developed);
+
+        // Editing the radius is one undo entry that restores the earlier wall.
+        let wider =
+            PanelBend::wall(millimetres(200), Degrees::from_millidegrees(90_000), millimetres(180)).expect("wall");
+        session
+            .dispatch("panel.bend.set", &json_params(&PanelBendSet { panel: panel_id, bend: wider }))
+            .expect("edit the radius");
+        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(wider));
+        session.undo().expect("one undo for the radius");
+        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(wall));
+        session.undo().expect("one undo for the first bend");
+        assert!(session.project().panel(panel_id).expect("panel").bend().is_none());
+
+        // A wall arc takes the sagitta, and editing it is one undo entry too.
+        let arc = PanelBend::arc(millimetres(120)).expect("arc");
+        session
+            .dispatch("panel.bend.set", &json_params(&PanelBendSet { panel: panel_id, bend: arc }))
+            .expect("bend an arc");
+        let deeper = PanelBend::arc(millimetres(150)).expect("deeper arc");
+        session
+            .dispatch("panel.bend.set", &json_params(&PanelBendSet { panel: panel_id, bend: deeper }))
+            .expect("edit the sagitta");
+        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(deeper));
+        session.undo().expect("one undo for the sagitta");
+        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(arc));
+
+        // A sagitta deeper than a semicircle is a named refusal that writes nothing.
+        let too_deep = PanelBend::arc(millimetres(500)).expect("value");
+        let before = session.project().revision();
+        assert!(!spec.enabled(&session, &json_params(&PanelBendSet { panel: panel_id, bend: too_deep })));
+        let error = session
+            .dispatch("panel.bend.set", &json_params(&PanelBendSet { panel: panel_id, bend: too_deep }))
+            .expect_err("an impossible arc is refused");
+        let message = error.to_string();
+        assert!(message.contains("panel 2") && message.contains("too deep"), "{message}");
+        assert_eq!(session.project().revision(), before, "a refusal writes nothing");
+        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(arc));
+
+        // Clearing is its own command and one undo entry.
+        let clear = registry.get("panel.bend.clear").expect("panel.bend.clear is registered");
+        assert!(clear.enabled(&session, &json_params(&PanelBendClear { panel: panel_id })));
+        session
+            .dispatch("panel.bend.clear", &json_params(&PanelBendClear { panel: panel_id }))
+            .expect("clear the bend");
+        assert!(session.project().panel(panel_id).expect("panel").bend().is_none());
+        assert!(!clear.enabled(&session, &json_params(&PanelBendClear { panel: panel_id })));
+        session.undo().expect("one undo for the clear");
+        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(arc));
     }
 
     #[test]

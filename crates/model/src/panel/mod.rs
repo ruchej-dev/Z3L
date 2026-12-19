@@ -14,6 +14,7 @@ use thiserror::Error;
 use units::Length;
 
 mod banding;
+mod bend;
 mod classify;
 mod contour;
 mod geometry;
@@ -22,6 +23,7 @@ mod machining;
 mod points;
 
 pub use banding::{BandingSpec, CornerBanding, EdgeBanding, RingBanding};
+pub use bend::{BendError, BendShape, MAX_BEND_MILLIDEGREES, PanelBend};
 pub use classify::{RING_TOLERANCE_MM, classify_outline, role_of_plane};
 pub use contour::{BakedOutline, ContourPath, PanelContourError, SegmentSource};
 pub use geometry::{
@@ -186,6 +188,9 @@ pub struct Panel {
     /// End profiles keyed by outline edge, in application order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     edge_profiles: Option<Box<[EdgeProfile]>>,
+    /// The bend applied to the finished flat body, when the panel is bent (ADR 0346).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bend: Option<PanelBend>,
     /// The end trims, one signed number per nominal edge (ADR 0240).
     ///
     /// The field is written on every panel, zeros included: it is one of the four numbers that
@@ -237,6 +242,7 @@ impl Panel {
             band_order: Vec::new(),
             bevels: Vec::new(),
             edge_profiles: None,
+            bend: None,
             trims: PanelTrims::ZERO,
             properties: Properties::new(),
             render_material: None,
@@ -277,6 +283,7 @@ impl Panel {
             band_order: Vec::new(),
             bevels: Vec::new(),
             edge_profiles: None,
+            bend: None,
             trims: PanelTrims::ZERO,
             properties: Properties::new(),
             render_material: None,
@@ -659,6 +666,17 @@ impl Panel {
     /// Replaces the end trims; the caller has already moved the ends and checked the result.
     pub(crate) fn set_trims(&mut self, trims: PanelTrims) {
         self.trims = trims;
+    }
+
+    /// The bend applied to the finished flat body, when the panel is bent (ADR 0346).
+    pub const fn bend(&self) -> Option<PanelBend> {
+        self.bend
+    }
+
+    /// Stores or clears the bend record; the caller has already validated it against the nominal
+    /// length.
+    pub(crate) fn set_bend(&mut self, bend: Option<PanelBend>) {
+        self.bend = bend;
     }
 
     /// End bevels in application order, one per outline edge.
@@ -1156,6 +1174,9 @@ pub enum PanelError {
     /// A stored dimension is not usable.
     #[error(transparent)]
     Dimension(#[from] PanelDimensionError),
+    /// A stored bend does not describe an arc of the panel's developed length.
+    #[error(transparent)]
+    Bend(#[from] BendError),
     /// A corner feature was stored twice for the same corner.
     #[error("panel has duplicate corner feature on corner {corner}")]
     DuplicateCornerFeature {
@@ -1371,6 +1392,8 @@ pub(crate) struct PanelWire {
     bevels: Vec<EdgeBevel>,
     #[serde(default)]
     edge_profiles: Vec<EdgeProfile>,
+    #[serde(default)]
+    bend: Option<PanelBend>,
     trims: PanelTrims,
     #[serde(default)]
     properties: Properties,
@@ -1419,6 +1442,10 @@ impl TryFrom<PanelWire> for Panel {
         panel.edge_profiles = (!wire.edge_profiles.is_empty()).then(|| wire.edge_profiles.into_boxed_slice());
         panel.validate_bevels()?;
         panel.validate_profiles()?;
+        if let Some(bend) = wire.bend {
+            bend.shape(wire.nominal_size.length()).map_err(PanelError::Bend)?;
+        }
+        panel.bend = wire.bend;
         panel.trims = wire.trims;
         panel.properties = wire.properties;
         panel.render_material = wire.render_material;

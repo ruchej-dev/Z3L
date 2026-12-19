@@ -48,6 +48,30 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
+- `[~]` **D9** A bent panel is a flat panel with a bend applied to its finished body, as K3's bent wall and wall-arc
+  Why: Observation: K3 wiki «Гнутые панели» defines two bent-panel constructions — «Гнутая
+   стенка» (two straight runs joined by an arc of a stated radius, built from start, first
+   direction, second direction with its end point, radius and height) and «Стенка-дуга» (bent
+   over the whole chord from start, height, opposite end and sagitta) — and the panel card
+   edits them; our panel has no bend field, no post/deform stage, `plan/debt.md` records the
+   agreed construction (a flat panel with all its machining, then a bend applied to the
+   finished body) and `plan/questions.md` keeps a Basis `Bent` panel refused until the bend
+   exists. The 2026-12-19 kitchen scene could not add a bent part. Owner decision, 2026-12-19:
+   bent panels are introduced as K3 has them.
+  Shape: Add a bend record to the panel (bend line/axis, kind: wall with two straight runs and
+   an arc radius, or wall-arc with a sagitta; height, direction and signed radius; developed
+   flat length preserved), a post/deform evaluation stage after the flat panel's machining,
+   banding and profiles so holes and bands follow the bend, kernel and mesh support for the
+   deformed body, create and edit commands as one undo entry each, a panel-card bend section
+   with the K3 parameters and a live preview, and a scene-file round trip; record the
+   construction in an ADR before the first edit.
+  Done: Tests build both K3 shapes from their parameters, assert the developed length equals
+   the flat panel's, the deformed bounds and mesh follow the arc, a machined and banded panel
+   keeps its holes and bands on the bent surface, editing radius or sagitta is one undo entry
+   and round-trips through the scene, and an impossible arc is a named refusal; cargo xtask ci
+   is green.
+  `files: crates/model/src/panel/mod.rs,crates/model/src/panel_features.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/kernel/src/lib.rs,crates/engine/src/panel_cmds,crates/ui/src/panel_card.rs,crates/kernel-truck/src`
+
 ## Bugs
 
 ## Next
@@ -187,29 +211,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    parameter outside its range is a named refusal; no third-party asset is added; cargo xtask
    ci is green.
   `files: crates/materials/src,app/src/cli/material.rs,crates/ui/src/material_window.rs,crates/mcp/src/server.rs`
-- `[ ]` **D9** A bent panel is a flat panel with a bend applied to its finished body, as K3's bent wall and wall-arc
-  Why: Observation: K3 wiki «Гнутые панели» defines two bent-panel constructions — «Гнутая
-   стенка» (two straight runs joined by an arc of a stated radius, built from start, first
-   direction, second direction with its end point, radius and height) and «Стенка-дуга» (bent
-   over the whole chord from start, height, opposite end and sagitta) — and the panel card
-   edits them; our panel has no bend field, no post/deform stage, `plan/debt.md` records the
-   agreed construction (a flat panel with all its machining, then a bend applied to the
-   finished body) and `plan/questions.md` keeps a Basis `Bent` panel refused until the bend
-   exists. The 2026-12-19 kitchen scene could not add a bent part. Owner decision, 2026-12-19:
-   bent panels are introduced as K3 has them.
-  Shape: Add a bend record to the panel (bend line/axis, kind: wall with two straight runs and
-   an arc radius, or wall-arc with a sagitta; height, direction and signed radius; developed
-   flat length preserved), a post/deform evaluation stage after the flat panel's machining,
-   banding and profiles so holes and bands follow the bend, kernel and mesh support for the
-   deformed body, create and edit commands as one undo entry each, a panel-card bend section
-   with the K3 parameters and a live preview, and a scene-file round trip; record the
-   construction in an ADR before the first edit.
-  Done: Tests build both K3 shapes from their parameters, assert the developed length equals
-   the flat panel's, the deformed bounds and mesh follow the arc, a machined and banded panel
-   keeps its holes and bands on the bent surface, editing radius or sagitta is one undo entry
-   and round-trips through the scene, and an impossible arc is a named refusal; cargo xtask ci
-   is green.
-  `files: crates/model/src/panel/mod.rs,crates/model/src/panel_features.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/kernel/src/lib.rs,crates/engine/src/panel_cmds,crates/ui/src/panel_card.rs,crates/kernel-truck/src`
 - `[ ]` **N42** A profile is a section contour swept along a straight or bent length, with K3's section placement and end cuts
   Why: Observation: K3 wiki «Профили» defines a profile as a part given by its section contour
    and length; it can be bent and its ends cut at angles. «Параметры профиля» gives section

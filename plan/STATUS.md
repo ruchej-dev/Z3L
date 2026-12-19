@@ -1,15 +1,12 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=8ddb913 updated=2026-12-19
+STATE: milestone=M7 phase=T task=D9 state=doing base=8ddb913 updated=2026-12-19
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
 
 ## Where we are
 
-bad one is a sentence in the status bar and the record's numbers stay (O2, ADR 0259). A factory's
-blanks are there too: a named drilling with its drill and the numbers it drills by, a through flag
-that spares the depth, and a segment that keeps its drill label after the standards lose the blank
 (O38). A material is authored in the Render place's window: the library's nodes name each record,
 the window previews it in 3D, and its decor states width, height, offset, projection and turn beside
 specular, emission, sheen, bump and a normal map (U169, Y14, ADR 0251); a node places its picture by
@@ -52,11 +49,14 @@ semi-finished part is the container of its components (I7). A stream's checkout 
 its own task in the two files it owns, and the primary folds its marker into the backlog after the
 merge (P34, ADR 0285). After a finished render the Denoise tick and its strength re-blend the kept
 pair into the shown picture and the next Save without tracing a sample, and `--denoise-strength`
-names the same share on the command line (Y23).
+names the same share on the command line (Y23). One command bands a matched panel set from one
+catalogue record — all rectangle edges, a named edge or existing bands, chamfered corners and
+contour ring segments — in one revision and one undo entry (`panel.edge_banding.set_many`, N41).
 
 ## Next
 
-Nothing is scheduled: 15 open tasks wait in `## Next`.
+D9 is next: A bent panel is a flat panel with a bend applied to its finished body, as K3's bent wall
+and wall-arc
 
 ## Index
 

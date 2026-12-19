@@ -336,6 +336,8 @@ static COMMANDS: &[CommandSpec] = &[
     panel_cmds::BOW_CLEAR,
     panel_cmds::BEVEL_SET,
     panel_cmds::BEVEL_CLEAR,
+    panel_cmds::BEND_SET,
+    panel_cmds::BEND_CLEAR,
     panel_cmds::EDGE_PROFILE_SET,
     panel_cmds::EDGE_PROFILE_CLEAR,
     panel_cmds::MACHINING_ADD,
@@ -1028,6 +1030,11 @@ mod tests {
         // assistant all take one undo entry per assignment (U129, ADR 0245).
         let slot = registry.get("node.material.set").expect("node.material.set is registered");
         assert_eq!(slot.label().text(Lang::En), "Assign material");
+        // A bend is a post-deform stage of the whole finished body (D9, ADR 0346).
+        let bend = registry.get("panel.bend.set").expect("panel.bend.set is registered");
+        assert_eq!(bend.label().text(Lang::En), "Bend panel");
+        let unbend = registry.get("panel.bend.clear").expect("panel.bend.clear is registered");
+        assert_eq!(unbend.label().text(Lang::En), "Remove bend");
         // The bulk twin of the slot: one selector, one revision, one undo entry for a whole group
         // (U173).
         let slots = registry.get("node.material.set_many").expect("node.material.set_many is registered");
@@ -1056,7 +1063,7 @@ mod tests {
         // placeholders or an explicit list (U182).
         let name = registry.get("node.name.auto").expect("node.name.auto is registered");
         assert_eq!(name.label().text(Lang::En), "Name by geometry");
-        assert_eq!(registry.specs().len(), 104);
+        assert_eq!(registry.specs().len(), 106);
     }
 
     #[test]

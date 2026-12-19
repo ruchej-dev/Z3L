@@ -639,6 +639,20 @@ pub const ROWS: &[Row] = &[
         icon: None,
     },
     Row {
+        id: "panel.bend.set",
+        label: Message::CmdSetPanelBend,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Panel),
+        icon: None,
+    },
+    Row {
+        id: "panel.bend.clear",
+        label: Message::CmdClearPanelBend,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Panel),
+        icon: None,
+    },
+    Row {
         id: "panel.bevel.clear",
         label: Message::CmdClearBevel,
         places: &[Place::Card],

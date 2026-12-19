@@ -29,10 +29,12 @@ use geom::{Aabb, DVec3, MeshData, triangulate_face};
 use kernel::{BodyId, KernelError, SolidKernel, TessOptions};
 use model::{
     BandingSpec, Constructive, CornerBanding, DerivedHoles, Drilling, EdgeBanding, EdgeBevel, EdgeProfile, HoleError,
-    Id, ItemId, Machining, Mesh, Object, Panel, PanelGeometry, PanelNominalSize, PanelOutline, PanelTrims, Path,
-    Placement, Primitive, Revision, RingBanding, SegmentSource, derive_holes,
+    Id, ItemId, Machining, Mesh, Object, Panel, PanelBend, PanelGeometry, PanelNominalSize, PanelOutline, PanelTrims,
+    Path, Placement, Primitive, Revision, RingBanding, SegmentSource, derive_holes,
 };
-use param::{BandSource, EdgeBandProfile, ParamError, build_constructive_mesh, build_panel_parts_with};
+use param::{
+    BandSource, EdgeBandProfile, ParamError, build_constructive_mesh, build_panel_parts_with, deform_bent_mesh,
+};
 use thiserror::Error;
 use units::Length;
 
@@ -562,6 +564,7 @@ struct PanelInputs {
     band_order: Vec<SegmentSource>,
     bevels: Vec<EdgeBevel>,
     edge_profiles: Vec<EdgeProfile>,
+    bend: Option<PanelBend>,
     thickness: units::Length,
     profiles: Vec<(BandingSpec, EdgeBandProfile)>,
     cutters: Vec<(ItemId, Option<Length>)>,
@@ -603,6 +606,7 @@ impl PanelInputs {
             band_order: panel.band_order().to_vec(),
             bevels: panel.bevels().to_vec(),
             edge_profiles: panel.edge_profiles().to_vec(),
+            bend: panel.bend(),
             thickness: geometry.thickness(),
             profiles,
             cutters,
@@ -627,6 +631,7 @@ impl PanelInputs {
             && self.band_order.as_slice() == panel.band_order()
             && self.bevels.as_slice() == panel.bevels()
             && self.edge_profiles.as_slice() == panel.edge_profiles()
+            && self.bend == panel.bend()
             && self.thickness == geometry.thickness()
             && self.profiles.iter().all(|(spec, known)| profile(spec) == *known)
             && self.cutters.iter().all(|(wanted, radius)| cutter(*wanted) == *radius)
@@ -929,7 +934,10 @@ impl EvaluationCache {
         };
         let inputs = PanelInputs::capture(panel, geometry, request.profile, request.cutter);
         let parts = build_panel_parts_with(kernel, panel, geometry, request.profile, request.cutter)?;
-        let body = tessellate_panel(&*kernel, parts.body(), options)?;
+        let mut body = tessellate_panel(&*kernel, parts.body(), options)?;
+        if let Some(bend) = panel.bend() {
+            deform_bent_mesh(&mut body, bend, panel.nominal_size().length(), geometry.thickness())?;
+        }
         let body_bounds = body.local_bounds();
         let body_edges: Arc<[u32]> = mesh_edges(&body).into();
         let body_all_edges: Arc<[u32]> = mesh_all_edges(&body).into();
@@ -939,7 +947,10 @@ impl EvaluationCache {
         let mut band_all_edges = Vec::with_capacity(parts.bands().len());
         let mut band_materials = Vec::with_capacity(parts.bands().len());
         for part in parts.bands() {
-            let mesh = tessellate_panel(&*kernel, part.body(), options)?;
+            let mut mesh = tessellate_panel(&*kernel, part.body(), options)?;
+            if let Some(bend) = panel.bend() {
+                deform_bent_mesh(&mut mesh, bend, panel.nominal_size().length(), geometry.thickness())?;
+            }
             band_edges.push(Arc::from(mesh_edges(&mesh)));
             band_all_edges.push(Arc::from(mesh_all_edges(&mesh)));
             if let Some(bounds) = mesh.local_bounds() {
@@ -1670,6 +1681,111 @@ mod tests {
             assert!((-1.0e-3_f32..=500.0_f32 + 1.0e-3_f32).contains(&position[1]));
             assert!((-1.0e-3_f32..=18.0_f32 + 1.0e-3_f32).contains(&position[2]));
         }
+    }
+
+    #[test]
+    fn a_bent_panel_deforms_its_body_cutout_and_band_along_the_arc() {
+        let first = millimetres(200);
+        let angle = Degrees::from_millidegrees(90_000);
+        let radius = millimetres(100);
+        let second = millimetres(200);
+        let (bend, developed) = model::PanelBend::wall_from_runs(first, angle, radius, second).expect("a wall");
+        let width = millimetres(400);
+        let thickness = millimetres(18);
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        let root = model::Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = model::Project::new(root).expect("project");
+        let root_id = project.root().id();
+        let nominal = PanelNominalSize::new(developed, width).expect("size");
+        let panel_id =
+            project.add_panel(root_id, "Bent", nominal, None, thickness, Placement::IDENTITY).expect("panel");
+        project.set_panel_bend(panel_id, Some(bend)).expect("a bend on the panel");
+        let rect = model::PanelRect::new(millimetres(240), millimetres(150), millimetres(120), millimetres(100))
+            .expect("a cutout");
+        project
+            .add_machining(
+                panel_id,
+                model::MachiningAnchor::face(model::FaceSide::A),
+                model::MachiningParams::Cutout(model::Cutout::new(
+                    model::CutoutShape::Rectangle(rect),
+                    model::CutoutDepth::Through,
+                )),
+            )
+            .expect("a through cutout crossing the arc");
+        project
+            .set_edge_banding(
+                panel_id,
+                EdgeBanding::new(
+                    RectEdge::Bottom.id(),
+                    model::ItemId::new(1, 101).expect("material"),
+                    false,
+                    millimetres(2),
+                    millimetres(22),
+                )
+                .expect("band"),
+            )
+            .expect("a band");
+        let panel = project.panel(panel_id).expect("panel").clone();
+        let geometry = panel.geometry_with_fallbacks().expect("geometry");
+        assert_eq!(geometry.core_length(), developed, "the developed length is the flat panel's");
+        cache.start();
+        let node = cache
+            .panel(Revision::ZERO, &plain(&panel, &geometry), &mut kernel, &TessOptions::default())
+            .expect("bent panel mesh");
+        cache.finish();
+        let body = node.body().expect("the body mesh");
+        let bounds = node.body_bounds().expect("bounds");
+        let half = thickness.millimetres_f64() * 0.5;
+        let r = radius.millimetres_f64();
+        let expected_end_z = half + r + second.millimetres_f64();
+        assert!(
+            (bounds.max().z - expected_end_z).abs() < 0.5,
+            "the second run bends out of the flat plane: {bounds:?} vs {expected_end_z}"
+        );
+        assert!(
+            bounds.max().x < first.millimetres_f64() + r + half + 0.5,
+            "the bent panel spans less along X than its developed length: {bounds:?}"
+        );
+        let cx = first.millimetres_f64();
+        let cz = half + r;
+        let on_arc = body
+            .positions
+            .iter()
+            .filter(|position| {
+                let x = f64::from(position[0]);
+                let z = f64::from(position[2]);
+                let distance = ((x - cx).powi(2) + (z - cz).powi(2)).sqrt();
+                distance >= r - half - 0.8 && distance <= r + half + 0.8
+            })
+            .count();
+        assert!(on_arc >= 6, "the body mesh follows the arc: {on_arc} vertices");
+        assert_eq!(node.bands().len(), 1, "one band follows the bent edge");
+        let band_bounds = node.band_bounds().first().copied().flatten().expect("band bounds");
+        assert!(
+            band_bounds.max().z > half + 20.0,
+            "the band follows the curved edge out of the plane: {band_bounds:?}"
+        );
+
+        // Changing the bend rebuilds the panel; the cache keys on the record.
+        let other = model::PanelBend::arc(millimetres(80)).expect("an arc");
+        project.set_panel_bend(panel_id, Some(other)).expect("a new bend");
+        let changed = project.panel(panel_id).expect("panel").clone();
+        let changed_geometry = changed.geometry_with_fallbacks().expect("geometry");
+        let revision = project.revision();
+        let node = cache
+            .panel(revision, &plain(&changed, &changed_geometry), &mut kernel, &TessOptions::default())
+            .expect("the arc panel mesh");
+        assert_eq!(cache.built_at(panel_id), Some(revision), "the changed bend rebuilt the panel");
+        let arc_bounds = node.body_bounds().expect("bounds");
+        let expected_arc_z = other.shape(developed).expect("shape").radius_mm();
+        let _ = expected_arc_z;
+        let bulge = model::PanelBend::arc(millimetres(80)).expect("an arc").sagitta().expect("sagitta");
+        let expected_top = bulge.millimetres_f64() + thickness.millimetres_f64();
+        assert!(
+            (arc_bounds.max().z - expected_top).abs() < 0.5,
+            "the arc reaches the sagitta above the base plane: {arc_bounds:?} vs {expected_top}"
+        );
     }
 
     fn sample_panel() -> Panel {
