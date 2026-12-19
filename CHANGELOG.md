@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- The Frame card now carries Bounces (1 to 2048 paths deep, 24 by default) and Sample clamp (0 off, a linear-radiance ceiling on one sample), with `--bounces`, `--clamp` and the matching render-batch sweep keys, so a maker can trade indirect depth and fireflies for clean fast plates (ADR 0344).
+
 - The Render place has a Global light switch, off at start: a scene's authored lamps are the whole lighting unless the maker turns on the built-in key and studio environment, and a Scene lights card lists every light of the scene with its own session checkbox beside the picture (ADR 0342).
 
 - A finished render now ends in a look you can grade without tracing again: a choice between today's filmic curve and an AgX-like one, white balance, soft glare, contrast and saturation, vignette and chromatic aberration, whose neutral defaults keep today's picture and whose controls re-tone the kept picture and the next Save (Y22, ADR 0334).
@@ -714,6 +716,8 @@ already says what happened; history before this file is `git log --oneline`.
   record's numbers stay (O2, ADR 0259).
 
 ### Fixed
+
+- Denoise no longer darkens a dim room or freezes black holes: a pixel whose samples all came back black is unknown rather than converged and takes its neighbours' light, the median firefly guard fires only on a true 32-times outlier, and `z3l render --hide <lamp>` now hides the lamp from the lighting too (ADR 0344).
 
 - A room lit by a window, a light strip or several lamps now samples like the studio did: a pixel keeps one Sobol scramble for all its samples instead of a new one per sample, an area light no longer enters the final render twice as its viewport centre point, dead lamps are skipped before the alias table is packed so a zero watt light neither breaks the light table nor blocks rays, and Denoise leaves the raw samples alone below 32 samples instead of turning five-sample grain into large blotches (ADR 0343).
 
