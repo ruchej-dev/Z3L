@@ -1035,7 +1035,7 @@ impl ObjectCard {
                 .enumerate()
                 .filter_map(|(index, feature)| match feature {
                     model::Feature::Boolean(step) => Some((index, step.op(), step.tool().name())),
-                    model::Feature::Extrude(_) => None,
+                    model::Feature::Extrude(_) | model::Feature::Sweep(_) => None,
                 })
                 .collect(),
             Geometry::Primitive(body) => {

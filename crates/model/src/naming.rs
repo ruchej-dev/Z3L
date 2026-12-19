@@ -240,8 +240,25 @@ pub fn contours(contours: &Contours) -> String {
     }
 }
 
-/// The name a constructive body takes: its profile's extent and height.
+/// The name a constructive body takes: its profile's extent and height, or a sweep's length.
 pub fn constructive(constructive: &Constructive) -> String {
+    if let Some(sweep) = constructive.sweep_feature() {
+        let length = geom::sweep::sweep_frames(
+            &sweep.geom_stations(),
+            sweep.orientation().radians_f64(),
+            None,
+            sweep.geom_ends(),
+        )
+        .ok()
+        .and_then(|frames| frames.last().map(|frame| frame.station));
+        return match length {
+            Some(length) => {
+                let length = Length::from_micrometres((length * 1_000.0).round() as i64);
+                format!("Sweep {} mm", millimetres(length))
+            }
+            None => "Sweep".to_owned(),
+        };
+    }
     let (min, max) = constructive.path().bounds_micrometres();
     let width = Length::from_micrometres(max[0].saturating_sub(min[0]));
     let depth = Length::from_micrometres(max[1].saturating_sub(min[1]));

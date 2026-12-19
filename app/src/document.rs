@@ -73,6 +73,7 @@ use crate::scene_writer::SceneWriter;
 use crate::shortcuts::{DraftKey, Shortcuts, drawing_key, take_drawing_shortcut};
 use crate::side_panels::Chrome;
 use crate::strip::{strip_area, view_region};
+use crate::sweep_gizmo;
 use crate::translate_gizmo::TranslateGizmo;
 use crate::vertex_gizmo;
 use crate::vertex_gizmo::{MeshVertexCommit, VertexGizmo, VertexPreview};
@@ -3047,6 +3048,7 @@ impl Document {
         editor.drawing().is_some()
             || editor.contour_edit().is_some()
             || editor.box_draft().is_some()
+            || editor.sweep_draft().is_some()
             || editor.fill_arm().is_some()
             || editor.measure().is_some()
             || editor.void_armed()
@@ -3815,6 +3817,37 @@ impl Document {
         {
             self.last_error = Some(error);
         }
+    }
+
+    /// Reads one frame of the sweep tool: the pointer places the flame on the work plane and a
+    /// click commits it in one `object.sweep.create` (F1, ADR 0353).
+    fn update_sweep(&mut self, ui: &mut egui::Ui, response: &egui::Response, rect: egui::Rect) {
+        let plane = WorkPlane::from_camera(self.scene.camera);
+        let pointer = response.hover_pos().or_else(|| response.interact_pointer_pos());
+        if !ui.ctx().text_edit_focused()
+            && self.editor.sweep_draft().is_some()
+            && let Some(pointer) = pointer
+            && let Some(placement) = sweep_gizmo::pointer_placement(self.scene.camera, rect, plane, pointer)
+        {
+            self.editor.move_sweep(placement);
+        }
+        if response.clicked_by(egui::PointerButton::Primary)
+            && self.editor.sweep_draft().is_some()
+            && let Err(error) = self.finish_sweep(ui::language(ui.ctx()))
+        {
+            self.last_error = Some(error);
+        }
+    }
+
+    /// Commits the sweep the preview shows and selects the created node.
+    pub(crate) fn finish_sweep(&mut self, lang: text::Lang) -> Result<(), String> {
+        self.editor.commit_sweep(&mut self.session, lang)?;
+        self.refresh()
+    }
+
+    /// Drops the sweep draft; nothing was written, so no undo entry is spent.
+    pub(crate) fn cancel_sweep(&mut self) {
+        self.editor.cancel_sweep();
     }
 
     /// Reads one frame of the box grips and writes the sides they reach.
@@ -5028,6 +5061,29 @@ impl Document {
         if let Some(view) = self.height_view() {
             return Some(view);
         }
+        if let Some(draft) = self.editor.sweep_draft() {
+            // The sweep tool's card is its one number: the fixed angle of the section plane to the
+            // guide tangent, with the ✓/✕ pair and the gesture's own Enter and Escape (F1).
+            return Some(ToolView {
+                title: Some(Message::ToolSweep),
+                choices: Vec::new(),
+                records: None,
+                rows: vec![ui::ToolRow {
+                    param: ToolParam::SweepAngle,
+                    label: Some(ui::FieldLabel::Symbol("A")),
+                    value: draft.orientation().degrees_f64(),
+                    unit: "°",
+                    range: ui::Editor::SWEEP_ANGLE_RANGE,
+                    decimals: 0,
+                    locked: false,
+                    disabled: false,
+                    centre: false,
+                }],
+                toggle: None,
+                commit: ui::ToolCommit::Pair { apply: Message::ApplyEnter, cancel: Message::CancelEsc },
+                note: None,
+            });
+        }
         if let Some(draft) = self.editor.points() {
             // The class is chosen before the first click and the ring's finish stays at the hand:
             // the three-point method commits on its own third click, so its card holds the class
@@ -5306,6 +5362,13 @@ impl Document {
                 ctx.request_repaint();
                 continue;
             }
+            // The sweep's angle is its card's one number: a typed angle turns the section plane the
+            // preview draws, and the commit stores exactly what the card shows (F1).
+            if edit.param == ToolParam::SweepAngle && self.editor.sweep_draft().is_some() {
+                self.editor.set_sweep_angle(edit.value);
+                ctx.request_repaint();
+                continue;
+            }
             // The line's own length is a number of the card too: it is how long the segment a maker
             // sees is, and it is born as long as the main bore is deep (U131).
             if edit.param == ToolParam::LineLength
@@ -5406,7 +5469,13 @@ impl Document {
         }
         match reported.action {
             Some(ToolAction::Apply) => {
-                if self.editor.boolean_arm().is_some() {
+                if self.editor.sweep_draft().is_some() {
+                    // The sweep card's ✓ is its one command: the body the preview showed lands in
+                    // the document in one undo entry (F1, ADR 0353).
+                    if let Err(error) = self.finish_sweep(ui::language(ctx)) {
+                        self.last_error = Some(error);
+                    }
+                } else if self.editor.boolean_arm().is_some() {
                     // A boolean's check is its one command: the result the frame shows becomes an
                     // object and its sources are consumed, all in one undo entry (G3).
                     if let Err(error) = self.commit_boolean(ui::language(ctx)) {
@@ -5442,7 +5511,10 @@ impl Document {
                 }
             }
             Some(ToolAction::Cancel) => {
-                if self.editor.boolean_arm().is_some() {
+                if self.editor.sweep_draft().is_some() {
+                    // The sweep card's ✕ drops the draft; nothing reached the document.
+                    self.cancel_sweep();
+                } else if self.editor.boolean_arm().is_some() {
                     // The cross leaves the boolean and drops its preview, exactly as Escape does:
                     // the pair on the card and the key are one way out, and neither writes.
                     self.cancel_boolean();
@@ -5819,6 +5891,9 @@ impl Document {
         // The drill owns the pointer the same way: two clicks name a hole and never a selection (K10).
         let drilling = interactive && !pointer_on_chrome && self.editor.drilling().is_some();
         let boxing = interactive && !pointer_on_chrome && self.editor.box_draft().is_some();
+        // The sweep tool owns the pointer the same way: the flame follows the hand and a click
+        // places it in one command (F1, ADR 0353).
+        let sweeping = interactive && !pointer_on_chrome && self.editor.sweep_draft().is_some();
         // The pull arrow is the live gesture after an extrusion. A contour edit, a draft, a
         // placement or a sub-object mode takes the pointer from it, so the arrow never competes
         // with a grip, a point or a cube for the same click.
@@ -5828,6 +5903,7 @@ impl Document {
                 || pointing
                 || drilling
                 || boxing
+                || sweeping
                 || self.editor.mesh_edit().is_some()
                 || self.editor.fill_arm().is_some()
                 || self.editor.void_armed())
@@ -6114,6 +6190,10 @@ impl Document {
 
         if boxing {
             self.update_box(ui, &response, rect);
+        }
+
+        if sweeping {
+            self.update_sweep(ui, &response, rect);
         }
 
         // A grip drag resizes a selected box in place: a press mints the edit scope that makes the
@@ -6759,6 +6839,8 @@ impl Document {
             // The drill draws the mouth it has and the bore the hand is aiming, set square on the
             // axis the two clicks would name (K10).
             self.drilling_gizmo.paint(ui, rect, self.scene.camera, draft);
+        } else if let Some(draft) = self.editor.sweep_draft() {
+            sweep_gizmo::paint(ui, rect, self.scene.camera, draft);
         } else if let Some(draft) = self.editor.box_draft().cloned() {
             let plane = WorkPlane::from_camera(self.scene.camera);
             box_gizmo::paint_box(ui, rect, self.scene.camera, plane, response.hover_pos(), &draft);
@@ -7593,6 +7675,17 @@ impl Document {
                 self.cancel_drilling();
             } else if !ui.ctx().text_edit_focused() {
                 self.drill_phantom_keys(ui);
+            }
+        } else if self.editor.sweep_draft().is_some() {
+            // Escape drops the sweep draft and ends the tool; Enter commits the preview it shows.
+            // The card's field owns Enter while it has the focus, so a typed angle commits first.
+            if escape {
+                self.cancel_sweep();
+            } else if enter
+                && !ui.ctx().text_edit_focused()
+                && let Err(error) = self.finish_sweep(ui::language(ui.ctx()))
+            {
+                self.last_error = Some(error);
             }
         } else if self.editor.box_draft().is_some() || self.box_grips.is_dragging() {
             // Escape drops the base, the pull or the grip drag; the grip's edit scope is rolled

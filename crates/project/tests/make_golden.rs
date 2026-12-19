@@ -17,9 +17,9 @@ use std::fs;
 
 use model::{
     Bounds, CameraLens, CameraNode, CameraProjection, ClassCode, Constructive, Container, CornerFeatureKind,
-    CutoutDepth, CutoutShape, EdgeBanding, EdgeBevel, EdgeId, EdgeRef, Envelope, FaceSide, Footprint, Geometry, Id,
-    ItemId, LightNode, LightSize, LightSpec, MaterialRef, Object, Panel, PanelNominalSize, PanelRect, Path, Placement,
-    Primitive, ProfileGuide, ProfileMember, Project, SectionPlacement,
+    CutoutDepth, CutoutShape, EdgeBanding, EdgeBevel, EdgeId, EdgeRef, Envelope, FaceSide, Feature, Footprint,
+    Geometry, Id, ItemId, LightNode, LightSize, LightSpec, MaterialRef, Object, Panel, PanelNominalSize, PanelRect,
+    Path, Placement, Primitive, ProfileGuide, ProfileMember, Project, SectionPlacement,
 };
 use project::SceneFile;
 use serde_json::Value;
@@ -165,6 +165,38 @@ fn scene() -> SceneFile {
                         },
                     )
                     .expect("a profile member"),
+                ),
+            )
+            .into(),
+            // A swept constructive body carries its guide stations, tangent orientation, end
+            // closures and section contour, so a sweep round-trips in the scene file (F1, ADR 0353).
+            Object::new(
+                id(19),
+                "Flame",
+                Placement::IDENTITY,
+                Geometry::Constructive(
+                    Constructive::new(
+                        Path::rectangle([Length::ZERO, Length::ZERO], [millimetres(12), millimetres(8)])
+                            .expect("a section"),
+                        Vec::new(),
+                        vec![Feature::Sweep(
+                            model::Sweep::new(
+                                vec![
+                                    model::SweepStation::at([Length::ZERO, Length::ZERO, Length::ZERO]),
+                                    model::SweepStation {
+                                        at: [millimetres(4), Length::ZERO, millimetres(90)],
+                                        via: Some([millimetres(2), Length::ZERO, millimetres(40)]),
+                                        scale: 600,
+                                        twist: Degrees::from_millidegrees(45_000),
+                                    },
+                                ],
+                                Degrees::from_millidegrees(10_000),
+                                model::SweepEnds { start: model::SweepEnd::Cap, end: model::SweepEnd::Collapse },
+                            )
+                            .expect("a sweep"),
+                        )],
+                    )
+                    .expect("a swept body"),
                 ),
             )
             .into(),

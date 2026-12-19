@@ -1,5 +1,7 @@
 //! Commands that author scene objects and their constructed geometry.
 
+use units::Degrees;
+
 use crate::*;
 
 impl Project {
@@ -373,6 +375,79 @@ impl Project {
     pub fn object_profile(&self, id: Id) -> Result<&ProfileMember, ProjectError> {
         let object = self.object(id).ok_or(ProjectError::NodeNotFound { id })?;
         object.geometry().as_profile().ok_or(ProjectError::NotAProfileObject { id })
+    }
+
+    /// The sweep feature an object carries, when its body is built on a sweep.
+    ///
+    /// A missing node and an object of another payload are errors the user can read.
+    pub fn object_sweep(&self, id: Id) -> Result<&Sweep, ProjectError> {
+        let object = self.object(id).ok_or(ProjectError::NodeNotFound { id })?;
+        let constructive = object.geometry().as_constructive().ok_or(ProjectError::NotASweepObject { id })?;
+        constructive.sweep_feature().ok_or(ProjectError::NotASweepObject { id })
+    }
+
+    /// Replaces a sweep body's section contour and bumps the revision once.
+    pub fn set_object_sweep_section(&mut self, id: Id, section: Path) -> Result<Revision, ProjectError> {
+        self.change_sweep(id, |constructive| constructive.set_path(section))
+    }
+
+    /// Replaces a sweep body's guide stations and bumps the revision once.
+    pub fn set_object_sweep_stations(&mut self, id: Id, stations: Vec<SweepStation>) -> Result<Revision, ProjectError> {
+        self.change_sweep(id, |constructive| constructive.set_sweep_stations(stations))
+    }
+
+    /// Replaces one station's section scale of a sweep body and bumps the revision once.
+    pub fn set_object_sweep_station_scale(
+        &mut self,
+        id: Id,
+        station: usize,
+        scale: u32,
+    ) -> Result<Revision, ProjectError> {
+        self.change_sweep(id, |constructive| constructive.set_sweep_station_scale(station, scale))
+    }
+
+    /// Replaces one station's section twist of a sweep body and bumps the revision once.
+    pub fn set_object_sweep_station_twist(
+        &mut self,
+        id: Id,
+        station: usize,
+        twist: Degrees,
+    ) -> Result<Revision, ProjectError> {
+        self.change_sweep(id, |constructive| constructive.set_sweep_station_twist(station, twist))
+    }
+
+    /// Replaces a sweep body's fixed tangent orientation and bumps the revision once.
+    pub fn set_object_sweep_orientation(&mut self, id: Id, orientation: Degrees) -> Result<Revision, ProjectError> {
+        self.change_sweep(id, |constructive| constructive.set_sweep_orientation(orientation))
+    }
+
+    /// Replaces a sweep body's end treatments and bumps the revision once.
+    pub fn set_object_sweep_ends(&mut self, id: Id, ends: SweepEnds) -> Result<Revision, ProjectError> {
+        self.change_sweep(id, |constructive| constructive.set_sweep_ends(ends))
+    }
+
+    /// Applies one validated change to a sweep body and bumps the revision once.
+    fn change_sweep(
+        &mut self,
+        id: Id,
+        change: impl FnOnce(&mut Constructive) -> Result<(), ConstructiveError>,
+    ) -> Result<Revision, ProjectError> {
+        let next_revision = self.next_revision()?;
+        let Some(node) = self.node_mut(id) else {
+            return Err(ProjectError::NodeNotFound { id });
+        };
+        let Some(object) = node.as_object_mut() else {
+            return Err(ProjectError::NotASweepObject { id });
+        };
+        let Some(constructive) = object.geometry_mut().as_constructive_mut() else {
+            return Err(ProjectError::NotASweepObject { id });
+        };
+        if constructive.sweep_feature().is_none() {
+            return Err(ProjectError::NotASweepObject { id });
+        }
+        change(constructive)?;
+        self.revision = next_revision;
+        Ok(next_revision)
     }
 
     /// Replaces a profile member's guide and bumps the revision once.

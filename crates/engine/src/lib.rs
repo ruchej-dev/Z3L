@@ -40,6 +40,7 @@ mod read;
 mod resolve;
 pub mod scene_cmds;
 mod session;
+mod sweep_cmds;
 
 pub use area_cmds::{
     AreaBodyPlan, AreaExtrudeError, OBJECT_AREA_EXTRUDE_ID, OBJECT_AREA_EXTRUDE_LABEL, ObjectAreaExtrude,
@@ -126,3 +127,11 @@ pub use scene_cmds::{
     SceneEnvironmentSet, SceneRoomCreate,
 };
 pub use session::{AgentMode, EditScope, FillRowCreate, MAX_FILL_ROW, OpenProductError, Session};
+pub use sweep_cmds::{
+    OBJECT_SWEEP_CREATE_ID, OBJECT_SWEEP_CREATE_LABEL, OBJECT_SWEEP_ENDS_SET_ID, OBJECT_SWEEP_ENDS_SET_LABEL,
+    OBJECT_SWEEP_GUIDE_SET_ID, OBJECT_SWEEP_GUIDE_SET_LABEL, OBJECT_SWEEP_ORIENTATION_SET_ID,
+    OBJECT_SWEEP_ORIENTATION_SET_LABEL, OBJECT_SWEEP_SCALE_SET_ID, OBJECT_SWEEP_SCALE_SET_LABEL,
+    OBJECT_SWEEP_SECTION_SET_ID, OBJECT_SWEEP_SECTION_SET_LABEL, OBJECT_SWEEP_TWIST_SET_ID,
+    OBJECT_SWEEP_TWIST_SET_LABEL, ObjectSweepCreate, ObjectSweepEndsSet, ObjectSweepGuideSet,
+    ObjectSweepOrientationSet, ObjectSweepScaleSet, ObjectSweepSectionSet, ObjectSweepTwistSet,
+};

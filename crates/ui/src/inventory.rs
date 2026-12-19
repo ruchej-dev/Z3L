@@ -1024,6 +1024,55 @@ pub const ROWS: &[Row] = &[
         icon: None,
     },
     Row {
+        id: "object.sweep.create",
+        label: Message::CmdCreateSweep,
+        places: &[Place::Ribbon, Place::ToolCard, Place::Palette],
+        applies: Applies::Always,
+        icon: Some(crate::icons::bodies::SWEEP),
+    },
+    Row {
+        id: "object.sweep.section.set",
+        label: Message::CmdSetSweepSection,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.sweep.guide.set",
+        label: Message::CmdSetSweepGuide,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.sweep.scale.set",
+        label: Message::CmdSetSweepScale,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.sweep.twist.set",
+        label: Message::CmdSetSweepTwist,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.sweep.orientation.set",
+        label: Message::CmdSetSweepOrientation,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.sweep.ends.set",
+        label: Message::CmdSetSweepEnds,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
         id: "object.extrude.create",
         label: Message::CmdCreateExtrusion,
         places: &[Place::Card],
@@ -1493,12 +1542,12 @@ mod tests {
 
     #[test]
     fn the_palette_runs_exactly_the_commands_it_builds_parameters_for() {
-        // The seventeen ids `Palette::params_for` answers for — with parameters or with a sentence
+        // The eighteen ids `Palette::params_for` answers for — with parameters or with a sentence
         // naming the surface that owns the value (rename and the material slot). The table is the
         // record of that set, so a builder that grows or shrinks has to change the column with it
         // (U94).
         let answered = in_place(Place::Palette).count();
-        assert_eq!(answered, 17, "the palette row count moved");
+        assert_eq!(answered, 18, "the palette row count moved");
         for row in in_place(Place::Palette) {
             assert!(!row.has(Place::Api), "`{}` is not reachable from the palette", row.id);
         }

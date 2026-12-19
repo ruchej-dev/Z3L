@@ -140,6 +140,8 @@ pub enum ToolAction {
     CreateLight,
     /// Creates a profile linear member at the creation target (N42, X169).
     CreateProfile,
+    /// Arms the sweep tool behind the `model.create.sweep` cell (F1).
+    Sweep,
     /// Closes the running drawing into a ring.
     CloseDrawing,
     /// Drops the running drawing; the document never changed.
@@ -243,6 +245,8 @@ pub enum ToolActivity {
     ContourBoolean(ContourOp),
     /// A body boolean is armed and collects the target and its tool.
     BodyBoolean(ContourOp),
+    /// The sweep tool is armed and places the default flame on the work plane (F1).
+    Sweep,
 }
 
 /// The sources of an armed tool, from which the pressed cell follows.
@@ -267,6 +271,8 @@ pub struct Armed {
     pub points: Option<crate::panel_points::PanelPoints>,
     /// The drill is armed and waiting for its two clicks.
     pub drilling: bool,
+    /// The sweep tool is armed and placing its flame on the work plane (F1).
+    pub sweep: bool,
 }
 
 /// The activity whose button is pressed, from what the editor holds.
@@ -275,7 +281,7 @@ pub struct Armed {
 /// and what it will become, a box draft names the field it will write and a fill arm names its
 /// class. None outranks another because the editor never holds two at once.
 pub fn tool_activity(armed: Armed) -> Option<ToolActivity> {
-    let Armed { drawing, frame, fill, measure, pull, boolean, points, drilling } = armed;
+    let Armed { drawing, frame, fill, measure, pull, boolean, points, drilling, sweep } = armed;
     let drawing = match (drawing, frame, fill, measure) {
         (Some((tool, DrawIntent::Path)), _, _, _) => Some(ToolActivity::Draw(tool)),
         (Some((tool, DrawIntent::Body)), _, _, _) => Some(ToolActivity::Body(tool)),
@@ -296,7 +302,7 @@ pub fn tool_activity(armed: Armed) -> Option<ToolActivity> {
     // decides which row draws pressed (U126).
     let drawing = drawing.or(points.map(ToolActivity::PanelPoints));
     // A drilling owns the pointer the same way, and its cell is the machining group's only live one.
-    let drawing = drawing.or(drilling.then_some(ToolActivity::Drilling));
+    let drawing = drawing.or(drilling.then_some(ToolActivity::Drilling)).or(sweep.then_some(ToolActivity::Sweep));
     drawing.or(pull.then_some(ToolActivity::AreaPull)).or(boolean.map(|(kind, op)| match kind {
         crate::editor::BooleanOperand::Rings => ToolActivity::ContourBoolean(op),
         crate::editor::BooleanOperand::Bodies => ToolActivity::BodyBoolean(op),
@@ -329,6 +335,7 @@ fn is_armed(activity: Option<ToolActivity>, kind: ToolKind) -> bool {
         (Some(ToolActivity::AreaPull), ToolKind::AreaPull) => true,
         (Some(ToolActivity::ContourBoolean(armed)), ToolKind::ContourBoolean(op)) => armed == op,
         (Some(ToolActivity::BodyBoolean(armed)), ToolKind::BodyBoolean(op)) => armed == op,
+        (Some(ToolActivity::Sweep), ToolKind::Sweep) => true,
         _ => false,
     }
 }
@@ -1098,6 +1105,7 @@ mod tests {
                     "Sphere: Centre and radius",
                     "Subtract",
                     "Union",
+                    "Sweep",
                 ],
             ),
             (

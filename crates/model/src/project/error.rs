@@ -342,6 +342,12 @@ pub enum ProjectError {
         /// The node that was asked.
         id: Id,
     },
+    /// The node is not a swept body, so it has no sweep parameters.
+    #[error("node {id} is not a sweep body")]
+    NotASweepObject {
+        /// The node that was asked.
+        id: Id,
+    },
     /// The node has no derived payload, so there is nothing to collapse to a mesh.
     #[error("node {id} has no derived geometry to collapse")]
     NotDerivedObject {

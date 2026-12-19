@@ -22,6 +22,7 @@ use crate::product_cmds;
 use crate::profile_cmds;
 use crate::scene_cmds;
 use crate::session::Session;
+use crate::sweep_cmds;
 
 /// The result of a successful command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -385,6 +386,13 @@ static COMMANDS: &[CommandSpec] = &[
     profile_cmds::OBJECT_PROFILE_CONTOUR_SET,
     profile_cmds::OBJECT_PROFILE_SECTION_SET,
     profile_cmds::OBJECT_PROFILE_ENDS_SET,
+    sweep_cmds::OBJECT_SWEEP_CREATE,
+    sweep_cmds::OBJECT_SWEEP_SECTION_SET,
+    sweep_cmds::OBJECT_SWEEP_GUIDE_SET,
+    sweep_cmds::OBJECT_SWEEP_SCALE_SET,
+    sweep_cmds::OBJECT_SWEEP_TWIST_SET,
+    sweep_cmds::OBJECT_SWEEP_ORIENTATION_SET,
+    sweep_cmds::OBJECT_SWEEP_ENDS_SET,
     area_cmds::OBJECT_AREA_EXTRUDE,
     contour_cmds::CONTOUR_UNION,
     contour_cmds::CONTOUR_SUBTRACT,
@@ -1076,7 +1084,7 @@ mod tests {
         assert_eq!(environment.label().text(Lang::En), "Set scene environment");
         let ies = registry.get("light.ies.set").expect("light.ies.set is registered");
         assert_eq!(ies.label().text(Lang::En), "Set light photometry");
-        assert_eq!(registry.specs().len(), 113);
+        assert_eq!(registry.specs().len(), 120);
     }
 
     #[test]

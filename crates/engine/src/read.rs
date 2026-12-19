@@ -891,6 +891,13 @@ fn full_node_details(project: &Project, session: &Session, id: Id, row: &mut Val
             materials.insert("render_finish".to_owned(), Value::from(finish.get()));
         }
         insert(row, "materials", Value::Object(materials));
+        if let Some(sweep) = project
+            .object(id)
+            .and_then(|object| object.geometry().as_constructive())
+            .and_then(model::Constructive::sweep_feature)
+        {
+            insert(row, "sweep", json_of(sweep));
+        }
     }
 }
 
@@ -1271,7 +1278,7 @@ mod tests {
         Primitive, StructuralKind,
     };
     use testkit::{millimetres, sample_catalog, sample_project};
-    use units::Length;
+    use units::{Degrees, Length};
 
     use super::*;
 
@@ -2194,5 +2201,44 @@ mod tests {
 
         let bounds = session.read(Query::Bounds { node: profile }).expect("the profile's bounds");
         assert_eq!(bounds["local_size_mm"], json!([40.0, 20.0, 600.0]));
+    }
+
+    #[test]
+    fn a_swept_body_reports_its_measured_bounds_and_its_feature_in_the_full_node_report() {
+        let p = millimetres;
+        let mut project = sample_project();
+        let root = project.root().id();
+        let section = model::Path::rectangle([Length::ZERO, Length::ZERO], [p(20), p(10)]).expect("a section");
+        let sweep = model::Sweep::new(
+            vec![
+                model::SweepStation::at([Length::ZERO, Length::ZERO, Length::ZERO]),
+                model::SweepStation {
+                    at: [Length::ZERO, Length::ZERO, p(120)],
+                    via: None,
+                    scale: 500,
+                    twist: Degrees::from_millidegrees(30_000),
+                },
+            ],
+            Degrees::from_millidegrees(15_000),
+            model::SweepEnds::NONE,
+        )
+        .expect("a sweep");
+        let body = model::Constructive::new(section, Vec::new(), vec![model::Feature::Sweep(sweep)]).expect("a body");
+        let flame = project
+            .add_object(root, "Flame", Placement::IDENTITY, Geometry::Constructive(body))
+            .expect("add the swept body");
+        let session = Session::with_directory(project, sample_catalog());
+        let answer = session.read(Query::Node { node: flame, full: true }).expect("the node report");
+        assert_eq!(answer["geometry"], "feature");
+        let sweep = &answer["sweep"];
+        assert_eq!(sweep["stations"].as_array().map(Vec::len), Some(2), "both stations are reported");
+        assert_eq!(sweep["stations"][1]["scale"], 500);
+        assert_eq!(sweep["orientation"], 15_000, "the angle is in millidegrees");
+        assert_eq!(sweep["ends"]["end"], "cap");
+        let bounds = session.read(Query::Bounds { node: flame }).expect("the swept bounds");
+        let size = bounds["local_size_mm"].as_array().expect("three extents");
+        assert_eq!(size.len(), 3);
+        let height = size[2].as_f64().expect("a height");
+        assert!((height - 120.0).abs() < 12.0, "the measured box follows the guide: {size:?}");
     }
 }

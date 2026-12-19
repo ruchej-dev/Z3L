@@ -253,6 +253,14 @@ pub(super) fn ready(kind: ToolKind, tool: &ToolSpec, state: &Toolbars, context: 
             hint: tool_hint(tool.label.text(lang), tool.key()),
             action: Some(ToolAction::CreateLight),
         },
+        // The sweep tool is always placeable: no material, no product and no selection is needed,
+        // and the cell draws pressed while its flame is on the work plane (F1).
+        ToolKind::Sweep => Ready {
+            enabled: true,
+            armed: is_armed(active, kind),
+            hint: tool_hint(tool.label.text(lang), tool.key()),
+            action: Some(ToolAction::Sweep),
+        },
         ToolKind::Profile => Ready {
             enabled: true,
             armed: false,

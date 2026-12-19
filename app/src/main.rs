@@ -78,6 +78,7 @@ mod shortcuts;
 mod side_panels;
 mod status_bar;
 mod strip;
+mod sweep_gizmo;
 mod tabs;
 #[cfg(test)]
 mod test_support;

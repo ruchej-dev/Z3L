@@ -53,6 +53,7 @@ mod project;
 mod properties;
 mod query;
 mod side;
+mod sweep;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 mod tree;
@@ -149,3 +150,8 @@ pub use properties::{
 };
 pub use query::{NodeQuery, PropertyPredicate, StructuralKind};
 pub use side::Side;
+pub use sweep::{
+    DEFAULT_SWEEP_SCALE, MAX_SWEEP_SCALE, MAX_SWEEP_STATIONS, MAX_SWEEP_TANGENT_MILLIDEGREES, MAX_SWEEP_TRIANGLES,
+    MAX_SWEEP_TWIST_MILLIDEGREES, MIN_SWEEP_SCALE, MIN_SWEEP_STATIONS, SWEEP_SECTION_TOLERANCE_UM, Sweep, SweepEnd,
+    SweepEnds, SweepError, SweepStation,
+};

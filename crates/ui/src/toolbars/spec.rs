@@ -111,6 +111,10 @@ pub enum ToolKind {
     /// Creates one profile linear member at the creation target: a 40 × 20 mm section swept 600 mm
     /// along a straight guide, editable on the object card afterwards (N42, X169).
     Profile,
+    /// Arms the sweep tool: the default flame-like teardrop is placed on the work plane by the
+    /// pointer, its angle is edited on the tool card and Enter or a click commits it in one undo
+    /// entry (F1, ADR 0353).
+    Sweep,
     /// Arms one contour boolean over the selected closed rings: the operation the ✓ will store, with
     /// the base ring and every further picked ring as its operands (G3, ADR 0194).
     ContourBoolean(ContourOp),
@@ -880,7 +884,14 @@ const MODEL: [GroupSpec; 5] = [
             },
             planned("model.create.revolve", Message::ToolRevolve),
             planned("model.create.loft", Message::ToolLoft),
-            planned("model.create.sweep", Message::ToolSweep),
+            ToolSpec {
+                id: "model.create.sweep",
+                label: Message::ToolSweep,
+                icon: Some(icons::bodies::SWEEP),
+                run: Some(ToolKind::Sweep),
+                method: None,
+                variants: &[],
+            },
         ],
     },
     GroupSpec {
@@ -1460,6 +1471,7 @@ mod tests {
                 "model.booleans.union",
                 "model.create.extrude",
                 "model.create.profile",
+                "model.create.sweep",
                 "model.primitives.cone",
                 "model.primitives.cuboid",
                 "model.primitives.cylinder",
@@ -1715,6 +1727,7 @@ mod tests {
             ToolKind::CancelDraft,
             ToolKind::Extrude,
             ToolKind::Profile,
+            ToolKind::Sweep,
             ToolKind::AreaPull,
             ToolKind::Product,
             ToolKind::ProductBox(DrawTool::Rectangle),
@@ -1808,8 +1821,8 @@ mod tests {
         // Six creation tools, the ruler, the draft pair and the three contour booleans.
         assert_eq!(sketch.columns(), 12);
         // The planned groups draw nothing, so the Model tab is the four primitives, the profile
-        // member, the extrusion and the three body booleans (W1, N42).
-        assert_eq!(tab("model").expect("model").columns(), 9);
+        // member, the extrusion, the sweep and the three body booleans (W1, N42, F1).
+        assert_eq!(tab("model").expect("model").columns(), 10);
         // The Products group's one cell, the Panels group's three live ones (U123, U126) and the
         // machining group's three: the drill and its two common-panel buttons (K10, U131).
         assert_eq!(tab("furniture").expect("furniture").columns(), 7);
