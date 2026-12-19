@@ -86,21 +86,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **Y24** Portal-aware sampling for a rectangular light behind an opening or window
-  Why: The owner's window light moved behind a wall opening is mostly occluded; uniform
-   rectangle sampling rejects most samples and leaves a rare high-weight survivor, so 128
-   samples are grainy even with Denoise while the same light in the opening is four times
-   brighter and four times cleaner (measured 2026-12-19).
-  Shape: Add portal-aware sampling for rectangular lights behind an opening: a portal (or an
-   automatically recognized window aperture) is sampled through the aperture and connected to
-   the rectangular emitter, with MIS against direct light sampling and BSDF sampling; rectangle
-   light math stays unchanged for unoccluded lights; expose the portal as data or a typed light
-   property with an ADR.
-  Done: A test renders the kitchen window behind its opening at 32 samples and proves the
-   portal picture has lower relative error than direct rectangle sampling against a high-sample
-   reference; a scene without a portal is byte-identical; the window in the opening and the
-   behind-wall case both agree in mean brightness within tolerance; cargo xtask ci is green.
-  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,app/src/scene_build.rs,crates/scene/src/lib.rs`
 - `[ ]` **Y25** A diffuse irradiance cache computes indirect wall light once for clean 32-sample renders
   Why: At 32 samples without Denoise the noise is mostly diffuse indirect light: direct light
    from a window is clean, while one-bounce and deeper indirect paths are sampled independently
@@ -175,6 +160,22 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/gpu/mod.rs`
 
 ## Done
+
+- `[x]` **Y24** Portal-aware sampling for a rectangular light behind an opening or window
+  Why: The owner's window light moved behind a wall opening is mostly occluded; uniform
+   rectangle sampling rejects most samples and leaves a rare high-weight survivor, so 128
+   samples are grainy even with Denoise while the same light in the opening is four times
+   brighter and four times cleaner (measured 2026-12-19).
+  Shape: Add portal-aware sampling for rectangular lights behind an opening: a portal (or an
+   automatically recognized window aperture) is sampled through the aperture and connected to
+   the rectangular emitter, with MIS against direct light sampling and BSDF sampling; rectangle
+   light math stays unchanged for unoccluded lights; expose the portal as data or a typed light
+   property with an ADR.
+  Done: A test renders the kitchen window behind its opening at 32 samples and proves the
+   portal picture has lower relative error than direct rectangle sampling against a high-sample
+   reference; a scene without a portal is byte-identical; the window in the opening and the
+   behind-wall case both agree in mean brightness within tolerance; cargo xtask ci is green.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,app/src/scene_build.rs,crates/scene/src/lib.rs` — `1117e1c`
 
 - `[x]` **U210** emboss scale matches the 1300 × 2800 decor scans
   Why: The board-sized emboss still normalises its wood figure to the board width and floors

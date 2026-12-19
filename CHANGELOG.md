@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A rectangular light behind a wall opening is sampled through the aperture itself, so a window behind its frame renders at 32 samples as clean and as bright as the same light standing in the opening (Y24, ADR 0345).
+
 - The Frame card now carries Bounces (1 to 2048 paths deep, 24 by default) and Sample clamp (0 off, a linear-radiance ceiling on one sample), with `--bounces`, `--clamp` and the matching render-batch sweep keys, so a maker can trade indirect depth and fireflies for clean fast plates (ADR 0344).
 
 - The Render place has a Global light switch, off at start: a scene's authored lamps are the whole lighting unless the maker turns on the built-in key and studio environment, and a Scene lights card lists every light of the scene with its own session checkbox beside the picture (ADR 0342).
