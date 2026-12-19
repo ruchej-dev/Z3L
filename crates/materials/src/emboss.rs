@@ -189,12 +189,12 @@ impl EmbossPreset {
             Self::Pm | Self::Sm | Self::St15 => Length::from_micrometres(30),
             Self::St9 => Length::from_micrometres(45),
             Self::St2 => Length::from_micrometres(60),
-            Self::St12 => Length::from_micrometres(200),
-            Self::St28 | Self::St29 => Length::from_micrometres(250),
-            Self::St10 | Self::St33 => Length::from_micrometres(400),
-            Self::St36 => Length::from_micrometres(450),
-            Self::St22 | Self::St38 => Length::from_micrometres(520),
-            Self::St37 => Length::from_micrometres(550),
+            Self::St12 => Length::from_micrometres(140),
+            Self::St28 | Self::St29 => Length::from_micrometres(200),
+            Self::St10 | Self::St33 => Length::from_micrometres(240),
+            Self::St36 => Length::from_micrometres(280),
+            Self::St22 | Self::St38 => Length::from_micrometres(240),
+            Self::St37 => Length::from_micrometres(320),
         }
     }
 
@@ -249,8 +249,8 @@ impl EmbossPreset {
                 micro: 0.045,
                 micro_size: 0.70,
                 bands: 18,
-                fine: 76,
-                warp: 0.20,
+                fine: 54,
+                warp: 0.160,
                 band: 0.30,
                 fine_weight: 0.13,
                 breaks: 0.50,
@@ -260,23 +260,23 @@ impl EmbossPreset {
                     EmbossKnot::preset(0.33, 0.42, 12000, 0.18, 0.085, 0.24),
                     EmbossKnot::preset(0.73, 0.66, 10000, 0.14, 0.065, 0.20),
                 ]),
-                pores: 310,
+                pores: 28,
                 pore_length: mm(7),
                 pore_width: mm(1),
-                pore_depth: 0.28,
+                pore_depth: 0.24,
                 pore_jitter: 0.26,
                 pore_shape: 2.0,
                 ..base
             },
             Self::St12 => EmbossSettings {
-                fibre: 0.065,
-                fibre_stretch: 9.0,
-                fibre_warp: 8.0,
+                fibre: 0.085,
+                fibre_stretch: 12.0,
+                fibre_warp: 4.0,
                 fibre_shape: 1.0,
-                pores: 320,
-                pore_length: mm(12),
+                pores: 16,
+                pore_length: mm(10),
                 pore_width: mm(1),
-                pore_depth: 0.22,
+                pore_depth: 0.18,
                 pore_jitter: 0.20,
                 pore_shape: 2.1,
                 ..base
@@ -284,14 +284,14 @@ impl EmbossPreset {
             Self::St22 => EmbossSettings {
                 micro: 0.035,
                 micro_size: 0.70,
-                fibre: 0.16,
-                fibre_stretch: 24.0,
-                fibre_warp: 10.0,
-                fibre_shape: 1.45,
-                pores: 250,
-                pore_length: mm(17),
+                fibre: 0.17,
+                fibre_stretch: 60.0,
+                fibre_warp: 7.0,
+                fibre_shape: 1.25,
+                pores: 18,
+                pore_length: mm(8),
                 pore_width: mm(1),
-                pore_depth: 0.40,
+                pore_depth: 0.22,
                 pore_jitter: 0.12,
                 pore_shape: 2.8,
                 ..base
@@ -300,8 +300,8 @@ impl EmbossPreset {
                 micro: 0.026,
                 micro_size: 0.65,
                 bands: 22,
-                fine: 80,
-                warp: 0.20,
+                fine: 56,
+                warp: 0.240,
                 band: 0.22,
                 fine_weight: 0.10,
                 breaks: 0.30,
@@ -311,7 +311,7 @@ impl EmbossPreset {
                     EmbossKnot::preset(0.36, 0.58, 16000, 0.24, 0.13, 0.17),
                     EmbossKnot::preset(0.75, 0.27, 11000, 0.15, 0.07, 0.10),
                 ]),
-                pores: 65,
+                pores: 8,
                 pore_length: mm(9),
                 pore_width: mm(1),
                 pore_depth: 0.11,
@@ -323,8 +323,8 @@ impl EmbossPreset {
                 micro: 0.030,
                 micro_size: 0.65,
                 bands: 20,
-                fine: 76,
-                warp: 0.22,
+                fine: 54,
+                warp: 0.200,
                 band: 0.20,
                 fine_weight: 0.08,
                 breaks: 0.38,
@@ -335,7 +335,7 @@ impl EmbossPreset {
                     EmbossKnot::preset(0.45, 0.42, 15000, 0.17, 0.14, 0.18),
                     EmbossKnot::preset(0.72, 0.72, 10000, 0.12, 0.07, 0.11),
                 ]),
-                pores: 75,
+                pores: 9,
                 pore_length: mm(9),
                 pore_width: mm(1),
                 pore_depth: 0.13,
@@ -347,8 +347,8 @@ impl EmbossPreset {
                 micro: 0.045,
                 micro_size: 0.55,
                 bands: 16,
-                fine: 80,
-                warp: 0.16,
+                fine: 54,
+                warp: 0.160,
                 band: 0.28,
                 fine_weight: 0.12,
                 breaks: 0.28,
@@ -356,8 +356,8 @@ impl EmbossPreset {
                 fibre: 0.025,
                 fibre_stretch: 22.0,
                 knots: Vec::from([EmbossKnot::preset(0.68, 0.62, 12000, 0.20, 0.10, 0.12)]),
-                pores: 135,
-                pore_length: mm(24),
+                pores: 14,
+                pore_length: mm(18),
                 pore_width: mm(1),
                 pore_depth: 0.34,
                 pore_jitter: 0.08,
@@ -365,17 +365,17 @@ impl EmbossPreset {
                 ..base
             },
             Self::St37 => EmbossSettings {
-                fibre: 0.13,
-                fibre_stretch: 4.5,
-                fibre_warp: 24.0,
+                fibre: 0.06,
+                fibre_stretch: 10.0,
+                fibre_warp: 6.0,
                 fibre_shape: 1.0,
                 knots: Vec::from([EmbossKnot::preset(0.70, 0.68, 17000, 0.34, 0.10, 0.0)]),
-                cracks: 50,
-                crack_length: mm(30),
+                cracks: 16,
+                crack_length: mm(26),
                 crack_width: mm(1),
-                crack_depth: 0.55,
-                pores: 45,
-                pore_length: mm(13),
+                crack_depth: 0.65,
+                pores: 8,
+                pore_length: mm(10),
                 pore_width: mm(1),
                 pore_depth: 0.18,
                 pore_jitter: 0.28,
@@ -386,13 +386,13 @@ impl EmbossPreset {
                 micro: 0.040,
                 micro_size: 0.65,
                 fibre: 0.115,
-                fibre_stretch: 18.0,
-                fibre_warp: 12.0,
+                fibre_stretch: 36.0,
+                fibre_warp: 5.0,
                 fibre_shape: 1.0,
-                pores: 205,
-                pore_length: mm(14),
+                pores: 16,
+                pore_length: mm(12),
                 pore_width: mm(1),
-                pore_depth: 0.30,
+                pore_depth: 0.24,
                 pore_jitter: 0.22,
                 pore_shape: 2.2,
                 ..base
@@ -402,15 +402,15 @@ impl EmbossPreset {
                 micro_size: 0.75,
                 film: 0.040,
                 bands: 26,
-                fine: 78,
-                warp: 0.14,
+                fine: 54,
+                warp: 0.140,
                 band: 0.22,
                 fine_weight: 0.10,
                 breaks: 0.40,
                 band_shape: 1.0,
-                fibre_stretch: 18.0,
-                pores: 165,
-                pore_length: mm(8),
+                fibre_stretch: 28.0,
+                pores: 14,
+                pore_length: mm(7),
                 pore_width: mm(1),
                 pore_depth: 0.28,
                 pore_jitter: 0.28,
@@ -1236,10 +1236,13 @@ fn raw_height(
     let (sin_a, cos_a) = angle.sin_cos();
     let half_length = board.length_mm * 0.5;
     let half_width = board.width_mm * 0.5;
-    let micro_cell = (f64::from(settings.micro_size) * 1.5).max(2.5 * board.mm_x.max(board.mm_y));
-    let pebble_cell = 5.2f64.max(2.5 * board.mm_x.max(board.mm_y));
-    let fibre_across_cell = 3.2f64.max(2.5 * board.mm_y);
-    let fibre_along_cell = (fibre_across_cell * stretch).max(fibre_across_cell);
+    // Every pattern cell is physical millimetres on the board, measured at the 240 mm reference
+    // tile's own scale rather than stretched to the board: a 2800 × 1300 mm map then shows the
+    // same fine grain spacing as a real 1300 × 2800 mm decor scan (U209, U210).
+    let micro_cell = (f64::from(settings.micro_size) * 4.0).max(1.8);
+    let pebble_cell = 5.0;
+    let fibre_across_cell = 2.0;
+    let fibre_along_cell = (fibre_across_cell * stretch * 1.5).max(fibre_across_cell);
     for iy in 0..board.ny {
         let y_mm = (iy as f64 + 0.5) * board.mm_y;
         for ix in 0..board.nx {
@@ -1252,10 +1255,10 @@ fn raw_height(
                 let dy = y_mm - half_width;
                 (dx * cos_a + dy * sin_a, -dx * sin_a + dy * cos_a)
             };
-            // The wood figure is normalised across the board width, so a 2800 × 1200 mm board shows
-            // the same long flat-sawn structure as the old 240 mm reference tile scaled to the board,
-            // with no small tile repeating inside it (U209).
-            let figure_scale = board.width_mm.max(1.0);
+            // The wood figure is evaluated at the 240 mm reference tile's physical scale, so its
+            // band and fine-line spacing stays the same on every board instead of growing with the
+            // board width (U210). The map is still non-periodic across the whole board (U209).
+            let figure_scale = REFERENCE_TILE_MM;
             let prx = px / figure_scale;
             let pry = py / figure_scale;
             let mut value = 0.0;
@@ -1304,8 +1307,9 @@ fn raw_height(
                 let ky = (f64::from(knot.v) - 0.5) * board.width_mm;
                 let ox = px - kx;
                 let oy = py - ky;
-                let radius = knot.radius.millimetres_f64().max(0.1) * (board.width_mm / REFERENCE_TILE_MM).max(0.25);
-                let r = ((ox / 1.55) * (ox / 1.55) + oy * oy).sqrt() / radius;
+                let radius = knot.radius.millimetres_f64().max(0.1);
+                let along = radius * stretch * 0.25;
+                let r = ((ox / along) * (ox / along) + (oy / radius) * (oy / radius)).sqrt();
                 if r > 3.1 {
                     continue;
                 }
@@ -1322,7 +1326,7 @@ fn raw_height(
                 value += micro * value_noise(px / micro_cell, py / micro_cell, field_seed(seed, 6));
             }
             if film > 0.0 {
-                let film_cell = (board.width_mm * 0.35).max(20.0);
+                let film_cell = 90.0;
                 value += film * 0.65 * fbm(px / film_cell, py / film_cell, field_seed(seed, 7), 3);
             }
             if pebble > 0.0 {
@@ -1374,7 +1378,7 @@ fn generate(emboss: &Emboss) -> EmbossMaps {
     let ridge = f64::from(emboss.roughness);
     let contrast = f64::from(emboss.contrast);
     let rough_micro = f64::from(settings.rough_micro);
-    let rough_cell = 2.5f64.max(2.0 * board.mm_x.max(board.mm_y));
+    let rough_cell = 3.0;
     let mut texels = Vec::with_capacity(board.len());
     for iy in 0..board.ny {
         let down = iy.saturating_sub(1);
@@ -1443,6 +1447,51 @@ mod tests {
         }
         let mean_r = rough / count;
         (nx / count, nz / count, mean_r, (rough_sq / count - mean_r * mean_r).max(0.0).sqrt())
+    }
+
+    /// The dominant across-grain wavelength of a map, in millimetres, averaged over columns.
+    fn across_grain_wavelength_mm(maps: &EmbossMaps, width_mm: f64) -> f64 {
+        let mut crossings = 0.0f64;
+        let mut columns = 0.0f64;
+        for x in 0..maps.width {
+            let column: Vec<f64> =
+                (0..maps.height).map(|y| f64::from(maps.texel(x, y).expect("a texel")[1]) / 255.0 - 0.5).collect();
+            let mean = column.iter().sum::<f64>() / column.len().max(1) as f64;
+            let column: Vec<f64> = column.into_iter().map(|value| value - mean).collect();
+            for pair in column.windows(2) {
+                if pair[0] * pair[1] < 0.0 {
+                    crossings += 1.0;
+                }
+            }
+            columns += 1.0;
+        }
+        let per_column = (crossings / columns.max(1.0)).max(1.0);
+        2.0 * width_mm / per_column
+    }
+
+    #[test]
+    fn the_grain_scale_stays_the_same_on_a_small_and_a_large_board() {
+        // U210: the grain cell is physical millimetres, so a node's board size changes the crop
+        // and the map resolution, not the width of its grain lines.
+        for preset in [EmbossPreset::St10, EmbossPreset::St22] {
+            let small = Emboss::preset(preset)
+                .expect("a preset")
+                .with_board(mm(600), mm(300))
+                .expect("a small board")
+                .generate();
+            let large = Emboss::preset(preset)
+                .expect("a preset")
+                .with_board(mm(1800), mm(900))
+                .expect("a large board")
+                .generate();
+            let small_wl = across_grain_wavelength_mm(&small, 300.0);
+            let large_wl = across_grain_wavelength_mm(&large, 900.0);
+            let ratio = small_wl / large_wl;
+            assert!(
+                (0.75..=1.25).contains(&ratio),
+                "{preset:?} grain spacing is physical, not scaled with board width: {small_wl:.2} mm vs {large_wl:.2} mm (ratio {ratio:.3})"
+            );
+        }
     }
 
     #[test]
@@ -1575,7 +1624,7 @@ mod tests {
                 let v = (f64::from(y) + 0.5) / f64::from(a.height);
                 let du = (u - f64::from(knot.u)) * board.0.millimetres_f64();
                 let dv = (v - f64::from(knot.v)) * board.1.millimetres_f64();
-                let radius = knot.radius.millimetres_f64() * (board.1.millimetres_f64() / REFERENCE_TILE_MM).max(0.25);
+                let radius = knot.radius.millimetres_f64();
                 let distance = ((du / 1.55) * (du / 1.55) + dv * dv).sqrt() / radius;
                 let (left, right) = (a.texels[(y * a.width + x) as usize], b.texels[(y * b.width + x) as usize]);
                 let difference =

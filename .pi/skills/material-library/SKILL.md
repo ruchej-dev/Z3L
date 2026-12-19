@@ -89,14 +89,16 @@ lengths on a 240 mm reference tile, plus `length`, `width`, `depth`, `grain_angl
 or copy it to a custom row and edit the generator fields:
 
 ```sh
-z3l materials edit 40 --emboss st28 --emboss-length-mm 2800 --emboss-width-mm 1200 --emboss-depth-mm 0.25
+z3l materials edit 40 --emboss st22 --emboss-length-mm 2800 --emboss-width-mm 1300 --emboss-depth-mm 0.24
 z3l materials edit 40 --emboss-copy-to-custom --emboss-roughness 0.52
 # or supply a full custom row from JSON or a file:
 z3l materials edit 40 --emboss-custom '{"bands":44,"fine":112,"warp":0.17,"band":0.2,"pores":65}'
 ```
 
-A Light refuses an emboss (it emits and does not shade). `--clear-emboss` removes it. See
-`docs/design/emboss.md` for the presets and calibration.
+A Light refuses an emboss (it emits and does not shade). `--clear-emboss` removes it. Pattern cells
+are physical millimetres at the 240 mm reference tile's scale, so a 2800 × 1300 mm emboss matches
+an EGGER 1300 × 2800 mm decor scan's grain spacing. See `docs/design/emboss.md` for the presets and
+calibration.
 
 ## 5. Textures and folders
 

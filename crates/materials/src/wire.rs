@@ -1281,7 +1281,7 @@ mod tests {
         assert!(text.contains("\"length_um\":2800000"), "{text}");
         assert!(text.contains("\"width_um\":1200000"), "{text}");
         assert!(!text.contains("\"scale_um\""), "the square tile field is never written by schema 12: {text}");
-        assert!(text.contains("\"depth_um\":400"), "{text}");
+        assert!(text.contains("\"depth_um\":240"), "{text}");
         assert!(text.contains("\"grain_angle\":45000"), "{text}");
         let read: MaterialWire = serde_json::from_str(&text).expect("parse");
         assert_eq!(read.into_material().expect("a record"), preset, "the preset emboss round-trips");
