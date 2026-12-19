@@ -349,6 +349,49 @@ pub struct PointLight {
 /// document holds as many as a maker authors, and only the first four in tree order reach a frame.
 pub const MAX_AREA_LIGHTS: usize = 4;
 
+/// A rectangular opening through an occluder between a light and the room (Y24).
+///
+/// The portal is an aperture, not a body: the frame carries its four corners as two half-edges in
+/// the same order as [`AreaLight`], and its normal is derived the same way, so the sampler and the
+/// light face cannot disagree about which side is the emitting one. The sampler draws a point on
+/// this rectangle and connects it to the emitter behind it; the light itself keeps its own face and
+/// its own density.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Portal {
+    /// The centre of the opening, in world millimetres.
+    pub origin: DVec3,
+    /// The half-edge along the opening's `X`, in world millimetres.
+    pub half_width: DVec3,
+    /// The half-edge along the opening's `Y`, in world millimetres.
+    pub half_height: DVec3,
+}
+
+impl Portal {
+    /// The unit normal of the opening, pointing the way the samples are taken.
+    ///
+    /// The order is the one [`AreaLight::normal`] uses — height edge into width edge — so a portal
+    /// recognised parallel to a light faces the same way as that light.
+    pub fn normal(&self) -> DVec3 {
+        self.half_height.cross(self.half_width).try_normalize().unwrap_or(DVec3::Z)
+    }
+
+    /// The area of the opening in square millimetres, or 0 for a rectangle with no extent.
+    pub fn area_mm2(&self) -> f64 {
+        let area = 4.0 * self.half_width.cross(self.half_height).length();
+        if area.is_finite() && area > 0.0 { area } else { 0.0 }
+    }
+
+    /// The four corners of the opening in world millimetres.
+    pub fn corners(&self) -> [DVec3; 4] {
+        [
+            self.origin - self.half_width - self.half_height,
+            self.origin - self.half_width + self.half_height,
+            self.origin + self.half_width + self.half_height,
+            self.origin + self.half_width - self.half_height,
+        ]
+    }
+}
+
 /// A rectangular emitter in world space: its face, its colour and its watts.
 ///
 /// The face is the light's own `XY` plane centred on its origin, and the light emits from one side of
@@ -371,6 +414,12 @@ pub struct AreaLight {
     pub color: [f32; 3],
     /// Radiant power in watts, the unit a point light already uses (ADR 0039).
     pub power: f32,
+    /// The aperture this light is seen through, when an occluder in front of it has one (Y24).
+    ///
+    /// An absent portal leaves the rectangle's sampling exactly as it was: a scene with no aperture
+    /// in front of its lights is the picture it always was. The frame's builder recognises an
+    /// opening in parallel opaque geometry and fills this; only the final tracer reads it.
+    pub portal: Option<Portal>,
 }
 
 impl AreaLight {
@@ -3627,6 +3676,7 @@ mod tests {
             half_height: DVec3::new(0.0, 500.0, 0.0),
             color: [1.0, 1.0, 1.0],
             power: 100.0,
+            portal: None,
         };
         assert!((square.area_mm2() - 1_000_000.0).abs() < 1.0, "a square metre is a million square millimetres");
         let radiance = square.radiance();
@@ -3655,6 +3705,7 @@ mod tests {
             half_height: DVec3::new(0.0, 700.0, 0.0),
             color: [1.0; 3],
             power: 40.0,
+            portal: None,
         };
         let corners = window.corners();
         assert_eq!(corners[0], DVec3::new(-600.0, -700.0, 1_000.0));
@@ -3667,5 +3718,21 @@ mod tests {
         let turned = AreaLight { half_height: DVec3::new(0.0, -700.0, 0.0), ..window };
         assert!(turned.normal().dot(DVec3::Z) > 1.0 - 1.0e-9, "the same face the other way round emits the other way");
         assert!((window.area_mm2() - 1_200.0 * 1_400.0).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn a_portal_uses_the_lights_own_face_convention() {
+        let portal = Portal {
+            origin: DVec3::new(0.0, 0.0, -200.0),
+            half_width: DVec3::new(300.0, 0.0, 0.0),
+            half_height: DVec3::new(0.0, 400.0, 0.0),
+        };
+        assert!(portal.normal().dot(-DVec3::Z) > 1.0 - 1.0e-9, "height into width faces the emitting side");
+        assert!((portal.area_mm2() - 600.0 * 800.0).abs() < 1.0e-6);
+        let corners = portal.corners();
+        assert_eq!(corners[0], DVec3::new(-300.0, -400.0, -200.0));
+        assert_eq!(corners[2], DVec3::new(300.0, 400.0, -200.0));
+        let empty = Portal { half_width: DVec3::ZERO, ..portal };
+        assert_eq!(empty.area_mm2(), 0.0, "a portal with no extent has no area");
     }
 }
