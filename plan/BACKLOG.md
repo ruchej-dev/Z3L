@@ -281,6 +281,171 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    moves the metric in the expected direction; the refresh procedure is documented; cargo xtask
    ci is green.
   `files: crates/final/src/device_tests.rs,crates/final/src/denoise.rs,crates/final/src/lib.rs`
+- `[ ]` **T22** A class names the contact surface an object or fitting stands on, and interior objects carry their furntype
+  Why: The owner wants interior items and fittings (chair, pendant, sink, handle) to obey
+   placement by a contact plane, but the class registry has no lighting or decor classes and
+   its mount/attach traits only know floor/wall and fitting surfaces. Existing
+   chair/stool/table/sink/extractor rows are reused and missing interior classes must earn
+   their code where a rule differs.
+  Shape: Extend the class registry with the interior object and fixture rows the reference
+   scene needs (pendant/lamp, faucet, vase, plant, fruit bowl, books, and any other row whose
+   placement rule differs), reusing existing chair 80.01, stool 80.02, table 30.01.01, sink
+   60.01 and extractor 60.04. Replace the hard-coded placement assumptions with traits consumed
+   by insertion, move and reparent: floor, ceiling/underside and allowed host classes; drive
+   axis restriction and attachment from the class row, keep the registry append-only and update
+   docs/domain/classes.md and its tests.
+  Done: Registry tests resolve every new row, refuse an unknown class and check each trait; a
+   chair class moves only in the floor plane, a pendant class mounts on the ceiling and on a
+   permitted panel underside, a sink class accepts only a worktop host and a handle class a
+   facade face; the classes table renders in both languages; cargo xtask ci is green.
+  `files: crates/model/src/class.rs,docs/domain/classes.md,crates/engine/src/class_rules.rs,crates/model/src/project/move_query.rs,crates/ui/src/editor/insert.rs`
+- `[ ]` **H3** An asset's contact plane sticks to any allowed host surface with the opposing normal and slides or jumps in that plane
+  Why: The owner proposed a contact plane: a chandelier can stick to the ceiling or to the
+   underside of a cabinet, a handle slides on a facade and a chair stays on the floor; the
+   existing attach/mount fields have no local geometry, normal matching or host binding, and
+   cannot stop free vertical flight.
+  Shape: Add a named ContactPlane record to the asset/part document and its commands (local
+   origin, outward normal, optional support outline, optional cutline reference). Insertion and
+   move pick a host face whose outward normal opposes the plane normal within a tolerance,
+   align point and normal while keeping yaw around the normal, restrict motion to the host
+   plane, jump between valid host surfaces under the pointer and never float through free Z;
+   persist the host node, face and local 2D contact coordinates so host motion carries the
+   item. Reuse the class host rule, projection and placement guard; keep free placement for
+   assets without a plane and an ADR records the normal and host rules.
+  Done: Tests place a pendant on a ceiling and under a panel underside by opposing normals,
+   slide a handle along a face, keep a chair on the floor and a sink on a worktop; lifting or
+   attaching to a non-opposing/forbidden surface is refused; moving the host carries the item;
+   moving the item between two valid hosts is one preview and one undo entry; cargo xtask ci is
+   green.
+  `files: crates/model/src/class.rs,crates/model/src/project/move_query.rs,crates/model/src/project/node_cmds.rs,crates/project/src/part.rs,crates/engine/src/node_cmds.rs,crates/ui/src/editor/insert.rs,crates/ui/src/placement_card.rs,app/src/document.rs`
+- `[ ]` **H4** A panel or constructive body blocks by its real cutouts, and an item's cutline contour derives a cutout on its host panel
+  Why: Exact contact shapes exist only for Mesh and Primitive; Panel falls back to its box and
+   Constructive to nothing, so a sink inside a worktop cutout is refused as inside the panel.
+   K3's CutLine auto-cut is wanted in a better form: no hidden scene contour, with a derived
+   cutout that follows the item and a manual cut-by-contour tool for free cases.
+  Shape: Extend the contact port so a Panel with through cutouts and a Constructive body are
+   measured by their real surface (evaluation through the mesh/kernel cache or an injected
+   shape provider), letting a body pass through an opening and stop on its rim. A contact-plane
+   cutline derives a host panel cutout while mounted, follows the item on slide/rotate and
+   disappears on detach; expose a manual command and tool that cuts a panel by a closed
+   contour. Refuse outside, overlapping or invalid cutouts by name; record the owner decision
+   in an ADR.
+  Done: A sink seated in a cutout worktop is legal and a solid worktop refuses it; a ball
+   passes through a panel cutout and stops on the rim; moving and rotating a mounted sink moves
+   its derived cutout and detaching removes it in one undo entry; the manual cut-by-contour
+   command creates one cutout; invalid/overlapping/outside contours are named refusals; cargo
+   xtask ci is green.
+  `files: crates/model/src/project/contact_shape.rs,crates/model/src/project/move_query.rs,crates/model/src/project/panel_cmds.rs,crates/engine/src/panel_cmds/panel.rs,crates/engine/src/panel_cmds/machining.rs,crates/engine/src/session.rs,crates/mesh/src/lib.rs,crates/ui/src/panel_card.rs,app/src/document.rs`
+- `[ ]` **N45** An interior asset library holds one origin-zero asset per item and can promote an asset to a nomenclature item
+  Why: The reference props are raw mesh objects in the scene with duplicate copies and grid
+   coordinates; the owner wants a separate interior asset library with folder tree by meaning,
+   one model per kind at world zero, class and contact metadata, while any asset (such as a
+   sink) can also become a nomenclature commodity item as in K3.
+  Shape: Add a workspace interior asset library separate from nomenclature packages, using the
+   part-document contract with category folders, metadata (class, contact planes, cutlines,
+   render material) and optional thumbnail; save/publish from a scene selection and
+   load/instantiate into a scene with one geometry source and asset references. Add an
+   operation to promote or link an asset to a nomenclature item (or link an existing item/part
+   document) so a commodity unit shares the same part, while placing a pure interior item adds
+   no order line. Add headless commands, a UI surface and tests; ADR.
+  Done: Tests save a chair once at origin, organize assets in semantic folders and reload them;
+   instancing the asset four times produces four scene instances naming one geometry; promoting
+   a sink creates or links a nomenclature item with the same part document; placing an
+   interior-only item adds no order line while the linked commodity does; hostile/corrupt
+   metadata is a named refusal; cargo xtask ci is green.
+  `files: crates/catalog/src/lib.rs,crates/catalog/src/write.rs,crates/project/src/part.rs,app/src/part_source.rs,crates/engine/src/catalogue_cmds.rs,crates/ui/src/scene_tree.rs,app/src/document.rs`
+- `[ ]` **N46** The room shell is built from constructive bodies, not furniture panels
+  Why: scene.room.create currently builds floor, ceiling and walls as furniture Panels; the
+   owner asked why a room is made from cabinet panels when constructive extrusions exist, and
+   room surfaces must not carry furniture board, banding or catalogue semantics.
+  Shape: Rewrite scene.room.create so floor, ceiling and walls are constructive extrusion
+   bodies (rectangular boxes with height), wall openings are boolean subtract cuts of opening
+   boxes, window frames are bodies and glass is a thin body with the room glass material; keep
+   standard room render materials and the cutaway property on shell pieces. Keep one command
+   and one undo entry; expose the same geometry/query data and remove the panel-based room
+   builder.
+  Done: Tests build a room with a framed glass window and assert every piece is a constructive
+   Object with the expected bounds, one hole in the wall, no panel kind/material/banding
+   semantics, valid export and no coplanar findings; the room still round-trips and renders;
+   cargo xtask ci is green.
+  `files: crates/engine/src/scene_cmds.rs,crates/model/src/project/mod.rs,crates/model/src/object.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,docs/domain/document.md`
+- `[ ]` **U211** Room walls, floor and ceiling hide only in the viewport from their outer side while staying solid for light
+  Why: The owner needs to orbit the viewport without near walls, ceiling or floor blocking the
+   interior; the existing saved cutaway removes a node from the final frame entirely and is
+   API-only, so it also stops lighting and has no card control, and the floor orientation
+   currently points inward.
+  Shape: Split cutaway into a viewport camera-visibility rule and a light/GI rule: a shell node
+   carries the saved mode, viewport frame building omits a surface whose outer side faces the
+   viewport eye, while final rendering keeps its faces in the BVH for shadows and secondary
+   bounces and skips them only on primary camera rays; mark every room shell surface, orient
+   the floor outward, handle box/object shells as well as panels, and expose the toggle in the
+   node card with one undo entry. Amends U175 and records an ADR.
+  Done: Tests orbit a room from inside, each side, above and below and assert only the surfaces
+   between the eye and interior are absent in the viewport frame; a wall hidden from camera
+   still casts its shadow and lights the final image; toggling the property on a selected
+   panel/object is one undo entry and survives reopen; the UI card shows it; cargo xtask ci is
+   green.
+  `files: crates/model/src/properties.rs,crates/model/src/project/query.rs,crates/engine/src/node_cmds.rs,app/src/scene_build.rs,crates/final/src/gpu/shader.wgsl,crates/scene/src/lib.rs,crates/ui/src/panel_card.rs,crates/ui/src/object_card.rs`
+- `[ ]` **V7** Box and cylinder are ready primitive aliases, and a cone is drawn as a base circle, height and top radius
+  Why: The owner saw Box and Cylinder created through base drawing and extrusion and wants them
+   available as ready primitives by alias, while the cone phantom currently draws a sphere and
+   the cone gesture must ask base circle, height and apex radius in that order.
+  Shape: Keep Box and Cylinder stored as constructive bodies but add parameterised alias
+   commands (`object.cuboid.create` already exists; add `object.cylinder.create` with radius,
+   height and segments) and card fields/edit that present them as Box/Cylinder primitives;
+   expose them through the primitive cells and API. Draw a cone-specific phantom, and change
+   the cone tool to a three-step operation: base circle, height, top radius with live cone
+   preview, typed fields, Enter commit and Escape cancel in one edit scope. Amend ADR 0141 and
+   update inventory and UI audits.
+  Done: Tests create a box and cylinder from parameters and edit each in one undo entry with
+   card fields; the cone tool walks circle, height and top radius with the correct cone preview
+   at every step, cancels with no document left and commits one undo entry; the phantom is
+   never a sphere; ribbon/inventory tests and cargo xtask ci are green.
+  `files: crates/engine/src/object_cmds.rs,crates/ui/src/editor/drawing.rs,app/src/draw_gizmo.rs,app/src/extrude_gizmo.rs,crates/ui/src/draw.rs,crates/ui/src/toolbars/spec.rs,app/src/document.rs,crates/ui/src/object_card.rs`
+- `[ ]` **N47** A node moves to another group without moving in the world
+  Why: The owner reported that an object cannot be moved into another group; node.group wraps
+   siblings and node.ungroup flattens, but no command reparents an existing node while
+   preserving its world placement, and the debt file records the gap and the missing host check
+   on reparent.
+  Shape: Add `node.reparent` taking nodes, a target container and an optional order index:
+   preserve world placement by converting to the new parent frame, refuse the
+   root/self-descendant/cycle/depth overflow, apply class host and mount rules, support
+   multiple nodes as one undo entry and update the scene tree UI with drag/drop and a Move to
+   group action. Add the missing host/class guards recorded in plan/debt.md.
+  Done: Tests move a panel and a multi-selection between groups with identical world bounds,
+   refuse reparenting a container into its own descendant and root, enforce host/class rules,
+   undo restores the old parent and order; the tree action dispatches the command and the
+   inventory/UI tests are green; cargo xtask ci is green.
+  `files: crates/model/src/project/node_cmds.rs,crates/engine/src/node_cmds.rs,crates/ui/src/scene_tree.rs,crates/ui/src/inventory.rs,app/src/document.rs`
+- `[ ]` **N48** An array repeats one object with parametric count and spacing as linked instances or copies
+  Why: The owner planned an array feature for chairs, lamps, shelves and panels; today only
+   node.duplicate makes independent copies one at a time, with no parametric spacing or link
+   mode.
+  Shape: Add a typed array record or object command (parent, source node or asset/instance
+   reference, per-axis count and spacing, direction/frame, mode copies vs linked instances)
+   with validated limits, one preview and one undo entry; moving or editing the source updates
+   linked members, collapsing/baking copies materialises them; expose a tool/card with live
+   preview and inventory/UI audit; record an ADR.
+  Done: Tests create a 2 x 3 array from a chair, assert member positions and bounds, edit
+   count/spacing in one undo entry, verify linked members follow a source edit and copies do
+   not, refuse zero/negative counts and hostile totals, render/pick the result, and cargo xtask
+   ci is green.
+  `files: crates/model/src/project,crates/engine/src/node_cmds.rs,crates/engine/src/object_cmds.rs,crates/ui/src/placement_card.rs,crates/ui/src/scene_tree.rs,app/src/document.rs`
+- `[ ]` **P36** A generated project knowledge base and capability lookup tells an agent every feature and where its detail lives
+  Why: The owner asked for a persistent project knowledge/RAG memory after an agent missed an
+   existing mechanism; the repository already has the map, decisions, domain docs, notes,
+   skills and generated command schemas, but no one complete validated index or deterministic
+   lookup that makes every capability findable without embedding infrastructure.
+  Shape: Add a generated and gate-checked knowledge index over every registered command id,
+   class row, plan map row, ADR, domain chapter and skill with stable anchors, plus a
+   deterministic `cargo xtask kb <query>` lookup that returns citations and paths; every new
+   command/class/map row must enter the index or the gate fails; add a `project-knowledge`
+   skill and AGENTS pointer telling agents to consult it before building. Keep it in-repo,
+   offline and std-only; evaluate vector embeddings only if lexical lookup proves insufficient.
+  Done: The index covers every command, class row and map row; a stale/missing entry fails the
+   gate; lookup finds the room shell, contact-plane and primitive mechanisms with file and doc
+   citations; the skill passes cargo xtask skills and AGENTS names it; cargo xtask ci is green.
+  `files: xtask/src/main.rs,plan/map.md,AGENTS.md,.pi/skills,docs/domain,plan/STATUS.md`
 
 ## Done
 
