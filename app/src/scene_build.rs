@@ -28,8 +28,9 @@ use model::ItemId;
 use model::{CutoutDepth, CutoutShape, EdgeBanding, EdgeId, FaceSide, PanelNominalSize, PanelRect};
 use scene::decor::{Decors, Picture};
 use scene::{
-    AreaLight, Camera, DEFAULT_FOV_Y, Decor, DecorImage, Drawable, Lighting, MAX_AREA_LIGHTS, MAX_POINT_LIGHTS,
-    NormalMap, PointLight, Polyline, ProductEnvelope, ProductEnvelopeState, Projection, SceneFrame, Surface, Turns,
+    AreaLight, Camera, DEFAULT_FOV_Y, Decor, DecorImage, Drawable, FaceShading, Lighting, MAX_AREA_LIGHTS,
+    MAX_POINT_LIGHTS, NormalMap, PointLight, Polyline, Portal, ProductEnvelope, ProductEnvelopeState, Projection,
+    SceneFrame, Surface, Turns,
 };
 #[cfg(test)]
 use std::f64::consts::FRAC_PI_2;
@@ -722,6 +723,7 @@ fn evaluate_eye(
         frame.lighting = lighting;
     }
     add_light_panes(&mut frame, project, flags);
+    attach_portals(&mut frame);
     Ok(EvaluatedScene { frame, bounds: scene_bounds, levels, failures })
 }
 
@@ -809,6 +811,7 @@ fn authored_lighting_matching(
                         half_height: rotation * DVec3::Y * half_height,
                         color: light.color(),
                         power: light.intensity(),
+                        portal: None,
                     });
                 }
                 // A viewport shades from points, so a window lights it from the middle of its face:
@@ -882,6 +885,283 @@ fn add_light_panes(frame: &mut SceneFrame, project: &Project, flags: &ViewFlags)
 /// half-micrometre a panel profile samples with, so a rounded corner costs a handful of points rather
 /// than a curve drawn as code.
 const FOOTPRINT_SAMPLE_MM: f64 = 0.25;
+
+/// How far in front of a rectangular light its portal aperture is looked for, in millimetres.
+const PORTAL_SEARCH_MM: f64 = 2_000.0;
+/// How close to parallel with the light a face must be to occlude it for portal recognition.
+const PORTAL_PARALLEL_COS: f64 = 0.95;
+/// The depth span grouped as one occluding plane, in millimetres.
+const PORTAL_CLUSTER_MM: f64 = 150.0;
+/// The smallest share of the light's own area an opening must cover to be its portal.
+const PORTAL_MIN_SHARE: f64 = 0.05;
+/// A surface whose transmission reaches this is a pane, not an occluder, for a portal.
+const PORTAL_OPAQUE_BELOW: f32 = 0.5;
+
+/// One opaque triangle projected into a light's own frame, for portal recognition.
+#[derive(Clone, Copy, Debug)]
+struct PortalRect {
+    /// Distance along the light's emission direction, in millimetres.
+    depth: f64,
+    /// The light-local `u` range the triangle covers.
+    u0: f64,
+    u1: f64,
+    /// The light-local `v` range the triangle covers.
+    v0: f64,
+    v1: f64,
+}
+
+/// The light-local frame a portal is recognised in: its origin, unit axes, outward normal and half
+/// extents.
+#[derive(Clone, Copy, Debug)]
+struct PortalBasis {
+    origin: DVec3,
+    ew: DVec3,
+    eh: DVec3,
+    normal: DVec3,
+    hw: f64,
+    hh: f64,
+}
+
+/// Attaches an automatically recognised portal to every rectangular light whose face is partly
+/// hidden by a parallel wall with a rectangular opening (Y24).
+///
+/// A light with no such aperture keeps `portal: None`, so its sampling is untouched. The recognition
+/// is derived from the frame's own opaque geometry: it never reads the document and costs one
+/// bounding-box pass per drawable plus the triangles near the light.
+pub fn attach_portals(frame: &mut SceneFrame) {
+    if frame.lighting.areas.is_empty() {
+        return;
+    }
+    let drawables = &frame.drawables;
+    let portals: Vec<Option<Portal>> =
+        frame.lighting.areas.iter().map(|light| recognize_portal(drawables, light)).collect();
+    for (light, portal) in frame.lighting.areas.iter_mut().zip(portals) {
+        light.portal = portal;
+    }
+}
+
+/// The aperture in front of one rectangular light, or `None` when no enclosing opening is found.
+fn recognize_portal(drawables: &[Drawable], light: &AreaLight) -> Option<Portal> {
+    let light_width = light.half_width.length();
+    let light_height = light.half_height.length();
+    let origin = light.origin;
+    if !origin.is_finite()
+        || !light_width.is_finite()
+        || !light_height.is_finite()
+        || light_width <= 0.0
+        || light_height <= 0.0
+        || !light.half_width.is_finite()
+        || !light.half_height.is_finite()
+    {
+        return None;
+    }
+    let ew = light.half_width / light_width;
+    let eh = light.half_height / light_height;
+    let normal = light.normal();
+    if !normal.is_finite() {
+        return None;
+    }
+    let (hw, hh) = (light_width, light_height);
+    let basis = PortalBasis { origin, ew, eh, normal, hw, hh };
+    let mut rects: Vec<PortalRect> = Vec::new();
+    for drawable in drawables {
+        if drawable.faces != FaceShading::Lit || drawable.surface.transmission >= PORTAL_OPAQUE_BELOW {
+            continue;
+        }
+        if let Some(bounds) = drawable.world_bounds() {
+            let (min, max) = (bounds.min(), bounds.max());
+            let mut low = [f64::INFINITY; 3];
+            let mut high = [f64::NEG_INFINITY; 3];
+            for x in [min.x, max.x] {
+                for y in [min.y, max.y] {
+                    for z in [min.z, max.z] {
+                        let offset = DVec3::new(x, y, z) - origin;
+                        let projected = [offset.dot(ew), offset.dot(eh), offset.dot(normal)];
+                        for (index, value) in projected.into_iter().enumerate() {
+                            if let (Some(low), Some(high)) = (low.get_mut(index), high.get_mut(index)) {
+                                *low = low.min(value);
+                                *high = high.max(value);
+                            }
+                        }
+                    }
+                }
+            }
+            if high[2] <= 0.0
+                || low[2] > PORTAL_SEARCH_MM
+                || high[0] < -hw
+                || low[0] > hw
+                || high[1] < -hh
+                || low[1] > hh
+            {
+                continue;
+            }
+        }
+        collect_portal_rects(drawable, &basis, &mut rects);
+    }
+    if rects.is_empty() {
+        return None;
+    }
+    rects.sort_by(|a, b| a.depth.total_cmp(&b.depth));
+    let light_area = light.area_mm2();
+    let mut start = 0usize;
+    while let Some(base) = rects.get(start) {
+        let tolerance = PORTAL_CLUSTER_MM.max(base.depth * 0.25);
+        let mut end = start.saturating_add(1);
+        while rects.get(end).is_some_and(|next| next.depth - base.depth <= tolerance) {
+            end = end.saturating_add(1);
+        }
+        if let Some(group) = rects.get(start..end)
+            && let Some((u0, u1, v0, v1)) = aperture_of(group, hw, hh)
+        {
+            let center = origin + ew * ((u0 + u1) * 0.5) + eh * ((v0 + v1) * 0.5) + normal * base.depth;
+            let portal =
+                Portal { origin: center, half_width: ew * ((u1 - u0) * 0.5), half_height: eh * ((v1 - v0) * 0.5) };
+            if portal.origin.is_finite()
+                && portal.half_width.is_finite()
+                && portal.half_height.is_finite()
+                && portal.area_mm2() >= light_area * PORTAL_MIN_SHARE
+            {
+                return Some(portal);
+            }
+        }
+        start = end.max(start.saturating_add(1));
+    }
+    None
+}
+
+/// Projects one drawable's lit, opaque, nearly parallel triangles into the light's frame.
+fn collect_portal_rects(drawable: &Drawable, basis: &PortalBasis, out: &mut Vec<PortalRect>) {
+    let mesh = &drawable.mesh;
+    let transform = drawable.world_transform;
+    for corners in mesh.indices.as_chunks::<3>().0 {
+        let point = |index: u32| -> Option<DVec3> {
+            let index = usize::try_from(index).ok()?;
+            let p = mesh.positions.get(index)?;
+            Some(transform.transform_point3(DVec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2]))))
+        };
+        let (Some(a), Some(b), Some(c)) = (point(corners[0]), point(corners[1]), point(corners[2])) else {
+            continue;
+        };
+        let Some(face_normal) = (b - a).cross(c - a).try_normalize() else { continue };
+        if face_normal.dot(basis.normal).abs() < PORTAL_PARALLEL_COS {
+            continue;
+        }
+        let local = |p: DVec3| -> [f64; 3] {
+            let offset = p - basis.origin;
+            [offset.dot(basis.ew), offset.dot(basis.eh), offset.dot(basis.normal)]
+        };
+        let projected = [local(a), local(b), local(c)];
+        if projected.iter().any(|p| p[2] <= 0.0 || p[2] >= PORTAL_SEARCH_MM) {
+            continue;
+        }
+        let depth = ((projected[0][2] + projected[1][2] + projected[2][2]) / 3.0).max(0.0);
+        let u0 = projected.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min).max(-basis.hw);
+        let u1 = projected.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max).min(basis.hw);
+        let v0 = projected.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min).max(-basis.hh);
+        let v1 = projected.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max).min(basis.hh);
+        if u1 <= u0 || v1 <= v0 {
+            continue;
+        }
+        out.push(PortalRect { depth, u0, u1, v0, v1 });
+    }
+}
+
+/// Sorts and deduplicates projected coordinates, dropping non-finite ones.
+fn sort_coordinates(values: &mut Vec<f64>) {
+    values.retain(|value| value.is_finite());
+    values.sort_by(|a, b| a.total_cmp(b));
+    values.dedup_by(|a, b| (*a - *b).abs() <= 1.0e-6);
+}
+
+/// The largest strictly enclosed empty rectangle in one occluding plane, in light-local `u,v`.
+///
+/// Coordinates are compressed from the occluders' own edges, so the rectangle follows the geometry
+/// exactly rather than a sampling grid; the four edges must lie inside the light's face, which is
+/// what distinguishes a window opening from the empty space beside a panel.
+fn aperture_of(rects: &[PortalRect], hw: f64, hh: f64) -> Option<(f64, f64, f64, f64)> {
+    let mut xs = vec![-hw, hw];
+    let mut ys = vec![-hh, hh];
+    for rect in rects {
+        xs.push(rect.u0.clamp(-hw, hw));
+        xs.push(rect.u1.clamp(-hw, hw));
+        ys.push(rect.v0.clamp(-hh, hh));
+        ys.push(rect.v1.clamp(-hh, hh));
+    }
+    sort_coordinates(&mut xs);
+    sort_coordinates(&mut ys);
+    let (columns, rows) = (xs.len().checked_sub(1)?, ys.len().checked_sub(1)?);
+    if columns == 0 || rows == 0 {
+        return None;
+    }
+    let cells = columns.checked_mul(rows)?;
+    let mut occupied = vec![false; cells];
+    for rect in rects {
+        let left = xs.partition_point(|x| *x < rect.u0 - 1.0e-9);
+        let right = xs.partition_point(|x| *x <= rect.u1 + 1.0e-9).min(columns + 1).saturating_sub(1);
+        let bottom = ys.partition_point(|y| *y < rect.v0 - 1.0e-9);
+        let top = ys.partition_point(|y| *y <= rect.v1 + 1.0e-9).min(rows + 1).saturating_sub(1);
+        if left >= right || bottom >= top {
+            continue;
+        }
+        for row in bottom..top {
+            for column in left..right {
+                if let Some(cell) = occupied.get_mut(row.saturating_mul(columns).saturating_add(column)) {
+                    *cell = true;
+                }
+            }
+        }
+    }
+    let mut heights = vec![0usize; columns];
+    let mut best = (0usize, 0usize, 0usize, 0usize);
+    let mut best_area = 0usize;
+    for row in 0..rows {
+        for column in 0..columns {
+            let blocked = occupied.get(row.saturating_mul(columns).saturating_add(column)).copied().unwrap_or(true);
+            if let Some(height) = heights.get_mut(column) {
+                if blocked {
+                    *height = 0;
+                } else {
+                    *height = height.saturating_add(1);
+                }
+            }
+        }
+        let mut stack: Vec<(usize, usize)> = Vec::new();
+        for column in 0..=columns {
+            let height = if column < columns { heights.get(column).copied().unwrap_or(0) } else { 0 };
+            let mut start = column;
+            while let Some(&(left, previous)) = stack.last() {
+                if previous > height {
+                    stack.pop();
+                    let width = column.saturating_sub(left);
+                    let area = previous.saturating_mul(width);
+                    if area > best_area {
+                        best_area = area;
+                        best = (left, row.saturating_add(1).saturating_sub(previous), width, previous);
+                    }
+                    start = left;
+                } else {
+                    break;
+                }
+            }
+            if height > 0 && stack.last().is_none_or(|&(_, previous)| previous < height) {
+                stack.push((start, height));
+            }
+        }
+    }
+    if best_area == 0 {
+        return None;
+    }
+    let (column, row, width, height) = best;
+    let u0 = *xs.get(column)?;
+    let u1 = *xs.get(column.checked_add(width)?)?;
+    let v0 = *ys.get(row)?;
+    let v1 = *ys.get(row.checked_add(height)?)?;
+    let margin = 1.0e-6;
+    if !(u0 > -hw + margin && u1 < hw - margin && v0 > -hh + margin && v1 < hh - margin) {
+        return None;
+    }
+    Some((u0, u1, v0, v1))
+}
 
 /// The base outline of a product envelope and the points where its vertical edges stand.
 ///
@@ -1680,6 +1960,7 @@ pub fn filter_frame(project: &Project, frame: &mut SceneFrame, selection: &Frame
     // lighting from the same selection so a hidden window really stops lighting the render.
     frame.lighting =
         authored_lighting_matching(project, &[], &ViewFlags::default(), Some(selection)).unwrap_or_default();
+    attach_portals(frame);
 }
 
 /// The bounds a picture frames: the isolated node's world box when the selection names one, else
@@ -4368,5 +4649,108 @@ mod tests {
         assert!(edit * 10 < cold, "one panel edit re-uploads a fraction of the kitchen: {edit:?} of {cold:?}");
         assert!(warm < edit, "an unchanged frame costs less than an edit: {warm:?} against {edit:?}");
         assert!(preview_upload * 5 < cold, "a group preview re-uploads only the moved drawables: {preview_upload:?}");
+    }
+
+    /// A lit opaque wall rectangle in the plane `z`, the occluder portal recognition reads.
+    fn wall_piece(x0: f64, y0: f64, x1: f64, y1: f64, z: f64, id: Id) -> Drawable {
+        let mesh = Arc::new(MeshData {
+            positions: vec![
+                [x0 as f32, y0 as f32, z as f32],
+                [x1 as f32, y0 as f32, z as f32],
+                [x1 as f32, y1 as f32, z as f32],
+                [x0 as f32, y1 as f32, z as f32],
+            ],
+            normals: Vec::new(),
+            indices: vec![0, 1, 2, 0, 2, 3],
+        });
+        Drawable::new(id, mesh, DMat4::IDENTITY, [0.7, 0.7, 0.7, 1.0])
+    }
+
+    #[test]
+    fn a_window_opening_in_a_parallel_wall_becomes_the_lights_portal() {
+        // Y24: an area light behind a wall with a rectangular opening carries the opening as its
+        // portal, and a light with no aperture in front keeps `None` and its old sampling.
+        let mut frame = SceneFrame::default();
+        let light_id = Id::new(100).expect("id");
+        frame.lighting.areas.push(AreaLight {
+            origin: DVec3::ZERO,
+            half_width: DVec3::new(500.0, 0.0, 0.0),
+            half_height: DVec3::new(0.0, 650.0, 0.0),
+            color: [1.0; 3],
+            power: 40.0,
+            portal: None,
+        });
+        for (index, (x0, y0, x1, y1)) in [
+            (-800.0, -800.0, -300.0, 800.0),
+            (300.0, -800.0, 800.0, 800.0),
+            (-300.0, -800.0, 300.0, -400.0),
+            (-300.0, 400.0, 300.0, 800.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = Id::new(index as u64 + 1).expect("id");
+            frame.push(wall_piece(x0, y0, x1, y1, -200.0, id));
+        }
+        attach_portals(&mut frame);
+        let portal = frame.lighting.areas[0].portal.expect("the opening is a portal");
+        assert!((portal.origin - DVec3::new(0.0, 0.0, -200.0)).length() < 1.0e-4, "{portal:?}");
+        assert!((portal.half_width - DVec3::new(300.0, 0.0, 0.0)).length() < 1.0e-4, "{portal:?}");
+        assert!((portal.half_height - DVec3::new(0.0, 400.0, 0.0)).length() < 1.0e-4, "{portal:?}");
+        assert!(portal.area_mm2() > 0.0);
+
+        // With no wall at all, and with a wall that covers the whole face, no portal is invented.
+        let mut open = SceneFrame::default();
+        open.lighting.areas = frame.lighting.areas.clone();
+        open.lighting.areas[0].portal = None;
+        attach_portals(&mut open);
+        assert!(open.lighting.areas[0].portal.is_none(), "no occluder is no portal");
+        let mut covered = open.clone();
+        covered.push(wall_piece(-800.0, -800.0, 800.0, 800.0, -200.0, light_id));
+        attach_portals(&mut covered);
+        assert!(covered.lighting.areas[0].portal.is_none(), "a closed wall is no opening");
+    }
+
+    #[test]
+    #[ignore = "owner's scene: run with Z3L_SCENE pointing at kitchen-photo.z3l"]
+    fn the_owners_kitchen_window_light_finds_its_wall_opening() {
+        // The frame the owner measured: light 6910 behind the left wall's clear opening
+        // (780 x 1080 mm around y = 2350, z = 1500, about 120 mm behind it in light depth).
+        let Ok(path) = std::env::var("Z3L_SCENE") else {
+            println!("Z3L_SCENE names no saved scene");
+            return;
+        };
+        let scene = project::SceneFile::read(std::path::Path::new(&path)).expect("the scene reads");
+        let session = Session::with_directory(scene.into_document(), sample_catalog())
+            .with_materials(materials::Catalog::standard().expect("the standard material set"));
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        let mut decors = Decors::new();
+        let materials = FrameMaterials::new(session.materials(), None, &mut decors);
+        let evaluated = evaluate_with(&mut cache, &mut kernel, &session, &ViewFlags::default(), None, materials)
+            .expect("the scene evaluates")
+            .frame;
+        let window = evaluated
+            .lighting
+            .areas
+            .iter()
+            .find(|light| (light.origin - DVec3::new(-139.906, 2354.886, 1497.719)).length() < 1.0)
+            .expect("the window light is in the frame");
+        let portal = window.portal.expect("the window light behind the opening carries a portal");
+        println!(
+            "kitchen portal origin {:?} half_width {:?} half_height {:?} area {}",
+            portal.origin,
+            portal.half_width,
+            portal.half_height,
+            portal.area_mm2()
+        );
+        let width = 2.0 * portal.half_width.length();
+        let height = 2.0 * portal.half_height.length();
+        assert!((width - 780.0).abs() < 20.0, "the clear opening is about 780 mm wide: {width}");
+        assert!((height - 1080.0).abs() < 20.0, "and about 1080 mm high: {height}");
+        assert!(
+            evaluated.lighting.areas.iter().filter(|light| light.portal.is_some()).count() == 1,
+            "only the window light behind its opening carries a portal"
+        );
     }
 }

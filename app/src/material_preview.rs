@@ -511,6 +511,7 @@ fn studio(frame: &mut SceneFrame, environment: ui::material_window::PreviewEnvir
                 half_height: DVec3::new(0.0, 480.0, 0.0),
                 color: [1.0, 0.98, 0.95],
                 power: 1500.0,
+                portal: None,
             });
             // A side softbox filling the shadow side.
             frame.lighting.areas.push(scene::AreaLight {
@@ -519,6 +520,7 @@ fn studio(frame: &mut SceneFrame, environment: ui::material_window::PreviewEnvir
                 half_height: DVec3::new(0.0, 0.0, 520.0),
                 color: [0.9, 0.94, 1.0],
                 power: 650.0,
+                portal: None,
             });
         }
         PreviewEnvironment::Light => {

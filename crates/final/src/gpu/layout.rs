@@ -304,6 +304,15 @@ pub(crate) struct Uniform {
     /// `xy` the full frame's width and height in pixels; `z` the maximum bounces of one path and
     /// `w` the radiance ceiling of one sample.
     pub(crate) frame: [f32; 4],
+    /// `xyz` the centre of each rectangular light's portal, `w` unused (Y24); a light with no
+    /// portal leaves its slot zero and its mask bit clear.
+    pub(crate) portal_origin: [[f32; 4]; MAX_AREAS],
+    /// `xyz` the half-edge along the portal's `X` in world space, `w` unused.
+    pub(crate) portal_half_width: [[f32; 4]; MAX_AREAS],
+    /// `xyz` the half-edge along the portal's `Y` in world space, `w` unused.
+    pub(crate) portal_half_height: [[f32; 4]; MAX_AREAS],
+    /// `x` bit `i` is set when the compacted area light `i` has a portal; `y`, `z`, `w` unused.
+    pub(crate) portal_mask: [u32; 4],
 }
 
 /// What one checkpoint's average pass is told: the band it reads and the picture it fills.
@@ -671,6 +680,10 @@ pub(crate) fn uniform_quality(
                 crate::MAX_SAMPLE_CLAMP
             },
         ],
+        portal_origin: areas.portal_origin,
+        portal_half_width: areas.portal_half_width,
+        portal_half_height: areas.portal_half_height,
+        portal_mask: [areas.portal_mask, 0, 0, 0],
     })
 }
 
@@ -681,6 +694,10 @@ struct Areas {
     half_height: [[f32; 4]; MAX_AREAS],
     radiance: [[f32; 4]; MAX_AREAS],
     count: u32,
+    portal_origin: [[f32; 4]; MAX_AREAS],
+    portal_half_width: [[f32; 4]; MAX_AREAS],
+    portal_half_height: [[f32; 4]; MAX_AREAS],
+    portal_mask: u32,
 }
 
 /// The alias table of the rectangles, in the same shape the point lights use.
@@ -701,6 +718,10 @@ fn area_lights(lights: &[AreaLight]) -> Result<(Areas, AreaTable), FinalError> {
         half_height: [[0.0; 4]; MAX_AREAS],
         radiance: [[0.0; 4]; MAX_AREAS],
         count: 0,
+        portal_origin: [[0.0; 4]; MAX_AREAS],
+        portal_half_width: [[0.0; 4]; MAX_AREAS],
+        portal_half_height: [[0.0; 4]; MAX_AREAS],
+        portal_mask: 0,
     };
     let mut powers: Vec<f32> = Vec::new();
     for light in lights.iter().take(MAX_AREAS) {
@@ -728,6 +749,24 @@ fn area_lights(lights: &[AreaLight]) -> Result<(Areas, AreaTable), FinalError> {
             *u = [light.half_width.x as f32, light.half_width.y as f32, light.half_width.z as f32, 0.0];
             *v = [light.half_height.x as f32, light.half_height.y as f32, light.half_height.z as f32, 0.0];
             *scale = [radiance[0], radiance[1], radiance[2], area as f32];
+        }
+        if let Some(portal) = light.portal {
+            let finite = portal.origin.is_finite() && portal.half_width.is_finite() && portal.half_height.is_finite();
+            if !finite {
+                return Err(refuse("a portal's numbers are not finite"));
+            }
+            if portal.area_mm2() > 0.0
+                && let (Some(origin), Some(u), Some(v)) = (
+                    areas.portal_origin.get_mut(index),
+                    areas.portal_half_width.get_mut(index),
+                    areas.portal_half_height.get_mut(index),
+                )
+            {
+                *origin = [portal.origin.x as f32, portal.origin.y as f32, portal.origin.z as f32, 0.0];
+                *u = [portal.half_width.x as f32, portal.half_width.y as f32, portal.half_width.z as f32, 0.0];
+                *v = [portal.half_height.x as f32, portal.half_height.y as f32, portal.half_height.z as f32, 0.0];
+                areas.portal_mask |= 1u32 << index;
+            }
         }
         areas.count = areas.count.saturating_add(1);
         powers.push(light.power);
@@ -991,6 +1030,7 @@ mod tests {
             half_height: DVec3::new(0.0, 0.0, 500.0),
             color: [1.0; 3],
             power: 0.0,
+            portal: None,
         });
         let camera = Camera::new(DVec3::ZERO, 1000.0).expect("a camera");
         let uniform = uniform(camera, &frame.lighting, request(), (0, 0), (0, 100), 0).expect("a uniform");
@@ -1024,6 +1064,7 @@ mod tests {
             half_height: DVec3::new(0.0, 700.0, 0.0),
             color: [1.0, 0.5, 0.25],
             power: 40.0,
+            portal: None,
         });
         frame.lighting.areas.push(scene::AreaLight {
             origin: DVec3::new(2_000.0, 0.0, 1_000.0),
@@ -1031,6 +1072,7 @@ mod tests {
             half_height: DVec3::new(0.0, 100.0, 0.0),
             color: [1.0; 3],
             power: 40.0,
+            portal: None,
         });
         let camera = Camera::new(DVec3::new(0.0, 0.0, 500.0), 2_000.0).expect("a camera");
         let packed = uniform(camera, &frame.lighting, request(), (3, 5), (0, 100), 0).expect("a uniform");
@@ -1057,6 +1099,53 @@ mod tests {
         // A hostile number stops the render instead of poisoning it.
         frame.lighting.areas[0].origin = DVec3::new(f64::NAN, 0.0, 0.0);
         assert!(uniform(camera, &frame.lighting, request(), (3, 5), (0, 100), 0).is_err());
+    }
+
+    #[test]
+    fn a_portal_reaches_the_uniform_only_when_the_light_has_a_positive_one() {
+        let mut frame = SceneFrame::default();
+        frame.lighting.areas.push(scene::AreaLight {
+            origin: DVec3::new(0.0, 0.0, 500.0),
+            half_width: DVec3::new(600.0, 0.0, 0.0),
+            half_height: DVec3::new(0.0, 600.0, 0.0),
+            color: [1.0; 3],
+            power: 40.0,
+            portal: None,
+        });
+        let camera = Camera::new(DVec3::ZERO, 2_000.0).expect("a camera");
+        let without = uniform(camera, &frame.lighting, request(), (0, 0), (0, 100), 0).expect("a uniform");
+        assert_eq!(without.portal_mask, [0, 0, 0, 0], "a scene with no portal carries no portal bit");
+        assert_eq!(without.portal_origin, [[0.0; 4]; 4]);
+        assert_eq!(without.portal_half_width, [[0.0; 4]; 4]);
+        assert_eq!(without.portal_half_height, [[0.0; 4]; 4]);
+
+        // A zero-area portal is not a portal: the uniform is the same value as the one with none.
+        let mut degenerate = frame.clone();
+        degenerate.lighting.areas[0].portal = Some(scene::Portal {
+            origin: DVec3::ZERO,
+            half_width: DVec3::ZERO,
+            half_height: DVec3::new(0.0, 0.0, 0.0),
+        });
+        let dropped = uniform(camera, &degenerate.lighting, request(), (0, 0), (0, 100), 0).expect("a uniform");
+        assert_eq!(dropped, without, "an empty portal leaves the uniform byte for byte unchanged");
+
+        frame.lighting.areas[0].portal = Some(scene::Portal {
+            origin: DVec3::new(0.0, 0.0, 0.0),
+            half_width: DVec3::new(200.0, 0.0, 0.0),
+            half_height: DVec3::new(0.0, 250.0, 0.0),
+        });
+        let packed = uniform(camera, &frame.lighting, request(), (0, 0), (0, 100), 0).expect("a uniform");
+        assert_eq!(packed.portal_mask, [1, 0, 0, 0]);
+        assert_eq!(packed.portal_origin[0], [0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(packed.portal_half_width[0], [200.0, 0.0, 0.0, 0.0]);
+        assert_eq!(packed.portal_half_height[0], [0.0, 250.0, 0.0, 0.0]);
+
+        frame.lighting.areas[0].portal = Some(scene::Portal {
+            origin: DVec3::new(f64::NAN, 0.0, 0.0),
+            half_width: DVec3::new(200.0, 0.0, 0.0),
+            half_height: DVec3::new(0.0, 250.0, 0.0),
+        });
+        assert!(uniform(camera, &frame.lighting, request(), (0, 0), (0, 100), 0).is_err(), "a NaN portal is refused");
     }
 
     #[test]

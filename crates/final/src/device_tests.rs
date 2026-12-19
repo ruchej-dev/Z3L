@@ -1483,6 +1483,7 @@ fn a_window_lights_the_plate_under_it_by_the_irradiance_a_rectangle_gives() {
         half_height: DVec3::new(0.0, half, 0.0),
         color: [1.0; 3],
         power: power as f32,
+        portal: None,
     };
     frame.lighting.areas.push(window);
     // A second window of a different power and size beside the first, so the draw between two faces
@@ -1494,6 +1495,7 @@ fn a_window_lights_the_plate_under_it_by_the_irradiance_a_rectangle_gives() {
         half_height: DVec3::new(0.0, 450.0, 0.0),
         color: [0.9, 0.95, 1.0],
         power: 60.0,
+        portal: None,
     };
     frame.lighting.areas.push(narrow);
     // A camera under the window's edge, looking at the plate: its rays meet the floor, never the pane.
@@ -1577,6 +1579,7 @@ fn a_window_is_transparent_when_the_camera_stands_behind_it() {
         half_height: DVec3::new(0.0, 200.0, 0.0),
         color: [1.0; 3],
         power: 400.0,
+        portal: None,
     });
     // A second rectangle between the camera and the plate, turned the other way round: the camera
     // looks at its back. It neither lights the plate nor hides it. The clear frame carries the same
@@ -1588,6 +1591,7 @@ fn a_window_is_transparent_when_the_camera_stands_behind_it() {
         half_height: DVec3::new(0.0, 1_500.0, 0.0),
         color: [0.0; 3],
         power: 1.0,
+        portal: None,
     };
     let mut clear = frame.clone();
     clear.lighting.areas.push(scene::AreaLight { origin: DVec3::new(0.0, 0.0, -500_000.0), ..blocker });
@@ -1619,6 +1623,158 @@ fn a_window_is_transparent_when_the_camera_stands_behind_it() {
     assert!(clear > 1.0e-3, "the plate is lit without the window: {clear}");
     let relative = (clear - pane).abs() / clear;
     assert!(relative < 0.02, "the plate behind a window reads {pane}, the bare one {clear}: {relative} off");
+}
+
+/// One wall with a rectangular opening, a floor beneath it and one rectangular light either behind
+/// the opening or in the opening plane (Y24).
+fn portal_room(portal: Option<scene::Portal>, light_z: f64) -> (SceneFrame, Camera) {
+    let mut frame = SceneFrame::default();
+    let wall = [0.6, 0.6, 0.6, 1.0];
+    for (index, (x0, y0, x1, y1)) in [
+        (-1500.0, -1500.0, -250.0, 1500.0),
+        (250.0, -1500.0, 1500.0, 1500.0),
+        (-250.0, 250.0, 250.0, 1500.0),
+        (-250.0, -1500.0, 250.0, -250.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        frame.push(Drawable::new(id(index as u64 + 1), plate(x0, y0, x1, y1, 0.0), DMat4::IDENTITY, wall));
+    }
+    frame.push(Drawable::new(
+        id(10),
+        plate(-3000.0, -3000.0, 3000.0, 3000.0, -1200.0),
+        DMat4::IDENTITY,
+        [0.8, 0.8, 0.8, 1.0],
+    ));
+    frame.lighting.key_color = [0.0; 3];
+    frame.lighting.environment = [0.0; 3];
+    frame.lighting.areas.push(scene::AreaLight {
+        origin: DVec3::new(0.0, 0.0, light_z),
+        half_width: DVec3::new(600.0, 0.0, 0.0),
+        half_height: DVec3::new(0.0, 600.0, 0.0),
+        color: [1.0, 0.96, 0.9],
+        power: 800.0,
+        portal,
+    });
+    let eye = DVec3::new(-300.0, -1600.0, -550.0);
+    let target = DVec3::new(0.0, 0.0, -1200.0);
+    let forward = (target - eye).try_normalize().unwrap_or(DVec3::Z);
+    let right = forward.cross(DVec3::Z).try_normalize().unwrap_or(DVec3::X);
+    let up = right.cross(forward).try_normalize().unwrap_or(DVec3::Z);
+    (frame, Camera::default().looked_from(eye, right, up, forward))
+}
+
+/// The relative RMSE of one linear picture against a converged reference, against the reference's
+/// own RMS so a dim scene's error is a ratio and not an absolute number.
+fn relative_picture_error(picture: &[[f32; 3]], reference: &[[f32; 3]]) -> f64 {
+    let mut squared = 0.0f64;
+    let mut power = 0.0f64;
+    for (pixel, truth) in picture.iter().zip(reference.iter()) {
+        for channel in 0..3 {
+            let (pixel, truth) = (f64::from(pixel[channel]), f64::from(truth[channel]));
+            squared += (pixel - truth) * (pixel - truth);
+            power += truth * truth;
+        }
+    }
+    if power <= 0.0 {
+        return f64::INFINITY;
+    }
+    (squared / power).sqrt()
+}
+
+/// The mean luminance of a linear picture, so a denoiser or portal cannot hide a dimming behind a
+/// lower variance.
+fn picture_mean_luminance(picture: &[[f32; 3]]) -> f64 {
+    let total: f64 = picture
+        .iter()
+        .map(|pixel| 0.2126 * f64::from(pixel[0]) + 0.7152 * f64::from(pixel[1]) + 0.0722 * f64::from(pixel[2]))
+        .sum();
+    let count = picture.len().max(1) as f64;
+    total / count
+}
+
+#[test]
+fn a_portal_cleans_a_window_behind_its_opening_and_keeps_the_mean_brightness() {
+    // Y24: the kitchen window behind a wall opening is mostly occluded, so uniform rectangle sampling
+    // rejects most samples and leaves a rare high-weight survivor. The portal samples the opening
+    // instead, connected to the same emitter; against a 4096-sample reference the 32-sample portal
+    // picture is cleaner, and both the behind-wall and in-opening cases keep their mean brightness.
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to compare a portal on");
+        return;
+    };
+    let opening = scene::Portal {
+        origin: DVec3::ZERO,
+        half_width: DVec3::new(250.0, 0.0, 0.0),
+        half_height: DVec3::new(0.0, 250.0, 0.0),
+    };
+    let (behind_portal, camera) = portal_room(Some(opening), 100.0);
+    let (behind_direct, _) = portal_room(None, 100.0);
+    let request = |samples: u32| Request::new(32, 24, samples).expect("a small render");
+    let reference = linear_of(&trace_linear(&device, &queue, &behind_portal, camera, request(4096)));
+    let direct_reference = linear_of(&trace_linear(&device, &queue, &behind_direct, camera, request(4096)));
+    let direct = linear_of(&trace_linear(&device, &queue, &behind_direct, camera, request(32)));
+    let portal = linear_of(&trace_linear(&device, &queue, &behind_portal, camera, request(32)));
+    let reference_mean = picture_mean_luminance(&reference);
+    let direct_reference_mean = picture_mean_luminance(&direct_reference);
+    let portal_mean = picture_mean_luminance(&portal);
+    let direct_error = relative_picture_error(&direct, &reference);
+    let portal_error = relative_picture_error(&portal, &reference);
+    println!(
+        "behind-wall 32 spp: direct error {direct_error:.4}, portal error {portal_error:.4}; \
+         means portal reference {reference_mean:.6}, direct reference {direct_reference_mean:.6}, \
+         portal {portal_mean:.6}"
+    );
+    assert!(reference_mean > 1.0e-4, "the room is lit through the opening: {reference_mean}");
+    assert!(
+        portal_error < direct_error,
+        "the portal picture is cleaner than direct rectangle sampling: {portal_error} against {direct_error}"
+    );
+    assert!(
+        (reference_mean - direct_reference_mean).abs() / direct_reference_mean < 0.05,
+        "the portal estimator is unbiased against direct rectangle sampling: \
+         {reference_mean} against {direct_reference_mean}"
+    );
+    assert!(
+        (portal_mean - direct_reference_mean).abs() / direct_reference_mean < 0.05,
+        "the portal keeps the picture's mean brightness: {portal_mean} against {direct_reference_mean}"
+    );
+
+    // The same window standing in the opening plane is unoccluded: no portal is needed and its mean
+    // brightness is still the reference's.
+    let (in_opening, opening_camera) = portal_room(None, -100.0);
+    let opening_reference = linear_of(&trace_linear(&device, &queue, &in_opening, opening_camera, request(4096)));
+    let opening_low = linear_of(&trace_linear(&device, &queue, &in_opening, opening_camera, request(32)));
+    let opening_reference_mean = picture_mean_luminance(&opening_reference);
+    let opening_mean = picture_mean_luminance(&opening_low);
+    println!("in-opening 32 spp mean {opening_mean:.6}, reference {opening_reference_mean:.6}");
+    assert!(opening_reference_mean > reference_mean, "the unoccluded window lights the room brighter");
+    assert!(
+        (opening_mean - opening_reference_mean).abs() / opening_reference_mean < 0.05,
+        "the in-opening window keeps the picture's mean brightness: {opening_mean} against {opening_reference_mean}"
+    );
+}
+
+#[test]
+fn a_scene_without_a_portal_renders_the_same_bytes() {
+    // Y24: a scene without a portal takes no portal draw and the same two-strategy MIS, so an
+    // empty portal is dropped and the picture is the portal-less one bit for bit.
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to compare a portal-less scene on");
+        return;
+    };
+    let (plain, camera) = portal_room(None, 100.0);
+    let mut empty = plain.clone();
+    empty.lighting.areas[0].portal =
+        Some(scene::Portal { origin: DVec3::ZERO, half_width: DVec3::ZERO, half_height: DVec3::ZERO });
+    let request = Request::new(24, 18, 8).expect("a small render");
+    let without = linear_of(&trace_linear(&device, &queue, &plain, camera, request));
+    let dropped = linear_of(&trace_linear(&device, &queue, &empty, camera, request));
+    let bits = |picture: &[[f32; 3]]| -> Vec<u32> {
+        picture.iter().flat_map(|pixel| pixel.iter().map(|channel| channel.to_bits())).collect()
+    };
+    assert_eq!(bits(&without), bits(&dropped), "a zero-area portal leaves the picture byte for byte unchanged");
 }
 
 #[test]

@@ -197,6 +197,14 @@ struct Uniform {
     // xy: the full frame's width and height in pixels; z: most bounces one path takes; w: radiance
     // ceiling of one sample.
     frame: vec4<f32>,
+    // The rectangular lights' portals (Y24): the aperture each light is sampled through. `xyz` is its
+    // centre and both half-edges lie in its plane, in the same winding as the light face. A light with
+    // no portal leaves its slot zero and its bit clear.
+    portal_origin: array<vec4<f32>, 4>,
+    portal_half_width: array<vec4<f32>, 4>,
+    portal_half_height: array<vec4<f32>, 4>,
+    // x: bit `i` is set when the compacted area light `i` has a portal.
+    portal_mask: vec4<u32>,
 };
 
 @group(0) @binding(0) var<uniform> camera: Uniform;
@@ -1509,6 +1517,19 @@ fn balance(first: f32, second: f32) -> f32 {
     return clamp(a * a / squares, 0.0, 1.0);
 }
 
+// The power heuristic over three strategies for one path: the first argument's share is the weight,
+// so a portal light's area sample, portal sample and BSDF hit add to one (Y24).
+fn power_three(first: f32, second: f32, third: f32) -> f32 {
+    let a = max(first, 0.0);
+    let b = max(second, 0.0);
+    let c = max(third, 0.0);
+    let squares = a * a + b * b + c * c;
+    if (!(squares > 0.0)) {
+        return 0.0;
+    }
+    return clamp(a * a / squares, 0.0, 1.0);
+}
+
 // ---------------------------------------------------------------------------------------------------
 // The rectangular lights: a window is a face, and a face is sampled by solid angle.
 // ---------------------------------------------------------------------------------------------------
@@ -1621,6 +1642,136 @@ fn trace_area(ray: Ray, t_max: f32) -> i32 {
         }
     }
     return found;
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The portals: an aperture in an occluder between a rectangular light and the room (Y24).
+// ---------------------------------------------------------------------------------------------------
+
+fn portal_has(index: u32) -> bool {
+    return index < MAX_AREA_LIGHTS && (camera.portal_mask.x & (1u << index)) != 0u;
+}
+
+fn portal_normal(index: u32) -> vec3<f32> {
+    return safe_normalize(cross(camera.portal_half_height[index].xyz, camera.portal_half_width[index].xyz));
+}
+
+fn portal_area(index: u32) -> f32 {
+    return 4.0 * length(cross(camera.portal_half_width[index].xyz, camera.portal_half_height[index].xyz));
+}
+
+// One point of the opening, uniform over its area.
+fn portal_point(index: u32, u: vec2<f32>) -> vec3<f32> {
+    let across = camera.portal_half_width[index].xyz * (2.0 * u.x - 1.0);
+    let down = camera.portal_half_height[index].xyz * (2.0 * u.y - 1.0);
+    return camera.portal_origin[index].xyz + across + down;
+}
+
+// The solid-angle density the portal strategy gives the direction from `seen_from` to `point`: the
+// portal point is uniform over the opening and converted through the geometry, exactly as the
+// rectangle's own `area_pdf` is. It is zero for a direction that misses the opening or meets the
+// light before it, so a BSDF ray outside the aperture is never charged to the portal.
+fn portal_pdf(index: u32, point: vec3<f32>, seen_from: vec3<f32>) -> f32 {
+    if (!portal_has(index)) {
+        return 0.0;
+    }
+    let to_point = point - seen_from;
+    let distance_squared = dot(to_point, to_point);
+    if (!(distance_squared > 0.0)) {
+        return 0.0;
+    }
+    let distance = sqrt(distance_squared);
+    let direction = to_point / distance;
+    let normal = portal_normal(index);
+    let denominator = dot(normal, direction);
+    if (abs(denominator) <= 1.0e-9) {
+        return 0.0;
+    }
+    let t = dot(camera.portal_origin[index].xyz - seen_from, normal) / denominator;
+    if (!(t > 0.0) || !(t < distance)) {
+        return 0.0;
+    }
+    let hit = seen_from + direction * t;
+    let local = hit - camera.portal_origin[index].xyz;
+    let across = camera.portal_half_width[index].xyz;
+    let down = camera.portal_half_height[index].xyz;
+    let a = dot(local, across) / max(dot(across, across), 1.0e-9);
+    let b = dot(local, down) / max(dot(down, down), 1.0e-9);
+    if (abs(a) > 1.0 || abs(b) > 1.0) {
+        return 0.0;
+    }
+    let area = portal_area(index);
+    let cosine = abs(denominator);
+    if (!(area > 0.0) || !(cosine > 1.0e-6)) {
+        return 0.0;
+    }
+    return t * t / (area * cosine);
+}
+
+// One portal sample: a point on the opening, the ray through it to the light's plane, and the
+// contribution of the light it meets. It is rejected when the light is not behind the opening or
+// the ray leaves the light's face; the three strategies share the path with the power heuristic
+// against the rectangle's own area sample and the surface's BSDF sample.
+fn portal_light(
+    material: Material,
+    frame: Frame,
+    wo: vec3<f32>,
+    position: vec3<f32>,
+    picked: u32,
+    share: f32,
+    portal_uv: vec2<f32>,
+    inside: bool,
+) -> vec3<f32> {
+    let point = portal_point(picked, portal_uv);
+    let to_portal = point - position;
+    let distance_squared = dot(to_portal, to_portal);
+    if (!(distance_squared > 0.0)) {
+        return vec3<f32>(0.0);
+    }
+    let distance = sqrt(distance_squared);
+    let direction = to_portal / distance;
+    let local = to_local(frame, direction);
+    if (local.z <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let normal = area_normal(picked);
+    let denominator = dot(normal, direction);
+    if (denominator >= 0.0 || abs(denominator) <= 1.0e-9) {
+        return vec3<f32>(0.0);
+    }
+    let light_origin = camera.area_origin[picked].xyz;
+    let t = dot(light_origin - position, normal) / denominator;
+    if (!(t > distance)) {
+        return vec3<f32>(0.0);
+    }
+    let hit = position + direction * t;
+    let local_light = hit - light_origin;
+    let across = camera.area_half_width[picked].xyz;
+    let down = camera.area_half_height[picked].xyz;
+    let a = dot(local_light, across) / max(dot(across, across), 1.0e-9);
+    let b = dot(local_light, down) / max(dot(down, down), 1.0e-9);
+    if (abs(a) > 1.0 || abs(b) > 1.0) {
+        return vec3<f32>(0.0);
+    }
+    let cosine = abs(dot(portal_normal(picked), direction));
+    let opening = portal_area(picked);
+    if (!(cosine > 1.0e-6) || !(opening > 0.0)) {
+        return vec3<f32>(0.0);
+    }
+    let portal_density = distance_squared / (opening * cosine);
+    if (!(portal_density > 0.0)) {
+        return vec3<f32>(0.0);
+    }
+    let origin = position + frame.normal * SURFACE_BIAS;
+    if (occluded(origin, direction, t - SURFACE_BIAS)) {
+        return vec3<f32>(0.0);
+    }
+    let value = bsdf_eval(material, wo, local, inside);
+    let light_pdf = share * portal_density;
+    let area_density = share * area_pdf(picked, hit, position);
+    let bsdf_density = bsdf_pdf(material, wo, local, inside);
+    let mis = power_three(light_pdf, area_density, bsdf_density);
+    return value * local.z * camera.area_radiance[picked].rgb * LIGHT_EXPOSURE * (mis / light_pdf);
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -1819,6 +1970,7 @@ fn direct_light(
     u: vec2<f32>,
     pick: vec2<f32>,
     across_down: vec2<f32>,
+    portal_uv: vec2<f32>,
     emitter_pick: vec2<f32>,
     emitter_corners: vec2<f32>,
     inside: bool,
@@ -1861,7 +2013,7 @@ fn direct_light(
             }
         }
     }
-    return radiance + area_light(material, frame, wo, position, pick, across_down, inside)
+    return radiance + area_light(material, frame, wo, position, pick, across_down, portal_uv, inside)
         + emitter_light(material, frame, wo, position, emitter_pick, emitter_corners, inside);
 }
 
@@ -1875,6 +2027,7 @@ fn area_light(
     position: vec3<f32>,
     pick: vec2<f32>,
     across_down: vec2<f32>,
+    portal_uv: vec2<f32>,
     inside: bool,
 ) -> vec3<f32> {
     let picked = pick_area_light(pick);
@@ -1885,34 +2038,50 @@ fn area_light(
     if (!(share > 0.0)) {
         return vec3<f32>(0.0);
     }
+    // The portal sample is drawn before the rectangle's own sample is tested: the rectangle sample
+    // is mostly occluded behind the aperture, and an early return for it must not drop the portal
+    // draw or the portal estimator would be biased by the wall's acceptance (Y24).
+    var portal_part = vec3<f32>(0.0);
+    if (portal_has(picked)) {
+        portal_part = portal_light(material, frame, wo, position, picked, share, portal_uv, inside);
+    }
     let point = area_point(picked, across_down);
     let to_light = point - position;
     let distance_squared = dot(to_light, to_light);
     if (!(distance_squared > 0.0)) {
-        return vec3<f32>(0.0);
+        return portal_part;
     }
     let distance = sqrt(distance_squared);
     let direction = to_light / distance;
     // The face emits from one side: a vertex behind it sees nothing.
     if (dot(area_normal(picked), direction) >= 0.0) {
-        return vec3<f32>(0.0);
+        return portal_part;
     }
     let local = to_local(frame, direction);
     if (local.z <= 0.0) {
-        return vec3<f32>(0.0);
+        return portal_part;
     }
     let density = area_pdf(picked, point, position);
     if (!(density > 0.0)) {
-        return vec3<f32>(0.0);
+        return portal_part;
     }
     let origin = position + frame.normal * SURFACE_BIAS;
     if (occluded(origin, direction, distance - SURFACE_BIAS)) {
-        return vec3<f32>(0.0);
+        return portal_part;
     }
     let value = bsdf_eval(material, wo, local, inside);
     let pdf = share * density;
-    let mis = balance(pdf, bsdf_pdf(material, wo, local, inside));
-    return value * local.z * camera.area_radiance[picked].rgb * LIGHT_EXPOSURE * (mis / pdf);
+    if (!portal_has(picked)) {
+        let mis = balance(pdf, bsdf_pdf(material, wo, local, inside));
+        return value * local.z * camera.area_radiance[picked].rgb * LIGHT_EXPOSURE * (mis / pdf);
+    }
+    // A light with a portal keeps this area sample and adds the portal sample beside it, both
+    // sharing one path with the BSDF sample by the three-way power heuristic (Y24).
+    let bsdf_density = bsdf_pdf(material, wo, local, inside);
+    let portal_density = share * portal_pdf(picked, point, position);
+    let mis = power_three(pdf, portal_density, bsdf_density);
+    let area_part = value * local.z * camera.area_radiance[picked].rgb * LIGHT_EXPOSURE * (mis / pdf);
+    return area_part + portal_part;
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -2118,7 +2287,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             // What a light sample would have paid for this path: the face's own density times the
             // share the alias table gave it, so the two strategies share one path exactly.
             let light_pdf = area_share_of(index) * area_pdf(index, point, ray.origin);
-            let weight = select(1.0, balance(previous_pdf, light_pdf), bounce > 0u);
+            var weight = select(1.0, balance(previous_pdf, light_pdf), bounce > 0u);
+            if (bounce > 0u && portal_has(index)) {
+                let portal_pdf_value = area_share_of(index) * portal_pdf(index, point, ray.origin);
+                weight = power_three(previous_pdf, light_pdf, portal_pdf_value);
+            }
             let term = throughput * camera.area_radiance[index].rgb * LIGHT_EXPOSURE * weight;
             radiance = radiance + term;
             if (indirect_path) { indirect_sum = indirect_sum + term; } else { direct_sum = direct_sum + term; }
@@ -2167,6 +2340,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let emitter_seed = hash(bounce_seed ^ 0x9e3779b9u);
         let emitter_pick = sample_pair(0u, sample, emitter_seed);
         let emitter_corners = sample_pair(1u, sample, emitter_seed);
+        // The portal's point on the opening is drawn only when the frame carries an aperture, so a
+        // scene with no portal takes the same draws and the same arithmetic it always did (Y24).
+        var portal_uv = vec2<f32>(0.0);
+        if (camera.portal_mask.x != 0u) {
+            portal_uv = sample_pair(0u, sample, hash(bounce_seed ^ 0xc2b2ae35u));
+        }
         let direct = throughput * direct_light(
             material,
             frame,
@@ -2175,6 +2354,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             u,
             area_pick,
             area_point_uv,
+            portal_uv,
             emitter_pick,
             emitter_corners,
             inside,
