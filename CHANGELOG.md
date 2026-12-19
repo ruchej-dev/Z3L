@@ -22,8 +22,6 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
-- The render place's Frame card and the command line now carry a Light cache (off by default) with a 4-to-32 cell resolution: a world-space grid of diffuse surface points filled before the image samples cleans 32-sample bounce light in matte rooms while board grain, edges and glossy paths stay sharp, and a cache-off render is unchanged (Y25, ADR 0346).
-
 - A rectangular light behind a wall opening is sampled through the aperture itself, so a window behind its frame renders at 32 samples as clean and as bright as the same light standing in the opening (Y24, ADR 0345).
 
 - The Frame card now carries Bounces (1 to 2048 paths deep, 24 by default) and Sample clamp (0 off, a linear-radiance ceiling on one sample), with `--bounces`, `--clamp` and the matching render-batch sweep keys, so a maker can trade indirect depth and fireflies for clean fast plates (ADR 0344).

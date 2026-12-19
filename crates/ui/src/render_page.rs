@@ -140,11 +140,6 @@ pub const MAX_ABERRATION_PERCENT: f32 = 100.0;
 /// The longest render time budget the Frame card offers, in seconds (Y21); zero is no limit.
 pub const MAX_TIME_BUDGET_SECONDS: u32 = 3600;
 
-/// The fewest, most and default cells per side of the diffuse irradiance cache (Y25).
-pub const MIN_CACHE_RESOLUTION: u32 = 4;
-pub const MAX_CACHE_RESOLUTION: u32 = 32;
-pub const DEFAULT_CACHE_RESOLUTION: u32 = 16;
-
 /// The longest side a window-following draft takes, so a very large display still renders in seconds
 /// and the picture is shown one pixel per pixel rather than stretched (`fitted` never enlarges it).
 const AUTO_DRAFT_LONG_SIDE: u32 = 2560;
@@ -195,10 +190,6 @@ pub struct Bounds {
     pub max_bounces: u32,
     /// The largest sample clamp, in linear radiance; zero is off.
     pub max_clamp: f32,
-    /// The fewest cells per side of the diffuse irradiance cache (Y25).
-    pub min_cache_resolution: u32,
-    /// The most cells per side of the diffuse irradiance cache (Y25).
-    pub max_cache_resolution: u32,
 }
 
 impl Bounds {
@@ -348,10 +339,6 @@ pub struct Settings {
     pub bounces: u32,
     /// Ceiling on one sample's linear radiance; zero is off.
     pub sample_clamp: f32,
-    /// Whether diffuse indirect light uses the world-space irradiance cache (Y25).
-    pub irradiance_cache: bool,
-    /// The irradiance cache resolution in cells along the scene's longest side (Y25).
-    pub cache_resolution: u32,
     /// Whether the draft's size follows the picture's room on the display instead of standing at a
     /// fixed number. A draft that matches the window is shown one pixel per pixel and can never be a
     /// small picture stretched across a large screen; editing a size or choosing Print turns it off.
@@ -395,8 +382,6 @@ impl Settings {
             budget_seconds: 0,
             bounces: 24,
             sample_clamp: 0.0,
-            irradiance_cache: false,
-            cache_resolution: DEFAULT_CACHE_RESOLUTION,
             auto_size: true,
             look_curve: LookCurve::Filmic,
             temperature: NEUTRAL_TEMPERATURE,
@@ -471,7 +456,6 @@ impl Settings {
         self.budget_seconds = self.budget_seconds.min(MAX_TIME_BUDGET_SECONDS);
         self.bounces = self.bounces.clamp(bounds.min_bounces, bounds.max_bounces);
         self.sample_clamp = finite_or(self.sample_clamp, 0.0).clamp(0.0, bounds.max_clamp);
-        self.cache_resolution = self.cache_resolution.clamp(bounds.min_cache_resolution, bounds.max_cache_resolution);
     }
 
     /// Why this render cannot start, if it cannot.
@@ -1364,14 +1348,10 @@ fn rail_content(ui: &mut Ui, rail: &mut Rail<'_>) {
     ui.add_space(theme::STEP * 2.0);
     ui.separator();
     let remaining = ui.available_height().max(0.0);
-    // The rail's content takes the rail's own measured width, never the ScrollArea's inner width:
-    // a vertical bar adds its width to the inner measure, and a card that follows that measure
-    // would grow past the window at the narrowest stage (X164).
-    let content_width = ui.available_width().max(0.0);
     egui::ScrollArea::vertical().id_salt("render.rail").max_height(remaining).auto_shrink([false, false]).show(
         ui,
         |ui| {
-            ui.set_width(content_width);
+            ui.set_width(ui.available_width().max(0.0));
             ui.spacing_mut().item_spacing.y = theme::STEP * 2.0;
             card(ui, Message::RenderCardFrame.text(lang), |ui| {
                 frame_card(ui, rail.settings, rail.bounds, rail.stage, rail.camera_size, rail.action, lang)
@@ -1504,39 +1484,7 @@ fn frame_card(
                 .on_hover_text(Message::RenderClampHint.text(lang));
         });
         ui.end_row();
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut settings.irradiance_cache, Message::RenderIrradianceCache.text(lang))
-                .on_hover_text(Message::RenderIrradianceCacheHint.text(lang));
-        });
-        ui.end_row();
-        ui.label(Message::RenderCacheResolution.text(lang))
-            .on_hover_text(Message::RenderCacheResolutionHint.text(lang));
-        ui.horizontal(|ui| {
-            let enabled = settings.irradiance_cache;
-            let outcome = ui
-                .add_enabled_ui(enabled, |ui| {
-                    Scrub::new(&mut settings.cache_resolution)
-                        .decimals(0)
-                        .speed(1.0)
-                        .range(bounds.min_cache_resolution..=bounds.max_cache_resolution)
-                        .policy(CommitPolicy::Live)
-                        .show(ui)
-                })
-                .inner;
-            if !enabled {
-                outcome.response.on_disabled_hover_text(Message::RenderCacheResolutionOff.text(lang));
-            }
-        });
-        ui.end_row();
     });
-    if !settings.irradiance_cache {
-        ui.add(
-            egui::Label::new(
-                RichText::new(Message::RenderCacheResolutionOff.text(lang)).small().color(theme::text_dim(ui)),
-            )
-            .wrap_mode(egui::TextWrapMode::Wrap),
-        );
-    }
     // A size a person typed is theirs: the draft stops following the window.
     if (settings.width, settings.height) != typed_before {
         settings.auto_size = false;
@@ -1883,8 +1831,6 @@ mod tests {
             min_bounces: 1,
             max_bounces: 2048,
             max_clamp: 1_000_000.0,
-            min_cache_resolution: MIN_CACHE_RESOLUTION,
-            max_cache_resolution: MAX_CACHE_RESOLUTION,
         }
     }
 
@@ -2600,6 +2546,7 @@ mod tests {
         assert_eq!(page.settings.denoise_strength, 100.0, "a disabled field takes no number");
         let (_, output) = page.frame(Vec::new());
         assert!(text_center(&output, reason).is_some(), "the disabled field says why it cannot be set");
+
         // Both end points of the field's range are clamped in Settings::clamp too.
         let mut settings = Settings::draft();
         settings.denoise_strength = 150.0;
@@ -2663,85 +2610,6 @@ mod tests {
         settings.bounces = 5000;
         settings.clamp(bounds());
         assert_eq!(settings.bounces, 2048, "and to its ceiling");
-    }
-
-    #[test]
-    fn the_cache_switch_and_resolution_rows_are_in_the_frame_card_and_clamp_their_range() {
-        let mut page = PageRun::new(Stage::Idle, false);
-        page.screen = egui::vec2(1400.0, 1400.0);
-        assert!(!page.settings.irradiance_cache, "the cache opens off");
-        assert_eq!(page.settings.cache_resolution, DEFAULT_CACHE_RESOLUTION);
-        let label = Message::RenderIrradianceCache.text(text::Lang::En);
-        let resolution = Message::RenderCacheResolution.text(text::Lang::En);
-        let reason = Message::RenderCacheResolutionOff.text(text::Lang::En);
-        let (_, output) = page.frame(Vec::new());
-        let switch_at = text_center_where(&output, |text| text == label).expect("the cache switch is drawn");
-        let resolution_at = text_center_where(&output, |text| text == resolution).expect("the cells row is drawn");
-        let field = text_center_near(&output, "16", resolution_at.y).expect("the cells field starts at 16");
-        let press = |pos, pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        let enter = || egui::Event::Key {
-            key: egui::Key::Enter,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        };
-        let type_into = |page: &mut PageRun, field: egui::Pos2, text: &str| {
-            let _ = page.frame(vec![egui::Event::PointerMoved(field)]);
-            let _ = page.frame(vec![press(field, true)]);
-            let _ = page.frame(vec![press(field, false)]);
-            let _ = page.frame(vec![egui::Event::Text(text.to_owned())]);
-            let _ = page.frame(vec![enter()]);
-        };
-        // While the switch is off the cells field takes no typed number.
-        type_into(&mut page, field, "24");
-        assert_eq!(
-            page.settings.cache_resolution, DEFAULT_CACHE_RESOLUTION,
-            "a disabled resolution field takes no number"
-        );
-        // Pressing the switch turns the cache on and the field takes its 4..=32 cells.
-        let _ = page.frame(vec![egui::Event::PointerMoved(switch_at)]);
-        let _ = page.frame(vec![press(switch_at, true)]);
-        let _ = page.frame(vec![press(switch_at, false)]);
-        assert!(page.settings.irradiance_cache, "the switch turns the cache on");
-        let (_, output) = page.frame(Vec::new());
-        let resolution_at = text_center_where(&output, |text| text == resolution).expect("the cells label stays");
-        let field = text_center_near(&output, "16", resolution_at.y).expect("the cells field");
-        type_into(&mut page, field, "24");
-        assert_eq!(page.settings.cache_resolution, 24, "the typed resolution is kept");
-        let (_, output) = page.frame(Vec::new());
-        let field = text_center_near(&output, "24", resolution_at.y).expect("the field shows 24");
-        type_into(&mut page, field, "99");
-        assert_eq!(page.settings.cache_resolution, MAX_CACHE_RESOLUTION, "a past-range resolution clamps");
-        // Turning the switch off keeps the rows in place, takes no number and says why on hover.
-        let (_, output) = page.frame(Vec::new());
-        let switch_at = text_center_where(&output, |text| text == label).expect("the switch stays");
-        let _ = page.frame(vec![egui::Event::PointerMoved(switch_at)]);
-        let _ = page.frame(vec![press(switch_at, true)]);
-        let _ = page.frame(vec![press(switch_at, false)]);
-        assert!(!page.settings.irradiance_cache, "a second press turns the cache off");
-        let (_, output) = page.frame(Vec::new());
-        let resolution_at = text_center_where(&output, |text| text == resolution).expect("the cells label stays off");
-        let field = text_center_near(&output, "32", resolution_at.y).expect("the field keeps its value");
-        type_into(&mut page, field, "12");
-        assert_eq!(page.settings.cache_resolution, MAX_CACHE_RESOLUTION, "a disabled field takes no number");
-        let (_, output) = page.frame(Vec::new());
-        assert!(text_center(&output, reason).is_some(), "the disabled field says why it cannot be set");
-        let mut settings = Settings::draft();
-        settings.cache_resolution = 0;
-        settings.clamp(bounds());
-        assert_eq!(settings.cache_resolution, MIN_CACHE_RESOLUTION);
-        settings.cache_resolution = u32::MAX;
-        settings.clamp(bounds());
-        assert_eq!(settings.cache_resolution, MAX_CACHE_RESOLUTION);
-        settings.irradiance_cache = true;
-        settings.apply(Preset::Print);
-        assert!(settings.irradiance_cache, "a preset keeps the cache switch");
     }
 
     #[test]

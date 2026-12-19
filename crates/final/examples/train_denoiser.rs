@@ -335,8 +335,6 @@ fn trace(
                 budget: None,
                 bounces: 24,
                 sample_clamp: 1.0e6,
-                irradiance_cache: false,
-                cache_resolution: r#final::DEFAULT_CACHE_RESOLUTION,
             },
         )
         .map_err(|error| error.to_string())
