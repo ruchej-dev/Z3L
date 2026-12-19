@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=N44 state=idle base=d479f61 updated=2026-12-19
+STATE: milestone=M7 phase=T task=N43 state=idle base=605b3fc updated=2026-12-19
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -52,7 +52,7 @@ light and glass and metal caustics at low samples, off by default (Y26, ADR 0348
 
 ## Next
 
-N44 turns the profile member into the furniture profile on the shared sweep
+N43 builds a plinth as K3 builds it: a panel or a profile furniture profile along contact lines
 
 ## Index
 

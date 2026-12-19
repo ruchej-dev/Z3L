@@ -47,34 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **N44** A furniture profile is built on the shared sweep, chooses its section contour and fits its card
-  Why: Owner decision, 2026-12-19: the N42 profile member is the K3 furniture profile
-   (мебельный профиль) and belongs on one shared sweep rather than its own quarter-arc sweep.
-   K3 builds plinths, cornices, edge profiles, fillers, rails and sliding-door/drawer profiles
-   from one section contour chosen from a catalogue profile record and a guide that is straight
-   or bent; in both cases the construction is one sweep of the section along a trajectory. F1
-   delivers that sweep tool, so the profile must compile its section, guide, orientation and
-   end treatments onto it and expose the section choice in the card.
-  Shape: Turn ProfileMember into the furniture profile entity on the shared sweep from F1: the
-   section comes from a closed scene contour or a catalogue profile record (kept as a record id
-   and a contour), the section has a placement (mirror X/Y, in-plane turn, offset) and an
-   orientation relative to the guide tangent (perpendicular by default, or one fixed angle,
-   clamped away from 90 degrees), the guide is straight or bent through the same sweep (length
-   X; length X/Y and signed radius, later an arbitrary drawn guide), end trims and width/height
-   cut planes stay document data, and the parameter builder compiles the member into one sweep
-   call with no second geometry implementation. The profile card shows K3's three tabs as
-   fitting groups — Parameters (section chooser with contour preview and size, guide form),
-   Generatrix and end treatment (placement, tangent angle, trims and cuts), Finishes — and
-   carries the class purpose (plinth, cornice, edge profile, filler, rail, sliding-door
-   profile) through the class row rather than a separate type per variant. Update the
-   order-package linear row and the smoothed/curved display to read the sweep-derived body.
-  Done: Straight and bent furniture profiles compile to the same sweep and keep their section
-   chooser, placement, tangent angle, trims and cuts; a section from a catalogue record or a
-   scene contour is one undo entry and a missing record is a named refusal; the card fits the
-   longest Russian labels and shows the section preview; tests cover straight/bent on the
-   shared sweep, tangent-angle sweep (perpendicular and oblique), end cuts and trims, scene and
-   order-package round trips, and cargo xtask ci is green.
-  `files: crates/model/src/profile_member.rs,crates/model/src/object.rs,crates/param/src/profile_member.rs,crates/engine/src/profile_cmds.rs,crates/ui/src/object_card.rs,crates/ui/src/inventory.rs,crates/ui/src/toolbars/spec.rs,docs/domain/classes.md`
 - `[ ]` **N43** A plinth is built as K3 builds it: panel or profile type, along contact lines, free or bent
   Why: Observation: K3 wiki «Построение цоколя» and «Параметры профильных длинномеров»: a
    plinth is a linear member whose type is panel (heights 100, 120 or 150 mm) or profile (a
@@ -370,6 +342,35 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/final/src/device_tests.rs,crates/final/src/denoise.rs,crates/final/src/lib.rs`
 
 ## Done
+
+- `[x]` **N44** A furniture profile is built on the shared sweep, chooses its section contour and fits its card
+  Why: Owner decision, 2026-12-19: the N42 profile member is the K3 furniture profile
+   (мебельный профиль) and belongs on one shared sweep rather than its own quarter-arc sweep.
+   K3 builds plinths, cornices, edge profiles, fillers, rails and sliding-door/drawer profiles
+   from one section contour chosen from a catalogue profile record and a guide that is straight
+   or bent; in both cases the construction is one sweep of the section along a trajectory. F1
+   delivers that sweep tool, so the profile must compile its section, guide, orientation and
+   end treatments onto it and expose the section choice in the card.
+  Shape: Turn ProfileMember into the furniture profile entity on the shared sweep from F1: the
+   section comes from a closed scene contour or a catalogue profile record (kept as a record id
+   and a contour), the section has a placement (mirror X/Y, in-plane turn, offset) and an
+   orientation relative to the guide tangent (perpendicular by default, or one fixed angle,
+   clamped away from 90 degrees), the guide is straight or bent through the same sweep (length
+   X; length X/Y and signed radius, later an arbitrary drawn guide), end trims and width/height
+   cut planes stay document data, and the parameter builder compiles the member into one sweep
+   call with no second geometry implementation. The profile card shows K3's three tabs as
+   fitting groups — Parameters (section chooser with contour preview and size, guide form),
+   Generatrix and end treatment (placement, tangent angle, trims and cuts), Finishes — and
+   carries the class purpose (plinth, cornice, edge profile, filler, rail, sliding-door
+   profile) through the class row rather than a separate type per variant. Update the
+   order-package linear row and the smoothed/curved display to read the sweep-derived body.
+  Done: Straight and bent furniture profiles compile to the same sweep and keep their section
+   chooser, placement, tangent angle, trims and cuts; a section from a catalogue record or a
+   scene contour is one undo entry and a missing record is a named refusal; the card fits the
+   longest Russian labels and shows the section preview; tests cover straight/bent on the
+   shared sweep, tangent-angle sweep (perpendicular and oblique), end cuts and trims, scene and
+   order-package round trips, and cargo xtask ci is green.
+  `files: crates/model/src/profile_member.rs,crates/model/src/object.rs,crates/param/src/profile_member.rs,crates/engine/src/profile_cmds.rs,crates/ui/src/object_card.rs,crates/ui/src/inventory.rs,crates/ui/src/toolbars/spec.rs,docs/domain/classes.md` — `605b3fc`
 
 - `[x]` **F1** A section is swept along a 3D path with per-station scale and twist, as a parametric body
   Why: Observation: the Create group lists `model.create.sweep` as a planned cell
