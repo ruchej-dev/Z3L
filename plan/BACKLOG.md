@@ -49,6 +49,60 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Now
 
 ## Bugs
+- `[ ]` **X165** A viewport picture and the final render of the same scene agree on exposure and light
+  Why: Observation: owner report, 2026-12-19 on kitchen-photo: `render_preview`
+   (`work/after-preview.png`) and `z3l viewport` wash every surface to flat white or line art
+   while `z3l render` (`work/after-64.png`) shows marble, oak, walnut and tile correctly from
+   the same saved scene, reproduced after the material revisions 7221-7222. Expectation: the
+   viewport raster drawing and the final tracer agree on material albedo, lighting and exposure
+   within a measured tolerance, and a picture saved from the viewport is not overexposed.
+   Suspected cause: not measured yet — the viewport path may apply its own lighting/exposure or
+   drop the material response; measure both paths before editing.
+  Shape: Reproduce on the kitchen scene and a small fixture with the same camera: compare lit
+   values, exposure and tone constants, and how `scene_build` maps paint, authored lights and
+   the environment into the viewport frame against `final`'s lighting `Uniform`, then fix the
+   path that disagrees without changing the correct one. Put the comparison in a headless probe
+   or test that draws one scene through both paths and fails on the old behaviour.
+  Done: A headless test or probe compares the viewport preview path and the final render path
+   on one fixture and asserts exposure and lighting parity within a stated tolerance; the
+   kitchen preview picture is no longer washed out while the final render is unchanged; cargo
+   xtask ci is green.
+  `files: app/src/scene_build.rs,app/src/preview.rs,app/src/cli/viewport.rs,crates/render/src,crates/final/src/gpu/mod.rs`
+- `[ ]` **X166** An edge band draws with its own catalogue record's render appearance, not the panel body's
+  Why: Observation: measured in `app/src/scene_build.rs::collect_panel_in` during the
+   2026-12-19 kitchen session: each band drawable takes `band_color =
+   paint.map_or(EDGE_BAND_COLOR, |paint| paint.color)` and the panel body's surface, decor,
+   normal, mask and emboss, so the banding item's own `ItemId` and any render appearance it
+   names are ignored; `crates/catalog/src/view.rs` already answers `Catalogue::material(id)`
+   for a banding record (O16), and the band would draw in the body colour on Pale Oak facades.
+   Expectation: every band strip draws with the render appearance of the catalogue record it
+   names, with `EDGE_BAND_COLOR` only when the record names none or is missing.
+  Shape: Resolve each band record's `ItemId` through the catalogue and the workshop render
+   library in `scene_build`, and give every band drawable its own colour, surface, decor
+   mapping, normal, mask and emboss; keep the panel body and the band's own geometry unchanged,
+   and keep a readable fallback for a missing record or library number.
+  Done: A test builds a panel with two bands naming two catalogue records with different render
+   colours and asserts the frame holds two band drawables carrying those colours and materials;
+   a band record with no render material keeps the fallback; the panel body material is
+   unchanged; cargo xtask ci is green.
+  `files: app/src/scene_build.rs,crates/catalog/src/view.rs,crates/engine/src/resolve.rs,crates/model/src/panel/banding.rs`
+- `[ ]` **X167** The roughness-noise scale refusal names the unit the request speaks, not millimetres
+  Why: Observation: creating render materials during the 2026-12-19 kitchen session passed
+   roughness-noise `scale` as a `Length` in micrometres (400 means 0.4 mm) and received
+   "`roughness noise scale` is 0.4, which is not inside 1..=10000", because
+   `RoughnessNoise::new` converts the value and bounds to millimetres in
+   `crates/materials/src/roughness.rs` while the request carries micrometres; the valid range
+   is 1 000..=10 000 000 µm. Expectation: a refused Length field names the value and range in
+   the unit its request accepts, or makes the unit explicit, so 400 µm is not read as 400 mm.
+   Material colours are linear RGB and that fact belongs in the surface documentation too.
+  Shape: Add a unit-aware refusal for Length-valued material fields (a `MaterialError` variant
+   or a sentence carrying the unit) and use it for the roughness-noise scale and the other
+   Length channels; state the unit and linear RGB in the material operation schema and CLI/MCP
+   help text, and leave existing float-channel sentences unchanged.
+  Done: Tests assert that a roughness-noise scale of 400 µm refuses with 400 µm and the 1
+   000..=10 000 000 µm range named (or the same values in a clearly named unit); the material
+   operation documentation states linear RGB and the length unit; cargo xtask ci is green.
+  `files: crates/materials/src/roughness.rs,crates/materials/src/material.rs,crates/materials/src/edit.rs`
 
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
@@ -158,6 +212,181 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    raw error at 32 samples against a high-sample reference; switch off stays byte-identical; a
    hostile light count is refused by name; cargo xtask ci is green.
   `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/gpu/mod.rs`
+- `[ ]` **O46** A catalogue record names its render material in the window and headless authoring, so an edge band wears the facade finish
+  Why: Observation: the 2026-12-19 kitchen catalogue (`~/.config/z3l/nomenclature/packages/k3`)
+   holds 2799 edge-banding items, none matching EGGER H1424 or H1713 and existing scenes use
+   legacy 1 mm ids; a record already carries `render_material` in its envelope
+   (`crates/catalog/src/wire.rs`, O16), the catalogue window authors records (O23, O28, O43)
+   but its card has no render-appearance row, and there is no headless authoring operation to
+   create or edit a record with a render material, so the 0.5 mm body and 2.0 mm facade bands
+   linked to the Pale Oak record could not be created without hand-editing package files.
+   Expectation: a workshop can author an edge-banding record with thickness, width and render
+   appearance through the window and a headless command, and can list or read records
+   headlessly.
+  Shape: Add the render appearance row (base and optional finish chosen from the workshop
+   render library, unset and lost-id shown as today) to the catalogue record card for every
+   kind that can wear one; add one validated authoring operation in the catalogue write layer
+   used by the card and by a headless `z3l catalogue`/command surface to create, edit, list and
+   read records including thickness, width and `render_material`, reusing `FolderWriter`'s lock
+   and whole-directory validation and never writing package files from UI code directly.
+  Done: A test authors 0.5 mm and 2.0 mm edge-banding records linked to a render material,
+   reloads the package and asserts `Catalogue::banding` and `Catalogue::material` return the
+   new fields and the JSON carries `render_material`; the card edits and clears the appearance;
+   a write naming a missing library number or an invalid width is a named refusal; headless
+   list/read works; cargo xtask ci is green.
+  `files: crates/ui/src/catalogue.rs,crates/catalog/src/write.rs,crates/catalog/src/wire.rs,app/src/cli.rs`
+- `[ ]` **Y30** A procedural texture operation generates tileable decor pictures for the workshop material library
+  Why: Observation: the 2026-12-19 kitchen session needed light veined marble, 600 mm porcelain
+   tile with grout and natural fruit skins for the workshop render library; the material
+   library has base, decor import, emboss and roughness-noise channels, but no generator, so
+   the pictures were made outside Z3L with Python, numpy and PIL and only then imported.
+   Expectation: a material operation can generate a tileable decor picture from a named family
+   and parameters, write it into the library through the existing safe texture path, and attach
+   it as a material's decor, so a workshop look is reproducible from the program and a test.
+  Shape: Add a procedural texture generator module in `crates/materials` exposed through one
+   material operation shared by the material window, `z3l materials` and the existing MCP
+   materials tool: named families at least marble, ceramic tile with grout and a simple organic
+   fruit skin, with parameters for picture size, physical tile size in millimetres, pattern
+   counts, grout width, seed and palette; write a tileable PNG into the library's `textures/`
+   through the existing import validation and backup path, optionally creating or attaching it
+   as a Surface decor with its tile width, height and direction; refuse hostile sizes or
+   parameters by name, and generate in Rust with no third-party assets.
+  Done: Tests generate each family into a scratch library, assert the PNG has the requested
+   size, tiles across its edges without a seam and is not flat or degenerate, attach it to a
+   material and preview it; the CLI and the shared operation return the same report; a
+   parameter outside its range is a named refusal; no third-party asset is added; cargo xtask
+   ci is green.
+  `files: crates/materials/src,app/src/cli/material.rs,crates/ui/src/material_window.rs,crates/mcp/src/server.rs`
+- `[ ]` **N41** One command replaces a matched panel set's edge banding with one catalogue band
+  Why: Observation: the owner request from the 2026-12-19 kitchen scene — banding in the facade
+   colour, 0.5 mm on the body and 2.0 mm on the facades — could not be done without calling
+   `panel.edge_banding.set` per panel edge; the command takes one panel and one edge while the
+   shared selector of U173 can match a panel set by class, material, size, subtree or name, and
+   the imported scene kept legacy 1 mm band ids. Expectation: a matched panel set takes one
+   banding record on its edges in one command, one revision and one undo entry, with the band's
+   thickness and width resolved from the catalogue record it names.
+  Shape: Add `panel.edge_banding.set_many` built on the shared `NodeSelector`: replace the edge
+   banding of every matched panel with one banding spec (material id, included-in-size flag and
+   fallback width, with the edge rule deciding all rectangle edges, a named edge or existing
+   bands) and the same for ring/corner bands where the panel has them; validate every panel
+   before writing so one that would lose its core refuses the whole command with the panel and
+   edge named; keep the single-panel command unchanged; list the command in the command guide
+   and the inventory where bulk commands live.
+  Done: A test selects body panels and facade panels by the shared selector, applies 0.5 mm and
+   2.0 mm band records in two commands and asserts one revision and one undo entry each, the
+   two catalogue thicknesses resolved on every matched panel, and an unmatched selector
+   refused; a band that empties one panel core refuses and writes nothing; undo restores every
+   band; cargo xtask ci is green.
+  `files: crates/engine/src/panel_cmds/banding.rs,crates/engine/src/node_cmds.rs,crates/engine/src/commands.rs,crates/model/src/project/panel_cmds.rs,crates/ui/src/inventory.rs`
+- `[ ]` **D9** A bent panel is a flat panel with a bend applied to its finished body, as K3's bent wall and wall-arc
+  Why: Observation: K3 wiki «Гнутые панели» defines two bent-panel constructions — «Гнутая
+   стенка» (two straight runs joined by an arc of a stated radius, built from start, first
+   direction, second direction with its end point, radius and height) and «Стенка-дуга» (bent
+   over the whole chord from start, height, opposite end and sagitta) — and the panel card
+   edits them; our panel has no bend field, no post/deform stage, `plan/debt.md` records the
+   agreed construction (a flat panel with all its machining, then a bend applied to the
+   finished body) and `plan/questions.md` keeps a Basis `Bent` panel refused until the bend
+   exists. The 2026-12-19 kitchen scene could not add a bent part. Owner decision, 2026-12-19:
+   bent panels are introduced as K3 has them.
+  Shape: Add a bend record to the panel (bend line/axis, kind: wall with two straight runs and
+   an arc radius, or wall-arc with a sagitta; height, direction and signed radius; developed
+   flat length preserved), a post/deform evaluation stage after the flat panel's machining,
+   banding and profiles so holes and bands follow the bend, kernel and mesh support for the
+   deformed body, create and edit commands as one undo entry each, a panel-card bend section
+   with the K3 parameters and a live preview, and a scene-file round trip; record the
+   construction in an ADR before the first edit.
+  Done: Tests build both K3 shapes from their parameters, assert the developed length equals
+   the flat panel's, the deformed bounds and mesh follow the arc, a machined and banded panel
+   keeps its holes and bands on the bent surface, editing radius or sagitta is one undo entry
+   and round-trips through the scene, and an impossible arc is a named refusal; cargo xtask ci
+   is green.
+  `files: crates/model/src/panel/mod.rs,crates/model/src/panel_features.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/kernel/src/lib.rs,crates/engine/src/panel_cmds,crates/ui/src/panel_card.rs,crates/kernel-truck/src`
+- `[ ]` **N42** A profile is a section contour swept along a straight or bent length, with K3's section placement and end cuts
+  Why: Observation: K3 wiki «Профили» defines a profile as a part given by its section contour
+   and length; it can be bent and its ends cut at angles. «Параметры профиля» gives section
+   placement (mirror X/Y, rotation around zero, offset X/Y), trim and end-cut type (none, width
+   cut around local X, height cut around local Y) and finishes; «Параметры гнутого длинномера»
+   gives length X, length Y (or 0 for straight) and a signed bend radius; «Параметры профильных
+   длинномеров» shares that card for plinth, water deflector, cornice and profiles. Our domain
+   has classes 20.02, 20.03, 20.05, 20.06, 20.07 but no profile body: they are panels or
+   instances, the kernel has only linear extrusions and a curved sweep is deferred, and
+   `crates/model/src/profile.rs` is the workshop profile of standards, not a part. Owner
+   decision, 2026-12-19: profiles are introduced as K3 has them.
+  Shape: Add a profile linear-member body to the model: a section contour (from the catalogue
+   profile record or an inline 2D contour, in its own module so it does not collide with
+   `WorkshopProfile`) and a guide that is straight or K3's bent form (length X, length Y,
+   signed bend radius), with section placement (mirror, rotation, offset) and end cuts (trim
+   start/end, width-cut and height-cut angles), resolved by a kernel sweep along the straight
+   or arc guide with the cut end planes; add create/edit commands for bend, section placement
+   and end cuts as one undo entry each, a card with K3's parameter tabs, mesh-cache inputs,
+   query and order-package linear row, and an ADR for the entity before the first edit.
+  Done: Tests sweep a profile section along a straight and a bent guide, assert the bounds and
+   that the signed radius bends the right way, that end cuts trim the end at the stated plane
+   angles and that trim changes length without moving the start frame; a profile round-trips in
+   the scene and order package; a section that cannot sweep is a named refusal; cargo xtask ci
+   is green.
+  `files: crates/model/src,crates/kernel/src/lib.rs,crates/kernel-truck/src,crates/param/src,crates/mesh/src/lib.rs,crates/engine/src,crates/ui/src`
+- `[ ]` **I9** K3 bent panels, profiles and plinths and Basis bent panels import as those entities instead of being refused or baked
+  Why: Observation: `plan/questions.md` keeps a Basis `Bent` panel refused with a sentence
+   until the bend exists and `crates/import/src/basis/scene.rs` refuses a node with `Bent` or
+   `BentContour`; the K3 project import maps boards to panels and has no path for a K3 bent
+   panel, a profile linear member or a profile plinth as K3 stores them. Once D9, N42 and N43
+   land, an imported file keeps those shapes as the entities they are instead of refusing them
+   or baking them to a mesh. Owner decision, 2026-12-19: these entities exist as in K3.
+  Shape: Map a K3 file's bent panel and its profile/plinth linear members onto D9/N42/N43 with
+   the file's numbers (bend form and radius or sagitta, section record, length X and Y, end
+   cuts, plinth type), and map a Basis `Bent`/`BentContour`/`BentDirection` node to a bent
+   panel; update the import report and the open question, and keep a named refusal only for a
+   shape the entities cannot express.
+  Done: Tests import a K3 project with a bent panel and a profile plinth and a Basis scene with
+   a bent panel and assert the nodes are the new entities carrying the file's bend, section and
+   end numbers with no refusal counted; an unrepresentable bend is still refused naming its
+   object; cargo xtask ci is green.
+  `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
+- `[ ]` **N43** A plinth is built as K3 builds it: panel or profile type, along contact lines, free or bent
+  Why: Observation: K3 wiki «Построение цоколя» and «Параметры профильных длинномеров»: a
+   plinth is a linear member whose type is panel (heights 100, 120 or 150 mm) or profile (a
+   plastic plinth type); it is built along the lower edges of facades in the by-objects mode,
+   automatically for every floor-standing product, or free between two points, with a bent mode
+   in free construction that asks for the bend radius, and its card changes with the type and
+   carries the linear-member tabs (parameters, section and end treatment, finishes,
+   accessories). Our class 20.02 knows only a linear panel; there is no plinth construction
+   tool, no profile variant and no bent plinth. Owner decision, 2026-12-19: plinths are
+   introduced as K3 has them.
+  Shape: Add plinth creation commands and a tool that build along selected facade lower edges
+   (the contact line), across all floor-standing products, or between two points in free mode
+   with an optional bent flag and radius; a panel-type plinth is a panel of the K3 heights
+   (100/120/150 mm), a profile-type plinth is a profile linear member (N42) whose catalogue
+   section is the chosen plastic plinth; adjacent runs join into one plinth, each construction
+   is one undo entry, and the card carries the type switch and the K3 linear-member tabs;
+   record the construction in an ADR before the first edit.
+  Done: Tests build a plinth along a cabinet's facade lower edges, one automatically across two
+   floor-standing cabinets, one free straight and one free bent with a radius, and assert the
+   panel or profile entity, length, joined runs, one undo entry per build and that the bent
+   plinth follows its arc; changing the type swaps the entity and card as K3 does; a missing or
+   unfilled contact edge is a named refusal; cargo xtask ci is green.
+  `files: crates/engine/src,crates/model/src,crates/ui/src,crates/param/src`
+- `[ ]` **J35** The skills teach procedural materials, banding authoring, lighting parity and the new body families
+  Why: Observation: the 2026-12-19 kitchen session found the skills cover tuning an existing
+   material, headless recipe runs, photo staging and planar panel features, but not creating
+   materials from procedural or generated textures (nor the linear-RGB and Length units of the
+   materials surface), authoring edge-banding records with render appearances and replacing a
+   panel set's bands, diagnosing viewport-versus-render lighting parity, or adding a new
+   document body family (bent panel, profile, plinth) as K3 has it; `create-command` and
+   `panel-geometry-feature` stop at commands and planar machining. The live-window MCP workflow
+   gap is dropped because the owner disabled MCP in pi.
+  Shape: Update `.pi/skills/material-authoring/SKILL.md` with procedural textures, linear RGB,
+   Length scale units and banding render appearance; update
+   `.pi/skills/visual-render-check/SKILL.md` with the viewport-versus-final parity probe and
+   when to run it; update `.pi/skills/headless-recipe-workflow/SKILL.md` or
+   `scene-clean-materialize/SKILL.md` with material-swap and bulk banding recipes; and add or
+   extend a skill for a new document body family with the model, param, kernel, mesh, engine
+   and UI steps and the K3 prior-art citations; keep every SKILL.md under 200 lines and each
+   reference under 150.
+  Done: `cargo xtask skills` is green and every updated or new skill names the commands, unit
+   conventions, file anchors and diagnosis steps it teaches; no skill depends on a disabled pi
+   MCP configuration; a new interface skill is listed in `AGENTS.md` §1.3 as the gate requires.
+  `files: .pi/skills,crates/mcp/src/skills.rs,AGENTS.md`
 
 ## Done
 
