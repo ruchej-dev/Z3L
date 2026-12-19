@@ -2059,7 +2059,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         camera.frame.y - 1.0,
     ));
     let full_pixel = full_row * u32(camera.frame.x) + full_col;
-    let pixel_seed = hash(full_pixel * 0x9e3779b9u ^ (sample + 1u) * 0x85ebca6bu);
+    // The scramble is per pixel and constant across its samples: changing it with `sample` would
+    // move every point independently and destroy the Sobol net's stratification (`sampler.rs`).
+    let pixel_seed = hash(full_pixel * 0x9e3779b9u);
     let jitter = sample_pair(0u, sample, pixel_seed) - vec2<f32>(0.5);
     // The lens of one sample is the sampler's second pair, which is the eye's own: the pixel's jitter
     // and the point on the lens are the two draws a person notices first, so they keep the

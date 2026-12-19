@@ -333,6 +333,13 @@ pub struct PointLight {
     pub color: [f32; 3],
     /// Radiant power in watts.
     pub power: f32,
+    /// Whether this is the viewport's centre proxy for an area light rather than an authored point
+    /// light.
+    ///
+    /// The viewport has no area shading and shades a window or a strip from the middle of its face;
+    /// the final tracer samples the area itself and skips every proxy, so one lamp is never counted
+    /// twice and a proxy never becomes a hard delta light in a plate.
+    pub proxy: bool,
 }
 
 /// The largest number of rectangular emitters one frame carries.
@@ -422,6 +429,13 @@ pub struct Lighting {
     pub key_direction: DVec3,
     /// Linear RGB intensity of the key light.
     pub key_color: [f32; 3],
+    /// Whether the key light is the built-in default rather than an authored sun.
+    ///
+    /// A final render treats the built-in key as global light: the render place can switch it off
+    /// along with the studio environment while every authored light stays as it is. An authored sun
+    /// sets this to `false`; a scene with no sun keeps the built-in key for the viewport and for a
+    /// render that asks for global light.
+    pub key_is_default: bool,
     /// Fraction of the surface colour visible without direct light.
     pub ambient: f32,
     /// Point lights in tree order, at most [`MAX_POINT_LIGHTS`] of them when built from a scene.
@@ -447,6 +461,7 @@ impl Default for Lighting {
         Self {
             key_direction: DVec3::new(-0.35, 0.55, 0.75).try_normalize().unwrap_or(DVec3::Z),
             key_color: [1.0, 0.97, 0.92],
+            key_is_default: true,
             ambient: 0.32,
             points: Vec::new(),
             areas: Vec::new(),

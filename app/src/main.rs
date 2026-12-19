@@ -2741,7 +2741,7 @@ impl App {
     /// image under it (ADR 0210, ADR 0211).
     fn render_page(&mut self, ui: &mut egui::Ui) {
         let lang = ui::language(ui.ctx());
-        let (scene, camera_free, cameras, camera_selected, camera_size, camera_base) = {
+        let (scene, camera_free, cameras, camera_selected, camera_size, camera_base, lights) = {
             let document = self.tabs.active();
             let project = document.session.project();
             let mut cameras: Vec<ui::render_page::CameraOption> = project
@@ -2766,6 +2766,31 @@ impl App {
                 ui::render_page::CameraChoice::View => None,
             };
             let camera_base = render_camera_base(project, document.camera(), camera_selected);
+            let flags = document.editor.flags();
+            let lights: Vec<ui::render_page::LightOption> = project
+                .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Light))
+                .into_iter()
+                .filter_map(|id| {
+                    let light = project.light(id)?;
+                    let on = !flags.hides(project, id);
+                    let mut blocked = false;
+                    let mut parent = project.parent_of(id);
+                    while let Some(ancestor) = parent {
+                        if flags.is_hidden(ancestor) {
+                            blocked = true;
+                            break;
+                        }
+                        parent = project.parent_of(ancestor);
+                    }
+                    Some(ui::render_page::LightOption {
+                        id,
+                        name: light.name().to_owned(),
+                        kind: light.kind(),
+                        on,
+                        blocked,
+                    })
+                })
+                .collect();
             (
                 document.file_name(lang),
                 document.render_place.is_free_camera(),
@@ -2773,6 +2798,7 @@ impl App {
                 camera_selected,
                 camera_size,
                 camera_base,
+                lights,
             )
         };
         let document = self.tabs.active_mut();
@@ -2788,6 +2814,7 @@ impl App {
             ui::render_page::Page {
                 scene: &scene,
                 cameras: &cameras,
+                lights: &lights,
                 camera_selected,
                 camera_size,
                 camera_free,
@@ -2823,6 +2850,9 @@ impl App {
             }
             Some(ui::render_page::Action::ChooseCamera(choice)) => {
                 self.tabs.active_mut().render_place.set_camera_choice(choice);
+            }
+            Some(ui::render_page::Action::SetLight { id, on }) => {
+                self.tabs.active_mut().set_light_visible(id, on);
             }
             Some(ui::render_page::Action::UseCameraSize(size)) => {
                 self.tabs.active_mut().render_place.use_camera_size(size);

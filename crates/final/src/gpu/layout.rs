@@ -525,14 +525,18 @@ pub(crate) fn uniform(
     let mut point_position = [[0.0f32; 4]; MAX_POINT_LIGHTS];
     let mut point_colour = [[0.0f32; 4]; MAX_POINT_LIGHTS];
     let mut point_count = 0usize;
-    for (index, (position, colour)) in point_position.iter_mut().zip(point_colour.iter_mut()).enumerate() {
-        let Some(light) = lighting.points.get(index) else { break };
+    for light in &lighting.points {
         if !light.position.is_finite() || !light.power.is_finite() || !light.color.iter().all(|c| c.is_finite()) {
             return Err(refuse("a point light's numbers are not finite"));
         }
-        if light.power <= 0.0 {
+        // An area light's centre is the viewport's proxy, never a final light; a dead lamp is no
+        // light at all. Both are skipped before packing, so the alias table reads a compact list
+        // of lit point lights and a proxy can neither double-count a window nor cast a hard shadow.
+        if light.proxy || light.power <= 0.0 {
             continue;
         }
+        let Some(position) = point_position.get_mut(point_count) else { break };
+        let Some(colour) = point_colour.get_mut(point_count) else { break };
         *position = [light.position.x as f32, light.position.y as f32, light.position.z as f32, 0.0];
         *colour = [light.color[0], light.color[1], light.color[2], light.power];
         point_count = point_count.saturating_add(1);
@@ -661,7 +665,7 @@ fn area_lights(lights: &[AreaLight]) -> Result<(Areas, AreaTable), FinalError> {
     let mut powers: Vec<f32> = Vec::new();
     for light in lights.iter().take(MAX_AREAS) {
         let area = light.area_mm2();
-        if area <= 0.0 {
+        if area <= 0.0 || light.power <= 0.0 {
             continue;
         }
         let finite = light.origin.is_finite()
@@ -899,18 +903,59 @@ mod tests {
             position: DVec3::new(500.0, 0.0, 300.0),
             color: [1.0, 0.9, 0.8],
             power: 1000.0,
+            proxy: false,
         });
-        frame.lighting.points.push(PointLight { position: DVec3::new(0.0, 0.0, 0.0), color: [1.0; 3], power: 0.0 });
+        frame.lighting.points.push(PointLight {
+            position: DVec3::new(0.0, 0.0, 0.0),
+            color: [1.0; 3],
+            power: 0.0,
+            proxy: false,
+        });
+        frame.lighting.points.push(PointLight {
+            position: DVec3::new(900.0, 0.0, 0.0),
+            color: [1.0; 3],
+            power: 5000.0,
+            proxy: true,
+        });
+        frame.lighting.points.push(PointLight {
+            position: DVec3::new(750.0, 25.0, 300.0),
+            color: [0.5, 0.6, 0.7],
+            power: 250.0,
+            proxy: false,
+        });
         let camera = Camera::new(DVec3::new(0.0, 0.0, 500.0), 2000.0).expect("a camera");
         let uniform = uniform(camera, &frame.lighting, request(), (3, 5), (0, 100), 7).expect("a uniform");
-        assert_eq!(uniform.counts, [3, 5, 7, 1], "one lit point light: the key light is not in the table");
+        assert_eq!(uniform.counts, [3, 5, 7, 2], "a dead lamp and an area proxy are not point lights");
         assert!((uniform.view[0] - (scene::DEFAULT_FOV_Y * 0.5).tan() as f32).abs() < 1e-6);
         assert!((uniform.view[1] - 2.0).abs() < 1e-6, "200 by 100 is two to one");
         assert_eq!(&uniform.view[2..], &[200.0, 100.0]);
         assert_eq!(uniform.eye[3], 0.0, "a perspective view");
         assert_eq!(uniform.point_position[0], [500.0, 0.0, 300.0, 0.0]);
         assert_eq!(uniform.point_colour[0], [1.0, 0.9, 0.8, 1000.0]);
-        assert_eq!(uniform.point_colour[1], [0.0; 4], "a dead light is not uploaded as a lamp");
+        assert_eq!(
+            uniform.point_colour[1],
+            [0.5, 0.6, 0.7, 250.0],
+            "a lit point after a dead light and a proxy is packed into slot one, with no gap"
+        );
+        assert_eq!(uniform.point_colour[2], [0.0; 4], "the dead lamp and the proxy are not uploaded");
+    }
+
+    #[test]
+    fn a_dead_area_light_is_not_uploaded_and_cannot_block_a_ray() {
+        // A light at zero watts is off: it is not a rectangle a path can hit as a black face and not
+        // a member of the alias table.
+        let mut frame = SceneFrame::default();
+        frame.lighting.areas.push(scene::AreaLight {
+            origin: DVec3::new(0.0, 500.0, 1000.0),
+            half_width: DVec3::new(500.0, 0.0, 0.0),
+            half_height: DVec3::new(0.0, 0.0, 500.0),
+            color: [1.0; 3],
+            power: 0.0,
+        });
+        let camera = Camera::new(DVec3::ZERO, 1000.0).expect("a camera");
+        let uniform = uniform(camera, &frame.lighting, request(), (0, 0), (0, 100), 0).expect("a uniform");
+        assert_eq!(uniform.area_count, [0, 0, 0, 0], "a dead area light is not an emitter to trace");
+        assert_eq!(uniform.counts[3], 0, "and its proxy is not a point light");
     }
 
     #[test]
@@ -1007,7 +1052,7 @@ mod tests {
         let mut camera = Camera::new(DVec3::ZERO, 1000.0).expect("a camera");
         let mut frame = SceneFrame::default();
         let request = request();
-        frame.lighting.points.push(PointLight { position: DVec3::NAN, color: [1.0; 3], power: 10.0 });
+        frame.lighting.points.push(PointLight { position: DVec3::NAN, color: [1.0; 3], power: 10.0, proxy: false });
         assert!(uniform(camera, &frame.lighting, request, (0, 0), (0, 100), 0).is_err(), "a NaN light is refused");
         frame.lighting.points.clear();
         frame.lighting.key_color = [f32::NAN, 1.0, 1.0];

@@ -91,7 +91,7 @@ fn two_boards() -> (SceneFrame, Camera) {
         (DVec3::new(350.0, 250.0, 700.0), [0.9, 0.95, 1.0], 1.2e6),
         (DVec3::new(0.0, 400.0, 1200.0), [1.0, 1.0, 1.0], 3.0e6),
     ] {
-        frame.lighting.points.push(PointLight { position, color: colour, power });
+        frame.lighting.points.push(PointLight { position, color: colour, power, proxy: false });
     }
     let camera = Camera::default()
         .looked_from(DVec3::new(0.0, 0.0, 2000.0), DVec3::X, DVec3::Y, DVec3::NEG_Z)
@@ -138,7 +138,7 @@ fn grained_board() -> (SceneFrame, Camera) {
         (DVec3::new(350.0, 250.0, 700.0), [0.9, 0.95, 1.0], 1.0e6),
         (DVec3::new(0.0, 400.0, 1200.0), [1.0, 1.0, 1.0], 2.0e6),
     ] {
-        frame.lighting.points.push(PointLight { position, color: colour, power });
+        frame.lighting.points.push(PointLight { position, color: colour, power, proxy: false });
     }
     let camera = Camera::default()
         .looked_from(DVec3::new(0.0, 0.0, 2000.0), DVec3::X, DVec3::Y, DVec3::NEG_Z)
@@ -173,7 +173,7 @@ fn still_life() -> (SceneFrame, Camera) {
         (DVec3::new(-200.0, -300.0, 700.0), [1.0, 0.9, 0.8], 1.0e6),
         (DVec3::new(250.0, 250.0, 800.0), [0.8, 0.9, 1.0], 0.6e6),
     ] {
-        frame.lighting.points.push(PointLight { position, color: colour, power });
+        frame.lighting.points.push(PointLight { position, color: colour, power, proxy: false });
     }
     let eye = DVec3::new(0.0, -1500.0, 700.0);
     let target = DVec3::new(0.0, 0.0, 200.0);
@@ -281,6 +281,7 @@ fn room_scene() -> (SceneFrame, Camera) {
         position: DVec3::new(0.0, 0.0, 1400.0),
         color: [1.0, 0.96, 0.9],
         power: 0.8e6,
+        proxy: false,
     });
     let eye = DVec3::new(1800.0, -2600.0, 1700.0);
     let target = DVec3::new(0.0, 0.0, 250.0);

@@ -309,10 +309,13 @@ pub struct Settings {
     /// The exposure multiplier applied before the filmic curve: `1.0` is the picture as metered,
     /// `2.0` is one photographic stop more light.
     pub exposure: f32,
+    /// Whether the built-in global light is in the render: the default key of a scene with no
+    /// authored sun and the studio environment. Off at start, so a scene's own lamps are the whole
+    /// lighting; on, the studio fill and the built-in key lift the shadows.
+    pub global_light: bool,
     /// The studio behind the scene, in percent of a white room: what a ray sees where the frame has
     /// no geometry. Zero is no studio and the black background a render had before it could have one;
-    /// a draft opens on a soft studio, because a cabinet photographed in a workshop has light behind
-    /// it even when the document carries no room (U161).
+    /// ignored while `global_light` is off.
     pub studio: f32,
     /// Whether the noise is filtered out of the finished image. Off, the samples are shown as they
     /// are: a draft at a few thousand samples is a grain a person may prefer to a filter's softness.
@@ -361,6 +364,7 @@ impl Settings {
             height,
             samples,
             exposure: 1.0,
+            global_light: false,
             studio: SOFT_STUDIO_PERCENT,
             denoise: true,
             denoise_strength: 100.0,
@@ -568,6 +572,24 @@ pub struct CameraOption {
     pub name: String,
 }
 
+/// One light node of the scene, as the Render place lists it.
+///
+/// The switch is the session's visibility flag, never a document edit: hiding a light has always
+/// meant it contributes nothing, and the render place only brings that switch beside the picture.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LightOption {
+    /// The light node's id.
+    pub id: model::Id,
+    /// The node's user-visible name.
+    pub name: String,
+    /// Sun, point or rectangular emitter, only for the tooltip.
+    pub kind: model::LightKind,
+    /// Whether the light contributes to the frame now.
+    pub on: bool,
+    /// Whether an ancestor hides it, so its own switch cannot turn it on.
+    pub blocked: bool,
+}
+
 /// How the finished picture is shown: its zoom and its pan inside the picture's room.
 ///
 /// This is view state of the place, never document data and never render settings. Fit is
@@ -665,6 +687,8 @@ pub struct Page<'a> {
     pub scene: &'a str,
     /// Every camera this scene offers the selector: its authored cameras and the viewport view.
     pub cameras: &'a [CameraOption],
+    /// Every light node of the scene, in tree order.
+    pub lights: &'a [LightOption],
     /// The camera the render is currently from.
     pub camera_selected: CameraChoice,
     /// The chosen authored camera's own pixel frame, when the choice is a scene camera.
@@ -743,6 +767,13 @@ pub enum Action {
     Camera(CameraMove),
     /// Choose which scene camera the render is from.
     ChooseCamera(CameraChoice),
+    /// Switch one scene light on or off in the session's visibility flags.
+    SetLight {
+        /// The light node to switch.
+        id: model::Id,
+        /// Whether it should contribute to the frame.
+        on: bool,
+    },
     /// Reset the picture's width and height to the chosen camera's own frame.
     UseCameraSize(model::CameraSize),
     /// Switch what a picture gesture does: inspect the picture, or move the camera.
@@ -765,6 +796,7 @@ pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
     let Page {
         scene,
         cameras,
+        lights,
         camera_selected,
         camera_size,
         camera_free,
@@ -819,6 +851,7 @@ pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
                 let mut rail = Rail {
                     scene,
                     cameras,
+                    lights,
                     camera_selected,
                     camera_size,
                     camera_free,
@@ -1198,6 +1231,7 @@ fn clock(elapsed: Duration) -> String {
 struct Rail<'a> {
     scene: &'a str,
     cameras: &'a [CameraOption],
+    lights: &'a [LightOption],
     camera_selected: CameraChoice,
     camera_size: Option<model::CameraSize>,
     camera_free: bool,
@@ -1311,6 +1345,9 @@ fn rail_content(ui: &mut Ui, rail: &mut Rail<'_>) {
             card(ui, Message::RenderSave.text(lang), |ui| save_card(ui, rail.has_image, rail.saved, rail.action, lang));
             card(ui, Message::MaterialsTitle.text(lang), |ui| materials_card(ui, rail.action, lang));
             card(ui, Message::RenderCardLight.text(lang), |ui| light_card(ui, rail.settings, lang));
+            card(ui, Message::RenderSceneLights.text(lang), |ui| {
+                scene_lights_card(ui, rail.settings, rail.lights, rail.action, lang)
+            });
             card(ui, Message::RenderCardLook.text(lang), |ui| look_card(ui, rail.settings, lang));
         },
     );
@@ -1417,31 +1454,41 @@ fn frame_card(
 
 /// The lights and the film: the atmosphere, the studio percentage, the exposure and the denoiser.
 fn light_card(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
-    ui.label(RichText::new(Message::RenderAtmosphere.text(lang)).color(theme::text_dim(ui)));
-    ui.horizontal_wrapped(|ui| {
-        for (label, percent) in [
-            (Message::RenderAtmosphereNone, NO_STUDIO_PERCENT),
-            (Message::RenderAtmosphereSoft, SOFT_STUDIO_PERCENT),
-            (Message::RenderAtmosphereDaylight, DAYLIGHT_STUDIO_PERCENT),
-        ] {
-            let selected = (settings.studio - percent).abs() < 0.5;
-            let button = egui::Button::new(label.text(lang)).selected(selected).min_size(egui::vec2(0.0, 24.0));
-            if ui.add(button).clicked() {
-                settings.studio = percent;
+    ui.add_enabled_ui(settings.global_light, |ui| {
+        ui.label(RichText::new(Message::RenderAtmosphere.text(lang)).color(theme::text_dim(ui)));
+        ui.horizontal_wrapped(|ui| {
+            for (label, percent) in [
+                (Message::RenderAtmosphereNone, NO_STUDIO_PERCENT),
+                (Message::RenderAtmosphereSoft, SOFT_STUDIO_PERCENT),
+                (Message::RenderAtmosphereDaylight, DAYLIGHT_STUDIO_PERCENT),
+            ] {
+                let selected = (settings.studio - percent).abs() < 0.5;
+                let button = egui::Button::new(label.text(lang)).selected(selected).min_size(egui::vec2(0.0, 24.0));
+                if ui.add(button).clicked() {
+                    settings.studio = percent;
+                }
             }
-        }
+        });
     });
     ui.add_space(theme::STEP);
     egui::Grid::new("render.light").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(ui, |ui| {
         ui.label(Message::RenderStudio.text(lang));
         ui.horizontal(|ui| {
-            Scrub::new(&mut settings.studio)
-                .decimals(0)
-                .speed(1.0)
-                .range(0.0..=MAX_STUDIO_PERCENT)
-                .unit("%")
-                .policy(CommitPolicy::Live)
-                .show(ui);
+            let response = ui
+                .add_enabled_ui(settings.global_light, |ui| {
+                    Scrub::new(&mut settings.studio)
+                        .decimals(0)
+                        .speed(1.0)
+                        .range(0.0..=MAX_STUDIO_PERCENT)
+                        .unit("%")
+                        .policy(CommitPolicy::Live)
+                        .show(ui)
+                        .response
+                })
+                .inner;
+            if !settings.global_light {
+                response.on_disabled_hover_text(Message::RenderGlobalLightOff.text(lang));
+            }
         });
         ui.end_row();
         ui.label(Message::RenderExposure.text(lang));
@@ -1508,7 +1555,62 @@ fn light_card(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
 ///
 /// All defaults are neutral and reproduce today's picture; every number is a shared `Scrub` with its
 /// unit outside the box, and the curve is the page's own selector. The card lives in the rail beside
-/// Light because both edit the finished picture without a document edit.
+/// The global light switch and the scene's own lamps, each with its switch.
+///
+/// The built-in global light is off at start: a scene's own lights are the whole lighting until the
+/// person asks for the studio fill or the built-in key. Every light row is the session's visibility
+/// flag, so a switch here and the eye in the tree are the same fact.
+fn scene_lights_card(
+    ui: &mut Ui,
+    settings: &mut Settings,
+    lights: &[LightOption],
+    action: &mut Option<Action>,
+    lang: text::Lang,
+) {
+    ui.checkbox(&mut settings.global_light, Message::RenderGlobalLight.text(lang))
+        .on_hover_text(Message::RenderGlobalLightHint.text(lang));
+    if !settings.global_light {
+        ui.add(
+            egui::Label::new(
+                RichText::new(Message::RenderGlobalLightOff.text(lang)).small().color(theme::text_dim(ui)),
+            )
+            .wrap_mode(egui::TextWrapMode::Wrap),
+        );
+    }
+    ui.add_space(theme::STEP);
+    if lights.is_empty() {
+        ui.label(RichText::new(Message::RenderSceneLightsEmpty.text(lang)).small().color(theme::text_dim(ui)));
+    } else {
+        for light in lights {
+            ui.horizontal(|ui| {
+                let mut on = light.on;
+                let text = short_label(&light.name, 30);
+                let response = ui
+                    .add_enabled(!light.blocked, egui::Checkbox::new(&mut on, text))
+                    .on_hover_text(format!("{} · {}", light.name, light_kind_label(light.kind, lang)));
+                let response = if light.blocked {
+                    response.on_disabled_hover_text(Message::RenderLightParentHidden.text(lang))
+                } else {
+                    response
+                };
+                if response.changed() {
+                    *action = Some(Action::SetLight { id: light.id, on });
+                }
+            });
+        }
+    }
+}
+
+/// The localized name of a light kind for its row's tooltip.
+fn light_kind_label(kind: model::LightKind, lang: text::Lang) -> String {
+    match kind {
+        model::LightKind::Sun => Message::RenderLightSun.text(lang).to_owned(),
+        model::LightKind::Point => Message::RenderLightPoint.text(lang).to_owned(),
+        model::LightKind::Area => Message::RenderLightArea.text(lang).to_owned(),
+    }
+}
+
+/// The look: the curve, white balance, glare and trims (Y22).
 fn look_card(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
     let width = ui.available_width().max(0.0);
     egui::Grid::new("render.look").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(ui, |ui| {
@@ -1766,6 +1868,7 @@ mod tests {
         view: PictureView,
         draft: bool,
         cameras: Vec<CameraOption>,
+        lights: Vec<LightOption>,
         camera_selected: CameraChoice,
         camera_size: Option<model::CameraSize>,
     }
@@ -1789,6 +1892,7 @@ mod tests {
                 view: PictureView::default(),
                 draft: false,
                 cameras,
+                lights: Vec::new(),
                 camera_selected: CameraChoice::View,
                 camera_size: None,
             }
@@ -1805,6 +1909,7 @@ mod tests {
                     Page {
                         scene: "Cabinet",
                         cameras: &self.cameras,
+                        lights: &self.lights,
                         camera_selected: self.camera_selected,
                         camera_size: self.camera_size,
                         camera_free: false,
@@ -2035,6 +2140,7 @@ mod tests {
                     Page {
                         scene: "Cabinet",
                         cameras: &[],
+                        lights: &[],
                         camera_selected: CameraChoice::View,
                         camera_size: None,
                         camera_free: false,
@@ -2086,6 +2192,7 @@ mod tests {
                         Page {
                             scene: "Cabinet",
                             cameras: &[],
+                            lights: &[],
                             camera_selected: CameraChoice::View,
                             camera_size: None,
                             camera_free: false,
@@ -2185,6 +2292,60 @@ mod tests {
         assert_eq!(page.view, PictureView::default(), "Fit returns to the fitted picture");
         assert_eq!(page.click(Message::RenderPreviewActual.text(text::Lang::En)), None);
         assert!(page.view.zoom > 1.0, "1:1 is a real zoom for a picture smaller than its room too: {}", page.view.zoom);
+    }
+
+    #[test]
+    fn the_scene_lights_card_lists_every_light_and_switches_it_and_global_light_starts_off() {
+        // The render place shows the scene's own lamps with one switch each; the built-in global
+        // light is off at start, and its switch turns the atmosphere and studio rows back on.
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        page.screen = egui::vec2(1400.0, 1500.0);
+        let sun = model::Id::new(6909).expect("a light id");
+        let lamp = model::Id::new(6911).expect("a light id");
+        page.lights = vec![
+            LightOption {
+                id: sun, name: "Солнце".to_owned(), kind: model::LightKind::Sun, on: true, blocked: false
+            },
+            LightOption {
+                id: lamp,
+                name: "Потолочный свет".to_owned(),
+                kind: model::LightKind::Point,
+                on: false,
+                blocked: false,
+            },
+        ];
+        assert!(!page.settings.global_light, "global light starts off");
+        let (_, output) = page.frame(Vec::new());
+        assert!(text_center_where(&output, |text| text == "Солнце").is_some(), "the sun row is drawn");
+        assert!(text_center_where(&output, |text| text == "Потолочный свет").is_some(), "the point light row is drawn");
+        assert!(
+            text_center_where(&output, |text| text == Message::RenderGlobalLightOff.text(text::Lang::En)).is_some(),
+            "the off state is said in words"
+        );
+        assert_eq!(page.click("Солнце"), Some(Action::SetLight { id: sun, on: false }));
+        assert_eq!(page.click("Потолочный свет"), Some(Action::SetLight { id: lamp, on: true }));
+        assert_eq!(page.click(Message::RenderGlobalLight.text(text::Lang::En)), None);
+        assert!(page.settings.global_light, "the global light checkbox bends the setting");
+        let (_, output) = page.frame(Vec::new());
+        assert!(
+            text_center_where(&output, |text| text == Message::RenderGlobalLightOff.text(text::Lang::En)).is_none(),
+            "the off sentence leaves with the switch"
+        );
+        // A light hidden with its parent cannot be switched on from here.
+        page.lights[1].blocked = true;
+        page.lights[1].on = false;
+        assert_eq!(page.click("Потолочный свет"), None, "a blocked light row is disabled");
+    }
+
+    #[test]
+    fn the_scene_lights_card_says_when_the_scene_has_no_lights() {
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        page.screen = egui::vec2(1400.0, 1500.0);
+        let (_, output) = page.frame(Vec::new());
+        assert!(
+            text_center_where(&output, |text| text == Message::RenderSceneLightsEmpty.text(text::Lang::En)).is_some(),
+            "an empty scene says it has no lights"
+        );
     }
 
     #[test]
@@ -2554,6 +2715,7 @@ mod tests {
                             Page {
                                 scene: long_scene,
                                 cameras: &cameras,
+                                lights: &[],
                                 camera_selected: CameraChoice::Camera(camera_id),
                                 camera_size: Some(model::CameraSize::DEFAULT),
                                 camera_free: true,

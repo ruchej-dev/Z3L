@@ -1962,6 +1962,7 @@ mod tests {
                 position: DVec3::new(index as f64, 0.0, 0.0),
                 color: [0.25, 0.5, 0.75],
                 power: 1000.0,
+                proxy: false,
             });
         }
 
