@@ -31,8 +31,8 @@ pub use manifest::{
 };
 pub use table::{
     BANDING_COLUMNS, CLASS_COLUMNS, CONTOUR_COLUMNS, Cell, Column, ColumnType, FACADE_COLUMNS, FITTING_COLUMNS,
-    MACHINING_COLUMNS, MATERIAL_COLUMNS, NODE_COLUMNS, PART_COLUMNS, PRODUCT_COLUMNS, PROPERTY_COLUMNS, SHEET_COLUMNS,
-    TABLES, TableData, TableSpec, Tables, table,
+    MACHINING_COLUMNS, MATERIAL_COLUMNS, NODE_COLUMNS, PART_COLUMNS, PRODUCT_COLUMNS, PROFILE_COLUMNS,
+    PROPERTY_COLUMNS, SHEET_COLUMNS, TABLES, TableData, TableSpec, Tables, table,
 };
 pub use write::{
     ExportOptions, OrderPackage, PriceAging, csv_name, exported_on, now_timestamp, record_json, table_csv,

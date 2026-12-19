@@ -18,9 +18,9 @@ use catalog::Catalogue;
 use geom::Contact;
 use geom::DVec3;
 use model::{
-    ClassCode, Contour, EdgeBevel, EdgeId, EdgeRef, FillMode, FillMount, FillRequest, Id, ItemId, Level, Operation,
-    Panel, PanelNominalSize, PanelOutline, PanelTrims, PanelType, Placement, Project, ProjectError, PropertyValue,
-    SYSTEM_CLASS, Sight,
+    ClassCode, Contour, EdgeBevel, EdgeId, EdgeProfile, EdgeProfileKind, EdgeRef, FillMode, FillMount, FillRequest,
+    FinishSection, Id, ItemId, Level, Operation, Panel, PanelBend, PanelNominalSize, PanelOutline, PanelTrims,
+    PanelType, Placement, ProfileTarget, Project, ProjectError, PropertyValue, SYSTEM_CLASS, Sight, ThicknessShift,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -62,7 +62,11 @@ pub struct PanelCreate {
     pub nominal_size: PanelNominalSize,
     /// Panel-body material from the session catalogue.
     pub material: ItemId,
-    /// Placement relative to the parent container.
+    /// The standard type of the board; a shelf when absent, which is the flat stance (U139).
+    #[serde(default)]
+    pub kind: PanelType,
+    /// Placement of the node relative to the parent container; the type's stance is composed after
+    /// it when the panel's local frame becomes the product frame (U139).
     pub placement: Placement,
     /// The furniture class the new part plays, when the tool that created it has one.
     ///
@@ -328,6 +332,217 @@ fn bevel_clear_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> R
     Ok(CommandOutcome::changed())
 }
 
+/// Stable id of the bend command.
+pub const BEND_SET_ID: &str = "panel.bend.set";
+
+/// User-facing label of the bend command.
+pub const BEND_SET_LABEL: Message = Message::CmdSetPanelBend;
+
+/// Parameters for `panel.bend.set`.
+///
+/// The record names one bend applied to the finished flat body along the developed length
+/// (ADR 0346): K3's bent wall (two straight runs joined by an arc) or wall-arc (one arc over the
+/// whole length). Setting a bend on a flat panel creates it and a later call replaces it in the
+/// same one revision and one undo entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PanelBendSet {
+    /// Id of the panel to bend.
+    pub panel: Id,
+    /// The bend record to store.
+    pub bend: PanelBend,
+}
+
+impl PanelBendSet {
+    fn parse(params: &Value) -> Result<Self, CommandError> {
+        serde_json::from_value(params.clone())
+            .map_err(|error| CommandError::InvalidParams { command: BEND_SET_ID, message: error.to_string() })
+    }
+}
+
+/// The `panel.bend.set` command.
+pub(crate) const BEND_SET: CommandSpec =
+    CommandSpec::new::<PanelBendSet>(BEND_SET_ID, BEND_SET_LABEL, bend_set_enabled, bend_set_run);
+
+fn bend_set_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = PanelBendSet::parse(params) else {
+        return false;
+    };
+    session.project().validate_panel_bend(params.panel, Some(params.bend)).is_ok()
+}
+
+fn bend_set_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
+    let params = PanelBendSet::parse(params)?;
+    project.set_panel_bend(params.panel, Some(params.bend))?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the bend clear command.
+pub const BEND_CLEAR_ID: &str = "panel.bend.clear";
+
+/// User-facing label of the bend clear command.
+pub const BEND_CLEAR_LABEL: Message = Message::CmdClearPanelBend;
+
+/// Parameters for `panel.bend.clear`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PanelBendClear {
+    /// Id of the panel that becomes flat again.
+    pub panel: Id,
+}
+
+impl PanelBendClear {
+    fn parse(params: &Value) -> Result<Self, CommandError> {
+        serde_json::from_value(params.clone())
+            .map_err(|error| CommandError::InvalidParams { command: BEND_CLEAR_ID, message: error.to_string() })
+    }
+}
+
+/// The `panel.bend.clear` command.
+pub(crate) const BEND_CLEAR: CommandSpec =
+    CommandSpec::new::<PanelBendClear>(BEND_CLEAR_ID, BEND_CLEAR_LABEL, bend_clear_enabled, bend_clear_run);
+
+fn bend_clear_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = PanelBendClear::parse(params) else {
+        return false;
+    };
+    session.project().panel(params.panel).is_some_and(|panel| panel.bend().is_some())
+}
+
+fn bend_clear_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
+    let params = PanelBendClear::parse(params)?;
+    project.set_panel_bend(params.panel, None)?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the end-profile command.
+pub const EDGE_PROFILE_SET_ID: &str = "panel.edge_profile.set";
+
+/// User-facing label of the end-profile command.
+pub const EDGE_PROFILE_SET_LABEL: Message = Message::CmdSetEdgeProfile;
+
+/// Parameters for `panel.edge_profile.set`.
+///
+/// The target is an outline edge, the whole main contour or a cutout contour; the profile is the
+/// section cut across the panel thickness, with K3's full roundover section fields: the top and
+/// bottom radii, thickness shift, signed offset and length, and optional finish section.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PanelEdgeProfileSet {
+    /// Id of the panel whose end is profiled.
+    pub panel: Id,
+    /// The outline edge, whole contour or cutout the profile belongs to.
+    pub target: ProfileTarget,
+    /// The profile kind and its radii.
+    pub profile: EdgeProfileKind,
+    /// The thickness shift coefficient, zero at face `A`.
+    #[serde(default)]
+    pub shift: ThicknessShift,
+    /// The signed start offset along the edge.
+    #[serde(default)]
+    pub offset: Length,
+    /// The signed treatment length; zero reaches the edge end.
+    #[serde(default)]
+    pub length: Length,
+    /// The finish section the treatment is included in.
+    #[serde(default)]
+    pub finish: Option<FinishSection>,
+}
+
+impl PanelEdgeProfileSet {
+    fn parse(params: &Value) -> Result<Self, CommandError> {
+        serde_json::from_value(params.clone())
+            .map_err(|error| CommandError::InvalidParams { command: EDGE_PROFILE_SET_ID, message: error.to_string() })
+    }
+
+    fn profile(&self) -> Result<EdgeProfile, CommandError> {
+        let mut profile = EdgeProfile::new(self.target, self.profile).map_err(|error| CommandError::InvalidParams {
+            command: EDGE_PROFILE_SET_ID,
+            message: error.to_string(),
+        })?;
+        profile = profile.with_shift(self.shift);
+        profile = profile.with_span(self.offset, self.length).map_err(|error| CommandError::InvalidParams {
+            command: EDGE_PROFILE_SET_ID,
+            message: error.to_string(),
+        })?;
+        if let Some(finish) = self.finish {
+            profile = profile.with_finish(finish);
+        }
+        Ok(profile)
+    }
+}
+
+/// The `panel.edge_profile.set` command.
+pub(crate) const EDGE_PROFILE_SET: CommandSpec = CommandSpec::new::<PanelEdgeProfileSet>(
+    EDGE_PROFILE_SET_ID,
+    EDGE_PROFILE_SET_LABEL,
+    profile_set_enabled,
+    profile_set_run,
+);
+
+fn profile_set_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = PanelEdgeProfileSet::parse(params) else {
+        return false;
+    };
+    let Ok(profile) = params.profile() else {
+        return false;
+    };
+    class_allows_contour(session.project(), params.panel, EDGE_PROFILE_SET_ID).is_ok()
+        && session.project().validate_panel_profile(params.panel, profile).is_ok()
+}
+
+fn profile_set_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
+    let params = PanelEdgeProfileSet::parse(params)?;
+    let profile = params.profile()?;
+    class_allows_contour(project, params.panel, EDGE_PROFILE_SET_ID)?;
+    project.set_panel_profile(params.panel, profile)?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the end-profile clear command.
+pub const EDGE_PROFILE_CLEAR_ID: &str = "panel.edge_profile.clear";
+
+/// User-facing label of the end-profile clear command.
+pub const EDGE_PROFILE_CLEAR_LABEL: Message = Message::CmdClearEdgeProfile;
+
+/// Parameters for `panel.edge_profile.clear`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PanelEdgeProfileClear {
+    /// Id of the panel whose end profile is removed.
+    pub panel: Id,
+    /// The target to clear.
+    pub target: ProfileTarget,
+}
+
+impl PanelEdgeProfileClear {
+    fn parse(params: &Value) -> Result<Self, CommandError> {
+        serde_json::from_value(params.clone())
+            .map_err(|error| CommandError::InvalidParams { command: EDGE_PROFILE_CLEAR_ID, message: error.to_string() })
+    }
+}
+
+/// The `panel.edge_profile.clear` command.
+pub(crate) const EDGE_PROFILE_CLEAR: CommandSpec = CommandSpec::new::<PanelEdgeProfileClear>(
+    EDGE_PROFILE_CLEAR_ID,
+    EDGE_PROFILE_CLEAR_LABEL,
+    profile_clear_enabled,
+    profile_clear_run,
+);
+
+fn profile_clear_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = PanelEdgeProfileClear::parse(params) else {
+        return false;
+    };
+    session.project().panel(params.panel).is_some_and(|panel| panel.profile_on(params.target).is_some())
+}
+
+fn profile_clear_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
+    let params = PanelEdgeProfileClear::parse(params)?;
+    project.clear_panel_profile(params.panel, params.target)?;
+    Ok(CommandOutcome::changed())
+}
+
 /// Stable id of the end-trim command.
 pub const TRIM_SET_ID: &str = "panel.trim.set";
 
@@ -548,13 +763,14 @@ impl PanelCreateStandard {
         })?;
         let nominal_size = PanelNominalSize::new(self.length, self.width)
             .map_err(|error| CommandError::InvalidParams { command: CREATE_STANDARD_ID, message: error.to_string() })?;
-        let placement = Placement::new(DVec3::from_array(self.at), self.kind.rotation())
+        let placement = Placement::new(DVec3::from_array(self.at), geom::DQuat::IDENTITY)
             .map_err(|error| CommandError::InvalidParams { command: CREATE_STANDARD_ID, message: error.to_string() })?;
         Ok(PanelCreate {
             parent: self.parent,
             name: self.name,
             nominal_size,
             material: self.material,
+            kind: self.kind,
             placement,
             class: Some(class),
             outline: None,
@@ -620,7 +836,7 @@ pub(super) fn create_panel(
                     message: "the outline and the nominal size do not describe the same panel".to_owned(),
                 });
             }
-            project.add_panel_contour_with_bevels(
+            project.add_panel_contour_with_bevels_of_kind(
                 params.parent,
                 params.name,
                 &anchored,
@@ -628,9 +844,10 @@ pub(super) fn create_panel(
                 Some(params.material),
                 thickness,
                 params.placement,
+                params.kind,
             )?
         }
-        Some(outline) => project.add_panel_with_outline(
+        Some(outline) => project.add_panel_with_outline_of_kind(
             params.parent,
             params.name,
             params.nominal_size,
@@ -639,21 +856,23 @@ pub(super) fn create_panel(
             Some(params.material),
             thickness,
             params.placement,
+            params.kind,
         )?,
         None => {
             if params.bevels.is_empty() {
-                project.add_panel(
+                project.add_panel_of_kind(
                     params.parent,
                     params.name,
                     params.nominal_size,
                     Some(params.material),
                     thickness,
                     params.placement,
+                    params.kind,
                 )?
             } else {
                 // A bevel list with no outline still names rectangle edges, so the plain rectangle is
                 // created through the same path rather than dropping the records.
-                project.add_panel_with_outline(
+                project.add_panel_with_outline_of_kind(
                     params.parent,
                     params.name,
                     params.nominal_size,
@@ -662,6 +881,7 @@ pub(super) fn create_panel(
                     Some(params.material),
                     thickness,
                     params.placement,
+                    params.kind,
                 )?
             }
         }
@@ -728,11 +948,12 @@ fn build_set_enabled(session: &Session, params: &Value) -> bool {
 fn build_set_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = PanelBuildSet::parse(params)?;
     let before = project.revision();
-    let (placement, nominal_size, outline, bevels, trims) = build_plan(project, params, deps.contact)?;
+    let plan = build_plan(project, params, deps.contact)?;
     // The part keeps its id, its name, its material and its class: the plan moves it into the section
     // it fills and cuts it the way the other build reads that section (U123).
-    project.set_node_placement(params.panel, placement)?;
-    project.set_panel_shape(params.panel, nominal_size, outline, &bevels, trims)?;
+    project.set_panel_kind(params.panel, plan.kind)?;
+    project.set_node_placement(params.panel, plan.placement)?;
+    project.set_panel_shape(params.panel, plan.nominal_size, plan.outline, &plan.bevels, plan.trims)?;
     project.settle_revision(before);
     Ok(CommandOutcome::changed())
 }
@@ -742,11 +963,17 @@ fn build_set_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -> Resu
 /// The void is measured on a copy of the document with the part taken out of it: a board fills the
 /// space it stands in, so measuring through it would stop at the board itself. The copy is thrown
 /// away — a command runs on the document the caller owns, and this one reads before it writes.
-fn build_plan(
-    project: &Project,
-    params: PanelBuildSet,
-    contact: &dyn Contact,
-) -> Result<(Placement, PanelNominalSize, PanelOutline, Vec<EdgeBevel>, PanelTrims), CommandError> {
+/// The part a build change writes: the type, the stored placement and the shape in one value.
+struct PanelBuild {
+    kind: PanelType,
+    placement: Placement,
+    nominal_size: PanelNominalSize,
+    outline: PanelOutline,
+    bevels: Vec<EdgeBevel>,
+    trims: PanelTrims,
+}
+
+fn build_plan(project: &Project, params: PanelBuildSet, contact: &dyn Contact) -> Result<PanelBuild, CommandError> {
     let refused = |message: &str| CommandError::InvalidParams { command: BUILD_SET_ID, message: message.to_owned() };
     let panel = project.panel(params.panel).ok_or_else(|| refused("the node is not a panel"))?;
     let class = project
@@ -806,7 +1033,14 @@ fn build_plan(
     // A board that fills the opening keeps the ends it was trimmed with; a front takes the laps the
     // plan measured again.
     let trims = if mount.is_overlay() { plan.trims } else { trims };
-    Ok((plan.placement, plan.nominal_size, plan.outline, plan.bevels, trims))
+    Ok(PanelBuild {
+        kind: plan.kind,
+        placement: plan.placement,
+        nominal_size: plan.nominal_size,
+        outline: plan.outline,
+        bevels: plan.bevels,
+        trims,
+    })
 }
 
 /// Stable id of the panel rename command.
@@ -1171,6 +1405,20 @@ mod tests {
                 .expect("the typed create runs")
                 .created_id()
                 .expect("a panel id");
+            let panel = session.project().panel(created).expect("a panel");
+            assert_eq!(panel.kind(), kind, "{} stores its type as document data", kind.word());
+            let stored = panel.placement();
+            assert_eq!(stored.rotation(), geom::DQuat::IDENTITY, "{} is born at 0/0/0", kind.word());
+            let angles = stored.rotation_euler();
+            assert_eq!(angles.x, Degrees::ZERO, "{}: X is zero", kind.word());
+            assert_eq!(angles.y, Degrees::ZERO, "{}: Y is zero", kind.word());
+            assert_eq!(angles.z, Degrees::ZERO, "{}: Z is zero", kind.word());
+            assert_eq!(
+                stored.translation(),
+                DVec3::new(100.0, 200.0, 300.0),
+                "{}: the node sits at its corner",
+                kind.word()
+            );
             let placement = session.project().world_placement(created).expect("a placement");
             assert!(
                 (placement.translation() - DVec3::new(100.0, 200.0, 300.0)).length() < 1.0e-9,
@@ -1184,6 +1432,36 @@ mod tests {
             assert_eq!(born, kind.class(), "{} is born classified as its type", kind.word());
             let boxed = session.project().world_box(created).expect("a box");
             assert!((boxed.0.z - 300.0).abs() < 1.0e-9, "{} stands on its base corner: {boxed:?}", kind.word());
+        }
+    }
+
+    #[test]
+    fn a_typed_panel_at_the_origin_has_an_identity_placement() {
+        // U139: every type created through the typed command stores the identity placement, so the
+        // inspector reads 0/0/0 and the type's stance is what stands the board in the product.
+        for kind in PanelType::ALL {
+            let (project, product) = testkit::sample_product_project();
+            let mut session = Session::with_directory(project, sample_catalog());
+            assert!(session.open_product(product), "the sample product opens");
+            let request = PanelCreateStandard {
+                parent: product,
+                name: format!("{} panel", kind.word()),
+                material: ItemId::new(1, 1).expect("the sample board"),
+                kind,
+                at: [0.0, 0.0, 0.0],
+                length: Length::from_millimetres(600).expect("a length"),
+                width: Length::from_millimetres(400).expect("a width"),
+            };
+            let created = session
+                .dispatch(CREATE_STANDARD_ID, &params(&request))
+                .expect("the typed create runs")
+                .created_id()
+                .expect("a panel id");
+            let panel = session.project().panel(created).expect("a panel");
+            assert_eq!(panel.placement(), Placement::IDENTITY, "{}: identity placement", kind.word());
+            assert_eq!(panel.kind(), kind, "{}: kind stored", kind.word());
+            let angles = panel.placement().rotation_euler();
+            assert_eq!((angles.x, angles.y, angles.z), (Degrees::ZERO, Degrees::ZERO, Degrees::ZERO));
         }
     }
 
@@ -1261,6 +1539,190 @@ mod tests {
             session.dispatch(BEVEL_SET_ID, &params(&missing)),
             Err(CommandError::Model(ProjectError::PanelNotFound { id: missing.panel }))
         );
+    }
+
+    #[test]
+    fn one_edge_profile_command_is_one_undo_entry_and_refuses_impossible_shapes() {
+        let mut session = session();
+        let registry = CommandRegistry::new();
+        let source = EdgeRef::Rect { edge: RectEdge::Bottom.id() };
+        let target = ProfileTarget::Edge { source };
+        let request = PanelEdgeProfileSet {
+            panel: panel_id(),
+            target,
+            profile: EdgeProfileKind::Roundover {
+                top_radius: Length::from_millimetres(3).expect("radius"),
+                bottom_radius: Length::ZERO,
+            },
+            shift: ThicknessShift::ZERO,
+            offset: Length::ZERO,
+            length: Length::ZERO,
+            finish: None,
+        };
+        let asked = params(&request);
+        let spec = registry.get(EDGE_PROFILE_SET_ID).expect("registered");
+        assert!(spec.enabled(&session, &asked), "the sample panel takes a profile");
+        session.dispatch(EDGE_PROFILE_SET_ID, &asked).expect("set the profile");
+        let panel = session.project().panel(panel_id()).expect("panel");
+        assert_eq!(
+            panel.profile_at(source).map(EdgeProfile::top_radius),
+            Some(Length::from_millimetres(3).expect("3 mm"))
+        );
+        session.undo().expect("undo the profile");
+        assert!(session.project().panel(panel_id()).expect("panel").edge_profiles().is_empty());
+        session.redo().expect("redo the profile");
+        assert_eq!(session.project().panel(panel_id()).expect("panel").edge_profiles().len(), 1);
+
+        let clear = PanelEdgeProfileClear { panel: panel_id(), target };
+        assert!(registry.get(EDGE_PROFILE_CLEAR_ID).expect("registered").enabled(&session, &params(&clear)));
+        session.dispatch(EDGE_PROFILE_CLEAR_ID, &params(&clear)).expect("clear the profile");
+        assert!(session.project().panel(panel_id()).expect("panel").edge_profiles().is_empty());
+        assert_eq!(
+            session.dispatch(EDGE_PROFILE_CLEAR_ID, &params(&clear)),
+            Err(CommandError::Model(ProjectError::ProfileNotFound { panel: panel_id(), on: target }))
+        );
+
+        let too_large = PanelEdgeProfileSet {
+            panel: panel_id(),
+            target,
+            profile: EdgeProfileKind::Roundover {
+                top_radius: Length::from_millimetres(10).expect("10 mm"),
+                bottom_radius: Length::from_millimetres(10).expect("10 mm"),
+            },
+            shift: ThicknessShift::ZERO,
+            offset: Length::ZERO,
+            length: Length::ZERO,
+            finish: None,
+        };
+        assert!(!spec.enabled(&session, &params(&too_large)), "20 mm of radii exceed the 18 mm sample");
+        assert!(matches!(
+            session.dispatch(EDGE_PROFILE_SET_ID, &params(&too_large)),
+            Err(CommandError::Model(ProjectError::ProfileRadiusTooLarge { .. }))
+        ));
+        let adjacent = PanelEdgeProfileSet {
+            panel: panel_id(),
+            target: ProfileTarget::Edge { source: EdgeRef::Rect { edge: RectEdge::Right.id() } },
+            profile: EdgeProfileKind::Roundover {
+                top_radius: Length::from_millimetres(3).expect("radius"),
+                bottom_radius: Length::ZERO,
+            },
+            shift: ThicknessShift::ZERO,
+            offset: Length::ZERO,
+            length: Length::ZERO,
+            finish: None,
+        };
+        session.dispatch(EDGE_PROFILE_SET_ID, &asked).expect("set bottom");
+        assert!(spec.enabled(&session, &params(&adjacent)), "adjacent edges now take profiles together");
+        session.dispatch(EDGE_PROFILE_SET_ID, &params(&adjacent)).expect("the adjacent edge takes the profile");
+        assert_eq!(session.project().panel(panel_id()).expect("panel").edge_profiles().len(), 2);
+    }
+
+    #[test]
+    fn a_profile_trims_the_band_on_its_edge_in_one_undo_entry() {
+        let mut session = session();
+        let top = EdgeRef::Rect { edge: RectEdge::Top.id() };
+        session
+            .dispatch(
+                "panel.edge_banding.set",
+                &params(&crate::panel_cmds::PanelEdgeBandingSet {
+                    panel: panel_id(),
+                    edge: RectEdge::Top.id(),
+                    material: testkit::sample_edge_material_id(),
+                    included_in_size: false,
+                }),
+            )
+            .expect("band the top edge");
+        assert!(session.project().panel(panel_id()).expect("panel").has_band_on(top));
+        let before = session.project().revision();
+        let request = PanelEdgeProfileSet {
+            panel: panel_id(),
+            target: ProfileTarget::Edge { source: top },
+            profile: EdgeProfileKind::Roundover {
+                top_radius: Length::from_millimetres(3).expect("radius"),
+                bottom_radius: Length::ZERO,
+            },
+            shift: ThicknessShift::ZERO,
+            offset: Length::ZERO,
+            length: Length::ZERO,
+            finish: None,
+        };
+        assert!(
+            CommandRegistry::new().get(EDGE_PROFILE_SET_ID).expect("registered").enabled(&session, &params(&request)),
+            "a banded edge takes the profile and trims its band"
+        );
+        session.dispatch(EDGE_PROFILE_SET_ID, &params(&request)).expect("profile the banded edge");
+        assert_eq!(session.project().revision().get(), before.get() + 1, "one command, one revision");
+        let panel = session.project().panel(panel_id()).expect("panel");
+        assert!(panel.profile_at(top).is_some(), "the profile is stored");
+        assert!(!panel.has_band_on(top), "the band on that edge is trimmed away");
+        session.undo().expect("one undo takes back both writes");
+        let panel = session.project().panel(panel_id()).expect("panel");
+        assert!(panel.profile_at(top).is_none(), "no profile after undo");
+        assert!(panel.has_band_on(top), "and the band is back");
+        session.redo().expect("redo repeats the trim");
+        let panel = session.project().panel(panel_id()).expect("panel");
+        assert!(panel.profile_at(top).is_some() && !panel.has_band_on(top));
+    }
+
+    #[test]
+    fn a_whole_contour_profile_on_a_round_ring_panel_is_one_undo_entry() {
+        let mut session = session();
+        let point = |x: i64, y: i64| [Length::from_micrometres(x), Length::from_micrometres(y)];
+        let ring = Contour::new(vec![
+            model::ContourSegment::line(point(0, 0), point(90_000, 0)).expect("line"),
+            model::ContourSegment::arc(
+                point(90_000, 10_000),
+                Length::from_micrometres(10_000),
+                Degrees::from_millidegrees(-90_000),
+                Degrees::from_millidegrees(90_000),
+            )
+            .expect("arc"),
+            model::ContourSegment::line(point(100_000, 10_000), point(100_000, 50_000)).expect("line"),
+            model::ContourSegment::line(point(100_000, 50_000), point(0, 50_000)).expect("line"),
+            model::ContourSegment::line(point(0, 50_000), point(0, 0)).expect("line"),
+        ])
+        .expect("a rounded ring");
+        let anchored = Panel::anchored_contour(&ring).expect("anchored ring");
+        let size = Panel::contour_size(&anchored).expect("ring size");
+        let request = PanelCreate {
+            parent: session.project().root().id(),
+            name: "Rounded top".to_owned(),
+            nominal_size: size,
+            material: testkit::sample_material_id(),
+            kind: PanelType::Shelf,
+            placement: Placement::IDENTITY,
+            class: None,
+            outline: Some(PanelOutline::Contour { contour: anchored }),
+            bevels: Vec::new(),
+            trims: PanelTrims::ZERO,
+        };
+        let panel = session
+            .dispatch(CREATE_ID, &params(&request))
+            .expect("the ring panel is created")
+            .created_id()
+            .expect("an id");
+        assert!(session.project().panel(panel).expect("panel").is_contour());
+        let request = PanelEdgeProfileSet {
+            panel,
+            target: ProfileTarget::WholeContour,
+            profile: EdgeProfileKind::Roundover {
+                top_radius: Length::from_millimetres(3).expect("radius"),
+                bottom_radius: Length::ZERO,
+            },
+            shift: ThicknessShift::ZERO,
+            offset: Length::ZERO,
+            length: Length::ZERO,
+            finish: None,
+        };
+        session.dispatch(EDGE_PROFILE_SET_ID, &params(&request)).expect("the whole contour takes the profile");
+        assert!(session.project().panel(panel).expect("panel").profile_on(ProfileTarget::WholeContour).is_some());
+        session.undo().expect("one undo");
+        assert!(
+            session.project().panel(panel).expect("panel").profile_on(ProfileTarget::WholeContour).is_none(),
+            "undo restores the square ring edge"
+        );
+        session.redo().expect("one redo");
+        assert!(session.project().panel(panel).expect("panel").profile_on(ProfileTarget::WholeContour).is_some());
     }
 
     #[test]

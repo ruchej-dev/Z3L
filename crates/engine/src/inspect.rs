@@ -2,7 +2,8 @@
 //!
 //! A person can draw a carcass; a shelf four millimetres too wide, a rail through a door and a part
 //! longer than the sheet are the mistakes that cost a workshop money, and a model that "looks" at the
-//! scene cannot be trusted to see them (ADR 0191). This module is the rules: eight codes, each
+//! scene cannot be trusted to see them (ADR 0191). This module is the rules: one code per mistake,
+//! each
 //! reading the derivation that already owns its answer — the product's authored envelope, the
 //! contact port's own-surface overlap, the class registry, the panel banding and the catalogue's
 //! stock sheet — so the report and the editor cannot disagree about a number.
@@ -26,8 +27,8 @@ use std::cmp::Ordering;
 use catalog::Catalogue;
 use geom::{Contact, DVec2, DVec3, Region};
 use model::{
-    ClassCode, EdgeRef, Envelope, Id, Nesting, Node, Opening, Operation, PanelNominalSize, PanelOutline, Placement,
-    Project, RectEdge, WorkshopProfile,
+    ClassCode, EdgeRef, Envelope, Id, Leftover, Nesting, Node, NodeQuery, Opening, Operation, PanelNominalSize,
+    PanelOutline, Placement, Project, RectEdge, StructuralKind, WorkshopProfile,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -42,6 +43,12 @@ const TOLERANCE_MM: f64 = 1.0e-3;
 
 /// The cosine above which two unit directions count as the same one.
 const PARALLEL: f64 = 1.0e-6;
+
+/// The distance within which two parallel face planes count as one, in millimetres (U174).
+const COPLANAR_OFFSET_MM: f64 = 0.05;
+
+/// The overlap area above which two coplanar faces are a finding, in square millimetres (U174).
+const COPLANAR_MIN_AREA_MM2: f64 = 1.0;
 
 /// The largest gap at which two fronts still form one row, in millimetres.
 ///
@@ -72,11 +79,23 @@ pub enum Code {
     /// A run of fasteners does not fit the board it crosses: a bore leaves no wall, or the fastener
     /// is longer than the stack it goes through.
     FastenFit,
+    /// A fastener joint names a panel the document no longer has. The joint is kept and says so,
+    /// because a record a person can read is cheaper than a line that vanished with a board.
+    ConnectionLost,
+    /// Two joints are drilled into one panel's end: the fasteners of one land where the other's are.
+    ConnectionStack,
+    /// A joint measures the contact patch and the two panels do not touch, so its run places nothing.
+    ConnectionPatch,
+    /// The scene carries import leftovers: closed paths, micro meshes, flat fragments, degenerate
+    /// extrusions or empty containers.
+    ImportLeftover,
+    /// Two panels have faces lying in one world plane and overlapping by more than the stated area.
+    CoplanarFaces,
 }
 
 impl Code {
     /// Every code, in the report's stable order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 13] = [
         Self::EnvelopeOut,
         Self::BodyOverlap,
         Self::ShelfFit,
@@ -85,6 +104,11 @@ impl Code {
         Self::DoorGap,
         Self::SheetFit,
         Self::FastenFit,
+        Self::ConnectionLost,
+        Self::ConnectionStack,
+        Self::ConnectionPatch,
+        Self::ImportLeftover,
+        Self::CoplanarFaces,
     ];
 
     /// The stable id a client and a fixture name.
@@ -98,6 +122,11 @@ impl Code {
             Self::DoorGap => "door_gap",
             Self::SheetFit => "sheet_fit",
             Self::FastenFit => "fasten_fit",
+            Self::ConnectionLost => "connection_lost",
+            Self::ConnectionStack => "connection_stack",
+            Self::ConnectionPatch => "connection_patch",
+            Self::ImportLeftover => "import_leftover",
+            Self::CoplanarFaces => "coplanar_faces",
         }
     }
 
@@ -112,6 +141,11 @@ impl Code {
             Self::DoorGap => 5,
             Self::SheetFit => 6,
             Self::FastenFit => 7,
+            Self::ConnectionLost => 8,
+            Self::ConnectionStack => 9,
+            Self::ConnectionPatch => 10,
+            Self::ImportLeftover => 11,
+            Self::CoplanarFaces => 12,
         }
     }
 }
@@ -226,6 +260,16 @@ pub fn inspect(
         sheet_fit(project, directory, &parts, profile, &mut findings);
         fasten_fit(project, product, directory, &parts, &mut findings);
     }
+    // A joint is a record of the document and not a part of a piece, so it is checked once for the
+    // whole scene: the panel it names may sit in another product or in none (K13).
+    connection_lost(project, &mut findings);
+    connection_stack(project, &mut findings);
+    connection_patch(project, &mut findings);
+    // Import leftovers and coplanar faces are facts about the whole scene: a wall outside every
+    // product shares a plane with a cabinet back just as readily, so the walk is not bounded by a
+    // product's parts (U174).
+    import_leftover(project, &mut findings);
+    coplanar_faces(project, &mut findings);
     findings.sort_by(|first, second| {
         (first.severity.rank(), first.code.rank(), first.nodes.first().copied()).cmp(&(
             second.severity.rank(),
@@ -601,6 +645,360 @@ fn suggest<T: Serialize>(command: &str, params: &T) -> Vec<SuggestedCommand> {
         Ok(params) => vec![SuggestedCommand { command: command.to_owned(), params }],
         Err(_) => Vec::new(),
     }
+}
+
+/// `connection_lost`: a fastener joint names a panel the document no longer holds.
+///
+/// The record is kept on purpose (`docs/domain/fasteners.md` §5, §4.5): a board a person deleted is
+/// not a reason to lose the joint that was drilled into it, so the finding says which panel is gone
+/// and offers nothing to run — the person either puts the board back or removes the joint.
+fn connection_lost(project: &Project, out: &mut Vec<Finding>) {
+    for connection in project.connections() {
+        let existing: Vec<Id> = connection
+            .joints()
+            .iter()
+            .map(|joint| joint.panel())
+            .filter(|panel| project.panel(*panel).is_some())
+            .collect();
+        for joint in connection.joints() {
+            if project.panel(joint.panel()).is_some() {
+                continue;
+            }
+            let mut nodes = existing.clone();
+            nodes.push(joint.panel());
+            push(
+                out,
+                Code::ConnectionLost,
+                Severity::Error,
+                nodes,
+                Message::FindingConnectionLost,
+                vec![connection.id().get().to_string(), joint.panel().get().to_string()],
+                Vec::new(),
+            );
+        }
+    }
+}
+
+/// `connection_stack`: two joints are drilled into one panel's end.
+///
+/// Two runs on one end is not a refusal — a shelf may be screwed and dowelled at once — but their
+/// fasteners land where the other's are, so the report names both joints and the end they share.
+/// The span is not measured: the two runs share an edge, and the rule re-derives the positions after
+/// an edit, so naming the pair is what a person acts on.
+fn connection_stack(project: &Project, out: &mut Vec<Finding>) {
+    let mut seen: Vec<(Id, model::MachiningAnchor, Id)> = Vec::new();
+    for connection in project.connections() {
+        for joint in connection.hosts() {
+            let key = (joint.panel(), joint.surface(), connection.id());
+            if let Some((_, _, other)) =
+                seen.iter().find(|(panel, surface, id)| *panel == key.0 && *surface == key.1 && *id != key.2)
+            {
+                push(
+                    out,
+                    Code::ConnectionStack,
+                    Severity::Warning,
+                    vec![joint.panel()],
+                    Message::FindingConnectionStack,
+                    vec![connection.id().get().to_string(), other.get().to_string(), node_name(project, joint.panel())],
+                    Vec::new(),
+                );
+                continue;
+            }
+            seen.push(key);
+        }
+    }
+}
+
+/// `connection_patch`: a joint measures the contact patch and shares none with the panel it names.
+///
+/// K3's «Учитывать пятно контакта»: the line's length is the stretch where the two boards really
+/// touch, and a board that touches nothing carries no fastener at all. The joint is kept and says so,
+/// because a person who moved a shelf away needs to see why its fasteners disappeared
+/// (`docs/domain/fasteners.md` §1, K13).
+fn connection_patch(project: &Project, out: &mut Vec<Finding>) {
+    for connection in project.connections() {
+        if !connection.considers_patch() {
+            continue;
+        }
+        for joint in connection.hosts() {
+            if project.panel(joint.panel()).is_none() {
+                continue;
+            }
+            if project.connection_interval(connection, joint).is_some() {
+                continue;
+            }
+            push(
+                out,
+                Code::ConnectionPatch,
+                Severity::Warning,
+                vec![joint.panel()],
+                Message::FindingConnectionPatch,
+                vec![connection.id().get().to_string(), node_name(project, joint.panel())],
+                Vec::new(),
+            );
+        }
+    }
+}
+
+/// `import_leftover`: the scene still carries drawable garbage the importer left behind.
+///
+/// One finding summarizes the whole scene, counted once with the shared leftovers classification of
+/// the read model (U172): each node is counted in the first class [`Project::leftover`] names, so
+/// the numbers add up to the node count and the same thresholds serve the query and the inspector.
+/// The rule edits nothing: the person or a model removes the nodes through the selector of U173.
+fn import_leftover(project: &Project, out: &mut Vec<Finding>) {
+    let mut nodes = Vec::new();
+    let mut counts = [0_u64; 5];
+    for entry in project.node_entries() {
+        let Some(leftover) = project.leftover(entry.id) else {
+            continue;
+        };
+        nodes.push(entry.id);
+        if let Some(slot) = Leftover::ALL.iter().position(|class| *class == leftover)
+            && let Some(count) = counts.get_mut(slot)
+        {
+            *count = count.saturating_add(1);
+        }
+    }
+    let total: u64 = counts.iter().sum();
+    if total == 0 {
+        return;
+    }
+    let count = |class: Leftover| -> String {
+        let slot = Leftover::ALL.iter().position(|entry| *entry == class).unwrap_or(0);
+        counts.get(slot).copied().unwrap_or(0).to_string()
+    };
+    push(
+        out,
+        Code::ImportLeftover,
+        Severity::Warning,
+        nodes,
+        Message::FindingImportLeftover,
+        vec![
+            total.to_string(),
+            count(Leftover::ClosedPath),
+            count(Leftover::SmallMesh),
+            count(Leftover::FlatFragment),
+            count(Leftover::DegenerateExtrusion),
+            count(Leftover::EmptyContainer),
+        ],
+        Vec::new(),
+    );
+}
+
+/// `coplanar_faces`: two panels show their broad faces in one world plane and overlap there.
+///
+/// Both boards occupy the same plane, so the renderer draws two surfaces in one place and the
+/// picture breaks into noise. Only the two broad faces of a rectangular panel take part: a butt
+/// joint's thin end face against a side panel's broad face is an ordinary contact and is not read,
+/// and a contour panel's outline is no rectangle so it is skipped. Two faces count as one plane
+/// when their directions agree within [`PARALLEL`] and their offsets within
+/// [`COPLANAR_OFFSET_MM`]; they are a finding when their rectangles overlap by more than
+/// [`COPLANAR_MIN_AREA_MM2`]. One finding names the pair, the dominant axis, the plane's
+/// coordinate on it and the overlap area, and offers nothing to run: which board stays is the
+/// person's decision.
+fn coplanar_faces(project: &Project, out: &mut Vec<Finding>) {
+    let ids = project.query(&NodeQuery::any().with_kind(StructuralKind::Panel));
+    let mut panels: Vec<(Id, [Face; 2])> = Vec::new();
+    for id in ids {
+        if let Some(faces) = broad_faces(project, id) {
+            panels.push((id, faces));
+        }
+    }
+    for (index, (first, faces_a)) in panels.iter().enumerate() {
+        for (second, faces_b) in panels.iter().skip(index.saturating_add(1)) {
+            let mut best: Option<(f64, Face)> = None;
+            for face_a in faces_a {
+                for face_b in faces_b {
+                    let Some(area) = face_overlap(face_a, face_b) else {
+                        continue;
+                    };
+                    if best.is_none_or(|(largest, _)| area > largest) {
+                        best = Some((area, *face_a));
+                    }
+                }
+            }
+            if let Some((area, face)) = best {
+                let (axis, plane) = plane_word(&face);
+                push(
+                    out,
+                    Code::CoplanarFaces,
+                    Severity::Warning,
+                    vec![*first, *second],
+                    Message::FindingCoplanarFaces,
+                    vec![
+                        node_name(project, *first),
+                        node_name(project, *second),
+                        axis.to_owned(),
+                        mm_text(plane),
+                        mm_text(area),
+                    ],
+                    Vec::new(),
+                );
+            }
+        }
+    }
+}
+
+/// One broad face of a rectangular panel in world space.
+#[derive(Clone, Copy, Debug)]
+struct Face {
+    /// The unit world normal of the face.
+    normal: DVec3,
+    /// The plane's offset along `normal`: every point of the face satisfies `normal · p = offset`.
+    offset: f64,
+    /// The four world corners of the face rectangle.
+    corners: [DVec3; 4],
+}
+
+/// The two broad faces of a rectangular panel, in the document's world frame.
+///
+/// A contour panel has no rectangle to measure, so it answers `None` rather than a nominal box that
+/// could report an overlap its outline does not have.
+fn broad_faces(project: &Project, id: Id) -> Option<[Face; 2]> {
+    let panel = project.panel(id)?;
+    if panel.is_contour() {
+        return None;
+    }
+    let world = project.world_placement(id)?;
+    let size = panel.nominal_size();
+    let length = size.length().millimetres_f64();
+    let width = size.width().millimetres_f64();
+    let thickness = panel.last_known_thickness().millimetres_f64();
+    let normal = world.transform_vector(DVec3::Z);
+    let offset = normal.dot(world.transform_point(DVec3::ZERO));
+    let corners = |z: f64| {
+        [
+            world.transform_point(DVec3::new(0.0, 0.0, z)),
+            world.transform_point(DVec3::new(length, 0.0, z)),
+            world.transform_point(DVec3::new(length, width, z)),
+            world.transform_point(DVec3::new(0.0, width, z)),
+        ]
+    };
+    Some([
+        Face { normal, offset, corners: corners(0.0) },
+        Face { normal, offset: offset + thickness, corners: corners(thickness) },
+    ])
+}
+
+/// The overlap area of two broad faces, when their planes agree and the area exceeds the threshold.
+fn face_overlap(first: &Face, second: &Face) -> Option<f64> {
+    let dot = first.normal.dot(second.normal);
+    if dot.abs() < 1.0 - PARALLEL {
+        return None;
+    }
+    let offset = if dot < 0.0 { -second.offset } else { second.offset };
+    if (first.offset - offset).abs() > COPLANAR_OFFSET_MM {
+        return None;
+    }
+    let normal = first.normal;
+    let helper = if normal.z.abs() < 0.9 { DVec3::Z } else { DVec3::X };
+    let along = normal.cross(helper).normalize_or_zero();
+    if along.length_squared() < 0.5 {
+        return None;
+    }
+    let across = normal.cross(along);
+    let project = |corners: &[DVec3; 4]| -> Vec<(f64, f64)> {
+        corners.iter().map(|corner| (corner.dot(along), corner.dot(across))).collect()
+    };
+    let area = polygon_overlap_area(&project(&first.corners), &project(&second.corners));
+    (area > COPLANAR_MIN_AREA_MM2).then_some(area)
+}
+
+/// The axis a face plane's normal points along most and the plane's coordinate on it.
+fn plane_word(face: &Face) -> (&'static str, f64) {
+    let parts = [face.normal.x.abs(), face.normal.y.abs(), face.normal.z.abs()];
+    let axis = if parts[0] >= parts[1] && parts[0] >= parts[2] {
+        0
+    } else if parts[1] >= parts[2] {
+        1
+    } else {
+        2
+    };
+    let word = ["X", "Y", "Z"].get(axis).copied().unwrap_or("X");
+    let sum: f64 = face.corners.iter().map(|corner| corner[axis]).sum();
+    (word, sum / 4.0)
+}
+
+/// The area two convex polygons share, in the plane's own 2D coordinates.
+fn polygon_overlap_area(first: &[(f64, f64)], second: &[(f64, f64)]) -> f64 {
+    let mut subject = counter_clockwise(first);
+    let clip = counter_clockwise(second);
+    if subject.len() < 3 || clip.len() < 3 {
+        return 0.0;
+    }
+    for index in 0..clip.len() {
+        let Some(&start) = clip.get(index) else {
+            continue;
+        };
+        let Some(&end) = clip.get((index.saturating_add(1)) % clip.len()) else {
+            continue;
+        };
+        subject = clip_by_edge(&subject, start, end);
+        if subject.len() < 3 {
+            return 0.0;
+        }
+    }
+    signed_area(&subject).abs()
+}
+
+/// The polygon with its winding made counter-clockwise, so a left-of-edge clip keeps its inside.
+fn counter_clockwise(points: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut loop_ = points.to_vec();
+    if signed_area(&loop_) < 0.0 {
+        loop_.reverse();
+    }
+    loop_
+}
+
+/// The signed area of a closed polygon in the 2D plane.
+fn signed_area(points: &[(f64, f64)]) -> f64 {
+    let mut sum = 0.0;
+    let count = points.len().max(1);
+    for (index, point) in points.iter().enumerate() {
+        if let Some(next) = points.get(index.saturating_add(1) % count) {
+            sum += point.0 * next.1 - next.0 * point.1;
+        }
+    }
+    sum * 0.5
+}
+
+/// Clips a convex polygon to the left side of the directed edge `start` to `end`.
+fn clip_by_edge(subject: &[(f64, f64)], start: (f64, f64), end: (f64, f64)) -> Vec<(f64, f64)> {
+    let mut out = Vec::with_capacity(subject.len().saturating_add(2));
+    let side = |point: (f64, f64)| -> f64 {
+        (end.0 - start.0) * (point.1 - start.1) - (end.1 - start.1) * (point.0 - start.0)
+    };
+    let count = subject.len().max(1);
+    for (index, &current) in subject.iter().enumerate() {
+        let Some(&previous) = subject.get(index.saturating_add(count).saturating_sub(1) % count) else {
+            continue;
+        };
+        let (current_side, previous_side) = (side(current), side(previous));
+        if current_side >= 0.0 {
+            if previous_side < 0.0
+                && let Some(point) = crossing(previous, current, previous_side, current_side)
+            {
+                out.push(point);
+            }
+            out.push(current);
+        } else if previous_side >= 0.0
+            && let Some(point) = crossing(previous, current, previous_side, current_side)
+        {
+            out.push(point);
+        }
+    }
+    out
+}
+
+/// Where a segment crosses the clipping line, from the signed sides of its two ends.
+fn crossing(previous: (f64, f64), current: (f64, f64), previous_side: f64, current_side: f64) -> Option<(f64, f64)> {
+    let total = previous_side - current_side;
+    if total.abs() < 1.0e-12 {
+        return None;
+    }
+    let t = previous_side / total;
+    Some((previous.0 + (current.0 - previous.0) * t, previous.1 + (current.1 - previous.1) * t))
 }
 
 /// `envelope_out`: a node's authored or measured box leaves the product's reserved space.
@@ -1198,8 +1596,8 @@ mod tests {
     use catalog::Catalogue;
     use geom::DQuat;
     use model::{
-        EdgeBanding, FastenSpan, Fastening, ItemId, MachiningAnchor, MachiningParams, PanelNominalSize, Placement,
-        PropertyValue, SYSTEM_CLASS, WorkshopProfile,
+        Constructive, Container, EdgeBanding, FastenSpan, Fastening, Geometry, ItemId, MachiningAnchor,
+        MachiningParams, Mesh, PanelNominalSize, Path, Placement, PropertyValue, SYSTEM_CLASS, WorkshopProfile,
     };
     use testkit::{
         sample_band_thickness, sample_band_width, sample_catalog, sample_edge_material_id, sample_material_id,
@@ -1253,7 +1651,8 @@ mod tests {
 
     impl Cabinet {
         fn clean() -> Self {
-            let mut project = sample_project();
+            let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+            let mut project = Project::new(root).expect("a project");
             let root = project.root().id();
             let envelope = Envelope::new(mm(600), mm(560), mm(720)).expect("an envelope");
             let product = project
@@ -1473,6 +1872,7 @@ mod tests {
             sets: base.sets().clone(),
             units: base.units().clone(),
             folders: base.folders().clone(),
+            axes: base.axes().clone(),
         };
         let rules: Vec<_> = base.rules().iter().cloned().collect();
         Catalogue::new(items, registries)
@@ -1519,10 +1919,119 @@ mod tests {
         assert!(text.contains("30"), "and the stack it cannot fit: {text}");
     }
 
+    /// A joint between the fixture's shelf and its front panel.
+    fn joint_between(project: &mut Project, shelf: Id, front: Id, edge: u32) -> Id {
+        project
+            .add_connection(model::ConnectionDraft {
+                fastener: ItemId::new(1, 302).expect("the dowel"),
+                joints: vec![
+                    model::Joint::new(
+                        shelf,
+                        MachiningAnchor::edge(EdgeRef::Rect { edge: model::EdgeId::new(edge).expect("an edge") }),
+                    ),
+                    model::Joint::new(front, MachiningAnchor::face(model::FaceSide::B)),
+                ],
+                span: FastenSpan::Whole,
+                rule: None,
+                plug: model::Plug::Auto,
+                patch: false,
+            })
+            .expect("a joint")
+    }
+
+    #[test]
+    fn a_joint_that_names_a_deleted_panel_is_kept_and_reported() {
+        // §5: a dangling joint a person can read is cheaper than a line that vanished with a board.
+        let mut project = sample_project();
+        let shelf = Id::new(2).expect("the fixture's shelf");
+        let front = Id::new(4).expect("the fixture's front");
+        let joint = joint_between(&mut project, shelf, front, 2);
+        project.remove_nodes(&[front]).expect("a deleted board");
+        let session = Session::with_directory(project, sample_catalog());
+
+        let findings = session.inspect();
+        let lost: Vec<&Finding> = findings.iter().filter(|finding| finding.code == Code::ConnectionLost).collect();
+        assert_eq!(lost.len(), 1, "the missing panel is reported: {:?}", findings.len());
+        assert_eq!(lost[0].severity, Severity::Error);
+        let text = lost[0].text(text::Lang::En);
+        assert!(text.contains(&joint.get().to_string()), "the joint names itself: {text}");
+        assert!(text.contains(&front.get().to_string()), "and the panel it cannot find: {text}");
+        assert!(session.project().connection(joint).is_some(), "the record is kept");
+    }
+
+    #[test]
+    fn a_joint_that_measures_a_patch_the_panels_do_not_share_places_nothing_and_says_so() {
+        use geom::{DQuat, DVec3};
+        let mut project = sample_project();
+        let root = project.root().id();
+        let size = model::PanelNominalSize::new(mm(700), mm(500)).expect("a size");
+        let shelf = project.add_panel(root, "Shelf", size, None, mm(18), Placement::IDENTITY).expect("a shelf");
+        let standing = Placement::new(DVec3::new(100.0, 0.0, 0.0), DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2))
+            .expect("a standing board");
+        let side = project.add_panel(root, "Side", size, None, mm(18), standing).expect("a side");
+        let joint = project
+            .add_connection(model::ConnectionDraft {
+                fastener: ItemId::new(1, 302).expect("the dowel"),
+                joints: vec![
+                    model::Joint::new(
+                        shelf,
+                        MachiningAnchor::edge(EdgeRef::Rect { edge: model::EdgeId::new(1).expect("an edge") }),
+                    ),
+                    model::Joint::new(side, MachiningAnchor::face(model::FaceSide::B)),
+                ],
+                span: FastenSpan::Whole,
+                rule: None,
+                plug: model::Plug::Auto,
+                patch: true,
+            })
+            .expect("a joint that measures the patch");
+
+        let touching = Session::with_directory(project.clone(), sample_catalog()).inspect();
+        assert!(
+            !touching.iter().any(|finding| finding.code == Code::ConnectionPatch),
+            "the two boards touch, so the patch is measured"
+        );
+
+        project
+            .set_node_placement(side, Placement::new(DVec3::new(100.0, 60.0, 0.0), DQuat::IDENTITY).expect("moved"))
+            .expect("the side steps away");
+        let findings = Session::with_directory(project, sample_catalog()).inspect();
+        let patch: Vec<&Finding> = findings.iter().filter(|finding| finding.code == Code::ConnectionPatch).collect();
+        assert_eq!(patch.len(), 1, "the empty patch is reported once");
+        assert_eq!(patch[0].severity, Severity::Warning);
+        let text = patch[0].text(text::Lang::En);
+        assert!(
+            text.contains(&joint.get().to_string()) && text.contains("Shelf"),
+            "it names the joint and the board: {text}"
+        );
+    }
+
+    #[test]
+    fn two_joints_on_one_end_are_a_warning() {
+        let mut project = sample_project();
+        let shelf = Id::new(2).expect("the fixture's shelf");
+        let front = Id::new(4).expect("the fixture's front");
+        let first = joint_between(&mut project, shelf, front, 2);
+        let second = joint_between(&mut project, shelf, front, 2);
+        let session = Session::with_directory(project, sample_catalog());
+
+        let findings = session.inspect();
+        let stacks: Vec<&Finding> = findings.iter().filter(|finding| finding.code == Code::ConnectionStack).collect();
+        assert_eq!(stacks.len(), 1, "one pair, one finding");
+        assert_eq!(stacks[0].severity, Severity::Warning);
+        let text = stacks[0].text(text::Lang::En);
+        assert!(text.contains(&first.get().to_string()) && text.contains(&second.get().to_string()), "{text}");
+        assert!(stacks[0].nodes.contains(&shelf), "the end they share is named");
+    }
+
     #[test]
     fn a_clean_cabinet_has_no_finding() {
         let cabinet = Cabinet::clean();
-        assert!(cabinet.findings().is_empty(), "a clean piece reports nothing: {:?}", cabinet.codes());
+        assert!(
+            cabinet.findings().is_empty(),
+            "a clean piece reports nothing: {:?}",
+            cabinet.findings().iter().map(|f| (f.code.id(), f.text(text::Lang::En))).collect::<Vec<_>>()
+        );
         assert_eq!(cabinet.codes(), Vec::<&str>::new());
     }
 
@@ -1725,5 +2234,97 @@ mod tests {
             .map(|finding| finding.code.id())
             .collect();
         assert_eq!(&codes[..errors.len()], errors.as_slice(), "the errors hold the front of the list");
+    }
+
+    /// A project with only the root, so a test's own panels and objects are the only geometry.
+    fn empty_project() -> Project {
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        Project::new(root).expect("a project")
+    }
+
+    #[test]
+    fn two_walls_in_one_plane_are_named_with_the_axis_the_plane_and_the_overlap() {
+        let mut project = empty_project();
+        let root = project.root().id();
+        let wall_size = PanelNominalSize::new(mm(600), mm(400)).expect("a wall size");
+        let first = project.add_panel(root, "Wall A", wall_size, None, mm(18), wall(0.0, 500.0, 0.0)).expect("a wall");
+        let second = project.add_panel(root, "Wall B", wall_size, None, mm(18), wall(0.0, 500.0, 0.0)).expect("a wall");
+        let session = Session::with_directory(project, sample_catalog());
+        let findings = session.inspect();
+        let coplanar: Vec<&Finding> = findings.iter().filter(|finding| finding.code == Code::CoplanarFaces).collect();
+        assert_eq!(
+            coplanar.len(),
+            1,
+            "the pair is one finding, not one per coincident face: {:?}",
+            findings.iter().map(|finding| finding.code.id()).collect::<Vec<_>>()
+        );
+        let finding = coplanar[0];
+        assert_eq!(finding.severity, Severity::Warning);
+        assert_eq!(finding.nodes, vec![first, second], "both ids are named");
+        let text = finding.text(text::Lang::En);
+        assert!(text.contains("Wall A") && text.contains("Wall B"), "{text}");
+        assert!(text.contains("Y = 500"), "the axis and the plane are named: {text}");
+        assert!(text.contains("240000"), "and the overlap area in square millimetres: {text}");
+        assert!(finding.suggested_commands.is_empty(), "which board stays is the person's decision");
+    }
+
+    #[test]
+    fn touching_shelves_in_one_plane_share_no_area_and_report_nothing() {
+        let mut project = empty_project();
+        let root = project.root().id();
+        let shelf_size = PanelNominalSize::new(mm(600), mm(400)).expect("a shelf size");
+        let _left = project.add_panel(root, "Left", shelf_size, None, mm(18), Placement::IDENTITY).expect("a shelf");
+        let beside = Placement::new(DVec3::new(600.0, 0.0, 0.0), DQuat::IDENTITY).expect("beside it");
+        let _right = project.add_panel(root, "Right", shelf_size, None, mm(18), beside).expect("a shelf");
+        let findings = Session::with_directory(project, sample_catalog()).inspect();
+        assert!(
+            findings.is_empty(),
+            "a pair touching along an edge shares no area: {:?}",
+            findings.iter().map(|finding| (finding.code.id(), finding.text(text::Lang::En))).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn leftover_paths_and_micro_meshes_are_one_warning_counting_each_class_once() {
+        let mut project = empty_project();
+        let root = project.root().id();
+        let closed = Path::rectangle([mm(0), mm(0)], [mm(100), mm(50)]).expect("a closed path");
+        let path =
+            project.add_object(root, "Outline", Placement::IDENTITY, Geometry::Path(closed)).expect("a closed path");
+        let triangle =
+            Mesh::new(vec![[mm(0), mm(0), mm(0)], [mm(3), mm(0), mm(0)], [mm(0), mm(2), mm(0)]], vec![vec![0, 1, 2]])
+                .expect("a micro triangle");
+        let micro =
+            project.add_object(root, "Shard", Placement::IDENTITY, Geometry::mesh(triangle)).expect("a micro mesh");
+        let sheet = Mesh::cuboid([mm(0); 3], [mm(10), mm(10), Length::from_micrometres(20)]).expect("a thin sheet");
+        let flat =
+            project.add_object(root, "Sheet", Placement::IDENTITY, Geometry::mesh(sheet)).expect("a flat fragment");
+        let squat =
+            Constructive::extrude(Path::rectangle([mm(0), mm(0)], [mm(100), mm(50)]).expect("a rectangle"), mm(1))
+                .expect("a squat body");
+        let body = project
+            .add_object(root, "Squat", Placement::IDENTITY, Geometry::Constructive(squat))
+            .expect("a degenerate extrusion");
+        let empty = project.add_component(root, "Empty", Placement::IDENTITY).expect("an empty container");
+        let session = Session::with_directory(project, sample_catalog());
+        let findings = session.inspect();
+        let leftovers: Vec<&Finding> = findings.iter().filter(|finding| finding.code == Code::ImportLeftover).collect();
+        assert_eq!(
+            leftovers.len(),
+            1,
+            "the scene's leftovers are one finding, counted once: {:?}",
+            findings.iter().map(|finding| finding.code.id()).collect::<Vec<_>>()
+        );
+        let finding = leftovers[0];
+        assert_eq!(finding.severity, Severity::Warning);
+        assert_eq!(finding.nodes, vec![path, micro, flat, body, empty], "every leftover is named in tree order");
+        let text = finding.text(text::Lang::En);
+        assert!(text.contains("5 import leftovers"), "{text}");
+        assert!(text.contains("closed paths 1"), "{text}");
+        assert!(text.contains("meshes under 5 mm 1"), "{text}");
+        assert!(text.contains("flat fragments 1"), "{text}");
+        assert!(text.contains("degenerate extrusions 1"), "{text}");
+        assert!(text.contains("empty containers 1"), "{text}");
+        assert!(finding.suggested_commands.is_empty(), "removing garbage is the person's decision");
     }
 }

@@ -1,6 +1,6 @@
 //! A numeric field: a number the user scrubs with a horizontal drag or types in.
 //!
-//! The field is one **76 × 22** box with the number right-aligned in tabular figures, plus the unit
+//! The field is one **76 × 24** box with the number right-aligned in tabular figures, plus the unit
 //! as a dim caption *outside* the box. The unit never enters the editable text: a number the user
 //! selects and replaces cannot drag `mm` or `°` along with it, and a pasted number is a number.
 //!
@@ -40,7 +40,7 @@ use crate::theme;
 pub(crate) const FIELD_WIDTH: f32 = 76.0;
 
 /// The height every inspector field draws at.
-pub(crate) const FIELD_HEIGHT: f32 = 22.0;
+pub(crate) const FIELD_HEIGHT: f32 = 24.0;
 
 /// The width a plate in the scene draws its field at.
 ///
@@ -254,6 +254,29 @@ impl<'a, N: Numeric> Scrub<'a, N> {
         // The space is reserved without a widget: an allocation with `Sense::hover` would tell egui
         // this id cannot take the focus, and egui would drop the focus it had just given it.
         let (id, rect) = ui.allocate_space(vec2(width, FIELD_HEIGHT));
+        // A disabled field shows its number and takes no edit: the caller draws it inside
+        // `ui.add_enabled_ui`, so the response stays disabled and its hover can carry the reason.
+        if !ui.is_enabled() {
+            let shown = number_text(value.to_f64(), decimals);
+            let response = ui.interact(rect, id, Sense::hover());
+            let inactive = *ui.style().noninteractive();
+            let weak = ui.visuals().weak_text_color();
+            ui.painter().rect_filled(rect, FIELD_RADIUS, inactive.weak_bg_fill);
+            ui.painter().rect_stroke(rect, FIELD_RADIUS, inactive.bg_stroke, StrokeKind::Inside);
+            ui.painter().text(
+                pos2(rect.right() - 5.0, rect.center().y),
+                Align2::RIGHT_CENTER,
+                &shown,
+                monospace(ui),
+                inactive.fg_stroke.color,
+            );
+            if !unit.is_empty() {
+                ui.add_space(2.0);
+                ui.label(RichText::new(unit).small().color(weak));
+            }
+            response.widget_info(|| egui::WidgetInfo::drag_value(false, value.to_f64()));
+            return FieldOutcome { response, commit: false, submit: false, scope: None, cancelled: None, error: None };
+        }
         ui.memory_mut(|memory| memory.interested_in_focus(id, ui.layer_id()));
         if focus {
             ui.memory_mut(|memory| memory.request_focus(id));
@@ -391,6 +414,7 @@ impl<'a, N: Numeric> Scrub<'a, N> {
                 // Enter is the gesture's commit as well as the text's: the Escape above abandoned
                 // the edit, so a field that took Enter reports its number as final.
                 submit = enter;
+                let finish = enter || lost;
                 let text = typed.borrow().text.clone();
                 match parse(&text).and_then(|parsed| clamped(parsed, &range).ok_or(Message::NumberInvalid)) {
                     Ok(parsed) => {
@@ -398,7 +422,12 @@ impl<'a, N: Numeric> Scrub<'a, N> {
                         state.pending = false;
                         state.error = None;
                         state.value = parsed;
-                        state.text = number_text(parsed, decimals);
+                        // Keep the text the person is still typing: rewriting `1.` to `1` on the
+                        // debounce makes the decimal point vanish and turns the next digit into a
+                        // whole number (U206). Normalise only once the edit ends.
+                        if finish {
+                            state.text = number_text(parsed, decimals);
+                        }
                         commit = parsed != old;
                         if commit {
                             *value = N::from_f64(parsed);
@@ -406,7 +435,7 @@ impl<'a, N: Numeric> Scrub<'a, N> {
                     }
                     Err(message) => {
                         let mut state = typed.borrow_mut();
-                        state.pending = !lost;
+                        state.pending = false;
                         state.error = Some(message);
                         report = Some(message);
                         if lost {
@@ -532,9 +561,9 @@ fn paint_fill(ui: &Ui, rect: egui::Rect, focused: bool) {
 /// Paints the box's outline, red while the typed text was refused.
 fn paint_border(ui: &Ui, rect: egui::Rect, focused: bool, invalid: bool) {
     let stroke = if invalid {
-        Stroke::new(1.0, theme::danger(ui))
+        Stroke::new(2.0, theme::danger(ui))
     } else if focused {
-        ui.visuals().selection.stroke
+        Stroke::new(2.0, ui.visuals().selection.stroke.color)
     } else {
         ui.visuals().widgets.inactive.bg_stroke
     };
@@ -586,27 +615,149 @@ fn number_text(value: f64, decimals: usize) -> String {
     if trimmed == "-0" { "0".to_owned() } else { trimmed.to_owned() }
 }
 
-/// Reads a typed number, taking a comma for the decimal point.
+/// Reads a typed number or a computable expression in it (K10, U138).
+///
+/// The evaluator is a small recursive-descent parser: numbers (with a comma for the decimal point),
+/// `+ - * /`, parentheses and unary minus, with the usual precedence. Division by zero and an
+/// overflow are refusals a person can read, never a NaN or an infinity.
 fn parse_number(text: &str) -> Result<f64, Message> {
-    text.trim().replace(',', ".").parse::<f64>().ok().filter(|value| value.is_finite()).ok_or(Message::NumberInvalid)
+    let source = text.replace(',', ".");
+    let bytes = source.as_bytes();
+    let mut at = 0usize;
+    let value = expression(&source, &mut at, bytes)?;
+    skip_space(bytes, &mut at);
+    if at != bytes.len() {
+        return Err(Message::NumberInvalid);
+    }
+    finite(value)
 }
 
-/// The text a number field keeps: digits, one decimal point and a leading minus.
+fn finite(value: f64) -> Result<f64, Message> {
+    if value.is_finite() { Ok(value) } else { Err(Message::NumberOverflow) }
+}
+
+fn skip_space(bytes: &[u8], at: &mut usize) {
+    while bytes.get(*at).is_some_and(|byte| byte.is_ascii_whitespace()) {
+        *at = at.saturating_add(1);
+    }
+}
+
+fn expression(text: &str, at: &mut usize, bytes: &[u8]) -> Result<f64, Message> {
+    let mut left = term(text, at, bytes)?;
+    loop {
+        skip_space(bytes, at);
+        match bytes.get(*at).copied() {
+            Some(b'+') => {
+                *at += 1;
+                left = finite(left + term(text, at, bytes)?)?;
+            }
+            Some(b'-') => {
+                *at += 1;
+                left = finite(left - term(text, at, bytes)?)?;
+            }
+            _ => return Ok(left),
+        }
+    }
+}
+
+fn term(text: &str, at: &mut usize, bytes: &[u8]) -> Result<f64, Message> {
+    let mut left = factor(text, at, bytes)?;
+    loop {
+        skip_space(bytes, at);
+        match bytes.get(*at).copied() {
+            Some(b'*') => {
+                *at += 1;
+                left = finite(left * factor(text, at, bytes)?)?;
+            }
+            Some(b'/') => {
+                *at += 1;
+                let right = factor(text, at, bytes)?;
+                if right == 0.0 {
+                    return Err(Message::NumberDivideByZero);
+                }
+                left = finite(left / right)?;
+            }
+            _ => return Ok(left),
+        }
+    }
+}
+
+fn factor(text: &str, at: &mut usize, bytes: &[u8]) -> Result<f64, Message> {
+    skip_space(bytes, at);
+    match bytes.get(*at).copied() {
+        Some(b'+') => {
+            *at += 1;
+            factor(text, at, bytes)
+        }
+        Some(b'-') => {
+            *at += 1;
+            Ok(-factor(text, at, bytes)?)
+        }
+        Some(b'(') => {
+            *at += 1;
+            let value = expression(text, at, bytes)?;
+            skip_space(bytes, at);
+            if bytes.get(*at) != Some(&b')') {
+                return Err(Message::NumberInvalid);
+            }
+            *at += 1;
+            Ok(value)
+        }
+        _ => number(text, at, bytes),
+    }
+}
+
+fn number(text: &str, at: &mut usize, bytes: &[u8]) -> Result<f64, Message> {
+    skip_space(bytes, at);
+    let start = *at;
+    let mut digits = false;
+    while bytes.get(*at).is_some_and(u8::is_ascii_digit) {
+        digits = true;
+        *at += 1;
+    }
+    if bytes.get(*at) == Some(&b'.') {
+        *at += 1;
+        while bytes.get(*at).is_some_and(u8::is_ascii_digit) {
+            digits = true;
+            *at += 1;
+        }
+    }
+    if !digits {
+        return Err(Message::NumberInvalid);
+    }
+    if matches!(bytes.get(*at), Some(b'e' | b'E')) {
+        let mark = *at;
+        *at += 1;
+        if matches!(bytes.get(*at), Some(b'+' | b'-')) {
+            *at += 1;
+        }
+        let exponent = *at;
+        while bytes.get(*at).is_some_and(u8::is_ascii_digit) {
+            *at += 1;
+        }
+        if *at == exponent {
+            *at = mark;
+        }
+    }
+    text.get(start..*at)
+        .and_then(|token| token.parse::<f64>().ok())
+        .filter(|value| value.is_finite())
+        .ok_or(Message::NumberOverflow)
+}
+
+/// The text a number field keeps: digits, the calculator operators, parentheses and a decimal point.
 ///
 /// A comma becomes the point, because a keyboard that writes the decimal separator that way should
 /// not need a second thought. Everything else is dropped as it arrives, so the field never holds a
 /// character the parser would reject.
 fn numeric_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut point = false;
-    for (index, character) in text.chars().enumerate() {
+    for character in text.chars() {
         match character {
-            '0'..='9' => out.push(character),
-            '.' | ',' if !point => {
-                out.push('.');
-                point = true;
-            }
-            '-' if index == 0 => out.push('-'),
+            '0'..='9' | '.' | '+' | '-' | '*' | '/' | '(' | ')' | 'e' | 'E' => out.push(character),
+            // The comma is the decimal point on many keyboards, and the Russian layout puts the
+            // decimal point and comma on the `ю` and `б` keys (U206).
+            ',' | 'б' | 'Б' | 'ю' | 'Ю' => out.push('.'),
             _ => {}
         }
     }
@@ -615,7 +766,34 @@ fn numeric_text(text: &str) -> String {
 
 /// Reads millimetres, refusing more precision than a micrometre stores.
 pub(crate) fn parse_millimetres(text: &str) -> Result<f64, Message> {
-    units::Length::parse_millimetres(text).map(units::Length::millimetres_f64).map_err(crate::length_error)
+    let expression = strip_unit(text, &["mm", "мм"]);
+    let value = parse_number(expression)?;
+    check_length(value)
+}
+
+fn strip_unit<'a>(text: &'a str, units: &[&str]) -> &'a str {
+    let trimmed = text.trim();
+    for unit in units {
+        if let Some(start) = trimmed.len().checked_sub(unit.len())
+            && trimmed.is_char_boundary(start)
+            && trimmed[start..].eq_ignore_ascii_case(unit)
+        {
+            return trimmed[..start].trim_end();
+        }
+    }
+    trimmed
+}
+
+fn check_length(value: f64) -> Result<f64, Message> {
+    let micrometres = value * 1_000.0;
+    if !micrometres.is_finite() {
+        return Err(Message::NumberOverflow);
+    }
+    if (micrometres - micrometres.round()).abs() > 1.0e-6 {
+        return Err(Message::LengthErrorTooPrecise);
+    }
+    let text = number_text(value, 3);
+    units::Length::parse_millimetres(&text).map(units::Length::millimetres_f64).map_err(crate::length_error)
 }
 
 /// A number of millimetres as a length, rounded to the micrometre the document stores.
@@ -648,7 +826,17 @@ pub(crate) fn degrees(value: f64) -> Option<units::Degrees> {
 
 /// Reads degrees, refusing more precision than a millidegree stores.
 pub(crate) fn parse_degrees(text: &str) -> Result<f64, Message> {
-    units::Degrees::parse_degrees(text).map(units::Degrees::degrees_f64).map_err(crate::degrees_error)
+    let expression = strip_unit(text, &["°", "deg"]);
+    let value = parse_number(expression)?;
+    let millidegrees = value * 1_000.0;
+    if !millidegrees.is_finite() {
+        return Err(Message::NumberOverflow);
+    }
+    if (millidegrees - millidegrees.round()).abs() > 1.0e-6 {
+        return Err(Message::DegreesErrorTooPrecise);
+    }
+    let text = number_text(value, 3);
+    units::Degrees::parse_degrees(&text).map(units::Degrees::degrees_f64).map_err(crate::degrees_error)
 }
 
 /// Rounds a dragged value the same way the field shows it.
@@ -754,6 +942,30 @@ mod tests {
 
     fn edit_session() -> engine::Session {
         engine::Session::new(testkit::sample_project())
+    }
+
+    #[test]
+    fn a_disabled_field_shows_its_number_and_takes_no_edit() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(pos2(100.0, 100.0), vec2(100.0, 20.0));
+        let mut value = 100u32;
+        let at = pos2(150.0, 110.0);
+        let mut enabled = true;
+        for events in
+            [moved(at), vec![button(at, true)], moved(pos2(190.0, 110.0)), vec![button(pos2(190.0, 110.0), false)]]
+        {
+            let output = ctx.run_ui(input(events), |ui| {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                    ui.add_enabled_ui(false, |ui| {
+                        let outcome = Scrub::new(&mut value).speed(1.0).range(0..=1000).decimals(0).show(ui);
+                        enabled = outcome.response.enabled();
+                    });
+                });
+            });
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(value, 100, "a disabled field takes no drag");
+        assert!(!enabled, "and reports itself disabled so a hover can carry the reason");
     }
 
     #[test]
@@ -1086,7 +1298,7 @@ mod tests {
         });
         output.drop_without_applying_deltas();
         assert_eq!(size, Some(vec2(FIELD_WIDTH, FIELD_HEIGHT)));
-        assert_eq!((FIELD_WIDTH, FIELD_HEIGHT), (76.0, 22.0));
+        assert_eq!((FIELD_WIDTH, FIELD_HEIGHT), (76.0, 24.0));
     }
 
     #[test]
@@ -1121,13 +1333,69 @@ mod tests {
     }
 
     #[test]
-    fn a_number_field_keeps_only_digits_one_point_and_a_leading_minus() {
+    fn an_expression_is_a_number_and_bad_arithmetic_is_refused() {
+        // U138: a maker types the arithmetic in the field and gets the number it names.
+        assert_eq!(parse_number("1000/2-18"), Ok(482.0));
+        assert_eq!(parse_number("(12+8)*2"), Ok(40.0));
+        assert_eq!(parse_number("2*(3+4)-5"), Ok(9.0));
+        assert_eq!(parse_number("-(1.5+2.5)"), Ok(-4.0));
+        assert_eq!(parse_number("1+2*3"), Ok(7.0), "multiplication binds before addition");
+        assert_eq!(parse_number("3/0"), Err(Message::NumberDivideByZero));
+        assert_eq!(parse_number("2+"), Err(Message::NumberInvalid));
+        assert_eq!(parse_number("1e308*10"), Err(Message::NumberOverflow));
+        assert_eq!(parse_millimetres("(12+8)*2"), Ok(40.0));
+        assert_eq!(parse_degrees("(10+5)*2"), Ok(30.0));
+    }
+
+    #[test]
+    fn a_number_field_keeps_only_numbers_and_the_calculator_operators() {
         assert_eq!(numeric_text("12a3"), "123");
         assert_eq!(numeric_text("1,5"), "1.5", "a comma is the decimal point");
-        assert_eq!(numeric_text("1.2.3"), "1.23", "one decimal point");
         assert_eq!(numeric_text("-40"), "-40");
-        assert_eq!(numeric_text("4-0"), "40", "a minus belongs in front of the number only");
+        assert_eq!(numeric_text("4-0"), "4-0", "a minus is an operator now");
+        assert_eq!(numeric_text("(12+8)*2"), "(12+8)*2");
         assert_eq!(numeric_text("mm"), "");
+    }
+
+    #[test]
+    fn a_typed_decimal_survives_the_debounce_and_the_russian_layout_keys() {
+        let rect = Rect::from_min_size(pos2(300.0, 280.0), vec2(100.0, 20.0));
+        let ctx = egui::Context::default();
+        let mut value = 1.0f64;
+        let mut shown = String::new();
+        let centre = rect.center();
+        let frames = [
+            (0.0, moved(centre)),
+            (0.0, vec![button(centre, true)]),
+            (0.0, vec![button(centre, false)]),
+            (0.0, vec![]),
+            (0.0, vec![Event::Text("1".to_owned())]),
+            (0.0, vec![Event::Text(".".to_owned())]),
+            // A pause past the debounce must not normalise `1.` back to `1`.
+            (0.30, vec![]),
+            (0.30, vec![Event::Text("5".to_owned())]),
+            (0.60, vec![]),
+            (0.60, vec![key(Key::Enter)]),
+        ];
+        for (time, events) in frames {
+            let output = ctx.run_ui(input_at(time, events), |ui| {
+                let mut outcome = None;
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                    outcome = Some(Scrub::new(&mut value).range(1.0..=4.0).decimals(2).show(ui));
+                });
+                if let Some(outcome) = outcome {
+                    shown = ui
+                        .data(|data| data.get_temp::<Typed>(outcome.response.id))
+                        .map(|typed| typed.text)
+                        .unwrap_or_default();
+                }
+            });
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(value, 1.5, "the decimal point stays in the field and the next digit joins it");
+        assert_eq!(shown, "1.5");
+        assert_eq!(numeric_text("1ю5"), "1.5", "the Russian layout dot key writes a dot");
+        assert_eq!(numeric_text("1б5"), "1.5", "the Russian layout comma key writes a dot");
     }
 
     #[test]

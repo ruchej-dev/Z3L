@@ -21,6 +21,7 @@ use crate::folder::{Folder, FolderCode, FolderRegistry};
 use crate::item::NomenclatureItem;
 use crate::kind::{Kind, KindCode, KindRegistry, Trait};
 use crate::money::{Currency, Money};
+use crate::part::PartRef;
 use crate::price::Price;
 use crate::property::{Property, PropertyCode, PropertyRegistry, PropertyType, PropertyValue};
 use crate::rule::{
@@ -68,6 +69,12 @@ pub const FIBREBOARD_KIND_CODE: u16 = 13;
 pub const PLYWOOD_KIND_CODE: u16 = 14;
 /// The kind code of a drill: the tool a bore is made with.
 pub const DRILL_KIND_CODE: u16 = 15;
+/// The kind code of a bought system: one record whose articles and prices are a variant matrix.
+pub const SYSTEM_KIND_CODE: u16 = 16;
+/// The axis slug of a system's nominal length.
+pub const NOMINAL_LENGTH_AXIS: &str = "nominal-length";
+/// The axis slug of a system's design or variant.
+pub const VARIANT_AXIS: &str = "variant";
 
 /// The property naming what a record is made of, in the workshop's words: `chipboard`, `abs`.
 pub const MATERIAL_SLUG: &str = "material";
@@ -76,8 +83,11 @@ pub const GROUP_SLUG: &str = "group";
 /// The property naming the price of one purchase unit.
 pub const PRICE_SLUG: &str = "price";
 
-/// The smallest board, band or sheet side a package may declare, in millimetres.
-pub const MIN_SIZE_MM: i64 = 1;
+/// The smallest physical side a package may declare, in micrometres.
+///
+/// Edge banding is bought from 0.4 mm (0.45 mm PVC, 0.5 mm ABS) and the thickness property is shared
+/// by every kind, so the range starts below a millimetre.
+pub const MIN_SIZE_UM: i64 = 400;
 /// The largest thickness or width a package may declare, in millimetres.
 ///
 /// One metre, the document's own ceiling for a board's thickness: the row is shared by every kind
@@ -106,10 +116,14 @@ struct Row {
     prefix: &'static str,
     name: String,
     props: BTreeMap<PropertyCode, PropertyValue>,
+    /// The axes a bought system uses and the values it offers (`§11.1`, O40).
+    axes: BTreeMap<String, Vec<PropertyValue>>,
     /// What the record is, in the class registry: a support, a rail, a board (`ADR 0267`).
     class: Option<ClassCode>,
     group: Option<String>,
     price: Option<Money>,
+    /// The part document the record places, when the row is a part rather than a board.
+    part: Option<PartRef>,
 }
 
 /// A package built row by row, then read as one [`Catalogue`].
@@ -195,9 +209,11 @@ impl Starter {
             prefix: "board",
             name: name.to_owned(),
             props,
+            axes: BTreeMap::new(),
             class: None,
             group: None,
             price: None,
+            part: None,
         });
         self
     }
@@ -217,9 +233,11 @@ impl Starter {
             prefix: "band",
             name: name.to_owned(),
             props,
+            axes: BTreeMap::new(),
             class: None,
             group: None,
             price: None,
+            part: None,
         });
         self
     }
@@ -239,9 +257,11 @@ impl Starter {
             prefix: "profile",
             name: name.to_owned(),
             props,
+            axes: BTreeMap::new(),
             class: None,
             group: None,
             price: None,
+            part: None,
         });
         self
     }
@@ -265,9 +285,11 @@ impl Starter {
             prefix: "support",
             name: name.to_owned(),
             props,
+            axes: BTreeMap::new(),
             class: Some(class("50.12")),
             group: None,
             price: None,
+            part: None,
         });
         self
     }
@@ -299,9 +321,43 @@ impl Starter {
             prefix: "bar",
             name: name.to_owned(),
             props,
+            axes: BTreeMap::new(),
             class: Some(class(class_text)),
             group: None,
             price: None,
+            part: None,
+        });
+        self
+    }
+
+    /// Adds a bought system: one record whose articles, prices and counts are a variant matrix.
+    ///
+    /// The record offers the axis values it is sold in and carries no article and no price of its
+    /// own (`§11.1`, O40). A build names the record and the axis values it chose; the matrix
+    /// answers the cell.
+    pub fn system(mut self, serial: u32, name: &str, lengths: &[Length], variants: &[&str]) -> Self {
+        let mut axes = BTreeMap::new();
+        axes.insert(
+            NOMINAL_LENGTH_AXIS.to_owned(),
+            lengths.iter().copied().map(PropertyValue::Length).collect::<Vec<_>>(),
+        );
+        axes.insert(
+            VARIANT_AXIS.to_owned(),
+            variants.iter().map(|variant| PropertyValue::Text((*variant).to_owned())).collect::<Vec<_>>(),
+        );
+        self.rows.push(Row {
+            serial,
+            kind: "system".to_owned(),
+            folder: folder_code(COMPONENTS),
+            unit: unit_code(UNIT_PIECE),
+            prefix: "system",
+            name: name.to_owned(),
+            props: BTreeMap::new(),
+            axes,
+            class: Some(class("50.03")),
+            group: None,
+            price: None,
+            part: None,
         });
         self
     }
@@ -324,9 +380,11 @@ impl Starter {
             prefix: "blade",
             name: name.to_owned(),
             props,
+            axes: BTreeMap::new(),
             class: None,
             group: None,
             price: None,
+            part: None,
         });
         self
     }
@@ -345,9 +403,11 @@ impl Starter {
             prefix: "bit",
             name: name.to_owned(),
             props,
+            axes: BTreeMap::new(),
             class: None,
             group: None,
             price: None,
+            part: None,
         });
         self
     }
@@ -377,9 +437,11 @@ impl Starter {
             prefix: "drill",
             name: name.to_owned(),
             props,
+            axes: BTreeMap::new(),
             class: None,
             group: None,
             price: None,
+            part: None,
         });
         self
     }
@@ -393,7 +455,7 @@ impl Starter {
         let props = BTreeMap::from([
             (code(LENGTH), PropertyValue::Length(length)),
             (code(DIAMETER), PropertyValue::Length(diameter)),
-            (code(LAYOUT_RULE), PropertyValue::Text(rule.to_owned())),
+            (code(LAYOUT_RULE), PropertyValue::Rule(rule.to_owned())),
         ]);
         self.rows.push(Row {
             serial,
@@ -403,9 +465,11 @@ impl Starter {
             prefix: "fastener",
             name: name.to_owned(),
             props,
+            axes: BTreeMap::new(),
             class: Some(class("50.13")),
             group: None,
             price: None,
+            part: None,
         });
         self
     }
@@ -414,6 +478,17 @@ impl Starter {
     pub fn decor(mut self, color: &str) -> Self {
         if let Some(row) = self.rows.last_mut() {
             row.props.insert(code(COLOR), PropertyValue::Text(color.to_owned()));
+        }
+        self
+    }
+
+    /// Gives the last record added the part document it places.
+    ///
+    /// A board is a board and a part is a file: a fastener, a hinge or a runner whose record names a
+    /// part document is a shape the scene draws and the bores its own line drills.
+    pub fn part(mut self, part: PartRef) -> Self {
+        if let Some(row) = self.rows.last_mut() {
+            row.part = Some(part);
         }
         self
     }
@@ -478,9 +553,18 @@ impl Starter {
                 Some(class) => item.classed_as(class),
                 None => item,
             };
+            let item = match &row.part {
+                Some(part) => item.with_part(part.clone()),
+                None => item,
+            };
+            let mut item = item;
+            for (axis, values) in &row.axes {
+                item = item.with_axis(axis.clone(), values.clone());
+            }
             items.push(item);
         }
-        Catalogue::new(items, Registries { kinds, properties, sets, units, folders, ..Registries::default() })
+        let axes = axes()?;
+        Catalogue::new(items, Registries { kinds, properties, sets, units, folders, axes, ..Registries::default() })
     }
 }
 
@@ -533,7 +617,7 @@ const ASSEMBLIES: u16 = 5;
 const TOOLS: u16 = 6;
 
 fn millimetre_range(max_mm: i64) -> PropertyType {
-    PropertyType::Length { min: millimetres(MIN_SIZE_MM), max: millimetres(max_mm) }
+    PropertyType::Length { min: Length::from_micrometres(MIN_SIZE_UM), max: millimetres(max_mm) }
 }
 
 /// The property rows every kind above draws its schema from.
@@ -558,7 +642,12 @@ fn properties() -> Result<PropertyRegistry, CatalogError> {
         )?,
         Property::new(code(DEPTH), slug(DEPTH_SLUG)?, "Depth", millimetre_range(MAX_SIZE_MM))?,
         Property::new(code(CUT_MULTIPLE), slug(CUT_MULTIPLE_SLUG)?, "Cut multiple", millimetre_range(MAX_SHEET_MM))?,
-        Property::new(code(LAYOUT_RULE), slug(LAYOUT_RULE_SLUG)?, "Layout rule", PropertyType::Text { max_chars: 64 })?,
+        Property::new(
+            code(LAYOUT_RULE),
+            slug(LAYOUT_RULE_SLUG)?,
+            "Layout rule",
+            PropertyType::Rule { family: RuleFamily::Fastener },
+        )?,
         // A drill's point angle: the one measured number the starter ships, read in degrees and stored
         // in millidegrees, which is why the package also carries a `degree` unit row (§5.4).
         Property::new(
@@ -721,6 +810,47 @@ fn folders() -> Result<FolderRegistry, CatalogError> {
     ])
 }
 
+/// The axes a bought system is offered in: a nominal length and a design.
+fn axes() -> Result<crate::axes::AxisRegistry, CatalogError> {
+    use crate::axes::{Axis, AxisCode, AxisRegistry};
+    AxisRegistry::new([
+        Axis::new(
+            AxisCode::new(1).ok_or(CatalogError::Empty { row: "an axis code" })?,
+            slug(NOMINAL_LENGTH_AXIS)?,
+            "Nominal length",
+            vec![
+                PropertyValue::Length(millimetres(270)),
+                PropertyValue::Length(millimetres(360)),
+                PropertyValue::Length(millimetres(450)),
+                PropertyValue::Length(millimetres(500)),
+            ],
+        )?,
+        Axis::new(
+            AxisCode::new(2).ok_or(CatalogError::Empty { row: "an axis code" })?,
+            slug(VARIANT_AXIS)?,
+            "Design",
+            vec![
+                PropertyValue::Text("antaro".to_owned()),
+                PropertyValue::Text("orion".to_owned()),
+                PropertyValue::Text("terra".to_owned()),
+            ],
+        )?,
+    ])
+}
+
+/// A bought system: one record whose articles and prices live in a variant matrix (`§11.1`, O40).
+fn system_kind() -> Result<Kind, CatalogError> {
+    let row = Kind::new(
+        kind_code(SYSTEM_KIND_CODE),
+        slug("system")?,
+        "System",
+        [],
+        [],
+        [Trait::Piece, Trait::Bought, Trait::PricePiece],
+    )?;
+    Ok(row.with_sets([slug("price")?]).with_axes([slug(NOMINAL_LENGTH_AXIS)?, slug(VARIANT_AXIS)?]))
+}
+
 /// The kinds, each of which cites the sets its schema is composed from and declares no row of its own.
 fn kinds() -> Result<KindRegistry, CatalogError> {
     KindRegistry::new([
@@ -739,6 +869,7 @@ fn kinds() -> Result<KindRegistry, CatalogError> {
         drill_kind()?,
         bar_kind()?,
         fastener_kind()?,
+        system_kind()?,
     ])
 }
 
@@ -1014,6 +1145,20 @@ mod tests {
     }
 
     #[test]
+    fn a_fastener_naming_a_rule_no_package_declares_is_refused_with_both_named() {
+        // O45: a layout rule is a reference and not a free name, and the rule chain has to answer it
+        // for the record; the refusal names the record and the rule.
+        let directory = Starter::new()
+            .fastener(302, "Dowel 8 x 30", millimetres(30), millimetres(8), "ghost-rule")
+            .catalogue()
+            .expect("the rows are a directory");
+        let refusal = directory.with_rules(Vec::new()).expect_err("no table declares ghost-rule");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("1-302"), "the record is named: {sentence}");
+        assert!(sentence.contains("ghost-rule"), "the rule is named: {sentence}");
+    }
+
+    #[test]
     fn the_default_directory_carries_the_shop_s_fastener_pattern() {
         let directory = default_catalogue().expect("the starter package");
         let table = directory.rule("system-32-side").expect("the starter's own table");
@@ -1047,7 +1192,8 @@ mod tests {
         assert_eq!(directory.length(confirmat, DIAMETER_SLUG), Some(millimetres(8)));
         // The record names the rule and never its numbers (O35, `docs/domain/fasteners.md` §2): the
         // name is what the owner chain is asked, so a workshop's own table answers for the same record.
-        let rule = directory.text(confirmat, LAYOUT_RULE_SLUG).expect("the record names its layout rule");
+        let rule = directory.rule_name(confirmat, LAYOUT_RULE_SLUG).expect("the record names its layout rule");
+        assert_eq!(confirmat.prop(code(LAYOUT_RULE)), Some(&PropertyValue::Rule(rule.to_owned())));
         let rule = Slug::new(rule).expect("the rule's name is a slug");
         let table = directory
             .rule_for(&rule, RuleFamily::Fastener, id, None)
@@ -1250,7 +1396,8 @@ mod tests {
         assert_eq!(record.slug().as_str(), "chipboard-16", "a panel reports the board's own slug");
         assert!(directory.price(record).is_none(), "nothing prices a plain board");
         assert!(directory.stock(record).is_none(), "nothing stocks it");
-        assert!(directory.on_hand(chipboard.id).is_none(), "and no overlay counts it");
+        let source = crate::item::ExternalSystemId::new("erp").expect("a system");
+        assert!(directory.on_hand(chipboard.id, &source).is_none(), "and no overlay counts it");
         assert!(
             directory.items().all(|item| item.id() != chipboard.id),
             "it is not a package's row, so no listing, price import or write sees it"
@@ -1388,6 +1535,24 @@ mod tests {
             .expect_err("no such kind");
         let sentence = refusal.to_string();
         assert!(sentence.contains("acrylic"), "{sentence}");
+    }
+
+    #[test]
+    fn an_edge_band_is_a_record_from_four_tenths_of_a_millimetre() {
+        let half = Length::from_micrometres(500);
+        let directory = Starter::new()
+            .banding(101, "Half millimetre edge", "abs", half, millimetres(22))
+            .decor("white")
+            .catalogue()
+            .expect("a 0.5 mm edge band is a record a workshop stocks");
+        let band = directory.banding(ItemId::new(STARTER_PACKAGE, 101).expect("an item id")).expect("the band");
+        assert_eq!(band.thickness, half);
+        let refusal = Starter::new()
+            .banding(101, "Too thin", "abs", Length::from_micrometres(300), millimetres(22))
+            .decor("white")
+            .catalogue()
+            .expect_err("three tenths of a millimetre is below the range");
+        assert!(refusal.to_string().contains("outside"), "{refusal}");
     }
 
     #[test]

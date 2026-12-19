@@ -49,7 +49,9 @@ pub(crate) struct FillGhost {
     pub(crate) outline: PanelOutline,
     /// The panel's nominal length and width, exactly as the command will store them.
     pub(crate) nominal_size: PanelNominalSize,
-    /// The panel's placement in the parent frame, exactly as the command will store it.
+    /// The standard type the board is born as (U139).
+    pub(crate) kind: model::PanelType,
+    /// The panel's node placement in the parent frame, exactly as the command will store it.
     pub(crate) placement: Placement,
     /// The void the part was measured against.
     pub(crate) niche: Niche,
@@ -510,7 +512,8 @@ pub(crate) fn plan_at(
     // The plan stops the part at a hidden body's faces, so the ghost is the part the click creates.
     let plan = project.fill_plan_in(niche, product, request, sight).map_err(refusal_sentence)?;
     let parent_world = project.world_placement(product).ok_or_else(|| "The open product has no frame.".to_owned())?;
-    let world_placement = Placement::compose(parent_world, plan.placement)
+    let frame = plan.frame_placement().map_err(|_| "The part cannot be placed in the open product.".to_owned())?;
+    let world_placement = Placement::compose(parent_world, frame)
         .map_err(|_| "The part cannot be placed in the open product.".to_owned())?;
     let gap = thickness.millimetres_f64();
     let base = |x: f64, y: f64| world_placement.transform_point(DVec3::new(x, y, 0.0));
@@ -533,8 +536,8 @@ pub(crate) fn plan_at(
     // The free axis is the panel's own thickness axis, so the marker it measures is the board's base
     // face or its far face, whichever the stance puts lower; the placement alone does not say which.
     let axis = model::free_axis(fill);
-    let base_along = plan.placement.translation()[axis];
-    let far_along = base_along + plan.placement.transform_vector(DVec3::Z)[axis] * gap;
+    let base_along = world_placement.translation()[axis];
+    let far_along = base_along + world_placement.transform_vector(DVec3::Z)[axis] * gap;
     let (base_centre, far_centre) = (midpoint(&world), midpoint(&top));
     let faces = if base_along <= far_along { [base_centre, far_centre] } else { [far_centre, base_centre] };
     // The callouts measure the board, not its frame: a front's material is what the eye sees and
@@ -545,6 +548,7 @@ pub(crate) fn plan_at(
         parent: plan.product,
         outline: plan.outline,
         nominal_size: plan.nominal_size,
+        kind: plan.kind,
         placement: plan.placement,
         niche: plan.niche,
         bevels: plan.bevels,

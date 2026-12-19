@@ -13,7 +13,7 @@
 use crate::error::ImportError;
 use crate::k3::class::{self, PanelType};
 use crate::k3::pool::{Pool, Prototype};
-use crate::k3::{bytes, malformed};
+use crate::k3::{bytes, container, malformed};
 
 /// The bytes a type-6 node spends after its matrix: two unknown bytes, a block code, a box and an
 /// index.
@@ -121,6 +121,25 @@ impl Part {
     }
 }
 
+/// The drilling a K3 segment states: two bores and where the line's start stands (K30).
+///
+/// A K3 `FixHole` value is `[h1],d1,[h2],d2,{x|y|z}` in its documentation; in the files measured
+/// the first four fields are the two depths and diameters and the fifth is the fixing record the
+/// line belongs to (or zero for a free hole). A negative depth is the same bore with its direction
+/// reversed, which is why the line's own two points span `|h1| + |h2|` and the start stands `|h2|`
+/// along the line from `from`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineDrill {
+    /// The response bore behind the start: depth and diameter, when the file states it.
+    pub near: Option<(units::Length, units::Length)>,
+    /// The main bore ahead of the start: depth and diameter, when the file states it.
+    pub far: Option<(units::Length, units::Length)>,
+    /// How far along the line's direction the start stands from `from`.
+    pub start: units::Length,
+    /// The line's own length, which is the span of the two bores.
+    pub length: units::Length,
+}
+
 /// What a node is.
 #[derive(Clone, Debug)]
 pub enum Kind {
@@ -165,12 +184,14 @@ pub enum Kind {
         /// The type the file writes.
         kind: u16,
     },
-    /// A guide: two points in the world, already in millimetres.
+    /// A guide or a drilling segment: two points in the world, already in millimetres.
     Line {
         /// The first point.
         from: [f64; 3],
         /// The second point.
         to: [f64; 3],
+        /// The bores the file states for this segment, when it states any (K30).
+        drilling: Option<LineDrill>,
     },
     /// A group of nodes, or a panel and its parts.
     Group {
@@ -234,6 +255,8 @@ pub struct Scene {
     pub roots: Vec<Node>,
     /// The banding types the scene states, in the order the parameter area holds them.
     pub bandings: Vec<Banding>,
+    /// The FixHole, FixSide and FixHz tables the scene states (K30).
+    fixes: Fixes,
 }
 
 /// One banding type the scene states: the file's own material and colour for an edge band.
@@ -321,6 +344,16 @@ pub struct Placed {
 }
 
 impl Scene {
+    /// The FixSide values the file states, `side;length` pairs.
+    pub fn fix_sides(&self) -> &[(u32, f64)] {
+        self.fixes.sides()
+    }
+
+    /// The FixHz panel thicknesses the file states.
+    pub fn fix_thicknesses(&self) -> &[f64] {
+        self.fixes.thicknesses()
+    }
+
     /// Every instance in the tree, in the order a walk meets them.
     pub fn instances(&self) -> Vec<Placed> {
         let mut found = Vec::new();
@@ -366,6 +399,121 @@ pub struct Counts {
     pub opaque: usize,
 }
 
+/// One `FixHole` string: its two bores and the record it names.
+#[derive(Clone, Debug, PartialEq)]
+struct FixHole {
+    main: Option<(f64, f64)>,
+    response: Option<(f64, f64)>,
+    record: u32,
+}
+
+impl FixHole {
+    /// Parses `h1,d1,h2,d2,record`; a zero depth or diameter is no bore.
+    fn parse(text: &str) -> Option<Self> {
+        let mut fields = text.trim().split(',');
+        let number = |value: &str| value.trim().parse::<f64>().ok();
+        let h1 = number(fields.next()?)?;
+        let d1 = number(fields.next()?)?;
+        let h2 = number(fields.next()?)?;
+        let d2 = number(fields.next()?)?;
+        let record = fields.next()?.trim().parse::<u32>().ok()?;
+        let main = (h1 != 0.0 && d1 > 0.0).then_some((h1.abs(), d1));
+        let response = (h2 != 0.0 && d2 > 0.0).then_some((h2.abs(), d2));
+        (main.is_some() || response.is_some()).then_some(Self { main, response, record })
+    }
+
+    /// The span of the two bores, in millimetres.
+    fn span(&self) -> f64 {
+        self.main.map_or(0.0, |(depth, _)| depth) + self.response.map_or(0.0, |(depth, _)| depth)
+    }
+}
+
+/// The FixHole, FixSide and FixHz chunks of a file: the values a fixing segment carries (K30).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Fixes {
+    holes: Vec<FixHole>,
+    /// The `FixSide` values, `side;length`, read and kept for the diagnostic.
+    sides: Vec<(u32, f64)>,
+    /// The `FixHz` values, the panel thicknesses the fixings name.
+    thicknesses: Vec<f64>,
+}
+
+impl Fixes {
+    /// Reads the three chunks of section six. A chunk that is absent yields no values.
+    fn read(section: &[u8]) -> Self {
+        fn records<'a>(section: &'a [u8], name: &str) -> Vec<(u8, &'a [u8])> {
+            let chunks = container::chunks(section);
+            let Some(index) = chunks.iter().position(|chunk| chunk.name == name) else { return Vec::new() };
+            let Some(payload) = container::payload(section, &chunks, index) else { return Vec::new() };
+            container::records(payload)
+        }
+        fn text(bytes: &[u8]) -> String {
+            crate::k3::text::decode(bytes).trim_matches('\0').trim().to_owned()
+        }
+        let holes =
+            records(section, "FixHole").into_iter().filter_map(|(_, bytes)| FixHole::parse(&text(bytes))).collect();
+        let sides = records(section, "FixSide")
+            .into_iter()
+            .filter_map(|(_, bytes)| {
+                let text = text(bytes);
+                let (side, length) = text.split_once(';')?;
+                Some((side.trim().parse().ok()?, length.trim().parse().ok()?))
+            })
+            .collect();
+        let thicknesses = records(section, "FixHz")
+            .into_iter()
+            .filter_map(|(kind, bytes)| {
+                if kind == 1 && bytes.len() == 8 {
+                    bytes::f64_at(bytes, 0).filter(|value| value.is_finite() && *value > 1.0e-3)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        Self { holes, sides, thicknesses }
+    }
+
+    /// The hole a line of `length` mm under `unit` states, when one does.
+    fn hole_for(&self, unit: Option<Unit>, length: f64, span_pass: bool) -> Option<FixHole> {
+        let unit = unit?;
+        if !matches!(unit.kind, 65 | 68..=72) {
+            return None;
+        }
+        if span_pass {
+            let matching: Vec<&FixHole> =
+                self.holes.iter().filter(|hole| (hole.span() - length).abs() <= 0.05).collect();
+            if matching.is_empty() {
+                return None;
+            }
+            if let Some(exact) = matching.iter().find(|hole| hole.record == unit.record && hole.record != 0) {
+                return Some((*exact).clone());
+            }
+            if unit.kind == 68
+                && let Some(free) = matching.iter().find(|hole| hole.record == 0)
+            {
+                return Some((*free).clone());
+            }
+            return matching
+                .iter()
+                .find(|hole| hole.record != 0 && hole.record == unit.record)
+                .or_else(|| matching.iter().find(|hole| hole.record != 0))
+                .or_else(|| matching.first())
+                .map(|hole| (*hole).clone());
+        }
+        self.holes.iter().find(|hole| hole.record != 0 && hole.record == unit.record).cloned()
+    }
+
+    /// The `FixSide` values read from the file.
+    pub(crate) fn sides(&self) -> &[(u32, f64)] {
+        &self.sides
+    }
+
+    /// The `FixHz` panel thicknesses read from the file.
+    pub(crate) fn thicknesses(&self) -> &[f64] {
+        &self.thicknesses
+    }
+}
+
 /// Reads the tree that ends section six.
 ///
 /// The root count can only be found by trying: the file's whole tree must end exactly on the end of
@@ -373,6 +521,7 @@ pub struct Counts {
 /// first position whose stream accounts for the section wins, and a file whose tree cannot be found
 /// is refused rather than imported as a pile of unplaced bodies.
 pub(crate) fn read(section: &[u8], from: usize, title: &str, pool: &Pool) -> Result<Scene, ImportError> {
+    let fixes = Fixes::read(section);
     let mut first: Option<ImportError> = None;
     for at in from..section.len().saturating_sub(4) {
         let Some(count) = bytes::u32_at(section, at) else { continue };
@@ -381,11 +530,77 @@ pub(crate) fn read(section: &[u8], from: usize, title: &str, pool: &Pool) -> Res
             continue;
         }
         match roots(section, at.saturating_add(4), count, pool) {
-            Ok(roots) => return Ok(Scene { roots, bandings: bandings(section) }),
+            Ok(mut roots) => {
+                attach_line_drilling(&mut roots, &fixes);
+                return Ok(Scene { roots, bandings: bandings(section), fixes });
+            }
             Err(error) => first = first.or(Some(error)),
         }
     }
     Err(first.map_or_else(|| no_tree(from, title), |error| named(error, title)))
+}
+
+/// Attaches the drilling a file states to the line nodes under its fixing units (K30).
+///
+/// A segment is a drilling line when its length equals the span of a `FixHole` value and the line
+/// stands under a fixing, hinge, hanger or rail unit; where a unit carries a record-named value the
+/// record decides among equal spans. A unit with no span-matching line at all falls back to its own
+/// record's value (the 7.6 fixture's short line): a line with no parameters stays a guide.
+fn attach_line_drilling(roots: &mut [Node], fixes: &Fixes) {
+    let mut matched = std::collections::BTreeSet::new();
+    for root in roots.iter_mut() {
+        attach_lines(root, None, fixes, true, &mut matched);
+    }
+    for root in roots.iter_mut() {
+        attach_lines(root, None, fixes, false, &mut matched);
+    }
+}
+
+fn attach_lines(
+    node: &mut Node,
+    unit: Option<(usize, Unit)>,
+    fixes: &Fixes,
+    span_pass: bool,
+    matched: &mut std::collections::BTreeSet<usize>,
+) {
+    match &mut node.kind {
+        Kind::Group { unit: own, children, .. } => {
+            let next = own.map(|u| (node.offset, u)).or(unit);
+            for child in children {
+                attach_lines(child, next, fixes, span_pass, matched);
+            }
+        }
+        Kind::Line { from, to, drilling } => {
+            let Some((unit_offset, current)) = unit else { return };
+            if !span_pass && matched.contains(&unit_offset) {
+                return;
+            }
+            let delta = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+            let length = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
+            let Some(hole) = fixes.hole_for(Some(current), length, span_pass) else { return };
+            let Some(lmm) = crate::scale::micrometres(length, crate::scale::MICROMETRES_PER_MILLIMETRE).ok() else {
+                return;
+            };
+            let bore = |value: Option<(f64, f64)>| -> Option<(units::Length, units::Length)> {
+                let (depth, diameter) = value?;
+                let depth = crate::scale::micrometres(depth, crate::scale::MICROMETRES_PER_MILLIMETRE).ok()?;
+                let diameter = crate::scale::micrometres(diameter, crate::scale::MICROMETRES_PER_MILLIMETRE).ok()?;
+                Some((depth, diameter))
+            };
+            let start_mm = hole.response.map_or(0.0, |(depth, _)| depth);
+            let start = crate::scale::micrometres(start_mm, crate::scale::MICROMETRES_PER_MILLIMETRE).ok();
+            let (near, far) = (bore(hole.response), bore(hole.main));
+            let Some(start) = start else { return };
+            if near.is_none() && far.is_none() {
+                return;
+            }
+            *drilling = Some(LineDrill { near, far, start, length: lmm });
+            if span_pass {
+                matched.insert(unit_offset);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The same refusal with the file's own title on the end of it.
@@ -548,7 +763,7 @@ fn line(section: &[u8], at: usize, start: usize, end: usize) -> Result<Kind, Imp
     }
     let from = point(section, points)?;
     let to = point(section, points.saturating_add(24))?;
-    Ok(Kind::Line { from, to })
+    Ok(Kind::Line { from, to, drilling: None })
 }
 
 /// Three finite doubles at `at`.
@@ -761,7 +976,7 @@ fn walk(node: &Node, path: &[usize], into: &mut Vec<Placed>) {
 /// Gathers every line of one subtree.
 fn collect_lines(node: &Node, into: &mut Vec<([f64; 3], [f64; 3])>) {
     match &node.kind {
-        Kind::Line { from, to } => into.push((*from, *to)),
+        Kind::Line { from, to, .. } => into.push((*from, *to)),
         Kind::Opaque { .. } => {}
         Kind::Group { children, .. } => children.iter().for_each(|child| collect_lines(child, into)),
         Kind::Instance { .. } | Kind::Solid { .. } => {}

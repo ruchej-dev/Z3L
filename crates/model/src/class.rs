@@ -177,6 +177,11 @@ impl ClassCode {
         self.row()?.traits
     }
 
+    /// Where a fitting of this class attaches; a class naming none is placed freely.
+    pub fn attach(self) -> Attach {
+        self.traits().map(TraitSet::attach).unwrap_or(Attach::Free)
+    }
+
     /// Whether the class plays the product role: `level = Product` (ADR 0097).
     ///
     /// The role is a trait and not a code range, so an export reader asks this question without
@@ -547,6 +552,58 @@ impl Fill {
     }
 }
 
+/// How a fitting attaches to the surface it is placed on (O31).
+///
+/// The rule belongs to the class, never to the record: two things that attach differently are two
+/// classes (ADR 0094). A class that names none stays [`Attach::Free`], so a workshop's own row is
+/// never blocked by a missing trait.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Attach {
+    /// A panel's face: the fitting clings to it and slides along it.
+    Face,
+    /// A panel's edge (a торце), for an inset foot and an edge handle.
+    Edge,
+    /// An opening: a rail spans between the niche's two side walls.
+    Niche,
+    /// A panel's underside, for a runner hung under a drawer.
+    Underside,
+    /// No attachment: the fitting follows the pointer freely.
+    Free,
+}
+
+impl Attach {
+    /// The word a card and a refusal use for this surface.
+    pub const fn label(self) -> Message {
+        match self {
+            Self::Face => Message::AttachFace,
+            Self::Edge => Message::AttachEdge,
+            Self::Niche => Message::AttachNiche,
+            Self::Underside => Message::AttachUnderside,
+            Self::Free => Message::AttachFree,
+        }
+    }
+
+    const fn bits(self) -> u32 {
+        match self {
+            Self::Face => 1,
+            Self::Edge => 2,
+            Self::Niche => 3,
+            Self::Underside => 4,
+            Self::Free => 0,
+        }
+    }
+
+    const fn from_bits(bits: u32) -> Self {
+        match bits {
+            1 => Self::Face,
+            2 => Self::Edge,
+            3 => Self::Niche,
+            4 => Self::Underside,
+            _ => Self::Free,
+        }
+    }
+}
+
 /// One kind of machining a class admits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Operation {
@@ -702,6 +759,8 @@ const MOUNT_SHIFT: u32 = 10;
 const FILL_SHIFT: u32 = 12;
 /// Where the operation set occupies the mask.
 const OPERATIONS_SHIFT: u32 = 14;
+/// Where the attachment surface occupies the mask.
+const ATTACH_SHIFT: u32 = 21;
 
 impl TraitSet {
     /// Builds a trait set from its values.
@@ -789,6 +848,17 @@ impl TraitSet {
     /// The machining it admits.
     pub const fn operations(self) -> OperationSet {
         OperationSet(((self.0 >> OPERATIONS_SHIFT) & 0b111_1111) as u8)
+    }
+
+    /// The same traits with the surface a fitting attaches to.
+    pub const fn attaching(self, attach: Attach) -> Self {
+        let cleared = self.0 & !(0b111 << ATTACH_SHIFT);
+        Self(cleared | (attach.bits() << ATTACH_SHIFT))
+    }
+
+    /// Where a fitting attaches; [`Attach::Free`] when the class names none.
+    pub const fn attach(self) -> Attach {
+        Attach::from_bits(self.field(ATTACH_SHIFT, 0b111))
     }
 
     /// One packed field, masked to its width.
@@ -1007,7 +1077,7 @@ const REGISTRY: &[ClassRow] = &[
             Measure::Area,
             Nesting::Member,
             Extent::Free,
-            &[Operation::Contour, Operation::EdgeBand],
+            &[Operation::Contour, Operation::EdgeBand, Operation::Cutout],
             None,
             None,
             Some(Fill::HeightAndDepth),
@@ -1025,7 +1095,7 @@ const REGISTRY: &[ClassRow] = &[
             Measure::Area,
             Nesting::Member,
             Extent::Free,
-            &[Operation::Contour, Operation::EdgeBand],
+            &[Operation::Contour, Operation::EdgeBand, Operation::Cutout],
             None,
             None,
             Some(Fill::WidthAndDepth),
@@ -1043,7 +1113,7 @@ const REGISTRY: &[ClassRow] = &[
             Measure::Area,
             Nesting::Member,
             Extent::Free,
-            &[Operation::Contour],
+            &[Operation::Contour, Operation::Cutout],
             None,
             None,
             Some(Fill::WidthAndHeight),
@@ -1061,7 +1131,7 @@ const REGISTRY: &[ClassRow] = &[
             Measure::Area,
             Nesting::Member,
             Extent::Free,
-            &[Operation::Contour, Operation::EdgeBand],
+            &[Operation::Contour, Operation::EdgeBand, Operation::Cutout],
             None,
             None,
             None,
@@ -1086,7 +1156,7 @@ const REGISTRY: &[ClassRow] = &[
             Measure::Area,
             Nesting::Never,
             Extent::Free,
-            &[Operation::Contour],
+            &[Operation::Contour, Operation::Cutout],
             None,
             None,
             Some(Fill::WidthAndDepth),
@@ -1103,7 +1173,7 @@ const REGISTRY: &[ClassRow] = &[
             Measure::Count,
             Nesting::Never,
             Extent::Free,
-            &[Operation::Contour, Operation::EdgeBand],
+            &[Operation::Contour, Operation::EdgeBand, Operation::Cutout],
             None,
             None,
             None,
@@ -1120,7 +1190,7 @@ const REGISTRY: &[ClassRow] = &[
             Measure::Count,
             Nesting::Never,
             Extent::Free,
-            &[Operation::Contour, Operation::EdgeBand],
+            &[Operation::Contour, Operation::EdgeBand, Operation::Cutout],
             None,
             None,
             None,
@@ -1317,7 +1387,7 @@ const REGISTRY: &[ClassRow] = &[
             Measure::Length,
             Nesting::Never,
             Extent::LengthOnly,
-            &[Operation::Contour],
+            &[Operation::Contour, Operation::Cutout],
             None,
             None,
             None,
@@ -1334,7 +1404,7 @@ const REGISTRY: &[ClassRow] = &[
             Measure::Length,
             Nesting::Never,
             Extent::LengthOnly,
-            &[Operation::Contour],
+            &[Operation::Contour, Operation::Cutout],
             None,
             None,
             None,
@@ -1389,7 +1459,8 @@ const REGISTRY: &[ClassRow] = &[
             None,
             None,
             None,
-        ),
+        )
+        .attaching(Attach::Niche),
         // A rail hangs in a wardrobe, and the wardrobe is the tall cabinet (0094 §6.2; a K3
         // wardrobe carries its rail as a `гардеробный профиль` between panels, never a table).
         &[ClassPrefix::of(100103, 6)],
@@ -1405,12 +1476,29 @@ const REGISTRY: &[ClassRow] = &[
             Measure::Length,
             Nesting::Never,
             Extent::LengthOnly,
-            &[Operation::Contour],
+            &[Operation::Contour, Operation::Cutout],
             None,
             None,
             None,
         ),
         &[ClassPrefix::of(100101, 6), ClassPrefix::of(100102, 6), ClassPrefix::of(100103, 6)],
+    ),
+    ClassRow::class(
+        200_800,
+        "sliding-door-profile",
+        Message::ClassSlidingDoorProfile,
+        traits(
+            Level::Part,
+            Supply::MadeFromLinear,
+            Measure::Length,
+            Nesting::Never,
+            Extent::LengthOnly,
+            &[Operation::Contour],
+            None,
+            None,
+            None,
+        ),
+        &[],
     ),
     // 30 — surfaces
     ClassRow::family(300_000, "surfaces", Message::ClassFamilySurfaces),
@@ -1497,91 +1585,104 @@ const REGISTRY: &[ClassRow] = &[
         500_100,
         "card-hinge",
         Message::ClassCardHinge,
-        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None),
+        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None)
+            .attaching(Attach::Face),
         &[ClassPrefix::of(1010, 4), ClassPrefix::of(102, 3)],
     ),
     ClassRow::class(
         500_101,
         "card-hinge-overlay",
         Message::ClassCardHingeOverlay,
-        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None),
+        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None)
+            .attaching(Attach::Face),
         &[ClassPrefix::of(1010, 4), ClassPrefix::of(102, 3)],
     ),
     ClassRow::class(
         500_102,
         "card-hinge-inset",
         Message::ClassCardHingeInset,
-        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None),
+        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None)
+            .attaching(Attach::Face),
         &[ClassPrefix::of(1010, 4), ClassPrefix::of(102, 3)],
     ),
     ClassRow::class(
         500_103,
         "card-hinge-half",
         Message::ClassCardHingeHalf,
-        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None),
+        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None)
+            .attaching(Attach::Face),
         &[ClassPrefix::of(1010, 4), ClassPrefix::of(102, 3)],
     ),
     ClassRow::class(
         500_200,
         "cup-hinge",
         Message::ClassCupHinge,
-        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None),
+        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None)
+            .attaching(Attach::Face),
         &[ClassPrefix::of(1010, 4), ClassPrefix::of(102, 3)],
     ),
     ClassRow::class(
         500_201,
         "cup-hinge-overlay",
         Message::ClassCupHingeOverlay,
-        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None),
+        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None)
+            .attaching(Attach::Face),
         &[ClassPrefix::of(1010, 4), ClassPrefix::of(102, 3)],
     ),
     ClassRow::class(
         500_202,
         "cup-hinge-inset",
         Message::ClassCupHingeInset,
-        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None),
+        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None)
+            .attaching(Attach::Face),
         &[ClassPrefix::of(1010, 4), ClassPrefix::of(102, 3)],
     ),
     ClassRow::class(
         500_203,
         "cup-hinge-half",
         Message::ClassCupHingeHalf,
-        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None),
+        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None)
+            .attaching(Attach::Face),
         &[ClassPrefix::of(1010, 4), ClassPrefix::of(102, 3)],
     ),
     ClassRow::class(
         500_300,
         "runner",
         Message::ClassRunner,
-        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None),
+        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None)
+            .attaching(Attach::Underside),
         &[ClassPrefix::of(1010, 4), ClassPrefix::of(103, 3)],
     ),
     ClassRow::class(
         500_301,
         "runner-roller",
         Message::ClassRunnerRoller,
-        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None),
+        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None)
+            .attaching(Attach::Underside),
         &[ClassPrefix::of(1010, 4), ClassPrefix::of(103, 3)],
     ),
     ClassRow::class(
         500_302,
         "runner-ball",
         Message::ClassRunnerBall,
-        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None),
+        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None)
+            .attaching(Attach::Underside),
         &[ClassPrefix::of(1010, 4), ClassPrefix::of(103, 3)],
     ),
     ClassRow::class(
         500_303,
         "runner-undermount",
         Message::ClassRunnerUndermount,
-        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None),
+        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None)
+            .attaching(Attach::Underside),
         &[ClassPrefix::of(103, 3)],
     ),
     ClassRow::class(
         500_400,
         "handle",
         Message::ClassHandle,
-        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None),
+        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None)
+            .attaching(Attach::Face),
         &[ClassPrefix::of(102, 3)],
     )
     .with_aliases(&["bar", "knob", "profile handle"]),
@@ -1596,21 +1697,24 @@ const REGISTRY: &[ClassRow] = &[
         500_600,
         "shelf-pin",
         Message::ClassShelfPin,
-        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None),
+        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None)
+            .attaching(Attach::Face),
         &[ClassPrefix::of(1010, 4)],
     ),
     ClassRow::class(
         500_700,
         "lift-mechanism",
         Message::ClassLiftMechanism,
-        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None),
+        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None)
+            .attaching(Attach::Face),
         &[ClassPrefix::of(1024, 4), ClassPrefix::of(1025, 4)],
     ),
     ClassRow::class(
         500_800,
         "lock",
         Message::ClassLock,
-        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None),
+        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None)
+            .attaching(Attach::Face),
         &[ClassPrefix::of(102, 3)],
     ),
     ClassRow::class(
@@ -1648,10 +1752,20 @@ const REGISTRY: &[ClassRow] = &[
         501_200,
         "support",
         Message::ClassSupport,
-        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None),
+        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None)
+            .attaching(Attach::Face),
         &[ClassPrefix::of(1011, 4)],
     )
     .with_aliases(&["leg", "foot", "ножка", "опора"]),
+    ClassRow::class(
+        501_201,
+        "inset-foot",
+        Message::ClassInsetFoot,
+        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None)
+            .attaching(Attach::Edge),
+        &[ClassPrefix::of(1011, 4)],
+    )
+    .with_aliases(&["inset support", "подпятник"]),
     ClassRow::class(
         501_300,
         "fastener",
@@ -2006,7 +2120,11 @@ mod tests {
         assert_eq!(traits.measure(), Measure::Area);
         assert_eq!(traits.nesting(), Nesting::Member);
         assert_eq!(traits.extent(), Extent::Free);
-        assert_eq!(traits.operations(), OperationSet::of(&[Operation::Contour, Operation::EdgeBand]));
+        assert_eq!(
+            traits.operations(),
+            OperationSet::of(&[Operation::Contour, Operation::EdgeBand, Operation::Cutout]),
+            "a shelf is a board and takes a cutout (T21)"
+        );
         assert_eq!(traits.opening(), None);
         assert_eq!(traits.fill(), Some(Fill::WidthAndDepth));
         assert!(shelf.is_hosted_in(class("10.01.01")));
@@ -2202,6 +2320,30 @@ mod tests {
     }
 
     #[test]
+    fn every_board_admits_a_cutout_and_a_trim_or_a_rod_does_not() {
+        // T21, the owner's ruling of 2026-12-13: «вырезы допускают все панели». A board is what the
+        // shop cuts from a sheet or from linear stock; a trim profile and a hanging rail are not
+        // boards — a rail is drilled, which its own `H` operation already says — so the two keep their
+        // own sets and the rule is proved over every row rather than the rows that were edited.
+        let mut without = Vec::new();
+        for row in registry() {
+            let Some(traits) = row.traits() else { continue };
+            if traits.level() != Level::Part {
+                continue;
+            }
+            if traits.operations().contains(Operation::Cutout) {
+                continue;
+            }
+            without.push(row.slug());
+        }
+        assert_eq!(
+            without,
+            ["edge-profile", "hanging-rail", "sliding-door-profile"],
+            "every other part is a board and takes a cutout"
+        );
+    }
+
+    #[test]
     fn the_registry_matches_the_document_table() {
         let rows = document_rows();
         assert_eq!(
@@ -2233,6 +2375,8 @@ mod tests {
             assert_eq!(traits.opening(), parse_opening(&cells[10]), "{code_text} opening");
             assert_eq!(traits.mount(), parse_mount(&cells[11]), "{code_text} mount");
             assert_eq!(traits.fill(), parse_fill(&cells[12]), "{code_text} fill");
+            let attach = if cells.len() == 14 { parse_attach(&cells[13]) } else { Attach::Free };
+            assert_eq!(traits.attach(), attach, "{code_text} attach");
         }
     }
 
@@ -2288,7 +2432,7 @@ mod tests {
             .lines()
             .filter(|line| line.starts_with("| `"))
             .map(|line| line.trim().trim_matches('|').split('|').map(|cell| cell.trim().to_owned()).collect::<Vec<_>>())
-            .filter(|cells| cells.len() == 13)
+            .filter(|cells| cells.len() == 13 || cells.len() == 14)
             .collect()
     }
 
@@ -2501,6 +2645,17 @@ mod tests {
         }
     }
 
+    fn parse_attach(text: &str) -> Attach {
+        match text.trim_matches('`') {
+            "face" => Attach::Face,
+            "edge" => Attach::Edge,
+            "niche" => Attach::Niche,
+            "underside" => Attach::Underside,
+            "free" | "—" => Attach::Free,
+            other => panic!("unknown attach {other}"),
+        }
+    }
+
     fn parse_fill(text: &str) -> Option<Fill> {
         match text {
             "w+d" => Some(Fill::WidthAndDepth),
@@ -2509,5 +2664,22 @@ mod tests {
             "—" => None,
             other => panic!("unknown fill {other}"),
         }
+    }
+
+    #[test]
+    fn a_fitting_class_names_the_surface_it_attaches_to_and_the_rest_stay_free() {
+        let support = "50.12".parse::<ClassCode>().expect("a class");
+        let foot = "50.12.01".parse::<ClassCode>().expect("a class");
+        let rail = "20.06".parse::<ClassCode>().expect("a class");
+        let handle = "50.04".parse::<ClassCode>().expect("a class");
+        let runner = "50.03.03".parse::<ClassCode>().expect("a class");
+        assert_eq!(support.attach(), Attach::Face, "a support clings to a panel face");
+        assert_eq!(foot.attach(), Attach::Edge, "an inset foot goes on an edge");
+        assert_eq!(rail.attach(), Attach::Niche, "a rail spans a niche");
+        assert_eq!(handle.attach(), Attach::Face);
+        assert_eq!(runner.attach(), Attach::Underside, "a runner hangs under a drawer");
+        let cabinet = "10.01".parse::<ClassCode>().expect("a class");
+        assert_eq!(cabinet.attach(), Attach::Free, "a class naming none stays free");
+        assert_eq!(ClassCode::UNCLASSIFIED.attach(), Attach::Free);
     }
 }

@@ -252,6 +252,14 @@ pub enum CatalogError {
         /// The kind it names.
         kind: KindCode,
     },
+    /// A record names a rule no connected package declares for its property's family.
+    #[error("item `{item}` names rule `{rule}`, which no connected package declares")]
+    UnknownItemRule {
+        /// The item.
+        item: ItemId,
+        /// The rule its property names, as the package wrote it.
+        rule: String,
+    },
     /// An item carries a class the semantic registry does not assign.
     #[error(
         "item `{item}` is classed `{class}`, which this build's registry does not assign; the rows are `docs/domain/classes.md`"
@@ -261,6 +269,70 @@ pub enum CatalogError {
         item: ItemId,
         /// The class it names.
         class: model::ClassCode,
+    },
+    /// A record with axes also carries a scalar article or price, which a matrix owns.
+    #[error(
+        "item `{item}` declares axes and also carries `{property}`; a bought system keeps its articles and prices in the matrix"
+    )]
+    AxesWithScalar {
+        /// The record.
+        item: ItemId,
+        /// The scalar row it also carries.
+        property: String,
+    },
+    /// A record names an axis its kind does not cite.
+    #[error("item `{item}` uses axis `{axis}`, which kind `{kind}` does not cite")]
+    ItemAxisNotCited {
+        /// The record.
+        item: ItemId,
+        /// Its kind.
+        kind: crate::kind::KindCode,
+        /// The axis it named.
+        axis: String,
+    },
+    /// A record offers an axis value the axis row does not offer.
+    #[error("item `{item}`, axis `{axis}`: `{value}` is not one of its offered values")]
+    ItemAxisValue {
+        /// The record.
+        item: ItemId,
+        /// The axis.
+        axis: String,
+        /// The value it named.
+        value: String,
+    },
+    /// A kind cites an axis no package declares.
+    #[error("kind `{kind}` cites axis `{axis}`, which no connected package declares")]
+    UnknownAxis {
+        /// The kind row.
+        kind: String,
+        /// The axis slug.
+        axis: String,
+    },
+    /// A matrix cell has no row in the source that should answer it.
+    #[error(
+        "record `{record}` (`{item}`) has no cell for {values} in source `{system}`; the matrix does not hold that combination"
+    )]
+    MissingCell {
+        /// The record.
+        item: ItemId,
+        /// Its name.
+        record: String,
+        /// Every axis value, written as `axis=value, …`.
+        values: String,
+        /// The source that should answer it.
+        system: String,
+    },
+    /// A matrix row names an axis or a value the record does not offer.
+    #[error("overlay `{overlay}`, item `{item}`, axis `{axis}`: {reason}")]
+    MatrixRow {
+        /// The overlay file's name.
+        overlay: String,
+        /// The record the row names.
+        item: ItemId,
+        /// The axis that is wrong.
+        axis: String,
+        /// What is wrong with it.
+        reason: String,
     },
     /// An item carries a property the registries do not declare.
     #[error("item `{item}` carries property `{property}`, which no connected package declares")]
@@ -336,7 +408,9 @@ pub enum CatalogError {
         item: ItemId,
     },
     /// Two overlays of the directory name one item, so its count has two answers.
-    #[error("item `{item}` is counted by overlay `{overlay}` and by `{other}`; one record has one stock")]
+    #[error(
+        "item `{item}` is claimed from `{system}` by overlay `{overlay}` and by `{other}`; one record has one row per source"
+    )]
     StockClaimed {
         /// The item.
         item: ItemId,
@@ -344,6 +418,26 @@ pub enum CatalogError {
         overlay: String,
         /// The overlay that already holds it.
         other: String,
+        /// The source both overlays come from.
+        system: String,
+    },
+    /// An overlay row does not carry the field its flavour reads.
+    #[error("overlay `{overlay}`, item `{id}`: {reason}")]
+    OverlayRow {
+        /// The overlay file's name.
+        overlay: String,
+        /// The row's record.
+        id: ItemId,
+        /// What is wrong with the row.
+        reason: String,
+    },
+    /// An overlay file is missing a fact its flavour requires.
+    #[error("overlay `{overlay}`: {reason}")]
+    OverlayFile {
+        /// The overlay file's name.
+        overlay: String,
+        /// What is missing.
+        reason: String,
     },
     /// An overlay names a source no connected package declares.
     #[error("overlay `{overlay}` is written by `{system}`, which no connected package declares")]
@@ -594,6 +688,48 @@ pub enum CatalogError {
         axis: String,
         /// The value both cells claim.
         value: String,
+    },
+    /// A mechanism record carries no class, so nothing says what it is made of.
+    #[error("record `{name}` (`{item}`) carries no class; a mechanism is a class whose parts a rule names")]
+    MechanismNoClass {
+        /// The record.
+        item: ItemId,
+        /// Its name, for the sentence.
+        name: String,
+    },
+    /// A mechanism record names no hardware rule table.
+    #[error("record `{name}` (`{item}`) names no hardware rule table")]
+    MechanismNoRule {
+        /// The record.
+        item: ItemId,
+        /// Its name.
+        name: String,
+    },
+    /// A mechanism record names a hardware rule table no package declares.
+    #[error("record `{name}` (`{item}`) names rule table `{rule}`, which no package declares")]
+    MechanismUnknownRule {
+        /// The record.
+        item: ItemId,
+        /// Its name.
+        name: String,
+        /// The rule table it named.
+        rule: String,
+    },
+    /// A rule table of a mechanism names no record field.
+    #[error("rule table `{table}` names no record a mechanism is made of")]
+    MechanismNoParts {
+        /// The table.
+        table: String,
+    },
+    /// A mechanism rule names a record the directory does not hold.
+    #[error("mechanism `{item}`: field `{field}` names record `{part}`, which the directory does not hold")]
+    MechanismUnknownPart {
+        /// The mechanism record.
+        item: ItemId,
+        /// The field that named the part.
+        field: String,
+        /// The record it named.
+        part: ItemId,
     },
     /// A cell names a result the table does not declare.
     #[error("rule table `{table}`, cell {cell}: `{field}` is not one of its results")]

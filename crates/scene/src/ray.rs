@@ -172,6 +172,58 @@ pub(crate) fn ray_hit_product_envelope(ray: Ray, envelope: &ProductEnvelope) -> 
     None
 }
 
+/// Distance along `ray` to its closest approach to a product envelope's drawn lines, if the ray
+/// passes near them.
+///
+/// An envelope draws two closed rings — the outline on the base plane and the same outline at
+/// `height` — and one vertical at each corner; this is the line set the renderer dashes. A line
+/// counts as hit when the separation at its depth is within the pick radius the camera gives for
+/// that depth, exactly as a line chain is, so a click on the frame's own edge selects the frame
+/// even though it has no faces (X162, ADR 0316). A malformed transform, outline or height is no
+/// hit, never a panic.
+pub(crate) fn ray_hit_product_envelope_edges(
+    ray: Ray,
+    envelope: &ProductEnvelope,
+    camera: Camera,
+    viewport_height: f64,
+) -> Option<f64> {
+    if !envelope.world_transform.is_finite() || !envelope.height.is_finite() || envelope.height <= 0.0 {
+        return None;
+    }
+    if envelope.outline.iter().any(|point| !point.is_finite())
+        || envelope.corners.iter().any(|point| !point.is_finite())
+    {
+        return None;
+    }
+    let mut nearest = f64::INFINITY;
+    {
+        let mut consider = |start: DVec3, end: DVec3| {
+            let Some((along, separation)) = ray_segment(ray, start, end) else {
+                return;
+            };
+            let tolerance = camera.world_per_point(along, viewport_height) * LINE_PICK_RADIUS_POINTS;
+            if separation <= tolerance && along < nearest {
+                nearest = along;
+            }
+        };
+        let point = |x: f64, y: f64, z: f64| envelope.world_transform.transform_point3(DVec3::new(x, y, z));
+        for height in [0.0, envelope.height] {
+            for index in 0..envelope.outline.len() {
+                let (Some(from), Some(to)) =
+                    (envelope.outline.get(index), envelope.outline.get((index + 1) % envelope.outline.len()))
+                else {
+                    continue;
+                };
+                consider(point(from.x, from.y, height), point(to.x, to.y, height));
+            }
+        }
+        for corner in envelope.corners.iter() {
+            consider(point(corner.x, corner.y, 0.0), point(corner.x, corner.y, envelope.height));
+        }
+    }
+    nearest.is_finite().then_some(nearest)
+}
+
 /// Where the ray crosses one outline edge, measured along the ray.
 ///
 /// The outline lies on the base plane, so this solves the two planar directions only: the crossing

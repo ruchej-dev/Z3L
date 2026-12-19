@@ -132,6 +132,9 @@ pub struct PanelPlan {
     thickness: Length,
     steps: Vec<PlanStep>,
     attachments: Vec<EdgeRef>,
+    /// A rectangular body with its end roundovers built as an analytic mesh, so the arc is smooth
+    /// and adjacent profiles resolve without the kernel's overlapping-prism refusal (X159).
+    profile_mesh: Option<kernel::MeshBody>,
 }
 
 impl PanelPlan {
@@ -142,6 +145,7 @@ impl PanelPlan {
             thickness: geometry.thickness(),
             steps: Vec::new(),
             attachments: Vec::new(),
+            profile_mesh: None,
         }
     }
 
@@ -159,6 +163,10 @@ impl PanelPlan {
         for bevel in panel.bevels() {
             let tool = crate::build_bevel_tool(panel, *bevel, geometry)?;
             plan.steps.push(PlanStep::new(BooleanOp::Difference, tool));
+        }
+        let profiles = panel.edge_profiles();
+        if !profiles.is_empty() {
+            plan.profile_mesh = Some(crate::build_profile_body(panel, profiles, geometry)?);
         }
         Ok(plan)
     }
@@ -199,8 +207,13 @@ impl PanelPlan {
 
     /// The body plan built from the folded effects.
     pub fn solid(&self) -> Result<SolidPlan, ParamError> {
-        let profile = profile::profile_of_region(&self.core)?;
-        let mut builder = PlanBuilder::new().extrude(profile, Frame::WORLD, self.thickness.millimetres_f64())?;
+        let mut builder = match &self.profile_mesh {
+            Some(body) => PlanBuilder::new().mesh(body.clone())?,
+            None => {
+                let profile = profile::profile_of_region(&self.core)?;
+                PlanBuilder::new().extrude(profile, Frame::WORLD, self.thickness.millimetres_f64())?
+            }
+        };
         for step in &self.steps {
             builder = builder.boolean(step.op(), step.tool().clone());
         }
@@ -485,5 +498,292 @@ mod tests {
             ))
             .expect_err("an empty core is not a panel");
         assert!(matches!(error, ParamError::CoreNotOneRegion));
+    }
+    fn profiled_panel(radius_mm: i64) -> Panel {
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("project");
+        let nominal = PanelNominalSize::new(millimetres(100), millimetres(50)).expect("panel size");
+        let panel_id = project
+            .add_panel(project.root().id(), "End", nominal, None, millimetres(18), Placement::IDENTITY)
+            .expect("add panel");
+        let profile =
+            model::EdgeProfile::roundover(EdgeRef::Rect { edge: RectEdge::Bottom.id() }, millimetres(radius_mm))
+                .expect("profile");
+        project.set_panel_profile(panel_id, profile).expect("set profile");
+        project.panel(panel_id).expect("panel").clone()
+    }
+
+    #[test]
+    fn a_roundover_removes_material_across_the_edge_and_keeps_the_nominal_size() {
+        let panel = profiled_panel(3);
+        let geometry = geometry(&panel);
+        let plan = PanelPlan::of_panel(&panel, &geometry, NO_CUTTERS).expect("panel plan");
+        assert!(plan.solid().expect("solid").base().mesh().is_some(), "the roundover is an arc-sampled analytic body");
+        assert!(plan.steps().is_empty(), "no boolean cutters are needed for the corner");
+        let base = 100.0 * 50.0 * 18.0;
+        let measured = volume(&plan);
+        let removed = base - measured;
+        assert!(removed > 50.0 && removed < 200.0, "a 3 mm roundover on 100 mm removes {removed} mm3");
+        assert_eq!(geometry.overall_width(), millimetres(50), "the nominal frame is untouched");
+        assert_eq!(geometry.thickness(), millimetres(18));
+    }
+
+    #[test]
+    fn adjacent_and_four_profiled_edges_resolve_on_one_worktop() {
+        // X159: a postform 38 mm worktop can carry the profile on its banded front and ends — the
+        // adjacent edges of 687 — and on every straight edge at once. One cutter per edge with a
+        // sampled arc lets the kernel subtract them without the old two-edge refusal.
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("project");
+        let nominal = PanelNominalSize::new(millimetres(1704), millimetres(600)).expect("worktop");
+        let panel_id = project
+            .add_panel(project.root().id(), "Worktop", nominal, None, millimetres(38), Placement::IDENTITY)
+            .expect("add panel");
+        for edge in [RectEdge::Right, RectEdge::Top, RectEdge::Left] {
+            let profile =
+                model::EdgeProfile::roundover(EdgeRef::Rect { edge: edge.id() }, millimetres(6)).expect("profile");
+            project.set_panel_profile(panel_id, profile).expect("the adjacent and end edges take the profile");
+        }
+        let panel = project.panel(panel_id).expect("panel").clone();
+        let worktop = geometry(&panel);
+        let plan = PanelPlan::of_panel(&panel, &worktop, NO_CUTTERS).expect("plan");
+        assert!(plan.solid().expect("solid").base().mesh().is_some(), "the profiled worktop is an analytic mesh body");
+        assert!(plan.steps().is_empty(), "adjacent profiles need no boolean cutters");
+        let base = 1704.0 * 600.0 * 38.0;
+        let removed = base - volume(&plan);
+        let quarter = 6.0 * 6.0 * (1.0 - std::f64::consts::PI / 4.0);
+        let expected = [1704.0, 600.0, 600.0].iter().map(|len| len * quarter).sum::<f64>();
+        assert!(
+            (removed - expected).abs() < expected * 0.08,
+            "three 6 mm roundovers remove about {expected} mm3, not {removed}"
+        );
+
+        let all = model::EdgeProfile::roundover(EdgeRef::Rect { edge: RectEdge::Bottom.id() }, millimetres(6))
+            .expect("profile");
+        project.set_panel_profile(panel_id, all).expect("the fourth edge takes a profile too");
+        let panel = project.panel(panel_id).expect("panel").clone();
+        let worktop = geometry(&panel);
+        let plan = PanelPlan::of_panel(&panel, &worktop, NO_CUTTERS).expect("plan with every edge");
+        assert!(plan.solid().expect("solid").base().mesh().is_some() && plan.steps().is_empty());
+        let expected_all = (1704.0 + 1704.0 + 600.0 + 600.0) * quarter;
+        let removed = base - volume(&plan);
+        assert!(
+            (removed - expected_all).abs() < expected_all * 0.08,
+            "four roundovers remove about {expected_all} mm3, not {removed}"
+        );
+    }
+
+    #[test]
+    fn a_profile_trims_the_band_record_of_its_edge_and_leaves_no_band_body() {
+        // X159: a banded worktop edge takes the profile, the band on that edge is gone and no band
+        // strip sticks out; the other bands keep their records.
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("project");
+        let nominal = PanelNominalSize::new(millimetres(1704), millimetres(600)).expect("worktop");
+        let panel_id = project
+            .add_panel(project.root().id(), "Worktop", nominal, None, millimetres(38), Placement::IDENTITY)
+            .expect("add panel");
+        let material = model::ItemId::new(1, 101).expect("band material");
+        for edge in [RectEdge::Right, RectEdge::Top, RectEdge::Left] {
+            project
+                .set_edge_banding(
+                    panel_id,
+                    model::EdgeBanding::new(edge.id(), material, false, millimetres(2), millimetres(22)).expect("band"),
+                )
+                .expect("band the worktop");
+        }
+        let profile =
+            model::EdgeProfile::roundover(EdgeRef::Rect { edge: RectEdge::Top.id() }, millimetres(6)).expect("profile");
+        project.set_panel_profile(panel_id, profile).expect("profile the front banded edge");
+        let panel = project.panel(panel_id).expect("panel").clone();
+        assert!(!panel.has_band_on(EdgeRef::Rect { edge: RectEdge::Top.id() }), "the profiled edge lost its band");
+        assert!(panel.has_band_on(EdgeRef::Rect { edge: RectEdge::Right.id() }), "the end bands stay");
+        assert!(panel.has_band_on(EdgeRef::Rect { edge: RectEdge::Left.id() }));
+        let measured = geometry(&panel);
+        let mut kernel = TruckKernel::new();
+        let parts = crate::build_panel_parts_with(
+            &mut kernel,
+            &panel,
+            &measured,
+            crate::EdgeBandProfile::from_spec,
+            NO_CUTTERS,
+        )
+        .expect("the profiled panel builds");
+        assert_eq!(parts.bands().len(), 2, "two bands remain, none on the profiled edge");
+        kernel.clear();
+    }
+
+    #[test]
+    fn a_profiled_panel_still_takes_a_cutout_step() {
+        // A profile is the analytic base body now; a cutout must still subtract through the kernel.
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("project");
+        let nominal = PanelNominalSize::new(millimetres(1704), millimetres(600)).expect("worktop");
+        let panel_id = project
+            .add_panel(project.root().id(), "Worktop", nominal, None, millimetres(38), Placement::IDENTITY)
+            .expect("add panel");
+        project
+            .set_panel_profile(
+                panel_id,
+                model::EdgeProfile::roundover(EdgeRef::Rect { edge: RectEdge::Top.id() }, millimetres(6))
+                    .expect("profile"),
+            )
+            .expect("profile");
+        project
+            .add_cutout(
+                panel_id,
+                CutoutShape::Rectangle(rectangle(700, 200, 200, 200)),
+                CutoutDepth::Through,
+                FaceSide::A,
+            )
+            .expect("cutout");
+        let panel = project.panel(panel_id).expect("panel").clone();
+        let measured = geometry(&panel);
+        let plan = PanelPlan::of_panel(&panel, &measured, NO_CUTTERS).expect("plan");
+        assert!(plan.solid().expect("solid").base().mesh().is_some(), "the profiled base is a mesh");
+        assert_eq!(plan.steps().len(), 1, "one cutout step follows the base");
+        let removed = 1704.0 * 600.0 * 38.0 - volume(&plan);
+        let corner = 6.0 * 6.0 * (1.0 - std::f64::consts::PI / 4.0) * 1704.0;
+        let hole = 200.0 * 200.0 * 38.0;
+        let expected = corner + hole;
+        assert!(
+            (removed - expected).abs() < expected * 0.08,
+            "the profile and the cutout both remove their material: {removed} against {expected}"
+        );
+    }
+
+    #[test]
+    fn a_postform_profile_with_two_radii_a_shift_and_a_partial_span_builds_its_section() {
+        // N39: rT=4 at face A and rB=2 at face B on an 18 mm panel, the band shifted a quarter of
+        // the free thickness from face A (so it sits at z=9..15) and only 60 mm of the 100 mm end.
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("project");
+        let nominal = PanelNominalSize::new(millimetres(100), millimetres(50)).expect("panel size");
+        let panel_id = project
+            .add_panel(project.root().id(), "End", nominal, None, millimetres(18), Placement::IDENTITY)
+            .expect("add panel");
+        let target = model::ProfileTarget::Edge { source: EdgeRef::Rect { edge: RectEdge::Bottom.id() } };
+        let profile = model::EdgeProfile::postform(
+            target,
+            millimetres(4),
+            millimetres(2),
+            model::ThicknessShift::from_parts(2_500).expect("a quarter shift"),
+        )
+        .expect("postform")
+        .with_span(millimetres(20), millimetres(60))
+        .expect("a 60 mm span starting 20 mm in");
+        project.set_panel_profile(panel_id, profile).expect("set profile");
+        let panel = project.panel(panel_id).expect("panel").clone();
+        let measured = geometry(&panel);
+        let plan = PanelPlan::of_panel(&panel, &measured, NO_CUTTERS).expect("plan");
+        let mesh = plan.solid().expect("solid").base().mesh().expect("analytic mesh").clone();
+        let removed = 100.0 * 50.0 * 18.0 - volume(&plan);
+        let expected = 60.0 * (4.0 * 4.0 + 2.0 * 2.0) * (1.0 - std::f64::consts::PI / 4.0);
+        assert!(
+            (removed - expected).abs() < expected * 0.05,
+            "the partial postform removes about {expected} mm3, not {removed}"
+        );
+        let has = |y: f64, z: f64| {
+            mesh.positions().iter().any(|point| {
+                (point.y - y).abs() < 0.02 && (point.z - z).abs() < 0.02 && point.x > 19.9 && point.x < 80.1
+            })
+        };
+        assert!(has(4.0, 15.0), "the top radius reaches its 4 mm inset at the upper shelf z=15");
+        assert!(has(2.0, 9.0), "the bottom radius reaches its 2 mm inset at the lower shelf z=9");
+        assert!(
+            !mesh.positions().iter().any(|point| (point.z - 18.0).abs() < 0.01 && point.y > 0.01 && point.y < 4.0),
+            "the face A stays square because the shifted band does not reach it"
+        );
+    }
+
+    #[test]
+    fn a_contour_ring_with_a_straight_and_a_curved_segment_takes_a_whole_path_roundover() {
+        // N40: a rounded worktop ring with a straight and a quarter-arc segment takes one
+        // whole-contour profile; the body builds through the analytic mesh with no missing panel.
+        let ring = model::Contour::new(vec![
+            model::ContourSegment::line([millimetres(0), millimetres(0)], [millimetres(90), millimetres(0)])
+                .expect("line"),
+            model::ContourSegment::arc(
+                [millimetres(90), millimetres(10)],
+                millimetres(10),
+                units::Degrees::from_millidegrees(-90_000),
+                units::Degrees::from_millidegrees(90_000),
+            )
+            .expect("quarter arc"),
+            model::ContourSegment::line([millimetres(100), millimetres(10)], [millimetres(100), millimetres(50)])
+                .expect("line"),
+            model::ContourSegment::line([millimetres(100), millimetres(50)], [millimetres(0), millimetres(50)])
+                .expect("line"),
+            model::ContourSegment::line([millimetres(0), millimetres(50)], [millimetres(0), millimetres(0)])
+                .expect("line"),
+        ])
+        .expect("a rounded ring");
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("project");
+        let panel_id = project
+            .add_panel_contour(project.root().id(), "Worktop", &ring, None, millimetres(18), Placement::IDENTITY)
+            .expect("contour panel");
+        let profile = model::EdgeProfile::postform(
+            model::ProfileTarget::WholeContour,
+            millimetres(3),
+            millimetres(0),
+            model::ThicknessShift::ZERO,
+        )
+        .expect("whole-contour profile");
+        project.set_panel_profile(panel_id, profile).expect("a rounded ring takes the profile");
+        let panel = project.panel(panel_id).expect("panel").clone();
+        let measured = geometry(&panel);
+        let plan = PanelPlan::of_panel(&panel, &measured, NO_CUTTERS).expect("the ring body builds");
+        let mesh = plan.solid().expect("solid").base().mesh().expect("analytic mesh").clone();
+        assert!(mesh.triangles().len() > 12, "the ring profile has side walls, caps and an arc");
+        let ring_area = panel.nominal_contour().expect("ring contour").signed_area().expect("area");
+        let base = ring_area * 18.0;
+        let removed = base - volume(&plan);
+        assert!(
+            removed > 450.0 && removed < 700.0,
+            "the roundover removes about a rim of material: {removed} vs {base}"
+        );
+        let arc_points =
+            mesh.positions().iter().filter(|p| p.x > 89.9 && p.x < 100.1 && p.y > 0.0 && p.y < 10.1).count();
+        assert!(arc_points > 4, "the curved plan edge is sampled, not a single chord");
+    }
+
+    #[test]
+    fn a_cutout_profile_is_refused_by_name_when_the_body_is_built() {
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("project");
+        let nominal = PanelNominalSize::new(millimetres(100), millimetres(50)).expect("panel size");
+        let panel_id = project
+            .add_panel(project.root().id(), "End", nominal, None, millimetres(18), Placement::IDENTITY)
+            .expect("add panel");
+        let machining = project
+            .add_cutout(panel_id, CutoutShape::Rectangle(rectangle(20, 15, 30, 10)), CutoutDepth::Through, FaceSide::A)
+            .expect("cutout");
+        let target = model::ProfileTarget::Cutout { machining };
+        let profile = model::EdgeProfile::postform(target, millimetres(3), Length::ZERO, model::ThicknessShift::ZERO)
+            .expect("profile");
+        project.set_panel_profile(panel_id, profile).expect("record the cutout profile");
+        let panel = project.panel(panel_id).expect("panel").clone();
+        let error = PanelPlan::of_panel(&panel, &geometry(&panel), NO_CUTTERS).expect_err("cutout target");
+        assert!(matches!(error, ParamError::ProfileTargetUnsupported { .. }), "{error:?}");
+        assert!(error.to_string().contains("cutout"), "{error}");
+    }
+
+    #[test]
+    fn radii_together_larger_than_the_thickness_are_refused() {
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("project");
+        let nominal = PanelNominalSize::new(millimetres(100), millimetres(50)).expect("panel size");
+        let panel_id = project
+            .add_panel(project.root().id(), "End", nominal, None, millimetres(18), Placement::IDENTITY)
+            .expect("add panel");
+        let profile = model::EdgeProfile::postform(
+            model::ProfileTarget::Edge { source: EdgeRef::Rect { edge: RectEdge::Bottom.id() } },
+            millimetres(10),
+            millimetres(10),
+            model::ThicknessShift::ZERO,
+        )
+        .expect("positive profile");
+        assert!(project.set_panel_profile(panel_id, profile).is_err(), "sum 20 exceeds 18");
     }
 }

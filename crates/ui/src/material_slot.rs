@@ -12,7 +12,7 @@
 
 use egui::{ComboBox, RichText, Ui};
 use engine::Session;
-use materials::{Library, MaterialId};
+use materials::{Catalog, MaterialId};
 use model::{Id, MaterialRef};
 use text::{Lang, Message};
 
@@ -81,7 +81,7 @@ fn picker(ui: &mut Ui, session: &Session, node: Id, current: Option<MaterialRef>
 ///
 /// A record is offered by the name a person reads: the library refuses two records that share one,
 /// so a name is a key and the picker needs no second column (ADR 0244).
-fn listing(library: &Library) -> impl Iterator<Item = (MaterialId, &str)> {
+fn listing(library: &Catalog) -> impl Iterator<Item = (MaterialId, &str)> {
     library.records().map(|record| (record.id(), record.name()))
 }
 
@@ -100,7 +100,7 @@ fn sentences(ui: &mut Ui, session: &Session, current: Option<MaterialRef>) {
 
 /// What the closed picker prints: the record's name, the fact that a slot is empty, or the number
 /// the library no longer holds.
-fn face(library: &Library, current: Option<MaterialRef>, lang: Lang) -> String {
+fn face(library: &Catalog, current: Option<MaterialRef>, lang: Lang) -> String {
     match current {
         None => Message::NoMaterial.text(lang).to_owned(),
         Some(reference) => match record_of(library, reference) {
@@ -119,7 +119,7 @@ fn wears(current: Option<MaterialRef>, record: MaterialId) -> bool {
 ///
 /// The document names the number the library handed out (ADR 0245), so the conversion is the only
 /// place the two types meet inside the interface.
-fn record_of(library: &Library, reference: MaterialRef) -> Option<&materials::Material> {
+pub(crate) fn record_of(library: &Catalog, reference: MaterialRef) -> Option<&materials::Material> {
     library.get(MaterialId::new(reference.get())?)
 }
 
@@ -127,15 +127,17 @@ fn record_of(library: &Library, reference: MaterialRef) -> Option<&materials::Ma
 mod tests {
     #![allow(clippy::expect_used)]
 
+    use materials::Library;
+
     use super::*;
 
-    fn library(names: &[(&str, u32)]) -> Library {
+    fn library(names: &[(&str, u32)]) -> Catalog {
         let records = names.iter().map(|(name, id)| {
             let id = MaterialId::new(*id).expect("a non-zero id");
             let base = materials::Base::matte([0.48, 0.36, 0.24]).expect("a matte base");
             materials::Material::of_base(id, *name, base).expect("a record")
         });
-        Library::new(records).expect("a library")
+        Catalog::from(Library::new(records).expect("a library"))
     }
 
     #[test]
@@ -160,6 +162,6 @@ mod tests {
         assert_eq!(names, ["Oak natural", "Walnut"], "the list is the library's own order and its names");
         let ids: Vec<u32> = listing(&filled).map(|(id, _)| id.get()).collect();
         assert_eq!(ids, [1, 2], "the id is what the slot stores");
-        assert_eq!(listing(&Library::default()).count(), 0, "an empty library offers no row to choose");
+        assert_eq!(listing(&Catalog::default()).count(), 0, "an empty library offers no row to choose");
     }
 }

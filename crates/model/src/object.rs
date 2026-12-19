@@ -9,13 +9,17 @@
 use geom::{DVec2, Region, RegionError};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use units::Length;
+use units::{Degrees, Length};
 
 use crate::asset::AssetHash;
 use crate::contour::{Contour, ContourError, MAX_CONTOUR_COORDINATE, Path, PathError};
 use crate::mesh::{Mesh, MeshAsset};
 use crate::primitive::Primitive;
-use crate::{DecorMapping, Id, MaterialRef, PivotLocal, Placement, Properties, PropertyError, PropertyValue};
+use crate::profile_member::ProfileMember;
+use crate::sweep::{Sweep, SweepEnds, SweepError, SweepStation};
+use crate::{
+    Appearance, DecorMapping, Id, MaterialRef, PivotLocal, Placement, Properties, PropertyError, PropertyValue,
+};
 
 /// Largest number of features in a constructive object.
 pub const MAX_OBJECT_FEATURES: usize = 32;
@@ -213,23 +217,40 @@ impl Boolean {
 
 /// One step of a constructive object's feature history.
 ///
-/// The first feature is always the extrusion of the object's own path; every later feature
-/// combines the body built so far with something else ([`Feature::Boolean`]).
+/// The first feature is the base the body grows from — an extrusion of the object's own path or a
+/// sweep of that path along a guide ([ADR 0353]); every later feature combines the body built so
+/// far with something else ([`Feature::Boolean`]).
+///
+/// [ADR 0353]: ../docs/decisions/0353-a-sweep-carries-a-section-along-a-3d-guide-with-a-rotation-minimising-frame.md
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Feature {
     /// Extrusion of the constructive path.
     Extrude(Extrude),
+    /// A sweep of the constructive path along a 3D guide.
+    Sweep(Sweep),
     /// A boolean step against the body of another object.
     Boolean(Boolean),
 }
 
-/// Serialized form of [`Feature`]: an extrusion of the constructive path or a boolean step.
+/// Serialized form of [`Feature`]: a base extrusion, a sweep or a boolean step.
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum FeatureWire {
-    Extrude { height: Length },
-    Boolean { op: BooleanOp, tool: BooleanToolWire },
+    Extrude {
+        height: Length,
+    },
+    Sweep {
+        stations: Vec<SweepStation>,
+        #[serde(default)]
+        orientation: Degrees,
+        #[serde(default)]
+        ends: SweepEnds,
+    },
+    Boolean {
+        op: BooleanOp,
+        tool: BooleanToolWire,
+    },
 }
 
 /// Serialized form of [`Constructive`]; validation happens in its `TryFrom` implementation.
@@ -276,8 +297,8 @@ impl Constructive {
         if features.is_empty() || features.len() > MAX_OBJECT_FEATURES {
             return Err(ConstructiveError::FeatureCount { count: features.len(), max: MAX_OBJECT_FEATURES });
         }
-        if !matches!(features.first(), Some(Feature::Extrude(_))) {
-            return Err(ConstructiveError::MissingExtrude);
+        if !matches!(features.first(), Some(Feature::Extrude(_) | Feature::Sweep(_))) {
+            return Err(ConstructiveError::MissingBase);
         }
         if feature_depth(&features) > MAX_BOOLEAN_DEPTH {
             return Err(ConstructiveError::TooDeepBooleans { max: MAX_BOOLEAN_DEPTH });
@@ -287,6 +308,9 @@ impl Constructive {
         }
         path.to_contour()?;
         validate_holes(&holes)?;
+        if let Some(Feature::Sweep(sweep)) = features.first() {
+            sweep.validate_section(&path, &holes)?;
+        }
         Ok(Self { path, holes, features })
     }
 
@@ -311,11 +335,17 @@ impl Constructive {
     }
 
     /// Replaces the outer ring, keeping the holes and every feature.
+    ///
+    /// A sweep base's section is this ring, so the new ring is validated against the sweep before
+    /// anything is stored.
     pub fn set_path(&mut self, path: Path) -> Result<(), ConstructiveError> {
         if !path.is_closed() {
             return Err(ConstructiveError::OpenPath);
         }
         path.to_contour()?;
+        if let Some(Feature::Sweep(sweep)) = self.features.first() {
+            sweep.validate_section(&path, &self.holes)?;
+        }
         self.path = path;
         Ok(())
     }
@@ -323,6 +353,9 @@ impl Constructive {
     /// Replaces the holes, keeping the outer ring and every feature.
     pub fn set_holes(&mut self, holes: Vec<Path>) -> Result<(), ConstructiveError> {
         validate_holes(&holes)?;
+        if let Some(Feature::Sweep(sweep)) = self.features.first() {
+            sweep.validate_section(&self.path, &holes)?;
+        }
         self.holes = holes;
         Ok(())
     }
@@ -345,19 +378,70 @@ impl Constructive {
         &self.features
     }
 
-    /// The first extrusion, which every constructive object has.
+    /// The first extrusion, when the body is built on an extrusion.
     pub fn extrude_feature(&self) -> Option<&Extrude> {
         match self.features.first() {
             Some(Feature::Extrude(extrude)) => Some(extrude),
-            Some(Feature::Boolean(_)) | None => None,
+            Some(Feature::Sweep(_)) | Some(Feature::Boolean(_)) | None => None,
         }
+    }
+
+    /// The sweep the body is built on, when its base feature is a sweep.
+    pub fn sweep_feature(&self) -> Option<&Sweep> {
+        match self.features.first() {
+            Some(Feature::Sweep(sweep)) => Some(sweep),
+            Some(Feature::Extrude(_)) | Some(Feature::Boolean(_)) | None => None,
+        }
+    }
+
+    /// Replaces the guide stations of a sweep base, validating the guide and the section.
+    pub fn set_sweep_stations(&mut self, stations: Vec<SweepStation>) -> Result<(), ConstructiveError> {
+        self.change_sweep(|sweep| sweep.set_stations(stations))
+    }
+
+    /// Replaces one station's section scale of a sweep base, in permille.
+    pub fn set_sweep_station_scale(&mut self, index: usize, scale: u32) -> Result<(), ConstructiveError> {
+        self.change_sweep(|sweep| sweep.set_station_scale(index, scale))
+    }
+
+    /// Replaces one station's section twist of a sweep base.
+    pub fn set_sweep_station_twist(&mut self, index: usize, twist: Degrees) -> Result<(), ConstructiveError> {
+        self.change_sweep(|sweep| sweep.set_station_twist(index, twist))
+    }
+
+    /// Replaces the fixed tangent orientation of a sweep base.
+    pub fn set_sweep_orientation(&mut self, orientation: Degrees) -> Result<(), ConstructiveError> {
+        self.change_sweep(|sweep| sweep.set_orientation(orientation))
+    }
+
+    /// Replaces the end treatments of a sweep base.
+    pub fn set_sweep_ends(&mut self, ends: SweepEnds) -> Result<(), ConstructiveError> {
+        self.change_sweep(|sweep| sweep.set_ends(ends))
+    }
+
+    /// Applies one validated change to the sweep base and its section, storing nothing on failure.
+    fn change_sweep(
+        &mut self,
+        change: impl FnOnce(&mut Sweep) -> Result<(), SweepError>,
+    ) -> Result<(), ConstructiveError> {
+        let Some(Feature::Sweep(sweep)) = self.features.first() else {
+            return Err(ConstructiveError::NotASweep);
+        };
+        let mut next = sweep.clone();
+        change(&mut next)?;
+        next.validate_section(&self.path, &self.holes)?;
+        let Some(Feature::Sweep(sweep)) = self.features.first_mut() else {
+            return Err(ConstructiveError::NotASweep);
+        };
+        *sweep = next;
+        Ok(())
     }
 
     /// Every boolean step, in application order.
     pub fn booleans(&self) -> impl Iterator<Item = &Boolean> {
         self.features.iter().filter_map(|feature| match feature {
             Feature::Boolean(boolean) => Some(boolean),
-            Feature::Extrude(_) => None,
+            Feature::Extrude(_) | Feature::Sweep(_) => None,
         })
     }
 
@@ -383,7 +467,7 @@ impl Constructive {
     /// leave a history with nothing to build.
     pub fn remove_feature(&mut self, index: usize) -> Result<Feature, ConstructiveError> {
         if index == 0 {
-            return Err(ConstructiveError::MissingExtrude);
+            return Err(ConstructiveError::MissingBase);
         }
         if index >= self.features.len() {
             return Err(ConstructiveError::FeatureIndex { index, count: self.features.len() });
@@ -407,7 +491,7 @@ impl Constructive {
     /// Replaces the height of the first extrusion, keeping the path and every other feature.
     pub fn set_height(&mut self, height: Length) -> Result<(), ConstructiveError> {
         let Some(Feature::Extrude(extrude)) = self.features.first_mut() else {
-            return Err(ConstructiveError::MissingExtrude);
+            return Err(ConstructiveError::NotAnExtrusion);
         };
         *extrude = Extrude::new(height)?;
         Ok(())
@@ -422,6 +506,9 @@ impl TryFrom<ConstructiveWire> for Constructive {
         for feature in wire.features {
             features.push(match feature {
                 FeatureWire::Extrude { height } => Feature::Extrude(Extrude::new(height)?),
+                FeatureWire::Sweep { stations, orientation, ends } => {
+                    Feature::Sweep(Sweep::new(stations, orientation, ends)?)
+                }
                 FeatureWire::Boolean { op, tool } => Feature::Boolean(Boolean::new(op, BooleanTool::try_from(tool)?)),
             });
         }
@@ -644,9 +731,18 @@ pub enum ConstructiveError {
         /// The supported maximum.
         max: usize,
     },
-    /// The first feature is not an extrusion.
-    #[error("the first feature of a constructive object must be an extrusion")]
-    MissingExtrude,
+    /// The first feature is neither an extrusion nor a sweep.
+    #[error("the first feature of a constructive object must be an extrusion or a sweep")]
+    MissingBase,
+    /// An operation that needs an extruded body was asked of a swept one.
+    #[error("the constructive body is not built on an extrusion")]
+    NotAnExtrusion,
+    /// A sweep edit was asked of a body that is not built on a sweep.
+    #[error("the constructive body is not built on a sweep")]
+    NotASweep,
+    /// The sweep feature is invalid.
+    #[error(transparent)]
+    Sweep(#[from] SweepError),
     /// The path is an open chain, which encloses no ring to extrude.
     #[error("a constructive object needs a closed path, not an open chain")]
     OpenPath,
@@ -721,6 +817,47 @@ fn validate_holes(holes: &[Path]) -> Result<(), ConstructiveError> {
     Ok(())
 }
 
+/// The payload kind a geometry report names: a flat drawing, a baked mesh, a feature history or a
+/// parametric shape.
+///
+/// The word of each variant is the stable id a read report prints and a selector filter takes
+/// (U172), so a client names one of four kinds instead of matching the payload's Rust type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GeometryKind {
+    /// A flat drawing: a path or a contour set, with no solid yet.
+    Path,
+    /// A baked mesh, named by the asset the scene stores it as — an imported part among them.
+    Asset,
+    /// A constructive body: a path and its feature history, whose mesh is derived.
+    Feature,
+    /// A parametric primitive whose mesh is derived from its parameters.
+    Primitive,
+    /// A section contour swept along a straight or bent guide, whose mesh is derived (N42).
+    Profile,
+}
+
+impl GeometryKind {
+    /// Every geometry kind, in the order a refusal and a help text list them.
+    pub const ALL: [Self; 5] = [Self::Path, Self::Asset, Self::Feature, Self::Primitive, Self::Profile];
+
+    /// The stable word a report prints and a filter takes.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Path => "path",
+            Self::Asset => "asset",
+            Self::Feature => "feature",
+            Self::Primitive => "primitive",
+            Self::Profile => "profile",
+        }
+    }
+
+    /// Reads the word back, without case.
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.word().eq_ignore_ascii_case(text))
+    }
+}
+
 /// The geometry payload of an object node.
 ///
 /// Exactly one payload is stored. A `Mesh` is edited directly; a [`Constructive`] payload is
@@ -744,9 +881,24 @@ pub enum Geometry {
     Path(Path),
     /// A flat drawing of several closed rings, the result of a contour boolean.
     Contours(Contours),
+    /// A section contour swept along a straight or bent guide (N42, ADR 0349).
+    Profile(ProfileMember),
 }
 
 impl Geometry {
+    /// The payload kind a report names.
+    ///
+    /// A contour set is a flat drawing without a solid, as a path is, so both answer `path`.
+    pub const fn kind(&self) -> GeometryKind {
+        match self {
+            Self::Path(_) | Self::Contours(_) => GeometryKind::Path,
+            Self::Mesh(_) => GeometryKind::Asset,
+            Self::Constructive(_) => GeometryKind::Feature,
+            Self::Primitive(_) => GeometryKind::Primitive,
+            Self::Profile(_) => GeometryKind::Profile,
+        }
+    }
+
     /// A baked mesh, stored as the asset the scene names by its digest.
     pub fn mesh(mesh: Mesh) -> Self {
         Self::Mesh(MeshAsset::new(mesh))
@@ -756,7 +908,7 @@ impl Geometry {
     pub fn as_mesh(&self) -> Option<&Mesh> {
         match self {
             Self::Mesh(asset) => Some(asset.as_mesh()),
-            Self::Constructive(_) | Self::Primitive(_) | Self::Path(_) | Self::Contours(_) => None,
+            Self::Constructive(_) | Self::Primitive(_) | Self::Path(_) | Self::Contours(_) | Self::Profile(_) => None,
         }
     }
 
@@ -764,7 +916,7 @@ impl Geometry {
     pub const fn as_mesh_asset(&self) -> Option<&MeshAsset> {
         match self {
             Self::Mesh(asset) => Some(asset),
-            Self::Constructive(_) | Self::Primitive(_) | Self::Path(_) | Self::Contours(_) => None,
+            Self::Constructive(_) | Self::Primitive(_) | Self::Path(_) | Self::Contours(_) | Self::Profile(_) => None,
         }
     }
 
@@ -787,7 +939,7 @@ impl Geometry {
     pub const fn as_constructive(&self) -> Option<&Constructive> {
         match self {
             Self::Constructive(constructive) => Some(constructive),
-            Self::Mesh(_) | Self::Primitive(_) | Self::Path(_) | Self::Contours(_) => None,
+            Self::Mesh(_) | Self::Primitive(_) | Self::Path(_) | Self::Contours(_) | Self::Profile(_) => None,
         }
     }
 
@@ -795,7 +947,7 @@ impl Geometry {
     pub const fn as_constructive_mut(&mut self) -> Option<&mut Constructive> {
         match self {
             Self::Constructive(constructive) => Some(constructive),
-            Self::Mesh(_) | Self::Primitive(_) | Self::Path(_) | Self::Contours(_) => None,
+            Self::Mesh(_) | Self::Primitive(_) | Self::Path(_) | Self::Contours(_) | Self::Profile(_) => None,
         }
     }
 
@@ -803,7 +955,7 @@ impl Geometry {
     pub const fn as_primitive(&self) -> Option<&Primitive> {
         match self {
             Self::Primitive(primitive) => Some(primitive),
-            Self::Mesh(_) | Self::Constructive(_) | Self::Path(_) | Self::Contours(_) => None,
+            Self::Mesh(_) | Self::Constructive(_) | Self::Path(_) | Self::Contours(_) | Self::Profile(_) => None,
         }
     }
 
@@ -811,7 +963,7 @@ impl Geometry {
     pub const fn as_primitive_mut(&mut self) -> Option<&mut Primitive> {
         match self {
             Self::Primitive(primitive) => Some(primitive),
-            Self::Mesh(_) | Self::Constructive(_) | Self::Path(_) | Self::Contours(_) => None,
+            Self::Mesh(_) | Self::Constructive(_) | Self::Path(_) | Self::Contours(_) | Self::Profile(_) => None,
         }
     }
 
@@ -819,7 +971,7 @@ impl Geometry {
     pub const fn as_path(&self) -> Option<&Path> {
         match self {
             Self::Path(path) => Some(path),
-            Self::Mesh(_) | Self::Constructive(_) | Self::Primitive(_) | Self::Contours(_) => None,
+            Self::Mesh(_) | Self::Constructive(_) | Self::Primitive(_) | Self::Contours(_) | Self::Profile(_) => None,
         }
     }
 
@@ -827,7 +979,7 @@ impl Geometry {
     pub const fn as_path_mut(&mut self) -> Option<&mut Path> {
         match self {
             Self::Path(path) => Some(path),
-            Self::Mesh(_) | Self::Constructive(_) | Self::Primitive(_) | Self::Contours(_) => None,
+            Self::Mesh(_) | Self::Constructive(_) | Self::Primitive(_) | Self::Contours(_) | Self::Profile(_) => None,
         }
     }
 
@@ -841,7 +993,23 @@ impl Geometry {
         match self {
             Self::Path(path) => Some(path),
             Self::Constructive(constructive) => Some(constructive.path()),
-            Self::Mesh(_) | Self::Primitive(_) | Self::Contours(_) => None,
+            Self::Mesh(_) | Self::Primitive(_) | Self::Contours(_) | Self::Profile(_) => None,
+        }
+    }
+
+    /// The profile member, when the payload is a profile linear member.
+    pub const fn as_profile(&self) -> Option<&ProfileMember> {
+        match self {
+            Self::Profile(member) => Some(member),
+            Self::Mesh(_) | Self::Constructive(_) | Self::Primitive(_) | Self::Path(_) | Self::Contours(_) => None,
+        }
+    }
+
+    /// The profile member for mutation, when the payload is one.
+    pub const fn as_profile_mut(&mut self) -> Option<&mut ProfileMember> {
+        match self {
+            Self::Profile(member) => Some(member),
+            Self::Mesh(_) | Self::Constructive(_) | Self::Primitive(_) | Self::Path(_) | Self::Contours(_) => None,
         }
     }
 
@@ -849,7 +1017,7 @@ impl Geometry {
     pub const fn as_contours(&self) -> Option<&Contours> {
         match self {
             Self::Contours(contours) => Some(contours),
-            Self::Mesh(_) | Self::Constructive(_) | Self::Primitive(_) | Self::Path(_) => None,
+            Self::Mesh(_) | Self::Constructive(_) | Self::Primitive(_) | Self::Path(_) | Self::Profile(_) => None,
         }
     }
 }
@@ -873,12 +1041,13 @@ pub struct Object {
     #[serde(default)]
     properties: Properties,
     tool: bool,
-    /// The render material every surface of the object wears, when one is assigned (Y7).
+    /// The render appearance every surface of the object wears: a base and an optional finish,
+    /// when one is assigned (Y7, O18).
     ///
     /// An object is a 3D body like any other: the frame paints it from the workshop's material
     /// library, and the document never holds a resolved colour.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    render_material: Option<MaterialRef>,
+    render_material: Option<Appearance>,
     /// Where this object places that material's picture on itself (Y15).
     ///
     /// Absent means the record's own coverage and turn; present, it overrides them for this body
@@ -915,6 +1084,14 @@ impl Object {
         &self.name
     }
 
+    /// Whether the object is a saved cutaway wall (U175).
+    ///
+    /// The flag is the reserved `cutaway` property: the frame omits the object when the active
+    /// camera stands on its outer side — its local `+Z`, beyond its own box.
+    pub fn cutaway(&self) -> bool {
+        self.properties.cutaway()
+    }
+
     /// The placement relative to the parent frame.
     pub const fn placement(&self) -> Placement {
         self.placement
@@ -925,14 +1102,30 @@ impl Object {
         self.pivot_local
     }
 
-    /// The render material every surface of the object wears, when one is assigned.
-    pub const fn render_material(&self) -> Option<MaterialRef> {
+    /// The render appearance every surface of the object wears: a base and an optional finish.
+    pub const fn render_appearance(&self) -> Option<Appearance> {
         self.render_material
     }
 
-    /// Assigns or clears the render material every surface of the object wears.
-    pub(crate) fn set_render_material(&mut self, material: Option<MaterialRef>) {
-        self.render_material = material;
+    /// The base render material the object wears, when one is assigned.
+    pub const fn render_material(&self) -> Option<MaterialRef> {
+        match self.render_material {
+            Some(appearance) => Some(appearance.base()),
+            None => None,
+        }
+    }
+
+    /// The finish laid over the object's base material, when the appearance names one.
+    pub const fn render_finish(&self) -> Option<MaterialRef> {
+        match self.render_material {
+            Some(appearance) => appearance.finish(),
+            None => None,
+        }
+    }
+
+    /// Assigns or clears the render appearance every surface of the object wears.
+    pub(crate) fn set_render_material(&mut self, appearance: Option<Appearance>) {
+        self.render_material = appearance;
     }
 
     /// Where this object places its material's picture on itself, or `None` for the record's own
@@ -1809,5 +2002,97 @@ mod tests {
         let too_high = text.replace("\"height\":10000", "\"height\":0");
         assert_ne!(text, too_high, "the fixture must contain the height in micrometres");
         assert!(serde_json::from_str::<Constructive>(&too_high).is_err());
+    }
+
+    fn sweep_stations() -> Vec<crate::SweepStation> {
+        vec![
+            crate::SweepStation::at([Length::ZERO, Length::ZERO, Length::ZERO]),
+            crate::SweepStation::at([Length::ZERO, Length::ZERO, millimetres(100)]),
+        ]
+    }
+
+    fn swept(orientation: Degrees) -> Constructive {
+        let sweep = crate::Sweep::new(sweep_stations(), orientation, crate::SweepEnds::NONE).expect("a sweep");
+        Constructive::new(rectangle_contour(20, 10).into(), Vec::new(), vec![Feature::Sweep(sweep)])
+            .expect("a sweep body")
+    }
+
+    #[test]
+    fn a_swept_body_round_trips_and_its_edits_validate_against_its_section() {
+        let mut body = swept(Degrees::ZERO);
+        let text = serde_json::to_string(&body).expect("serialize");
+        assert!(text.contains("\"kind\":\"sweep\""), "the base feature is tagged a sweep: {text}");
+        let decoded: Constructive = serde_json::from_str(&text).expect("deserialize");
+        assert_eq!(decoded, body);
+        assert!(body.extrude_feature().is_none(), "a sweep body has no extrusion");
+        assert!(body.height().is_none());
+        assert_eq!(body.set_height(millimetres(10)), Err(ConstructiveError::NotAnExtrusion));
+        assert!(body.sweep_feature().is_some());
+
+        // A station scale tapers, a twist turns, a tilt stays below a right angle, and the section
+        // is validated on the same breath.
+        body.set_sweep_station_scale(1, 500).expect("taper");
+        assert_eq!(body.sweep_feature().expect("sweep").stations()[1].scale, 500);
+        body.set_sweep_station_twist(1, Degrees::from_millidegrees(90_000)).expect("twist");
+        body.set_sweep_orientation(Degrees::from_millidegrees(30_000)).expect("tilt");
+        assert_eq!(
+            body.set_sweep_orientation(Degrees::from_millidegrees(90_000)),
+            Err(ConstructiveError::Sweep(SweepError::TangentAngleOutOfRange {
+                angle: Degrees::from_millidegrees(90_000)
+            }))
+        );
+        assert_eq!(body.sweep_feature().expect("sweep").orientation(), Degrees::from_millidegrees(30_000));
+        body.set_sweep_ends(crate::SweepEnds { start: crate::SweepEnd::Cap, end: crate::SweepEnd::Collapse })
+            .expect("collapse the tip");
+        assert!(body.set_sweep_station_scale(9, 500).is_err(), "a station outside the guide is refused");
+        let flat = Path::polyline(
+            vec![[Length::ZERO, Length::ZERO], [millimetres(10), Length::ZERO], [millimetres(20), Length::ZERO]],
+            true,
+        )
+        .expect("a flat ring");
+        assert!(body.set_path(flat).is_err(), "an empty section is refused on an edit");
+        assert!(body.set_path(rectangle_contour(30, 10).into()).is_ok(), "a wider section is stored");
+        assert_eq!(body.set_holes(vec![ring(1, 1, 5, 5)]), Err(ConstructiveError::Sweep(SweepError::SectionHole)));
+        assert!(
+            body.set_sweep_orientation(Degrees::from_millidegrees(30_000)).is_ok(),
+            "the guide still sweeps the wider section"
+        );
+    }
+
+    #[test]
+    fn a_swept_body_measures_its_box_from_the_frames_not_the_flat_section() {
+        let body = swept(Degrees::ZERO);
+        let (min, max) = crate::tree::object_bounds_mm(&Geometry::Constructive(body)).expect("bounds");
+        assert!(min.abs().max_element() < 1.0e-6, "the box starts at the local zero: {min:?}");
+        assert!((max - geom::DVec3::new(20.0, 10.0, 100.0)).length() < 1.0e-6, "20 x 10 over 100 mm, got {max:?}");
+    }
+
+    #[test]
+    fn a_constructive_without_a_base_or_exposing_its_face_to_the_old_extrusion_fails_named() {
+        let boolean_only = Constructive::new(
+            rectangle_contour(10, 10).into(),
+            Vec::new(),
+            vec![Feature::Boolean(Boolean::new(
+                BooleanOp::Union,
+                BooleanTool::new(
+                    "T",
+                    ToolBody::Mesh(crate::MeshAsset::new(
+                        Mesh::cuboid([Length::ZERO; 3], [millimetres(1), millimetres(1), millimetres(1)])
+                            .expect("a cube"),
+                    )),
+                    Placement::IDENTITY,
+                )
+                .expect("a tool"),
+            ))],
+        );
+        assert_eq!(boolean_only, Err(ConstructiveError::MissingBase));
+        let sweep = crate::Sweep::new(sweep_stations(), Degrees::ZERO, crate::SweepEnds::NONE).expect("a sweep");
+        let flat = Path::polyline(
+            vec![[Length::ZERO, Length::ZERO], [millimetres(10), Length::ZERO], [millimetres(20), Length::ZERO]],
+            true,
+        )
+        .expect("a flat ring");
+        // A zero-area ring is refused before any sweep is stored, by the path's own rule.
+        assert!(Constructive::new(flat, Vec::new(), vec![Feature::Sweep(sweep)]).is_err());
     }
 }

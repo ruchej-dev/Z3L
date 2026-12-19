@@ -1,9 +1,9 @@
 //! The item envelope: one record of one package, and nothing a consumer may special-case.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use model::{ClassCode, ItemId, MaterialRef};
+use model::{Appearance, ClassCode, ItemId, MaterialRef};
 use serde::{Deserialize, Serialize};
 
 use crate::catalogue::Catalogue;
@@ -76,9 +76,8 @@ impl ExternalKey {
 /// One nomenclature record: an item of the directory.
 ///
 /// The envelope is deliberately small (`§3`): an id, a kind, a name, a slug, an archived flag, typed
-/// properties, the material of the render's library it is made of and the foreign keys an importer
-/// fills. Finish and the part document join it with their readers, so no field exists here that
-/// nothing reads.
+/// properties, the render appearance it wears and the foreign keys an importer fills. The part
+/// document joins it with its reader, so no field exists here that nothing reads.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NomenclatureItem {
     id: ItemId,
@@ -91,6 +90,9 @@ pub struct NomenclatureItem {
     /// build does not know is refused by name rather than guessed at ([`CatalogError`], §16).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     class: Option<ClassCode>,
+    /// The axes the record uses and the values it is offered in (`§11.1`, O40).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    axes: BTreeMap<String, Vec<crate::property::PropertyValue>>,
     /// The folder the record is filed under, when a workshop filed it (`§4.2`).
     #[serde(default)]
     folder: Option<crate::folder::FolderCode>,
@@ -118,10 +120,13 @@ pub struct NomenclatureItem {
     /// that names it (ADR 0244). A board, an edge band and a handle speak the same way, because a
     /// material is a material whatever the kind is called.
     ///
+    /// It carries a base and at most one finish (ADR 0243, O18): a veneer and a lacquer are two
+    /// library records and the record stores the two numbers, never a resolved colour or gloss.
+    ///
     /// It is called `render_material` because a workshop's own "material" is a *property* — chipboard,
     /// abs — and the render's is the picture the surface wears; the two words must not become one.
-    #[serde(default)]
-    render_material: Option<MaterialRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    render_material: Option<Appearance>,
     /// The part document the record carries: a scene file inside its package, the hash it was linked
     /// against and the box it was measured at (`§8`, ADR 0149).
     ///
@@ -153,6 +158,7 @@ impl NomenclatureItem {
             id,
             kind,
             class: None,
+            axes: BTreeMap::new(),
             folder: None,
             name,
             slug,
@@ -181,6 +187,22 @@ impl NomenclatureItem {
         self
     }
 
+    /// The axes the record uses and the values it offers on each (`§11.1`, O40).
+    pub const fn axes(&self) -> &BTreeMap<String, Vec<crate::property::PropertyValue>> {
+        &self.axes
+    }
+
+    /// Whether the record names any axis.
+    pub fn has_axes(&self) -> bool {
+        !self.axes.is_empty()
+    }
+
+    /// The same record using `axis` in the values `values` (in the package's own order).
+    pub fn with_axis(mut self, axis: impl Into<String>, values: Vec<crate::property::PropertyValue>) -> Self {
+        self.axes.insert(axis.into(), values);
+        self
+    }
+
     /// The folder the record is filed under, when a workshop filed it.
     pub const fn folder(&self) -> Option<crate::folder::FolderCode> {
         self.folder
@@ -189,6 +211,12 @@ impl NomenclatureItem {
     /// The same record filed in `folder` (`§4.2`).
     pub fn filed_in(mut self, folder: crate::folder::FolderCode) -> Self {
         self.folder = Some(folder);
+        self
+    }
+
+    /// The same record with no folder: an unfiled record is listed, not hidden.
+    pub const fn unfiled(mut self) -> Self {
+        self.folder = None;
         self
     }
 
@@ -204,17 +232,41 @@ impl NomenclatureItem {
     }
 
     /// The same record made of `material` of the render's library (`§7`).
+    ///
+    /// A bare library record is the base alone; [`Self::with_appearance`] names a finish over it too.
     pub const fn with_render_material(mut self, material: MaterialRef) -> Self {
-        self.render_material = Some(material);
+        self.render_material = Some(Appearance::base_only(material));
         self
     }
 
-    /// The render material the record is made of, when it names one.
+    /// The same record wearing `appearance`: a base and an optional finish over it (`§7`, O18).
+    pub const fn with_appearance(mut self, appearance: Appearance) -> Self {
+        self.render_material = Some(appearance);
+        self
+    }
+
+    /// The render appearance the record wears, when it names one.
     ///
     /// The directory answers whether a record *has* the reference; whether the library still carries
-    /// that number is not this crate's question, because the library is the render's (ADR 0244).
-    pub const fn render_material(&self) -> Option<MaterialRef> {
+    /// those numbers is not this crate's question, because the library is the render's (ADR 0244).
+    pub const fn appearance(&self) -> Option<Appearance> {
         self.render_material
+    }
+
+    /// The base render material the record is made of, when it names one.
+    pub const fn render_material(&self) -> Option<MaterialRef> {
+        match self.render_material {
+            Some(appearance) => Some(appearance.base()),
+            None => None,
+        }
+    }
+
+    /// The finish the record lays over its base, when its appearance names one.
+    pub const fn render_finish(&self) -> Option<MaterialRef> {
+        match self.render_material {
+            Some(appearance) => appearance.finish(),
+            None => None,
+        }
     }
 
     /// The same record carrying a part document (`§8`).
@@ -288,6 +340,29 @@ impl NomenclatureItem {
     /// The record's slug, unique within its kind.
     pub const fn slug(&self) -> &Slug {
         &self.slug
+    }
+
+    /// The text a query matches this record by, folded to lower case once for the index.
+    ///
+    /// The record's *article* is its slug — a supplier writes the article number there — so a
+    /// person searching for an article and one searching for a name type into the same field, and
+    /// the foreign keys a shop knows the thing by are on the same line (ADR 0257). The parts are
+    /// joined by a newline, which no name, slug or key carries, so a fragment cannot match across
+    /// the seam of two of them.
+    ///
+    /// The fold is here and not in a query: a window may not lowercase a million rows on every
+    /// keystroke, so the index holds the folded text and a query compares it as it stands (O26).
+    pub fn search_text(&self) -> String {
+        let length = self.name.len() + self.slug.as_str().len();
+        let mut text = String::with_capacity(length);
+        text.extend(self.name.chars().flat_map(char::to_lowercase));
+        text.push('\n');
+        text.extend(self.slug.as_str().chars().flat_map(char::to_lowercase));
+        for key in &self.external {
+            text.push('\n');
+            text.extend(key.key.chars().flat_map(char::to_lowercase));
+        }
+        text
     }
 
     /// Whether the workshop retired the record; it still resolves.

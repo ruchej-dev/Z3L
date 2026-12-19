@@ -27,6 +27,7 @@ use engine::EditScope;
 use geom::{DVec2, DVec3};
 use model::{Geometry, Id, Placement, PrimitiveShape, Project};
 use scene::Camera;
+use text::Message;
 use units::Length;
 
 use crate::gizmo_math::{ACTIVE_COLOR, HIT_RADIUS, distance_to_segment, ray_to, screen_direction, screen_point};
@@ -138,7 +139,7 @@ impl Body {
             },
             // A contour set is several rings, so there is no one profile to pull yet: a set is
             // extruded area by area, which is a later change (G4).
-            Geometry::Mesh(_) | Geometry::Contours(_) => return None,
+            Geometry::Mesh(_) | Geometry::Contours(_) | Geometry::Profile(_) => return None,
         };
         let placement = project.world_placement(object)?;
         let axis_origin = placement.transform_point(DVec3::new(centre.x, centre.y, 0.0));
@@ -228,6 +229,14 @@ impl ExtrudeGizmo {
     /// The body being pulled.
     pub(crate) fn object(&self) -> Option<Id> {
         self.pull.as_ref().map(|pull| pull.object)
+    }
+
+    /// The step the pull waits for, in the maker's words and with the keys it takes (U133).
+    ///
+    /// `None` when no pull is running, so the bar asks this the way it asks every other draft and a
+    /// finished gesture says nothing at all.
+    pub(crate) fn hint(&self) -> Option<Message> {
+        self.pull.as_ref().map(|_| Message::ExtrudeStepHeight)
     }
 
     /// The height the document holds for the body.

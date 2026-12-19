@@ -26,7 +26,7 @@
 //!
 //! Changes when: the shader's interface, the accumulator's layout or the cache's key changes.
 
-mod layout;
+pub(crate) mod layout;
 
 pub(crate) use layout::Uniform;
 
@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 
 use wgpu::util::DeviceExt as _;
 
+use geom::DVec3;
 use scene::{Camera, Lighting, SceneFrame};
 
 use crate::image::Image;
@@ -44,18 +45,20 @@ use crate::{Bvh, FinalError, Request};
 
 /// The most pixels one accumulator buffer holds.
 ///
-/// A device's largest storage binding is 128 MB by default and the accumulator is sixty-four bytes per
-/// pixel — its sums, its second moment and the guide the filter reads — so a million pixels is a band
-/// that fits on any device the editor runs on. The image is traced in bands of whole rows, which keeps
+/// A device's largest storage binding is 128 MB by default and the accumulator is 128 bytes per
+/// pixel — its sums, its second moment, the guide and the split direct/indirect light (Y21) — so half
+/// a million pixels is a band that fits on any device the editor runs on. The image is traced in bands of whole rows, which keeps
 /// the cap on the operator's paper rather than the binding.
-const MAX_STRIP_PIXELS: u64 = 1_000_000;
+const MAX_STRIP_PIXELS: u64 = 500_000;
 
 /// The longest side of a snapshot, in pixels.
 ///
-/// A picture the shell shows is a display picture: a thousand pixels is more than the place's room
-/// holds, and a bigger one would cost a quarter of a gigabyte a second across the bus for pixels
-/// nobody can see. The finished image is unaffected — the file is written from the accumulators.
-const SNAPSHOT_LONG_SIDE: u32 = 1024;
+/// A picture the shell shows is a display picture: two thousand pixels is the room of a place on a
+/// large screen, and a bigger one would cost a quarter of a gigabyte a second across the bus for
+/// pixels nobody can see. A thousand was visibly soft on a print plate, whose preview was averaged
+/// down and then stretched back over the room (U161). The finished image is unaffected — the file is
+/// written from the accumulators.
+const SNAPSHOT_LONG_SIDE: u32 = 2048;
 
 /// The shortest time between two snapshots of one run.
 ///
@@ -73,11 +76,12 @@ const MIN_CHECKPOINTS: u32 = 8;
 
 /// How many rows beyond the ones a band owns the filter reads, so its widest tap has a neighbour.
 ///
-/// The à-trous kernel is five taps wide and its last level steps sixteen pixels, so a pixel at the
-/// band's edge reaches thirty-two rows past it. Those rows are not traced twice — the accumulators of
-/// the whole image are held for the run — they are read out of the neighbouring band's buffer.
+/// The à-trous kernel is five taps wide and its last level steps the doubling of `LEVELS`, so a pixel
+/// at the band's edge reaches that many rows past it. Those rows are not traced twice — the
+/// accumulators of the whole image are held for the run — they are read out of the neighbouring
+/// band's buffer.
 fn pad_rows() -> u32 {
-    2 << (crate::denoise::LEVELS.saturating_sub(1))
+    crate::denoise_pad_rows()
 }
 
 /// How a run's snapshots are sized: the block one snapshot pixel averages and the picture it makes.
@@ -120,7 +124,13 @@ struct Band {
     rows: u32,
     /// The accumulator the integrator adds into, one [`layout::GpuPixel`] per pixel of the band.
     accumulator: wgpu::Buffer,
-    /// Group one of the integrator: the accumulator it adds into.
+    /// The per-pixel per-light sums of a mixed run (Y27): a sixteen-byte dummy when the mix is off.
+    mix: wgpu::Buffer,
+    /// The band's own uniform: its rows are its own, and one submit dispatches every band at once.
+    uniform: wgpu::Buffer,
+    /// Group zero of the integrator for this band: that uniform and the frame's buffers.
+    frame: wgpu::BindGroup,
+    /// Group one of the integrator: the accumulator it adds into and the light-mix buffer.
     tracing: wgpu::BindGroup,
     /// Group zero of the reduce pass: that buffer read, and the block it is averaged by.
     reading: wgpu::BindGroup,
@@ -141,6 +151,7 @@ struct Accumulators {
 /// The tracer's state on the device: its two pipelines and the frame it last uploaded.
 pub struct Tracer {
     pipeline: wgpu::ComputePipeline,
+    photon_pipeline: wgpu::ComputePipeline,
     reduce: wgpu::ComputePipeline,
     scene_layout: wgpu::BindGroupLayout,
     image_layout: wgpu::BindGroupLayout,
@@ -155,18 +166,20 @@ struct Uploaded {
     revision: u64,
     face_count: u32,
     node_count: u32,
-    /// The camera, the lights and the counts: one uniform, rewritten for every sample.
-    uniform: wgpu::Buffer,
-    /// Group zero: the uniform, the faces and the nodes.
-    bind_group: wgpu::BindGroup,
-    /// The bind group keeps these alive on the device; the handles are held so a reader sees the
+    /// The bind groups keep these alive on the device; the handles are held so a reader sees the
     /// frame the tracer owns instead of inferring it from a reference count.
     _faces: wgpu::Buffer,
     _nodes: wgpu::Buffer,
-    _sobol: wgpu::Buffer,
-    _energy: wgpu::Buffer,
-    _decor_texels: wgpu::Buffer,
-    _decor_entries: wgpu::Buffer,
+    /// The static energy table and Sobol directions merged into one words buffer (Y27).
+    _tables: wgpu::Buffer,
+    /// The packed decor pictures and their table; the environment and IES tables are appended per
+    /// render into the shared scene-data buffer (`scene_tables`, Y32).
+    decor_table: layout::DecorTable,
+    _emitters: wgpu::Buffer,
+    /// `x` the word the decor entries start at, `y` how many entries there are.
+    decor_base: [u32; 4],
+    /// The frame's world bounds, which the photon grid spans when the map is on.
+    bounds: Option<(DVec3, DVec3)>,
 }
 
 impl Tracer {
@@ -218,21 +231,24 @@ impl Tracer {
                     ty: storage(true),
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: storage(true),
-                    count: None,
-                },
-                // The decors: the pictures' texels and the table that finds each one.
+                // The decors: the pictures' texels and the table that finds each one, in one
+                // buffer so the photon grid can take the freed binding (Y26).
                 wgpu::BindGroupLayoutEntry {
                     binding: 5,
                     visibility: wgpu::ShaderStages::COMPUTE,
                     ty: storage(true),
                     count: None,
                 },
+                // The world-space photon grid: fixed-point flux channels and a count per cell.
                 wgpu::BindGroupLayoutEntry {
                     binding: 6,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: storage(false),
+                    count: None,
+                },
+                // The emitting faces and the alias table that samples one of them by power (Y18).
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
                     visibility: wgpu::ShaderStages::COMPUTE,
                     ty: storage(true),
                     count: None,
@@ -245,6 +261,13 @@ impl Tracer {
                 // One pixel's sums, its second moment and its guide: one buffer, one binding.
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: storage(false),
+                    count: None,
+                },
+                // The per-pixel per-light sums of a mixed render (Y27), beside the accumulator.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
                     visibility: wgpu::ShaderStages::COMPUTE,
                     ty: storage(false),
                     count: None,
@@ -299,6 +322,21 @@ impl Tracer {
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(FinalError::Device { reason: format!("the integrator does not compile: {error}") });
         }
+        // The photon pass is the same module's second entry point, sharing the scene's bindings: one
+        // dispatch emits every photon of a run into the world grid the gather reads (Y26).
+        let photon_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Z3L final render photon pipeline layout"),
+            bind_group_layouts: &[Some(&scene_layout)],
+            immediate_size: 0,
+        });
+        let photon_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("Z3L final render photon pipeline"),
+            layout: Some(&photon_layout),
+            module: &shader,
+            entry_point: Some("photons"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
         // The checkpoint's pass is its own module: one entry point that averages a band down to the
         // picture the shell shows, and no scene at all.
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -324,6 +362,7 @@ impl Tracer {
         }
         Ok(Self {
             pipeline,
+            photon_pipeline,
             reduce,
             scene_layout,
             image_layout,
@@ -356,38 +395,20 @@ impl Tracer {
         let soup = faces_of(frame)?;
         let decors = layout::decors(&soup.decors);
         let tree = Bvh::build(soup.faces);
-        let faces = layout::faces(&tree)?;
+        let emitters = layout::emitters(&tree)?;
+        let faces = layout::faces(&tree, &emitters.slots)?;
         let nodes = layout::nodes(&tree)?;
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Z3L final render uniform"),
-            size: std::mem::size_of::<Uniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         let face_buffer = storage_buffer(device, "Z3L final render faces", &faces);
         let node_buffer = storage_buffer(device, "Z3L final render nodes", &nodes);
-        // The two tables the shader transcribes rather than retypes: the sampler's direction numbers
-        // and the conductors' measured energy completion.
-        let sobol = layout::sobol_directions();
-        let energy = layout::energy_values();
-        let sobol_buffer = storage_buffer(device, "Z3L final render sobol", &sobol);
-        let energy_buffer = storage_buffer(device, "Z3L final render energy", &energy);
-        let decor_texels = storage_buffer(device, "Z3L final render decor texels", &decors.texels);
-        let decor_entries = storage_buffer(device, "Z3L final render decor entries", &decors.entries);
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Z3L final render scene"),
-            layout: &self.scene_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: face_buffer.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: node_buffer.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: sobol_buffer.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 4, resource: energy_buffer.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 5, resource: decor_texels.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 6, resource: decor_entries.as_entire_binding() },
-            ],
+        let emitter_buffer = storage_buffer(device, "Z3L final render emitters", &emitters.table);
+        // The two tables the shader transcribes rather than retypes — the sampler's direction
+        // numbers and the conductors' measured energy completion — travel in one buffer (Y27).
+        let tables_buffer = storage_buffer(device, "Z3L final render tables", &layout::tables());
+        let bounds = tree.nodes().first().map(|node| {
+            let bounds = node.bounds();
+            (bounds.min(), bounds.max())
         });
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(FinalError::Device { reason: format!("the frame does not fit the device: {error}") });
         }
@@ -397,18 +418,18 @@ impl Tracer {
         let Ok(node_count) = u32::try_from(tree.node_count()) else {
             return Err(FinalError::Device { reason: "the tree has more nodes than the device can index".to_owned() });
         };
+        let decor_base = [decors.base, decors.count, 0, 0];
         self.uploaded = Some(Uploaded {
             revision,
             face_count,
             node_count,
-            uniform,
-            bind_group,
             _faces: face_buffer,
             _nodes: node_buffer,
-            _sobol: sobol_buffer,
-            _energy: energy_buffer,
-            _decor_texels: decor_texels,
-            _decor_entries: decor_entries,
+            _tables: tables_buffer,
+            decor_table: decors,
+            _emitters: emitter_buffer,
+            decor_base,
+            bounds,
         });
         self.builds = self.builds.saturating_add(1);
         Ok(true)
@@ -418,11 +439,11 @@ impl Tracer {
     ///
     /// The accumulators of every band live for the whole run, so a sample refines the picture a
     /// person is already looking at instead of finishing a strip nobody can see. Each sample is
-    /// dispatched band by band with a submit and a fence between, so a cancel and the progress bar
-    /// have somewhere to happen; a checkpoint averages the accumulators down to a display-sized
-    /// picture on the device and publishes it into `snapshots`, and the image itself is filtered once
-    /// at the end — five à-trous levels over the guide of each band — so what comes back is the
-    /// picture and, beside it, the raw sums a reference can be measured from.
+    /// dispatched for every band in one compute pass with one submit and one fence per sample, and a
+    /// cancel is honoured at the sample boundary; a checkpoint averages the accumulators down to a
+    /// display-sized picture on the device and publishes it into `snapshots`, and the image itself is
+    /// filtered once at the end — `denoise::LEVELS` à-trous passes over the guide of each band — so
+    /// what comes back is the picture and, beside it, the raw sums a reference can be measured from.
     pub fn render(
         &self,
         device: &wgpu::Device,
@@ -440,10 +461,53 @@ impl Tracer {
         let Ok(capacity) = usize::try_from(request.pixels()) else {
             return Err(FinalError::ImageSize { width: request.width(), height: request.height() });
         };
-        let accumulators = self.accumulate(device, request)?;
-        self.trace(device, queue, uploaded, &accumulators, camera, lighting, request, watch)?;
+        // The light mix is laid out before any buffer is allocated: its caps are named refusals.
+        let mix_layout = layout::mix_layout(lighting, watch.light_ids, request.pixels(), watch.light_mix)?;
+        let photons = if watch.photon_map {
+            layout::photon_setup(uploaded.bounds, lighting, watch.photon_count, watch.photon_resolution)?
+        } else {
+            layout::PhotonSetup::default()
+        };
+        // The grid is created per run, so the device's zeroed contents make every cell start empty
+        // without a clear pass. An inactive map still binds a small buffer the shader never reads.
+        let photon_bytes = if photons.cells[3] == 1 { u64::from(photons.total_cells.max(1)) * 16 } else { 16 };
+        let photon_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Z3L final render photon grid"),
+            size: photon_bytes,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let (tables_data, tables) = layout::scene_tables(&uploaded.decor_table.data, lighting, watch.environment_map)?;
+        let scene_data = storage_buffer(device, "Z3L final render scene data", &tables_data);
+        let accumulators =
+            self.accumulate(device, uploaded, request, &photon_buffer, &scene_data, mix_layout.channels)?;
+        self.trace(
+            device,
+            queue,
+            uploaded,
+            &accumulators,
+            camera,
+            lighting,
+            tables,
+            request,
+            watch,
+            &photons,
+            mix_layout,
+        )?;
+        let split = watch.budget.is_some();
+        let neural_pass = if watch.neural { Some(crate::neural::NeuralPass::new(device)?) } else { None };
         let mut sums = vec![[0.0f32; 4]; capacity];
         let mut denoised = vec![[0.0f32; 3]; capacity];
+        let mut wavelet = neural_pass.as_ref().map(|_| vec![[0.0f32; 3]; capacity]);
+        let mut single = split.then(|| vec![[0.0f32; 3]; capacity]);
+        let mut detail_samples = watch.keep_frames.then(|| vec![crate::denoise::Sample::default(); capacity]);
+        let mut detail_guides = watch.keep_frames.then(|| vec![crate::denoise::Guide::default(); capacity]);
+        let mix_on = mix_layout.channels > 0;
+        let mut mix_channels =
+            mix_on.then(|| vec![vec![[0.0f32; 3]; capacity]; usize::try_from(mix_layout.channels).unwrap_or(1)]);
+        let mut mix_guides = mix_on.then(|| vec![crate::denoise::Guide::default(); capacity]);
+        let mut mix_variances = mix_on.then(|| vec![[0.0f32; 3]; capacity]);
+        let mut mix_counts = mix_on.then(|| vec![0u32; capacity]);
         for band in &accumulators.bands {
             // The rows this band owns, and the pad the filter's widest tap reaches into. The pad rows
             // are read from the band beside it: they were traced once, for that band.
@@ -452,29 +516,168 @@ impl Tracer {
             let rows = end.saturating_sub(start);
             let traced: Vec<layout::GpuPixel> =
                 read_rows(device, queue, &accumulators.bands, request.width(), start, rows)?;
-            let picture = denoise_strip(request.width(), rows, &traced)?;
+            if let Some(mix_channels) = mix_channels.as_mut()
+                && let (Some(guides), Some(variances), Some(counts)) =
+                    (mix_guides.as_mut(), mix_variances.as_mut(), mix_counts.as_mut())
+            {
+                let channels = usize::try_from(mix_layout.channels).unwrap_or(0).max(1);
+                let mix_rows = read_mix_rows(
+                    device,
+                    queue,
+                    &accumulators.bands,
+                    request.width(),
+                    band.first_row,
+                    band.rows,
+                    channels,
+                )?;
+                let width = usize::try_from(request.width()).unwrap_or(0);
+                let band_base = usize::try_from(band.first_row).unwrap_or(0).saturating_mul(width);
+                let traced_base = usize::try_from(band.first_row - start).unwrap_or(0).saturating_mul(width);
+                for row in 0..usize::try_from(band.rows).unwrap_or(0) {
+                    for column in 0..width {
+                        let full = band_base + row * width + column;
+                        let local = traced_base + row * width + column;
+                        let Some(pixel) = traced.get(local).copied() else { continue };
+                        let count = pixel.sum[3];
+                        let divisor = if count > 0.0 { count } else { 1.0 };
+                        for channel in 0..channels {
+                            let Some(sum) = mix_rows.get((row * width + column) * channels + channel) else { continue };
+                            if let Some(target) = mix_channels.get_mut(channel).and_then(|pixels| pixels.get_mut(full))
+                            {
+                                *target = [sum[0] / divisor, sum[1] / divisor, sum[2] / divisor];
+                            }
+                        }
+                        if let Some(slot) = guides.get_mut(full) {
+                            *slot = pixel.guide();
+                        }
+                        if let Some(slot) = variances.get_mut(full) {
+                            *slot = pixel.sample().variance;
+                        }
+                        if let Some(slot) = counts.get_mut(full) {
+                            *slot = u32::try_from(count.max(0.0) as u64).unwrap_or(u32::MAX);
+                        }
+                    }
+                }
+            }
+            let frame = denoise_frame(request.width(), rows, &traced)?;
+            let plain = frame.denoise();
             let width = u64::from(request.width());
             let Ok(from) = usize::try_from(u64::from(band.first_row - start) * width) else { continue };
             let Ok(length) = usize::try_from(u64::from(band.rows) * width) else { continue };
             let Ok(into) = usize::try_from(u64::from(band.first_row) * width) else { continue };
             let to = from.saturating_add(length);
-            if let (Some(target), Some(guide), Some(raw)) =
-                (denoised.get_mut(into..into.saturating_add(length)), picture.get(from..to), traced.get(from..to))
+            if let Some(target) = wavelet.as_mut().and_then(|target| target.get_mut(into..into.saturating_add(length)))
+                && let Some(plain) = plain.get(from..to)
             {
-                target.copy_from_slice(guide);
+                target.copy_from_slice(plain);
+            }
+            let refined = match &neural_pass {
+                Some(pass) => {
+                    let prior = frame.denoise_learned();
+                    pass.refine(device, queue, &frame, &prior)?
+                }
+                None => plain,
+            };
+            if let Some(single) = single.as_mut()
+                && let Some(target) = single.get_mut(into..into.saturating_add(length))
+                && let Some(raw) = refined.get(from..to)
+            {
+                target.copy_from_slice(raw);
+            }
+            let chosen = if split {
+                // Y21: the budget run filters the direct light and the diffuse indirect light apart,
+                // the indirect one demodulated by albedo and multiplied back after the filter.
+                let direct = split_frame(request.width(), rows, &traced, true)?;
+                let indirect = split_frame(request.width(), rows, &traced, false)?;
+                let direct_plain = direct.denoise();
+                let direct_final = match &neural_pass {
+                    Some(pass) => {
+                        let prior = direct.denoise_learned();
+                        pass.refine(device, queue, &direct, &prior)?
+                    }
+                    None => direct_plain,
+                };
+                let (demodulated, albedo) = indirect.demodulate();
+                let indirect_plain = demodulated.denoise_with_signal_sigma(crate::denoise::DEMODULATED_SIGNAL_SIGMA);
+                let indirect_final = match &neural_pass {
+                    Some(pass) => {
+                        let prior = demodulated.denoise_learned_demodulated();
+                        pass.refine(device, queue, &demodulated, &prior)?
+                    }
+                    None => indirect_plain,
+                };
+                direct_final
+                    .iter()
+                    .zip(&indirect_final)
+                    .zip(&albedo)
+                    .map(|((direct, indirect), albedo)| {
+                        [
+                            direct[0] + indirect[0] * albedo[0],
+                            direct[1] + indirect[1] * albedo[1],
+                            direct[2] + indirect[2] * albedo[2],
+                        ]
+                    })
+                    .collect()
+            } else {
+                refined
+            };
+            if let (Some(target), Some(raw)) =
+                (denoised.get_mut(into..into.saturating_add(length)), chosen.get(from..to))
+            {
+                target.copy_from_slice(raw);
                 if let Some(sums) = sums.get_mut(into..into.saturating_add(length)) {
-                    for (sum, pixel) in sums.iter_mut().zip(raw) {
+                    for (sum, pixel) in sums.iter_mut().zip(&traced[from..to]) {
                         *sum = pixel.sum;
                     }
                 }
             }
+            if let (Some(samples), Some(guides)) = (detail_samples.as_mut(), detail_guides.as_mut()) {
+                for row in band.first_row..band.first_row.saturating_add(band.rows).min(start.saturating_add(rows)) {
+                    let frame_row = row - start;
+                    for column in 0..request.width() {
+                        let Some(frame_sample) = frame.sample_at(column, frame_row).copied() else { continue };
+                        let Some(frame_guide) = frame.guide_at(column, frame_row).copied() else { continue };
+                        if let Ok(index) = usize::try_from(u64::from(row) * width + u64::from(column)) {
+                            if let Some(slot) = samples.get_mut(index) {
+                                *slot = frame_sample;
+                            }
+                            if let Some(slot) = guides.get_mut(index) {
+                                *slot = frame_guide;
+                            }
+                        }
+                    }
+                }
+            }
         }
+        let taken = watch.progress.done().max(1);
+        let mix = match (mix_channels, mix_guides, mix_variances, mix_counts) {
+            (Some(channels), Some(guides), Some(variances), Some(counts)) => {
+                let mut images = Vec::with_capacity(channels.len());
+                for values in &channels {
+                    images.push(Image::from_linear(request.width(), request.height(), values)?);
+                }
+                Some(MixData {
+                    ids: mix_layout.light_ids().to_vec(),
+                    channels: images,
+                    guides,
+                    variances,
+                    counts,
+                    samples: taken,
+                })
+            }
+            _ => None,
+        };
         Ok(Accumulation {
             width: request.width(),
             height: request.height(),
-            samples: request.samples(),
+            samples: taken,
             sums,
             denoised,
+            single,
+            wavelet,
+            detail_samples,
+            detail_guides,
+            mix,
         })
     }
 
@@ -484,7 +687,15 @@ impl Tracer {
     /// never across two, and the reduce pass can run band by band into the same picture buffer. The
     /// accumulators are never re-created during a run: a second allocation would throw away the
     /// samples a checkpoint is made of.
-    fn accumulate(&self, device: &wgpu::Device, request: Request) -> Result<Accumulators, FinalError> {
+    fn accumulate(
+        &self,
+        device: &wgpu::Device,
+        uploaded: &Uploaded,
+        request: Request,
+        photons: &wgpu::Buffer,
+        scene_data: &wgpu::Buffer,
+        mix_channels: u32,
+    ) -> Result<Accumulators, FinalError> {
         let snapshot = SnapshotShape::of(request.width(), request.height());
         let width = request.width().max(1);
         // A band owns whole snapshot blocks, so the reduce pass can average it into the picture
@@ -498,11 +709,41 @@ impl Tracer {
             let rows = rows_per_band.min(request.height() - first_row);
             let pixels = u64::from(width) * u64::from(rows);
             let accumulator = strip_buffer(device, pixels);
+            // A mixed band carries one vec4 per pixel per channel; an off run binds a dummy.
+            let mix_bytes = pixels.saturating_mul(u64::from(mix_channels.max(1))) * 16;
+            let mix = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Z3L final render light mix"),
+                size: if mix_bytes > 0 { mix_bytes } else { 16 },
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            });
             let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let tracing = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Z3L final render accumulator"),
                 layout: &self.image_layout,
-                entries: &[wgpu::BindGroupEntry { binding: 0, resource: accumulator.as_entire_binding() }],
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: accumulator.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: mix.as_entire_binding() },
+                ],
+            });
+            let band_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Z3L final render band uniform"),
+                size: std::mem::size_of::<Uniform>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let frame = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Z3L final render band scene"),
+                layout: &self.scene_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: band_uniform.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: uploaded._faces.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 2, resource: uploaded._nodes.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 3, resource: uploaded._tables.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 5, resource: scene_data.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 6, resource: photons.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 7, resource: uploaded._emitters.as_entire_binding() },
+                ],
             });
             let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("Z3L final render reduce uniform"),
@@ -523,7 +764,7 @@ impl Tracer {
             if let Some(error) = pollster::block_on(scope.pop()) {
                 return Err(FinalError::Device { reason: format!("the accumulator does not fit the device: {error}") });
             }
-            bands.push(Band { first_row, rows, accumulator, tracing, reading });
+            bands.push(Band { first_row, rows, accumulator, mix, uniform: band_uniform, frame, tracing, reading });
             first_row = first_row.saturating_add(rows.max(1));
         }
         let picture = device.create_buffer(&wgpu::BufferDescriptor {
@@ -553,39 +794,95 @@ impl Tracer {
         accumulators: &Accumulators,
         camera: Camera,
         lighting: &Lighting,
+        tables: layout::TableFields,
         request: Request,
         watch: Watch<'_>,
+        photons: &layout::PhotonSetup,
+        mix: layout::MixLayout,
     ) -> Result<(), FinalError> {
         let counts = (uploaded.face_count, uploaded.node_count);
+        let quality = layout::Quality {
+            bounces: watch.bounces,
+            sample_clamp: watch.sample_clamp,
+            photons: *photons,
+            decor_base: uploaded.decor_base,
+            tables,
+            mix,
+        };
+        if photons.cells[3] == 1
+            && let Some(first) = accumulators.bands.first()
+        {
+            // The photon pass: one dispatch emits every photon into the world grid before the first
+            // image sample, so all samples of the run gather the same frozen map.
+            let uniform =
+                layout::uniform_quality(camera, lighting, request, counts, (first.first_row, first.rows), 0, quality)?;
+            queue.write_buffer(&first.uniform, 0, bytemuck::bytes_of(&uniform));
+            let mut encoder = device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Z3L final render photons") });
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("Z3L final render photons"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&self.photon_pipeline);
+                pass.set_bind_group(0, &first.frame, &[]);
+                pass.dispatch_workgroups(photons.count.div_ceil(64).max(1), 1, 1);
+            }
+            queue.submit([encoder.finish()]);
+            device.poll(wgpu::PollType::wait_indefinitely()).map_err(|error| FinalError::Device {
+                reason: format!("the device did not finish the photon pass: {error}"),
+            })?;
+        }
         let mut checkpoints = Checkpoints::new(request.samples());
+        let started = Instant::now();
         for sample in 0..request.samples() {
+            if watch.progress.cancelled() {
+                return Err(watch.progress.refusal());
+            }
+            // Every band owns its uniform, so one dispatch pass covers the whole image and one submit
+            // and one fence carry a sample: the driver no longer drains the pipe between bands, which
+            // on an A4 plate was nine sync waits per sample (U165).
             for band in &accumulators.bands {
-                if watch.progress.cancelled() {
-                    return Err(watch.progress.refusal());
-                }
-                let uniform = layout::uniform(camera, lighting, request, counts, (band.first_row, band.rows), sample)?;
-                queue.write_buffer(&uploaded.uniform, 0, bytemuck::bytes_of(&uniform));
-                let mut encoder = device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Z3L final render sample") });
-                {
-                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                        label: Some("Z3L final render sample"),
-                        timestamp_writes: None,
-                    });
-                    pass.set_pipeline(&self.pipeline);
-                    pass.set_bind_group(0, &uploaded.bind_group, &[]);
+                let uniform = layout::uniform_quality(
+                    camera,
+                    lighting,
+                    request,
+                    counts,
+                    (band.first_row, band.rows),
+                    sample,
+                    quality,
+                )?;
+                queue.write_buffer(&band.uniform, 0, bytemuck::bytes_of(&uniform));
+            }
+            let mut encoder = device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Z3L final render sample") });
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("Z3L final render sample"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&self.pipeline);
+                let workgroups = |extent: u32| extent.div_ceil(8).max(1);
+                for band in &accumulators.bands {
+                    pass.set_bind_group(0, &band.frame, &[]);
                     pass.set_bind_group(1, &band.tracing, &[]);
-                    let workgroups = |extent: u32| extent.div_ceil(8).max(1);
                     pass.dispatch_workgroups(workgroups(request.width()), workgroups(band.rows), 1);
                 }
-                queue.submit([encoder.finish()]);
-                device.poll(wgpu::PollType::wait_indefinitely()).map_err(|error| FinalError::Device {
-                    reason: format!("the device did not finish a sample: {error}"),
-                })?;
             }
+            queue.submit([encoder.finish()]);
+            device.poll(wgpu::PollType::wait_indefinitely()).map_err(|error| FinalError::Device {
+                reason: format!("the device did not finish a sample: {error}"),
+            })?;
             watch.progress.advance();
-            if checkpoints.due(watch.progress.done(), watch.progress.total()) {
+            if !watch.snapshots.pending() && checkpoints.due(watch.progress.done(), watch.progress.total()) {
                 self.publish(device, queue, accumulators, watch.progress.done(), watch.snapshots)?;
+            }
+            // A time budget stops the run after a whole sample, on the picture it has (Y21). After
+            // at least one sample, so a budget shorter than one sample still draws something.
+            if let Some(budget) = watch.budget
+                && started.elapsed() >= budget
+            {
+                break;
             }
         }
         Ok(())
@@ -671,6 +968,9 @@ impl Checkpoints {
     }
 }
 
+/// The empty light-id mapping the ordinary watch borrows (Y27).
+static NO_LIGHT_IDS: crate::job::LightIds = crate::job::LightIds { key: None, points: Vec::new(), areas: Vec::new() };
+
 /// What a surface watches while a run works: the counter it reads and the pictures it takes.
 ///
 /// The two travel together because a run answers a surface in exactly two ways — how far it is, and
@@ -682,6 +982,57 @@ pub struct Watch<'a> {
     pub progress: &'a Progress,
     /// The mailbox the run publishes its pictures into.
     pub snapshots: &'a Snapshots,
+    /// Whether the learned pass refines the filtered picture (Y20).
+    pub neural: bool,
+    /// Whether the run keeps every pixel's sample and guide for a trainer or a measurement.
+    pub keep_frames: bool,
+    /// The time budget of a run, when it has one: positive seconds after which the run stops on the
+    /// samples it has (Y21). None is a fixed sample count with the picture of before.
+    pub budget: Option<Duration>,
+    /// The most light bounces one path takes (`crate::DEFAULT_BOUNCES` is the default).
+    pub bounces: u32,
+    /// The radiance ceiling of one sample, in linear units (`crate::MAX_SAMPLE_CLAMP` is off).
+    pub sample_clamp: f32,
+    /// Whether the photon pass runs and the diffuse gather replaces the diffuse continuation (Y26).
+    pub photon_map: bool,
+    /// How many photons the pass emits when the map is on.
+    pub photon_count: u32,
+    /// How many cells the photon grid has along the frame's longest side.
+    pub photon_resolution: u32,
+    /// The loaded HDRI environment map lighting escape rays and direct light (Y32); absent keeps
+    /// the frame's uniform environment.
+    pub environment_map: Option<&'a scene::EnvironmentMap>,
+    /// Whether the run keeps one radiance channel per scene light (Y27).
+    pub light_mix: bool,
+    /// The caller's identity for each light the frame carries, for a mixed run (Y27).
+    pub light_ids: &'a crate::job::LightIds,
+}
+
+impl<'a> Watch<'a> {
+    /// The ordinary watch: progress and pictures, no learned pass and no kept frames.
+    pub fn new(progress: &'a Progress, snapshots: &'a Snapshots) -> Self {
+        Self {
+            progress,
+            snapshots,
+            neural: false,
+            keep_frames: false,
+            budget: None,
+            bounces: crate::DEFAULT_BOUNCES,
+            sample_clamp: crate::MAX_SAMPLE_CLAMP,
+            photon_map: false,
+            photon_count: crate::DEFAULT_PHOTON_COUNT,
+            photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
+            environment_map: None,
+            light_mix: false,
+            light_ids: &NO_LIGHT_IDS,
+        }
+    }
+
+    /// The same watch with an HDRI environment map for the run (Y32).
+    pub fn with_environment_map(mut self, map: Option<&'a scene::EnvironmentMap>) -> Self {
+        self.environment_map = map;
+        self
+    }
 }
 
 /// One picture of a run at the size a screen shows it: linear radiance per pixel, and the samples
@@ -784,6 +1135,12 @@ impl Snapshots {
         self.lock().take()
     }
 
+    /// Whether a picture is waiting untaken: a worker skips a snapshot it would only replace, since
+    /// the reader is behind and the picture it has is still the newest one anyone can show.
+    pub fn pending(&self) -> bool {
+        self.lock().is_some()
+    }
+
     /// How many pictures were published, taken or not.
     pub fn published(&self) -> u64 {
         self.published.load(Ordering::Relaxed)
@@ -819,15 +1176,27 @@ fn strip_buffer(device: &wgpu::Device, pixels: u64) -> wgpu::Buffer {
     })
 }
 
-/// The picture one band's pixels make: their means, their variance, and five à-trous levels.
+/// The frame one band's pixels make: their means, their variance and the guide the filter reads.
 ///
-/// The averaging and the filter are the host's (`crate::denoise`), which is where the tests measure
+/// The averaging and the filters are the host's (`crate::denoise`), which is where the tests measure
 /// them; this function is the one place a band's rows become that frame.
-fn denoise_strip(width: u32, height: u32, traced: &[layout::GpuPixel]) -> Result<Vec<[f32; 3]>, FinalError> {
+fn denoise_frame(width: u32, height: u32, traced: &[layout::GpuPixel]) -> Result<crate::denoise::Frame, FinalError> {
     let pixels: Vec<crate::denoise::Sample> = traced.iter().map(layout::GpuPixel::sample).collect();
     let guides: Vec<crate::denoise::Guide> = traced.iter().map(layout::GpuPixel::guide).collect();
-    let frame = crate::denoise::Frame::new(width, height, pixels, guides)?;
-    Ok(frame.denoise())
+    crate::denoise::Frame::new(width, height, pixels, guides)
+}
+
+/// One band's direct or diffuse indirect part as a frame of its own (Y21).
+fn split_frame(
+    width: u32,
+    height: u32,
+    traced: &[layout::GpuPixel],
+    direct: bool,
+) -> Result<crate::denoise::Frame, FinalError> {
+    let pixels: Vec<crate::denoise::Sample> =
+        traced.iter().map(|pixel| if direct { pixel.direct_sample() } else { pixel.indirect_sample() }).collect();
+    let guides: Vec<crate::denoise::Guide> = traced.iter().map(layout::GpuPixel::guide).collect();
+    crate::denoise::Frame::new(width, height, pixels, guides)
 }
 
 impl std::fmt::Debug for Tracer {
@@ -848,6 +1217,56 @@ fn storage_buffer<T: bytemuck::Pod>(device: &wgpu::Device, label: &str, values: 
         contents: &contents,
         usage: wgpu::BufferUsages::STORAGE,
     })
+}
+
+/// Copies `rows` image rows of a band's light-mix buffer back to the host (Y27).
+///
+/// One pixel holds `channels` consecutive `vec4` sums, so a row is `width * channels` vectors
+/// and each band's slice of the staging buffer is its own rows on that stride.
+fn read_mix_rows(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    bands: &[Band],
+    width: u32,
+    first_row: u32,
+    rows: u32,
+    channels: usize,
+) -> Result<Vec<[f32; 4]>, FinalError> {
+    let channels = channels.max(1) as u64;
+    let bytes_per_row = u64::from(width).saturating_mul(channels).saturating_mul(16);
+    let Some(pixels) = u64::from(width).checked_mul(u64::from(rows)).and_then(|p| p.checked_mul(channels)) else {
+        return Err(FinalError::ImageSize { width, height: rows });
+    };
+    let Ok(elements) = usize::try_from(pixels) else {
+        return Err(FinalError::ImageSize { width, height: rows });
+    };
+    let staging = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Z3L final render light-mix read-back"),
+        size: bytes_per_row.saturating_mul(u64::from(rows)).max(16),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("Z3L final render light-mix read-back"),
+    });
+    let end = first_row.saturating_add(rows);
+    let mut copied = false;
+    for band in bands {
+        let start = band.first_row.max(first_row);
+        let stop = band.first_row.saturating_add(band.rows).min(end);
+        if stop <= start {
+            continue;
+        }
+        let source = u64::from(start - band.first_row).saturating_mul(bytes_per_row);
+        let destination = u64::from(start - first_row).saturating_mul(bytes_per_row);
+        let size = u64::from(stop - start).saturating_mul(bytes_per_row);
+        encoder.copy_buffer_to_buffer(&band.mix, source, &staging, destination, size);
+        copied = true;
+    }
+    if copied {
+        queue.submit([encoder.finish()]);
+    }
+    map_back::<[f32; 4]>(device, staging, elements)
 }
 
 /// Copies `rows` image rows starting at `first_row` out of the bands that hold them.
@@ -1018,6 +1437,24 @@ pub struct Accumulation {
     samples: u32,
     sums: Vec<[f32; 4]>,
     denoised: Vec<[f32; 3]>,
+    single: Option<Vec<[f32; 3]>>,
+    wavelet: Option<Vec<[f32; 3]>>,
+    detail_samples: Option<Vec<crate::denoise::Sample>>,
+    detail_guides: Option<Vec<crate::denoise::Guide>>,
+    mix: Option<MixData>,
+}
+
+/// The kept per-light radiance pictures of one mixed render (Y27): channel zero is the world,
+/// `ids[i]` owns channel `i + 1`, and the guide, variance and sample count are the run's own so a
+/// recombination can re-filter without tracing.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct MixData {
+    pub(crate) ids: Vec<u64>,
+    pub(crate) channels: Vec<Image>,
+    pub(crate) guides: Vec<crate::denoise::Guide>,
+    pub(crate) variances: Vec<[f32; 3]>,
+    pub(crate) counts: Vec<u32>,
+    pub(crate) samples: u32,
 }
 
 impl Accumulation {
@@ -1044,6 +1481,30 @@ impl Accumulation {
         &self.denoised
     }
 
+    /// The single-buffer picture of the same accumulation when the split direct/indirect filter ran
+    /// (Y21), so a test can compare the two at one sample count and one wall clock.
+    pub fn single(&self) -> Option<&[[f32; 3]]> {
+        self.single.as_deref()
+    }
+
+    /// How many samples the run actually took: the request's count, or fewer when the budget ended it.
+    pub fn samples_taken(&self) -> u32 {
+        self.samples
+    }
+
+    /// The à-trous picture beside the learned one, when the learned pass ran (Y20).
+    pub fn wavelet(&self) -> Option<&[[f32; 3]]> {
+        self.wavelet.as_deref()
+    }
+
+    /// Every pixel's sample and guide, when the run was asked to keep them (Y20 trainer and tests).
+    pub fn detail(&self) -> Option<(&[crate::denoise::Sample], &[crate::denoise::Guide])> {
+        match (self.detail_samples.as_deref(), self.detail_guides.as_deref()) {
+            (Some(samples), Some(guides)) => Some((samples, guides)),
+            _ => None,
+        }
+    }
+
     /// How many samples each pixel was offered, which is the most any of them took.
     pub fn samples(&self) -> u32 {
         self.samples
@@ -1068,6 +1529,11 @@ impl Accumulation {
     pub fn height(&self) -> u32 {
         self.height
     }
+
+    /// The kept per-light pictures, when the run carried a light mix (Y27).
+    pub(crate) fn mix(&self) -> Option<&MixData> {
+        self.mix.as_ref()
+    }
 }
 
 #[cfg(test)]
@@ -1075,6 +1541,26 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+
+    #[test]
+    fn the_light_exposure_in_the_shader_is_the_scenes_own() {
+        // The viewport's shader and this one read one exposure constant, written twice because WGSL
+        // cannot import a Rust value. A drift is a viewport and a final render that disagree about how
+        // bright a lamp is, which is the defect this constant exists to close (U161).
+        let source = include_str!("shader.wgsl");
+        let line = source
+            .lines()
+            .find(|line| line.trim_start().starts_with("const LIGHT_EXPOSURE"))
+            .expect("the shader names its exposure");
+        let value: f32 = line
+            .split('=')
+            .nth(1)
+            .and_then(|value| value.trim().trim_end_matches(';').trim().parse().ok())
+            .expect("the exposure is a number");
+        assert!((value - scene::LIGHT_EXPOSURE).abs() < f32::EPSILON, "{value} is not `scene::LIGHT_EXPOSURE`");
+        // A rectangle emits from one side: its back is not an obstacle the camera or a path meets.
+        assert!(source.contains("denominator >= 0.0"), "the face's back is refused by `intersect_area`");
+    }
 
     /// One picture of a known colour, so a snapshot's own arithmetic is what is measured.
     fn picture(width: u32, height: u32, left: f32, right: f32) -> Image {
@@ -1091,14 +1577,14 @@ mod tests {
     #[test]
     fn a_snapshot_is_the_whole_frame_averaged_down_to_a_display_size() {
         // An image wider than the snapshot's cap is averaged by blocks, never cropped or stretched.
-        let wide = SnapshotShape::of(2048, 1024);
-        assert_eq!((wide.stride, wide.width, wide.height), (2, 1024, 512), "{wide:?}");
-        let image = picture(2048, 1024, 0.25, 0.75);
+        let wide = SnapshotShape::of(4096, 2048);
+        assert_eq!((wide.stride, wide.width, wide.height), (2, 2048, 1024), "{wide:?}");
+        let image = picture(4096, 2048, 0.25, 0.75);
         let snapshot = Snapshot::of(&image, 4).expect("the picture is a snapshot");
-        assert_eq!((snapshot.width(), snapshot.height(), snapshot.samples()), (1024, 512, 4));
+        assert_eq!((snapshot.width(), snapshot.height(), snapshot.samples()), (2048, 1024, 4));
         let middle = snapshot.image().radiance_at(256, 10).expect("a pixel of the middle of the left half");
         assert!((middle[0] - 0.25).abs() < 1e-6, "a block of one value averages to it: {middle:?}");
-        let edge = snapshot.image().radiance_at(512, 10).expect("the first pixel of the right half");
+        let edge = snapshot.image().radiance_at(1024, 10).expect("the first pixel of the right half");
         assert!((edge[0] - 0.75).abs() < 1e-6, "the halves stay where they were: {edge:?}");
 
         // An image inside the cap is its own snapshot, pixel for pixel and without a copy of a copy.
@@ -1114,15 +1600,18 @@ mod tests {
         // memory behind it, and the counter is how a test sees it without a wall clock.
         let mailbox = Snapshots::new();
         assert!(mailbox.take().is_none(), "an empty mailbox hands over nothing");
+        assert!(!mailbox.pending(), "and holds nothing to skip for");
         for samples in 1..=3 {
             let image = picture(4, 4, 0.1 * samples as f32, 0.1);
             mailbox.publish(Snapshot::of(&image, samples).expect("a picture"));
         }
         assert_eq!(mailbox.published(), 3);
         assert_eq!(mailbox.replaced(), 2, "two pictures were published over one nobody had taken");
+        assert!(mailbox.pending(), "an unread picture tells the worker not to publish another");
         let taken = mailbox.take().expect("the last picture is waiting");
         assert_eq!(taken.samples(), 3, "the newest picture replaces the old one");
         assert!(mailbox.take().is_none(), "taking it leaves the slot empty");
+        assert!(!mailbox.pending(), "and the worker may publish again");
         assert_eq!(mailbox.replaced(), 2, "a taken picture is not a replaced one");
         assert_eq!(mailbox.published(), 3, "publishing counts them all");
     }

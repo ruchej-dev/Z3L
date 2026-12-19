@@ -20,6 +20,7 @@
 //! [ADR 0138]: ../docs/decisions/0138-a-solid-body-is-a-drawn-profile-swept-on-z.md
 //! [ADR 0159]: ../docs/decisions/0159-a-product-frame-reserves-a-footprint.md
 
+use text::Message;
 use thiserror::Error;
 use units::Length;
 
@@ -137,6 +138,15 @@ impl BoxDraft {
         }
     }
 
+    /// The step the pull waits for, in the maker's words and with the keys it takes (U133).
+    ///
+    /// The base is the sketch's and its own words are the sketch's; from the moment the figure is
+    /// finished, the one thing the gesture wants is a height, so this draft owns that sentence and
+    /// the bar asks it rather than keeping a second list of what a pull is doing.
+    pub const fn hint(&self) -> Message {
+        Message::BoxStepHeight
+    }
+
     /// The height the pull shows.
     pub const fn height(&self) -> Length {
         self.height
@@ -177,6 +187,13 @@ mod tests {
 
     fn rectangle(width: i64, depth: i64) -> BoxBase {
         BoxBase { corner: [millimetres(100), millimetres(50)], width: millimetres(width), depth: millimetres(depth) }
+    }
+
+    #[test]
+    fn the_pull_names_the_height_it_waits_for() {
+        // U133: the draft owns the sentence for its one step, and the status bar asks it.
+        let draft = BoxDraft::from_rectangle(rectangle(600, 400));
+        assert_eq!(draft.hint(), Message::BoxStepHeight);
     }
 
     #[test]

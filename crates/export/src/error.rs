@@ -10,6 +10,9 @@ use thiserror::Error;
 /// Why an order package could not be built or written.
 #[derive(Debug, Error)]
 pub enum ExportError {
+    /// A mechanism record's rule did not resolve its parts.
+    #[error("mechanism: {0}")]
+    Mechanism(#[from] catalog::CatalogError),
     /// The panel's nominal outline does not resolve to a ring.
     #[error("panel outline: {0}")]
     Contour(#[from] PanelContourError),

@@ -115,29 +115,36 @@ names the hand as well, and the hand is read from where the board stands in its 
 Every other stance is the same contour and the same extrusion turned: the post is the shelf turned a
 quarter-turn to the right about `+Y` — its contour lies in the plane `YZ` and the material is
 extruded towards `−X` — and the wall is the post turned a quarter-turn to the right about `+Z` — its
-contour lies in `XZ` and the material is extruded towards `+Y`. The three words name a position; none
-of them is panel data.
+contour lies in `XZ` and the material is extruded towards `+Y`. The three words name a position,
+and the panel stores which of them it is born as (`PanelType`: shelf, post or wall); the stance
+turns the panel-local frame into the product frame (ADR [0296](../decisions/0296-a-panel-stores-its-type-and-the-stance-is-composed.md)).
 
 **The node sits on the base face, so a standing board is offset by its thickness.** The contour's zero
 corner is the node's origin and the material grows along the panel's own `+Z` from it. A shelf grows
 upward and a wall forward, so neither needs an offset; a post grows towards `−X`, so a post that must
 keep its board on the positive side of the plane `x = 0` has its node at `x = thickness` — 18 mm for
-an 18 mm board. A tool that stands a part composes the stance's turn with the corner it measured, and
+an 18 mm board. The node's placement is relative to the product frame, and the panel type's stance
+turns the panel-local frame into it (ADR [0296](../decisions/0296-a-panel-stores-its-type-and-the-stance-is-composed.md));
 the board's own extent is what keeps it inside the void.
 
 **What the maker sees.** The front view looks along `−Y`, so the screen's right is world `−X` and its
-up is `+Z` ([0023](../decisions/0023-fasad-furniture-and-standard-views.md)):
+up is `+Z` ([0023](../decisions/0023-fasad-furniture-and-standard-views.md)). A panel end is named
+by its stable number, and the hover carries the product word of its type:
 
-- the wall reads 1 right-bottom, 2 right-top, 3 left-top, 4 left-bottom;
-- the post reads 1 bottom-rear, 2 top-rear — the rear edge is the one farther from the front viewer
-  — then 3 and 4 on the front edge, so seen from its `A` side (looking along `+X`) it numbers
-  right-bottom, right-top, left-top, left-bottom as well;
-- the shelf reads 1 right-far and 2 left-far, both on its rear edge; seen from `A`, that is from
-  above, the order is counter-clockwise as everywhere else.
+| Type | Edge 1 | Edge 2 | Edge 3 | Edge 4 |
+|---|---|---|---|---|
+| shelf (read from above, counter-clockwise from the rear) | rear | left | front | right |
+| post (read from the left, clockwise) | rear | top | front | bottom |
+| wall (read frontally, counter-clockwise) | right | top | left | bottom |
 
-**A stance is a placement, not document data.** A tool that stands a part composes the stance's
-rotation with the position it measured and passes the result to `panel.create`; the panel stores the
-placement the maker can then move or turn, and nothing records which stance it was born in.
+A contour panel has as many ends as its ring has segments, so its rows print the segment ids and no
+invented word.
+
+**A panel stores its type, and the stance is composed into its frame.** The document stores
+`PanelType` on the panel and the node placement is the part's own position and turn: a fresh shelf,
+post or wall has an identity rotation and reads 0/0/0. The panel-local frame becomes the product
+frame by composing the type's stance after the stored placement, and the creation paths store the
+placement without the stance (ADR [0296](../decisions/0296-a-panel-stores-its-type-and-the-stance-is-composed.md)).
 
 ## 4. Panel dimensions
 
@@ -377,6 +384,81 @@ parameter that does (ADR 0107).
 - **Commands.** `panel.bevel.set` (panel, source, angle) and `panel.bevel.clear` (panel, source). The
   card draws one row per straight edge with a degree field and a clear action; a field at zero clears.
 
+## 6.1 End profiles
+
+A postformed worktop rounds the top and bottom corners of an end into the board. `EdgeProfile`
+stores that section beside the bevels; it is a shape record, not a machining step, and never changes
+the nominal rectangle, outline or thickness.
+
+- **Record.** `EdgeProfile` carries a `ProfileTarget` (one outline `EdgeRef`, the `WholeContour`, or
+  a `Cutout { machining }`), `EdgeProfileKind::Roundover { top_radius, bottom_radius }`, a
+  `ThicknessShift` coefficient in ten-thousandths (`0..=10 000`, 0 at face `A` and 1 at face `B`), a
+  signed `offset` and `length` along the edge, and an optional `FinishSection` (K3 sections 1..=12).
+  Both radii may be zero only together; their sum must fit the resolved thickness. A zero length
+  reaches the edge's end, a negative offset or length measures from the end; a span outside the edge
+  is refused by name. A whole-contour profile cannot be partial. A cutout target must name a cutout
+  machining record of the panel.
+- **Targets and bands.** On a rectangle the four ends (including a bowed, curved edge) are
+  available; a contour ring's segments and the whole contour are available and evaluate through the
+  same mesh path; a whole-contour profile overlaps no per-edge profile. Setting a
+  profile trims the band on its edge in the same revision (every band for a whole-contour profile);
+  evaluation also skips a band on a profiled edge, so a hand-edited file never draws a strip past the
+  profile. Adding a band back remains `BandOnProfiledEdge`, and a bevel and a profile still exclude
+  each other on one edge.
+- **Geometry.** `param::build_profile_body` builds a stacked cross-section mesh: the band of height
+  `top_radius + bottom_radius` is slid along thickness by the shift coefficient, each boundary piece
+  is inset by the profile's depth at each sampled height, top and bottom arcs are sampled with
+  sixteen chords per quarter turn, adjacent line pieces mitre at their corners, and a partial span
+  splits an edge into unprofiled/profiled/unprofiled pieces with connector walls. A band detached
+  from both faces gets horizontal shelves at its ends. The caps are triangulated keeping every
+  boundary vertex. The nominal outline, size and thickness never move; through/blind cutouts and
+  other post steps still cut the mesh body through the kernel. A cutout target is recorded and
+  exported but the evaluator refuses it by name (`ProfileTargetUnsupported`) until cutting an insert
+  contour is designed.
+- **Decor.** A planar decor on a side face blends the local `x` and `y` axes by the normal's
+  components and reads the panel thickness across it; on a face square to `X` or `Y` that is the
+  old `(y, z)` / `(x, z)` mapping, and around a curved plan edge the coordinate stays continuous.
+  The broad `Z` faces keep `(x, y)`. End faces and rounded arcs therefore run the picture along the
+  edge instead of one smeared line.
+- **Commands.** `panel.edge_profile.set` (panel, target, profile kind, shift, offset, length,
+  finish) and `panel.edge_profile.clear` (panel, target), one revision and one undo entry; the card
+  lists the whole contour and each edge or ring segment with both radius fields, and an existing
+  profile expands the shift, span and finish fields beside a two-corner section preview. ADR 0311
+  carries the expanded record and schema 52.
+
+## 6.2 Bends
+
+A panel may carry one **bend** record: K3-Mebel's two bent panels (ADR 0346):
+
+- **Bent wall** (`kind: "wall"`) — two straight runs joined by an arc of a stated radius. The
+  first run ends at `start` along the developed length, the arc of `radius` turns through the
+  signed `angle` between the two directions, and the second straight run fills the rest of the
+  nominal length.
+- **Wall arc** (`kind: "arc"`) — one symmetric circular arc over the whole developed length with a
+  signed `sagitta`. The radius and half-angle are derived from the panel's nominal length and the
+  sagitta.
+
+The panel-local frame is kept: the developed length runs along `X`, the bend axis is parallel to
+`Y` (the panel's width) and the thickness along `Z`. A positive angle or sagitta bulges toward
+`+Z` (face `A`), a negative one toward `-Z`. The nominal length and width stay the *developed* flat
+size, so the cut list, the geometry and every machining coordinate keep their meaning.
+
+- **Validation.** A wall refuses a non-positive radius or start, a zero or full-turn angle, and an
+  arc that leaves no positive second run. An arc refuses a zero sagitta and a sagitta deeper than a
+  semicircle of the developed length (`|sagitta| < length / π`). Both are typed `BendError`s; the
+  project wraps them with the panel id.
+- **Post-deform stage.** The flat body — core, machining, bevels, profiles and banding — is built
+  and tessellated as before, then mapped by the path: a flat point `(x, y, z)` becomes
+  `c(x) + n(x) · (z − t/2) + y · Ŷ`, where `c(x)` is the developed mid-surface path in the `X–Z`
+  plane and `n(x)` its normal. Triangles crossing the curved region are clipped at bend stations
+  (about 5° apart, capped) before the map so the mesh follows the arc; the body and every band
+  mesh get the same deformation and the mesh cache keys the bend record, so a changed radius or
+  sagitta rebuilds only that panel.
+- **Commands.** `panel.bend.set` (panel, bend) creates or replaces the record and
+  `panel.bend.clear` (panel) removes it, each one revision and one undo entry; the card's Shape
+  category has a Bend section with the kind choice and the K3 fields, live while dragging. A scene
+  file carries the record as `bend` (schema 53).
+
 ## 7. Machining and cutouts
 
 Machining is an ordered list of records, not a set of cutouts. Every record has a stable
@@ -511,6 +593,16 @@ All changes are `engine` commands with stable ids and typed parameters. The UI n
   the list without changing the id.
 - `panel.edge_banding.set` — panel, edge, material, included_in_size. The command applies to that edge segment only. A new banding is appended to the order; editing an existing one keeps its position.
 - `panel.edge_banding.clear` — panel, edge. Removes that edge's banding.
+- `panel.edge_banding.set_many` — a shared `NodeSelector`, edge-banding material, `included_in_size`
+  and an `edges` rule (`all`, `edge { edge }` or `existing`). Replaces the banding of every matched
+  panel in one revision and one undo entry: `all` bands every rectangle edge and every corner that
+  has a corner feature, or every ring segment of a contour panel; `edge` bands one named rectangle
+  edge (`1..=4`); `existing` replaces only the segments that already carry a record. The catalogue
+  record supplies each band's thickness and width. Every matched panel is validated with all its
+  records applied before anything is written, so a band on a beveled or profiled segment or one that
+  would leave a panel's core non-positive refuses the whole command naming the panel and the
+  segment; a selector matching no node, no panel or no segment is refused, and a non-panel the
+  selector also matched is left alone.
 - `panel.corner_banding.set` — panel, corner `VertexId`, material, included_in_size. The corner must currently have a chamfer or radius segment. A new banding is appended; editing keeps its position.
 - `panel.corner_banding.clear` — panel, corner `VertexId`. Removes the corner segment's banding.
 - `panel.ring_banding.set` — contour panel, ring segment `ContourSegmentId`, material and
@@ -524,6 +616,14 @@ All changes are `engine` commands with stable ids and typed parameters. The UI n
 - `panel.bevel.set` — panel, source (a rectangle edge or a ring segment), and a positive angle below
   89°. Refused on a curved segment, on a banded edge, and when the far face would vanish.
 - `panel.bevel.clear` — panel and source. Refused when that edge has no bevel.
+- `panel.edge_profile.set` — panel, rectangle edge source, and `profile` (`Roundover { radius }`).
+  The radius is positive and at most half the thickness; contour panels, bands, bevels, adjacent
+  profiled edges and a third profile are refused.
+- `panel.edge_profile.clear` — panel and source. Refused when that edge has no profile.
+- `panel.bend.set` — panel and a bend record: `Wall { start, angle, radius }` or `Arc { sagitta }`.
+  Validated against the panel's developed length; an impossible arc is refused with the panel and
+  the reason. Creates or replaces the bend in one revision and one undo entry.
+- `panel.bend.clear` — panel whose bend is removed, one revision and one undo entry.
 - `assembly.create` — parent container, non-blank name, placement. Creates an empty assembly component.
 - `node.rename` — panel, group or assembly, and a non-blank name; the root group is included.
 - `node.delete` — panel, group or nested assembly. A container is removed with all of its children; the root is rejected.
@@ -535,14 +635,15 @@ All changes are `engine` commands with stable ids and typed parameters. The UI n
 A panel owns its cutouts, banding and machining; the scene tree never splits it into child nodes. Panels and assemblies can be grouped, but only groups can be ungrouped: an assembly is a furniture component with its own identity, and dismantling it is a separate operation. Grouping is sibling-only: nodes under different parents need an explicit reparent operation, which is not part of this stage.
 
 An outline command is closed over its variant. A contour panel rejects `panel.resize`, `panel.corner.*`,
-`panel.bow.*`, `panel.edge_banding.*` and `panel.corner_banding.*`; a rectangle panel rejects
+`panel.bow.*`, `panel.edge_banding.set`, `panel.edge_banding.clear` and `panel.corner_banding.*`;
+`panel.edge_banding.set_many` instead bands a contour panel's ring segments. A rectangle panel rejects
 `panel.outline.set` and `panel.ring_banding.*`. `panel.contour.create` validates the source object and
 the ring before it allocates an id. `panel.outline.set` runs the full ring validation — closed,
 non-empty, non-zero area, no self-intersection, a usable panel size — and refuses an edit
 that would drop a ring segment carrying banding, so no band is lost silently. A failed outline command
 leaves the document, its revision and the id counter unchanged.
 
-Commands reject unknown ids, unknown catalogue materials, a non-positive resulting core, a resize that would leave a through cutout entirely outside the core or split the remaining core, and a corner feature that no longer fits. Machining commands reject an unknown machining id, an anchor the operation does not accept, and a move index outside `0..len`; a failed command consumes no id and bumps no revision. A shape command is never rejected by banding or machining: edge records stay on their edges, while a corner banding belongs to its corner segment and is deleted when the corner becomes a point. A valid `panel.material.set` or `panel.edge_banding.set` that only makes machining invalid is accepted: the data stays and the panel becomes a problem panel. Loading a scene with a non-positive core, a cutout outside the core, or a core split by cutouts preserves the panel as a problem panel; those conditions are diagnostics, not load errors. A cutout is accepted on every outline kind and subtracted from the resolved core body; shaping a panel that already has machining keeps the cutout tools and re-traces them against the new core. A successful command is one undo entry; a failed command leaves the document unchanged. Tree
+Commands reject unknown ids, unknown catalogue materials, a non-positive resulting core, a resize that would leave a through cutout entirely outside the core or split the remaining core, a bend whose arc does not fit the developed length, and a corner feature that no longer fits. A bulk banding write (`panel.edge_banding.set_many`) checks every matched panel with all of its records applied before writing any, so one panel that would lose its core refuses the whole command with the panel and the edge, corner or ring segment named. Machining commands reject an unknown machining id, an anchor the operation does not accept, and a move index outside `0..len`; a failed command consumes no id and bumps no revision. A shape command is never rejected by banding or machining: edge records stay on their edges, while a corner banding belongs to its corner segment and is deleted when the corner becomes a point. A valid `panel.material.set` or `panel.edge_banding.set` that only makes machining invalid is accepted: the data stays and the panel becomes a problem panel. Loading a scene with a non-positive core, a cutout outside the core, or a core split by cutouts preserves the panel as a problem panel; those conditions are diagnostics, not load errors. A cutout is accepted on every outline kind and subtracted from the resolved core body; shaping a panel that already has machining keeps the cutout tools and re-traces them against the new core. A successful command is one undo entry; a failed command leaves the document unchanged. Tree
 commands keep the root immutable and preserve world transforms when a group is created or flattened.
 
 ## 10. Panel tests

@@ -82,12 +82,12 @@ impl SelectionBand {
     /// card and menu masks it (ADR 0123). A window draws a solid outline and a crossing band a
     /// dashed one, both in the selection ink, so which rule the release will apply is visible before
     /// it acts.
-    pub fn paint(self, ui: &egui::Ui, viewport: Rect) {
+    pub fn paint(self, ui: &egui::Ui, viewport: Rect, ink: egui::Color32) {
         let rect = self.rect().intersect(viewport);
         if !rect.is_positive() {
             return;
         }
-        let (ink, fill) = theme::selection_band();
+        let (ink, fill) = theme::selection_band_ink(ink);
         let painter = ui.painter().with_clip_rect(viewport);
         painter.rect_filled(rect, 0.0, fill);
         let outline = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()];
@@ -207,6 +207,12 @@ impl Editor {
     /// no node for the modifier to act on.
     pub fn select_viewport_hit(&mut self, project: &Project, open_product: Option<Id>, hit: Option<Id>, pick: Pick) {
         self.initialized = true;
+        // A joint is a record and not a node: a click on the fasteners it places names the joint
+        // itself, so the card edits the one a person meant instead of the board they sit in (U159).
+        if let Some(joint) = hit.filter(|hit| project.connection(*hit).is_some()) {
+            self.selection.pick_joint(joint);
+            return;
+        }
         match hit.and_then(|hit| resolve_viewport_pick(project, &self.open, open_product, hit)) {
             Some(node) => self.selection.pick(node, pick),
             None if pick == Pick::Replace => self.selection.clear(),
@@ -294,6 +300,15 @@ impl Editor {
         self.selection.pick(node, pick);
     }
 
+    /// Selects one joint the card's own row named, which is the same pick a viewport click makes.
+    ///
+    /// The row and the line are two doors to one selection: the card that lists the joints and the
+    /// fasteners the viewport draws both name a record that is not a node, so both end here (U159).
+    pub fn pick_joint(&mut self, joint: Id) {
+        self.initialized = true;
+        self.selection.pick_joint(joint);
+    }
+
     /// The subject a context menu opened at a viewport hit is about.
     ///
     /// It resolves the hit the way a click resolves its selection — through the open levels and
@@ -345,6 +360,30 @@ impl Editor {
             self.selection.replace(child);
         }
         false
+    }
+
+    /// Enters one container from the inspector header: a product opens as the working product, a
+    /// group opens as a viewport level and its first child is selected.
+    ///
+    /// The whole action is view state — no field, no revision and no undo entry (U186).
+    pub fn enter_group(&mut self, session: &mut Session, container: Id) {
+        let root = session.project().root().id();
+        let Some(node) = session.project().container(container) else { return };
+        if container == root {
+            return;
+        }
+        if node.is_product() {
+            self.open_product(session, container);
+            return;
+        }
+        let first = node.children().first().map(model::Node::id);
+        self.initialized = true;
+        self.open.insert(container);
+        if let Some(child) = first {
+            self.selection.replace(child);
+        } else {
+            self.selection.replace(container);
+        }
     }
 
     /// Closes one level and returns the selection to the container that owns it.

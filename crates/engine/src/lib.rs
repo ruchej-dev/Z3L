@@ -19,6 +19,7 @@ mod batch;
 mod catalogue_cmds;
 mod class_rules;
 mod commands;
+mod connection_cmds;
 mod contour_cmds;
 mod diagnostics;
 mod drilling_cmds;
@@ -30,13 +31,17 @@ mod no_contact;
 pub mod node_cmds;
 pub mod object_cmds;
 pub mod panel_cmds;
+mod param_echo;
 pub mod parts;
+mod plinth_cmds;
 mod preview;
 pub mod product_cmds;
+pub mod profile_cmds;
 mod read;
 mod resolve;
 pub mod scene_cmds;
 mod session;
+mod sweep_cmds;
 
 pub use area_cmds::{
     AreaBodyPlan, AreaExtrudeError, OBJECT_AREA_EXTRUDE_ID, OBJECT_AREA_EXTRUDE_LABEL, ObjectAreaExtrude,
@@ -49,13 +54,21 @@ pub use catalogue_cmds::{
 pub use class_rules::{
     ClassRefusal, CreationRefusal, Dimension, NodeRules, allow_creation, is_furniture, operation_of,
 };
-pub use commands::{CommandError, CommandOutcome, CommandRegistry, CommandSpec, Creation};
+pub use commands::{CommandError, CommandExample, CommandOutcome, CommandRegistry, CommandSpec, Creation};
+pub use connection_cmds::{
+    CONNECTION_CREATE_ID, CONNECTION_CREATE_LABEL, CONNECTION_FASTENER_SET_ID, CONNECTION_FASTENER_SET_LABEL,
+    CONNECTION_JOIN_ID, CONNECTION_JOIN_LABEL, CONNECTION_JOINTS_SET_ID, CONNECTION_JOINTS_SET_LABEL,
+    CONNECTION_PATCH_SET_ID, CONNECTION_PATCH_SET_LABEL, CONNECTION_PLUG_SET_ID, CONNECTION_PLUG_SET_LABEL,
+    CONNECTION_REMOVE_ID, CONNECTION_REMOVE_LABEL, CONNECTION_RULE_SET_ID, CONNECTION_RULE_SET_LABEL,
+    CONNECTION_SPAN_SET_ID, CONNECTION_SPAN_SET_LABEL, ConnectionCreate, ConnectionFastenerSet, ConnectionJoin,
+    ConnectionJointsSet, ConnectionPatchSet, ConnectionPlugSet, ConnectionRemove, ConnectionRuleSet, ConnectionSpanSet,
+};
 pub use contour_cmds::{
     BooleanError, CONTOUR_INTERSECT_ID, CONTOUR_INTERSECT_LABEL, CONTOUR_SUBTRACT_ID, CONTOUR_SUBTRACT_LABEL,
     CONTOUR_UNION_ID, CONTOUR_UNION_LABEL, ContourBoolean, ContourBooleanPlan, ContourOp, MAX_BOOLEAN_OPERANDS,
     is_contour_operand,
 };
-pub use diagnostics::{PanelDiagnostic, RecordMaterialGap, diagnose_panel, record_material_gaps};
+pub use diagnostics::{MaterialRole, PanelDiagnostic, RecordMaterialGap, diagnose_panel, record_material_gaps};
 pub use drilling_cmds::{
     DRILLING_APPLY_ID, DRILLING_APPLY_LABEL, DRILLING_BLANK_APPLY_ID, DRILLING_BLANK_APPLY_LABEL, DRILLING_CREATE_ID,
     DRILLING_CREATE_LABEL, DRILLING_REMOVE_ID, DRILLING_REMOVE_LABEL, DRILLING_REPLACE_ID, DRILLING_REPLACE_LABEL,
@@ -67,34 +80,64 @@ pub use inspect::{Code, Finding, Severity, SuggestedCommand, inspect};
 pub use mesh_cmds::{MESH_VERTICES_MOVE_ID, MESH_VERTICES_MOVE_LABEL, MeshVertexMove, MeshVerticesMove};
 pub use no_contact::NoContact;
 pub use node_cmds::{
-    AssemblyCreate, NodeComponentConvertToGroup, NodeDelete, NodeDeleteMany, NodeDuplicate, NodeGroup, NodeMaterialSet,
-    NodePivotCenter, NodePivotSet, NodePlacement, NodePlacementSet, NodePlacementSetMany, NodePlacementWorldZero,
-    NodeProperty, NodePropertyClear, NodePropertySet, NodePropertySetMany, NodeRename, NodeUngroup,
+    AssemblyCreate, NodeComponentConvertToGroup, NodeCutawaySet, NodeDecorDirectionSet, NodeDecorSet, NodeDelete,
+    NodeDeleteMany, NodeDuplicate, NodeGroup, NodeMaterialSet, NodeMaterialSetMany, NodeNameAuto, NodePivotCenter,
+    NodePivotSet, NodePlacement, NodePlacementSet, NodePlacementSetMany, NodePlacementWorldZero, NodeProperty,
+    NodePropertyClear, NodePropertySet, NodePropertySetMany, NodeRename, NodeSelector, NodeUngroup, SelectorBox,
 };
 pub use object_cmds::{
     ConstructiveStep, ConstructiveTool, OBJECT_BOOLEAN_REMOVE_ID, OBJECT_BOOLEAN_SET_ID, OBJECT_CONSTRUCTIVE_CREATE_ID,
-    OBJECT_MESH_CREATE_ID, OBJECT_PATH_CREATE_ID, OBJECT_TOOL_SET_ID, ObjectBooleanRemove, ObjectBooleanSet,
-    ObjectCollapse, ObjectConstructiveCreate, ObjectContourReplace, ObjectExtrudeCreate, ObjectExtrudeHeightSet,
-    ObjectMeshCreate, ObjectPathCreate, ObjectPathExtrude, ObjectPathReplace, ObjectPrimitiveCreate,
-    ObjectPrimitiveReplace, ObjectToolSet, PrimitiveKind,
+    OBJECT_CONTOUR_REPLACE_ID, OBJECT_CUBOID_CREATE_ID, OBJECT_EXTRUDE_HEIGHT_SET_ID, OBJECT_MESH_CREATE_ID,
+    OBJECT_PATH_CREATE_ID, OBJECT_PRIMITIVE_CREATE_ID, OBJECT_TOOL_SET_ID, ObjectBooleanRemove, ObjectBooleanSet,
+    ObjectCollapse, ObjectConstructiveCreate, ObjectContourReplace, ObjectCuboidCreate, ObjectExtrudeCreate,
+    ObjectExtrudeHeightSet, ObjectMeshCreate, ObjectPathCreate, ObjectPathExtrude, ObjectPathReplace,
+    ObjectPrimitiveCreate, ObjectPrimitiveReplace, ObjectToolSet, PrimitiveKind,
 };
 pub use panel_cmds::{
-    PanelBevelClear, PanelBevelSet, PanelBowClear, PanelBowSet, PanelCornerBandingClear, PanelCornerBandingSet,
-    PanelCornerClear, PanelCornerSet, PanelCreate, PanelEdgeBandingClear, PanelEdgeBandingSet, PanelFill,
-    PanelMachiningAdd, PanelMachiningMove, PanelMachiningRemove, PanelMachiningUpdate, PanelMaterialSet,
+    EdgeRule, PanelBendClear, PanelBendSet, PanelBevelClear, PanelBevelSet, PanelBowClear, PanelBowSet,
+    PanelCornerBandingClear, PanelCornerBandingSet, PanelCornerClear, PanelCornerSet, PanelCreate,
+    PanelEdgeBandingClear, PanelEdgeBandingSet, PanelEdgeBandingSetMany, PanelEdgeProfileClear, PanelEdgeProfileSet,
+    PanelFill, PanelMachiningAdd, PanelMachiningMove, PanelMachiningRemove, PanelMachiningUpdate, PanelMaterialSet,
     PanelOutlineSet, PanelOutlineToContour, PanelRename, PanelResize, PanelRingBandingClear, PanelRingBandingSet,
     PanelThicknessSet, PanelTrimSet,
 };
 pub use panel_cmds::{TRIM_SET_ID, TRIM_SET_LABEL};
+pub use param_echo::{ParamEcho, ParamLine, echo_params};
 pub use parts::{
     InstanceResolve, InstanceState, MAX_PART_BUDGET, MAX_PART_DEPTH, NoParts, PartCache, PartRead, PartSource, Resolve,
     resolve,
 };
+pub use plinth_cmds::{
+    OBJECT_PLINTH_CREATE_ID, OBJECT_PLINTH_CREATE_LABEL, OBJECT_PLINTH_TYPE_SET_ID, OBJECT_PLINTH_TYPE_SET_LABEL,
+    ObjectPlinthCreate, ObjectPlinthTypeSet,
+};
 pub use preview::Preview;
 pub use product_cmds::{ProductCreate, ProductEnvelopeSet};
-pub use read::{Query, QueryError};
-pub use resolve::{SelectionCache, Stamp, anchor_of, choice_of, resolve_slot};
+pub use profile_cmds::{
+    OBJECT_PROFILE_CONTOUR_SET_ID, OBJECT_PROFILE_CONTOUR_SET_LABEL, OBJECT_PROFILE_CREATE_ID,
+    OBJECT_PROFILE_CREATE_LABEL, OBJECT_PROFILE_ENDS_SET_ID, OBJECT_PROFILE_ENDS_SET_LABEL,
+    OBJECT_PROFILE_GUIDE_SET_ID, OBJECT_PROFILE_GUIDE_SET_LABEL, OBJECT_PROFILE_ORIENTATION_SET_ID,
+    OBJECT_PROFILE_ORIENTATION_SET_LABEL, OBJECT_PROFILE_SECTION_SET_ID, OBJECT_PROFILE_SECTION_SET_LABEL,
+    ObjectProfileContourSet, ObjectProfileCreate, ObjectProfileEndsSet, ObjectProfileGuideSet,
+    ObjectProfileOrientationSet, ObjectProfileSectionSet,
+};
+pub use read::{
+    BoundsFilter, DEFAULT_NODE_LIMIT, FrameSelection, MAX_NODE_LIMIT, MaterialLibrary, NearFilter, NodeFilter, Query,
+    QueryError, RenderMaterialFilter,
+};
+pub use resolve::{SelectionCache, Stamp, anchor_of, appearance, choice_of, resolve_slot};
 pub use scene_cmds::{
-    CameraCreate, CameraLensSet, CameraProjectionSet, LightCreate, LightParamsSet, SceneActiveCameraSet,
+    CameraAimSet, CameraCreate, CameraLensSet, CameraProjectionSet, CameraSizeSet, LIGHT_IES_SET_ID,
+    LIGHT_RIG_CREATE_ID, LightAimSet, LightCreate, LightIesSet, LightParamsSet, LightRigCreate, LightRigPreset,
+    RoomBounds, RoomOpening, RoomSide, SCENE_ENVIRONMENT_SET_ID, SCENE_ROOM_CREATE_ID, SceneActiveCameraSet,
+    SceneEnvironmentSet, SceneRoomCreate,
 };
 pub use session::{AgentMode, EditScope, FillRowCreate, MAX_FILL_ROW, OpenProductError, Session};
+pub use sweep_cmds::{
+    OBJECT_SWEEP_CREATE_ID, OBJECT_SWEEP_CREATE_LABEL, OBJECT_SWEEP_ENDS_SET_ID, OBJECT_SWEEP_ENDS_SET_LABEL,
+    OBJECT_SWEEP_GUIDE_SET_ID, OBJECT_SWEEP_GUIDE_SET_LABEL, OBJECT_SWEEP_ORIENTATION_SET_ID,
+    OBJECT_SWEEP_ORIENTATION_SET_LABEL, OBJECT_SWEEP_SCALE_SET_ID, OBJECT_SWEEP_SCALE_SET_LABEL,
+    OBJECT_SWEEP_SECTION_SET_ID, OBJECT_SWEEP_SECTION_SET_LABEL, OBJECT_SWEEP_TWIST_SET_ID,
+    OBJECT_SWEEP_TWIST_SET_LABEL, ObjectSweepCreate, ObjectSweepEndsSet, ObjectSweepGuideSet,
+    ObjectSweepOrientationSet, ObjectSweepScaleSet, ObjectSweepSectionSet, ObjectSweepTwistSet,
+};

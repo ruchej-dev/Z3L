@@ -57,6 +57,8 @@ enum MenuCommand {
     ImportBasis,
     Save,
     SaveAs,
+    /// Write what the viewport draws as a PNG beside the scene's other files.
+    SaveViewportPicture,
     Close,
     Quit,
 }
@@ -219,6 +221,10 @@ impl FileMenu {
                 ui.close();
                 action = self.command(MenuCommand::SaveAs, lang);
             }
+            if ui.button(Message::MenuSaveViewportPicture.text(lang)).clicked() {
+                ui.close();
+                action = self.command(MenuCommand::SaveViewportPicture, lang);
+            }
             ui.separator();
             if ui.button(Message::MenuCloseTab.text(lang)).clicked() {
                 ui.close();
@@ -276,6 +282,7 @@ impl FileMenu {
                 None => Some(FileAction::Pick(self.order(PickMode::Save, lang))),
             },
             MenuCommand::SaveAs => Some(FileAction::Pick(self.order(PickMode::Save, lang))),
+            MenuCommand::SaveViewportPicture => Some(FileAction::Pick(self.order(PickMode::ViewportImage, lang))),
             // Both are window operations, not file operations: the shell closes the tab or the
             // window, and the unsaved-changes question belongs there because it names a tab.
             MenuCommand::Close => Some(FileAction::Close),
@@ -298,10 +305,25 @@ impl FileMenu {
                 | PickMode::Prices
                 | PickMode::Picture
                 | PickMode::Model
+                | PickMode::PreviewModel
+                | PickMode::CatalogueModel
+                | PickMode::CatalogueSet
+                | PickMode::MaterialLibrary
+                | PickMode::MaterialPackageFolder
+                | PickMode::MaterialArchiveSave
+                | PickMode::MaterialArchiveImport
                 | PickMode::Project
                 | PickMode::Basis => None,
                 // The render place builds its own order: the image's name comes from the scene's.
                 PickMode::Image => Some(format!("render.{}", crate::file_picker::IMAGE_EXTENSION)),
+                // The viewport picture sits beside the scene that drew it, its own name so it does
+                // not collide with the render place's picture of the same scene.
+                PickMode::ViewportImage => Some(match current.and_then(Path::file_stem) {
+                    Some(stem) => {
+                        format!("{}-viewport.{}", stem.to_string_lossy(), crate::file_picker::IMAGE_EXTENSION)
+                    }
+                    None => format!("viewport.{}", crate::file_picker::IMAGE_EXTENSION),
+                }),
                 PickMode::Save => Some(name.unwrap_or_else(|| format!("scene.{EXTENSION}"))),
             },
             lang,
@@ -331,6 +353,28 @@ mod tests {
         };
         assert_eq!(order.extensions(), import::EXTENSIONS, "an STL and a binary glTF are both offered");
         assert_eq!(order.title(), Message::ImportModelTitle.text(Lang::En));
+    }
+
+    #[test]
+    fn the_viewport_picture_row_asks_for_a_png_beside_the_scene() {
+        // U180: the File menu's save row writes what the viewport shows as a PNG, named beside the
+        // scene that drew it and never colliding with the render place's own picture.
+        let mut menu = FileMenu::new();
+        let unsaved = menu.command(MenuCommand::SaveViewportPicture, Lang::En).expect("the row asks for a path");
+        let FileAction::Pick(order) = unsaved else {
+            panic!("the row is a pick");
+        };
+        assert_eq!(order.mode, PickMode::ViewportImage);
+        assert_eq!(order.name.as_deref(), Some("viewport.png"));
+        assert_eq!(order.title(), Message::SaveImageAsTitle.text(Lang::En));
+        assert_eq!(order.extensions(), &[crate::file_picker::IMAGE_EXTENSION]);
+
+        menu.set_path(Some(PathBuf::from("/tmp/kitchen.z3l")));
+        let FileAction::Pick(order) = menu.command(MenuCommand::SaveViewportPicture, Lang::En).expect("a path") else {
+            panic!("the row is a pick");
+        };
+        assert_eq!(order.name.as_deref(), Some("kitchen-viewport.png"));
+        assert_eq!(order.folder, Some(PathBuf::from("/tmp")));
     }
 
     #[test]

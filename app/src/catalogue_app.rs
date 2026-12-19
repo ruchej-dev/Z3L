@@ -16,7 +16,11 @@
 //! (O19): a workshop that chose Russian in the editor reads a Russian second window, title included.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
 
+use catalog::{Answer, Catalogue, Query};
 use eframe::egui;
 use ui::CatalogueEditor;
 use ui::theme;
@@ -80,12 +84,76 @@ pub fn run(root: Option<PathBuf>) -> eframe::Result {
         Box::new(move |cc| {
             ui::set_language(&cc.egui_ctx, lang);
             theme::install(&cc.egui_ctx);
-            Ok(Box::new(CatalogueWindow::new(folder)))
+            Ok(Box::new(CatalogueWindow::new(folder, &cc.egui_ctx)))
         }),
     )
 }
 
-/// The window's state: the editor and nothing else.
+/// One question for the worker: the directory as it stood, and what the window asks it.
+struct Ask {
+    catalogue: Arc<Catalogue>,
+    query: Query,
+}
+
+/// One answer, and the question it answers.
+struct Answered {
+    query: Query,
+    answer: Answer,
+}
+
+/// The worker that runs the window's queries off the frame path (ADR 0257).
+///
+/// The frame hands over one question at the end of a frame and takes one answer at the start of the
+/// next, so a keystroke costs the worker and a frame costs its rows. A queue of requests collapses to
+/// the last one: an older question answers a filter the person has already left.
+struct Queries {
+    requests: Sender<Ask>,
+    answers: Receiver<Answered>,
+}
+
+impl Queries {
+    /// Starts the worker, which wakes the window when an answer is ready.
+    fn start(ctx: &egui::Context) -> Option<Self> {
+        let (requests, asks) = mpsc::channel::<Ask>();
+        let (answers, heard) = mpsc::channel::<Answered>();
+        let wake = ctx.clone();
+        let spawned = thread::Builder::new().name("z3l-catalogue-query".to_owned()).spawn(move || {
+            while let Ok(mut ask) = asks.recv() {
+                while let Ok(newer) = asks.try_recv() {
+                    ask = newer;
+                }
+                let answered = Answered { query: ask.query.clone(), answer: ask.catalogue.query(&ask.query) };
+                if answers.send(answered).is_err() {
+                    return;
+                }
+                wake.request_repaint();
+            }
+        });
+        match spawned {
+            Ok(_) => Some(Self { requests, answers: heard }),
+            Err(error) => {
+                // No worker, no off-frame query: the window answers in the frame it asks, which is
+                // slower but never a window that waits for a thread that does not exist.
+                log::warn!("the catalogue's queries run in the frame: {error}");
+                None
+            }
+        }
+    }
+
+    /// Hands the worker a question.
+    fn ask(&self, catalogue: Arc<Catalogue>, query: Query) {
+        if let Err(error) = self.requests.send(Ask { catalogue, query }) {
+            log::warn!("the catalogue's query worker is gone: {error}");
+        }
+    }
+
+    /// The answer waiting at this frame boundary, if the worker has finished one.
+    fn take(&self) -> Option<Answered> {
+        self.answers.try_recv().ok()
+    }
+}
+
+/// The window's state: the editor, the file manager, and the worker that answers its queries.
 ///
 /// The one key is Save, and it is the card's own action rather than a second way in: the card draws
 /// the button, the key presses it.
@@ -93,13 +161,17 @@ struct CatalogueWindow {
     editor: CatalogueEditor,
     /// The system file manager, asked for one price list at a time (ADR 0182).
     picker: Picker,
+    /// The query worker, or `None` when the platform refused a thread.
+    queries: Option<Queries>,
 }
 
 impl CatalogueWindow {
-    fn new(folder: PathBuf) -> Self {
+    fn new(folder: PathBuf, ctx: &egui::Context) -> Self {
         let mut editor = CatalogueEditor::open(folder);
         editor.set_price_aging(today(), Some(PRICE_MAX_AGE_DAYS));
-        Self { editor, picker: Picker::new() }
+        let store = SettingsStore::for_workspace();
+        editor.set_preferred_source(store.load().settings.catalogue.preferred_source);
+        Self { editor, picker: Picker::new(), queries: Queries::start(ctx) }
     }
 
     /// Turns the card's *Import prices* press into a request to the system file manager.
@@ -112,6 +184,91 @@ impl CatalogueWindow {
         match self.picker.start(ctx, order) {
             Ok(Started::Asked | Started::Busy) => {}
             Err(reason) => log::warn!("the system file manager could not be opened: {reason}"),
+        }
+    }
+
+    /// Turns the toolbar's *Import hardware set* press into a folder pick.
+    fn ask_for_set(&mut self, ctx: &egui::Context) {
+        let lang = ui::language(ctx);
+        let order =
+            Order { mode: PickMode::CatalogueSet, folder: folder_of(Some(self.editor.root())), name: None, lang };
+        match self.picker.start(ctx, order) {
+            Ok(Started::Asked | Started::Busy) => {}
+            Err(reason) => log::warn!("the system file manager could not be opened: {reason}"),
+        }
+    }
+
+    /// Turns the card's *Choose a model file…* press into a request to the system file manager.
+    fn ask_for_model(&mut self, ctx: &egui::Context) {
+        let lang = ui::language(ctx);
+        let order =
+            Order { mode: PickMode::CatalogueModel, folder: folder_of(Some(self.editor.root())), name: None, lang };
+        match self.picker.start(ctx, order) {
+            Ok(Started::Asked | Started::Busy) => {}
+            Err(reason) => log::warn!("the system file manager could not be opened: {reason}"),
+        }
+    }
+
+    /// Reads and validates the chosen scene, then hands it to the editor to attach as the record's part.
+    fn attach_chosen(&mut self, path: &std::path::Path, lang: ui::Lang) -> Result<(), String> {
+        let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+        let name = path.file_name().map(std::path::PathBuf::from).unwrap_or_default();
+        if let Err(error) = project::parse_part(&bytes, &name) {
+            let sentence = error.to_string();
+            self.editor.set_status(sentence.clone());
+            return Err(sentence);
+        }
+        self.editor.attach_model(path, &bytes, lang).map(|_| ())
+    }
+
+    /// Takes the model file the person chose, once its answer has landed.
+    fn take_model(&mut self, ctx: &egui::Context) {
+        let Some((order, answer)) = self.picker.take() else { return };
+        if order.mode != PickMode::CatalogueModel {
+            return;
+        }
+        let Some(path) = answer else { return };
+        let lang = ui::language(ctx);
+        let _ = self.attach_chosen(&path, lang);
+    }
+
+    /// Reads the chosen set folder and installs it as one package, once its answer has landed.
+    fn take_set(&mut self) {
+        let Some((order, answer)) = self.picker.take() else { return };
+        if order.mode != PickMode::CatalogueSet {
+            return;
+        }
+        let Some(folder) = answer else { return };
+        let Some(date) = today() else {
+            self.editor.set_status("the system clock cannot name today".to_owned());
+            return;
+        };
+        let root = self.editor.root().to_path_buf();
+        let currency = match crate::hardware_set::currency_of(&root) {
+            Ok(currency) => currency,
+            Err(error) => {
+                self.editor.set_status(error);
+                return;
+            }
+        };
+        match crate::hardware_set::import_folder(&root, &folder, date, currency) {
+            Ok(imported) => {
+                self.editor.set_status(imported.sentence());
+                self.editor.reload();
+            }
+            Err(error) => self.editor.set_status(error),
+        }
+    }
+
+    /// Hands the window's question to the worker, or answers it here when there is no worker.
+    fn ask(&mut self, query: Query) {
+        let Some(catalogue) = self.editor.catalogue_shared() else { return };
+        match &self.queries {
+            Some(queries) => queries.ask(catalogue, query),
+            None => {
+                let answer = catalogue.query(&query);
+                self.editor.set_answer(query, answer);
+            }
         }
     }
 
@@ -141,12 +298,29 @@ impl eframe::App for CatalogueWindow {
         if self.editor.take_import_request() {
             self.ask_for_prices(ui.ctx());
         }
+        self.take_model(ui.ctx());
+        if self.editor.take_model_request() {
+            self.ask_for_model(ui.ctx());
+        }
+        self.take_set();
+        if self.editor.take_set_request() {
+            self.ask_for_set(ui.ctx());
+        }
         if ui.input(|input| input.key_pressed(egui::Key::S) && input.modifiers.command) {
             let lang = ui::language(ui.ctx());
-            // The refusal is the status line: `save` writes its own sentence there.
-            let _ = self.editor.save(lang);
+            // The refusal is the status line: the save writes its own sentence there, and the tab
+            // says what it saves — the record or the rule table the Registries tab has open.
+            let _ = self.editor.save_active(lang);
+        }
+        // The answer the worker finished, filed before the frame draws; then the frame, which asks
+        // for the next one; then the question, which the worker takes (ADR 0257).
+        if let Some(answered) = self.queries.as_ref().and_then(Queries::take) {
+            self.editor.set_answer(answered.query, answered.answer);
         }
         self.editor.show(ui);
+        if let Some(query) = self.editor.take_query() {
+            self.ask(query);
+        }
     }
 }
 
@@ -163,6 +337,28 @@ mod tests {
         let store = SettingsStore::at(root.join("settings.json"));
         store.save(settings).expect("the settings file");
         store
+    }
+
+    #[test]
+    fn the_worker_answers_the_question_the_window_last_asked() {
+        // The frame hands over one question and takes one answer: a queue collapses to the last
+        // question, because an older one answers a filter the person has already left (ADR 0257).
+        let ctx = egui::Context::default();
+        let queries = Queries::start(&ctx).expect("a query worker");
+        let catalogue = Arc::new(testkit::sample_catalog());
+        queries.ask(catalogue.clone(), Query { text: "chip".to_owned(), ..Query::all() });
+        queries.ask(catalogue, Query { text: "nothing matches".to_owned(), ..Query::all() });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let answered = loop {
+            if let Some(answered) = queries.take()
+                && answered.query.text == "nothing matches"
+            {
+                break answered;
+            }
+            assert!(std::time::Instant::now() < deadline, "the worker answered the last question");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert!(answered.answer.is_empty(), "the question the window asked last is the one answered");
     }
 
     #[test]
@@ -193,5 +389,145 @@ mod tests {
         let root = default_root_of(&store);
         assert_eq!(root.file_name().and_then(|name| name.to_str()), Some(crate::catalogue_watch::CATALOGUE_DIR));
         assert_eq!(root.parent(), store.path().and_then(std::path::Path::parent));
+    }
+
+    #[test]
+    fn a_chosen_scene_is_copied_into_the_package_linked_and_one_revision_moves() {
+        let root = testkit::scratch_dir("catalogue-model-attach");
+        let package = root.join("packages").join("starter");
+        std::fs::create_dir_all(package.join("items")).expect("the package folder");
+        std::fs::write(
+            root.join("directory.json"),
+            serde_json::json!({ "version": 1, "packages": ["starter"] }).to_string(),
+        )
+        .expect("the listing");
+        std::fs::write(
+            package.join("manifest.json"),
+            serde_json::to_string(&catalog::ManifestWire::new(1, "Starter")).expect("a manifest"),
+        )
+        .expect("the manifest");
+        std::fs::write(
+            package.join("registry.json"),
+            serde_json::json!({
+                "version": catalog::REGISTRY_VERSION,
+                "properties": [
+                    { "code": 1, "slug": "thickness", "label": "Thickness", "type": "length", "min_um": 1000, "max_um": 40000 },
+                    { "code": 2, "slug": "decor", "label": "Decor", "type": "text", "max_chars": 48 }
+                ],
+                "kinds": [{ "code": 1, "slug": "sheet-material", "label": "Sheet material", "accepts": [1, 2], "required": [1] }]
+            })
+            .to_string(),
+        )
+        .expect("the registry");
+        std::fs::write(
+            package.join("items").join("sheet-material-1.json"),
+            serde_json::json!({
+                "id": "1-1", "kind": "sheet-material", "name": "Oak shelf", "slug": "oak-shelf",
+                "props": { "thickness": { "type": "length", "value": 18000 } }
+            })
+            .to_string(),
+        )
+        .expect("the record");
+
+        // A valid scene outside the package.
+        let outside = testkit::scratch_dir("catalogue-model-source");
+        let scene = outside.join("drawer.z3l");
+        let empty = model::Project::new(model::Container::new(
+            model::Id::new(1).expect("a document id"),
+            "Part",
+            model::Placement::IDENTITY,
+            Vec::new(),
+        ))
+        .expect("a document");
+        project::SceneFile::new(empty).write(&scene).expect("the scene writes");
+        let bytes = std::fs::read(&scene).expect("the scene reads back");
+
+        let ctx = egui::Context::default();
+        ui::set_language(&ctx, ui::Lang::En);
+        let mut window = CatalogueWindow::new(root.clone(), &ctx);
+        let id = model::ItemId::new(1, 1).expect("an id");
+        window.editor.select(id);
+        let before = catalog::FolderSource::at(&root).manifest("starter").expect("manifest").package_version;
+        window.attach_chosen(&scene, ui::Lang::En).expect("the scene attaches");
+        let part = window
+            .editor
+            .catalogue()
+            .and_then(|catalogue| catalogue.item(id))
+            .and_then(catalog::NomenclatureItem::part)
+            .expect("the record carries its part");
+        assert_eq!(part.path().as_str(), "parts/drawer.z3l");
+        assert_eq!(part.hash(), &catalog::ContentHash::of_bytes(&bytes));
+        assert_eq!(std::fs::read(package.join("parts").join("drawer.z3l")).expect("the copied file"), bytes);
+        assert_eq!(
+            catalog::FolderSource::at(&root).manifest("starter").expect("manifest").package_version,
+            before + 1,
+            "one write moves the manifest once"
+        );
+        assert_eq!(window.editor.status(), Some(ui::Message::CatalogueModelAttached.text(ui::Lang::En)));
+    }
+
+    #[test]
+    fn a_file_this_build_cannot_open_as_a_scene_is_refused_and_writes_nothing() {
+        let root = testkit::scratch_dir("catalogue-model-refused");
+        let package = root.join("packages").join("starter");
+        std::fs::create_dir_all(package.join("items")).expect("the package folder");
+        std::fs::write(
+            root.join("directory.json"),
+            serde_json::json!({ "version": 1, "packages": ["starter"] }).to_string(),
+        )
+        .expect("the listing");
+        std::fs::write(
+            package.join("manifest.json"),
+            serde_json::to_string(&catalog::ManifestWire::new(1, "Starter")).expect("a manifest"),
+        )
+        .expect("the manifest");
+        std::fs::write(
+            package.join("registry.json"),
+            serde_json::json!({
+                "version": catalog::REGISTRY_VERSION,
+                "properties": [{ "code": 1, "slug": "thickness", "label": "Thickness", "type": "length", "min_um": 1000, "max_um": 40000 }],
+                "kinds": [{ "code": 1, "slug": "sheet-material", "label": "Sheet material", "accepts": [1], "required": [1] }]
+            })
+            .to_string(),
+        )
+        .expect("the registry");
+        std::fs::write(
+            package.join("items").join("sheet-material-1.json"),
+            serde_json::json!({
+                "id": "1-1", "kind": "sheet-material", "name": "Oak shelf", "slug": "oak-shelf",
+                "props": { "thickness": { "type": "length", "value": 18000 } }
+            })
+            .to_string(),
+        )
+        .expect("the record");
+        let outside = testkit::scratch_dir("catalogue-model-broken");
+        let bad = outside.join("drawer.z3l");
+        std::fs::write(&bad, b"this is not a scene").expect("the broken file");
+        let before = catalog::FolderSource::at(&root).manifest("starter").expect("manifest").package_version;
+        let ctx = egui::Context::default();
+        ui::set_language(&ctx, ui::Lang::En);
+        let mut window = CatalogueWindow::new(root.clone(), &ctx);
+        window.editor.select(model::ItemId::new(1, 1).expect("an id"));
+        let refusal = window.attach_chosen(&bad, ui::Lang::En).expect_err("not a scene");
+        assert!(!refusal.is_empty(), "the sentence names why: {refusal}");
+        assert_eq!(window.editor.status(), Some(refusal.as_str()));
+        assert_eq!(
+            catalog::FolderSource::at(&root).manifest("starter").expect("manifest").package_version,
+            before,
+            "nothing was written"
+        );
+        assert!(!package.join("parts").exists(), "no part file was copied");
+    }
+
+    #[test]
+    fn the_cards_model_request_reaches_the_shell_which_owns_the_dialog() {
+        let root = testkit::scratch_dir("catalogue-model-request");
+        let ctx = egui::Context::default();
+        ui::set_language(&ctx, ui::Lang::En);
+        let mut window = CatalogueWindow::new(root, &ctx);
+        window.editor.request_model();
+        assert!(window.editor.take_model_request());
+        window.ask_for_model(&ctx);
+        assert_eq!(window.picker.produced(), 1, "the shell asked the system file manager");
     }
 }

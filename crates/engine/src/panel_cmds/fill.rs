@@ -129,6 +129,7 @@ fn fill_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -> Result<Co
         name,
         nominal_size: plan.nominal_size,
         material: board.id,
+        kind: plan.kind,
         placement: plan.placement,
         class: Some(params.class),
         outline: Some(plan.outline),
@@ -319,6 +320,17 @@ mod tests {
                 .expect("a panel id");
             let panel = session.project().panel(id).expect("a panel");
             assert_eq!(session.project().class(id), Some(class), "{class}: the class travels with the part");
+            assert_eq!(
+                panel.kind(),
+                model::PanelType::from_class(class).expect("a typed class"),
+                "{class}: the board carries its type"
+            );
+            assert_eq!(panel.placement().rotation(), geom::DQuat::IDENTITY, "{class}: the part is born at 0/0/0");
+            let angles = panel.placement().rotation_euler();
+            assert_eq!(
+                (angles.x, angles.y, angles.z),
+                (units::Degrees::ZERO, units::Degrees::ZERO, units::Degrees::ZERO)
+            );
             assert_eq!(
                 panel.nominal_size(),
                 PanelNominalSize::new(millimetres(length), millimetres(width)).expect("a size"),

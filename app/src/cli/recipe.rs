@@ -21,32 +21,64 @@
 
 use std::path::Path;
 
-use engine::{BatchOptions, BatchReport, BatchStep, Session, StepOutcome};
+use engine::{BatchOptions, BatchReport, BatchStep, CommandError, CommandRegistry, ParamEcho, Session, StepOutcome};
+use materials::{Library, Material};
 use project::SceneFile;
 use serde_json::{Map, Value};
 
 use super::{CliError, RunArgs};
 
-/// One line of a recipe, already read and checked.
+/// One line of a recipe, already read and checked: a command to dispatch, or a scene-local material
+/// record that stands in front of the workshop library for this scene alone (U194).
 #[derive(Clone, Debug, PartialEq)]
-struct Step {
-    /// The line it came from, counting from one, so an error can name it.
-    line: usize,
-    /// The stable command id it dispatches.
-    command: String,
-    /// The parameters it hands that command; an empty object when the line omits them.
-    params: Value,
-    /// The name this line gives the node it creates, for a later line to refer to.
-    name: Option<String>,
+enum Step {
+    /// A command line dispatched into the one batch.
+    Command {
+        /// The line it came from, counting from one, so an error can name it.
+        line: usize,
+        /// The stable command id it dispatches.
+        command: String,
+        /// The parameters it hands that command; an empty object when the line omits them.
+        params: Value,
+        /// The name this line gives the node it creates, for a later line to refer to.
+        name: Option<String>,
+    },
+    /// A material record the scene carries as its own (U194).
+    Material {
+        /// The line it came from, counting from one.
+        line: usize,
+        /// The validated record, in the shape `library.json` writes.
+        record: Box<Material>,
+    },
 }
 
 impl Step {
-    /// The engine step this line dispatches into the batch.
-    fn batch(&self) -> BatchStep {
-        let step = BatchStep::new(self.command.clone(), self.params.clone());
-        match &self.name {
-            Some(name) => step.named(name.clone()),
-            None => step,
+    /// The line of the recipe file this step came from.
+    fn line(&self) -> usize {
+        match self {
+            Self::Command { line, .. } | Self::Material { line, .. } => *line,
+        }
+    }
+
+    /// The engine step this line dispatches into the batch, or `None` for a material record.
+    fn batch(&self) -> Option<BatchStep> {
+        match self {
+            Self::Command { command, params, name, .. } => {
+                let step = BatchStep::new(command.clone(), params.clone());
+                Some(match name {
+                    Some(name) => step.named(name.clone()),
+                    None => step,
+                })
+            }
+            Self::Material { .. } => None,
+        }
+    }
+
+    /// The command id of a command step, for a refusal sentence.
+    fn command(&self) -> Option<&str> {
+        match self {
+            Self::Command { command, .. } => Some(command),
+            Self::Material { .. } => None,
         }
     }
 }
@@ -56,41 +88,117 @@ impl Step {
 /// The scene is read once, the commands run as one batch, and the document is written once: to
 /// `--out` when the line names one, over the scene read otherwise. `--dry-run` plans the whole batch
 /// without changing the document, so a recipe can be checked against a real document before it
-/// changes a file.
+/// changes a file. A `{"material": {…}}` line adds the record to the scene's own `materials`
+/// section, which a render reads in front of the workshop library without editing it (U194).
 pub fn perform(args: &RunArgs) -> Result<Vec<String>, CliError> {
     let scene = SceneFile::read(&args.scene).map_err(CliError::Scene)?;
+    let settings = scene.settings();
     let extra = scene.extra().clone();
+    let existing_materials = scene.materials().cloned();
     let mut session = session_of(scene.into_document())?;
     open_product(&mut session, args.product)?;
     let steps = parse(&read(&args.commands)?)?;
     if steps.is_empty() {
+        if args.check_geometry {
+            super::validate::ensure_geometry(&session)?;
+        }
         return Ok(vec![format!("{}: the recipe holds no step, so nothing was written", args.commands.display())]);
     }
-    let batch: Vec<BatchStep> = steps.iter().map(Step::batch).collect();
+    let echoes = preflight(&steps)?;
+    let batch: Vec<BatchStep> = steps.iter().filter_map(Step::batch).collect();
     let report = session.batch(&batch, BatchOptions::ALL_OR_NOTHING.dry_run(args.dry_run));
     if let Some((number, error)) = report.refusal() {
         return Err(dispatch_error(&steps, number, error));
     }
-    let mut lines = performed(&steps, &report);
+    let materials_value = recipe_materials(&steps, &existing_materials, &args.scene)?;
+    let mut lines = performed(&steps, &report, &echoes, args.dry_run);
     let revision = session.project().revision().get();
+    if args.check_geometry {
+        // A dry run planned the batch on a copy; apply it in memory (nothing is written to disk) so
+        // the geometry check sees the document the recipe would save (U190).
+        if args.dry_run {
+            let applied = session.batch(&batch, BatchOptions::ALL_OR_NOTHING);
+            if let Some((number, error)) = applied.refusal() {
+                return Err(dispatch_error(&steps, number, error));
+            }
+        }
+        super::validate::ensure_geometry(&session)?;
+    }
     if args.dry_run {
         lines.push(format!("dry run: {} steps, revision {revision}, nothing was written", steps.len()));
         return Ok(lines);
     }
     let target = args.out.as_deref().unwrap_or(args.scene.as_path());
-    SceneFile::new(session.project().clone()).with_extra(extra).write(target).map_err(CliError::Scene)?;
+    let mut file = SceneFile::new(session.project().clone()).with_settings(settings).with_extra(extra);
+    if let Some(value) = materials_value {
+        file = file.with_materials(value);
+    }
+    file.write(target).map_err(CliError::Scene)?;
     lines.push(format!("{} steps, revision {revision} -> {}", steps.len(), target.display()));
     Ok(lines)
 }
 
-/// Opens the session a headless run works in: the document, the default catalogue and the contact
-/// adapter, which is the same three the window gives a scene (`docs/domain/scene-file.md` records
-/// that the file carries no catalogue, so a headless run starts from the build's own).
+/// The scene's material section after a recipe's material lines are folded in, or the section the
+/// scene already carried when the recipe names none (U194).
+fn recipe_materials(
+    steps: &[Step],
+    existing: &Option<Value>,
+    scene_path: &std::path::Path,
+) -> Result<Option<Value>, CliError> {
+    let records: Vec<&Material> = steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Material { record, .. } => Some(record.as_ref()),
+            Step::Command { .. } => None,
+        })
+        .collect();
+    if records.is_empty() {
+        return Ok(existing.clone());
+    }
+    let mut library = match existing {
+        Some(value) => materials::records_from_value(value).map_err(|error| {
+            CliError::Material(format!("{}: the scene's `materials` section is refused: {error}", scene_path.display()))
+        })?,
+        None => Library::default(),
+    };
+    for record in records {
+        library = library
+            .with_record(record.clone())
+            .map_err(|error| CliError::Recipe(format!("the recipe's material records are refused: {error}")))?;
+    }
+    let value = materials::records_to_value(&library).map_err(|error| CliError::Material(error.to_string()))?;
+    Ok(Some(value))
+}
+
+/// Opens the session a headless run works in: the document, the default catalogue, the workshop's
+/// render material library and the contact adapter, which is the same four the window gives a
+/// scene (`docs/domain/scene-file.md` records that the file carries no catalogue, so a headless run
+/// starts from the build's own).
 ///
-/// `query` opens the same session, so a report and a recipe read one document in one way.
+/// `query` opens the same session, so a report and a recipe read one document in one way, and a
+/// render material list reads the same merged library from every door (U178).
 pub(super) fn session_of(document: model::Project) -> Result<Session, CliError> {
     let catalog = crate::scene_build::default_catalog().map_err(CliError::Catalog)?;
+    let materials = workshop_catalog()?;
+    Ok(Session::with_directory(document, catalog)
+        .with_materials(materials)
+        .with_contact(crate::scene_build::contact_engine()))
+}
+
+/// The session without a render-material snapshot, for a command that installs its own workshop
+/// library after reading it (the `render` line, which reports a refused library as a line rather
+/// than failing the run).
+pub(super) fn bare_session_of(document: model::Project) -> Result<Session, CliError> {
+    let catalog = crate::scene_build::default_catalog().map_err(CliError::Catalog)?;
     Ok(Session::with_directory(document, catalog).with_contact(crate::scene_build::contact_engine()))
+}
+
+/// The workshop's render-material catalog: the embedded standard set always and, outside a test
+/// build, the workshop folder's own library when it is present. A refused library is the sentence
+/// naming its file, never a silently empty list (U178).
+fn workshop_catalog() -> Result<materials::Catalog, CliError> {
+    let store = if cfg!(test) { None } else { crate::settings_store::SettingsStore::for_workspace().materials() };
+    materials::Catalog::open(store.as_ref()).map_err(|error| CliError::Query(error.to_string()))
 }
 
 /// Opens the product the recipe builds in.
@@ -116,25 +224,79 @@ pub(super) fn open_product(session: &mut Session, product: Option<model::Id>) ->
     }
 }
 
+/// Echoes every step's parsed parameters with the units their schema names, and refuses a value
+/// past the scene's physical bound before the batch runs.
+///
+/// A unit refusal is a dispatch refusal, so it carries the line number and the command's own
+/// sentence; an unknown command is refused by the same preflight instead of a batch report. Material
+/// steps have no parameters to echo.
+fn preflight(steps: &[Step]) -> Result<Vec<ParamEcho>, CliError> {
+    let registry = CommandRegistry::new();
+    let mut echoes = Vec::with_capacity(steps.len());
+    for step in steps {
+        let Step::Command { line, command, params, .. } = step else {
+            continue;
+        };
+        let spec = registry.get(command).ok_or_else(|| CliError::Dispatch {
+            line: *line,
+            command: command.clone(),
+            error: CommandError::UnknownCommand { id: command.clone() },
+        })?;
+        let echo = spec.param_echo(params);
+        if !echo.refusals.is_empty() {
+            return Err(CliError::Dispatch {
+                line: *line,
+                command: command.clone(),
+                error: CommandError::InvalidParams { command: spec.id(), message: echo.refusals.join("; ") },
+            });
+        }
+        echoes.push(echo);
+    }
+    Ok(echoes)
+}
+
 /// The lines a run prints before its own last line: one per step that ran, numbered by the recipe's
 /// own lines so the output of a recipe with blank lines still points at the file.
 ///
-/// A refused step is not printed: the refusal becomes the error the run fails with.
-fn performed(steps: &[Step], report: &BatchReport) -> Vec<String> {
-    report
-        .steps()
-        .iter()
-        .zip(steps)
-        .filter_map(|(step, source)| {
-            let StepOutcome::Ran(outcome) = step.outcome() else {
-                return None;
-            };
-            Some(match outcome.created_id() {
-                Some(id) => format!("{}: {} created {id}", source.line, step.command()),
-                None => format!("{}: {} ok", source.line, step.command()),
-            })
-        })
-        .collect()
+/// A dry run prints the unit echo before each step's outcome line: one line per parameter with the
+/// unit its schema names, and a warning line when an aim point looks like millimetres written into
+/// a micrometre field. A refused step is not printed: the refusal becomes the error the run fails
+/// with.
+fn performed(steps: &[Step], report: &BatchReport, echoes: &[ParamEcho], dry_run: bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut index = 0usize;
+    for step in steps {
+        match step {
+            Step::Command { line, command, .. } => {
+                let source = report.steps().get(index);
+                let echo = echoes.get(index);
+                index += 1;
+                if dry_run && let Some(echo) = echo {
+                    for line_text in &echo.lines {
+                        lines.push(format!("{line}: {command} {}", line_text.text));
+                    }
+                    for warning in &echo.warnings {
+                        lines.push(format!("{line}: {command} warning: {warning}"));
+                    }
+                }
+                let Some(source) = source else {
+                    continue;
+                };
+                let StepOutcome::Ran(outcome) = source.outcome() else {
+                    continue;
+                };
+                lines.push(match outcome.created_id() {
+                    Some(id) => format!("{line}: {} created {id}", source.command()),
+                    None => format!("{line}: {} ok", source.command()),
+                });
+            }
+            Step::Material { line, record } => {
+                let outcome = if dry_run { "would override" } else { "overrides" };
+                lines.push(format!("{line}: {} (`{}`) {outcome} the scene's record", record.id(), record.name()));
+            }
+        }
+    }
+    lines
 }
 
 /// The error a refused batch fails the run with: the recipe line, the command and its own sentence.
@@ -142,8 +304,13 @@ fn performed(steps: &[Step], report: &BatchReport) -> Vec<String> {
 /// A batch is one answer, so the run stops at the first refusal; the report is what says what the
 /// applied steps would have been, and the command line writes none of it.
 fn dispatch_error(steps: &[Step], number: usize, error: &engine::CommandError) -> CliError {
-    match steps.get(number.saturating_sub(1)) {
-        Some(step) => CliError::Dispatch { line: step.line, command: step.command.clone(), error: error.clone() },
+    let commands: Vec<&Step> = steps.iter().filter(|step| step.command().is_some()).collect();
+    match commands.get(number.saturating_sub(1)) {
+        Some(step) => CliError::Dispatch {
+            line: step.line(),
+            command: step.command().unwrap_or("").to_owned(),
+            error: error.clone(),
+        },
         None => CliError::Recipe(format!("step {number} refused: {error}")),
     }
 }
@@ -177,7 +344,22 @@ fn parse(text: &str) -> Result<Vec<Step>, CliError> {
 }
 
 /// Reads one step out of the object a line held.
+///
+/// A line naming `material` is a scene-local material record in the shape `library.json` writes
+/// (U194) and names nothing else; any other line is one command step with `command`, optional
+/// `params` and optional `as`, and any other key is refused rather than ignored, because a
+/// misspelt `param` would otherwise run the command with no parameters at all.
 fn step(number: usize, object: Map<String, Value>) -> Result<Step, CliError> {
+    if let Some(value) = object.get("material").cloned() {
+        if object.len() != 1 {
+            return Err(CliError::Recipe(format!(
+                "line {number}: a material step names only `material`, not other keys"
+            )));
+        }
+        let record = materials::record_from_value(value)
+            .map_err(|error| CliError::Recipe(format!("line {number}: the material record is refused: {error}")))?;
+        return Ok(Step::Material { line: number, record: Box::new(record) });
+    }
     for key in object.keys() {
         if key != "command" && key != "params" && key != "as" {
             return Err(CliError::Recipe(format!(
@@ -209,7 +391,7 @@ fn step(number: usize, object: Map<String, Value>) -> Result<Step, CliError> {
             return Err(CliError::Recipe(format!("line {number}: `as` is a step's name, not {}", kind(other))));
         }
     };
-    Ok(Step { line: number, command, params, name })
+    Ok(Step::Command { line: number, command, params, name })
 }
 
 /// What a JSON value is, for a sentence that says what was written instead.
@@ -230,6 +412,7 @@ mod tests {
 
     use model::{ClassCode, Envelope, Id, Placement};
     use testkit::{millimetres, sample_project, scratch_dir};
+    use units::Length;
 
     use super::*;
 
@@ -350,7 +533,7 @@ mod tests {
         let mut session = session_of(scene.into_document()).expect("a session");
         open_product(&mut session, Some(product)).expect("the fixture holds its product");
         let steps = parse(&recipe(product)).expect("the recipe parses");
-        let batch: Vec<BatchStep> = steps.iter().map(Step::batch).collect();
+        let batch: Vec<BatchStep> = steps.iter().filter_map(Step::batch).collect();
         let report = session.batch(&batch, BatchOptions::ALL_OR_NOTHING);
         assert_eq!(report.effect(), engine::BatchEffect::Landed, "the whole recipe is one batch");
         assert_eq!(report.steps().len(), 3);
@@ -367,7 +550,14 @@ mod tests {
         let before = std::fs::read(&path).expect("the fixture reads");
         let recipe_path = directory.join("build.jsonl");
         std::fs::write(&recipe_path, recipe(product)).expect("the recipe is written");
-        let args = RunArgs { scene: path.clone(), commands: recipe_path, out: None, product: None, dry_run: true };
+        let args = RunArgs {
+            scene: path.clone(),
+            commands: recipe_path,
+            out: None,
+            product: None,
+            dry_run: true,
+            check_geometry: true,
+        };
         let lines = perform(&args).expect("the recipe runs");
         assert!(lines.last().is_some_and(|line| line.starts_with("dry run: 3 steps")), "{lines:?}");
         assert_eq!(std::fs::read(&path).expect("the fixture still reads"), before, "nothing was written");
@@ -387,6 +577,7 @@ mod tests {
             out: Some(out.clone()),
             product: None,
             dry_run: false,
+            check_geometry: true,
         };
         perform(&args).expect("the recipe runs");
         assert_eq!(std::fs::read(&path).expect("the scene still reads"), before, "the input is untouched");
@@ -403,7 +594,14 @@ mod tests {
         let missing = Id::new(9_999).expect("an id");
         let text = format!("{}\n{}\n", panel_line(product, "Side"), panel_line(missing, "Ghost"));
         std::fs::write(&recipe_path, text).expect("the recipe is written");
-        let args = RunArgs { scene: path.clone(), commands: recipe_path, out: None, product: None, dry_run: false };
+        let args = RunArgs {
+            scene: path.clone(),
+            commands: recipe_path,
+            out: None,
+            product: None,
+            dry_run: false,
+            check_geometry: true,
+        };
         let error = perform(&args).expect_err("the second step cannot land");
         let message = error.to_string();
         assert!(
@@ -411,6 +609,48 @@ mod tests {
             "the sentence names the line and the command: {message}"
         );
         assert_eq!(std::fs::read(&path).expect("the scene still reads"), before, "nothing was written");
+    }
+
+    #[test]
+    fn a_recipe_whose_result_cannot_build_refuses_with_the_node_id_and_writes_nothing() {
+        let directory = scratch_dir("cli-recipe-geometry");
+        let mut project = model::testing::sample_project();
+        let panel = Id::new(2).expect("panel id");
+        let rect =
+            model::PanelRect::new(millimetres(20), millimetres(20), millimetres(50), millimetres(40)).expect("rect");
+        let machining = project
+            .add_cutout(panel, model::CutoutShape::Rectangle(rect), model::CutoutDepth::Through, model::FaceSide::A)
+            .expect("cutout");
+        let kind = model::EdgeProfileKind::Roundover { top_radius: millimetres(3), bottom_radius: Length::ZERO };
+        let profile = model::EdgeProfile::new(model::ProfileTarget::Cutout { machining }, kind).expect("profile");
+        project.set_panel_profile(panel, profile).expect("the document accepts it");
+        let path = directory.join("bad.z3l");
+        SceneFile::new(project).write(&path).expect("the scene writes");
+        let recipe_path = directory.join("rename.jsonl");
+        std::fs::write(&recipe_path, format!("{}\n", rename_line(panel))).expect("the recipe writes");
+        let before = std::fs::read(&path).expect("the scene reads");
+        let out = directory.join("written.z3l");
+        let args = RunArgs {
+            scene: path.clone(),
+            commands: recipe_path.clone(),
+            out: Some(out.clone()),
+            product: None,
+            dry_run: false,
+            check_geometry: true,
+        };
+        let error = perform(&args).expect_err("the unbuildable panel fails the run");
+        let message = error.to_string();
+        assert!(message.contains("node 2") && message.contains("cutout"), "{message}");
+        assert_eq!(std::fs::read(&path).expect("the scene reads"), before, "the input is untouched");
+        assert!(!out.exists(), "nothing is written when the geometry check fails");
+
+        // `--no-check` writes the result, and so does a dry run's geometry check fail.
+        let skipped = RunArgs { check_geometry: false, ..args.clone() };
+        perform(&skipped).expect("checking can be switched off");
+        assert!(out.is_file(), "the unchecked run wrote its result");
+        let dry = RunArgs { dry_run: true, out: None, ..args };
+        let error = perform(&dry).expect_err("a dry run checks the geometry it planned");
+        assert!(error.to_string().contains("node 2"), "{error}");
     }
 
     #[test]
@@ -424,7 +664,14 @@ mod tests {
         );
         std::fs::write(&recipe_path, format!("{}\n{banding}\n", named_panel_line(product, "Side", "side")))
             .expect("the recipe is written");
-        let args = RunArgs { scene: path.clone(), commands: recipe_path, out: None, product: None, dry_run: false };
+        let args = RunArgs {
+            scene: path.clone(),
+            commands: recipe_path,
+            out: None,
+            product: None,
+            dry_run: false,
+            check_geometry: true,
+        };
         let lines = perform(&args).expect("the recipe runs");
         assert!(
             lines.first().is_some_and(|line| line.starts_with("1: panel.create created")),
@@ -445,6 +692,108 @@ mod tests {
         );
         let saved = std::fs::read(&path).expect("the scene still reads");
         assert!(!saved.windows(4).any(|window| window == b"$ref"), "a saved scene holds ids, not references");
+    }
+
+    #[test]
+    fn a_dry_run_echoes_units_and_warns_about_a_misplaced_aim_point() {
+        let directory = scratch_dir("cli-recipe-echo");
+        let path = directory.join("scene.z3l");
+        SceneFile::new(sample_project()).write(&path).expect("the sample scene is saved");
+        let before = std::fs::read(&path).expect("the scene reads");
+        let recipe_path = directory.join("camera.jsonl");
+        let text = format!(
+            "{}\n{}\n",
+            r#"{"command":"camera.create","params":{"parent":1,"name":"Camera","placement":{"translation":[0,-2300,1600],"rotation":[0,0,0,1]},"projection":{"kind":"perspective","fov_y":50000}}}"#,
+            r#"{"command":"camera.aim.set","params":{"camera":5,"target":[2300,4300,1550]}}"#
+        );
+        std::fs::write(&recipe_path, text).expect("the recipe is written");
+        let args = RunArgs {
+            scene: path.clone(),
+            commands: recipe_path,
+            out: None,
+            product: None,
+            dry_run: true,
+            check_geometry: false,
+        };
+        let lines = perform(&args).expect("the dry run plans the recipe");
+        assert!(
+            lines.iter().any(
+                |line| line.starts_with("1: camera.create placement.translation = [0,-2300,1600] mm (millimetres;")
+            ),
+            "the placement translation names millimetres: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|line| line.starts_with("1: camera.create projection.fov_y = 50000 millidegrees (50°)")),
+            "the field of view names millidegrees: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|line| line
+                .starts_with("2: camera.aim.set target = [2300,4300,1550] µm (micrometres; 2.3, 4.3, 1.55 mm)")),
+            "the aim target names micrometres and its millimetre reading: {lines:?}"
+        );
+        let warning = lines
+            .iter()
+            .find(|line| line.starts_with("2: camera.aim.set warning:"))
+            .expect("the misplaced aim point is reported");
+        assert!(
+            warning.contains("1000×") && warning.contains("millimetres") && warning.contains("micrometres"),
+            "{warning}"
+        );
+        assert!(lines.last().is_some_and(|line| line.starts_with("dry run: 2 steps")), "{lines:?}");
+        assert_eq!(std::fs::read(&path).expect("the scene still reads"), before, "a dry run writes nothing");
+    }
+
+    #[test]
+    fn a_dry_run_refuses_a_value_past_the_scene_bound_with_both_unit_names() {
+        let directory = scratch_dir("cli-recipe-bound");
+        let path = directory.join("scene.z3l");
+        SceneFile::new(sample_project()).write(&path).expect("the sample scene is saved");
+        let before = std::fs::read(&path).expect("the scene reads");
+        let recipe_path = directory.join("place.jsonl");
+        std::fs::write(
+            &recipe_path,
+            r#"{"command":"node.placement.set","params":{"node":2,"placement":{"translation":[2300000,4300000,1550000],"rotation":[0,0,0,1]}}}"#,
+        )
+        .expect("the recipe is written");
+        let args = RunArgs {
+            scene: path.clone(),
+            commands: recipe_path,
+            out: None,
+            product: None,
+            dry_run: true,
+            check_geometry: false,
+        };
+        let error = perform(&args).expect_err("a translation past 1 km is refused");
+        let text = error.to_string();
+        assert!(text.contains("line 1 `node.placement.set`"), "{text}");
+        assert!(text.contains("2300000") && text.contains("millimetres") && text.contains("micrometres"), "{text}");
+        assert_eq!(std::fs::read(&path).expect("the scene still reads"), before, "nothing was written");
+    }
+
+    #[test]
+    fn a_dry_run_refuses_a_light_face_written_in_millimetres() {
+        let directory = scratch_dir("cli-recipe-light-unit");
+        let path = directory.join("scene.z3l");
+        SceneFile::new(sample_project()).write(&path).expect("the sample scene is saved");
+        let recipe_path = directory.join("light.jsonl");
+        std::fs::write(
+            &recipe_path,
+            r#"{"command":"light.params.set","params":{"light":6,"kind":"area","color":[1,1,1],"intensity":40,"size":{"width":1200,"height":1400}}}"#,
+        )
+        .expect("the recipe is written");
+        let args = RunArgs {
+            scene: path,
+            commands: recipe_path,
+            out: None,
+            product: None,
+            dry_run: true,
+            check_geometry: false,
+        };
+        let error = perform(&args).expect_err("a 1.2 mm face is refused");
+        let text = error.to_string();
+        assert!(text.contains("line 1 `light.params.set`"), "{text}");
+        assert!(text.contains("1200") && text.contains("10000"), "{text}");
+        assert!(text.contains("micrometres") && text.contains("millimetres"), "{text}");
     }
 
     #[test]
@@ -471,7 +820,7 @@ mod tests {
         let id = Id::new(1).expect("an id");
         let steps = parse(&format!("\n  \n{}\n", rename_line(id))).expect("one step");
         assert_eq!(steps.len(), 1);
-        assert_eq!(steps.first().map(|step| step.line), Some(3), "the step keeps the line it came from");
+        assert_eq!(steps.first().map(Step::line), Some(3), "the step keeps the line it came from");
         assert!(parse("").expect("an empty recipe parses").is_empty(), "an empty recipe holds no step");
     }
 
@@ -479,5 +828,108 @@ mod tests {
     fn a_run_without_a_recipe_names_the_missing_flag() {
         let error = crate::cli::parse(&words(&["run", "scene.z3l"])).expect_err("`--commands` is required");
         assert!(error.to_string().contains("--commands"), "{error}");
+    }
+
+    #[test]
+    fn a_material_line_writes_the_scenes_own_record_and_keeps_it_across_another_recipe() {
+        let directory = scratch_dir("cli-recipe-material");
+        let (path, _root, product) = saved(&directory);
+        let recipe_path = directory.join("look.jsonl");
+        let material = serde_json::json!({
+            "id": 1,
+            "name": "Scene oak",
+            "base": { "colour": [0.5, 0.4, 0.3], "roughness": 0.35 }
+        });
+        std::fs::write(
+            &recipe_path,
+            format!("{}\n{}\n", panel_line(product, "Side"), serde_json::json!({"material": material})),
+        )
+        .expect("the recipe is written");
+        let out = directory.join("look.z3l");
+        let args = RunArgs {
+            scene: path.clone(),
+            commands: recipe_path.clone(),
+            out: Some(out.clone()),
+            product: None,
+            dry_run: false,
+            check_geometry: false,
+        };
+        let lines = perform(&args).expect("the recipe runs");
+        assert!(
+            lines.iter().any(|line| line.starts_with("2: material 1 (`Scene oak`) overrides")),
+            "the material line is echoed by its line number: {lines:?}"
+        );
+        let written = SceneFile::read(&out).expect("the scene reads");
+        let records = materials::records_from_value(written.materials().expect("the section is written"))
+            .expect("the records read back");
+        let record = records.get(materials::MaterialId::new(1).expect("an id")).expect("the record");
+        assert_eq!(record.name(), "Scene oak");
+        assert_eq!(record.base().map(materials::Base::roughness), Some(0.35));
+
+        // A second recipe over the written scene keeps the section it did not touch.
+        let rename_path = directory.join("rename.jsonl");
+        let panel = written
+            .document()
+            .node_entries()
+            .into_iter()
+            .find(|entry| entry.parent == product)
+            .map(|entry| entry.id)
+            .expect("the created panel");
+        std::fs::write(&rename_path, format!("{}\n", rename_line(panel))).expect("the recipe writes");
+        let again = RunArgs {
+            scene: out.clone(),
+            commands: rename_path,
+            out: None,
+            product: None,
+            dry_run: false,
+            check_geometry: false,
+        };
+        perform(&again).expect("the rename runs");
+        let rewritten = SceneFile::read(&out).expect("the scene reads");
+        assert_eq!(rewritten.materials(), written.materials(), "a recipe that names no material keeps the section");
+    }
+
+    #[test]
+    fn a_material_line_is_dry_run_and_validated_like_a_command() {
+        let directory = scratch_dir("cli-recipe-material-refusal");
+        let (path, _root, _product) = saved(&directory);
+        let before = std::fs::read(&path).expect("the scene reads");
+        let recipe_path = directory.join("look.jsonl");
+        let good = serde_json::json!({
+            "material": { "id": 1, "name": "Scene oak", "base": { "colour": [0.5, 0.4, 0.3], "roughness": 0.35 } }
+        });
+        std::fs::write(&recipe_path, format!("{}\n", good)).expect("the recipe is written");
+        let args = RunArgs {
+            scene: path.clone(),
+            commands: recipe_path.clone(),
+            out: None,
+            product: None,
+            dry_run: true,
+            check_geometry: false,
+        };
+        let lines = perform(&args).expect("the dry run runs");
+        assert!(lines.iter().any(|line| line.contains("would override")), "{lines:?}");
+        assert_eq!(std::fs::read(&path).expect("the scene still reads"), before, "nothing was written");
+
+        for (line, expected) in [
+            (
+                serde_json::json!({"material": {"id": 1, "name": "Oak", "shininess": 4}}).to_string(),
+                "the material record is refused",
+            ),
+            (
+                serde_json::json!({"material": {"id": 1, "name": "Oak", "base": {"colour": [0.5, 0.4, 0.3], "roughness": 2.0}}}).to_string(),
+                "base roughness",
+            ),
+            (
+                serde_json::json!({"material": {"id": 1, "name": "Oak"}, "command": "node.rename"}).to_string(),
+                "names only `material`",
+            ),
+        ] {
+            std::fs::write(&recipe_path, format!("{line}\n")).expect("the recipe writes");
+            let error = perform(&args).expect_err("the record is refused");
+            let message = error.to_string();
+            assert!(message.starts_with("line 1:"), "{message}");
+            assert!(message.contains(expected), "`{expected}` is missing from: {message}");
+        }
     }
 }

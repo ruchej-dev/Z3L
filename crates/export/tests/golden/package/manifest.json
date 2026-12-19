@@ -30,11 +30,13 @@
     "contours": 28,
     "facades": 1,
     "fittings": 1,
+    "joints": 0,
     "machining": 1,
     "materials": 2,
     "nodes": 12,
     "parts": 7,
     "products": 2,
+    "profiles": 0,
     "properties": 1,
     "sheets": 1
   },
@@ -439,6 +441,57 @@
       ]
     },
     {
+      "name": "joints",
+      "file": "joints.jsonl",
+      "key": "joint_id+host_id",
+      "columns": [
+        {
+          "name": "joint_id",
+          "type": "integer"
+        },
+        {
+          "name": "host_id",
+          "type": "integer"
+        },
+        {
+          "name": "product_id",
+          "type": "integer"
+        },
+        {
+          "name": "edge",
+          "type": "string"
+        },
+        {
+          "name": "panels",
+          "type": "json"
+        },
+        {
+          "name": "class",
+          "type": "string"
+        },
+        {
+          "name": "article",
+          "type": "string"
+        },
+        {
+          "name": "qty",
+          "type": "integer"
+        },
+        {
+          "name": "rule",
+          "type": "string"
+        },
+        {
+          "name": "plug",
+          "type": "string"
+        },
+        {
+          "name": "price_minor",
+          "type": "integer"
+        }
+      ]
+    },
+    {
       "name": "machining",
       "file": "machining.jsonl",
       "key": "machining_id",
@@ -482,6 +535,57 @@
         {
           "name": "params",
           "type": "json"
+        }
+      ]
+    },
+    {
+      "name": "profiles",
+      "file": "profiles.jsonl",
+      "key": "node_id+seq",
+      "columns": [
+        {
+          "name": "node_id",
+          "type": "integer"
+        },
+        {
+          "name": "seq",
+          "type": "integer"
+        },
+        {
+          "name": "target",
+          "type": "json"
+        },
+        {
+          "name": "kind",
+          "type": "string"
+        },
+        {
+          "name": "top_radius_um",
+          "type": "integer",
+          "unit": "um"
+        },
+        {
+          "name": "bottom_radius_um",
+          "type": "integer",
+          "unit": "um"
+        },
+        {
+          "name": "shift",
+          "type": "integer"
+        },
+        {
+          "name": "offset_um",
+          "type": "integer",
+          "unit": "um"
+        },
+        {
+          "name": "length_um",
+          "type": "integer",
+          "unit": "um"
+        },
+        {
+          "name": "finish",
+          "type": "string"
         }
       ]
     },

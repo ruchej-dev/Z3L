@@ -32,15 +32,16 @@
 //! box — the union of everything the dimensions stretch — is never the envelope.
 
 use geom::{DMat3, DQuat, DVec3};
-use model::{ClassCode, Envelope, Mesh, Placement};
+use model::{Bore, BoreDepth, ClassCode, DrillingSpec, Envelope, Mesh, Placement};
 use units::Length;
 
 use crate::error::ImportError;
-use crate::k3::class::Recipe;
+use crate::k3::class::{PanelType, Recipe};
 use crate::k3::element::{self, Record};
 use crate::k3::scene::{Kind, Node, Unit};
-use crate::k3::{Part, Project, board, malformed, shape};
-use crate::plan::{Plan, Planned, PlannedKind, Skipped};
+use crate::k3::{Part, Project, board, body, malformed, shape};
+use crate::plan::PlannedConnection;
+use crate::plan::{Contents, Plan, Planned, PlannedKind, Skipped};
 
 /// How far a group's size may be from an element's and still be that element, in millimetres.
 const SIZE_TOLERANCE: f64 = 0.5;
@@ -57,7 +58,8 @@ const KIND_CARCASS: u16 = 66;
 pub(crate) fn plan(project: &Project) -> Result<Plan, ImportError> {
     let bodies = project.bodies()?;
     // The board records leave the pool the other nodes are named from: a board is named by its
-    // product's block of the list (K20), and only a group, a product and a body are named by size.
+    // product's block of the list (K20), and a group, a product and a body are named by size only
+    // from the elements whose columns proved their rows (K29, `element::read`).
     let (records, spent) = element::records(project.elements());
     let mut names: Vec<(bool, String, Option<[f64; 3]>)> = project
         .elements()
@@ -74,20 +76,79 @@ pub(crate) fn plan(project: &Project) -> Result<Plan, ImportError> {
         nodes: Vec::new(),
         boards: Vec::new(),
         root: 0,
+        fixing: None,
         skipped: &mut skipped,
     };
     builder.walk()?;
     let unnamed = bind_boards(&mut builder.nodes, &builder.boards, &records);
-    let nodes = builder.nodes;
+    let mut nodes = builder.nodes;
+    let corrected = check_source_names(&mut nodes);
     let mut skipped = *builder.skipped;
     skipped.unnamed = unnamed;
+    // K29: a placed part the file's element columns do not prove a row for keeps the shell's own
+    // name and is counted, so the log says how many `Part N` a scene holds and why.
+    skipped.unnamed_parts = nodes
+        .iter()
+        .filter(|node| {
+            node.name.is_none() && matches!(node.kind, PlannedKind::Body { .. } | PlannedKind::Primitive { .. })
+        })
+        .count();
     // A banding type states the file's material for an edge band. When the scene states more than one
     // material this build cannot tell which band uses which, so it answers none rather than one of
     // them (K11).
     let materials: std::collections::BTreeSet<u32> =
         project.scene().bandings.iter().map(|banding| banding.material).collect();
     let banding = (materials.len() == 1).then(|| materials.into_iter().next()).flatten();
-    Ok(Plan::new(nodes, skipped, Vec::new(), Vec::new(), banding))
+    let connections = plan_connections(&nodes);
+    Ok(Plan::new(nodes, skipped, Vec::new(), Vec::new(), banding)
+        .with_connections(connections)
+        .with_corrected_names(corrected))
+}
+
+/// Replaces every stored name that cannot be its node's identity with the name its geometry gives
+/// it and keeps the stored string on the node as the alias (I8); names an unnamed first-level group
+/// from what it holds. Answers how many stored names were corrected.
+///
+/// A name is untrusted when it reads as a machine tag ([`model::naming::machine_like`]) or when
+/// [`super::name::contradicts`] finds it claims what the geometry refuses. A truthful name outside
+/// the claimed vocabulary stays exactly as the file wrote it.
+fn check_source_names(nodes: &mut [Planned]) -> usize {
+    // What each node holds, counted bottom-up. Parents always precede their children in the plan.
+    let mut contents = vec![Contents::default(); nodes.len()];
+    for (index, node) in nodes.iter().enumerate().rev() {
+        let own = Contents::of(node);
+        if let Some(slot) = contents.get_mut(index) {
+            slot.add(own);
+        }
+        let carried = contents.get(index).copied().unwrap_or_default();
+        if let Some(parent) = node.parent
+            && let Some(slot) = contents.get_mut(parent)
+        {
+            slot.add(carried);
+        }
+    }
+    let mut corrected = 0usize;
+    for (index, node) in nodes.iter_mut().enumerate() {
+        let counts = contents.get(index).copied().unwrap_or_default();
+        let source = node.name.clone().filter(|name| !name.trim().is_empty());
+        let contradicted = source
+            .as_deref()
+            .is_some_and(|name| model::naming::machine_like(name) || super::name::contradicts(name, node));
+        let replacement = match source.as_deref() {
+            Some(_) if contradicted => Some(node.geometry_name(&counts)),
+            None if node.parent.is_none() && matches!(node.kind, PlannedKind::Component) => {
+                Some(node.geometry_name(&counts))
+            }
+            _ => None,
+        };
+        let Some(derived) = replacement else { continue };
+        if let Some(old) = source {
+            node.source_name = Some(old);
+            corrected = corrected.saturating_add(1);
+        }
+        node.name = Some(derived);
+    }
+    corrected
 }
 
 /// The state one walk of the tree keeps: the bodies, the element names not yet used, and the nodes
@@ -101,6 +162,8 @@ struct Builder<'a> {
     boards: Vec<Board>,
     /// Which top-level root the walk stands in: a product's boards are one block of the list.
     root: usize,
+    /// The fixing record of the fixing unit we are inside, when we are inside one (K31).
+    fixing: Option<u32>,
     /// What the conversion replaced instead of creating.
     skipped: &'a mut Skipped,
 }
@@ -114,6 +177,8 @@ struct Board {
     offset: usize,
     /// The parts beside the blank the file calls bands: `3` or `4` in most samples, `14` in others.
     band_parts: usize,
+    /// The board's own position code, which is what a tie by part name is decided by (K23).
+    position: Option<PanelType>,
 }
 
 impl Builder<'_> {
@@ -164,6 +229,7 @@ impl Builder<'_> {
             offset: root.offset,
             parent: None,
             name: None,
+            source_name: None,
             class,
             placement,
             kind: PlannedKind::Product { envelope },
@@ -202,11 +268,20 @@ impl Builder<'_> {
                     offset: node.offset,
                     parent,
                     name,
+                    source_name: None,
                     class,
                     placement,
                     kind: PlannedKind::Component,
                 });
-                self.children_planned(children, index, world)
+                let fixing = match &node.kind {
+                    Kind::Group { unit: Some(unit), .. } if matches!(unit.kind, 69..=71) => Some(unit.record),
+                    _ => self.fixing,
+                };
+                let previous = self.fixing;
+                self.fixing = fixing;
+                let outcome = self.children_planned(children, index, world);
+                self.fixing = previous;
+                outcome
             }
             Kind::Instance { block, .. } => {
                 let Some(body) = self.bodies.get(*block as usize) else {
@@ -217,14 +292,25 @@ impl Builder<'_> {
                 };
                 let reflected = world.mirrored;
                 let mesh = placed_mesh(body.mesh.clone(), reflected, world.scale)?;
+                if mesh_area_mm2(&mesh) <= DEGENERATE_AREA_MM2 {
+                    self.skipped.degenerate = self.skipped.degenerate.saturating_add(1);
+                    return Ok(());
+                }
+                if self.fixing.is_some() {
+                    self.skipped.symbols = self.skipped.symbols.saturating_add(1);
+                    return Ok(());
+                }
                 let name = self.name_of_mesh(&mesh);
+                let (kind, placement) = part(mesh, reflected, placement)?;
+                self.count_primitive(&kind);
                 self.push(Planned {
                     offset: node.offset,
                     parent,
                     name,
+                    source_name: None,
                     class: None,
                     placement,
-                    kind: PlannedKind::Body { mesh, mirrored: reflected, material: None },
+                    kind,
                 });
                 Ok(())
             }
@@ -232,21 +318,35 @@ impl Builder<'_> {
             // is built here and placed exactly as a block's body is.
             Kind::Solid { shape, .. } => {
                 self.skipped.solids = self.skipped.solids.saturating_add(1);
+                if self.fixing.is_some() {
+                    self.skipped.symbols = self.skipped.symbols.saturating_add(1);
+                    return Ok(());
+                }
                 let solid = shape::mesh(shape)?;
                 let reflected = world.mirrored;
                 let mesh = placed_mesh(solid, reflected, world.scale)?;
                 let name = self.name_of_mesh(&mesh);
+                let (kind, placement) = part(mesh, reflected, placement)?;
+                self.count_primitive(&kind);
                 self.push(Planned {
                     offset: node.offset,
                     parent,
                     name,
+                    source_name: None,
                     class: None,
                     placement,
-                    kind: PlannedKind::Body { mesh, mirrored: reflected, material: None },
+                    kind,
                 });
                 Ok(())
             }
-            Kind::Line { from, to } => {
+            Kind::Line { from, to, drilling } => {
+                if let Some(drill) = drilling
+                    && let Some(planned) =
+                        drilling_of(node.offset, *from, *to, drill, parent_world, parent, self.fixing)
+                {
+                    self.push(planned);
+                    return Ok(());
+                }
                 // A guide is drawn in the frame of the container it is created in: the file writes
                 // world points, and the node's own placement is the container's.
                 let from = local_point(*from, parent_world)?;
@@ -255,6 +355,7 @@ impl Builder<'_> {
                     offset: node.offset,
                     parent,
                     name: None,
+                    source_name: None,
                     class: None,
                     placement: Placement::IDENTITY,
                     kind: PlannedKind::Guide { from, to },
@@ -306,6 +407,7 @@ impl Builder<'_> {
             offset: carcass.offset,
             parent,
             name,
+            source_name: None,
             class,
             placement,
             kind: PlannedKind::Product { envelope },
@@ -339,7 +441,11 @@ impl Builder<'_> {
         // holds one record per board the tree states, so a board that does not become a panel still
         // keeps its place in the block and the other boards' names (K20).
         let at = self.boards.len();
-        self.boards.push(Board { root: self.root, offset: node.offset, band_parts: 0 });
+        let position = match &node.kind {
+            Kind::Group { unit: Some(unit), .. } => unit.position,
+            _ => None,
+        };
+        self.boards.push(Board { root: self.root, offset: node.offset, band_parts: 0, position });
         let Some(solid) = children.iter().position(|child| matches!(child.kind, Kind::Group { panel: true, .. }))
         else {
             return Ok(false);
@@ -448,6 +554,7 @@ impl Builder<'_> {
             offset: node.offset,
             parent,
             name: None,
+            source_name: None,
             class,
             placement,
             kind: PlannedKind::Panel {
@@ -459,6 +566,7 @@ impl Builder<'_> {
                 holes: found.holes,
                 machining: Vec::new(),
                 material: None,
+                decor_direction: None,
             },
         });
         for (at, child) in children.iter().enumerate() {
@@ -483,6 +591,13 @@ impl Builder<'_> {
         let index = self.nodes.len();
         self.nodes.push(node);
         index
+    }
+
+    /// Counts a placed part the fit carried as the primitive its surface states (K15).
+    fn count_primitive(&mut self, kind: &PlannedKind) {
+        if matches!(kind, PlannedKind::Primitive { .. }) {
+            self.skipped.primitives = self.skipped.primitives.saturating_add(1);
+        }
     }
 
     /// The node the file's own classifier calls a product: a recipe-matched box whose class is a
@@ -691,6 +806,56 @@ fn world_of(node: &Node) -> Result<Transform, ImportError> {
     Ok(Transform { at, turn, scale, mirrored })
 }
 
+/// One K3 line that states a `FixHole` value as a drilling segment (K30).
+///
+/// The line's two world points span the two bores, and the start both bores are measured from stands
+/// `start` millimetres along the line's own direction (the response bore behind it, the main bore
+/// ahead). The frame becomes the segment's placement in its parent, its `+Z` the axis.
+fn drilling_of(
+    offset: usize,
+    from: [f64; 3],
+    to: [f64; 3],
+    drill: &crate::k3::scene::LineDrill,
+    parent_world: Transform,
+    parent: Option<usize>,
+    fastener: Option<u32>,
+) -> Option<Planned> {
+    let delta = DVec3::new(to[0] - from[0], to[1] - from[1], to[2] - from[2]);
+    let length = delta.length();
+    if !length.is_finite() || length <= 1.0e-6 {
+        return None;
+    }
+    let direction = delta / length;
+    let start_mm = drill.start.millimetres_f64();
+    let origin = DVec3::new(from[0], from[1], from[2]) + direction * start_mm;
+    let parent_turn = parent_world.turn.transpose();
+    let local_at = parent_turn * (origin - parent_world.at);
+    let local_axis = parent_turn * direction;
+    if !local_at.is_finite() || !local_axis.is_finite() || local_axis.length() <= 1.0e-9 {
+        return None;
+    }
+    let placement = Placement::new(local_at, DQuat::from_rotation_arc(DVec3::Z, local_axis.normalize())).ok()?;
+    let bore = |pair: Option<(Length, Length)>| -> Option<Bore> {
+        let (depth, diameter) = pair?;
+        Bore::new(diameter, BoreDepth::Blind(depth)).ok()
+    };
+    let near = bore(drill.near);
+    let far = bore(drill.far);
+    if near.is_none() && far.is_none() {
+        return None;
+    }
+    let spec = DrillingSpec::new(near, far, drill.length, true).ok()?;
+    Some(Planned {
+        offset,
+        parent,
+        name: None,
+        source_name: None,
+        class: None,
+        placement,
+        kind: PlannedKind::Drilling { spec, fastener, drill_mode: None },
+    })
+}
+
 /// The placement that puts a node where its world transform says, relative to its parent's.
 fn placement_of(world: Transform, parent_turn: DMat3, parent_at: DVec3) -> Result<Placement, ImportError> {
     let inverse = parent_turn.transpose();
@@ -723,6 +888,29 @@ fn agrees(left: [f64; 3], right: [f64; 3]) -> bool {
     left.sort_by(f64::total_cmp);
     right.sort_by(f64::total_cmp);
     left.iter().zip(right).all(|(one, other)| (one - other).abs() <= SIZE_TOLERANCE)
+}
+
+/// The node one placed part becomes, and where it stands: a primitive with its own creation frame, or
+/// the mesh the file drew.
+///
+/// The fit is measured on the placed surface, never on the block's own: the scale a catalogue model is
+/// fitted by is baked into those vertices, so a ball squeezed into an ellipsoid is no ball and a box is
+/// measured by the three sides it really occupies (K15, ADR 0270). The class is untouched either way —
+/// a shape the maker can type does not make the file's object one the classifier recognises (K9).
+fn part(mesh: Mesh, mirrored: bool, placement: Placement) -> Result<(PlannedKind, Placement), ImportError> {
+    let Some(fitted) = body::fitted(&mesh) else {
+        return Ok((PlannedKind::Body { mesh, mirrored, material: None }, placement));
+    };
+    // A primitive is built from its own frame — a box's base corner, a ball's centre, a cone's base
+    // circle — so the node's placement moves to that frame and every world point stays where the file
+    // drew it.
+    let anchor =
+        DVec3::new(fitted.at[0].millimetres_f64(), fitted.at[1].millimetres_f64(), fitted.at[2].millimetres_f64());
+    let offset = Placement::new(anchor, DQuat::IDENTITY)
+        .map_err(|error| malformed(0, format!("a measured shape has no frame: {error}")))?;
+    let placed = Placement::compose(placement, offset)
+        .map_err(|error| malformed(0, format!("a measured shape is not placed: {error}")))?;
+    Ok((PlannedKind::Primitive { solid: fitted.shape }, placed))
 }
 
 /// The surface a leaf draws: its prototype with a mirror and the matrix's scale baked in.
@@ -767,6 +955,106 @@ fn placed_mesh(mesh: Mesh, mirrored: bool, scale: [f64; 3]) -> Result<Mesh, Impo
     // The indices still name vertices the mesh held, and every coordinate was checked above; a
     // refusal here would be a mesh the document itself does not accept.
     Mesh::new(positions, faces.collect()).map_err(|error| malformed(0, format!("a placed part is not a mesh: {error}")))
+}
+
+/// How large a triangle may be and still count as a degenerate prototype, in square millimetres.
+///
+/// A few microns on a side is a ten-thousandth of a square millimetre; a part a shop can hold is
+/// hundreds of times larger, so the cut is far inside both.
+const DEGENERATE_AREA_MM2: f64 = 1.0e-4;
+
+/// The total area of a mesh's faces, in square millimetres.
+fn mesh_area_mm2(mesh: &Mesh) -> f64 {
+    let mut area = 0.0;
+    let point = |index: u32| -> Option<DVec3> {
+        let position = mesh.positions().get(index as usize)?;
+        Some(DVec3::new(
+            position[0].micrometres() as f64 / 1_000.0,
+            position[1].micrometres() as f64 / 1_000.0,
+            position[2].micrometres() as f64 / 1_000.0,
+        ))
+    };
+    for face in mesh.faces() {
+        let Some(first) = face.first().copied().and_then(point) else { continue };
+        for pair in face.windows(2) {
+            let (Some(b), Some(c)) = (point(pair[0]), point(pair[1])) else { continue };
+            area += (b - first).cross(c - first).length() * 0.5;
+        }
+    }
+    area
+}
+
+/// The world placement of one planned node, composed from its parents up.
+fn world_placement_of(nodes: &[Planned], index: usize) -> Option<Placement> {
+    let node = nodes.get(index)?;
+    let Some(parent) = node.parent else { return Some(node.placement) };
+    let parent_world = world_placement_of(nodes, parent)?;
+    Placement::compose(parent_world, node.placement).ok().or(Some(node.placement))
+}
+
+/// The planned joints of a K3 import: one per drilling segment under a fixing unit (K31).
+///
+/// The panels a segment crosses are the panels whose world boxes meet its line; the first is the
+/// host whose end carries the run and the first other is the face the fastener bites into. A
+/// segment that meets no panel is left as the drilling line alone, with no joint.
+fn plan_connections(nodes: &[Planned]) -> Vec<PlannedConnection> {
+    let mut out = Vec::new();
+    for (index, node) in nodes.iter().enumerate() {
+        let PlannedKind::Drilling { spec, fastener: Some(record), .. } = &node.kind else { continue };
+        let world = world_placement_of(nodes, index).unwrap_or(node.placement);
+        let origin = world.translation();
+        let axis = world.rotation() * DVec3::Z;
+        let near = spec.near.and_then(|bore| bore.depth().blind()).map_or(0.0, |depth| depth.millimetres_f64());
+        let far = spec.far.and_then(|bore| bore.depth().blind()).map_or(0.0, |depth| depth.millimetres_f64());
+        let length = spec.length.millimetres_f64().max(near + far);
+        let start = origin - axis * near;
+        let end = origin + axis * far.max(length - near);
+        let mut panels: Vec<(usize, DVec3)> = Vec::new();
+        for (other, candidate) in nodes.iter().enumerate() {
+            let PlannedKind::Panel { size, thickness, .. } = &candidate.kind else { continue };
+            let Some(panel_world) = world_placement_of(nodes, other) else { continue };
+            let corners = [
+                DVec3::ZERO,
+                DVec3::new(size.length().millimetres_f64(), 0.0, 0.0),
+                DVec3::new(0.0, size.width().millimetres_f64(), 0.0),
+                DVec3::new(size.length().millimetres_f64(), size.width().millimetres_f64(), 0.0),
+                DVec3::new(0.0, 0.0, thickness.millimetres_f64()),
+                DVec3::new(size.length().millimetres_f64(), 0.0, thickness.millimetres_f64()),
+                DVec3::new(0.0, size.width().millimetres_f64(), thickness.millimetres_f64()),
+                DVec3::new(
+                    size.length().millimetres_f64(),
+                    size.width().millimetres_f64(),
+                    thickness.millimetres_f64(),
+                ),
+            ];
+            let mut low = DVec3::splat(f64::INFINITY);
+            let mut high = DVec3::splat(f64::NEG_INFINITY);
+            for corner in corners {
+                let world_corner = panel_world.transform_point(corner);
+                low = low.min(world_corner);
+                high = high.max(world_corner);
+            }
+            let mut met = false;
+            for step in 0..=24 {
+                let point = start + (end - start) * (f64::from(step) / 24.0);
+                if (0..3).all(|i| point[i] >= low[i] - 2.0 && point[i] <= high[i] + 2.0) {
+                    met = true;
+                    break;
+                }
+            }
+            if met {
+                panels.push((other, panel_world.transform_point(DVec3::ZERO)));
+            }
+            if panels.len() == 2 {
+                break;
+            }
+        }
+        let Some((host, _)) = panels.first().copied() else { continue };
+        let second = panels.get(1).copied().map(|(panel, _)| (panel, model::FaceSide::B));
+        let fastener = model::ItemId::new(1, (*record).max(1)).unwrap_or(model::ItemId::FIRST);
+        out.push(PlannedConnection { fastener, host, host_edge: model::RectEdge::Top.id(), second });
+    }
+    out
 }
 
 /// Names every panel after the part its product's block of the element list states, and answers how
@@ -870,23 +1158,62 @@ fn band_distance(window: &[Record], boards: &[&Board]) -> Option<usize> {
     None
 }
 
-/// Binds one product's boards to its block: a board takes the next part with its own band count.
-fn bind_root(nodes: &mut [Planned], boards: &[&Board], block: &[Record]) {
-    let mut queues: Vec<(usize, std::collections::VecDeque<&str>)> = Vec::new();
-    for record in block {
-        match queues.iter_mut().find(|(bands, _)| *bands == record.bands) {
-            Some((_, queue)) => queue.push_back(&record.part),
-            None => queues.push((record.bands, std::collections::VecDeque::from([record.part.as_str()]))),
-        }
+/// What a standard K3 part name says the board's position is, when the name says one (K23).
+///
+/// The element list carries no position code and no TElems rows reach this file: the one fact a
+/// record and a unit share besides its band count is the programme's own standard part vocabulary.
+/// A `Полка`, `Дно` or `Крышка` is a shelf (12), a `Стойка` is an upright (11), and a `Задняя стенка`
+/// is a wall (13 or 14). A shop's own name says nothing and keeps the stored order.
+fn named_position(name: &str) -> Option<&'static [PanelType]> {
+    const UPRIGHT: &[PanelType] = &[PanelType::Upright];
+    const SHELF: &[PanelType] = &[PanelType::Shelf];
+    const WALL: &[PanelType] = &[PanelType::OverlayWall, PanelType::InsetWall];
+    match name.trim() {
+        "Стойка" => Some(UPRIGHT),
+        "Полка" | "Дно" | "Крышка" | "Горизонт" => Some(SHELF),
+        "Задняя стенка" => Some(WALL),
+        _ => None,
     }
-    for board in boards {
-        let Some((_, queue)) = queues.iter_mut().find(|(bands, _)| *bands == board.band_parts) else { continue };
-        let Some(name) = queue.pop_front() else { continue };
-        // The list may state an empty name for a part the shop never named; that is no name at all,
-        // and the panel keeps `None` so the shell does not label it with an empty string.
-        if name.is_empty() {
+}
+
+/// Binds one product's boards to its block.
+///
+/// A tie is decided by the board's own position code where the part's standard name states one
+/// (K23): a `Стойка` is never put on a shelf board and a `Полка` never on an upright, whichever
+/// order the shop stored its element list in. What is left takes the next part with its own band
+/// count in the stored order, the fallback K20 landed.
+fn bind_root(nodes: &mut [Planned], boards: &[&Board], block: &[Record]) {
+    let mut remaining: Vec<usize> = (0..block.len()).collect();
+    let mut assigned: Vec<Option<&str>> = vec![None; boards.len()];
+    for (index, board) in boards.iter().enumerate() {
+        let Some(position) = board.position else { continue };
+        let Some(slot) = remaining.iter().position(|at| {
+            block.get(*at).is_some_and(|record| {
+                record.bands == board.band_parts
+                    && named_position(&record.part).is_some_and(|allowed| allowed.contains(&position))
+            })
+        }) else {
+            continue;
+        };
+        let at = remaining.remove(slot);
+        assigned[index] = block.get(at).map(|record| record.part.as_str());
+    }
+    for (index, board) in boards.iter().enumerate() {
+        if assigned[index].is_some() {
             continue;
         }
+        let Some(slot) =
+            remaining.iter().position(|at| block.get(*at).is_some_and(|record| record.bands == board.band_parts))
+        else {
+            continue;
+        };
+        let at = remaining.remove(slot);
+        assigned[index] = block.get(at).map(|record| record.part.as_str());
+    }
+    for (board, name) in boards.iter().zip(assigned) {
+        let Some(name) = name.filter(|name| !name.is_empty()) else { continue };
+        // The list may state an empty name for a part the shop never named; that is no name at all,
+        // and the panel keeps `None` so the shell does not label it with an empty string.
         let panel =
             nodes.iter_mut().find(|node| node.offset == board.offset && matches!(node.kind, PlannedKind::Panel { .. }));
         if let Some(node) = panel {
@@ -906,9 +1233,59 @@ mod tests {
     const CABINET: &[u8] = include_bytes!("../../tests/fixtures/k3/214.k3");
     const ROOM: &[u8] = include_bytes!("../../tests/fixtures/k3/1.k3");
     const SMALL_74: &[u8] = include_bytes!("../../tests/fixtures/k3/1-74.k3");
+    const WARDROBE: &[u8] = include_bytes!("../../tests/fixtures/k3/80_7.k3");
+    const HINGE: &[u8] = include_bytes!("../../tests/fixtures/k3/Накладная.k3");
+    const MISNAMED: &[u8] = include_bytes!("../../tests/fixtures/k3/misnamed.k3");
 
     fn plan_of(bytes: &[u8]) -> Plan {
         crate::k3::read(bytes).expect("a K3 project").plan().expect("a plan")
+    }
+
+    #[test]
+    fn the_wardrobes_parts_that_are_boxes_arrive_as_boxes() {
+        // K15, ADR 0270: the fit is measured on the placed surface, so a part whose own triangles are a
+        // box becomes the primitive that box states. The wardrobe draws two 1 x 1 x 2 047 strips six times
+        // each, so those twelve placements are boxes; the other 618 parts are the surfaces the file drew.
+        let plan = plan_of(WARDROBE);
+        let mut sides: Vec<[i64; 3]> = Vec::new();
+        let mut meshes = 0;
+        for node in plan.nodes() {
+            match &node.kind {
+                PlannedKind::Primitive { solid: crate::plan::PlannedSolid::Cuboid { width, depth, height } } => {
+                    sides.push([width.micrometres(), depth.micrometres(), height.micrometres()]);
+                }
+                PlannedKind::Primitive { .. } => panic!("the wardrobe states no ball and no cone"),
+                PlannedKind::Body { .. } => meshes += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(plan.skipped().primitives, 12, "the parts whose own surface is a box");
+        assert_eq!(meshes, 182, "the parts that stay the surfaces the file drew");
+        assert_eq!(sides.len(), 12);
+        for side in &sides {
+            assert_eq!(side, &[2_047_000, 1_000, 1_000], "the strips the wardrobe draws as boxes");
+        }
+    }
+
+    #[test]
+    fn a_part_that_is_no_shape_of_ours_stays_the_mesh_it_is() {
+        // The other half of the rule: the cube is a 100 mm box with a 40 mm bore through it, so its own
+        // surface is no box, and a hinge is a set of open shells. Both are measured and refused, which
+        // is what keeps "it looks like a box" out of the document.
+        let cube = plan_of(CUBE);
+        assert_eq!(cube.skipped().primitives, 0, "a box with a bore through it is no box");
+        assert_eq!(
+            cube.nodes().iter().filter(|node| matches!(node.kind, PlannedKind::Body { .. })).count(),
+            1,
+            "the cube stays the mesh the file drew"
+        );
+        let hinge = plan_of(HINGE);
+        assert_eq!(hinge.skipped().primitives, 0, "a fitting is no shape this editor builds");
+        assert_eq!(
+            hinge.nodes().iter().filter(|node| matches!(node.kind, PlannedKind::Body { .. })).count(),
+            8,
+            "every one of the hinge's parts is a mesh"
+        );
     }
 
     #[test]
@@ -1094,10 +1471,17 @@ mod tests {
         assert_eq!(count(&|node| matches!(node.kind, PlannedKind::Panel { .. })), 7, "the cabinet is seven boards");
         assert_eq!(
             count(&|node| matches!(node.kind, PlannedKind::Body { .. })),
-            36,
+            20,
             "every part that is neither a board nor a band of one"
         );
-        assert_eq!(count(&|node| matches!(node.kind, PlannedKind::Guide { .. })), 32, "every guide");
+        assert_eq!(plan.skipped().symbols, 16, "the fixing symbols arrive as joints and no body");
+        assert!(!plan.connections().is_empty(), "the fasteners arrive as joints");
+        assert_eq!(
+            count(&|node| matches!(node.kind, PlannedKind::Drilling { .. })),
+            14,
+            "the fourteen fixing lines that state a FixHole value"
+        );
+        assert_eq!(count(&|node| matches!(node.kind, PlannedKind::Guide { .. })), 18, "the remaining guides");
         // A board's unit states its position, and the position names its class: the shelf's is a
         // horizontal panel, the upright's a vertical one, the back's the wall.
         let class_of = |code: u32| Some(ClassCode::from_code(code).expect("a class code"));
@@ -1153,6 +1537,23 @@ mod tests {
             bands,
             vec![vec![], vec![], vec![1, 2, 3, 4], vec![2, 3, 4], vec![2, 3, 4], vec![3], vec![3]],
             "the shelf's four ends, the uprights' three, the top and bottom one, and the door and back none"
+        );
+        // K21: a strip's own box carries the band's thickness and width, not the catalogue record's.
+        let band_sizes: Vec<(i64, i64)> = plan
+            .nodes()
+            .iter()
+            .filter_map(|node| match &node.kind {
+                PlannedKind::Panel { bands, .. } => {
+                    Some(bands.iter().map(|band| (band.thickness.micrometres(), band.width.micrometres())))
+                }
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert!(!band_sizes.is_empty(), "the cabinet carries bands");
+        assert!(
+            band_sizes.iter().all(|(thickness, width)| *thickness == 400 && *width == 16_000),
+            "every strip states 0.4 mm thick and 16 mm wide: {band_sizes:?}"
         );
         let skipped = plan.skipped();
         assert_eq!(skipped.panels, 7, "seven parametric solids became panels");
@@ -1221,5 +1622,193 @@ mod tests {
         let mirrored = placed_mesh(triangle(), true, [1.0; 3]).expect("a mirrored surface");
         assert_eq!(mirrored.positions()[2][2].micrometres(), -1_000, "the mirror is the z reflection");
         assert_eq!(mirrored.faces(), &[vec![2, 1, 0]], "the reflection winds the surface back");
+    }
+    #[test]
+    fn a_mispaired_size_column_names_no_placed_part_and_counts_the_rest() {
+        // K29: the wardrobe's 662 names stand beside 222 sizes and the rows drift — a band's row
+        // carries three sides and a blank's carries none. The guard drops every size, so no placed
+        // part is named after a shifted element, the shell's `Part N` stands, and the reader counts
+        // the rest: 618 bodies and the 12 boxes the fit drew.
+        let plan = plan_of(WARDROBE);
+        assert_eq!(plan.skipped().unnamed_parts, 194, "every placed part keeps the shell's own name");
+        for node in plan.nodes() {
+            if matches!(node.kind, PlannedKind::Body { .. } | PlannedKind::Primitive { .. }) {
+                assert!(node.name.is_none(), "a part is never named after a shifted size row: {:?}", node.name);
+            }
+        }
+        assert_eq!(plan.skipped().unnamed, 1, "the board the block rule leaves unnamed is counted apart");
+    }
+    #[test]
+    fn a_tie_in_one_band_count_binds_the_standard_name_to_its_position() {
+        // K23: a product block in the studio order holds a Стойка and a Полка with the same band
+        // count; the board's own position code decides, never the stored order.
+        let record = |bands: usize, part: &str| Record { bands, part: part.to_owned() };
+        let block = vec![record(4, "Стойка"), record(4, "Полка")];
+        let board =
+            |offset: usize, position: PanelType| Board { root: 0, offset, band_parts: 4, position: Some(position) };
+        let panel = |offset: usize| Planned {
+            offset,
+            parent: None,
+            name: None,
+            source_name: None,
+            class: None,
+            placement: model::Placement::IDENTITY,
+            kind: PlannedKind::Panel {
+                outline: None,
+                bands: Vec::new(),
+                outline_bands: Vec::new(),
+                size: model::PanelNominalSize::new(
+                    units::Length::from_micrometres(600_000),
+                    units::Length::from_micrometres(300_000),
+                )
+                .expect("a panel's size"),
+                thickness: units::Length::from_micrometres(16_000),
+                holes: Vec::new(),
+                machining: Vec::new(),
+                material: None,
+                decor_direction: None,
+            },
+        };
+        let mut nodes = vec![panel(1), panel(2)];
+        let boards = [board(1, PanelType::Shelf), board(2, PanelType::Upright)];
+        // In the stored order the upright name stands first, and the shelf board stands first.
+        bind_root(&mut nodes, &[&boards[0], &boards[1]], &block);
+        assert_eq!(nodes[0].name.as_deref(), Some("Полка"), "the shelf takes the shelf's name");
+        assert_eq!(nodes[1].name.as_deref(), Some("Стойка"), "the upright takes the upright's name");
+    }
+
+    #[test]
+    fn the_owners_kitchen_binds_every_standard_part_to_its_position() {
+        // K23: measured on the owner's 3.k3 and 72.k3 when they are checked out; the probe skips
+        // on a machine without the gitignored originals.
+        let upright = model::ClassCode::from_code(101_000).expect("upright class");
+        let shelf = model::ClassCode::from_code(101_100).expect("shelf class");
+        for name in ["3.k3", "72.k3"] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/k3").join(name);
+            let Ok(bytes) = std::fs::read(&path) else { continue };
+            let plan = crate::k3::read(&bytes).expect("the kitchen reads").plan().expect("the kitchen plans");
+            let mut uprights = 0usize;
+            let mut shelves = 0usize;
+            for node in plan.nodes() {
+                let Some(part) = node.name.as_deref() else { continue };
+                if part == "Стойка" {
+                    assert_eq!(node.class, Some(upright), "{name}: Стойка on {:?}", node.class);
+                    uprights += 1;
+                }
+                if part == "Полка" {
+                    assert_eq!(node.class, Some(shelf), "{name}: Полка on {:?}", node.class);
+                    shelves += 1;
+                }
+            }
+            assert_eq!(uprights, 36, "{name}: every Стойка is an upright");
+            assert!(shelves >= 8, "{name}: every Полка is a shelf, {shelves} found");
+        }
+    }
+    #[test]
+    fn the_owners_kitchen_imports_its_fixing_segments_as_drillings() {
+        // K30: measured on the owner's 81_1.k3 when it is checked out. The nine FixHole strings are
+        // all read, the segments under the fixing units that match one become drilling lines, and
+        // the segments that state no parameters stay guides.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/k3/81_1.k3");
+        let Ok(bytes) = std::fs::read(&path) else { return };
+        let project = crate::k3::read(&bytes).expect("the kitchen reads");
+        let plan = project.plan().expect("the kitchen plans");
+        let drills: Vec<&Planned> =
+            plan.nodes().iter().filter(|node| matches!(node.kind, PlannedKind::Drilling { .. })).collect();
+        let guides = plan.nodes().iter().filter(|node| matches!(node.kind, PlannedKind::Guide { .. })).count();
+        assert_eq!(drills.len(), 513, "the fixing segments whose length matches a FixHole rule");
+        assert_eq!(guides, 2_594, "the paths that state no drilling parameters stay guides");
+        assert_eq!(plan.skipped().symbols, 1_477, "the fixing symbols are left behind as joints");
+        assert_eq!(plan.skipped().degenerate, 2, "a prototype with no surface area became no object");
+        assert_eq!(plan.connections().len(), 439, "the fixing segments whose line crosses a panel carry a joint");
+        type Bores = (i64, i64, Option<(i64, i64)>, Option<(i64, i64)>);
+        let mut bores: std::collections::BTreeSet<Bores> = std::collections::BTreeSet::new();
+        for node in &drills {
+            let PlannedKind::Drilling { spec, .. } = &node.kind else { continue };
+            let pair = |bore: Option<Bore>| {
+                bore.map(|bore| {
+                    (bore.depth().blind().map_or(0, |depth| depth.micrometres()), bore.diameter().micrometres())
+                })
+            };
+            bores.insert((spec.length.micrometres(), 0, pair(spec.near), pair(spec.far)));
+        }
+        let expect = |near: Option<(i64, i64)>, far: Option<(i64, i64)>, length: i64| {
+            assert!(bores.contains(&(length, 0, near, far)), "missing {near:?} {far:?} {length}");
+        };
+        expect(None, Some((12_000, 2_000)), 12_000);
+        expect(None, Some((12_000, 35_000)), 12_000);
+        expect(None, Some((14_000, 3_000)), 14_000);
+        expect(Some((16_000, 7_000)), Some((35_000, 5_000)), 51_000);
+        expect(Some((13_000, 35_000)), None, 13_000);
+        expect(Some((20_000, 2_000)), None, 20_000);
+        expect(Some((3_000, 3_000)), Some((14_000, 2_000)), 17_000);
+        expect(None, Some((38_000, 5_000)), 38_000);
+    }
+    #[test]
+    fn a_false_stored_name_is_replaced_by_geometry_and_kept_as_the_alias() {
+        // I8: `misnamed.k3` is the 214 cabinet with two element names changed in place: the group
+        // `Корпус прямой` is called `81_1` and the shelf `Полка` is called `Стол`. The group's
+        // machine-like name and the panel's product word both contradict the node's geometry, so
+        // each takes the geometry's name and keeps the file's word beside it; every truthful name
+        // of the cabinet is unchanged.
+        let plan = plan_of(MISNAMED);
+        assert_eq!(plan.corrected_names(), 2, "the group and the one panel are corrected");
+        let group = plan
+            .nodes()
+            .iter()
+            .find(|node| node.source_name() == Some("81_1"))
+            .expect("the group that was called 81_1");
+        assert!(matches!(group.kind, PlannedKind::Component), "a group is still a group");
+        assert_eq!(group.name.as_deref(), Some("Group · 5 panels, 8 guides"), "its role is what it holds");
+        let panel = plan
+            .nodes()
+            .iter()
+            .find(|node| node.source_name() == Some("Стол"))
+            .expect("the panel that was called Стол");
+        assert_eq!(panel.name.as_deref(), Some("Panel 263.2 × 269.2 × 16 mm"), "the panel's own size names it");
+        // A truthful name is untouched and carries no alias: the six other boards keep their words,
+        // and the cabinet's own product keeps its file-derived name.
+        let mut names: Vec<&str> = plan
+            .nodes()
+            .iter()
+            .filter(|node| matches!(node.kind, PlannedKind::Panel { .. }))
+            .filter_map(|node| node.name.as_deref())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            vec!["Panel 263.2 × 269.2 × 16 mm", "Дно", "Задняя стенка", "Крышка", "Стойка", "Стойка", "фсГл",],
+            "the truthful names stay and only the false one is replaced"
+        );
+        assert!(
+            plan.nodes().iter().filter(|node| node.source_name.is_some()).count() == 2,
+            "only the two replaced names carry a source alias"
+        );
+    }
+
+    #[test]
+    fn a_mesh_with_no_area_is_degenerate() {
+        use model::Mesh;
+        let point = |x: i64| units::Length::from_micrometres(x);
+        let flat = Mesh::new(
+            vec![
+                [point(0), point(0), point(0)],
+                [point(1_000), point(0), point(0)],
+                [point(2_000), point(0), point(0)],
+            ],
+            vec![vec![0, 1, 2]],
+        )
+        .expect("a flat triangle");
+        assert!(mesh_area_mm2(&flat) <= DEGENERATE_AREA_MM2, "a collinear triangle has no area");
+        let real = Mesh::new(
+            vec![
+                [point(0), point(0), point(0)],
+                [point(10_000), point(0), point(0)],
+                [point(0), point(10_000), point(0)],
+            ],
+            vec![vec![0, 1, 2]],
+        )
+        .expect("a real triangle");
+        assert!(mesh_area_mm2(&real) > DEGENERATE_AREA_MM2, "a ten millimetre triangle is a surface");
     }
 }

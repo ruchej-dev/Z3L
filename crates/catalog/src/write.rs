@@ -22,6 +22,7 @@
 //! direction (`§12`); only the connected list decides what a reader loads, which is why it is the
 //! last file each of those writes touches.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -29,8 +30,12 @@ use std::path::{Path, PathBuf};
 use crate::catalogue::Catalogue;
 use crate::error::CatalogError;
 use crate::item::NomenclatureItem;
+use crate::overlay::Overlay;
+use crate::rule::RuleTable;
 use crate::source::{CatalogueSource, CatalogueWire, FolderSource, LoadError, Revision};
-use crate::wire::{CATALOGUE_VERSION, ItemWire, MANIFEST_VERSION, ManifestWire, RegistryWire};
+use crate::wire::{
+    CATALOGUE_VERSION, ItemWire, MANIFEST_VERSION, ManifestWire, OverlayWire, RegistryWire, RuleTableWire,
+};
 
 /// The lock file one writer holds, in the directory's root.
 const LOCK_FILE: &str = "lock";
@@ -44,6 +49,12 @@ const MANIFEST_FILE: &str = "manifest.json";
 const REGISTRY_FILE: &str = "registry.json";
 /// The folder one package's records live in.
 const ITEMS_DIR: &str = "items";
+/// The package's own index file, written last (O30).
+const INDEX_FILE: &str = "index.json";
+/// The folder one package's overlays live in (quotes, stock and matrices).
+const OVERLAYS_DIR: &str = "overlays";
+/// The folder one package's rule tables live in (`docs/domain/nomenclature.md` §12, §14).
+const RULES_DIR: &str = "rules";
 
 /// Why a directory could not be written.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -65,6 +76,9 @@ pub enum WriteError {
         /// The reason the operating system gave.
         reason: String,
     },
+    /// A part document path or hash is not one a package may carry.
+    #[error("{0}")]
+    Part(#[from] crate::part::PartError),
     /// The package the write names is not one this directory carries.
     #[error("{path}: no package folder `{package}`")]
     MissingPackage {
@@ -117,6 +131,166 @@ pub enum WriteError {
     /// A batch with no record in it: a write that changes nothing is not a save.
     #[error("there is nothing to write: a batch needs at least one record")]
     NothingToWrite,
+    /// The directory marks this package read-only, so the window refuses a write into it.
+    #[error("package `{package}` is read-only; the directory's own list marks it")]
+    ReadOnly {
+        /// The package the write named.
+        package: String,
+    },
+    /// Another package already claims the number a new package would own.
+    #[error("package number {id} is already claimed by package `{existing}`")]
+    PackageIdClaimed {
+        /// The number the new package asked for.
+        id: u32,
+        /// The package that already carries it.
+        existing: String,
+    },
+    /// A file of a new package is outside `parts/` and `assets/`.
+    #[error("`{path}` is not a package file: a new package writes only `parts/` and `assets/`")]
+    NotAPackageFile {
+        /// The path that was refused.
+        path: String,
+    },
+    /// Two files of a new package claim one path.
+    #[error("`{path}` is listed twice in the package's files")]
+    DuplicateFile {
+        /// The path that repeated.
+        path: String,
+    },
+    /// A record names a part document the package draft does not carry.
+    #[error("item `{item}` names part `{path}`, which the package draft does not carry")]
+    MissingPart {
+        /// The record that names the part.
+        item: model::ItemId,
+        /// The path it names.
+        path: String,
+    },
+}
+
+/// One file a new package carries: its path relative to the package folder and its bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackageFile {
+    path: String,
+    bytes: Vec<u8>,
+}
+
+impl PackageFile {
+    /// A part document at `path`, which already starts with `parts/`.
+    pub fn part(path: &str, bytes: Vec<u8>) -> Self {
+        Self { path: path.to_owned(), bytes }
+    }
+
+    /// A picture or texture at `relative`, inside the package's `assets/` folder.
+    pub fn asset(relative: &str, bytes: Vec<u8>) -> Self {
+        Self { path: format!("assets/{relative}"), bytes }
+    }
+
+    /// The path relative to the package folder.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// The bytes the file carries.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+/// A package to author whole: its manifest, registry, records, overlays and files.
+///
+/// It is a draft until [`FolderWriter::install_package`] validates and writes it; every builder
+/// method keeps the value plain data so the writer is the one gate.
+#[derive(Clone, Debug)]
+pub struct PackageDraft {
+    folder: String,
+    id: u32,
+    title: String,
+    registry: RegistryWire,
+    items: Vec<NomenclatureItem>,
+    overlays: Vec<Overlay>,
+    files: Vec<PackageFile>,
+}
+
+impl PackageDraft {
+    /// A draft for package `folder`, numbered `id`, named `title`, with its registry rows.
+    pub fn new(
+        folder: impl Into<String>,
+        id: u32,
+        title: impl Into<String>,
+        registry: RegistryWire,
+    ) -> Result<Self, WriteError> {
+        let folder = folder.into();
+        if !plain_name(&folder) {
+            return Err(WriteError::BadName { name: folder });
+        }
+        let title = title.into();
+        if title.trim().is_empty() {
+            return Err(WriteError::Refused(CatalogError::Empty { row: "a package name" }));
+        }
+        if id == 0 || model::ItemId::is_reserved_package(id) {
+            return Err(WriteError::Refused(CatalogError::Empty { row: "a package number" }));
+        }
+        Ok(Self { folder, id, title, registry, items: Vec::new(), overlays: Vec::new(), files: Vec::new() })
+    }
+
+    /// The package folder name.
+    pub fn folder(&self) -> &str {
+        &self.folder
+    }
+
+    /// The package number.
+    pub const fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// The name a person reads.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// The registry rows the package declares.
+    pub const fn registry(&self) -> &RegistryWire {
+        &self.registry
+    }
+
+    /// The record rows the draft carries.
+    pub fn items(&self) -> &[NomenclatureItem] {
+        &self.items
+    }
+
+    /// The overlay rows the draft carries.
+    pub fn overlays(&self) -> &[Overlay] {
+        &self.overlays
+    }
+
+    /// The files the draft carries.
+    pub fn files(&self) -> &[PackageFile] {
+        &self.files
+    }
+
+    /// Adds one record.
+    pub fn push_item(&mut self, item: NomenclatureItem) {
+        self.items.push(item);
+    }
+
+    /// Adds one overlay.
+    pub fn push_overlay(&mut self, overlay: Overlay) {
+        self.overlays.push(overlay);
+    }
+
+    /// Adds one file, refusing a path outside `parts/` and `assets/`.
+    pub fn push_file(&mut self, file: PackageFile) -> Result<(), WriteError> {
+        let path = file.path().to_owned();
+        let in_prefix = path.starts_with("parts/") || path.starts_with("assets/");
+        if !in_prefix || crate::part::PartPath::new(path.clone()).is_err() {
+            return Err(WriteError::NotAPackageFile { path });
+        }
+        if self.files.iter().any(|held| held.path() == file.path()) {
+            return Err(WriteError::DuplicateFile { path });
+        }
+        self.files.push(file);
+        Ok(())
+    }
 }
 
 /// The one writer of a directory folder.
@@ -199,6 +373,7 @@ impl FolderWriter {
         if items.is_empty() {
             return Err(WriteError::NothingToWrite);
         }
+        self.refuse_read_only(package)?;
         let folder = self.package_folder(package)?;
         let manifest_path = folder.join(MANIFEST_FILE);
         let mut manifest: ManifestWire = read_json(&manifest_path)?;
@@ -220,6 +395,7 @@ impl FolderWriter {
         let families = crate::family::FamilyRegistry::new(rows.families)?;
         let systems = crate::external::ExternalSystemRegistry::new(rows.systems)?;
         let sets = crate::set::SetRegistry::new(rows.sets)?;
+        let axes = crate::axes::AxisRegistry::new(rows.axes)?;
         let units = crate::unit::UnitRegistry::new(rows.units)?;
         let folders = crate::folder::FolderRegistry::new(rows.folders)?;
         let saved = items
@@ -244,7 +420,7 @@ impl FolderWriter {
         // reload cannot disagree about what a valid record is — for the whole batch, not per record.
         Catalogue::new(
             records,
-            crate::catalogue::Registries { kinds, properties, families, systems, sets, units, folders },
+            crate::catalogue::Registries { kinds, properties, families, systems, sets, units, folders, axes },
         )?;
 
         let mut paths = Vec::with_capacity(items.len());
@@ -261,12 +437,294 @@ impl FolderWriter {
             }
         }
 
-        // The revision moves last, once for the whole batch: the manifest is one of the files the
-        // reader's stamp watches, so a window sees one change after every record is in place.
+        // The manifest moves once for the whole batch; the package's own index is written last, so a
+        // poll reads one file's stamp instead of a million record files (O30).
         manifest.version = MANIFEST_VERSION;
         manifest.package_version = manifest.package_version.saturating_add(1);
         write_json(&manifest_path, &manifest)?;
+        write_index(&folder, manifest.package_version)?;
         Ok(paths)
+    }
+
+    /// Authors a whole new package and connects it in one act.
+    ///
+    /// The package folder is written with its files, records, overlays, registry, index and manifest
+    /// first, then validated by the same loader the reader uses, and only then connected by the
+    /// directory list. A refusal leaves the folder absent and the directory as it was; a successful
+    /// install moves the revision once because the directory list is the one visible change.
+    pub fn install_package(&mut self, draft: PackageDraft) -> Result<crate::source::Revision, WriteError> {
+        let folder = draft.folder().to_owned();
+        let landing = self.root.join(PACKAGES_DIR).join(&folder);
+        if landing.exists() {
+            return Err(WriteError::PackageExists { package: folder, path: landing });
+        }
+        // The number is what item ids are made of, so a second package may not reuse one.
+        let packages_dir = self.root.join(PACKAGES_DIR);
+        if let Ok(entries) = fs::read_dir(&packages_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path().join(MANIFEST_FILE);
+                if !path.is_file() {
+                    continue;
+                }
+                let manifest: ManifestWire = read_json(&path)?;
+                if manifest.id == draft.id() {
+                    let existing = entry.file_name().to_string_lossy().into_owned();
+                    return Err(WriteError::PackageIdClaimed { id: draft.id(), existing });
+                }
+            }
+        }
+        let listing = self.listing()?;
+        if listing.packages.iter().any(|connected| connected == &folder) {
+            return Err(WriteError::PackageExists { package: folder, path: landing });
+        }
+
+        let rows = draft.registry().rows()?;
+        let kinds = crate::kind::KindRegistry::new(rows.kinds)?;
+        let properties = crate::property::PropertyRegistry::new(rows.properties)?;
+        let families = crate::family::FamilyRegistry::new(rows.families)?;
+        let systems = crate::external::ExternalSystemRegistry::new(rows.systems)?;
+        let sets = crate::set::SetRegistry::new(rows.sets)?;
+        let units = crate::unit::UnitRegistry::new(rows.units)?;
+        let folders = crate::folder::FolderRegistry::new(rows.folders)?;
+        let axes = crate::axes::AxisRegistry::new(rows.axes)?;
+        let registries = crate::catalogue::Registries {
+            kinds: kinds.clone(),
+            properties: properties.clone(),
+            families: families.clone(),
+            systems: systems.clone(),
+            sets: sets.clone(),
+            units: units.clone(),
+            folders: folders.clone(),
+            axes: axes.clone(),
+        };
+        let catalogue = Catalogue::new(draft.items().to_vec(), registries)?;
+        let _ = catalogue.with_overlays(draft.overlays().to_vec())?;
+        for overlay in draft.overlays() {
+            if !plain_name(overlay.name()) {
+                return Err(WriteError::BadName { name: overlay.name().to_owned() });
+            }
+        }
+        let written_files: BTreeSet<&str> = draft.files().iter().map(PackageFile::path).collect();
+        for item in draft.items() {
+            if let Some(part) = item.part()
+                && !written_files.contains(part.path().as_str())
+            {
+                return Err(WriteError::MissingPart { item: item.id(), path: part.path().as_str().to_owned() });
+            }
+        }
+        let wires: Vec<(NomenclatureItem, ItemWire)> = draft
+            .items()
+            .iter()
+            .map(|item| {
+                Ok((item.clone(), ItemWire::from_item(item, &kinds, &properties, &families, &folders, &units)?))
+            })
+            .collect::<Result<Vec<_>, CatalogError>>()?;
+        let manifest = ManifestWire::new(draft.id(), draft.title());
+
+        let write = |draft: &PackageDraft, landing: &Path| -> Result<(), WriteError> {
+            fs::create_dir_all(landing.join(ITEMS_DIR)).map_err(|error| refused(landing, &error))?;
+            for file in draft.files() {
+                write_atomically(&landing.join(file.path()), file.bytes())?;
+            }
+            for overlay in draft.overlays() {
+                let path = landing.join(OVERLAYS_DIR).join(format!("{}.json", overlay.name()));
+                write_json(&path, &OverlayWire::from_overlay(overlay))?;
+            }
+            let items_dir = landing.join(ITEMS_DIR);
+            for (item, wire) in &wires {
+                let path = items_dir.join(item_name(item, &wire.kind));
+                write_json(&path, wire)?;
+            }
+            write_json(&landing.join(REGISTRY_FILE), &draft.registry)?;
+            write_index(landing, manifest.package_version)?;
+            write_json(&landing.join(MANIFEST_FILE), &manifest)?;
+            let mut candidate = listing.packages.clone();
+            candidate.push(folder.clone());
+            crate::source::load(&self.root, &candidate)?;
+            let read_only: Vec<String> =
+                listing.read_only.iter().filter(|name| candidate.contains(name)).cloned().collect();
+            let next_listing = CatalogueWire { version: CATALOGUE_VERSION, packages: candidate, read_only };
+            write_json(&self.root.join(DIRECTORY_FILE), &next_listing)?;
+            Ok(())
+        };
+        if let Err(error) = write(&draft, &landing) {
+            let _ = fs::remove_dir_all(&landing);
+            return Err(error);
+        }
+        self.revision()
+    }
+
+    /// Writes one package's registry rows and moves the revision once.
+    ///
+    /// The candidate registry is validated with the loader's own rules against every connected
+    /// package before the file is touched, so a kind citing a set no package declares, a record
+    /// whose kind or property just disappeared, or a default a property refuses is a sentence and
+    /// an untouched folder. The registry is written atomically and the manifest is bumped last,
+    /// which is what moves the stamp a window polls (`§13`, `§14`).
+    pub fn save_registry(&mut self, package: &str, registry: &RegistryWire) -> Result<PathBuf, WriteError> {
+        self.refuse_read_only(package)?;
+        let folder = self.package_folder(package)?;
+        let manifest_path = folder.join(MANIFEST_FILE);
+        let mut manifest: ManifestWire = read_json(&manifest_path)?;
+        let listing = self.listing()?;
+        // The cheapest gate there is: the directory the reader would build decides, so a registry
+        // change and a reload cannot disagree about what a valid package is.
+        crate::source::load_with_registry(&self.root, &listing.packages, package, registry)?;
+        let path = folder.join(REGISTRY_FILE);
+        write_json(&path, registry)?;
+        manifest.version = MANIFEST_VERSION;
+        manifest.package_version = manifest.package_version.saturating_add(1);
+        write_json(&manifest_path, &manifest)?;
+        Ok(path)
+    }
+
+    /// Attaches `bytes` (the file `source`) as `item`'s part document in one write (`§8`, O41).
+    ///
+    /// The file is copied into the package's `parts/` under a free relative name, an identical file
+    /// already there is reused by its hash, and an existing different file is never overwritten. The
+    /// record's part stores the relative path, the hash and no box (the resolver measures it), and
+    /// the manifest moves once. The candidate directory is validated before a byte is written, so a
+    /// refused record leaves the folder exactly as it was.
+    pub fn attach_part(
+        &mut self,
+        package: &str,
+        item: &NomenclatureItem,
+        source: &Path,
+        bytes: &[u8],
+    ) -> Result<NomenclatureItem, WriteError> {
+        self.refuse_read_only(package)?;
+        let folder = self.package_folder(package)?;
+        let hash = crate::part::ContentHash::of_bytes(bytes);
+        let parts_dir = folder.join("parts");
+        // An identical file already in the package is reused by its hash.
+        let mut reused: Option<String> = None;
+        if let Ok(entries) = fs::read_dir(&parts_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                if let Ok(existing) = fs::read(&path)
+                    && crate::part::ContentHash::of_bytes(&existing) == hash
+                    && let Some(name) = path.file_name().and_then(|name| name.to_str())
+                {
+                    let candidate = format!("parts/{name}");
+                    if crate::part::PartPath::new(candidate.clone()).is_ok() {
+                        reused = Some(candidate);
+                        break;
+                    }
+                }
+            }
+        }
+        let relative = match reused {
+            Some(path) => path,
+            None => {
+                let file_name = source
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .ok_or_else(|| WriteError::BadName { name: source.display().to_string() })?;
+                let (stem, extension) = match file_name.rsplit_once('.') {
+                    Some((stem, extension)) => (stem, format!(".{extension}")),
+                    None => (file_name, String::new()),
+                };
+                let mut candidate = crate::part::PartPath::new(format!("parts/{file_name}"))?;
+                let mut suffix = 0u32;
+                while parts_dir.join(candidate.as_str().trim_start_matches("parts/")).exists() {
+                    suffix = suffix.saturating_add(1);
+                    candidate = crate::part::PartPath::new(format!("parts/{stem}-{suffix}{extension}"))?;
+                }
+                candidate.as_str().to_owned()
+            }
+        };
+        let path = crate::part::PartPath::new(relative)?;
+        let updated = item.clone().with_part(crate::part::PartRef::new(path.clone(), hash, None));
+        // Validate the candidate directory before writing anything at all.
+        let snapshot = self.snapshot()?;
+        let registries = crate::catalogue::Registries {
+            kinds: snapshot.kinds().clone(),
+            properties: snapshot.properties().clone(),
+            families: snapshot.families().clone(),
+            systems: snapshot.systems().clone(),
+            sets: snapshot.sets().clone(),
+            units: snapshot.units().clone(),
+            folders: snapshot.folders().clone(),
+            axes: snapshot.axes().clone(),
+        };
+        let mut records: Vec<NomenclatureItem> =
+            snapshot.items().filter(|record| record.id() != item.id()).cloned().collect();
+        records.push(updated.clone());
+        crate::catalogue::Catalogue::new(records, registries)?;
+        // The bytes land first under their free name; then the record and the manifest move once.
+        let target = folder.join(path.as_str());
+        write_atomically(&target, bytes)?;
+        self.save_items(package, std::slice::from_ref(&updated))?;
+        Ok(updated)
+    }
+
+    /// Writes one overlay file into `package` and moves the revision once.
+    ///
+    /// The candidate directory — every overlay the folder carries, with this one in place of the
+    /// overlay of the same name — is validated first, so two overlays from one source claiming one
+    /// record is a sentence naming both files and an untouched folder. The file is written
+    /// atomically and the manifest last, which is what moves the stamp a window polls (`§13`).
+    pub fn save_overlay(&mut self, package: &str, overlay: &Overlay) -> Result<PathBuf, WriteError> {
+        self.refuse_read_only(package)?;
+        if !plain_name(overlay.name()) {
+            return Err(WriteError::BadName { name: overlay.name().to_owned() });
+        }
+        let folder = self.package_folder(package)?;
+        let manifest_path = folder.join(MANIFEST_FILE);
+        let mut manifest: ManifestWire = read_json(&manifest_path)?;
+        let directory = self.snapshot()?;
+        let mut candidate: Vec<Overlay> =
+            directory.overlays().iter().filter(|held| held.name() != overlay.name()).cloned().collect();
+        candidate.push(overlay.clone());
+        directory.with_overlays(candidate)?;
+        let overlays_dir = folder.join("overlays");
+        let path = overlays_dir.join(format!("{}.json", overlay.name()));
+        write_json(&path, &OverlayWire::from_overlay(overlay))?;
+        manifest.version = MANIFEST_VERSION;
+        manifest.package_version = manifest.package_version.saturating_add(1);
+        write_json(&manifest_path, &manifest)?;
+        Ok(path)
+    }
+
+    /// Writes one rule table into `package` and moves the revision.
+    ///
+    /// A table is a file of its own (`rules/<id>.json`) and the manifest names it, so the write
+    /// validates the *whole* directory first — every other table and every record a cell names —
+    /// then writes the table, then the manifest last, which is what moves the stamp a window polls
+    /// (`§13`, `§14`). A table the loader would refuse is a sentence and an untouched folder.
+    ///
+    /// The file is named after the table's id, which is also its identity in the directory: a second
+    /// save of the same id replaces the file in place, and a rename is a delete and a write.
+    pub fn save_rule(&mut self, package: &str, table: &RuleTable) -> Result<PathBuf, WriteError> {
+        self.refuse_read_only(package)?;
+        let folder = self.package_folder(package)?;
+        let manifest_path = folder.join(MANIFEST_FILE);
+        let mut manifest: ManifestWire = read_json(&manifest_path)?;
+        let directory = self.snapshot()?;
+        let mut tables: Vec<RuleTable> =
+            directory.rules().iter().filter(|held| held.id() != table.id()).cloned().collect();
+        tables.push(table.clone());
+        // The cheapest gate there is: the directory the reader would build decides, so a table that
+        // answers nothing or claims an id twice cannot be written over one the window loaded.
+        Catalogue::with_rules(directory, tables)?;
+
+        let id = table.id().to_string();
+        let rules_dir = folder.join(RULES_DIR);
+        fs::create_dir_all(&rules_dir).map_err(|error| refused(&rules_dir, &error))?;
+        let path = rules_dir.join(format!("{id}.json"));
+        write_json(&path, &RuleTableWire::from_table(table))?;
+
+        if !manifest.rules.iter().any(|listed| listed == &id) {
+            manifest.rules.push(id);
+            manifest.rules.sort();
+        }
+        manifest.version = MANIFEST_VERSION;
+        manifest.package_version = manifest.package_version.saturating_add(1);
+        write_json(&manifest_path, &manifest)?;
+        Ok(path)
     }
 
     /// The stamp of the folder after a write, read through the reader's own port.
@@ -361,6 +819,7 @@ impl FolderWriter {
             return Err(error);
         }
         let listing = FolderSource::at(&self.root).listing()?;
+        let read_only = listing.read_only.clone();
         let mut candidate = listing.packages.clone();
         candidate.push(name.clone());
         if let Err(error) = crate::source::load(&self.root, &candidate) {
@@ -371,9 +830,27 @@ impl FolderWriter {
         }
         // The set was validated with the loader's own rows a line ago, and the copy is in place, so
         // this is the one write that makes the package visible.
-        let listing = CatalogueWire { version: CATALOGUE_VERSION, packages: candidate };
+        let listing = CatalogueWire {
+            version: CATALOGUE_VERSION,
+            packages: candidate.clone(),
+            read_only: read_only.into_iter().filter(|name| candidate.contains(name)).collect(),
+        };
         write_json(&self.root.join(DIRECTORY_FILE), &listing)?;
         Ok(landing)
+    }
+
+    /// The directory's list as it stands.
+    fn listing(&self) -> Result<CatalogueWire, WriteError> {
+        Ok(FolderSource::at(&self.root).listing()?)
+    }
+
+    /// Refuses a write into a package the directory's own list marks read-only.
+    fn refuse_read_only(&self, package: &str) -> Result<(), WriteError> {
+        let listing = self.listing()?;
+        if listing.is_read_only(package) {
+            return Err(WriteError::ReadOnly { package: package.to_owned() });
+        }
+        Ok(())
     }
 
     /// The folder of one package, refusing a name that is not there or not a name at all.
@@ -391,7 +868,8 @@ impl FolderWriter {
     /// Connects `candidate` after the loader has accepted it, and answers the moved stamp.
     fn write_listing(&mut self, candidate: Vec<String>) -> Result<Revision, WriteError> {
         crate::source::load(&self.root, &candidate)?;
-        let listing = CatalogueWire { version: CATALOGUE_VERSION, packages: candidate };
+        let read_only = self.listing()?.read_only.into_iter().filter(|name| candidate.contains(name)).collect();
+        let listing = CatalogueWire { version: CATALOGUE_VERSION, packages: candidate, read_only };
         write_json(&self.root.join(DIRECTORY_FILE), &listing)?;
         self.revision()
     }
@@ -403,6 +881,28 @@ impl Drop for FolderWriter {
         // from the failed write says which file it is.
         let _ = fs::remove_file(&self.lock);
     }
+}
+
+/// Rewrites a package's index as the projection of its record files, in file-name order.
+fn write_index(folder: &Path, stamp: u32) -> Result<(), WriteError> {
+    let items_dir = folder.join(ITEMS_DIR);
+    let mut rows = Vec::new();
+    for path in json_files(&items_dir)? {
+        let file = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let wire: ItemWire = read_json(&path)?;
+        rows.push(crate::wire::IndexRowWire {
+            id: wire.id,
+            kind: wire.kind,
+            name: wire.name,
+            slug: wire.slug,
+            folder: wire.folder,
+            unit: wire.unit,
+            archived: wire.archived,
+            file,
+        });
+    }
+    let index = crate::wire::IndexWire { version: crate::wire::INDEX_VERSION, stamp, rows };
+    write_json(&folder.join(INDEX_FILE), &index)
 }
 
 /// The file name of one record: its kind and its serial, both of which outlive a rename.
@@ -604,6 +1104,7 @@ mod tests {
         write_json(&package.join(MANIFEST_FILE), &manifest).expect("write the manifest");
         let registry = RegistryWire {
             version: REGISTRY_VERSION,
+            axes: Vec::new(),
             kinds: vec![KindWire {
                 code: 1,
                 slug: "sheet-material".to_owned(),
@@ -611,6 +1112,7 @@ mod tests {
                 accepts: vec![1, 2],
                 required: vec![1],
                 sets: Vec::new(),
+                axes: Vec::new(),
                 traits: Vec::new(),
             }],
             properties: vec![
@@ -673,7 +1175,7 @@ mod tests {
             if !names.iter().any(|connected| connected == name) {
                 names.push(name.to_owned());
             }
-            let listing = CatalogueWire { version: CATALOGUE_VERSION, packages: names };
+            let listing = CatalogueWire { version: CATALOGUE_VERSION, packages: names, read_only: Vec::new() };
             write_json(&root.join(DIRECTORY_FILE), &listing).expect("write the list");
         }
         package
@@ -685,7 +1187,7 @@ mod tests {
         fs::create_dir_all(package.join(ITEMS_DIR)).expect("create the package");
         write_json(
             &root.join("directory.json"),
-            &CatalogueWire { version: CATALOGUE_VERSION, packages: vec!["starter".to_owned()] },
+            &CatalogueWire { version: CATALOGUE_VERSION, packages: vec!["starter".to_owned()], read_only: Vec::new() },
         )
         .expect("write the connected list");
         write_json(&package.join(MANIFEST_FILE), &ManifestWire::new(1, "Starter")).expect("write the manifest");
@@ -898,7 +1400,8 @@ mod tests {
     /// A directory of its own: one package named `shop` and nothing else.
     fn shop_folder(root: &Path) -> PathBuf {
         let package = package_of(root, "shop", 3, false);
-        let listing = CatalogueWire { version: CATALOGUE_VERSION, packages: vec!["shop".to_owned()] };
+        let listing =
+            CatalogueWire { version: CATALOGUE_VERSION, packages: vec!["shop".to_owned()], read_only: Vec::new() };
         write_json(&root.join(DIRECTORY_FILE), &listing).expect("write the list");
         package
     }
@@ -1110,5 +1613,414 @@ mod tests {
             "a person's folder",
             "nothing was written over it"
         );
+    }
+
+    /// The shop's fastener table, named and ruled as the caller says (O44).
+    fn fastener_rule(id: &str, rule: &str) -> RuleTable {
+        use crate::rule::{
+            AxisDomain, AxisKey, AxisType, AxisValue, FieldType, Pattern, PatternCount, RuleAxis, RuleCell, RuleFamily,
+            RuleField, RuleOwner, RuleTableParts, RuleValue,
+        };
+        let millimetres = units::Length::from_micrometres;
+        let slug = |text: &str| Slug::new(text).expect("a slug");
+        let axis = RuleAxis::of(
+            slug("thickness"),
+            AxisType::Length,
+            AxisDomain::Values(vec![AxisValue::Length(millimetres(18_000))]),
+        );
+        let fields = [
+            RuleField::new(slug("length"), FieldType::Length, true),
+            RuleField::new(slug("pattern"), FieldType::Positions, true),
+            RuleField::new(slug("min-wall"), FieldType::Length, true),
+            RuleField::new(slug("engagement"), FieldType::Length, true),
+        ];
+        let cell = RuleCell::new(
+            [AxisKey::point(AxisValue::Length(millimetres(18_000)))],
+            [
+                (slug("length"), RuleValue::Length(millimetres(20_000))),
+                (
+                    slug("pattern"),
+                    RuleValue::Positions(Pattern::new(
+                        millimetres(32_000),
+                        millimetres(37_000),
+                        millimetres(32_000),
+                        PatternCount::Fit,
+                    )),
+                ),
+                (slug("min-wall"), RuleValue::Length(millimetres(4_000))),
+                (slug("engagement"), RuleValue::Length(millimetres(12_000))),
+            ],
+        );
+        RuleTable::new(RuleTableParts {
+            id: slug(id),
+            label: "Shop pattern".to_owned(),
+            family: RuleFamily::Fastener,
+            rule: slug(rule),
+            owner: RuleOwner::Standard,
+            axes: vec![axis],
+            fields: fields.to_vec(),
+            cells: vec![cell],
+        })
+        .expect("a checked table")
+    }
+
+    #[test]
+    fn a_rule_table_is_saved_listed_in_the_manifest_and_read_back() {
+        // O44's Done: a rule created in the window survives a save and a reload.
+        let temp = TempDir::new("rule-save");
+        let package = package_folder(temp.path());
+        let table = fastener_rule("shop-side", "side-panel-pattern");
+        let before: ManifestWire = read_json(&package.join(MANIFEST_FILE)).expect("the manifest");
+        assert!(before.rules.is_empty(), "the fixture ships no rule");
+
+        let mut writer = FolderWriter::open(temp.path()).expect("the lock");
+        let path = writer.save_rule("starter", &table).expect("the write");
+        drop(writer);
+        assert_eq!(path, package.join(RULES_DIR).join("shop-side.json"));
+
+        let after: ManifestWire = read_json(&package.join(MANIFEST_FILE)).expect("the manifest");
+        assert_eq!(after.rules, vec!["shop-side".to_owned()], "the manifest names the table it carries");
+        assert_eq!(
+            after.package_version,
+            before.package_version.saturating_add(1),
+            "one save is one entry in the history a reader watches"
+        );
+        let reread = FolderSource::at(temp.path()).snapshot().expect("the folder reads back");
+        assert_eq!(reread.rule("shop-side"), Some(&table), "the table the window saved answers every cell");
+    }
+
+    #[test]
+    fn a_second_table_claiming_one_rule_and_owner_writes_nothing() {
+        let temp = TempDir::new("rule-claimed");
+        let package = package_folder(temp.path());
+        let first = fastener_rule("shop-side", "side-panel-pattern");
+        let second = fastener_rule("shop-drawer", "side-panel-pattern");
+        let mut writer = FolderWriter::open(temp.path()).expect("the lock");
+        writer.save_rule("starter", &first).expect("the first table");
+        let refusal = writer.save_rule("starter", &second).expect_err("one rule has one owner");
+        writer.close();
+        assert!(matches!(refusal, WriteError::Refused(CatalogError::RuleOwnerClaimed { .. })), "{refusal}");
+        assert!(!package.join(RULES_DIR).join("shop-drawer.json").exists(), "the refused table was not written");
+        let manifest: ManifestWire = read_json(&package.join(MANIFEST_FILE)).expect("the manifest");
+        assert_eq!(manifest.rules, vec!["shop-side".to_owned()], "the folder is the one the first save left");
+    }
+
+    #[test]
+    fn a_rule_table_round_trips_through_the_form_a_package_writes() {
+        // The window writes `RuleTableWire`; the loader must read back the very table it checked.
+        let table = fastener_rule("round-trip", "side-panel-pattern");
+        let wire = crate::wire::RuleTableWire::from_table(&table);
+        assert_eq!(wire.version, crate::wire::RULE_VERSION);
+        assert_eq!(wire.to_table().expect("the written table reads"), table);
+    }
+
+    #[test]
+    fn a_registry_row_is_saved_validated_and_read_back_on_a_new_revision() {
+        let temp = TempDir::new("registry");
+        let package = package_folder(temp.path());
+        let before = FolderWriter::open(temp.path()).expect("the lock").revision().expect("a stamp");
+        // The holder is dropped before the writer takes the lock again.
+        let mut writer = FolderWriter::open(temp.path()).expect("the lock");
+        let mut registry: RegistryWire = read_json(&package.join(REGISTRY_FILE)).expect("the registry");
+        registry.folders.push(crate::wire::FolderWire {
+            code: 3,
+            slug: "sheets".to_owned(),
+            label: "Sheets".to_owned(),
+            parent: None,
+        });
+        let written = writer.save_registry("starter", &registry).expect("the registry writes");
+        assert!(written.ends_with("registry.json"));
+        let after = writer.revision().expect("a stamp");
+        assert_ne!(before, after, "one write moves the revision");
+        let snapshot = writer.snapshot().expect("read back");
+        assert_eq!(snapshot.folders().by_slug("sheets").map(|folder| folder.code().get()), Some(3));
+
+        // A registry the reader would refuse writes nothing.
+        let mut broken = registry.clone();
+        broken.kinds[0].sets.push("no-such-set".to_owned());
+        let refusal = writer.save_registry("starter", &broken).expect_err("a missing set is refused");
+        assert!(refusal.to_string().contains("no-such-set"), "{refusal}");
+        assert_eq!(writer.revision().expect("a stamp"), after, "the refused write left the folder alone");
+    }
+
+    #[test]
+    fn a_read_only_package_refuses_a_write_and_leaves_the_folder_alone() {
+        let temp = TempDir::new("read-only");
+        let package = package_folder(temp.path());
+        let listing = CatalogueWire {
+            version: CATALOGUE_VERSION,
+            packages: vec!["starter".to_owned()],
+            read_only: vec!["starter".to_owned()],
+        };
+        write_json(&temp.path().join(DIRECTORY_FILE), &listing).expect("the listing");
+        let mut writer = FolderWriter::open(temp.path()).expect("the lock");
+        let before = writer.revision().expect("a stamp");
+        let item = an_item(1, "Oak shelf", 18_000);
+        let refusal = writer.save_item("starter", &item).expect_err("a read-only package refuses");
+        assert!(matches!(refusal, WriteError::ReadOnly { ref package } if package == "starter"), "{refusal}");
+        let registry: RegistryWire = read_json(&package.join(REGISTRY_FILE)).expect("the registry");
+        assert!(writer.save_registry("starter", &registry).is_err(), "the registry write is refused too");
+        assert_eq!(writer.revision().expect("a stamp"), before, "nothing was written");
+    }
+
+    #[test]
+    fn two_overlays_from_two_sources_coexist_and_one_source_twice_is_refused_naming_both() {
+        let temp = TempDir::new("overlay-write");
+        let package = package_folder(temp.path());
+        let mut registry: RegistryWire = read_json(&package.join(REGISTRY_FILE)).expect("the registry");
+        registry.systems = vec![
+            crate::wire::SystemWire { id: "erp".to_owned(), label: "ERP".to_owned() },
+            crate::wire::SystemWire { id: "dealer".to_owned(), label: "Dealer".to_owned() },
+        ];
+        let mut writer = FolderWriter::open(temp.path()).expect("the lock");
+        writer.save_registry("starter", &registry).expect("the systems land");
+        let date = crate::property::Date::new(2026, 11, 20).expect("a date");
+        let id = model::ItemId::new(1, 1).expect("an item id");
+        let overlay = |name: &str, source: &str, minor: u64| {
+            crate::overlay::Overlay::Prices(
+                crate::overlay::PriceOverlay::new(
+                    name,
+                    crate::item::ExternalSystemId::new(source).expect("a system"),
+                    date,
+                    crate::money::Currency::new("RUB", 100).expect("a currency"),
+                    [(id, crate::money::Money::from_minor(minor))],
+                )
+                .expect("an overlay"),
+            )
+        };
+        let before = writer.revision().expect("a stamp");
+        writer.save_overlay("starter", &overlay("erp-prices", "erp", 320_000)).expect("the first quote lands");
+        let after = writer.revision().expect("a stamp");
+        assert_ne!(before, after, "one overlay write moves the revision");
+        writer.save_overlay("starter", &overlay("dealer-prices", "dealer", 350_000)).expect("the second source lands");
+        let snapshot = writer.snapshot().expect("read back");
+        let erp = crate::item::ExternalSystemId::new("erp").expect("a system");
+        let dealer = crate::item::ExternalSystemId::new("dealer").expect("a system");
+        assert_eq!(snapshot.quotes(id).count(), 2, "two sources quote one record at once");
+        assert!(snapshot.on_hand(id, &erp).is_none(), "and a price is not stock");
+        assert_eq!(
+            snapshot.quotes(id).find(|quote| quote.source() == &dealer).map(|quote| quote.amount().minor()),
+            Some(350_000)
+        );
+        let refusal =
+            writer.save_overlay("starter", &overlay("erp-again", "erp", 1)).expect_err("one source, one quote");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("erp-prices") && sentence.contains("erp-again"), "{sentence}");
+    }
+
+    #[test]
+    fn deleting_a_folder_with_a_child_or_a_record_is_refused_naming_it() {
+        let temp = TempDir::new("folder-delete");
+        let package = package_folder(temp.path());
+        let mut writer = FolderWriter::open(temp.path()).expect("the lock");
+        let mut registry: RegistryWire = read_json(&package.join(REGISTRY_FILE)).expect("the registry");
+        registry.folders = vec![
+            crate::wire::FolderWire {
+                code: 1,
+                slug: "materials".to_owned(),
+                label: "Materials".to_owned(),
+                parent: None,
+            },
+            crate::wire::FolderWire { code: 2, slug: "sheets".to_owned(), label: "Sheets".to_owned(), parent: Some(1) },
+            crate::wire::FolderWire { code: 3, slug: "edges".to_owned(), label: "Edges".to_owned(), parent: None },
+        ];
+        writer.save_registry("starter", &registry).expect("three folders land");
+        let item = an_item(1, "Oak shelf", 18_000).filed_in(crate::folder::FolderCode::new(3).expect("a code"));
+        writer.save_item("starter", &item).expect("the filed record lands");
+
+        // A folder that still holds a child is refused and the child is named.
+        let mut with_child = registry.clone();
+        with_child.folders.retain(|folder| folder.code != 1);
+        let refusal = writer.save_registry("starter", &with_child).expect_err("the child stays");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("folder `2`") || sentence.contains("2"), "{sentence}");
+        assert_eq!(writer.snapshot().expect("read back").folders().len(), 3, "the folder stays whole");
+
+        // A folder a record is filed in is refused and the record is named.
+        let mut with_record = registry.clone();
+        with_record.folders.retain(|folder| folder.code != 3);
+        let refusal = writer.save_registry("starter", &with_record).expect_err("the record stays");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("1-1") && sentence.contains("edges"), "{sentence}");
+        assert_eq!(writer.snapshot().expect("read back").folders().len(), 3, "the folder stays whole");
+    }
+
+    #[test]
+    fn a_hundred_records_take_one_price_and_one_revision() {
+        let temp = TempDir::new("bulk");
+        let package = package_folder(temp.path());
+        let mut writer = FolderWriter::open(temp.path()).expect("the lock");
+        let items: Vec<NomenclatureItem> =
+            (1..=100).map(|serial| an_item(serial, &format!("Board {serial:03}"), 18_000)).collect();
+        let before = writer.snapshot().expect("snapshot").len();
+        assert_eq!(before, 0);
+        let initial = read_json::<ManifestWire>(&package.join(MANIFEST_FILE)).expect("the manifest").package_version;
+        writer.save_items("starter", &items).expect("the hundred land in one write");
+        assert_eq!(writer.snapshot().expect("snapshot").len(), 100);
+        let version = read_json::<ManifestWire>(&package.join(MANIFEST_FILE)).expect("the manifest").package_version;
+        assert_eq!(version, initial + 1, "the manifest moved once for the whole batch");
+        let changed: Vec<NomenclatureItem> = items
+            .iter()
+            .map(|item| {
+                item.clone().with_prop(
+                    PropertyCode::new(1).expect("a code"),
+                    PropertyValue::Length(units::Length::from_micrometres(22_000)),
+                )
+            })
+            .collect();
+        writer.save_items("starter", &changed).expect("the price edit lands in one write");
+        let version = read_json::<ManifestWire>(&package.join(MANIFEST_FILE)).expect("the manifest").package_version;
+        assert_eq!(version, initial + 2, "one revision for a hundred records");
+        assert!(
+            writer.snapshot().expect("snapshot").items().all(|item| item.prop(PropertyCode::new(1).expect("a code"))
+                == Some(&PropertyValue::Length(units::Length::from_micrometres(22_000))))
+        );
+    }
+
+    #[test]
+    fn the_index_is_written_last_and_a_poll_reads_it_instead_of_the_records() {
+        let temp = TempDir::new("index");
+        let package = package_folder(temp.path());
+        let mut writer = FolderWriter::open(temp.path()).expect("the lock");
+        let items: Vec<NomenclatureItem> =
+            (1..=5).map(|serial| an_item(serial, &format!("Board {serial}"), 18_000)).collect();
+        writer.save_items("starter", &items).expect("the records land");
+        let index_path = package.join(INDEX_FILE);
+        assert!(index_path.is_file(), "the writer wrote the package index");
+        let index: crate::wire::IndexWire = read_json(&index_path).expect("an index");
+        assert_eq!(index.rows.len(), 5);
+        assert_eq!(index.rows[0].file, "sheet-material-1.json");
+        assert_eq!(index.rows[0].id, ItemId::new(1, 1).expect("an id"));
+        assert_eq!(
+            index.stamp,
+            read_json::<ManifestWire>(&package.join(MANIFEST_FILE)).expect("manifest").package_version
+        );
+
+        // A package written by an older build carries no index and still opens.
+        fs::remove_file(&index_path).expect("drop the index");
+        assert_eq!(writer.snapshot().expect("the old folder loads").len(), 5);
+
+        // Put the index back with one record write, then change one record file behind the writer's
+        // back: the poll does not read the records (the revision stays), while a snapshot still
+        // reads the file.
+        writer.save_items("starter", std::slice::from_ref(&items[0])).expect("the index comes back");
+        assert!(index_path.is_file(), "the write rewrote the index");
+        let record = package.join(ITEMS_DIR).join("sheet-material-1.json");
+        let before = writer.revision().expect("a stamp");
+        let text = fs::read_to_string(&record).expect("the record");
+        fs::write(&record, text.replace("Board 1", "Renamed behind the index")).expect("edit the record");
+        assert_eq!(writer.revision().expect("a stamp"), before, "the poll reads the index, not the record files");
+        assert_eq!(
+            writer
+                .snapshot()
+                .expect("the snapshot reads records")
+                .item(ItemId::new(1, 1).expect("an id"))
+                .map(|item| item.name().to_owned()),
+            Some("Renamed behind the index".to_owned()),
+            "the index is a projection and never the replacement"
+        );
+
+        // An index that names a record file which is not there is a refusal naming both.
+        fs::remove_file(&record).expect("remove the record");
+        let refusal = writer.snapshot().expect_err("the index names a missing record");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("sheet-material-1.json") && sentence.contains("index.json"), "{sentence}");
+    }
+
+    #[test]
+    fn a_part_file_is_copied_into_the_package_and_linked_in_one_write() {
+        let temp = TempDir::new("attach-part");
+        let package = package_folder(temp.path());
+        let mut writer = FolderWriter::open(temp.path()).expect("the lock");
+        let item = an_item(1, "Oak shelf", 18_000);
+        writer.save_item("starter", &item).expect("the record lands");
+        let version = || read_json::<ManifestWire>(&package.join(MANIFEST_FILE)).expect("the manifest").package_version;
+        let before = version();
+        let source = temp.path().join("drawer.z3l");
+        let bytes = b"a scene document";
+        let updated = writer.attach_part("starter", &item, &source, bytes).expect("the part attaches");
+        let relative = updated.part().expect("a part").path().as_str().to_owned();
+        assert_eq!(relative, "parts/drawer.z3l");
+        assert_eq!(updated.part().expect("a part").hash(), &crate::part::ContentHash::of_bytes(bytes));
+        assert!(updated.part().expect("a part").bounds().is_none(), "the box is measured by the resolver");
+        assert_eq!(fs::read(package.join(&relative)).expect("the copied bytes"), bytes);
+        assert_eq!(version(), before + 1, "one write, one revision");
+        let read = writer.snapshot().expect("read back").item(item.id()).expect("the record").clone();
+        assert_eq!(read.part().expect("the part").path().as_str(), relative);
+
+        // The same bytes chosen twice reuse the one copy.
+        let again = writer.attach_part("starter", &updated, &source, bytes).expect("attached again");
+        assert_eq!(again.part().expect("a part").path().as_str(), relative);
+        let files: Vec<_> = fs::read_dir(package.join("parts"))
+            .expect("parts")
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(files, vec!["drawer.z3l".to_owned()], "one copy, reused by its hash");
+
+        // A different file with the same name never overwrites the first.
+        let other = b"another scene document";
+        let changed = writer.attach_part("starter", &again, &source, other).expect("the second file lands");
+        let second = changed.part().expect("a part").path().as_str().to_owned();
+        assert_ne!(second, relative);
+        assert_eq!(second, "parts/drawer-1.z3l");
+        assert_eq!(fs::read(package.join(&relative)).expect("the first copy stays"), bytes);
+        assert_eq!(fs::read(package.join(&second)).expect("the second copy"), other);
+    }
+    #[test]
+    fn a_new_package_is_installed_whole_and_refuses_a_number_another_holds() {
+        let temp = TempDir::new("install-package");
+        let registry: RegistryWire = serde_json::from_value(serde_json::json!({
+            "version": REGISTRY_VERSION,
+            "kinds": [{
+                "code": 1, "slug": "sheet-material", "label": "Sheet material",
+                "accepts": [1], "required": [1]
+            }],
+            "properties": [
+                { "code": 1, "slug": "thickness", "label": "Thickness", "type": "length", "min_um": 1000, "max_um": 100000 }
+            ]
+        }))
+        .expect("a registry");
+        let item = NomenclatureItem::new(
+            ItemId::new(2, 1).expect("an id"),
+            KindCode::new(1).expect("a kind"),
+            "Hinge 35",
+            Slug::new("a-1").expect("a slug"),
+            BTreeMap::from([(
+                PropertyCode::new(1).expect("a property"),
+                PropertyValue::Length(units::Length::from_micrometres(18_000)),
+            )]),
+        )
+        .expect("an item");
+        let mut draft = PackageDraft::new("supplier", 2, "Supplier", registry.clone()).expect("a draft");
+        draft.push_item(item);
+        let mut writer = FolderWriter::open(temp.path()).expect("a writer");
+        writer.install_package(draft).expect("the package installs");
+        assert_eq!(FolderSource::at(temp.path()).packages().expect("the list"), ["supplier"]);
+        assert_eq!(
+            FolderSource::at(temp.path()).manifest("supplier").expect("its manifest").package_version,
+            1,
+            "the first write is one revision and one manifest version"
+        );
+        let snapshot = writer.snapshot().expect("the directory reads back");
+        assert!(snapshot.item(ItemId::new(2, 1).expect("an id")).is_some(), "the record landed");
+
+        let mut second = PackageDraft::new("other", 2, "Other", registry).expect("a draft");
+        second.push_item(
+            NomenclatureItem::new(
+                ItemId::new(2, 2).expect("an id"),
+                KindCode::new(1).expect("a kind"),
+                "Other hinge",
+                Slug::new("a-2").expect("a slug"),
+                BTreeMap::from([(
+                    PropertyCode::new(1).expect("a property"),
+                    PropertyValue::Length(units::Length::from_micrometres(18_000)),
+                )]),
+            )
+            .expect("an item"),
+        );
+        let refusal = writer.install_package(second).expect_err("number 2 is taken");
+        assert!(matches!(refusal, WriteError::PackageIdClaimed { id: 2, .. }), "{refusal}");
+        assert!(!temp.path().join(PACKAGES_DIR).join("other").exists(), "a refused install leaves no folder");
     }
 }

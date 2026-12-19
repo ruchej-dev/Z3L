@@ -20,6 +20,8 @@ use ui::menu::{self, Mark};
 use ui::settings::SnapSettings;
 use ui::{Orientation, TransformMode, icons, theme};
 
+use crate::view_layout::CameraMode;
+
 use crate::view_layout::{LayoutKind, MAX_LEAVES};
 
 /// The navigation gesture a primary-button drag performs while it is armed.
@@ -99,6 +101,10 @@ pub(crate) struct ViewCluster {
     pub(crate) show_osd: bool,
     /// Whether the corner orientation widget draws at all (U73).
     pub(crate) show_widget: bool,
+    /// Whether the compact view/camera picker list is open (U188).
+    pub(crate) camera_open: bool,
+    /// The rectangle the picker button and its open list cover this frame (U188).
+    camera_rect: egui::Rect,
     /// The rectangle the open popover covered on the frame it last drew, or an empty rect.
     ///
     /// The shell dismisses a popover a press lands outside of, and keeps that press from picking, so
@@ -123,6 +129,8 @@ impl Default for ViewCluster {
             style_open: false,
             show_osd: false,
             show_widget: true,
+            camera_open: false,
+            camera_rect: egui::Rect::NOTHING,
             popup_rect: egui::Rect::NOTHING,
             rect: egui::Rect::NOTHING,
         }
@@ -142,7 +150,13 @@ impl ViewCluster {
 
     /// The rectangle of the open popover, when one is drawn; `None` while the cluster draws none.
     pub(crate) fn popup_rect(&self) -> Option<egui::Rect> {
-        (self.popup_rect != egui::Rect::NOTHING).then_some(self.popup_rect)
+        let rect = match (self.popup_rect != egui::Rect::NOTHING, self.camera_rect != egui::Rect::NOTHING) {
+            (true, true) => self.popup_rect.union(self.camera_rect),
+            (true, false) => self.popup_rect,
+            (false, true) => self.camera_rect,
+            (false, false) => egui::Rect::NOTHING,
+        };
+        (rect != egui::Rect::NOTHING).then_some(rect)
     }
 
     /// Closes whichever popover the cluster has open; a press outside it is what calls this.
@@ -150,6 +164,8 @@ impl ViewCluster {
         self.style_open = false;
         self.layout_open = false;
         self.settings_open = false;
+        self.camera_open = false;
+        self.camera_rect = egui::Rect::NOTHING;
     }
 }
 
@@ -202,6 +218,109 @@ pub(crate) enum ClusterAction {
     SetOrientation(Orientation),
     /// Open Settings on the *View* page, where the display strengths live.
     OpenSettings,
+}
+
+/// The active view's camera choices the corner picker lists (U188).
+pub(crate) struct CameraPickerView<'a> {
+    /// The authored scene cameras, by id and name, in tree order.
+    pub(crate) cameras: &'a [(model::Id, String)],
+    /// The active leaf's camera mode.
+    pub(crate) mode: CameraMode,
+    /// The active leaf's preset, when it is in one.
+    pub(crate) preset: Option<OpeningView>,
+}
+
+/// What the corner picker asks the active leaf to do (U188).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CameraPick {
+    /// Return the leaf to its own navigable camera.
+    Free,
+    /// Look through this authored camera (unpinned).
+    Authored(model::Id),
+    /// Snap the leaf to a standard orthographic view.
+    Preset(OpeningView),
+}
+
+/// Draws the compact view and camera picker beside the orientation widget and returns a pick.
+///
+/// The button is a camera icon with an accessible name, focusable and toggled by Enter or Space too;
+/// the list marks the active leaf's current camera or standard view and closes on Escape or a press
+/// outside it through [`ViewCluster::close_popup`]. The button and list rectangles join the cluster's
+/// popup rectangle, so pressing a row is chrome and never picks the scene underneath (ADR 0080).
+pub(crate) fn camera_picker(
+    ui: &mut egui::Ui,
+    viewport: egui::Rect,
+    rect: egui::Rect,
+    state: &mut ViewCluster,
+    view: CameraPickerView<'_>,
+    opacity: u32,
+) -> Option<CameraPick> {
+    let lang = ui::language(ui.ctx());
+    let label = text::Message::ViewCameraPicker.text(lang);
+    let response = egui::Area::new(egui::Id::unique("view_camera_picker"))
+        .order(egui::Order::Middle)
+        .fixed_pos(rect.min)
+        .constrain_to(viewport)
+        .show(ui.ctx(), |ui| {
+            icons::icon_button_sized(ui, icons::scene::CAMERA, 26.0, 16.0, label, true, state.camera_open)
+        })
+        .inner;
+    let key = ui.ctx().input(|input| input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Space));
+    if response.clicked() || (response.has_focus() && key) {
+        state.camera_open = !state.camera_open;
+        state.layout_open = false;
+        state.style_open = false;
+        state.settings_open = false;
+        ui.ctx().request_repaint();
+    }
+    let button_rect = response.rect;
+    let mut popup_rect = egui::Rect::NOTHING;
+    let mut picked = None;
+    if state.camera_open {
+        if ui.ctx().input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            state.camera_open = false;
+        } else {
+            let align = if rect.center().x > viewport.center().x {
+                egui::RectAlign::BOTTOM_END
+            } else {
+                egui::RectAlign::BOTTOM_START
+            };
+            let width = 190.0_f32.min(viewport.width() - 12.0).max(120.0);
+            let display = Popup::from_response(&response)
+                .id(egui::Id::unique("view_camera_picker_list"))
+                .open_bool(&mut state.camera_open)
+                .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+                .align(align)
+                .gap(theme::STEP)
+                .width(width)
+                .frame(popover_frame(ui, opacity))
+                .show(|ui| {
+                    let free = view.mode.is_free() && !view.preset.is_some_and(OpeningView::is_standard);
+                    if glyph_row(ui, icons::view::ORBIT, text::Message::ViewCameraFree.text(lang), free) {
+                        picked = Some(CameraPick::Free);
+                    }
+                    for (id, name) in view.cameras {
+                        let on = view.mode.camera() == Some(*id);
+                        if glyph_row(ui, icons::scene::CAMERA, name, on) {
+                            picked = Some(CameraPick::Authored(*id));
+                        }
+                    }
+                    ui.separator();
+                    for preset in OpeningView::ALL.into_iter().filter(|preset| preset.is_standard()) {
+                        let on = view.mode.is_free() && view.preset == Some(preset);
+                        if glyph_row(ui, preset_icon(preset), preset.label(lang), on) {
+                            picked = Some(CameraPick::Preset(preset));
+                        }
+                    }
+                });
+            popup_rect = display.map_or(egui::Rect::NOTHING, |drawn| drawn.response.rect);
+            if picked.is_some() {
+                state.camera_open = false;
+            }
+        }
+    }
+    state.camera_rect = if state.camera_open { button_rect.union(popup_rect) } else { egui::Rect::NOTHING };
+    picked
 }
 
 /// The point the cluster's bottom centre is pinned to: the bottom centre of `viewport`, raised by
@@ -635,10 +754,11 @@ pub(crate) fn preset_icon(view: OpeningView) -> icons::Icon {
 /// A popover row is not a text button: the preset and split lists are where a named view is a glyph
 /// the user learns, so the row draws the icon and keeps the name beside it as the label (U118).
 fn glyph_row(ui: &mut egui::Ui, icon: icons::Icon, label: &str, on: bool) -> bool {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let visuals = ui.style().interact_selectable(&response, on);
-        ui.painter().rect(
+        let painter = ui.painter().with_clip_rect(rect);
+        painter.rect(
             rect,
             egui::CornerRadius::same(theme::RADIUS),
             visuals.weak_bg_fill,
@@ -648,7 +768,7 @@ fn glyph_row(ui: &mut egui::Ui, icon: icons::Icon, label: &str, on: bool) -> boo
         let glyph =
             egui::Rect::from_center_size(egui::pos2(rect.left() + 14.0, rect.center().y), egui::Vec2::splat(16.0));
         icons::draw_icon(ui, icon, glyph, 16.0, visuals.fg_stroke.color);
-        ui.painter().text(
+        painter.text(
             egui::pos2(rect.left() + 28.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
             label,
@@ -1525,5 +1645,110 @@ mod tests {
                 "the turn step shows its own value in {lang:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_corner_picker_lists_cameras_and_standard_views_and_opens_by_keyboard() {
+        use crate::view_cluster::{CameraPick, CameraPickerView, camera_picker};
+        struct Picker<'a> {
+            ctx: &'a egui::Context,
+            screen: egui::Rect,
+            button: egui::Rect,
+            camera: model::Id,
+            cameras: &'a [(model::Id, String)],
+            state: ViewCluster,
+            picked: Vec<CameraPick>,
+        }
+        impl Picker<'_> {
+            fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+                let state = &mut self.state;
+                let picked = &mut self.picked;
+                self.ctx.run_ui(egui::RawInput { screen_rect: Some(self.screen), events, ..Default::default() }, |ui| {
+                    let view = CameraPickerView {
+                        cameras: self.cameras,
+                        mode: CameraMode::Authored(self.camera),
+                        preset: None,
+                    };
+                    if let Some(pick) = camera_picker(ui, self.screen, self.button, state, view, 92) {
+                        picked.push(pick);
+                    }
+                })
+            }
+        }
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        ui::set_language(&ctx, ui::Lang::En);
+        ctx.enable_accesskit();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+        let button = egui::Rect::from_min_size(egui::pos2(520.0, 12.0), egui::vec2(26.0, 24.0));
+        let camera = model::Id::new(7).expect("camera id");
+        let cameras = vec![(camera, "Kitchen camera".to_owned())];
+        let mut picker = Picker {
+            ctx: &ctx,
+            screen,
+            button,
+            camera,
+            cameras: &cameras,
+            state: ViewCluster::default(),
+            picked: Vec::new(),
+        };
+        let opened = picker.frame(Vec::new());
+        opened.drop_without_applying_deltas();
+        // The icon button is reachable by the keyboard: Tab focuses it and Enter opens the list.
+        let tab = egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for events in [vec![tab], vec![enter]] {
+            let output = picker.frame(events);
+            output.drop_without_applying_deltas();
+        }
+        assert!(picker.state.camera_open, "Enter on the focused camera button opens the picker");
+        let output = picker.frame(Vec::new());
+        let texts = crate::test_support::drawn_text(&output.shapes);
+        assert!(texts.iter().any(|text| text == text::Message::ViewCameraFree.text(ui::Lang::En)), "{texts:?}");
+        assert!(texts.iter().any(|text| text == "Kitchen camera"), "{texts:?}");
+        assert!(texts.iter().any(|text| text == "Top"), "a standard view is listed: {texts:?}");
+        let rect = picker.state.popup_rect().expect("the open picker reports its rectangle");
+        assert!(screen.contains_rect(rect), "the picker stays inside a 640 pt view: {rect:?}");
+        assert!(picker.picked.is_empty(), "reading an open list picks nothing");
+        let row = output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .and_then(|update| {
+                update.nodes.iter().find_map(|(_, node)| {
+                    if node.label() == Some("Kitchen camera") {
+                        let bounds = node.bounds()?;
+                        Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
+                    } else {
+                        None
+                    }
+                })
+            })
+            .expect("the camera row is in the accessibility tree");
+        output.drop_without_applying_deltas();
+        let press = |pressed| egui::Event::PointerButton {
+            pos: row,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for events in [vec![egui::Event::PointerMoved(row)], vec![press(true)], vec![press(false)]] {
+            let output = picker.frame(events);
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(picker.picked, vec![CameraPick::Authored(camera)]);
+        assert!(!picker.state.camera_open, "a picked row closes the list");
     }
 }

@@ -200,6 +200,26 @@ pub const FITTING_COLUMNS: &[Column] = &[
     Column::integer("price_minor"),
 ];
 
+/// The columns of `joints`.
+///
+/// A row is one fastener joint: a record of the document and not a node (`docs/domain/fasteners.md`
+/// §5, K13). It names the panel that carries the run, the panels it joins with the surface each
+/// contributes, the rule it is laid by and the count the rule derives — the purchase line a shop
+/// reads when it asks what holds two boards together.
+pub const JOINT_COLUMNS: &[Column] = &[
+    Column::integer("joint_id"),
+    Column::integer("host_id"),
+    Column::integer("product_id"),
+    Column::text("edge"),
+    Column::json("panels"),
+    Column::text("class"),
+    Column::text("article"),
+    Column::integer("qty"),
+    Column::text("rule"),
+    Column::text("plug"),
+    Column::integer("price_minor"),
+];
+
 /// The columns of `machining`.
 pub const MACHINING_COLUMNS: &[Column] = &[
     Column::integer("machining_id"),
@@ -211,6 +231,25 @@ pub const MACHINING_COLUMNS: &[Column] = &[
     Column::integer("diameter_um").in_unit("um"),
     Column::integer("depth_um").in_unit("um"),
     Column::json("params"),
+];
+
+/// The columns of `profiles`.
+///
+/// One row per end profile on a panel, in the panel's application order. `target` is the
+/// `ProfileTarget` JSON (an outline edge, the whole contour or a cutout), the radii are document
+/// micrometres, `shift` is K3's coefficient in ten-thousandths and `finish` is the finish section
+/// slug or empty when the treatment names none.
+pub const PROFILE_COLUMNS: &[Column] = &[
+    Column::integer("node_id"),
+    Column::integer("seq"),
+    Column::json("target"),
+    Column::text("kind"),
+    Column::integer("top_radius_um").in_unit("um"),
+    Column::integer("bottom_radius_um").in_unit("um"),
+    Column::integer("shift"),
+    Column::integer("offset_um").in_unit("um"),
+    Column::integer("length_um").in_unit("um"),
+    Column::text("finish"),
 ];
 
 /// The columns of `materials`.
@@ -276,7 +315,9 @@ pub const TABLES: &[TableSpec] = &[
     TableSpec { name: "contours", file: "contours.jsonl", key: "node_id+ring+seq", columns: CONTOUR_COLUMNS },
     TableSpec { name: "facades", file: "facades.jsonl", key: "node_id", columns: FACADE_COLUMNS },
     TableSpec { name: "fittings", file: "fittings.jsonl", key: "node_id+machining_id", columns: FITTING_COLUMNS },
+    TableSpec { name: "joints", file: "joints.jsonl", key: "joint_id+host_id", columns: JOINT_COLUMNS },
     TableSpec { name: "machining", file: "machining.jsonl", key: "machining_id", columns: MACHINING_COLUMNS },
+    TableSpec { name: "profiles", file: "profiles.jsonl", key: "node_id+seq", columns: PROFILE_COLUMNS },
     TableSpec { name: "materials", file: "materials.jsonl", key: "material_id", columns: MATERIAL_COLUMNS },
     TableSpec { name: "sheets", file: "sheets.jsonl", key: "material_id", columns: SHEET_COLUMNS },
     TableSpec { name: "classes", file: "classes.jsonl", key: "code", columns: CLASS_COLUMNS },

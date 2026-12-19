@@ -12,8 +12,11 @@
 //! here reasons with. Its **guide** is what the primary ray met — the surface's albedo, the shading
 //! normal that faced it and how far away it was — and it is where an edge lives: two neighbouring
 //! pixels belong to one surface only when all three agree. The **edge-avoiding à-trous wavelet**
-//! (Dammertz et al. 2010) then widens its kernel level by level, so five passes see a 32-pixel
-//! neighbourhood while every tap is still stopped by the guide.
+//! (Dammertz et al. 2010) then widens its kernel level by level, and since Y20 the brightness stop is
+//! paired with a variance-guided stop: two noisy pixels of one surface differ by their own error bar
+//! and still average, while a converged pixel holds its edge. The default filter runs three levels;
+//! the learned denoiser refines the same variance-guided prior and restores the detail a wider kernel
+//! softens.
 //!
 //! The blend is ours: `α = r² / (r² + t²)`, where `r` is the pixel's own relative error and `t` is the
 //! error a catalogue image tolerates. A converged pixel keeps its raw value, so the filter leaves no
@@ -39,17 +42,17 @@ use crate::FinalError;
 /// How many à-trous levels the filter runs.
 ///
 /// The noise of a path tracer is white — one pixel's error says nothing about its neighbour's — so the
-/// first level takes most of it: the five-by-five kernel's own spread is a quarter of one tap's, and
-/// three levels reach eight pixels with a factor of a hundred off the noise. More levels smooth further
-/// and buy a *bias* instead: a board lit by a lamp is convex, and a wider kernel flattens the falloff
-/// under it. Three is where the measurements of the note put the trade, and the entry allows three.
+/// first level takes most of it; three levels reach sixteen pixels and, with the variance-guided stop
+/// below, take the low-frequency indirect blotches out of a thirty-two sample picture while the guide
+/// keeps every board edge and grain line. The learned denoiser refines this same prior.
 pub const LEVELS: u32 = 3;
 
 /// The fewest samples a pixel takes before it may retire early.
 ///
 /// A variance estimated from one or two samples says nothing, so a pixel is traced to at least this
-/// count whatever the picture looks like; below it the filter also trusts itself rather than the error
-/// bar, because there is no error bar yet.
+/// count whatever the picture looks like; below it the blend keeps the raw grain rather than smear
+/// five samples across a sixteen-pixel kernel (`blend_weight`). A pixel whose samples all came back
+/// black has no error bar yet either and never retires on that zero spread.
 pub const MIN_SAMPLES: u32 = 32;
 
 /// The relative error a catalogued image tolerates: a fiftieth of a code value, a fifth of a percent.
@@ -59,6 +62,22 @@ pub const MIN_SAMPLES: u32 = 32;
 /// — the quantisation of the file hides it. Below this the filter stops replacing a pixel and the
 /// tracer stops tracing it: one threshold, one meaning, two savings.
 pub const TARGET_RELATIVE_ERROR: f32 = 0.002;
+
+/// The brightness-stop sigma of the demodulated diffuse-indirect filter (Y21).
+///
+/// The demodulated irradiance is smooth in expectation, so the relative signal stop that protects a
+/// reflection on glass is widened to let its noise average; the guide's geometry stops still protect
+/// every fold and every distance step.
+pub const DEMODULATED_SIGNAL_SIGMA: f32 = 3.0;
+
+/// The relative error at which a pixel stops being traced, before the filter blend's own target.
+///
+/// The blend target is a twentieth of a code value, which almost no pixel reaches at the sample
+/// counts a person waits for, so using it as the retirement gate meant no pixel ever retired and
+/// every run paid for the whole image on every sample. Retirement asks for one percent: a surface
+/// that has converged that far has nothing left a screen shows, and it stops costing samples that
+/// the glossy spheres and the glass need (`plan/notes/U165.md`).
+pub const RETIRE_RELATIVE_ERROR: f32 = 0.01;
 
 /// The luminance a pixel's noise is measured against, Rec. 709's weights.
 pub const LUMINANCE: [f32; 3] = [0.2126, 0.7152, 0.0722];
@@ -105,6 +124,54 @@ pub const FAR_AWAY: f32 = 1.0e7;
 
 /// The fewest pixels worth sharing a level between threads, so a unit test is not a thread each.
 const PARALLEL_PIXELS: usize = 1 << 17;
+
+/// How many times the three-by-three median luminance a pixel may be before it is taken for a
+/// firefly and scaled back to it.
+///
+/// The guard is for a true outlier — a caustic through glass landing on one pixel — and not for
+/// ordinary Monte Carlo noise in a dim room. A four-times median flagged fifteen percent of the
+/// pixels of a 128-sample dim kitchen and crushed their light to the median, darkening the whole
+/// picture by a third; thirty-two times the median, with the floor below, leaves every fluctuating
+/// dark pixel alone and still takes a sample that is orders of magnitude brighter than its
+/// neighbours.
+const FIREFLY_RATIO: f32 = 32.0;
+
+/// The dimmest light a firefly is judged against, so noise in a black corner is not medalled.
+const FIREFLY_FLOOR: f32 = 0.02;
+
+/// How much a neighbour's brightness may differ from the centre's before the tap is down-weighted.
+///
+/// The three geometric guides know a board from the air and a face from a fold; they know nothing of
+/// a small bright reflection on a smooth glass ball, whose albedo and normal vary as slowly as the
+/// glass around it. Without a stop on the signal itself the filter averaged a softbox's reflection
+/// into the glass like so much noise — the blurred, low-resolution look the owner saw beside
+/// Cycles' crisp highlight (U166). The stop is relative to the brighter of the two, so it is the
+/// same on a lamp-lit board and in a dark corner, and it is wide enough that ordinary sample noise
+/// still passes through the filter.
+pub const SIGMA_RADIANCE: f32 = 0.4;
+
+/// The width of the variance-guided brightness stop in the default filter.
+///
+/// A noise difference between two pixels is judged against their own variances: a flat wall at
+/// thirty-two samples may differ by a fifth of its radiance and still be one surface, while a
+/// converged pixel's neighbour is held to a much tighter difference. `k` widens the allowance with
+/// the error bar; the relative brightness stop above remains as a floor for pixels whose variance
+/// has not yet been measured.
+pub const SIGMA_VARIANCE: f32 = 2.0;
+
+/// The à-trous levels and variance allowance of the learned denoiser's prior (Y20).
+///
+/// The learned network refines the same variance-guided picture the plain Denoise path writes, so a
+/// person can compare the two without a second filter hiding under the checkbox; the residual
+/// restores fine detail and removes the grain that survives the prior.
+pub const LEARNED_LEVELS: u32 = LEVELS;
+
+/// The variance stop's width in the learned denoiser's prior.
+pub const LEARNED_SIGMA_VARIANCE: f32 = SIGMA_VARIANCE;
+
+/// The radiance below which the signal stop does not judge a relative difference, so a dark pixel's
+/// small absolute noise is not mistaken for an edge.
+const RADIANCE_FLOOR: f32 = 0.02;
 
 /// B3-spline weights of one tap, the kernel of the à-trous pass; they sum to one.
 const KERNEL: [f32; 5] = [1.0 / 16.0, 1.0 / 4.0, 3.0 / 8.0, 1.0 / 4.0, 1.0 / 16.0];
@@ -207,14 +274,68 @@ impl Frame {
 
     /// The radiance of every pixel after the filter, row-major and unblended.
     ///
-    /// These are what five à-trous levels produce on their own; [`Frame::denoise`] is the value a
+    /// These are what the à-trous levels produce on their own; [`Frame::denoise`] is the value a
     /// picture is made of.
     pub fn filtered(&self) -> Vec<[f32; 3]> {
+        self.filtered_with_signal(SIGMA_RADIANCE)
+    }
+
+    /// The same à-trous filter with the brightness stop's own sigma (Y21): the demodulated indirect
+    /// irradiance is smooth in expectation, so a wider stop lets its noise average instead of being
+    /// frozen by the relative signal test a combined radiance picture needs.
+    pub fn filtered_with_signal(&self, signal_sigma: f32) -> Vec<[f32; 3]> {
+        self.filtered_with(signal_sigma, LEVELS, SIGMA_VARIANCE)
+    }
+
+    /// The same filter with explicit levels and variance guidance: the learned denoiser's wider
+    /// prior (`LEARNED_LEVELS`, `LEARNED_SIGMA_VARIANCE`) and the plain filter's own numbers.
+    pub fn filtered_with(&self, signal_sigma: f32, levels: u32, variance_gain: f32) -> Vec<[f32; 3]> {
         let mut source: Vec<[f32; 3]> = self.pixels.iter().map(|pixel| finite(pixel.mean)).collect();
+        // A caustic through glass can land a whole sample on a bright face once in a thousand draws:
+        // a bright speck survives every average and the filter spreads it into a stain. A three-by-
+        // three median of luminance suppresses a speck while a straight edge keeps its own side's
+        // median, and the pixel is scaled to that median rather than replaced channel by channel so
+        // its hue stays its own (U165).
+        let width = self.width as usize;
+        if width > 2 && self.height > 2 {
+            let mut medians = vec![0.0f32; source.len()];
+            for y in 0..self.height as usize {
+                for x in 0..width {
+                    let mut window = [0.0f32; 9];
+                    let mut count = 0usize;
+                    for dy in -1i32..=1 {
+                        for dx in -1i32..=1 {
+                            let nx = (x as i32 + dx).clamp(0, width as i32 - 1) as usize;
+                            let ny = (y as i32 + dy).clamp(0, self.height as i32 - 1) as usize;
+                            if let Some(value) = source.get(ny * width + nx) {
+                                window[count] = luminance(*value);
+                                count += 1;
+                            }
+                        }
+                    }
+                    let slice = &mut window[..count];
+                    slice.sort_by(|a, b| a.total_cmp(b));
+                    medians[y * width + x] = slice[count / 2];
+                }
+            }
+            for (index, pixel) in source.iter_mut().enumerate() {
+                let Some(median) = medians.get(index).copied() else { continue };
+                let brightness = luminance(*pixel);
+                if brightness > median.max(FIREFLY_FLOOR) * FIREFLY_RATIO && brightness > 0.0 {
+                    let scale = median / brightness;
+                    *pixel = [pixel[0] * scale, pixel[1] * scale, pixel[2] * scale];
+                }
+            }
+        }
         let mut target = vec![[0.0f32; 3]; source.len()];
         // The normals are made unit once instead of once per tap, which is a square root per pixel
         // and level rather than twenty-five.
         let normals: Vec<[f32; 3]> = self.guides.iter().map(Guide::unit_normal).collect();
+        let variances: Vec<f32> = self.pixels.iter().map(|pixel| luminance(finite(pixel.variance)).max(0.0)).collect();
+        let gradients: Vec<(f32, f32)> = (0..self.height)
+            .flat_map(|y| (0..self.width).map(move |x| (x, y)))
+            .map(|(x, y)| self.distance_gradient(x, y))
+            .collect();
         let width = self.width as usize;
         // A level is one pass over the whole image and every row of it is independent, so the rows are
         // shared out: a megapixel of three levels is a second of one core and a fraction of that on
@@ -227,14 +348,24 @@ impl Frame {
         };
         let threads = cores.clamp(1, (self.height as usize).max(1));
         let band = (self.height as usize).div_ceil(threads).max(1);
-        for level in 0..LEVELS {
+        for level in 0..levels {
             let step = 1i32 << level;
             let (rows, source_now) = (self.height, &source);
             let run = |first: usize, chunk: &mut [[f32; 3]]| {
                 for (row, line) in chunk.chunks_mut(width).enumerate() {
                     let Some(y) = u32::try_from(first + row).ok().filter(|y| *y < rows) else { continue };
                     for (x, slot) in line.iter_mut().enumerate() {
-                        *slot = self.filter_at(source_now, &normals, x as u32, y, step);
+                        *slot = self.filter_at(
+                            source_now,
+                            &normals,
+                            &variances,
+                            &gradients,
+                            x as u32,
+                            y,
+                            step,
+                            signal_sigma,
+                            variance_gain,
+                        );
                     }
                 }
             };
@@ -253,13 +384,83 @@ impl Frame {
         source
     }
 
+    /// The frame split by albedo for a demodulated diffuse-indirect filter, and the albedo itself.
+    ///
+    /// Each sample's mean and variance are divided by the primary hit's albedo channel by channel
+    /// (the albedo is a clamped reflectance in 0.02..=1), and the guide's albedo is flattened so the
+    /// filter stops only on geometry, not on the picture painted on the board. Filtering the
+    /// irradiance and multiplying the albedo back afterwards keeps a decor's contrast while the
+    /// noise on it is smoothed (`Frame::denoise_demodulated`, Y21).
+    pub fn demodulate(&self) -> (Frame, Vec<[f32; 3]>) {
+        let mut pixels = Vec::with_capacity(self.pixels.len());
+        let mut albedo = Vec::with_capacity(self.pixels.len());
+        let mut guides = self.guides.clone();
+        for (index, sample) in self.pixels.iter().enumerate() {
+            let guide = self.guides.get(index).copied().unwrap_or_default();
+            let reflectance = guide.albedo.map(|value| if value.is_finite() { value.clamp(0.02, 1.0) } else { 1.0 });
+            let divide = |value: f32, by: f32| if value.is_finite() { (value / by).max(0.0) } else { 0.0 };
+            pixels.push(Sample {
+                mean: [
+                    divide(sample.mean[0], reflectance[0]),
+                    divide(sample.mean[1], reflectance[1]),
+                    divide(sample.mean[2], reflectance[2]),
+                ],
+                variance: [
+                    divide(sample.variance[0], reflectance[0] * reflectance[0]),
+                    divide(sample.variance[1], reflectance[1] * reflectance[1]),
+                    divide(sample.variance[2], reflectance[2] * reflectance[2]),
+                ],
+                count: sample.count,
+            });
+            albedo.push(reflectance);
+            if let Some(guide) = guides.get_mut(index) {
+                guide.albedo = [0.5, 0.5, 0.5];
+            }
+        }
+        let frame = Frame { width: self.width, height: self.height, pixels, guides };
+        (frame, albedo)
+    }
+
+    /// The demodulated filter: irradiance filtered with the guide, radiance restored by the albedo.
+    pub fn denoise_demodulated(&self) -> Vec<[f32; 3]> {
+        let (frame, albedo) = self.demodulate();
+        let irradiance = frame.denoise_with_signal_sigma(DEMODULATED_SIGNAL_SIGMA);
+        irradiance
+            .iter()
+            .zip(&albedo)
+            .map(|(light, reflectance)| {
+                [light[0] * reflectance[0], light[1] * reflectance[1], light[2] * reflectance[2]]
+            })
+            .collect()
+    }
+
     /// The radiance of every pixel after the filter and the blend: the picture the render writes.
     ///
     /// The blend is the pixel's own error bar against [`TARGET_RELATIVE_ERROR`]: a converged pixel is
     /// left exactly as it was traced, so the filter adds no blur of its own to an image that did not
     /// need it.
     pub fn denoise(&self) -> Vec<[f32; 3]> {
-        let filtered = self.filtered();
+        self.denoise_with_signal_sigma(SIGMA_RADIANCE)
+    }
+
+    /// The wider variance-guided prior the learned denoiser refines (Y20).
+    pub fn denoise_learned(&self) -> Vec<[f32; 3]> {
+        self.denoise_with(SIGMA_RADIANCE, LEARNED_LEVELS, LEARNED_SIGMA_VARIANCE)
+    }
+
+    /// The learned denoiser's prior for the demodulated diffuse indirect part of a budget run (Y21).
+    pub fn denoise_learned_demodulated(&self) -> Vec<[f32; 3]> {
+        self.denoise_with(DEMODULATED_SIGNAL_SIGMA, LEARNED_LEVELS, LEARNED_SIGMA_VARIANCE)
+    }
+
+    /// The filter and blend with a chosen brightness-stop sigma (Y21), for a demodulated part.
+    pub fn denoise_with_signal_sigma(&self, signal_sigma: f32) -> Vec<[f32; 3]> {
+        self.denoise_with(signal_sigma, LEVELS, SIGMA_VARIANCE)
+    }
+
+    /// The filter and blend with explicit levels, signal and variance stops.
+    pub fn denoise_with(&self, signal_sigma: f32, levels: u32, variance_gain: f32) -> Vec<[f32; 3]> {
+        let filtered = self.filtered_with(signal_sigma, levels, variance_gain);
         self.pixels
             .iter()
             .zip(filtered)
@@ -284,7 +485,19 @@ impl Frame {
     }
 
     /// One pixel of one à-trous level: the guide-stopped weighted mean of its neighbourhood.
-    fn filter_at(&self, source: &[[f32; 3]], normals: &[[f32; 3]], x: u32, y: u32, step: i32) -> [f32; 3] {
+    #[allow(clippy::too_many_arguments)]
+    fn filter_at(
+        &self,
+        source: &[[f32; 3]],
+        normals: &[[f32; 3]],
+        variances: &[f32],
+        gradients: &[(f32, f32)],
+        x: u32,
+        y: u32,
+        step: i32,
+        signal_sigma: f32,
+        variance_gain: f32,
+    ) -> [f32; 3] {
         let Some(centre_at) = self.index(x, y) else { return [0.0; 3] };
         let centre = self.guides.get(centre_at).copied().unwrap_or_default();
         let centre_normal = normals.get(centre_at).copied().unwrap_or([0.0, 0.0, 1.0]);
@@ -292,7 +505,7 @@ impl Frame {
         // The depth a neighbour is compared against is the one the centre's own surface predicts, not
         // the centre's depth: on a floor seen at a glancing angle a neighbour sixteen pixels away is
         // hundreds of millimetres further, and it is still the same floor.
-        let (gradient_x, gradient_y) = self.distance_gradient(x, y);
+        let (gradient_x, gradient_y) = gradients.get(centre_at).copied().unwrap_or((0.0, 0.0));
         let tolerance = SIGMA_DISTANCE * centre.distance.abs().max(DISTANCE_FLOOR);
         let (x, y) = (i64::from(x), i64::from(y));
         // The five columns and rows the kernel reads, clamped to the picture and worked out once: a tap
@@ -316,6 +529,7 @@ impl Frame {
                 // sixteenths.
                 let mut weight = kernel_x * kernel_y;
                 let other_at = row.saturating_add(column);
+                let value = source.get(other_at).copied().unwrap_or([0.0; 3]);
                 if offset_x != 0 || offset_y != 0 {
                     let other = self.guides.get(other_at).copied().unwrap_or_default();
                     let other_normal = normals.get(other_at).copied().unwrap_or([0.0, 0.0, 1.0]);
@@ -326,12 +540,26 @@ impl Frame {
                         (offset_x, offset_y),
                         tolerance,
                     );
+                    // The brightness stop: a neighbour on the other side of a reflection's edge does
+                    // not average into the reflection, while two noisy samples of one surface do.
+                    let centre_light = luminance(raw);
+                    let other_light = luminance(value);
+                    let scale = centre_light.max(other_light).max(RADIANCE_FLOOR);
+                    let step = (other_light - centre_light).abs() / (scale * signal_sigma);
+                    weight *= 1.0 / (1.0 + step * step);
+                    if variance_gain > 0.0 {
+                        let centre_var = variances.get(centre_at).copied().unwrap_or(0.0);
+                        let other_var = variances.get(other_at).copied().unwrap_or(0.0);
+                        let floor = (0.01 * scale.max(RADIANCE_FLOOR)).powi(2);
+                        let denominator = variance_gain * variance_gain * (centre_var + other_var) + floor;
+                        let difference = other_light - centre_light;
+                        weight *= 1.0 / (1.0 + difference * difference / denominator);
+                    }
                 }
                 // A weight that is zero or not a number is a tap that is not there.
                 if !weight.is_finite() || weight <= 0.0 {
                     continue;
                 }
-                let value = source.get(other_at).copied().unwrap_or([0.0; 3]);
                 sum[0] += value[0] * weight;
                 sum[1] += value[1] * weight;
                 sum[2] += value[2] * weight;
@@ -414,35 +642,43 @@ pub fn luminance(colour: [f32; 3]) -> f32 {
 /// Measured on the luminance, with [`LIGHT_FLOOR`] as the smallest light a ratio is taken against, so
 /// a black pixel is judged by its absolute error and "0.2 of nothing" never divides.
 pub fn relative_error(mean: [f32; 3], variance: [f32; 3]) -> f32 {
-    let light = luminance(finite(mean)).max(LIGHT_FLOOR);
+    let mean_light = luminance(finite(mean));
     let spread = luminance(variance);
     // A variance that is not a number is an error of unknown size, which is the worst error there is.
     if !spread.is_finite() {
         return f32::INFINITY;
     }
+    // A pixel whose samples all came back black has no error bar: zero spread is not evidence that
+    // the surface receives no light, only that no light happened to arrive yet. Treating it as
+    // converged let a dim pixel retire on its first dark paths and kept the blend from lifting it
+    // with its neighbours' light, which froze black holes and dark blotches into a denoised picture.
+    if mean_light <= LIGHT_FLOOR && spread <= 0.0 {
+        return f32::INFINITY;
+    }
+    let light = mean_light.max(LIGHT_FLOOR);
     spread.max(0.0).sqrt() / light
 }
 
-/// Whether a pixel has converged enough to stop tracing: enough samples and an error under the target.
-///
-/// `count` is the number of samples the pixel has taken, which the device accumulates. This is the
-/// function the shader's retirement test transcribes.
+/// Whether a pixel has converged enough to stop tracing: enough samples and an error under
+/// [`RETIRE_RELATIVE_ERROR`]. `count` is the number of samples the pixel has taken, which the device
+/// accumulates. This is the function the shader's retirement test transcribes.
 pub fn retires(count: f32, mean: [f32; 3], variance: [f32; 3]) -> bool {
     // A number that is not a number is never a reason to stop looking at a pixel.
     if !count.is_finite() || mean.iter().chain(variance.iter()).any(|value| !value.is_finite()) {
         return false;
     }
-    count >= MIN_SAMPLES as f32 && relative_error(mean, variance) < TARGET_RELATIVE_ERROR
+    count >= MIN_SAMPLES as f32 && relative_error(mean, variance) < RETIRE_RELATIVE_ERROR
 }
 
 /// How much of the filtered pixel replaces the raw one: `α = r² / (r² + t²)`.
 ///
 /// Zero for a converged pixel, one for a pixel whose error is far above the target, and one half at
-/// the target itself. A pixel that has taken fewer than [`MIN_SAMPLES`] has no error bar yet and takes
-/// the filtered value whole — it is the noisiest pixel there is.
+/// the target itself. A pixel that has taken fewer than [`MIN_SAMPLES`] has no error bar yet, and a
+/// few samples are too thin to average across a sixteen-pixel kernel: there the raw grain is shown
+/// whole rather than smeared into a blotch.
 pub fn blend_weight(count: u32, mean: [f32; 3], variance: [f32; 3]) -> f32 {
     if count < MIN_SAMPLES {
-        return 1.0;
+        return 0.0;
     }
     let error = relative_error(mean, variance);
     let target = TARGET_RELATIVE_ERROR;
@@ -580,16 +816,17 @@ mod tests {
         let converged = [0.5f32; 3];
         // A relative error of exactly the target on a light of one half: the width is the target times
         // the light.
-        let width = TARGET_RELATIVE_ERROR * luminance(converged);
+        let width = RETIRE_RELATIVE_ERROR * luminance(converged);
         let variance = [width * width; 3];
-        assert!((relative_error(converged, variance) - TARGET_RELATIVE_ERROR).abs() < 1.0e-6);
+        assert!((relative_error(converged, variance) - RETIRE_RELATIVE_ERROR).abs() < 1.0e-6);
         assert!(!retires(31.0, converged, variance), "a pixel cannot judge its own error below thirty-two samples");
         assert!(!retires(32.0, converged, variance), "the target itself is not yet under the target");
         let better = [width * 0.5 * width * 0.5; 3];
         assert!(retires(32.0, converged, better), "half the target error retires at the thirty-second sample");
         assert!(retires(4096.0, converged, better));
-        // A light under the floor is judged by its absolute error, so a black pixel can converge.
-        assert!(retires(64.0, [0.0; 3], [0.0; 3]), "a shader that reports no light and no noise is converged");
+        // A pixel that has only seen black samples has no error bar yet and never retires on it: a
+        // dim surface can take thirty-two dark paths and still receive light on the next sample.
+        assert!(!retires(64.0, [0.0; 3], [0.0; 3]), "a black pixel with no spread has not converged");
         assert!(!retires(64.0, [0.0; 3], [1.0e-3; 3]), "and one that reports noise is not");
         // A broken value is never a reason to stop tracing.
         assert!(!retires(64.0, [f32::NAN; 3], [0.0; 3]));
@@ -603,9 +840,70 @@ mod tests {
         assert!((blend_weight(64, mean, [width * width; 3]) - 0.5).abs() < 1.0e-6);
         assert!(blend_weight(64, mean, [width * 0.1 * width * 0.1; 3]) < 0.01);
         assert!(blend_weight(64, mean, [width * 10.0 * width * 10.0; 3]) > 0.99);
-        // A pixel with no error bar yet takes the filtered value whole, and a broken one does too.
-        assert_eq!(blend_weight(1, mean, [0.0; 3]), 1.0);
+        // A pixel with no error bar yet keeps its grain, and a broken error bar takes the filter whole.
+        assert_eq!(blend_weight(1, mean, [0.0; 3]), 0.0, "a one-sample picture keeps its grain, not a blotch");
+        assert_eq!(blend_weight(MIN_SAMPLES - 1, mean, [0.0; 3]), 0.0);
         assert_eq!(blend_weight(64, mean, [f32::INFINITY; 3]), 1.0);
+        assert_eq!(blend_weight(64, [0.0; 3], [0.0; 3]), 1.0, "a black pixel takes the filter's neighbours");
+    }
+
+    #[test]
+    fn the_median_guard_keeps_a_dim_noisy_surface_bright_and_still_takes_a_firefly() {
+        // A dim wall at 128 samples has a median near zero and a wide spread; the guard must not
+        // mistake that spread for fireflies and crush its light (the old four-times ratio darkened a
+        // 128-sample dim kitchen to two thirds of its raw brightness).
+        let (width, height) = (64u32, 64u32);
+        let mut seed = 0x0a11_ce55u64;
+        let mut pixels = Vec::new();
+        let mut guides = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                let noise_value = noise(&mut seed).abs();
+                let value = if x == 32 && y == 32 { 5.0 } else { 0.08 + 0.06 * noise_value };
+                guides.push(flat(0.5, 2000.0));
+                pixels.push(Sample { mean: [value; 3], variance: [0.01; 3], count: 128 });
+            }
+        }
+        let frame = Frame::new(width, height, pixels, guides).expect("a bound frame");
+        let raw: Vec<[f32; 3]> = frame.pixels().iter().map(|pixel| pixel.mean).collect();
+        let filtered = frame.filtered();
+        let raw_mean = average(&raw, width, 0, width, 0, height);
+        let filtered_mean = average(&filtered, width, 0, width, 0, height);
+        let raw_firefly = raw[32 * width as usize + 32][0];
+        let filtered_firefly = filtered[32 * width as usize + 32][0];
+        assert!(raw_firefly > 4.0, "the fixture has one true firefly: {raw_firefly}");
+        assert!(filtered_firefly < 0.5, "the firefly is suppressed before the filter spreads it: {filtered_firefly}");
+        assert!(
+            (filtered_mean - raw_mean).abs() < raw_mean * 0.08,
+            "the dim surface keeps its brightness: {raw_mean} became {filtered_mean}"
+        );
+    }
+
+    #[test]
+    fn a_dim_noisy_flat_surface_keeps_its_mean_through_the_filter() {
+        let (width, height) = (64u32, 64u32);
+        let mut seed = 0x1234_9876_abcd_ef01u64;
+        let mut pixels = Vec::new();
+        let mut guides = Vec::new();
+        for _y in 0..height {
+            for _x in 0..width {
+                // A shot-noise-like distribution: a dim surface whose mean is 0.06 and whose spread
+                // reaches zero and four times the mean, the shape a 128-sample dim wall has.
+                let noise_value = noise(&mut seed);
+                let value = (0.06 * (1.0 + 1.2 * noise_value)).max(0.0);
+                guides.push(flat(0.6, 2000.0));
+                pixels.push(Sample { mean: [value; 3], variance: [0.06 * 0.06 / 128.0 * 2.0; 3], count: 128 });
+            }
+        }
+        let frame = Frame::new(width, height, pixels, guides).expect("a bound frame");
+        let raw: Vec<[f32; 3]> = frame.pixels().iter().map(|pixel| pixel.mean).collect();
+        let denoised = frame.denoise();
+        let raw_mean = average(&raw, width, 0, width, 0, height);
+        let denoised_mean = average(&denoised, width, 0, width, 0, height);
+        assert!(
+            (denoised_mean - raw_mean).abs() < raw_mean * 0.1,
+            "the dim surface keeps its brightness: {raw_mean} became {denoised_mean}"
+        );
     }
 
     #[test]
@@ -823,5 +1121,108 @@ mod tests {
         let raw: Vec<f32> = frame.pixels().iter().map(|pixel| pixel.mean[0]).collect();
         let moved = raw.iter().zip(&denoised).map(|(raw, denoised)| (raw - denoised[0]).abs()).fold(0.0f32, f32::max);
         assert_eq!(moved, 0.0, "a frame with no variance carried is not touched at all");
+    }
+
+    #[test]
+    fn a_small_bright_reflection_keeps_its_edge_in_the_filter() {
+        // A glass ball reflects a softbox as a small bright square on a surface whose albedo, normal
+        // and distance vary as slowly as the glass around it. Without the signal stop the filter
+        // averaged it into the glass like noise; this fixture is that square over a noisy flat field
+        // and the measurement is how much of its brightness and edge the filtered picture keeps.
+        let (width, height) = (32u32, 32u32);
+        let mut seed = 0x9e37_79b9u64;
+        let mut pixels = Vec::new();
+        let mut guides = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                guides.push(flat(0.5, 2000.0));
+                let centre = (14..18).contains(&x) && (14..18).contains(&y);
+                let base = if centre { 1.0 } else { 0.2 };
+                pixels.push(Sample { mean: [base + 0.01 * noise(&mut seed); 3], variance: [4.0e-4; 3], count: 128 });
+            }
+        }
+        let frame = Frame::new(width, height, pixels, guides).expect("a bound frame");
+        let denoised = frame.denoise();
+        let at = |x: u32, y: u32| -> f32 { denoised.get((y * width + x) as usize).map_or(0.0, |pixel| pixel[0]) };
+        let bright = (15..17).flat_map(|y| (15..17).map(move |x| (x, y))).map(|(x, y)| at(x, y)).sum::<f32>() / 4.0;
+        let near = [at(12, 16), at(20, 16), at(16, 12), at(16, 20)];
+        let dark = near.iter().sum::<f32>() / near.len() as f32;
+        assert!(bright > 0.70, "the reflection keeps its brightness: {bright}");
+        assert!(dark < 0.32, "and the glass beside it stays dark: {dark}");
+        assert!(bright - dark > 0.5, "the reflection's edge survives the filter: {bright} against {dark}");
+    }
+
+    #[test]
+    fn the_demodulated_filter_keeps_a_decor_contrast_the_single_filter_blurs() {
+        // Y21: a board whose albedo alternates by a small step (below the guide's grain stop) under
+        // a smooth irradiance. The single-buffer filter averages the radiance across the grain and
+        // flattens the pattern; the demodulated filter divides the albedo out, smooths the
+        // irradiance and multiplies the board back, so the pattern keeps its contrast.
+        let (width, height) = (32u32, 16u32);
+        let mut seed = 0x1234_5678u64;
+        let irradiance = 0.6f32;
+        let mut pixels = Vec::new();
+        let mut guides = Vec::new();
+        let mut truth = Vec::new();
+        for _y in 0..height {
+            for x in 0..width {
+                let band = (x / 4) % 2;
+                let albedo = if band == 0 { 0.50 } else { 0.52 };
+                let true_radiance = albedo * irradiance;
+                // Noise on the sample mean, a tenth of the radiance: enough to make the filter act.
+                let jitter = 0.12 * noise(&mut seed);
+                let mean = true_radiance * (1.0 + jitter);
+                pixels.push(Sample {
+                    mean: [mean, mean, mean],
+                    variance: [(0.12 * true_radiance).powi(2); 3],
+                    count: 32,
+                });
+                let mut guide = flat(albedo, 2000.0);
+                guide.albedo = [albedo, albedo, albedo];
+                guides.push(guide);
+                truth.push([true_radiance; 3]);
+            }
+        }
+        let frame = Frame::new(width, height, pixels, guides).expect("a bound frame");
+        let single = frame.denoise();
+        let demodulated = frame.denoise_demodulated();
+        let contrast = |picture: &[[f32; 3]]| -> f32 {
+            let (mut bright, mut dark, mut bright_n, mut dark_n) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+            for y in 2..height - 2 {
+                for x in 2..width - 2 {
+                    let pixel = picture[(y * width + x) as usize][0];
+                    if (x / 4) % 2 == 1 {
+                        bright += pixel;
+                        bright_n += 1.0;
+                    } else {
+                        dark += pixel;
+                        dark_n += 1.0;
+                    }
+                }
+            }
+            bright / bright_n.max(1.0) - dark / dark_n.max(1.0)
+        };
+        let expected = contrast(&truth);
+        let single_contrast = contrast(&single);
+        let demodulated_contrast = contrast(&demodulated);
+        let rms = |picture: &[[f32; 3]]| -> f32 {
+            let sum: f32 =
+                picture.iter().zip(&truth).map(|(pixel, true_pixel)| (pixel[0] - true_pixel[0]).powi(2)).sum();
+            (sum / picture.len() as f32).sqrt()
+        };
+        println!(
+            "decor contrast {expected:.4}: single {single_contrast:.4} (rms {:.4}), demodulated {demodulated_contrast:.4} (rms {:.4})",
+            rms(&single),
+            rms(&demodulated)
+        );
+        assert!(
+            demodulated_contrast > single_contrast * 1.10,
+            "the demodulated filter keeps more of the decor: {demodulated_contrast} against {single_contrast}"
+        );
+        assert!(
+            demodulated_contrast > expected * 0.85,
+            "and stays near the board's own contrast: {demodulated_contrast} of {expected}"
+        );
+        assert!(rms(&demodulated) < rms(&single), "and it is closer to the true radiance");
     }
 }

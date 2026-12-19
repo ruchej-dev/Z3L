@@ -194,7 +194,10 @@ fn light_icon(
     }
 
     let tip = match light.kind() {
-        LightKind::Sun => {
+        // A sun and a window both emit along the node's local `-Z`, so both wear the same dashed
+        // arrow: a rectangle that turns under the hand has to say which way it faces, or its rotation
+        // is invisible (U162). A point light radiates everywhere and has no direction to show.
+        LightKind::Sun | LightKind::Area => {
             let travel = world.rotation() * -DVec3::Z;
             let size = icon_world_size(camera, viewport, world.translation(), ICON_SIZE_POINTS);
             screen_point(camera, viewport, world.translation() + travel * size).and_then(|end| {
@@ -214,9 +217,8 @@ fn light_icon(
                 Some(arrow_tip)
             })
         }
-        // A window's glyph is its own pane and outline, which the frame carries: a circle on its
-        // centre would be a second mark for one object and would hide the face's extent (L2).
-        LightKind::Point | LightKind::Area => None,
+        // A point light's glyph is its star alone: it radiates from a place and has no direction.
+        LightKind::Point => None,
     };
 
     Some(SceneIcon { id, kind: IconKind::Light, position, tip, body: None, circle: Some(LIGHT_RADIUS), segments })
@@ -502,13 +504,21 @@ mod tests {
         let sun = project.add_light(root, "Sun", placement, LightSpec::sun([1.0; 3], 1.0)).expect("sun");
         let point =
             project.add_light(root, "Fill", Placement::IDENTITY, LightSpec::point([1.0; 3], 1.0)).expect("point light");
+        let window = project
+            .add_light(root, "Window", placement, LightSpec::area([1.0; 3], 1.0, model::LightSize::DEFAULT))
+            .expect("window");
 
         let icons = icons(camera(), viewport(), &project, &[], &ViewFlags::default());
         let sun_icon = icons.iter().find(|icon| icon.id == sun).expect("sun icon");
         let point_icon = icons.iter().find(|icon| icon.id == point).expect("point icon");
+        let window_icon = icons.iter().find(|icon| icon.id == window).expect("window icon");
         let tip = sun_icon.tip.expect("a sun has a direction arrow");
         assert!(tip.x < sun_icon.position.x - 20.0, "turning the sun about Y points its rays to screen left");
         assert!(point_icon.tip.is_none(), "a point light radiates in every direction");
+        // A window emits from one side too, so it wears the same arrow: its rotation has to be read
+        // while the hand is still on the ring (U162).
+        let window_tip = window_icon.tip.expect("a window has a direction arrow");
+        assert!(window_tip.x < window_icon.position.x - 20.0, "the window's normal turns with it");
     }
 
     #[test]

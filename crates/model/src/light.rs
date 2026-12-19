@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use units::Length;
 
-use crate::{Id, PivotLocal, Placement, Properties, PropertyError, PropertyValue};
+use crate::{Id, IesError, IesProfile, PivotLocal, Placement, Properties, PropertyError, PropertyValue};
 
 /// The kinds of light a scene can carry.
 ///
@@ -99,6 +99,20 @@ impl Default for LightSize {
     }
 }
 
+/// One light a bulk create adds in a single revision (U177).
+///
+/// The draft a preset rig lays out before the tree moves: name, placement and the validated
+/// specification of kind, colour, power and face size.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LightDraft {
+    /// User-visible name of the light.
+    pub name: String,
+    /// Placement relative to the parent container.
+    pub placement: Placement,
+    /// Kind, colour, intensity and face size.
+    pub spec: LightSpec,
+}
+
 /// A light the user authored.
 ///
 /// Like a camera it is a scene object with a parent, placement, properties, selection and undo. The
@@ -116,6 +130,8 @@ pub struct LightNode {
     color: [f32; 3],
     intensity: f32,
     size: LightSize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ies: Option<IesProfile>,
 }
 
 /// What a light is: its kind, colour, intensity and the size of a rectangle's face.
@@ -190,6 +206,7 @@ impl LightNode {
             color: spec.color,
             intensity: spec.intensity,
             size: spec.size,
+            ies: None,
         })
     }
 
@@ -236,6 +253,24 @@ impl LightNode {
     /// The light's kind, colour, intensity and size, which is what a command writes.
     pub const fn spec(&self) -> LightSpec {
         LightSpec { kind: self.kind, color: self.color, intensity: self.intensity, size: self.size }
+    }
+
+    /// The photometric profile that shapes this light's beam, or `None` for a bare emitter.
+    ///
+    /// The profile is candela against the light's own local directions, so it belongs to the lamp
+    /// it describes and travels with the node (Y32). A profile on a sun is stored and unused: the
+    /// sun is a parallel beam with no luminaire around it.
+    pub fn ies(&self) -> Option<&IesProfile> {
+        self.ies.as_ref()
+    }
+
+    /// Replaces the photometric profile, validating it before the node changes.
+    pub fn set_ies(&mut self, ies: Option<IesProfile>) -> Result<(), IesError> {
+        if let Some(profile) = &ies {
+            profile.validate()?;
+        }
+        self.ies = ies;
+        Ok(())
     }
 
     /// Replaces the kind, colour, intensity and size after validating them.
@@ -318,7 +353,7 @@ pub(crate) fn valid_light_size(size: LightSize) -> bool {
 }
 
 /// A serialization failure of a light node.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum LightError {
     /// A colour component is not finite or outside `0.0..=1.0`.
     #[error("light colour must be finite and inside the unit range")]
@@ -329,6 +364,9 @@ pub enum LightError {
     /// A rectangle's side is outside its range.
     #[error("a light's face must be at least 10 mm and at most 10 000 mm a side")]
     InvalidSize,
+    /// The light's photometric profile is malformed.
+    #[error(transparent)]
+    Ies(#[from] IesError),
 }
 
 /// Serialized form of [`LightNode`]; validation happens in its `TryFrom` implementation.
@@ -346,6 +384,8 @@ struct LightNodeWire {
     color: [f32; 3],
     intensity: f32,
     size: LightSize,
+    #[serde(default)]
+    ies: Option<IesProfile>,
 }
 
 impl TryFrom<LightNodeWire> for LightNode {
@@ -361,6 +401,9 @@ impl TryFrom<LightNodeWire> for LightNode {
         if !valid_light_size(wire.size) {
             return Err(LightError::InvalidSize);
         }
+        if let Some(profile) = &wire.ies {
+            profile.validate()?;
+        }
         Ok(Self {
             id: wire.id,
             name: wire.name,
@@ -371,6 +414,7 @@ impl TryFrom<LightNodeWire> for LightNode {
             color: wire.color,
             intensity: wire.intensity,
             size: wire.size,
+            ies: wire.ies,
         })
     }
 }

@@ -37,13 +37,16 @@ use crate::theme;
 
 /// The rail's own width, in points: a name, a field and its unit on one line.
 ///
-/// Measured from the widest row the rail draws — a size field with its `px` and the two preset
-/// buttons above it — with the air a grid needs around it. The picture takes whatever is left, which
-/// at the smallest window the shell allows is still the larger part of the place.
+/// Measured from the widest row the rail draws — a card's two-column numbers grid and the preset
+/// pair with its air — and capped at 45 % of the place so a narrow window keeps the picture larger
+/// than the rail. Every row inside is clipped and wraps or truncates rather than growing past it.
 const RAIL_WIDTH: f32 = 320.0;
 
-/// The gap between the picture, its rail and the edge of the place, in points.
-const GAP: f32 = theme::STEP * 4.0;
+/// The air between the picture, its rail and the edge of the place, in points.
+const GAP: f32 = theme::STEP * 3.0;
+
+/// The height of the strip above the picture that carries the view/camera mode and Fit / 1:1.
+const TOOLBAR_HEIGHT: f32 = theme::STEP * 7.0;
 
 /// The height of the status row under the picture: the window's own status row's height.
 const STATUS_HEIGHT: f32 = theme::STATUS_HEIGHT;
@@ -55,12 +58,116 @@ const BAR_HEIGHT: f32 = theme::STEP * 1.5;
 /// messages of their own.
 const SEPARATOR: &str = "  ·  ";
 
+/// The smallest and largest zoom of the picture itself, relative to the fitted picture.
+///
+/// A tenth shows the whole plate small enough to find an edge again, and the upper end is high
+/// enough that a person inspecting a print plate never meets a wall: the old cap of 32 stopped the
+/// wheel after a few notches — a wheel notch can move more than one step — and read as the zoom
+/// freezing (U167). Fit is one, and the toolbar is the way back from either end.
+const MIN_PICTURE_ZOOM: f32 = 0.1;
+const MAX_PICTURE_ZOOM: f32 = 4096.0;
+
+/// Zoom sensitivity per scroll point in the picture viewer, finer than the camera's because a
+/// picture is inspected rather than navigated: a wheel notch makes a readable step, not a jump.
+const VIEW_ZOOM_PER_SCROLL_POINT: f32 = 0.002;
+
 /// The brightest studio the page offers, in percent of a white room (a radiance of one).
 ///
 /// A hundred percent is a room as bright as white paper, which is already brighter than any workshop
 /// a cabinet is photographed in; past it the field would be offering a light the picture cannot use
 /// without an exposure the person has to correct afterwards.
 pub const MAX_STUDIO_PERCENT: f32 = 100.0;
+
+/// The studio a page opens with: a soft room behind the scene.
+///
+/// Thirty percent of a white room is a workshop with daylight in it, not a light box: it fills the
+/// shadows a point light and a window leave and keeps a white board from reading as a hole (U161).
+const SOFT_STUDIO_PERCENT: f32 = 30.0;
+
+/// The two other atmospheres the page offers beside the soft studio: none, and a bright daylight.
+const NO_STUDIO_PERCENT: f32 = 0.0;
+const DAYLIGHT_STUDIO_PERCENT: f32 = 60.0;
+
+/// The filmic curve the Look card chooses (Y22).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LookCurve {
+    /// Today's ACES fit.
+    #[default]
+    Filmic,
+    /// The AgX-like curve.
+    Agx,
+}
+
+impl LookCurve {
+    /// Both curves, in the selector's order.
+    pub const ALL: [Self; 2] = [Self::Filmic, Self::Agx];
+
+    /// The message that names the curve.
+    pub fn label(self) -> Message {
+        match self {
+            Self::Filmic => Message::RenderLookCurveFilmic,
+            Self::Agx => Message::RenderLookCurveAgx,
+        }
+    }
+}
+
+/// The bounds of the Look card's numbers (Y22); the final crate refuses the same ends by name.
+pub const MIN_TEMPERATURE: f32 = 2_000.0;
+/// The largest white-balance temperature, in kelvin.
+pub const MAX_TEMPERATURE: f32 = 12_000.0;
+/// The neutral white-balance temperature, in kelvin.
+pub const NEUTRAL_TEMPERATURE: f32 = 6_500.0;
+/// The largest green-magenta tint either way, in percent.
+pub const MAX_TINT: f32 = 100.0;
+/// The largest glare threshold, in linear radiance.
+pub const MAX_GLARE_THRESHOLD: f32 = 16.0;
+/// The smallest glare radius, in pixels.
+pub const MIN_GLARE_RADIUS: f32 = 1.0;
+/// The largest glare radius, in pixels.
+pub const MAX_GLARE_RADIUS: f32 = 64.0;
+/// The largest glare strength, in percent.
+pub const MAX_GLARE_PERCENT: f32 = 100.0;
+/// The smallest contrast trim, in percent.
+pub const MIN_CONTRAST_PERCENT: f32 = 50.0;
+/// The largest contrast trim, in percent.
+pub const MAX_CONTRAST_PERCENT: f32 = 150.0;
+/// The largest saturation trim, in percent.
+pub const MAX_SATURATION_PERCENT: f32 = 200.0;
+/// The largest vignette, in percent.
+pub const MAX_VIGNETTE_PERCENT: f32 = 100.0;
+/// The largest chromatic aberration, in percent.
+pub const MAX_ABERRATION_PERCENT: f32 = 100.0;
+/// The longest render time budget the Frame card offers, in seconds (Y21); zero is no limit.
+pub const MAX_TIME_BUDGET_SECONDS: u32 = 3600;
+/// The strongest one light may be scaled in a kept light mix, in percent (Y27): 400 % is a lamp
+/// boosted four times, past which a picture blows out and a re-render is the honest tool.
+pub const MAX_MIX_STRENGTH_PERCENT: f32 = 400.0;
+
+/// The longest side a window-following draft takes, so a very large display still renders in seconds
+/// and the picture is shown one pixel per pixel rather than stretched (`fitted` never enlarges it).
+const AUTO_DRAFT_LONG_SIDE: u32 = 2560;
+
+/// Fits a draft that follows the window to the picture's room in physical pixels.
+///
+/// The field numbers are what a run uses, so they are updated to the room's own size: the preview is
+/// then exactly one pixel per pixel and no scaling blurs it. The long side is capped and the bounds
+/// are applied, so a large display or a strange window can never ask for an image the tracer refuses.
+fn fit_draft_to_room(settings: &mut Settings, room: egui::Rect, pixels_per_point: f32, bounds: Bounds) {
+    if !settings.auto_size || !pixels_per_point.is_finite() || pixels_per_point <= 0.0 {
+        return;
+    }
+    let encoded = |points: f32| (points * pixels_per_point).round().max(1.0) as u32;
+    let (mut width, mut height) = (encoded(room.width()), encoded(room.height()));
+    let longest = width.max(height);
+    if longest > AUTO_DRAFT_LONG_SIDE {
+        let scale = AUTO_DRAFT_LONG_SIDE as f32 / longest as f32;
+        width = ((width as f32 * scale).round() as u32).max(1);
+        height = ((height as f32 * scale).round() as u32).max(1);
+    }
+    settings.width = width;
+    settings.height = height;
+    settings.clamp(bounds);
+}
 
 /// The limits a render's numbers are kept inside.
 ///
@@ -80,6 +187,12 @@ pub struct Bounds {
     pub max_samples: u32,
     /// The largest image, in pixels.
     pub max_pixels: u64,
+    /// The fewest light bounces one path takes.
+    pub min_bounces: u32,
+    /// The most light bounces one path takes.
+    pub max_bounces: u32,
+    /// The largest sample clamp, in linear radiance; zero is off.
+    pub max_clamp: f32,
 }
 
 impl Bounds {
@@ -91,31 +204,219 @@ impl Bounds {
     }
 }
 
-/// The two sizes a person actually chooses: a draft to check the view and a plate for print.
+/// The ready sizes the render place offers: a window-following draft, screen resolutions and
+/// print or photo plates at 300 dpi.
+///
+/// A preset fills the width, height and sample count; the samples are chosen by what the size is
+/// for — a screen preview needs a fraction of a second, a plate or a print needs the denoiser's
+/// clean edge — and a person may still edit any of the three afterwards. The list is data: the
+/// selector draws every entry in [`Preset::ALL`] and [`Preset::matching`] says which one the
+/// current numbers stand for (U167).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Preset {
-    /// A screen-sized plate at a sample count that finishes in seconds.
+    /// The window's own physical size, following the room as it resizes.
     Draft,
-    /// A4 at 300 dpi with enough samples for print.
+    /// 1280 × 720, a small screen or a quick look.
+    Screen720,
+    /// 1920 × 1080, full high definition.
+    ScreenFullHd,
+    /// 2560 × 1440, quad high definition.
+    ScreenQhd,
+    /// 3840 × 2160, 4K ultra high definition.
+    Screen4k,
+    /// A5 at 300 dpi: 1748 × 2480.
+    PrintA5,
+    /// A4 at 300 dpi: 2480 × 3508.
     Print,
+    /// A 10 × 15 cm photo at 300 dpi: 1181 × 1772.
+    Photo10x15,
+    /// A 13 × 18 cm photo at 300 dpi: 1535 × 2126.
+    Photo13x18,
 }
 
 impl Preset {
+    /// Every preset, in the selector's order: draft, screens, prints, photos.
+    pub const ALL: [Self; 9] = [
+        Self::Draft,
+        Self::Screen720,
+        Self::ScreenFullHd,
+        Self::ScreenQhd,
+        Self::Screen4k,
+        Self::PrintA5,
+        Self::Print,
+        Self::Photo10x15,
+        Self::Photo13x18,
+    ];
+
     /// The size and the sample count the preset sets.
     pub fn values(self) -> (u32, u32, u32) {
         match self {
-            // 1920 by 1080 with four samples: the frame the screen shows, in a second or two.
-            Self::Draft => (1920, 1080, 4),
-            // A4 at 300 dpi, 256 samples: a catalogue plate.
-            Self::Print => (2480, 3508, 256),
+            // The window's own room is fitted before the numbers are read; this is the fallback
+            // size and the sample count that finishes in about a second.
+            Self::Draft => (1920, 1080, 32),
+            Self::Screen720 => (1280, 720, 32),
+            Self::ScreenFullHd => (1920, 1080, 32),
+            Self::ScreenQhd => (2560, 1440, 32),
+            Self::Screen4k => (3840, 2160, 32),
+            Self::PrintA5 => (1748, 2480, 512),
+            Self::Print => (2480, 3508, 512),
+            Self::Photo10x15 => (1181, 1772, 512),
+            Self::Photo13x18 => (1535, 2126, 512),
         }
     }
 
-    /// The words the button carries.
-    fn label(self) -> Message {
+    /// The words the preset's name carries.
+    pub fn label(self) -> Message {
         match self {
             Self::Draft => Message::RenderPresetDraft,
+            Self::Screen720 => Message::RenderPresetScreen720,
+            Self::ScreenFullHd => Message::RenderPresetScreenFullHd,
+            Self::ScreenQhd => Message::RenderPresetScreenQhd,
+            Self::Screen4k => Message::RenderPresetScreen4k,
+            Self::PrintA5 => Message::RenderPresetPrintA5,
             Self::Print => Message::RenderPresetPrint,
+            Self::Photo10x15 => Message::RenderPresetPhoto10x15,
+            Self::Photo13x18 => Message::RenderPresetPhoto13x18,
+        }
+    }
+
+    /// The second half of the selector row: `window` for the draft, the resolution otherwise.
+    pub fn detail(self, lang: text::Lang) -> String {
+        if let Self::Draft = self {
+            return Message::RenderPresetWindow.text(lang).to_owned();
+        }
+        let (width, height, _) = self.values();
+        format!("{width} × {height}")
+    }
+
+    /// The whole row as the selector draws it: name and detail.
+    pub fn headline(self, lang: text::Lang) -> String {
+        Message::RenderPreset.with(lang, [self.label().text(lang), self.detail(lang).as_str()])
+    }
+
+    /// The preset the settings currently stand for, or `None` for a custom size or sample count.
+    pub fn matching(settings: &Settings) -> Option<Self> {
+        if settings.auto_size {
+            return Some(Self::Draft);
+        }
+        Self::ALL
+            .into_iter()
+            .filter(|preset| *preset != Self::Draft)
+            .find(|preset| preset.values() == (settings.width, settings.height, settings.samples))
+    }
+}
+
+/// Which light source the scene's environment names (Y32).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnvironmentMode {
+    /// The uniform studio the render settings carry.
+    None,
+    /// An equirectangular HDRI picture.
+    Hdri,
+    /// The analytic physical sky.
+    Sky,
+}
+
+impl EnvironmentMode {
+    /// The message that names the mode on its selector.
+    pub fn label(self) -> Message {
+        match self {
+            Self::None => Message::RenderEnvironmentNone,
+            Self::Hdri => Message::RenderEnvironmentHdri,
+            Self::Sky => Message::RenderEnvironmentSky,
+        }
+    }
+}
+
+/// The environment draft the Render place edits, kept in step with the document's own record.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EnvironmentEdit {
+    source: model::Environment,
+    /// Which mode is selected.
+    pub mode: EnvironmentMode,
+    /// The equirectangular HDRI path, relative to the scene file or absolute.
+    pub path: String,
+    /// The HDRI picture's rotation about world `+Z`, in degrees.
+    pub rotation: f32,
+    /// The HDRI picture's radiance multiplier.
+    pub hdri_intensity: f32,
+    /// The sun's elevation above the horizon, in degrees.
+    pub sun_elevation: f32,
+    /// The sun's azimuth anticlockwise from world `+X`, in degrees.
+    pub sun_azimuth: f32,
+    /// The atmosphere's turbidity.
+    pub turbidity: f32,
+    /// The sky's radiance multiplier.
+    pub sky_intensity: f32,
+}
+
+impl EnvironmentEdit {
+    fn from_environment(environment: &model::Environment) -> Self {
+        let mut edit = Self {
+            source: environment.clone(),
+            mode: EnvironmentMode::None,
+            path: String::new(),
+            rotation: 0.0,
+            hdri_intensity: 1.0,
+            sun_elevation: 45.0,
+            sun_azimuth: 180.0,
+            turbidity: 2.5,
+            sky_intensity: 1.0,
+        };
+        match environment {
+            model::Environment::None => {}
+            model::Environment::Hdri(hdri) => {
+                edit.mode = EnvironmentMode::Hdri;
+                edit.path = hdri.path().to_owned();
+                edit.rotation = hdri.rotation().millidegrees() as f32 / 1_000.0;
+                edit.hdri_intensity = hdri.intensity();
+            }
+            model::Environment::Sky(sky) => {
+                edit.mode = EnvironmentMode::Sky;
+                edit.sun_elevation = sky.sun_elevation().millidegrees() as f32 / 1_000.0;
+                edit.sun_azimuth = sky.sun_azimuth().millidegrees() as f32 / 1_000.0;
+                edit.turbidity = sky.turbidity();
+                edit.sky_intensity = sky.intensity();
+            }
+        }
+        edit
+    }
+
+    /// Keeps the draft equal to the document's record when the document moved (undo, another window
+    /// or a committed edit).
+    pub fn sync(&mut self, current: &model::Environment) {
+        if &self.source != current {
+            *self = Self::from_environment(current);
+        }
+    }
+
+    /// Builds the document record this draft stands for, refusing an unusable path or number.
+    pub fn build(&self) -> Result<model::Environment, String> {
+        let degrees = |value: f32| units::Degrees::from_millidegrees((value * 1_000.0).round() as i64);
+        match self.mode {
+            EnvironmentMode::None => Ok(model::Environment::None),
+            EnvironmentMode::Hdri => {
+                model::Environment::hdri(self.path.clone(), degrees(self.rotation), self.hdri_intensity)
+                    .map_err(|error| error.to_string())
+            }
+            EnvironmentMode::Sky => model::Environment::sky(
+                degrees(self.sun_elevation),
+                degrees(self.sun_azimuth),
+                self.turbidity,
+                self.sky_intensity,
+            )
+            .map_err(|error| error.to_string()),
+        }
+    }
+
+    fn commit(&mut self, action: &mut Option<Action>, error: &mut Option<String>) {
+        match self.build() {
+            Ok(environment) => {
+                self.source = environment.clone();
+                *error = None;
+                *action = Some(Action::SetEnvironment(environment));
+            }
+            Err(reason) => *error = Some(reason),
         }
     }
 }
@@ -129,26 +430,151 @@ pub struct Settings {
     pub height: u32,
     /// The samples taken per pixel.
     pub samples: u32,
-    /// The exposure stops applied before the filmic curve.
+    /// The exposure multiplier applied before the filmic curve: `1.0` is the picture as metered,
+    /// `2.0` is one photographic stop more light.
     pub exposure: f32,
+    /// Whether the built-in global light is in the render: the default key of a scene with no
+    /// authored sun and the studio environment. Off at start, so a scene's own lamps are the whole
+    /// lighting; on, the studio fill and the built-in key lift the shadows.
+    pub global_light: bool,
     /// The studio behind the scene, in percent of a white room: what a ray sees where the frame has
-    /// no geometry. Zero is no studio and the black background a render had before it could have one.
+    /// no geometry. Zero is no studio and the black background a render had before it could have one;
+    /// ignored while `global_light` is off.
     pub studio: f32,
+    /// Whether the noise is filtered out of the finished image. Off, the samples are shown as they
+    /// are: a draft at a few thousand samples is a grain a person may prefer to a filter's softness.
+    pub denoise: bool,
+    /// How much of the filter's picture is blended into the samples, in percent: zero is the
+    /// samples as they are, 100 is the filter's own picture (Y23). Ignored while `denoise` is off.
+    pub denoise_strength: f32,
+    /// Whether the learned pass refines the filtered picture (Y20); off by default, ignored while
+    /// `denoise` is off.
+    pub neural: bool,
+    /// The time budget of a run in seconds (Y21): zero is no limit, the run spends samples until
+    /// the budget is gone and finishes on the samples it has.
+    pub budget_seconds: u32,
+    /// The most light bounces one path takes.
+    pub bounces: u32,
+    /// Ceiling on one sample's linear radiance; zero is off.
+    pub sample_clamp: f32,
+    /// Whether the draft's size follows the picture's room on the display instead of standing at a
+    /// fixed number. A draft that matches the window is shown one pixel per pixel and can never be a
+    /// small picture stretched across a large screen; editing a size or choosing Print turns it off.
+    pub auto_size: bool,
+    /// The filmic curve the finished picture ends in (Y22).
+    pub look_curve: LookCurve,
+    /// White balance, in kelvin.
+    pub temperature: f32,
+    /// Green-magenta tint, in percent.
+    pub tint: f32,
+    /// Glare strength, in percent.
+    pub glare: f32,
+    /// Glare threshold in linear radiance.
+    pub glare_threshold: f32,
+    /// Glare reach in pixels.
+    pub glare_radius: f32,
+    /// Contrast trim, in percent.
+    pub contrast: f32,
+    /// Saturation trim, in percent.
+    pub saturation: f32,
+    /// Vignette, in percent.
+    pub vignette: f32,
+    /// Chromatic aberration, in percent.
+    pub aberration: f32,
+    /// Whether the next run keeps one radiance channel per scene light (Y27), off by default;
+    /// the kept picture's Scene lights rows then switch and scale a light without tracing again.
+    pub light_mix: bool,
+    /// Which part of the camera frame the render outputs (Y28).
+    pub area: RenderArea,
+    /// The crop rectangle's first column, in whole pixels of the frame.
+    pub crop_x: u32,
+    /// The crop rectangle's first row, in whole pixels of the frame.
+    pub crop_y: u32,
+    /// The crop rectangle's width in pixels, which is also the output image's width.
+    pub crop_width: u32,
+    /// The crop rectangle's height in pixels, which is also the output image's height.
+    pub crop_height: u32,
+    /// The node whose projected bounds the region area frames.
+    pub region: Option<model::Id>,
+    /// The scene environment draft the Render place edits (Y32).
+    pub environment: EnvironmentEdit,
+    /// Why the last environment edit was refused, if one was.
+    pub environment_error: Option<String>,
 }
 
 impl Settings {
-    /// The settings a page opens with: a draft and one stop.
+    /// The settings a page opens with: a draft, one stop and a soft studio.
     pub fn draft() -> Self {
         let (width, height, samples) = Preset::Draft.values();
-        Self { width, height, samples, exposure: 1.0, studio: 0.0 }
+        Self {
+            width,
+            height,
+            samples,
+            exposure: 1.0,
+            global_light: false,
+            studio: SOFT_STUDIO_PERCENT,
+            denoise: true,
+            denoise_strength: 100.0,
+            neural: false,
+            budget_seconds: 0,
+            bounces: 24,
+            sample_clamp: 0.0,
+            auto_size: true,
+            look_curve: LookCurve::Filmic,
+            temperature: NEUTRAL_TEMPERATURE,
+            tint: 0.0,
+            glare: 0.0,
+            glare_threshold: 1.0,
+            glare_radius: 16.0,
+            contrast: 100.0,
+            saturation: 100.0,
+            vignette: 0.0,
+            aberration: 0.0,
+            light_mix: false,
+            area: RenderArea::Full,
+            crop_x: 0,
+            crop_y: 0,
+            crop_width: width,
+            crop_height: height,
+            region: None,
+            environment: EnvironmentEdit::from_environment(&model::Environment::None),
+            environment_error: None,
+        }
     }
 
-    /// Sets the numbers of `preset`, keeping the exposure and the studio.
+    /// Keeps the environment draft equal to the document's record before the page draws it.
+    pub fn sync_environment(&mut self, current: &model::Environment) {
+        self.environment.sync(current);
+    }
+
+    /// Whether every look number is neutral, which is today's picture unchanged (Y22).
+    pub fn look_is_neutral(&self) -> bool {
+        self.look_curve == LookCurve::Filmic
+            && self.temperature == NEUTRAL_TEMPERATURE
+            && self.tint == 0.0
+            && self.glare == 0.0
+            && self.contrast == 100.0
+            && self.saturation == 100.0
+            && self.vignette == 0.0
+            && self.aberration == 0.0
+    }
+
+    /// Sets the numbers of `preset`, keeping the exposure, the studio and the denoise switch.
+    ///
+    /// The draft follows the window again, because that is what a draft is for; the print plate
+    /// stands at A4's own size and turns the following off.
     pub fn apply(&mut self, preset: Preset) {
         let (width, height, samples) = preset.values();
         self.width = width;
         self.height = height;
         self.samples = samples;
+        self.auto_size = matches!(preset, Preset::Draft);
+        if self.area == RenderArea::Full {
+            self.crop_x = 0;
+            self.crop_y = 0;
+            self.crop_width = width;
+            self.crop_height = height;
+        }
     }
 
     /// Keeps every number inside `bounds`, so the page can never ask for an image the tracer refuses.
@@ -171,6 +597,66 @@ impl Settings {
             self.studio = 0.0;
         }
         self.studio = self.studio.clamp(0.0, MAX_STUDIO_PERCENT);
+        if !self.denoise_strength.is_finite() {
+            self.denoise_strength = 100.0;
+        }
+        self.denoise_strength = self.denoise_strength.clamp(0.0, 100.0);
+        self.temperature = finite_or(self.temperature, NEUTRAL_TEMPERATURE).clamp(MIN_TEMPERATURE, MAX_TEMPERATURE);
+        self.tint = finite_or(self.tint, 0.0).clamp(-MAX_TINT, MAX_TINT);
+        self.glare = finite_or(self.glare, 0.0).clamp(0.0, MAX_GLARE_PERCENT);
+        self.glare_threshold = finite_or(self.glare_threshold, 1.0).clamp(0.0, MAX_GLARE_THRESHOLD);
+        self.glare_radius = finite_or(self.glare_radius, 16.0).clamp(MIN_GLARE_RADIUS, MAX_GLARE_RADIUS);
+        self.contrast = finite_or(self.contrast, 100.0).clamp(MIN_CONTRAST_PERCENT, MAX_CONTRAST_PERCENT);
+        self.saturation = finite_or(self.saturation, 100.0).clamp(0.0, MAX_SATURATION_PERCENT);
+        self.vignette = finite_or(self.vignette, 0.0).clamp(0.0, MAX_VIGNETTE_PERCENT);
+        self.aberration = finite_or(self.aberration, 0.0).clamp(0.0, MAX_ABERRATION_PERCENT);
+        self.budget_seconds = self.budget_seconds.min(MAX_TIME_BUDGET_SECONDS);
+        self.bounces = self.bounces.clamp(bounds.min_bounces, bounds.max_bounces);
+        self.sample_clamp = finite_or(self.sample_clamp, 0.0).clamp(0.0, bounds.max_clamp);
+        self.crop_x = self.crop_x.min(bounds.max_side);
+        self.crop_y = self.crop_y.min(bounds.max_side);
+        self.crop_width = self.crop_width.min(bounds.max_side);
+        self.crop_height = self.crop_height.min(bounds.max_side);
+    }
+
+    /// Why the chosen crop or region cannot be rendered, as a readable sentence (Y28).
+    ///
+    /// A rectangle outside the frame or with a side under the tracer's floor, and a region with no
+    /// node chosen, are refused here so the Frame card says why and the Render button is disabled.
+    pub fn area_error(&self, bounds: Bounds, lang: text::Lang) -> Option<String> {
+        match self.area {
+            RenderArea::Full => None,
+            RenderArea::Crop => {
+                if self.crop_width < bounds.min_side || self.crop_height < bounds.min_side {
+                    return Some(Message::RenderCropTooSmall.with(
+                        lang,
+                        [bounds.min_side.to_string(), self.crop_width.to_string(), self.crop_height.to_string()],
+                    ));
+                }
+                let right = self.crop_x.checked_add(self.crop_width);
+                let bottom = self.crop_y.checked_add(self.crop_height);
+                if right.is_none_or(|right| right > self.width) || bottom.is_none_or(|bottom| bottom > self.height) {
+                    return Some(Message::RenderCropOutside.with(
+                        lang,
+                        [
+                            self.crop_width.to_string(),
+                            self.crop_height.to_string(),
+                            self.crop_x.to_string(),
+                            self.crop_y.to_string(),
+                            self.width.to_string(),
+                            self.height.to_string(),
+                        ],
+                    ));
+                }
+                None
+            }
+            RenderArea::Region => self.region.is_none().then(|| Message::RenderRegionMissing.text(lang).to_owned()),
+        }
+    }
+
+    /// The reason a run cannot start, as a sentence: the frame size first, then the area (Y28).
+    pub fn refusal_text(&self, bounds: Bounds, lang: text::Lang) -> Option<String> {
+        self.refusal().map(|message| message.text(lang).to_owned()).or_else(|| self.area_error(bounds, lang))
     }
 
     /// Why this render cannot start, if it cannot.
@@ -179,6 +665,11 @@ impl Settings {
         // writes it (Y12).
         if u64::from(self.width) * u64::from(self.height) == 0 { Some(Message::RenderNeedsSize) } else { None }
     }
+}
+
+/// A finite number or its fallback, for the page's clamp of a broken setting.
+fn finite_or(value: f32, fallback: f32) -> f32 {
+    if value.is_finite() { value } else { fallback }
 }
 
 /// The picture the place draws: the texture the shell put the last snapshot in, and its own size.
@@ -259,10 +750,184 @@ impl Stage {
     }
 }
 
+/// What the picture's drag and wheel do (U167).
+///
+/// The default is a picture viewer: the frozen image is panned and zoomed like a photograph, with
+/// no camera move and no render. Turning the scene is a separate, explicit mode, because an orbit
+/// costs a render while inspecting a plate should not — and a person who only wants to look closer
+/// should never turn the cabinet by accident.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PictureMode {
+    /// Move and zoom the picture on screen; the camera and the render stay as they are.
+    #[default]
+    View,
+    /// Orbit, pan and zoom the render's own camera; a draft preview follows and release redraws.
+    Camera,
+}
+
+/// One scene camera the render place can draw from.
+///
+/// A choice is either an authored camera node — by its document id, never its name, because names
+/// change — or the viewport's own navigable view. Choosing a camera changes only this render place:
+/// the document's active camera stays what the document says, and no revision moves (U167).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CameraChoice {
+    /// The authored camera with this node id.
+    Camera(model::Id),
+    /// The navigable view the viewport shows.
+    View,
+}
+
+/// One row of the render place's camera selector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CameraOption {
+    /// What choosing this row asks the shell for.
+    pub choice: CameraChoice,
+    /// The camera's name, in the interface language for the view option.
+    pub name: String,
+}
+
+/// One light node of the scene, as the Render place lists it.
+///
+/// The switch is the session's visibility flag, never a document edit: hiding a light has always
+/// meant it contributes nothing, and the render place only brings that switch beside the picture.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LightOption {
+    /// The light node's id.
+    pub id: model::Id,
+    /// The node's user-visible name.
+    pub name: String,
+    /// Sun, point or rectangular emitter, only for the tooltip.
+    pub kind: model::LightKind,
+    /// Whether the light contributes to the frame now.
+    pub on: bool,
+    /// Whether an ancestor hides it, so its own switch cannot turn it on.
+    pub blocked: bool,
+    /// The light's row in the kept light mix, when the place holds a mixed picture for it (Y27):
+    /// the row then switches and scales the kept picture instead of the scene's visibility.
+    pub mix: Option<MixOption>,
+}
+
+/// One light's kept-mix controls in the Scene lights card (Y27).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MixOption {
+    /// Whether the light contributes to the kept mix.
+    pub on: bool,
+    /// Its strength in percent of the light as traced, `0..=MAX_MIX_STRENGTH_PERCENT`.
+    pub strength: f32,
+    /// Its linear RGB colour in the kept mix.
+    pub colour: [f32; 3],
+}
+
+/// How the finished picture is shown: its zoom and its pan inside the picture's room.
+///
+/// This is view state of the place, never document data and never render settings. Fit is
+/// `zoom == 1` with no pan; every zoom keeps the point under the pointer under it, which is what a
+/// hand expects from a picture viewer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PictureView {
+    /// Zoom relative to the fitted picture: `1.0` fits the room, larger looks closer.
+    pub zoom: f32,
+    /// Pan offset from the room's centre, in screen points.
+    pub pan: egui::Vec2,
+}
+
+impl Default for PictureView {
+    fn default() -> Self {
+        Self { zoom: 1.0, pan: egui::Vec2::ZERO }
+    }
+}
+
+impl PictureView {
+    /// Returns to the fitted picture: the whole image in the room, centred.
+    pub fn fit(&mut self) {
+        self.zoom = 1.0;
+        self.pan = egui::Vec2::ZERO;
+    }
+
+    /// Sets the picture to one image pixel per screen pixel at the display's scale.
+    ///
+    /// `base_scale` is the fitted picture's points per image pixel and `pixels_per_point` is the
+    /// display's scale, so one picture pixel occupies `1 / pixels_per_point` points.
+    pub fn actual(&mut self, base_scale: f32, pixels_per_point: f32) {
+        let scale = base_scale.max(f32::EPSILON);
+        let ppp = pixels_per_point.max(f32::EPSILON);
+        self.zoom = ((1.0 / ppp) / scale).clamp(MIN_PICTURE_ZOOM, MAX_PICTURE_ZOOM);
+        self.pan = egui::Vec2::ZERO;
+    }
+
+    /// The rectangle the picture occupies in `room` at this zoom and pan.
+    pub fn rendered(&self, base: egui::Rect, room: egui::Rect) -> egui::Rect {
+        let zoom = if self.zoom.is_finite() { self.zoom.clamp(MIN_PICTURE_ZOOM, MAX_PICTURE_ZOOM) } else { 1.0 };
+        let size = base.size() * zoom;
+        let pan = if self.pan.is_finite() { self.pan } else { egui::Vec2::ZERO };
+        egui::Rect::from_center_size(room.center() + pan, size)
+    }
+
+    /// Slides the picture by `delta` screen points, keeping a part of it in the room.
+    pub fn pan_by(&mut self, delta: egui::Vec2, base: egui::Rect, room: egui::Rect) {
+        if !delta.is_finite() {
+            return;
+        }
+        self.pan += delta;
+        self.clamp(base, room);
+    }
+
+    /// Zooms around `pointer` by `factor`, keeping the point under the pointer under it.
+    pub fn zoom_at(&mut self, pointer: egui::Pos2, factor: f32, base: egui::Rect, room: egui::Rect) {
+        if !factor.is_finite() || factor <= 0.0 {
+            return;
+        }
+        let before = self.rendered(base, room);
+        let width = before.width().max(f32::EPSILON);
+        let height = before.height().max(f32::EPSILON);
+        let u = ((pointer.x - before.left()) / width).clamp(0.0, 1.0);
+        let v = ((pointer.y - before.top()) / height).clamp(0.0, 1.0);
+        let zoom = (self.zoom * factor).clamp(MIN_PICTURE_ZOOM, MAX_PICTURE_ZOOM);
+        if (zoom - self.zoom).abs() <= f32::EPSILON {
+            return;
+        }
+        self.zoom = zoom;
+        let size = base.size() * self.zoom;
+        let center = pointer - egui::vec2((u - 0.5) * size.x, (v - 0.5) * size.y);
+        self.pan = center - room.center();
+        self.clamp(base, room);
+    }
+
+    /// Keeps the picture from being panned completely out of its room.
+    fn clamp(&mut self, base: egui::Rect, room: egui::Rect) {
+        let size = base.size() * self.zoom;
+        let limit = |span: f32, room_span: f32| -> f32 {
+            if span <= room_span {
+                ((room_span - span) * 0.5).max(0.0) + theme::STEP * 8.0
+            } else {
+                (span * 0.5 + room_span * 0.5 - theme::STEP * 8.0).max(0.0)
+            }
+        };
+        let (lx, ly) = (limit(size.x, room.width()), limit(size.y, room.height()));
+        self.pan.x = if self.pan.x.is_finite() { self.pan.x.clamp(-lx, lx) } else { 0.0 };
+        self.pan.y = if self.pan.y.is_finite() { self.pan.y.clamp(-ly, ly) } else { 0.0 };
+    }
+}
+
 /// One page: the scene it is about, the settings it edits, where the last run got to and its picture.
 pub struct Page<'a> {
     /// The scene the image will be of, by the name the tab shows.
     pub scene: &'a str,
+    /// Every camera this scene offers the selector: its authored cameras and the viewport view.
+    pub cameras: &'a [CameraOption],
+    /// Every light node of the scene, in tree order.
+    pub lights: &'a [LightOption],
+    /// Every scene node the region selector can frame, in tree order (Y28).
+    pub regions: &'a [RegionOption],
+    /// The camera the render is currently from.
+    pub camera_selected: CameraChoice,
+    /// The chosen authored camera's own pixel frame, when the choice is a scene camera.
+    pub camera_size: Option<model::CameraSize>,
+    /// Whether the place holds a free orbit camera of its own rather than the scene's own.
+    pub camera_free: bool,
+    /// The scene's lighting environment from the document (Y32).
+    pub environment: &'a model::Environment,
     /// The numbers, edited in place.
     pub settings: &'a mut Settings,
     /// The limits the numbers are kept inside.
@@ -275,6 +940,12 @@ pub struct Page<'a> {
     pub has_image: bool,
     /// What the last save of that image did, if one was asked for.
     pub saved: Option<&'a Saved>,
+    /// What the picture's drag and wheel do now.
+    pub mode: PictureMode,
+    /// The picture viewer's zoom and pan, edited in place.
+    pub view: &'a mut PictureView,
+    /// Whether the picture on screen is a draft preview of a moving camera.
+    pub draft: bool,
 }
 
 /// What the last save of the kept image did.
@@ -284,6 +955,69 @@ pub enum Saved {
     Written(PathBuf),
     /// The write refused, with the sentence that says why; the image is still held.
     Refused(String),
+}
+
+/// Which part of the camera frame the render outputs (Y28).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RenderArea {
+    /// The whole camera frame at the chosen size.
+    #[default]
+    Full,
+    /// A typed rectangle of the frame, in whole pixels.
+    Crop,
+    /// The rectangle that frames a chosen scene node's world bounds.
+    Region,
+}
+
+impl RenderArea {
+    /// The selector's order: the whole frame first, then the two narrower kinds.
+    pub const ALL: [Self; 3] = [Self::Full, Self::Crop, Self::Region];
+
+    /// The words the selector prints for this area.
+    pub fn label(self) -> Message {
+        match self {
+            Self::Full => Message::RenderAreaFull,
+            Self::Crop => Message::RenderAreaCrop,
+            Self::Region => Message::RenderAreaRegion,
+        }
+    }
+}
+
+/// One scene node the region selector can frame, by id and name (Y28).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegionOption {
+    /// The node's stable id.
+    pub id: model::Id,
+    /// The node's user-visible name.
+    pub name: String,
+}
+
+/// One mouse gesture over the picture, which moves the render's own camera (U163).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CameraMove {
+    /// Turn the scene about the camera's target: `dx` and `dy` are the drag in screen points.
+    Orbit {
+        /// Horizontal drag in points.
+        dx: f32,
+        /// Vertical drag in points.
+        dy: f32,
+    },
+    /// Slide the view across the picture: `dx`, `dy` in points over a picture `height` tall.
+    Pan {
+        /// Horizontal drag in points.
+        dx: f32,
+        /// Vertical drag in points.
+        dy: f32,
+        /// The height of the picture's room in points, which scales the pan to the view.
+        height: f32,
+    },
+    /// Scale the view by the wheel: positive points zoom in.
+    Zoom {
+        /// Scroll points, positive towards the viewer.
+        points: f32,
+    },
+    /// The hand let go of a drag, so the shell may redraw from the settled camera.
+    Settled,
 }
 
 /// What the page asked the shell to do.
@@ -297,6 +1031,46 @@ pub enum Action {
     Save,
     /// Open the material window: the records this render draws with (Y14).
     Materials,
+    /// Move the render's own camera, or report that a gesture settled.
+    Camera(CameraMove),
+    /// Choose which scene camera the render is from.
+    ChooseCamera(CameraChoice),
+    /// Replace the scene's lighting environment through `scene.environment.set` (Y32).
+    SetEnvironment(model::Environment),
+    /// Switch one scene light on or off in the session's visibility flags.
+    SetLight {
+        /// The light node to switch.
+        id: model::Id,
+        /// Whether it should contribute to the frame.
+        on: bool,
+    },
+    /// Switch one light on or off in the kept light mix, without touching the scene (Y27).
+    SetMixLight {
+        /// The light node to switch.
+        id: model::Id,
+        /// Whether it contributes to the kept picture.
+        on: bool,
+    },
+    /// Set one light's strength in the kept light mix, in percent (Y27).
+    SetMixStrength {
+        /// The light node to scale.
+        id: model::Id,
+        /// The strength in percent of the light as traced.
+        percent: f32,
+    },
+    /// Set one light's colour in the kept light mix, in linear RGB (Y27).
+    SetMixColour {
+        /// The light node to tint.
+        id: model::Id,
+        /// The chosen linear RGB colour.
+        colour: [f32; 3],
+    },
+    /// Reset the picture's width and height to the chosen camera's own frame.
+    UseCameraSize(model::CameraSize),
+    /// Switch what a picture gesture does: inspect the picture, or move the camera.
+    SetMode(PictureMode),
+    /// Drop the free camera and return to the scene's own.
+    ResetCamera,
     /// Leave the place and go back to the document.
     Close,
 }
@@ -310,22 +1084,88 @@ pub enum Action {
 pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
     let lang = crate::language(ui.ctx());
     let mut action = None;
-    let Page { scene, settings, bounds, stage, picture, has_image, saved } = page;
+    let Page {
+        scene,
+        cameras,
+        lights,
+        regions,
+        camera_selected,
+        camera_size,
+        camera_free,
+        environment,
+        settings,
+        bounds,
+        stage,
+        picture,
+        has_image,
+        saved,
+        mode,
+        view,
+        draft,
+    } = page;
+    settings.sync_environment(environment);
     settings.clamp(bounds);
     let area = ui.available_rect_before_wrap().intersect(ui.clip_rect());
     egui::Frame::new().fill(theme::panel(ui)).show(ui, |ui| {
         ui.set_min_size(area.size());
+        ui.set_clip_rect(ui.clip_rect().intersect(area));
         let room = picture_room(area);
-        let rail = egui::Rect::from_min_max(egui::pos2(room.right() + GAP, area.top()), area.max);
-        paint_picture(ui, room, picture, lang);
-        status_row(ui, status_rect(area), stage, settings, lang);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(rail.shrink2(egui::vec2(GAP, GAP))), |ui| {
-            let mut rail = Rail { scene, settings, bounds, stage, has_image, saved, action: &mut action, lang };
-            rail_content(ui, &mut rail);
+        let ppp = ui.ctx().pixels_per_point();
+        // A window-following draft takes the room's own physical size before its numbers are drawn:
+        // the field and the picture say the same thing, and the picture is never a small render
+        // stretched over a big room (U164).
+        if !stage.is_running() {
+            fit_draft_to_room(settings, room, ppp, bounds);
+        }
+        let base = picture.map(|picture| {
+            if draft {
+                // A draft is a temporary low-resolution preview of the camera being moved; fitting
+                // it to the room is the point, and the badge says why it is soft (U167).
+                fitted(room, picture.width, picture.height)
+            } else {
+                native_window(room, picture.width, picture.height, ppp)
+            }
         });
+        if let Some(next) = picture_toolbar(ui, toolbar_rect(area), picture, base, mode, view, ppp, lang) {
+            action = Some(next);
+        }
+        if let Some(rect) = paint_picture(ui, room, base, picture, draft, view, lang)
+            && let Some(base) = base
+            && let Some(next) = picture_navigation(ui, rect, room, base, mode, view)
+        {
+            action = Some(next);
+        }
+        status_row(ui, status_rect(area), stage, settings, mode, draft, lang);
+        let rail = rail_rect(area).shrink2(egui::vec2(GAP, GAP));
+        ui.scope_builder(
+            egui::UiBuilder::new().max_rect(rail).layout(egui::Layout::top_down(egui::Align::Min)),
+            |ui| {
+                ui.set_clip_rect(ui.clip_rect().intersect(rail));
+                ui.set_max_width(rail.width().max(0.0));
+                let mut rail = Rail {
+                    scene,
+                    cameras,
+                    lights,
+                    regions,
+                    camera_selected,
+                    camera_size,
+                    camera_free,
+                    settings,
+                    bounds,
+                    stage,
+                    has_image,
+                    saved,
+                    action: &mut action,
+                    lang,
+                };
+                rail_content(ui, &mut rail);
+            },
+        );
     });
     if ui.ctx().input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-        action = Some(Action::Close);
+        // Escape leaves the camera mode first and the place second: a person who turned the view by
+        // accident should not lose the render place with one key (U167).
+        action = Some(if mode == PictureMode::Camera { Action::SetMode(PictureMode::View) } else { Action::Close });
     }
     if stage.is_running() {
         // The counter moves on the worker's thread; the page asks for the next frame itself so the
@@ -335,26 +1175,50 @@ pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
     action
 }
 
-/// The picture's room in the page's own area: everything left of the rail, above the status row and
-/// inside the place's own air.
+/// The width the rail takes from the right of the place, capped so the picture stays the larger part.
+fn rail_width(area: egui::Rect) -> f32 {
+    RAIL_WIDTH.min((area.width() * 0.45).max(0.0))
+}
+
+/// The picture's column: everything left of the rail and its gap.
+fn picture_column(area: egui::Rect) -> egui::Rect {
+    let right = (area.right() - rail_width(area) - GAP).max(area.left());
+    egui::Rect::from_min_max(area.min, egui::pos2(right, area.bottom()))
+}
+
+/// The strip above the picture that carries the mode and the picture-view controls.
+pub(crate) fn toolbar_rect(area: egui::Rect) -> egui::Rect {
+    let column = picture_column(area);
+    egui::Rect::from_min_max(area.min, egui::pos2(column.right(), area.top() + TOOLBAR_HEIGHT))
+}
+
+/// The picture's room in the page's own area: everything left of the rail, below the toolbar and
+/// above the status row.
 ///
 /// Nothing about the picture's aspect: [`fitted`] letterboxes the image inside this rectangle, so a
 /// portrait plate in a landscape window leaves bars of panel ink beside it.
 pub(crate) fn picture_room(area: egui::Rect) -> egui::Rect {
-    let rail = RAIL_WIDTH.min((area.width() * 0.45).max(0.0));
+    let column = picture_column(area);
     egui::Rect::from_min_max(
-        area.min,
-        egui::pos2((area.right() - rail - GAP).max(area.left()), status_rect(area).top()),
+        egui::pos2(area.left(), area.top() + TOOLBAR_HEIGHT + GAP),
+        egui::pos2(column.right(), status_rect(area).top()),
     )
 }
 
 /// The status row's own rectangle: one line under the picture, with the progress bar above it.
 pub(crate) fn status_rect(area: egui::Rect) -> egui::Rect {
+    let column = picture_column(area);
     let height = STATUS_HEIGHT + BAR_HEIGHT + GAP;
     egui::Rect::from_min_max(
         egui::pos2(area.left(), (area.bottom() - height).max(area.top())),
-        egui::pos2(area.right() - GAP, area.bottom()),
+        egui::pos2(column.right(), area.bottom()),
     )
+}
+
+/// The rail's own rectangle: the right column, full height.
+fn rail_rect(area: egui::Rect) -> egui::Rect {
+    let width = rail_width(area);
+    egui::Rect::from_min_max(egui::pos2((area.right() - width).max(area.left()), area.top()), area.max)
 }
 
 /// The picture, fitted to its own aspect and centred in `room`, as a rectangle.
@@ -374,8 +1238,102 @@ pub(crate) fn fitted(room: egui::Rect, width: u32, height: u32) -> egui::Rect {
     egui::Rect::from_center_size(room.center(), size)
 }
 
-/// Paints the picture in its room, or the word that says there is none yet.
-fn paint_picture(ui: &Ui, room: egui::Rect, picture: Option<Picture>, lang: text::Lang) {
+/// The rectangle the picture occupies in `room`: fitted by its aspect, and never larger than one
+/// point per picture pixel at the display's scale.
+///
+/// A render shown one pixel per pixel is the picture that was drawn; enlarged past that it is a small
+/// image stretched across the place, which is what the owner called a low resolution stretched over
+/// a big size (U164). A picture still shrinks to fit a room smaller than itself.
+fn native_window(room: egui::Rect, width: u32, height: u32, pixels_per_point: f32) -> egui::Rect {
+    let rect = fitted(room, width, height);
+    let scale = pixels_per_point.max(f32::EPSILON);
+    let native = egui::vec2(width.max(1) as f32 / scale, height.max(1) as f32 / scale);
+    let shrink = (native.x / rect.width().max(f32::EPSILON)).min(native.y / rect.height().max(f32::EPSILON)).min(1.0);
+    if shrink < 1.0 { egui::Rect::from_center_size(rect.center(), rect.size() * shrink) } else { rect }
+}
+
+/// The strip above the picture: View / Camera on the left, Fit / 1:1 and the camera reset beside it.
+#[allow(clippy::too_many_arguments)]
+fn picture_toolbar(
+    ui: &mut Ui,
+    rect: egui::Rect,
+    picture: Option<Picture>,
+    base: Option<egui::Rect>,
+    mode: PictureMode,
+    view: &mut PictureView,
+    pixels_per_point: f32,
+    lang: text::Lang,
+) -> Option<Action> {
+    let mut action = None;
+    ui.scope_builder(
+        egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)),
+        |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(rect));
+            ui.spacing_mut().item_spacing.x = theme::STEP * 1.5;
+            let view_mode = ui
+                .add(
+                    egui::Button::new(Message::RenderModeView.text(lang))
+                        .selected(mode == PictureMode::View)
+                        .min_size(egui::vec2(0.0, TOOLBAR_HEIGHT)),
+                )
+                .on_hover_text(Message::RenderModeViewHint.text(lang));
+            if view_mode.clicked() {
+                action = Some(Action::SetMode(PictureMode::View));
+            }
+            let camera_mode = ui
+                .add(
+                    egui::Button::new(Message::RenderModeCamera.text(lang))
+                        .selected(mode == PictureMode::Camera)
+                        .min_size(egui::vec2(0.0, TOOLBAR_HEIGHT)),
+                )
+                .on_hover_text(Message::RenderModeCameraHint.text(lang));
+            if camera_mode.clicked() {
+                action = Some(Action::SetMode(PictureMode::Camera));
+            }
+            theme::divider_of_height(ui, TOOLBAR_HEIGHT - theme::STEP * 2.0);
+            let has_picture = picture.is_some() && base.is_some();
+            let fit = ui.add_enabled(
+                has_picture,
+                egui::Button::new(Message::RenderPreviewFit.text(lang)).min_size(egui::vec2(0.0, TOOLBAR_HEIGHT)),
+            );
+            let fit = if has_picture {
+                fit.on_hover_text(Message::RenderPreviewFitHint.text(lang))
+            } else {
+                fit.on_disabled_hover_text(Message::RefusalRenderNoPicture.text(lang))
+            };
+            if fit.clicked() {
+                view.fit();
+            }
+            let actual = ui.add_enabled(
+                has_picture,
+                egui::Button::new(Message::RenderPreviewActual.text(lang)).min_size(egui::vec2(0.0, TOOLBAR_HEIGHT)),
+            );
+            let actual = if has_picture {
+                actual.on_hover_text(Message::RenderPreviewActualHint.text(lang))
+            } else {
+                actual.on_disabled_hover_text(Message::RefusalRenderNoPicture.text(lang))
+            };
+            if actual.clicked()
+                && let (Some(base), Some(picture)) = (base, picture)
+            {
+                view.actual(base.width() / picture.width.max(1) as f32, pixels_per_point);
+            }
+        },
+    );
+    action
+}
+
+/// Paints the picture in its room, or the word that says there is none yet, and returns the
+/// rectangle the picture occupies.
+fn paint_picture(
+    ui: &Ui,
+    room: egui::Rect,
+    base: Option<egui::Rect>,
+    picture: Option<Picture>,
+    draft: bool,
+    view: &PictureView,
+    lang: text::Lang,
+) -> Option<egui::Rect> {
     let Some(picture) = picture else {
         ui.painter().text(
             room.center(),
@@ -384,23 +1342,123 @@ fn paint_picture(ui: &Ui, room: egui::Rect, picture: Option<Picture>, lang: text
             egui::FontId::proportional(14.0),
             theme::text_dim(ui),
         );
-        return;
+        return None;
     };
-    let rect = fitted(room, picture.width, picture.height);
+    let base = base?;
+    let rect = view.rendered(base, room);
+    let painter = ui.painter().with_clip_rect(room);
     let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-    ui.painter().image(picture.texture, rect, uv, theme::picture(ui));
+    painter.image(picture.texture, rect, uv, theme::picture(ui));
+    if draft {
+        // A draft is temporary and visibly not the plate: the badge says so while the camera moves.
+        let font = egui::FontId::proportional(11.0);
+        let galley = painter.layout_no_wrap(Message::RenderDraftBadge.text(lang).to_owned(), font, theme::text(ui));
+        let pad = egui::vec2(theme::STEP * 2.0, theme::STEP);
+        let badge = egui::Rect::from_min_size(
+            room.min + egui::vec2(theme::STEP * 2.0, theme::STEP * 2.0),
+            galley.size() + pad * 2.0,
+        );
+        painter.rect_filled(badge, egui::CornerRadius::same(theme::RADIUS), theme::floating(ui));
+        painter.rect_stroke(
+            badge,
+            egui::CornerRadius::same(theme::RADIUS),
+            egui::Stroke::new(1.0, theme::line(ui)),
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(badge.min + pad, galley, theme::text(ui));
+    }
+    Some(rect)
 }
 
-/// The row under the picture: the bar while a run is in flight, and the numbers the run is.
+/// The mouse gestures over the picture: a picture viewer in View mode, the render's camera in
+/// Camera mode.
+///
+/// View mode pans the frozen picture with any drag and zooms around the wheel's pointer; it never
+/// asks the shell for a camera move and never starts a render (U167). Camera mode keeps the
+/// viewport's conventions — primary drag orbits, right or Shift drag pans, the wheel zooms — and
+/// returns one move per frame; the release is its own answer so the shell redraws after the hand
+/// settles. In Camera mode the shell shows a draft preview while the hand moves and replaces it
+/// with the full render on release.
+fn picture_navigation(
+    ui: &mut Ui,
+    rect: egui::Rect,
+    room: egui::Rect,
+    base: egui::Rect,
+    mode: PictureMode,
+    view: &mut PictureView,
+) -> Option<Action> {
+    // A zoomed picture is larger than its room; its hit area is clipped to the room so it can never
+    // steal a drag or a wheel from the toolbar above or the rail beside it.
+    let hit = rect.intersect(room);
+    if !hit.is_positive() {
+        return None;
+    }
+    let response = ui.interact(hit, ui.make_persistent_id("render.page.picture"), egui::Sense::click_and_drag());
+    // No hover tooltip here: a tooltip over the picture covered the status row and the progress bar,
+    // which is the one line the person watches while a render runs. The mode buttons carry the
+    // gesture hints and the idle status row names the gesture in force (U167).
+    if response.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    } else if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    }
+    let delta = response.drag_delta();
+    match mode {
+        PictureMode::View => {
+            if response.dragged_by(egui::PointerButton::Primary)
+                || response.dragged_by(egui::PointerButton::Middle)
+                || response.dragged_by(egui::PointerButton::Secondary)
+            {
+                view.pan_by(delta, base, room);
+            }
+            let scroll = ui.input(|input| input.smooth_scroll_delta.y);
+            if response.hovered()
+                && scroll != 0.0
+                && let Some(pointer) = response.hover_pos()
+            {
+                view.zoom_at(pointer, (scroll * VIEW_ZOOM_PER_SCROLL_POINT).exp(), base, room);
+            }
+            None
+        }
+        PictureMode::Camera => {
+            let shift = ui.input(|input| input.modifiers.shift);
+            let pan = CameraMove::Pan { dx: delta.x, dy: delta.y, height: room.height().max(1.0) };
+            if response.dragged_by(egui::PointerButton::Primary) {
+                return Some(Action::Camera(if shift { pan } else { CameraMove::Orbit { dx: delta.x, dy: delta.y } }));
+            }
+            if response.dragged_by(egui::PointerButton::Middle) || response.dragged_by(egui::PointerButton::Secondary) {
+                return Some(Action::Camera(pan));
+            }
+            if response.drag_stopped() {
+                return Some(Action::Camera(CameraMove::Settled));
+            }
+            let scroll = ui.input(|input| input.smooth_scroll_delta.y);
+            if response.hovered() && scroll != 0.0 {
+                return Some(Action::Camera(CameraMove::Zoom { points: scroll }));
+            }
+            None
+        }
+    }
+}
+
+/// The row under the picture: the bar while a run is in flight, or the draft's own note, and the
+/// numbers the run is.
 ///
 /// One line, dim, in the place's own reading order: the resolution, the samples it took and owes, the
 /// time it took and the time it needs. Where the picture goes is not part of it any more: the file is
-/// the save's own row in the rail (Y12).
-fn status_row(ui: &mut Ui, rect: egui::Rect, stage: &Stage, settings: &Settings, lang: text::Lang) {
-    if matches!(stage, Stage::Idle) {
-        return;
-    }
+/// the save's own row in the rail (Y12). Cancel lives once, in the rail's fixed primary row, so a
+/// running render has one stop and not two.
+fn status_row(
+    ui: &mut Ui,
+    rect: egui::Rect,
+    stage: &Stage,
+    settings: &Settings,
+    mode: PictureMode,
+    draft: bool,
+    lang: text::Lang,
+) {
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        ui.set_clip_rect(ui.clip_rect().intersect(rect));
         ui.spacing_mut().item_spacing.y = theme::STEP;
         if let Stage::Running(run) = stage {
             ui.add_sized(
@@ -410,25 +1468,35 @@ fn status_row(ui: &mut Ui, rect: egui::Rect, stage: &Stage, settings: &Settings,
         } else {
             ui.add_space(BAR_HEIGHT);
         }
-        let text = match stage {
-            Stage::Idle => String::new(),
-            Stage::Running(run) | Stage::Cancelled(run) => readings(run, lang),
-            Stage::Done(run) => readings(run, lang),
-            Stage::Failed(reason) => Message::RenderFailed.with(lang, [reason.clone()]),
+        let (text, colour) = if draft {
+            (Message::RenderDraftNote.text(lang).to_owned(), theme::warn(ui))
+        } else {
+            match stage {
+                Stage::Idle => {
+                    let hint = match mode {
+                        PictureMode::View => Message::RenderViewHint,
+                        PictureMode::Camera => Message::RenderCameraHint,
+                    };
+                    (hint.text(lang).to_owned(), theme::text_dim(ui))
+                }
+                Stage::Running(run) | Stage::Cancelled(run) | Stage::Done(run) => {
+                    (readings(run, lang), theme::text_dim(ui))
+                }
+                Stage::Failed(reason) => (Message::RenderFailed.with(lang, [reason.clone()]), theme::danger(ui)),
+            }
         };
-        let colour = match stage {
-            Stage::Failed(_) => theme::danger(ui),
-            _ => theme::text_dim(ui),
-        };
-        ui.add(egui::Label::new(RichText::new(text).color(colour)).truncate());
+        ui.horizontal(|ui| {
+            ui.add(egui::Label::new(RichText::new(text.clone()).color(colour)).truncate()).on_hover_text(text);
+        });
         // A size or a sample count that moved after the run is a picture of other numbers: say so
         // rather than letting a person read the plate as the settings above it (Y6).
-        if let Some(run) = stage.run()
+        if !draft
+            && let Some(run) = stage.run()
             && !run.is_current(settings)
         {
             let note = Message::RenderPictureOlder
                 .with(lang, [run.width.to_string(), run.height.to_string(), run.total.to_string()]);
-            ui.add(egui::Label::new(RichText::new(note).color(theme::warn(ui))).truncate());
+            ui.add(egui::Label::new(RichText::new(note.clone()).color(theme::warn(ui))).truncate()).on_hover_text(note);
         }
     });
 }
@@ -457,6 +1525,12 @@ fn clock(elapsed: Duration) -> String {
 /// returns, which is the page's whole contract with the shell (ADR 0080).
 struct Rail<'a> {
     scene: &'a str,
+    cameras: &'a [CameraOption],
+    lights: &'a [LightOption],
+    regions: &'a [RegionOption],
+    camera_selected: CameraChoice,
+    camera_size: Option<model::CameraSize>,
+    camera_free: bool,
     settings: &'a mut Settings,
     bounds: Bounds,
     stage: &'a Stage,
@@ -466,128 +1540,800 @@ struct Rail<'a> {
     lang: text::Lang,
 }
 
-/// The materials row: the door to the window that authors what a board is drawn with (Y14).
+/// One card of the rail: a quiet filled plate with a caption, one column wide.
 ///
-/// The library is the workshop's and every scene draws with it, so the window is opened from the
-/// place a person is looking at when they say "this board is wrong" — and never from the workspace
-/// settings, where a workshop's look lives (ADR 0251).
-fn materials_row(ui: &mut Ui, action: &mut Option<Action>, lang: text::Lang) {
-    ui.label(RichText::new(Message::MaterialsTitle.text(lang)).strong());
-    let button = ui.add(egui::Button::new(Message::MaterialsOpen.text(lang)));
-    if button.on_hover_text(Message::MaterialsOpenHint.text(lang)).clicked() {
-        *action = Some(Action::Materials);
-    }
-    ui.label(RichText::new(Message::MaterialsOpenHint.text(lang)).small().color(theme::text_dim(ui)));
+/// Every card fills the rail's width and clips its contents; text wraps or truncates inside it, so a
+/// long scene name, a long path or a narrow window can never push a button past the window edge
+/// (U167). Colours come from the theme's own tokens, mixed here rather than typed as literals.
+fn card(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
+    let fill = theme::mix(theme::panel(ui), theme::control(ui), 45);
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0, theme::line(ui)))
+        .corner_radius(egui::CornerRadius::same(theme::RADIUS))
+        .inner_margin(egui::Margin::same(theme::STEP as i8 * 2))
+        .show(ui, |ui| {
+            let width = ui.available_width().max(0.0);
+            ui.set_min_width(width);
+            ui.set_max_width(width);
+            ui.label(RichText::new(title).strong().small().color(theme::text_dim(ui)));
+            ui.add_space(theme::STEP);
+            add(ui);
+        });
 }
 
-/// The rail beside the picture: what the render is of, the numbers it takes, the save and the button.
+/// A user string cut to a character count with an ellipsis, so a long camera name never widens the
+/// selector or the rail; the whole name stays in the hover hint (U167).
+fn short_label(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(limit.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// The rail beside the picture: what the render is of, the primary action, then the cards.
 fn rail_content(ui: &mut Ui, rail: &mut Rail<'_>) {
     let lang = rail.lang;
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = theme::STEP * 2.0;
-        ui.set_max_width(RAIL_WIDTH);
-        ui.heading(Message::RenderTitle.text(lang));
-        ui.label(RichText::new(Message::RenderOf.with(lang, [rail.scene])).color(theme::text_dim(ui)));
-        ui.add_space(theme::STEP * 2.0);
-        if let Some(chosen) = numbers_column(ui, rail.settings, rail.bounds, rail.stage, lang) {
-            *rail.action = Some(chosen);
+    let width = ui.available_width().max(0.0);
+    // Back sits at the top of the rail, on its own full-width row: the heading and the button no
+    // longer compete for one 320-point line (U167).
+    if ui.add_sized(egui::vec2(width, 24.0), egui::Button::new(Message::RenderBack.text(lang))).clicked() {
+        *rail.action = Some(Action::Close);
+    }
+    ui.add_space(theme::STEP);
+    ui.label(RichText::new(Message::RenderTitle.text(lang)).heading());
+    let scene_text = Message::RenderScene.with(lang, [rail.scene]);
+    ui.add(egui::Label::new(RichText::new(scene_text.clone()).color(theme::text_dim(ui))).truncate())
+        .on_hover_text(scene_text);
+    ui.label(RichText::new(Message::RenderCameraLabel.text(lang)).color(theme::text_dim(ui)))
+        .on_hover_text(Message::RenderCameraChooseHint.text(lang));
+    let selected_name = rail
+        .cameras
+        .iter()
+        .find(|option| option.choice == rail.camera_selected)
+        .map_or_else(|| Message::RenderViewCameraName.text(lang).to_owned(), |option| option.name.clone());
+    egui::ComboBox::from_id_salt("render.camera")
+        .width(width)
+        .selected_text(RichText::new(short_label(&selected_name, 26)).color(theme::text(ui)))
+        .show_ui(ui, |ui| {
+            ui.set_max_width(width.max(160.0));
+            for option in rail.cameras {
+                let selected = option.choice == rail.camera_selected;
+                let row = ui
+                    .add(
+                        egui::Button::new(RichText::new(short_label(&option.name, 32)).color(theme::text(ui)))
+                            .selected(selected)
+                            .min_size(egui::vec2(ui.available_width().max(0.0), 24.0)),
+                    )
+                    .on_hover_text(option.name.clone());
+                if row.clicked() {
+                    *rail.action = Some(Action::ChooseCamera(option.choice));
+                    ui.close();
+                }
+            }
+        });
+    if rail.camera_free {
+        ui.label(RichText::new(Message::RenderCameraFree.text(lang)).small().color(theme::text_dim(ui)));
+        let reset = ui
+            .add(egui::Button::new(Message::RenderCameraReset.text(lang)).min_size(egui::vec2(width, 24.0)))
+            .on_hover_text(Message::RenderCameraResetHint.text(lang));
+        if reset.clicked() {
+            *rail.action = Some(Action::ResetCamera);
         }
-        ui.add_space(theme::STEP * 3.0);
-        save_row(ui, rail.has_image, rail.saved, rail.action, lang);
-        ui.add_space(theme::STEP * 3.0);
-        materials_row(ui, rail.action, lang);
-        ui.add_space(theme::STEP * 3.0);
-        run_row(ui, rail.settings, rail.stage, rail.action, lang);
-    });
+    }
+    ui.add_space(theme::STEP * 2.0);
+    // The one primary action stays fixed above the scroll: Render while nothing runs, Cancel while
+    // it does. It never hides below a card (U161, U167).
+    run_row(ui, rail.settings, rail.bounds, rail.stage, rail.action, lang);
+    ui.add_space(theme::STEP * 2.0);
+    ui.separator();
+    let remaining = ui.available_height().max(0.0);
+    egui::ScrollArea::vertical().id_salt("render.rail").max_height(remaining).auto_shrink([false, false]).show(
+        ui,
+        |ui| {
+            ui.set_width(ui.available_width().max(0.0));
+            ui.spacing_mut().item_spacing.y = theme::STEP * 2.0;
+            // Save and Materials stay above the Frame card: it grows with its area rows, and a
+            // door or a save that scrolls below the fold is one a maker stops seeing.
+            card(ui, Message::RenderSave.text(lang), |ui| save_card(ui, rail.has_image, rail.saved, rail.action, lang));
+            card(ui, Message::MaterialsTitle.text(lang), |ui| materials_card(ui, rail.action, lang));
+            card(ui, Message::RenderCardFrame.text(lang), |ui| {
+                frame_card(
+                    ui,
+                    FrameCard {
+                        settings: rail.settings,
+                        bounds: rail.bounds,
+                        stage: rail.stage,
+                        camera_size: rail.camera_size,
+                        regions: rail.regions,
+                        action: rail.action,
+                        lang,
+                    },
+                )
+            });
+            card(ui, Message::RenderCardEnvironment.text(lang), |ui| {
+                environment_card(ui, rail.settings, rail.action, lang)
+            });
+            card(ui, Message::RenderCardLight.text(lang), |ui| light_card(ui, rail.settings, lang));
+            card(ui, Message::RenderSceneLights.text(lang), |ui| {
+                scene_lights_card(ui, rail.settings, rail.lights, rail.action, lang)
+            });
+            card(ui, Message::RenderCardLook.text(lang), |ui| look_card(ui, rail.settings, lang));
+        },
+    );
 }
 
-/// The presets and the four numbers. Returns a preset the person pressed, if any.
+/// The frame preset selector, the camera-size reset and the three numbers they fill.
 ///
-/// The numbers sit in one grid of two columns — the name, then the field with its unit outside the
-/// box — so a column of values lines up as one reading (ADR 0092, ADR 0116). A preset fills the three
-/// numbers a person chooses by size; the exposure is never a preset, because it is the same for a
-/// draft and for a plate of the same scene.
-fn numbers_column(
-    ui: &mut Ui,
-    settings: &mut Settings,
+/// The preset list is a selector rather than a row of two buttons: the ready sizes are the window
+/// draft, four screen resolutions and the A4/A5/photo plates at 300 dpi, and a selector keeps the
+/// card one column wide as the list grows (U167). Under it, the chosen scene camera's own frame is
+/// one press away; the numbers below remain the source of truth and can be typed or scrubbed.
+struct FrameCard<'a> {
+    settings: &'a mut Settings,
     bounds: Bounds,
-    stage: &Stage,
+    stage: &'a Stage,
+    camera_size: Option<model::CameraSize>,
+    regions: &'a [RegionOption],
+    action: &'a mut Option<Action>,
     lang: text::Lang,
-) -> Option<Action> {
-    let mut chosen = None;
-    ui.horizontal(|ui| {
-        for preset in [Preset::Draft, Preset::Print] {
-            let (width, height, _samples) = preset.values();
-            let size = format!("{width} × {height}");
-            let label = Message::RenderPreset.with(lang, [preset.label().text(lang), size.as_str()]);
-            if ui.add_enabled(!stage.is_running(), egui::Button::new(label)).clicked() {
-                chosen = Some(Action::Render);
-                settings.apply(preset);
-            }
-        }
+}
+
+fn frame_card(ui: &mut Ui, card: FrameCard<'_>) {
+    let FrameCard { settings, bounds, stage, camera_size, regions, action, lang } = card;
+    let width = ui.available_width().max(0.0);
+    ui.label(RichText::new(Message::RenderPresetLabel.text(lang)).color(theme::text_dim(ui)));
+    let current = Preset::matching(settings);
+    let selected_text = current
+        .map(|preset| preset.headline(lang))
+        .unwrap_or_else(|| Message::RenderPresetCustom.text(lang).to_owned());
+    ui.add_enabled_ui(!stage.is_running(), |ui| {
+        egui::ComboBox::from_id_salt("render.preset")
+            .width(width)
+            .selected_text(RichText::new(short_label(&selected_text, 32)).color(theme::text(ui)))
+            .show_ui(ui, |ui| {
+                ui.set_max_width(width.max(160.0));
+                for preset in Preset::ALL {
+                    let text = preset.headline(lang);
+                    let row = ui.add(
+                        egui::Button::new(RichText::new(short_label(&text, 38)).color(theme::text(ui)))
+                            .selected(current == Some(preset))
+                            .min_size(egui::vec2(ui.available_width().max(0.0), 24.0)),
+                    );
+                    let row = if row.hovered() { row.on_hover_text(text) } else { row };
+                    if row.clicked() {
+                        settings.apply(preset);
+                        ui.close();
+                    }
+                }
+            });
     });
-    ui.add_space(theme::STEP * 2.0);
-    egui::Grid::new("render.numbers").num_columns(2).spacing([theme::STEP * 3.0, theme::STEP]).show(ui, |ui| {
-        // The field sits in its own row inside the cell: the field draws the air before its unit,
-        // and a grid refuses air (its rows are the spacing).
-        let number = |ui: &mut Ui, name: Message, value: &mut u32, range: core::ops::RangeInclusive<u32>| {
-            ui.label(name.text(lang));
+    ui.add_space(theme::STEP);
+    let (camera_label, camera_enabled) = match camera_size {
+        Some(size) => (
+            Message::RenderCameraSize.with(lang, [size.width().to_string(), size.height().to_string()]),
+            !stage.is_running(),
+        ),
+        None => (Message::RenderCameraSizeNone.text(lang).to_owned(), false),
+    };
+    let camera_button =
+        egui::Button::new(RichText::new(camera_label.clone()).color(theme::text(ui))).min_size(egui::vec2(width, 24.0));
+    let camera = ui.add_enabled(camera_enabled, camera_button);
+    let camera = if camera_enabled {
+        camera.on_hover_text(Message::RenderCameraSizeHint.text(lang))
+    } else {
+        camera.on_disabled_hover_text(Message::RenderCameraSizeHint.text(lang))
+    };
+    if camera.clicked()
+        && let Some(size) = camera_size
+    {
+        *action = Some(Action::UseCameraSize(size));
+    }
+    ui.add_space(theme::STEP);
+    let summary = if settings.auto_size {
+        Message::RenderWindowSummary.with(lang, [settings.samples.to_string()])
+    } else {
+        Message::RenderSizeSummary
+            .with(lang, [settings.width.to_string(), settings.height.to_string(), settings.samples.to_string()])
+    };
+    ui.label(RichText::new(summary).small().color(theme::text_dim(ui)));
+    ui.add_space(theme::STEP);
+    let typed_before = (settings.width, settings.height);
+    egui::Grid::new("render.numbers").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(ui, |ui| {
+        let number =
+            |ui: &mut Ui, name: Message, value: &mut u32, range: core::ops::RangeInclusive<u32>, unit: &str| {
+                ui.label(name.text(lang));
+                ui.horizontal(|ui| {
+                    let mut scrub = Scrub::new(value).decimals(0).speed(2.0).range(range).policy(CommitPolicy::Live);
+                    if !unit.is_empty() {
+                        scrub = scrub.unit(unit);
+                    }
+                    scrub.show(ui);
+                });
+                ui.end_row();
+            };
+        let widest = bounds.widest(settings.height);
+        number(ui, Message::RenderWidth, &mut settings.width, bounds.min_side..=widest, "");
+        let tallest = bounds.widest(settings.width);
+        number(ui, Message::RenderHeight, &mut settings.height, bounds.min_side..=tallest, "");
+        number(ui, Message::RenderSamples, &mut settings.samples, bounds.min_samples..=bounds.max_samples, "");
+        number(ui, Message::RenderTimeBudget, &mut settings.budget_seconds, 0..=MAX_TIME_BUDGET_SECONDS, "s");
+        let bounces = ui.label(Message::RenderBounces.text(lang)).on_hover_text(Message::RenderBouncesHint.text(lang));
+        let _ = bounces;
+        ui.horizontal(|ui| {
+            Scrub::new(&mut settings.bounces)
+                .decimals(0)
+                .speed(1.0)
+                .range(bounds.min_bounces..=bounds.max_bounces)
+                .policy(CommitPolicy::Live)
+                .show(ui)
+                .response
+                .on_hover_text(Message::RenderBouncesHint.text(lang));
+        });
+        ui.end_row();
+        ui.label(Message::RenderClamp.text(lang)).on_hover_text(Message::RenderClampHint.text(lang));
+        ui.horizontal(|ui| {
+            Scrub::new(&mut settings.sample_clamp)
+                .decimals(0)
+                .speed(1.0)
+                .range(0.0..=bounds.max_clamp)
+                .policy(CommitPolicy::Live)
+                .show(ui)
+                .response
+                .on_hover_text(Message::RenderClampHint.text(lang));
+        });
+        ui.end_row();
+    });
+    // A size a person typed is theirs: the draft stops following the window.
+    if (settings.width, settings.height) != typed_before {
+        settings.auto_size = false;
+    }
+    // The area of the frame this render outputs (Y28): the whole frame, a typed rectangle or the
+    // rectangle around a scene node. The area row and every field stay in place in every mode; a
+    // field that does not belong to the chosen mode is disabled with its reason.
+    ui.add_space(theme::STEP);
+    let crop_enabled = settings.area == RenderArea::Crop;
+    let region_enabled = settings.area == RenderArea::Region;
+    egui::Grid::new("render.area").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(ui, |ui| {
+        ui.label(Message::RenderArea.text(lang));
+        egui::ComboBox::from_id_salt("render.area.kind")
+            .width(150.0f32.min(ui.available_width().max(0.0)))
+            .selected_text(RichText::new(settings.area.label().text(lang)).color(theme::text(ui)))
+            .show_ui(ui, |ui| {
+                ui.set_max_width(160.0f32.max(ui.available_width()));
+                for area in RenderArea::ALL {
+                    let row = ui.add(
+                        egui::Button::new(RichText::new(area.label().text(lang)).color(theme::text(ui)))
+                            .selected(settings.area == area)
+                            .min_size(egui::vec2(ui.available_width().max(0.0), 24.0)),
+                    );
+                    if row.clicked() {
+                        settings.area = area;
+                        ui.close();
+                    }
+                }
+            });
+        ui.end_row();
+        let field = |ui: &mut Ui, label: Message, enabled: bool, value: &mut u32, reason: Message| {
+            ui.label(label.text(lang));
             ui.horizontal(|ui| {
-                Scrub::new(value).decimals(0).speed(2.0).range(range).policy(CommitPolicy::Live).show(ui);
+                ui.add_enabled_ui(enabled, |ui| {
+                    let outcome = Scrub::new(value)
+                        .decimals(0)
+                        .speed(1.0)
+                        .range(0..=bounds.max_side)
+                        .policy(CommitPolicy::Live)
+                        .unit("px")
+                        .show(ui);
+                    let _ = if enabled {
+                        outcome.response
+                    } else {
+                        outcome.response.on_disabled_hover_text(reason.text(lang))
+                    };
+                });
             });
             ui.end_row();
         };
-        let widest = bounds.widest(settings.height);
-        number(ui, Message::RenderWidth, &mut settings.width, bounds.min_side..=widest);
-        let tallest = bounds.widest(settings.width);
-        number(ui, Message::RenderHeight, &mut settings.height, bounds.min_side..=tallest);
-        number(ui, Message::RenderSamples, &mut settings.samples, bounds.min_samples..=bounds.max_samples);
-        // The studio is a percentage of a white room, and the exposure a number of stops: both draw
-        // their unit outside the box like every unit in the interface.
-        ui.label(Message::RenderStudio.text(lang));
-        ui.horizontal(|ui| {
-            Scrub::new(&mut settings.studio)
-                .decimals(0)
-                .speed(1.0)
-                .range(0.0..=MAX_STUDIO_PERCENT)
-                .unit("%")
-                .policy(CommitPolicy::Live)
-                .show(ui);
+        field(ui, Message::RenderCropX, crop_enabled, &mut settings.crop_x, Message::RenderCropDisabled);
+        field(ui, Message::RenderCropY, crop_enabled, &mut settings.crop_y, Message::RenderCropDisabled);
+        field(ui, Message::RenderCropWidth, crop_enabled, &mut settings.crop_width, Message::RenderCropDisabled);
+        field(ui, Message::RenderCropHeight, crop_enabled, &mut settings.crop_height, Message::RenderCropDisabled);
+        ui.label(Message::RenderRegion.text(lang));
+        ui.add_enabled_ui(region_enabled, |ui| {
+            let selected = settings
+                .region
+                .and_then(|id| regions.iter().find(|option| option.id == id))
+                .map(|option| short_label(&option.name, 24));
+            let text = selected.clone().unwrap_or_else(|| Message::RenderRegionNone.text(lang).to_owned());
+            let combo = egui::ComboBox::from_id_salt("render.area.region")
+                .width(150.0f32.min(ui.available_width().max(0.0)))
+                .selected_text(RichText::new(text).color(theme::text(ui)))
+                .show_ui(ui, |ui| {
+                    ui.set_max_width(ui.available_width().max(160.0));
+                    for option in regions {
+                        let name = short_label(&option.name, 32);
+                        let row = ui.add(
+                            egui::Button::new(RichText::new(name).color(theme::text(ui)))
+                                .selected(settings.region == Some(option.id))
+                                .min_size(egui::vec2(ui.available_width().max(0.0), 24.0)),
+                        );
+                        let row = row.on_hover_text(option.name.clone());
+                        if row.clicked() {
+                            settings.region = Some(option.id);
+                            ui.close();
+                        }
+                    }
+                });
+            if !region_enabled {
+                combo.response.on_disabled_hover_text(Message::RenderRegionDisabled.text(lang));
+            } else if let Some(name) = selected.and_then(|_| {
+                settings
+                    .region
+                    .and_then(|id| regions.iter().find(|option| option.id == id))
+                    .map(|option| option.name.clone())
+            }) {
+                combo.response.on_hover_text(name);
+            }
         });
         ui.end_row();
-        // The exposure is the one number with a unit: stops, drawn outside the box like every unit.
+    });
+    if regions.is_empty() && region_enabled {
+        ui.add(
+            egui::Label::new(RichText::new(Message::RenderRegionEmpty.text(lang)).small().color(theme::text_dim(ui)))
+                .wrap_mode(egui::TextWrapMode::Wrap),
+        );
+    }
+    if let Some(reason) = settings.area_error(bounds, lang) {
+        ui.add(
+            egui::Label::new(RichText::new(reason).small().color(theme::danger(ui)))
+                .wrap_mode(egui::TextWrapMode::Wrap),
+        );
+    }
+}
+
+/// The environment card: the scene's own HDRI map or physical sky (Y32).
+///
+/// Every mode's rows stay in place and disabled when another mode is chosen, so switching a mode
+/// never moves a sibling row: one label column, one field width, and the mode row is the only
+/// segmented choice. A committed field dispatches the record through `scene.environment.set`; the
+/// shell owns the command and its undo entry.
+fn environment_card(ui: &mut Ui, settings: &mut Settings, action: &mut Option<Action>, lang: text::Lang) {
+    let mut edit = settings.environment.clone();
+    let mut committed = false;
+    ui.label(RichText::new(Message::RenderEnvironmentMode.text(lang)).color(theme::text_dim(ui)));
+    ui.horizontal_wrapped(|ui| {
+        for mode in [EnvironmentMode::None, EnvironmentMode::Hdri, EnvironmentMode::Sky] {
+            let selected = edit.mode == mode;
+            let button = egui::Button::new(mode.label().text(lang)).selected(selected).min_size(egui::vec2(0.0, 24.0));
+            if ui.add(button).clicked() {
+                edit.mode = mode;
+                if mode != EnvironmentMode::Hdri || !edit.path.trim().is_empty() {
+                    committed = true;
+                } else {
+                    settings.environment_error = None;
+                }
+            }
+        }
+    });
+    ui.add_space(theme::STEP);
+    let hdri = edit.mode == EnvironmentMode::Hdri;
+    let sky = edit.mode == EnvironmentMode::Sky;
+    ui.add_enabled_ui(hdri, |ui| {
+        ui.label(Message::RenderEnvironmentPath.text(lang));
+    });
+    ui.horizontal(|ui| {
+        let field_width = (ui.available_width() - 100.0).max(60.0);
+        let response = ui.add_enabled(
+            hdri,
+            egui::TextEdit::singleline(&mut edit.path)
+                .hint_text(Message::RenderEnvironmentPathHint.text(lang))
+                .desired_width(field_width),
+        );
+        let response =
+            if hdri { response.on_hover_text(Message::RenderEnvironmentPathHint.text(lang)) } else { response };
+        let _ = response;
+        let apply = ui.add_enabled(
+            hdri && !edit.path.trim().is_empty(),
+            egui::Button::new(Message::RenderEnvironmentApply.text(lang)).min_size(egui::vec2(80.0, 24.0)),
+        );
+        if apply.clicked() {
+            committed = true;
+        }
+    });
+    egui::Grid::new("render.environment").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(ui, |ui| {
+        let row = |ui: &mut Ui,
+                   label: Message,
+                   enabled: bool,
+                   value: &mut f32,
+                   range: core::ops::RangeInclusive<f32>,
+                   speed: f64,
+                   decimals: usize,
+                   unit: &str|
+         -> bool {
+            ui.add_enabled_ui(enabled, |ui| {
+                ui.label(label.text(lang));
+            });
+            let mut did = false;
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(enabled, |ui| {
+                    let mut scrub =
+                        Scrub::new(value).speed(speed).range(range).decimals(decimals).policy(CommitPolicy::OnRelease);
+                    if !unit.is_empty() {
+                        scrub = scrub.unit(unit);
+                    }
+                    if scrub.show(ui).commit {
+                        did = true;
+                    }
+                });
+            });
+            ui.end_row();
+            did
+        };
+        committed |= row(ui, Message::RenderEnvironmentRotation, hdri, &mut edit.rotation, -360.0..=360.0, 1.0, 1, "°");
+        committed |= row(
+            ui,
+            Message::RenderEnvironmentIntensity,
+            hdri,
+            &mut edit.hdri_intensity,
+            0.0..=model::MAX_ENVIRONMENT_INTENSITY,
+            0.05,
+            2,
+            "",
+        );
+        committed |=
+            row(ui, Message::RenderEnvironmentSunElevation, sky, &mut edit.sun_elevation, -10.0..=90.0, 1.0, 1, "°");
+        committed |=
+            row(ui, Message::RenderEnvironmentSunAzimuth, sky, &mut edit.sun_azimuth, 0.0..=360.0, 1.0, 1, "°");
+        committed |= row(
+            ui,
+            Message::RenderEnvironmentTurbidity,
+            sky,
+            &mut edit.turbidity,
+            model::MIN_TURBIDITY..=model::MAX_TURBIDITY,
+            0.05,
+            2,
+            "",
+        );
+        committed |= row(
+            ui,
+            Message::RenderEnvironmentSkyIntensity,
+            sky,
+            &mut edit.sky_intensity,
+            0.0..=model::MAX_ENVIRONMENT_INTENSITY,
+            0.05,
+            2,
+            "",
+        );
+    });
+    ui.add(
+        egui::Label::new(RichText::new(Message::RenderEnvironmentHint.text(lang)).small().color(theme::text_dim(ui)))
+            .wrap_mode(egui::TextWrapMode::Wrap),
+    );
+    if committed {
+        settings.environment = edit;
+        settings.environment.commit(action, &mut settings.environment_error);
+    }
+    if let Some(error) = &settings.environment_error {
+        ui.colored_label(theme::danger(ui), error);
+    }
+}
+
+/// The lights and the film: the atmosphere, the studio percentage, the exposure and the denoiser.
+fn light_card(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
+    ui.add_enabled_ui(settings.global_light, |ui| {
+        ui.label(RichText::new(Message::RenderAtmosphere.text(lang)).color(theme::text_dim(ui)));
+        ui.horizontal_wrapped(|ui| {
+            for (label, percent) in [
+                (Message::RenderAtmosphereNone, NO_STUDIO_PERCENT),
+                (Message::RenderAtmosphereSoft, SOFT_STUDIO_PERCENT),
+                (Message::RenderAtmosphereDaylight, DAYLIGHT_STUDIO_PERCENT),
+            ] {
+                let selected = (settings.studio - percent).abs() < 0.5;
+                let button = egui::Button::new(label.text(lang)).selected(selected).min_size(egui::vec2(0.0, 24.0));
+                if ui.add(button).clicked() {
+                    settings.studio = percent;
+                }
+            }
+        });
+    });
+    ui.add_space(theme::STEP);
+    egui::Grid::new("render.light").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(ui, |ui| {
+        ui.label(Message::RenderStudio.text(lang));
+        ui.horizontal(|ui| {
+            let response = ui
+                .add_enabled_ui(settings.global_light, |ui| {
+                    Scrub::new(&mut settings.studio)
+                        .decimals(0)
+                        .speed(1.0)
+                        .range(0.0..=MAX_STUDIO_PERCENT)
+                        .unit("%")
+                        .policy(CommitPolicy::Live)
+                        .show(ui)
+                        .response
+                })
+                .inner;
+            if !settings.global_light {
+                response.on_disabled_hover_text(Message::RenderGlobalLightOff.text(lang));
+            }
+        });
+        ui.end_row();
         ui.label(Message::RenderExposure.text(lang));
         ui.horizontal(|ui| {
             Scrub::new(&mut settings.exposure)
                 .decimals(2)
                 .speed(0.02)
                 .range(0.01..=64.0)
-                .unit("stops")
+                .unit("×")
                 .policy(CommitPolicy::Live)
                 .show(ui);
         });
         ui.end_row();
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut settings.denoise, Message::RenderDenoise.text(lang))
+                .on_hover_text(Message::RenderDenoiseHint.text(lang));
+        });
+        ui.end_row();
+        ui.horizontal(|ui| {
+            let enabled = settings.denoise;
+            let response = ui
+                .add_enabled_ui(enabled, |ui| {
+                    ui.checkbox(&mut settings.neural, Message::RenderNeural.text(lang))
+                        .on_hover_text(Message::RenderNeuralHint.text(lang))
+                })
+                .inner;
+            if !enabled {
+                response.on_disabled_hover_text(Message::RenderNeuralOff.text(lang));
+            }
+        });
+        ui.label(RichText::new(Message::RenderNeuralNext.text(lang)).small().color(theme::text_dim(ui)));
+        ui.end_row();
+        ui.label(Message::RenderDenoiseStrength.text(lang));
+        ui.horizontal(|ui| {
+            let enabled = settings.denoise;
+            let outcome = ui
+                .add_enabled_ui(enabled, |ui| {
+                    Scrub::new(&mut settings.denoise_strength)
+                        .decimals(0)
+                        .speed(1.0)
+                        .range(0.0..=100.0)
+                        .unit("%")
+                        .policy(CommitPolicy::Live)
+                        .show(ui)
+                })
+                .inner;
+            if !enabled {
+                outcome.response.on_disabled_hover_text(Message::RenderDenoiseOff.text(lang));
+            }
+        });
+        ui.end_row();
     });
-    chosen
+    if !settings.denoise {
+        for message in [Message::RenderDenoiseOff, Message::RenderNeuralOff] {
+            ui.add(
+                egui::Label::new(RichText::new(message.text(lang)).small().color(theme::text_dim(ui)))
+                    .wrap_mode(egui::TextWrapMode::Wrap),
+            );
+        }
+    }
 }
 
-/// The save row: the button that writes the kept picture, and where the last save landed.
+/// The look card: the filmic curve, white balance, glare, contrast and the lens (Y22).
+///
+/// All defaults are neutral and reproduce today's picture; every number is a shared `Scrub` with its
+/// unit outside the box, and the curve is the page's own selector. The card lives in the rail beside
+/// The global light switch and the scene's own lamps, each with its switch.
+///
+/// The built-in global light is off at start: a scene's own lights are the whole lighting until the
+/// person asks for the studio fill or the built-in key. Every light row is the session's visibility
+/// flag, so a switch here and the eye in the tree are the same fact.
+fn scene_lights_card(
+    ui: &mut Ui,
+    settings: &mut Settings,
+    lights: &[LightOption],
+    action: &mut Option<Action>,
+    lang: text::Lang,
+) {
+    ui.checkbox(&mut settings.global_light, Message::RenderGlobalLight.text(lang))
+        .on_hover_text(Message::RenderGlobalLightHint.text(lang));
+    if !settings.global_light {
+        ui.add(
+            egui::Label::new(
+                RichText::new(Message::RenderGlobalLightOff.text(lang)).small().color(theme::text_dim(ui)),
+            )
+            .wrap_mode(egui::TextWrapMode::Wrap),
+        );
+    }
+    ui.add_space(theme::STEP);
+    ui.checkbox(&mut settings.light_mix, Message::RenderLightMix.text(lang))
+        .on_hover_text(Message::RenderLightMixHint.text(lang));
+    if lights.iter().any(|light| light.mix.is_some()) {
+        ui.add(
+            egui::Label::new(
+                RichText::new(Message::RenderLightMixActive.text(lang)).small().color(theme::text_dim(ui)),
+            )
+            .wrap_mode(egui::TextWrapMode::Wrap),
+        );
+    }
+    ui.add_space(theme::STEP);
+    if lights.is_empty() {
+        ui.label(RichText::new(Message::RenderSceneLightsEmpty.text(lang)).small().color(theme::text_dim(ui)));
+    } else {
+        for light in lights {
+            if let Some(mix) = &light.mix {
+                let mut on = mix.on;
+                let mut strength = mix.strength;
+                let mut colour = mix.colour;
+                let text = short_label(&light.name, 22);
+                let hint = format!(
+                    "{} · {}\n{}",
+                    light.name,
+                    light_kind_label(light.kind, lang),
+                    Message::RenderLightMixRowHint.text(lang)
+                );
+                ui.horizontal(|ui| {
+                    let response = ui.add(egui::Checkbox::new(&mut on, text)).on_hover_text(hint);
+                    if response.changed() {
+                        *action = Some(Action::SetMixLight { id: light.id, on });
+                    }
+                });
+                ui.indent(("render.light.mix", light.id.get()), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        let outcome = Scrub::new(&mut strength)
+                            .decimals(0)
+                            .speed(1.0)
+                            .range(0.0..=MAX_MIX_STRENGTH_PERCENT)
+                            .policy(CommitPolicy::Live)
+                            .unit("%")
+                            .show(ui);
+                        let _ = outcome.response.on_hover_text(Message::RenderLightMixStrengthHint.text(lang));
+                        if outcome.commit {
+                            *action = Some(Action::SetMixStrength { id: light.id, percent: strength });
+                        }
+                        let well = ui
+                            .color_edit_button_rgb(&mut colour)
+                            .on_hover_text(Message::RenderLightMixColourHint.text(lang));
+                        if well.changed() {
+                            *action = Some(Action::SetMixColour { id: light.id, colour });
+                        }
+                    });
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    let mut on = light.on;
+                    let text = short_label(&light.name, 22);
+                    let response = ui
+                        .add_enabled(!light.blocked, egui::Checkbox::new(&mut on, text))
+                        .on_hover_text(format!("{} · {}", light.name, light_kind_label(light.kind, lang)));
+                    let response = if light.blocked {
+                        response.on_disabled_hover_text(Message::RenderLightParentHidden.text(lang))
+                    } else {
+                        response
+                    };
+                    if response.changed() {
+                        *action = Some(Action::SetLight { id: light.id, on });
+                    }
+                });
+            }
+        }
+    }
+}
+
+/// The localized name of a light kind for its row's tooltip.
+fn light_kind_label(kind: model::LightKind, lang: text::Lang) -> String {
+    match kind {
+        model::LightKind::Sun => Message::RenderLightSun.text(lang).to_owned(),
+        model::LightKind::Point => Message::RenderLightPoint.text(lang).to_owned(),
+        model::LightKind::Area => Message::RenderLightArea.text(lang).to_owned(),
+    }
+}
+
+/// The look: the curve, white balance, glare and trims (Y22).
+fn look_card(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
+    let width = ui.available_width().max(0.0);
+    egui::Grid::new("render.look").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(ui, |ui| {
+        ui.label(Message::RenderLookCurve.text(lang));
+        egui::ComboBox::from_id_salt("render.look.curve")
+            .width(72.0f32.min(width))
+            .selected_text(RichText::new(settings.look_curve.label().text(lang)).color(theme::text(ui)))
+            .show_ui(ui, |ui| {
+                for curve in LookCurve::ALL {
+                    let row = ui.add(
+                        egui::Button::new(RichText::new(curve.label().text(lang)).color(theme::text(ui)))
+                            .selected(settings.look_curve == curve)
+                            .min_size(egui::vec2(ui.available_width().max(0.0), 24.0)),
+                    );
+                    if row.clicked() {
+                        settings.look_curve = curve;
+                        ui.close();
+                    }
+                }
+            });
+        ui.end_row();
+        let number = |ui: &mut Ui,
+                      name: Message,
+                      value: &mut f32,
+                      decimals: usize,
+                      speed: f64,
+                      range: core::ops::RangeInclusive<f32>,
+                      unit: &str| {
+            ui.label(name.text(lang));
+            ui.horizontal(|ui| {
+                let mut scrub =
+                    Scrub::new(value).decimals(decimals).speed(speed).range(range).policy(CommitPolicy::Live);
+                if !unit.is_empty() {
+                    scrub = scrub.unit(unit);
+                }
+                scrub.show(ui);
+            });
+            ui.end_row();
+        };
+        number(
+            ui,
+            Message::RenderLookTemperature,
+            &mut settings.temperature,
+            0,
+            50.0,
+            MIN_TEMPERATURE..=MAX_TEMPERATURE,
+            "K",
+        );
+        number(ui, Message::RenderLookTint, &mut settings.tint, 0, 1.0, -MAX_TINT..=MAX_TINT, "%");
+        number(ui, Message::RenderLookGlare, &mut settings.glare, 0, 1.0, 0.0..=MAX_GLARE_PERCENT, "%");
+        number(
+            ui,
+            Message::RenderLookGlareThreshold,
+            &mut settings.glare_threshold,
+            1,
+            0.1,
+            0.0..=MAX_GLARE_THRESHOLD,
+            "×",
+        );
+        number(
+            ui,
+            Message::RenderLookGlareRadius,
+            &mut settings.glare_radius,
+            0,
+            0.5,
+            MIN_GLARE_RADIUS..=MAX_GLARE_RADIUS,
+            "px",
+        );
+        number(
+            ui,
+            Message::RenderLookContrast,
+            &mut settings.contrast,
+            0,
+            1.0,
+            MIN_CONTRAST_PERCENT..=MAX_CONTRAST_PERCENT,
+            "%",
+        );
+        number(ui, Message::RenderLookSaturation, &mut settings.saturation, 0, 1.0, 0.0..=MAX_SATURATION_PERCENT, "%");
+        number(ui, Message::RenderLookVignette, &mut settings.vignette, 0, 1.0, 0.0..=MAX_VIGNETTE_PERCENT, "%");
+        number(ui, Message::RenderLookAberration, &mut settings.aberration, 0, 1.0, 0.0..=MAX_ABERRATION_PERCENT, "%");
+    });
+}
+
+/// The save card: the button that writes the kept picture, and where the last save landed.
 ///
 /// A run needs no destination (Y12): the place holds the image it drew, Save is disabled until there
 /// is one, and pressing it asks the system file manager through the same order the scene's own save
-/// uses (ADR 0182). A write that refused keeps the image and prints its sentence here, and a second
-/// save is another press — no dialog of our own, and nothing to clean up.
-fn save_row(ui: &mut Ui, has_image: bool, saved: Option<&Saved>, action: &mut Option<Action>, lang: text::Lang) {
-    ui.label(RichText::new(Message::RenderSave.text(lang)).strong());
-    ui.horizontal(|ui| {
-        let button = egui::Button::new(Message::RenderSaveAs.text(lang));
-        if ui.add_enabled(has_image, button).clicked() {
-            *action = Some(Action::Save);
-        }
-        if !has_image {
-            ui.label(RichText::new(Message::RenderSaveNothing.text(lang)).color(theme::text_dim(ui)));
-        }
-    });
+/// uses (ADR 0182). A refused save keeps the image and prints its sentence here, and the long path
+/// wraps inside the card instead of pushing the card wider than the window (U167).
+fn save_card(ui: &mut Ui, has_image: bool, saved: Option<&Saved>, action: &mut Option<Action>, lang: text::Lang) {
+    let width = ui.available_width().max(0.0);
+    let button = egui::Button::new(Message::RenderSaveAs.text(lang)).min_size(egui::vec2(width, 24.0));
+    let button = ui.add_enabled(has_image, button);
+    let button = if has_image { button } else { button.on_disabled_hover_text(Message::RenderSaveNothing.text(lang)) };
+    if button.clicked() {
+        *action = Some(Action::Save);
+    }
+    if !has_image {
+        ui.add(
+            egui::Label::new(RichText::new(Message::RenderSaveNothing.text(lang)).small().color(theme::text_dim(ui)))
+                .wrap_mode(egui::TextWrapMode::Wrap),
+        );
+    }
     let (text, colour) = match saved {
         Some(Saved::Written(path)) => {
             (Message::RenderSavedTo.with(lang, [path.display().to_string()]), theme::text_dim(ui))
@@ -595,34 +2341,63 @@ fn save_row(ui: &mut Ui, has_image: bool, saved: Option<&Saved>, action: &mut Op
         Some(Saved::Refused(reason)) => (Message::RenderSaveFailed.with(lang, [reason.clone()]), theme::danger(ui)),
         None => return,
     };
-    // A path is long and the rail is one column wide: it elides, and the whole sentence stays in the
-    // hint a person reads before pressing Save again.
-    ui.scope(|ui| {
-        ui.set_max_width(RAIL_WIDTH);
-        ui.add(egui::Label::new(RichText::new(text.clone()).color(colour)).truncate()).on_hover_text(text);
-    });
+    ui.add(egui::Label::new(RichText::new(text.clone()).small().color(colour)).wrap_mode(egui::TextWrapMode::Wrap))
+        .on_hover_text(text);
+}
+
+/// The materials card: the door to the window that authors what a board is drawn with (Y14).
+///
+/// The library is the workshop's and every scene draws with it, so the window is opened from the
+/// place a person is looking at when they say "this board is wrong" — and never from the workspace
+/// settings, where a workshop's look lives (ADR 0251).
+fn materials_card(ui: &mut Ui, action: &mut Option<Action>, lang: text::Lang) {
+    let width = ui.available_width().max(0.0);
+    let button = egui::Button::new(Message::MaterialsOpen.text(lang)).min_size(egui::vec2(width, 24.0));
+    if ui.add(button).on_hover_text(Message::MaterialsOpenHint.text(lang)).clicked() {
+        *action = Some(Action::Materials);
+    }
+    ui.add(
+        egui::Label::new(RichText::new(Message::MaterialsOpenHint.text(lang)).small().color(theme::text_dim(ui)))
+            .wrap_mode(egui::TextWrapMode::Wrap),
+    );
 }
 
 /// The primary row: Render while nothing runs, Cancel while the run is in flight.
-fn run_row(ui: &mut Ui, settings: &Settings, stage: &Stage, action: &mut Option<Action>, lang: text::Lang) {
-    ui.horizontal(|ui| {
-        if stage.is_running() {
-            if ui.button(Message::RenderCancel.text(lang)).clicked() {
-                *action = Some(Action::Cancel);
-            }
-            return;
+///
+/// One full-width control in the accent fill, fixed above the cards, so the surface has one primary
+/// action and it is always where the eye returns (U167).
+fn run_row(
+    ui: &mut Ui,
+    settings: &Settings,
+    bounds: Bounds,
+    stage: &Stage,
+    action: &mut Option<Action>,
+    lang: text::Lang,
+) {
+    let width = ui.available_width().max(0.0);
+    if stage.is_running() {
+        let button = egui::Button::new(RichText::new(Message::RenderCancel.text(lang)).color(theme::danger(ui)))
+            .min_size(egui::vec2(width, 32.0));
+        if ui.add(button).clicked() {
+            *action = Some(Action::Cancel);
         }
-        let why = settings.refusal();
-        let button = egui::Button::new(RichText::new(Message::RenderStart.text(lang)).size(14.0))
-            .min_size(egui::vec2(120.0, 30.0));
-        let response = ui.add_enabled(why.is_none(), button);
-        if response.clicked() {
-            *action = Some(Action::Render);
-        }
-        if let Some(why) = why {
-            ui.label(RichText::new(why.text(lang)).color(theme::text_dim(ui)));
-        }
-    });
+        return;
+    }
+    let why = settings.refusal_text(bounds, lang);
+    let button =
+        egui::Button::new(RichText::new(Message::RenderStart.text(lang)).strong().size(14.0).color(theme::text(ui)))
+            .fill(theme::accent_fill(ui))
+            .stroke(egui::Stroke::new(1.0, theme::accent(ui)))
+            .min_size(egui::vec2(width, 32.0));
+    let enabled = why.is_none();
+    let response = ui.add_enabled(enabled, button);
+    let response = if let Some(why) = why.as_deref() { response.on_disabled_hover_text(why) } else { response };
+    if response.clicked() {
+        *action = Some(Action::Render);
+    }
+    if let Some(why) = why {
+        ui.add(egui::Label::new(RichText::new(why).color(theme::text_dim(ui))).wrap_mode(egui::TextWrapMode::Wrap));
+    }
 }
 
 #[cfg(test)]
@@ -632,7 +2407,16 @@ mod tests {
     use super::*;
 
     fn bounds() -> Bounds {
-        Bounds { min_side: 16, max_side: 8192, min_samples: 1, max_samples: 4096, max_pixels: 16_000_000 }
+        Bounds {
+            min_side: 16,
+            max_side: 8192,
+            min_samples: 1,
+            max_samples: 4096,
+            max_pixels: 16_000_000,
+            min_bounces: 1,
+            max_bounces: 2048,
+            max_clamp: 1_000_000.0,
+        }
     }
 
     fn picture(width: u32, height: u32) -> Picture {
@@ -652,14 +2436,20 @@ mod tests {
 
     /// The display centre of the first text drawn that contains `needle`.
     fn text_center(output: &egui::FullOutput, needle: &str) -> Option<egui::Pos2> {
-        fn walk(shape: &egui::Shape, needle: &str, found: &mut Option<egui::Pos2>) {
+        text_center_where(output, |text| text.contains(needle))
+    }
+
+    /// The display centre of the last text drawn that `matches`, which is how a click finds a
+    /// button and not a sentence that happens to contain its word.
+    fn text_center_where(output: &egui::FullOutput, matches: impl Fn(&str) -> bool) -> Option<egui::Pos2> {
+        fn walk(shape: &egui::Shape, matches: &impl Fn(&str) -> bool, found: &mut Option<egui::Pos2>) {
             match shape {
-                egui::Shape::Text(text) if text.galley.job.text.contains(needle) => {
+                egui::Shape::Text(text) if matches(&text.galley.job.text) => {
                     *found = Some(text.pos + text.galley.size() / 2.0);
                 }
                 egui::Shape::Vec(shapes) => {
                     for shape in shapes {
-                        walk(shape, needle, found);
+                        walk(shape, matches, found);
                     }
                 }
                 _ => {}
@@ -667,30 +2457,87 @@ mod tests {
         }
         let mut found = None;
         for clipped in &output.shapes {
-            walk(&clipped.shape, needle, &mut found);
+            walk(&clipped.shape, &matches, &mut found);
         }
         found
+    }
+
+    /// The display centre of the text `needle` closest in row to `y`, for a value that repeats.
+    fn text_center_near(output: &egui::FullOutput, needle: &str, y: f32) -> Option<egui::Pos2> {
+        fn walk(shape: &egui::Shape, needle: &str, y: f32, found: &mut Option<(f32, egui::Pos2)>) {
+            match shape {
+                egui::Shape::Text(text) if text.galley.job.text == needle => {
+                    let at = text.pos + text.galley.size() / 2.0;
+                    let distance = (at.y - y).abs();
+                    if found.is_none_or(|(best, _)| distance < best) {
+                        *found = Some((distance, at));
+                    }
+                }
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk(shape, needle, y, found);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut found = None;
+        for clipped in &output.shapes {
+            walk(&clipped.shape, needle, y, &mut found);
+        }
+        found.map(|(_, at)| at)
     }
 
     /// One page driven frame by frame, so a test can press the buttons a person presses.
     struct PageRun {
         ctx: egui::Context,
+        screen: egui::Vec2,
         settings: Settings,
         stage: Stage,
         picture: Option<Picture>,
         has_image: bool,
         saved: Option<Saved>,
+        mode: PictureMode,
+        view: PictureView,
+        draft: bool,
+        cameras: Vec<CameraOption>,
+        lights: Vec<LightOption>,
+        regions: Vec<RegionOption>,
+        camera_selected: CameraChoice,
+        camera_size: Option<model::CameraSize>,
+        environment: model::Environment,
     }
 
     impl PageRun {
         fn new(stage: Stage, has_image: bool) -> Self {
             let picture = has_image.then(|| picture(64, 48));
-            Self { ctx: egui::Context::default(), settings: Settings::draft(), stage, picture, has_image, saved: None }
+            let cameras = vec![CameraOption {
+                choice: CameraChoice::View,
+                name: Message::RenderViewCameraName.text(text::Lang::En).to_owned(),
+            }];
+            Self {
+                ctx: egui::Context::default(),
+                screen: egui::vec2(1400.0, 900.0),
+                settings: Settings::draft(),
+                stage,
+                picture,
+                has_image,
+                saved: None,
+                mode: PictureMode::View,
+                view: PictureView::default(),
+                draft: false,
+                cameras,
+                lights: Vec::new(),
+                regions: Vec::new(),
+                camera_selected: CameraChoice::View,
+                camera_size: None,
+                environment: model::Environment::None,
+            }
         }
 
         /// Draws one frame with `events` and returns the action the page asked for and what it painted.
         fn frame(&mut self, events: Vec<egui::Event>) -> (Option<Action>, egui::FullOutput) {
-            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, self.screen);
             let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
             let mut action = None;
             let mut output = self.ctx.run_ui(input, |ui| {
@@ -698,12 +2545,22 @@ mod tests {
                     ui,
                     Page {
                         scene: "Cabinet",
+                        cameras: &self.cameras,
+                        lights: &self.lights,
+                        regions: &self.regions,
+                        camera_selected: self.camera_selected,
+                        camera_size: self.camera_size,
+                        camera_free: false,
+                        environment: &self.environment,
                         settings: &mut self.settings,
                         bounds: bounds(),
                         stage: &self.stage,
                         picture: self.picture,
                         has_image: self.has_image,
                         saved: self.saved.as_ref(),
+                        mode: self.mode,
+                        view: &mut self.view,
+                        draft: self.draft,
                     },
                 );
             });
@@ -715,7 +2572,11 @@ mod tests {
         /// Clicks the widget whose text contains `needle`, the way a pointer does: move, press, release.
         fn click(&mut self, needle: &str) -> Option<Action> {
             let (_, output) = self.frame(Vec::new());
-            let at = text_center(&output, needle).unwrap_or_else(|| panic!("`{needle}` is not drawn"));
+            // A button is its whole word: "Render" must not land on the sentence "Press Render to
+            // draw the scene" the empty picture draws.
+            let at = text_center_where(&output, |text| text == needle)
+                .or_else(|| text_center(&output, needle))
+                .unwrap_or_else(|| panic!("`{needle}` is not drawn"));
             let press = |pressed| egui::Event::PointerButton {
                 pos: at,
                 button: egui::PointerButton::Primary,
@@ -754,15 +2615,26 @@ mod tests {
         settings.exposure = 2.0;
         settings.studio = 40.0;
         settings.apply(Preset::Print);
-        assert_eq!((settings.width, settings.height, settings.samples), (2480, 3508, 256));
+        assert_eq!((settings.width, settings.height, settings.samples), (2480, 3508, 512));
         assert_eq!(settings.exposure, 2.0, "a preset is not an exposure");
         assert_eq!(settings.studio, 40.0, "and it is not a studio");
     }
 
     #[test]
     fn a_clamped_request_is_one_the_tracer_accepts() {
-        let mut settings =
-            Settings { width: 40_000, height: 40_000, samples: 100_000, exposure: 0.0, studio: f32::NAN };
+        let mut settings = Settings {
+            width: 40_000,
+            height: 40_000,
+            samples: 100_000,
+            exposure: 0.0,
+            studio: f32::NAN,
+            denoise: true,
+            denoise_strength: f32::NAN,
+            auto_size: false,
+            temperature: f32::NAN,
+            contrast: 999.0,
+            ..Settings::draft()
+        };
         settings.clamp(bounds());
         assert_eq!(settings.width, 8192);
         assert!(settings.height <= settings.width);
@@ -770,6 +2642,7 @@ mod tests {
         assert_eq!(settings.samples, 4096);
         assert_eq!(settings.exposure, 1.0, "a broken exposure falls back to one stop");
         assert_eq!(settings.studio, 0.0, "a broken studio falls back to none");
+        assert_eq!(settings.denoise_strength, 100.0, "a broken strength falls back to the filter's own picture");
 
         // A tall request that fits the side cap but not the pixel cap is brought inside it.
         let mut tall = Settings { width: 8192, height: 8192, samples: 1, ..Settings::draft() };
@@ -781,9 +2654,9 @@ mod tests {
 
     #[test]
     fn the_studio_is_a_percentage_of_a_white_room_and_never_negative() {
-        // A page opens with no studio, which is the black background a render always had, and the
-        // field cannot be dragged past a white room or below none.
-        assert_eq!(Settings::draft().studio, 0.0);
+        // A page opens with a soft studio, because a cabinet with no room around it still has a
+        // workshop behind it, and the field cannot be dragged past a white room or below none.
+        assert_eq!(Settings::draft().studio, 30.0);
         for (asked, kept) in [(-30.0, 0.0), (0.0, 0.0), (45.0, 45.0), (100.0, 100.0), (400.0, 100.0)] {
             let mut settings = Settings::draft();
             settings.studio = asked;
@@ -800,6 +2673,24 @@ mod tests {
         assert_eq!(settings.refusal(), None, "a draft with no file chosen can still render");
         settings.width = 0;
         assert_eq!(settings.refusal(), Some(Message::RenderNeedsSize));
+    }
+
+    #[test]
+    fn the_picture_zoom_keeps_going_well_past_the_old_ceiling() {
+        // U167: the wheel zoom must not meet a hard wall after a few notches; sixty steps of a
+        // wheel notch pass the old 32× cap by two orders of magnitude and still change the view.
+        let room = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0));
+        let base = egui::Rect::from_center_size(room.center(), egui::vec2(800.0, 600.0));
+        let mut view = PictureView::default();
+        let step = (40.0f32 * VIEW_ZOOM_PER_SCROLL_POINT).exp();
+        for _ in 0..60 {
+            let before = view.zoom;
+            view.zoom_at(room.center(), step, base, room);
+            assert!(view.zoom > before, "every step still zooms in: {} then {}", before, view.zoom);
+        }
+        assert!(view.zoom > 100.0, "sixty notches pass the old 32× ceiling: {}", view.zoom);
+        view.fit();
+        assert_eq!(view, PictureView::default());
     }
 
     #[test]
@@ -834,6 +2725,7 @@ mod tests {
         let mut same = run(4, 4);
         same.width = matching.width;
         same.height = matching.height;
+        same.total = matching.samples;
         assert!(same.is_current(&matching));
         same.total = 256;
         assert!(!same.is_current(&matching), "a plate's samples are not a draft's");
@@ -877,6 +2769,7 @@ mod tests {
         for screen in [egui::vec2(1400.0, 900.0), egui::vec2(900.0, 640.0)] {
             let ctx = egui::Context::default();
             let mut settings = Settings::draft();
+            let mut view = PictureView::default();
             let stage = Stage::Done(run(4, 4));
             let area = egui::Rect::from_min_size(egui::Pos2::ZERO, screen);
             let input = egui::RawInput { screen_rect: Some(area), ..Default::default() };
@@ -885,12 +2778,22 @@ mod tests {
                     ui,
                     Page {
                         scene: "Cabinet",
+                        cameras: &[],
+                        lights: &[],
+                        regions: &[],
+                        camera_selected: CameraChoice::View,
+                        camera_size: None,
+                        camera_free: false,
+                        environment: &model::Environment::None,
                         settings: &mut settings,
                         bounds: bounds(),
                         stage: &stage,
                         picture: Some(Picture { texture, width: 1600, height: 800 }),
                         has_image: true,
                         saved: None,
+                        mode: PictureMode::View,
+                        view: &mut view,
+                        draft: false,
                     },
                 );
             });
@@ -923,22 +2826,1004 @@ mod tests {
         for stage in stages {
             for picture in [None, Some(picture(1920, 1080))] {
                 let mut settings = Settings::draft();
+                let mut view = PictureView::default();
                 egui::__run_test_ui(|ui| {
                     let action = show(
                         ui,
                         Page {
                             scene: "Cabinet",
+                            cameras: &[],
+                            lights: &[],
+                            regions: &[],
+                            camera_selected: CameraChoice::View,
+                            camera_size: None,
+                            camera_free: false,
+                            environment: &model::Environment::None,
                             settings: &mut settings,
                             bounds: bounds(),
                             stage: &stage,
                             picture,
                             has_image: picture.is_some(),
                             saved: Some(&Saved::Written("plate.png".into())),
+                            mode: PictureMode::View,
+                            view: &mut view,
+                            draft: false,
                         },
                     );
                     assert!(action.is_none(), "nothing was pressed in {stage:?}");
                 });
             }
         }
+    }
+
+    #[test]
+    fn a_drag_over_the_picture_moves_it_by_default_and_turns_the_camera_only_in_camera_mode() {
+        // U167: the default is a picture viewer — a drag pans the frozen image and the wheel zooms
+        // it, with no camera move and no re-render. Camera mode is the extra mode that asks the
+        // shell to turn the scene, and its release is its own answer so the shell redraws once.
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        page.picture = Some(Picture { texture: egui::TextureId::Managed(7), width: 1_200, height: 800 });
+        let start = egui::pos2(380.0, 300.0);
+        let middle = egui::pos2(396.0, 311.0);
+        let end = egui::pos2(414.0, 322.0);
+        let press = |pressed: bool, pos: egui::Pos2| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = page.frame(vec![egui::Event::PointerMoved(start)]);
+        let _ = page.frame(vec![press(true, start)]);
+        let (first, _) = page.frame(vec![egui::Event::PointerMoved(middle)]);
+        let (second, _) = page.frame(vec![egui::Event::PointerMoved(end)]);
+        assert!(first.is_none() && second.is_none(), "the default drag asks the shell for no camera move");
+        assert!(page.view.pan.x > 0.0 && page.view.pan.y > 0.0, "it moved the picture instead: {:?}", page.view.pan);
+        let (released, _) = page.frame(vec![press(false, end)]);
+        assert!(released.is_none(), "letting go of a picture drag starts no render");
+        let (_, output) = page.frame(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 40.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }]);
+        drop(output);
+        assert!(page.view.zoom > 1.0, "the wheel zoomed the picture itself: {}", page.view.zoom);
+
+        // Camera mode: the same drag asks to turn the camera, and release settles it.
+        page.mode = PictureMode::Camera;
+        page.view = PictureView::default();
+        let _ = page.frame(vec![egui::Event::PointerMoved(start)]);
+        let _ = page.frame(vec![press(true, start)]);
+        let (first, _) = page.frame(vec![egui::Event::PointerMoved(middle)]);
+        let (second, _) = page.frame(vec![egui::Event::PointerMoved(end)]);
+        let turn = [first, second].into_iter().find_map(|action| match action {
+            Some(Action::Camera(moving @ CameraMove::Orbit { .. })) => Some(moving),
+            _ => None,
+        });
+        match turn {
+            Some(CameraMove::Orbit { dx, dy }) => {
+                assert!(dx > 0.0 && dy > 0.0, "the drag asks to turn the scene: {dx}, {dy}");
+            }
+            other => panic!("a camera-mode drag asked for {other:?}"),
+        }
+        let (released, _) = page.frame(vec![press(false, end)]);
+        assert_eq!(released, Some(Action::Camera(CameraMove::Settled)), "letting go settles the camera");
+    }
+
+    #[test]
+    fn the_toolbar_switches_modes_and_fits_or_shows_one_to_one() {
+        // U167: the toolbar names the two modes and offers Fit and 1:1 for the picture itself.
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        page.picture = Some(Picture { texture: egui::TextureId::Managed(7), width: 1200, height: 800 });
+        assert_eq!(
+            page.click(Message::RenderModeCamera.text(text::Lang::En)),
+            Some(Action::SetMode(PictureMode::Camera))
+        );
+        page.mode = PictureMode::Camera;
+        assert_eq!(page.click(Message::RenderModeView.text(text::Lang::En)), Some(Action::SetMode(PictureMode::View)));
+        page.mode = PictureMode::View;
+        page.view.zoom = 3.0;
+        page.view.pan = egui::vec2(40.0, -20.0);
+        // Move away from the mode button first so its tooltip has gone, as a hand moving to Fit does.
+        let _ = page.frame(vec![egui::Event::PointerMoved(egui::pos2(700.0, 700.0))]);
+        assert_eq!(
+            page.click(Message::RenderPreviewFit.text(text::Lang::En)),
+            None,
+            "Fit changes the view, not the shell action"
+        );
+        assert_eq!(page.view, PictureView::default(), "Fit returns to the fitted picture");
+        assert_eq!(page.click(Message::RenderPreviewActual.text(text::Lang::En)), None);
+        assert!(page.view.zoom > 1.0, "1:1 is a real zoom for a picture smaller than its room too: {}", page.view.zoom);
+    }
+
+    #[test]
+    fn the_scene_lights_card_lists_every_light_and_switches_it_and_global_light_starts_off() {
+        // The render place shows the scene's own lamps with one switch each; the built-in global
+        // light is off at start, and its switch turns the atmosphere and studio rows back on.
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        page.screen = egui::vec2(1400.0, 2000.0);
+        let sun = model::Id::new(6909).expect("a light id");
+        let lamp = model::Id::new(6911).expect("a light id");
+        page.lights = vec![
+            LightOption {
+                id: sun,
+                name: "Солнце".to_owned(),
+                kind: model::LightKind::Sun,
+                on: true,
+                blocked: false,
+                mix: None,
+            },
+            LightOption {
+                id: lamp,
+                name: "Потолочный свет".to_owned(),
+                kind: model::LightKind::Point,
+                on: false,
+                blocked: false,
+                mix: None,
+            },
+        ];
+        assert!(!page.settings.global_light, "global light starts off");
+        let (_, output) = page.frame(Vec::new());
+        assert!(text_center_where(&output, |text| text == "Солнце").is_some(), "the sun row is drawn");
+        assert!(text_center_where(&output, |text| text == "Потолочный свет").is_some(), "the point light row is drawn");
+        assert!(
+            text_center_where(&output, |text| text == Message::RenderGlobalLightOff.text(text::Lang::En)).is_some(),
+            "the off state is said in words"
+        );
+        assert_eq!(page.click("Солнце"), Some(Action::SetLight { id: sun, on: false }));
+        assert_eq!(page.click("Потолочный свет"), Some(Action::SetLight { id: lamp, on: true }));
+        assert_eq!(page.click(Message::RenderGlobalLight.text(text::Lang::En)), None);
+        assert!(page.settings.global_light, "the global light checkbox bends the setting");
+        let (_, output) = page.frame(Vec::new());
+        assert!(
+            text_center_where(&output, |text| text == Message::RenderGlobalLightOff.text(text::Lang::En)).is_none(),
+            "the off sentence leaves with the switch"
+        );
+        // A light hidden with its parent cannot be switched on from here.
+        page.lights[1].blocked = true;
+        page.lights[1].on = false;
+        assert_eq!(page.click("Потолочный свет"), None, "a blocked light row is disabled");
+    }
+
+    #[test]
+    fn the_light_mix_switch_and_the_scene_light_rows_edit_the_kept_mix() {
+        // Y27: the Light mix tick is the next render's opt-in; once a mixed picture is kept, a
+        // light row's switch and its strength edit the kept mix instead of session visibility.
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        page.screen = egui::vec2(1400.0, 2000.0);
+        let sun = model::Id::new(6909).expect("a light id");
+        let lamp = model::Id::new(6911).expect("a light id");
+        page.lights = vec![
+            LightOption {
+                id: sun,
+                name: "Солнце".to_owned(),
+                kind: model::LightKind::Sun,
+                on: true,
+                blocked: false,
+                mix: None,
+            },
+            LightOption {
+                id: lamp,
+                name: "Лампа".to_owned(),
+                kind: model::LightKind::Point,
+                on: true,
+                blocked: false,
+                mix: Some(MixOption { on: true, strength: 100.0, colour: [1.0, 0.9, 0.8] }),
+            },
+        ];
+        assert!(!page.settings.light_mix, "the light mix starts off");
+        assert_eq!(
+            page.click(Message::RenderLightMix.text(text::Lang::En)),
+            None,
+            "the Light mix tick changes the next run's setting, not a document fact"
+        );
+        assert!(page.settings.light_mix, "the tick bends the render setting");
+        let (_, output) = page.frame(Vec::new());
+        assert!(
+            text_center_where(&output, |text| text == Message::RenderLightMixActive.text(text::Lang::En)).is_some(),
+            "the card says the rows edit the kept mix, not the scene's lights"
+        );
+        assert_eq!(page.click("Солнце"), Some(Action::SetLight { id: sun, on: false }));
+        assert_eq!(page.click("Лампа"), Some(Action::SetMixLight { id: lamp, on: false }));
+
+        // The strength field sits under the mixed light's name, shows 100 %, and a typed 40 asks
+        // the shell for a strength of 40 percent of the light as traced.
+        let (_, output) = page.frame(Vec::new());
+        let lamp_at = text_center_where(&output, |text| text == "Лампа").expect("the mix light row");
+        let field = text_center_near(&output, "100", lamp_at.y).expect("the strength field");
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let enter = || egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = page.frame(vec![egui::Event::PointerMoved(field)]);
+        let _ = page.frame(vec![press(field, true)]);
+        let _ = page.frame(vec![press(field, false)]);
+        let _ = page.frame(vec![egui::Event::Text("40".to_owned())]);
+        let action = page.frame(vec![enter()]).0;
+        assert_eq!(action, Some(Action::SetMixStrength { id: lamp, percent: 40.0 }));
+        // The page never mutates a panel or a light: the action names only the shell edit.
+        assert!(matches!(action, Some(Action::SetMixStrength { .. })));
+    }
+
+    #[test]
+    fn the_mix_rows_keep_inside_the_narrowest_rail_in_both_languages() {
+        // Y27: a mixed light row adds the strength field and the colour well under its name; the
+        // longest real name and the widest value still stay inside the 640-point window's rail.
+        for screen in [egui::vec2(900.0, 640.0), egui::vec2(640.0, 480.0)] {
+            for lang in [crate::Lang::En, crate::Lang::Ru] {
+                let ctx = egui::Context::default();
+                crate::set_language(&ctx, lang);
+                let mut settings = Settings::draft();
+                settings.light_mix = true;
+                let mut view = PictureView::default();
+                let stage = Stage::Done(run(512, 512));
+                let lamp = model::Id::new(6911).expect("a light id");
+                let lights = [LightOption {
+                    id: lamp,
+                    name: "Очень длинное имя потолочного светильника над обеденным столом".to_owned(),
+                    kind: model::LightKind::Point,
+                    on: true,
+                    blocked: false,
+                    mix: Some(MixOption { on: true, strength: MAX_MIX_STRENGTH_PERCENT, colour: [1.0, 0.5, 0.2] }),
+                }];
+                let cameras = [CameraOption { choice: CameraChoice::View, name: "Вид".to_owned() }];
+                let area = egui::Rect::from_min_size(egui::Pos2::ZERO, screen);
+                let input = egui::RawInput { screen_rect: Some(area), ..Default::default() };
+                let mut output = ctx.run_ui(input, |ui| {
+                    show(
+                        ui,
+                        Page {
+                            scene: "Кухня.z3l",
+                            cameras: &cameras,
+                            lights: &lights,
+                            regions: &[],
+                            camera_selected: CameraChoice::View,
+                            camera_size: None,
+                            camera_free: false,
+                            environment: &model::Environment::None,
+                            settings: &mut settings,
+                            bounds: bounds(),
+                            stage: &stage,
+                            picture: None,
+                            has_image: false,
+                            saved: None,
+                            mode: PictureMode::View,
+                            view: &mut view,
+                            draft: false,
+                        },
+                    );
+                });
+                output.textures_delta.clear();
+                let mut right = f32::MIN;
+                fn walk(shape: &egui::Shape, right: &mut f32) {
+                    match shape {
+                        egui::Shape::Text(text) => *right = right.max(text.pos.x + text.galley.size().x),
+                        egui::Shape::Rect(rect) => *right = right.max(rect.rect.right()),
+                        egui::Shape::Vec(shapes) => {
+                            for shape in shapes {
+                                walk(shape, right);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                for clipped in &output.shapes {
+                    walk(&clipped.shape, &mut right);
+                }
+                assert!(right <= screen.x + 0.5, "mix row painted to {right} past {} in {lang:?}", screen.x);
+            }
+        }
+    }
+
+    #[test]
+    fn the_area_rows_set_a_crop_rectangle_and_a_region_node() {
+        // Y28: the Frame card's Area selector chooses the whole frame, a typed crop rectangle or a
+        // scene node to frame; a bad rectangle says why in a sentence and disables Render.
+        let mut page = PageRun::new(Stage::Idle, false);
+        page.screen = egui::vec2(1400.0, 1300.0);
+        let door = model::Id::new(7).expect("a node id");
+        let left = model::Id::new(8).expect("a node id");
+        page.regions = vec![
+            RegionOption { id: door, name: "Door".to_owned() },
+            RegionOption { id: left, name: "Left group".to_owned() },
+        ];
+        page.settings.width = 64;
+        page.settings.height = 48;
+        page.settings.samples = 4;
+        page.settings.auto_size = false;
+        assert_eq!(page.settings.area, RenderArea::Full);
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let enter = || egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let type_into = |page: &mut PageRun, field: egui::Pos2, text: &str| {
+            let _ = page.frame(vec![egui::Event::PointerMoved(field)]);
+            let _ = page.frame(vec![press(field, true)]);
+            let _ = page.frame(vec![press(field, false)]);
+            let _ = page.frame(vec![egui::Event::Text(text.to_owned())]);
+            let _ = page.frame(vec![enter()]);
+        };
+        let area_label = Message::RenderArea.text(text::Lang::En);
+        let (_, output) = page.frame(Vec::new());
+        let area_at = text_center_where(&output, |text| text == area_label).expect("the Area row is drawn");
+        let _ = text_center_near(&output, Message::RenderAreaFull.text(text::Lang::En), area_at.y)
+            .expect("the area starts at the whole frame");
+        // Open the Area selector and choose the crop rectangle.
+        assert_eq!(page.click(Message::RenderAreaFull.text(text::Lang::En)), None);
+        assert_eq!(page.click(Message::RenderAreaCrop.text(text::Lang::En)), None);
+        assert_eq!(page.settings.area, RenderArea::Crop);
+
+        // Type a valid rectangle: 32 × 24 at 4, 3 inside a 64 × 48 frame.
+        let (_, output) = page.frame(Vec::new());
+        let row = |output: &egui::FullOutput, label: &str| {
+            text_center_where(output, |text| text == label).unwrap_or_else(|| panic!("{label} row"))
+        };
+        let x = text_center_near(&output, "0", row(&output, "X").y).expect("X field");
+        type_into(&mut page, x, "4");
+        let (_, output) = page.frame(Vec::new());
+        let y = text_center_near(&output, "0", row(&output, "Y").y).expect("Y field");
+        type_into(&mut page, y, "3");
+        let (_, output) = page.frame(Vec::new());
+        let w = text_center_near(&output, "1920", row(&output, "Width").y).expect("Width field");
+        type_into(&mut page, w, "32");
+        let (_, output) = page.frame(Vec::new());
+        let h = text_center_near(&output, "1080", row(&output, "Height").y).expect("Height field");
+        type_into(&mut page, h, "24");
+        assert_eq!(
+            (page.settings.crop_x, page.settings.crop_y, page.settings.crop_width, page.settings.crop_height),
+            (4, 3, 32, 24)
+        );
+        assert_eq!(page.settings.area_error(bounds(), text::Lang::En), None);
+        assert_eq!(page.click(Message::RenderStart.text(text::Lang::En)), Some(Action::Render));
+
+        // A crop leaving the frame is refused with a sentence naming its numbers, and Render is off.
+        let (_, output) = page.frame(Vec::new());
+        let w = text_center_near(&output, "32", row(&output, "Width").y).expect("Width field");
+        type_into(&mut page, w, "62");
+        assert_eq!(page.settings.crop_width, 62);
+        let bad = Message::RenderCropOutside.with(text::Lang::En, ["62", "24", "4", "3", "64", "48"]);
+        let (_, output) = page.frame(Vec::new());
+        assert!(text_center_where(&output, |text| text == bad).is_some(), "the card says why the crop is refused");
+        assert_eq!(page.click(Message::RenderStart.text(text::Lang::En)), None, "a bad crop disables Render");
+        page.settings.crop_width = 32;
+        assert_eq!(page.settings.area_error(bounds(), text::Lang::En), None);
+
+        // Choose Around node and pick a scene node: the selection is kept in the render settings.
+        let (_, output) = page.frame(Vec::new());
+        let _ = text_center_where(&output, |text| text == area_label).expect("Area row");
+        assert_eq!(page.click(Message::RenderAreaCrop.text(text::Lang::En)), None);
+        assert_eq!(page.click(Message::RenderAreaRegion.text(text::Lang::En)), None);
+        assert_eq!(page.settings.area, RenderArea::Region);
+        assert_eq!(
+            page.settings.area_error(bounds(), text::Lang::En),
+            Some(Message::RenderRegionMissing.text(text::Lang::En).to_owned())
+        );
+        let (_, output) = page.frame(Vec::new());
+        let _ = text_center_where(&output, |text| text == Message::RenderRegion.text(text::Lang::En))
+            .expect("the Node row");
+        assert_eq!(page.click(Message::RenderRegionNone.text(text::Lang::En)), None);
+        assert_eq!(page.click("Left group"), None);
+        assert_eq!(page.settings.region, Some(left));
+        assert_eq!(page.settings.area_error(bounds(), text::Lang::En), None);
+        assert_eq!(page.click(Message::RenderStart.text(text::Lang::En)), Some(Action::Render));
+    }
+
+    #[test]
+    fn the_scene_lights_card_says_when_the_scene_has_no_lights() {
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        page.screen = egui::vec2(1400.0, 2000.0);
+        let (_, output) = page.frame(Vec::new());
+        assert!(
+            text_center_where(&output, |text| text == Message::RenderSceneLightsEmpty.text(text::Lang::En)).is_some(),
+            "an empty scene says it has no lights"
+        );
+    }
+
+    #[test]
+    fn the_camera_selector_lists_the_scene_cameras_and_asks_for_the_chosen_one() {
+        // U167: with several cameras in the scene the render place chooses which one the picture is
+        // from, without touching the document's active camera; the options carry the camera ids.
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        let first = model::Id::new(2).expect("a camera id");
+        let second = model::Id::new(5).expect("a camera id");
+        page.cameras = vec![
+            CameraOption { choice: CameraChoice::Camera(first), name: "Front".to_owned() },
+            CameraOption { choice: CameraChoice::Camera(second), name: "Detail".to_owned() },
+            CameraOption {
+                choice: CameraChoice::View,
+                name: Message::RenderViewCameraName.text(text::Lang::En).to_owned(),
+            },
+        ];
+        page.camera_selected = CameraChoice::Camera(first);
+        // Open the combo and pick the second camera.
+        assert_eq!(page.click("Front"), None, "opening the selector asks for nothing yet");
+        assert_eq!(page.click("Detail"), Some(Action::ChooseCamera(CameraChoice::Camera(second))));
+        // The shell applies the choice; the selector now shows the new camera's name on its face.
+        page.camera_selected = CameraChoice::Camera(second);
+        let (_, output) = page.frame(Vec::new());
+        assert!(text_center(&output, "Detail").is_some(), "the selector keeps the chosen name on its face");
+        assert!(text_center(&output, "Front").is_none(), "and the old one is no longer the face");
+    }
+
+    #[test]
+    fn every_preset_fits_the_bounds_and_the_selector_names_the_one_in_force() {
+        // U167: the ready sizes are the window draft, the screen resolutions and the 300 dpi plates;
+        // every one must be a size the tracer accepts, and the selector matches the numbers in force.
+        let mut settings = Settings::draft();
+        assert_eq!(Preset::matching(&settings), Some(Preset::Draft), "the draft follows the window");
+        for preset in Preset::ALL {
+            let (width, height, samples) = preset.values();
+            let limits = bounds();
+            assert!((limits.min_side..=limits.max_side).contains(&width), "{preset:?} width");
+            assert!((limits.min_side..=limits.max_side).contains(&height), "{preset:?} height");
+            assert!(u64::from(width) * u64::from(height) <= limits.max_pixels, "{preset:?} pixels");
+            assert!((limits.min_samples..=limits.max_samples).contains(&samples), "{preset:?} samples");
+        }
+        settings.apply(Preset::Screen4k);
+        assert_eq!((settings.width, settings.height, settings.samples), (3840, 2160, 32));
+        assert_eq!(Preset::matching(&settings), Some(Preset::Screen4k));
+        settings.apply(Preset::Print);
+        assert_eq!(Preset::matching(&settings), Some(Preset::Print));
+        settings.apply(Preset::Photo10x15);
+        assert_eq!((settings.width, settings.height), (1181, 1772));
+        settings.samples = 17;
+        assert_eq!(Preset::matching(&settings), None, "edited numbers are the person's own size");
+    }
+
+    #[test]
+    fn the_camera_size_row_asks_the_shell_for_the_chosen_cameras_frame() {
+        // U167: the chosen scene camera's frame is one press away and the view choice has none.
+        let frame = model::CameraSize::new(2560, 1440).expect("a frame");
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        page.camera_size = Some(frame);
+        let label = Message::RenderCameraSize.with(text::Lang::En, ["2560", "1440"]);
+        assert_eq!(page.click(&label), Some(Action::UseCameraSize(frame)));
+        page.camera_size = None;
+        let none = Message::RenderCameraSizeNone.text(text::Lang::En);
+        assert_eq!(page.click(none), None, "the view choice has no frame to reset to");
+    }
+
+    #[test]
+    fn escape_leaves_camera_mode_before_it_leaves_the_place() {
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        page.mode = PictureMode::Camera;
+        let _ = page.frame(Vec::new());
+        let (action, _) = page.frame(vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert_eq!(action, Some(Action::SetMode(PictureMode::View)), "Escape ends camera mode first");
+        page.mode = PictureMode::View;
+        let (action, _) = page.frame(vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert_eq!(action, Some(Action::Close), "a second Escape leaves the place");
+    }
+
+    #[test]
+    fn the_denoise_tick_and_its_strength_are_live_controls_of_the_light_card() {
+        // Y23: the strength is one shared Scrub row under the Denoise tick, with % outside, range
+        // 0..=100, a live commit, and disabled with a reason while the tick is off — the same rows
+        // in the same order on both sides of the tick.
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        page.screen = egui::vec2(1400.0, 2800.0);
+        let denoise = Message::RenderDenoise.text(text::Lang::En);
+        let strength_label = Message::RenderDenoiseStrength.text(text::Lang::En);
+        let reason = Message::RenderDenoiseOff.text(text::Lang::En);
+        let (_, output) = page.frame(Vec::new());
+        let strength_at = text_center_where(&output, |text| text == strength_label).expect("the strength row is drawn");
+        let field = text_center_near(&output, "100", strength_at.y).expect("the field starts at 100 percent");
+        assert_eq!(page.settings.denoise_strength, 100.0);
+
+        // Click the field, type 40 and press Enter: the shared field commits the number.
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let enter = || egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let type_into = |page: &mut PageRun, field: egui::Pos2, text: &str| {
+            let _ = page.frame(vec![egui::Event::PointerMoved(field)]);
+            let _ = page.frame(vec![press(field, true)]);
+            let _ = page.frame(vec![press(field, false)]);
+            let _ = page.frame(vec![egui::Event::Text(text.to_owned())]);
+            let _ = page.frame(vec![enter()]);
+        };
+        type_into(&mut page, field, "40");
+        assert_eq!(page.settings.denoise_strength, 40.0, "the typed number is the strength");
+
+        // A value past the end clamps to 100.
+        let (_, output) = page.frame(Vec::new());
+        let field = text_center_where(&output, |text| text == "40").expect("the field shows the typed number");
+        type_into(&mut page, field, "150");
+        assert_eq!(page.settings.denoise_strength, 100.0, "a value past 100 clamps to 100");
+
+        // The tick turns the filter off; the strength row stays in place, takes no number, and says
+        // why on a hover.
+        let (_, output) = page.frame(Vec::new());
+        let tick = text_center_where(&output, |text| text == denoise).expect("the Denoise tick is drawn");
+        let _ = page.frame(vec![egui::Event::PointerMoved(tick)]);
+        let _ = page.frame(vec![press(tick, true)]);
+        let _ = page.frame(vec![press(tick, false)]);
+        assert!(!page.settings.denoise, "the tick turns Denoise off");
+        let (_, output) = page.frame(Vec::new());
+        let strength_at =
+            text_center_where(&output, |text| text == strength_label).expect("the strength label stays while off");
+        let field = text_center_near(&output, "100", strength_at.y).expect("the strength row stays while off");
+        assert!(text_center(&output, strength_label).is_some(), "and keeps its label");
+        type_into(&mut page, field, "20");
+        assert_eq!(page.settings.denoise_strength, 100.0, "a disabled field takes no number");
+        let (_, output) = page.frame(Vec::new());
+        assert!(text_center(&output, reason).is_some(), "the disabled field says why it cannot be set");
+
+        // Both end points of the field's range are clamped in Settings::clamp too.
+        let mut settings = Settings::draft();
+        settings.denoise_strength = 150.0;
+        settings.clamp(bounds());
+        assert_eq!(settings.denoise_strength, 100.0);
+        settings.denoise_strength = -5.0;
+        settings.clamp(bounds());
+        assert_eq!(settings.denoise_strength, 0.0);
+        settings.denoise_strength = 40.0;
+        settings.apply(Preset::Print);
+        assert_eq!(settings.denoise_strength, 40.0, "a preset keeps the strength");
+    }
+
+    #[test]
+    fn the_bounces_and_clamp_rows_are_in_the_frame_card_and_clamp_their_ranges() {
+        let mut page = PageRun::new(Stage::Idle, false);
+        page.screen = egui::vec2(1400.0, 1200.0);
+        assert_eq!(page.settings.bounces, 24, "a render opens at the depth earlier builds traced");
+        assert_eq!(page.settings.sample_clamp, 0.0, "and no firefly clamp");
+        let bounces_label = Message::RenderBounces.text(text::Lang::En);
+        let clamp_label = Message::RenderClamp.text(text::Lang::En);
+        let (_, output) = page.frame(Vec::new());
+        let bounces_at = text_center_where(&output, |text| text == bounces_label).expect("the bounces row is drawn");
+        let _ = text_center_near(&output, "24", bounces_at.y).expect("the bounce limit starts at 24");
+        let clamp_at = text_center_where(&output, |text| text == clamp_label).expect("the clamp row is drawn");
+        let _ = text_center_near(&output, "0", clamp_at.y).expect("the sample clamp starts off");
+        let bounces_field = text_center_near(&output, "24", bounces_at.y).expect("the field");
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let enter = || egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let type_into = |page: &mut PageRun, field: egui::Pos2, text: &str| {
+            let _ = page.frame(vec![egui::Event::PointerMoved(field)]);
+            let _ = page.frame(vec![press(field, true)]);
+            let _ = page.frame(vec![press(field, false)]);
+            let _ = page.frame(vec![egui::Event::Text(text.to_owned())]);
+            let _ = page.frame(vec![enter()]);
+        };
+        type_into(&mut page, bounces_field, "7");
+        assert_eq!(page.settings.bounces, 7, "the typed bounce limit is kept");
+        let (_, output) = page.frame(Vec::new());
+        let clamp_at = text_center_where(&output, |text| text == clamp_label).expect("the clamp label stays");
+        let clamp_field = text_center_near(&output, "0", clamp_at.y).expect("the clamp field");
+        type_into(&mut page, clamp_field, "25");
+        assert_eq!(page.settings.sample_clamp, 25.0, "the typed clamp is kept");
+        let mut settings = Settings::draft();
+        settings.bounces = 0;
+        settings.sample_clamp = 2_000_000.0;
+        settings.clamp(bounds());
+        assert_eq!(settings.bounces, 1, "bounces clamp to the tracer's floor");
+        assert_eq!(settings.sample_clamp, 1_000_000.0, "the clamp clamps to the tracer's cap");
+        settings.bounces = 5000;
+        settings.clamp(bounds());
+        assert_eq!(settings.bounces, 2048, "and to its ceiling");
+    }
+
+    #[test]
+    fn the_time_budget_field_is_beside_the_samples_and_clamps_its_range() {
+        // Y21: one Scrub row beside Samples in the Frame card, unit s outside, 0..=3600, default 0,
+        // typed into the shared field and clamped in Settings::clamp.
+        let mut page = PageRun::new(Stage::Idle, false);
+        page.screen = egui::vec2(1400.0, 2800.0);
+        assert_eq!(page.settings.budget_seconds, 0, "a draft opens with no time limit");
+        let label = Message::RenderTimeBudget.text(text::Lang::En);
+        let (_, output) = page.frame(Vec::new());
+        let at = text_center_where(&output, |text| text == label).expect("the time budget row is drawn");
+        let field = text_center_near(&output, "0", at.y).expect("the budget field starts at zero");
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let enter = || egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let type_into = |page: &mut PageRun, field: egui::Pos2, text: &str| {
+            let _ = page.frame(vec![egui::Event::PointerMoved(field)]);
+            let _ = page.frame(vec![press(field, true)]);
+            let _ = page.frame(vec![press(field, false)]);
+            let _ = page.frame(vec![egui::Event::Text(text.to_owned())]);
+            let _ = page.frame(vec![enter()]);
+        };
+        type_into(&mut page, field, "12");
+        assert_eq!(page.settings.budget_seconds, 12, "the typed seconds are the budget");
+        let (_, output) = page.frame(Vec::new());
+        let label_at = text_center_where(&output, |text| text == label).expect("the label stays");
+        let field = text_center_near(&output, "12", label_at.y).expect("the field shows the typed budget");
+        type_into(&mut page, field, "99999");
+        assert_eq!(
+            page.settings.budget_seconds, MAX_TIME_BUDGET_SECONDS,
+            "a value past the cap clamps to the page's bound"
+        );
+        let mut settings = Settings::draft();
+        settings.budget_seconds = u32::MAX;
+        settings.clamp(bounds());
+        assert_eq!(settings.budget_seconds, MAX_TIME_BUDGET_SECONDS);
+        assert_eq!(settings.budget_seconds, 3600, "the cap is one hour of tracing");
+        // A preset keeps the budget.
+        settings.budget_seconds = 30;
+        settings.apply(Preset::Print);
+        assert_eq!(settings.budget_seconds, 30, "a preset is not a time budget");
+    }
+
+    #[test]
+    fn the_learned_denoise_switch_is_one_row_of_the_light_card_and_takes_no_edit_while_off() {
+        // Y20: one checkbox row under Denoise, off by default, turned on by a press and disabled with
+        // a reason while Denoise is off; the rows and their order stay the same in both states.
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        page.screen = egui::vec2(1400.0, 2800.0);
+        assert!(!page.settings.neural, "the learned filter opens off");
+        let label = Message::RenderNeural.text(text::Lang::En);
+        let reason = Message::RenderNeuralOff.text(text::Lang::En);
+        let next = Message::RenderNeuralNext.text(text::Lang::En);
+        let (_, output) = page.frame(Vec::new());
+        let at = text_center_where(&output, |text| text == label).expect("the learned switch is drawn");
+        let next_at = text_center(&output, next).expect("the next-render note is drawn in the switch's row");
+        assert!((next_at.y - at.y).abs() < 2.0, "the note stays on the switch's own row");
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = page.frame(vec![egui::Event::PointerMoved(at)]);
+        let _ = page.frame(vec![press(at, true)]);
+        let _ = page.frame(vec![press(at, false)]);
+        assert!(page.settings.neural, "the switch turns the learned filter on");
+        // Turn Denoise off: the learned row stays in place, takes no press and says why.
+        page.settings.denoise = false;
+        assert_eq!(page.frame(Vec::new()).0, None);
+        page.settings.neural = false;
+        let (_, output) = page.frame(Vec::new());
+        let at = text_center_where(&output, |text| text == label).expect("the learned row stays while off");
+        assert!(text_center(&output, next).is_some(), "and the next-render note stays with it");
+        assert!(text_center(&output, next).is_some(), "and the next-render note stays with it");
+        let _ = page.frame(vec![egui::Event::PointerMoved(at)]);
+        let _ = page.frame(vec![press(at, true)]);
+        let _ = page.frame(vec![press(at, false)]);
+        assert!(!page.settings.neural, "a disabled learned switch takes no press");
+        let (_, output) = page.frame(Vec::new());
+        assert!(text_center(&output, reason).is_some(), "the disabled learned switch says why");
+        // A preset keeps the switch.
+        let mut settings = Settings::draft();
+        settings.neural = true;
+        settings.apply(Preset::Print);
+        assert!(settings.neural, "a preset keeps the learned filter");
+    }
+
+    #[test]
+    fn the_look_card_drives_the_curve_and_its_numbers() {
+        // Y22: one Look card with a curve selector and Scrub rows, neutral by default, bounded by
+        // the page and live in the page's own settings.
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        page.screen = egui::vec2(1400.0, 2800.0);
+        assert!(page.settings.look_is_neutral(), "the page opens on today's picture");
+        let (_, output) = page.frame(Vec::new());
+        let label = Message::RenderLookTemperature.text(text::Lang::En);
+        assert!(text_center(&output, label).is_some(), "the Temperature row is drawn");
+        let field = text_center(&output, "6500").expect("the temperature field starts at 6500 K");
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let enter = || egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let type_into = |page: &mut PageRun, field: egui::Pos2, text: &str| {
+            let _ = page.frame(vec![egui::Event::PointerMoved(field)]);
+            let _ = page.frame(vec![press(field, true)]);
+            let _ = page.frame(vec![press(field, false)]);
+            let _ = page.frame(vec![egui::Event::Text(text.to_owned())]);
+            let _ = page.frame(vec![enter()]);
+        };
+        type_into(&mut page, field, "9000");
+        assert_eq!(page.settings.temperature, 9000.0, "the typed temperature is the setting");
+        assert!(!page.settings.look_is_neutral(), "a moved look is not neutral");
+        // A value past the end clamps to the page's bound.
+        let (_, output) = page.frame(Vec::new());
+        let field = text_center(&output, "9000").expect("the field shows the typed number");
+        type_into(&mut page, field, "99999");
+        assert_eq!(page.settings.temperature, MAX_TEMPERATURE, "a past-range temperature clamps");
+        // The curve selector switches from the ACES fit to the AgX-like curve.
+        let (_, output) = page.frame(Vec::new());
+        let combo = text_center_where(&output, |text| text == "Filmic").expect("the curve selector is drawn");
+        let _ = page.frame(vec![egui::Event::PointerMoved(combo)]);
+        let _ = page.frame(vec![press(combo, true)]);
+        let _ = page.frame(vec![press(combo, false)]);
+        let (_, output) = page.frame(Vec::new());
+        let agx = text_center_where(&output, |text| text == "AgX").expect("AgX is offered");
+        let _ = page.frame(vec![egui::Event::PointerMoved(agx)]);
+        let _ = page.frame(vec![press(agx, true)]);
+        let _ = page.frame(vec![press(agx, false)]);
+        assert_eq!(page.settings.look_curve, LookCurve::Agx, "the curve selector sets the curve");
+        // Every look number clamps in Settings::clamp, and the defaults stay neutral.
+        let mut settings = Settings::draft();
+        settings.temperature = f32::NAN;
+        settings.tint = -900.0;
+        settings.glare = 900.0;
+        settings.glare_threshold = -1.0;
+        settings.glare_radius = 0.0;
+        settings.contrast = 1.0;
+        settings.saturation = 900.0;
+        settings.vignette = 900.0;
+        settings.aberration = 900.0;
+        settings.clamp(bounds());
+        assert_eq!(settings.temperature, NEUTRAL_TEMPERATURE, "a broken temperature falls back");
+        assert_eq!(settings.tint, -MAX_TINT);
+        assert_eq!(settings.glare, MAX_GLARE_PERCENT);
+        assert_eq!(settings.glare_threshold, 0.0);
+        assert_eq!(settings.glare_radius, MIN_GLARE_RADIUS);
+        assert_eq!(settings.contrast, MIN_CONTRAST_PERCENT);
+        assert_eq!(settings.saturation, MAX_SATURATION_PERCENT);
+        assert_eq!(settings.vignette, MAX_VIGNETTE_PERCENT);
+        assert_eq!(settings.aberration, MAX_ABERRATION_PERCENT);
+    }
+
+    #[test]
+    fn the_rail_never_draws_past_the_right_edge_at_the_narrowest_window() {
+        // U167: the rail's fixed 320-point width was a suggestion to its children, so the preset
+        // pair, the heading row and long paths painted past the window edge. Every worst-case string
+        // and the narrowest window still keep every painted shape inside the page, in both languages
+        // and in both states of the Denoise tick (Y23).
+        for screen in [egui::vec2(1400.0, 900.0), egui::vec2(900.0, 640.0), egui::vec2(640.0, 480.0)] {
+            for lang in [crate::Lang::En, crate::Lang::Ru] {
+                for denoise in [true, false] {
+                    let ctx = egui::Context::default();
+                    crate::set_language(&ctx, lang);
+                    let mut settings = Settings::draft();
+                    settings.denoise = denoise;
+                    let mut view = PictureView::default();
+                    let stage = Stage::Done(run(512, 512));
+                    let long_scene = "White melamine chipboard 18 mm kitchen project with a very long file name.z3l";
+                    let camera_id = model::Id::new(7).expect("a camera id");
+                    let cameras = [CameraOption {
+                        choice: CameraChoice::Camera(camera_id),
+                        name: "A very long authored camera name that should truncate instead of clipping".to_owned(),
+                    }];
+                    let path = std::path::PathBuf::from(
+                        "/home/alx/Pictures/a-very-long-folder-name-that-keeps-going/cabinet-render.png",
+                    );
+                    let saved = Saved::Written(path);
+                    let area = egui::Rect::from_min_size(egui::Pos2::ZERO, screen);
+                    let input = egui::RawInput { screen_rect: Some(area), ..Default::default() };
+                    let mut output = ctx.run_ui(input, |ui| {
+                        show(
+                            ui,
+                            Page {
+                                scene: long_scene,
+                                cameras: &cameras,
+                                lights: &[],
+                                regions: &[],
+                                camera_selected: CameraChoice::Camera(camera_id),
+                                camera_size: Some(model::CameraSize::DEFAULT),
+                                camera_free: true,
+                                environment: &model::Environment::None,
+                                settings: &mut settings,
+                                bounds: bounds(),
+                                stage: &stage,
+                                picture: Some(Picture {
+                                    texture: egui::TextureId::Managed(3),
+                                    width: 2480,
+                                    height: 3508,
+                                }),
+                                has_image: true,
+                                saved: Some(&saved),
+                                mode: PictureMode::View,
+                                view: &mut view,
+                                draft: false,
+                            },
+                        );
+                    });
+                    output.textures_delta.clear();
+                    let mut right = f32::MIN;
+                    fn walk(shape: &egui::Shape, right: &mut f32) {
+                        match shape {
+                            egui::Shape::Text(text) => {
+                                *right = right.max(text.pos.x + text.galley.size().x);
+                            }
+                            egui::Shape::Rect(rect) => {
+                                *right = right.max(rect.rect.right());
+                            }
+                            egui::Shape::Vec(shapes) => {
+                                for shape in shapes {
+                                    walk(shape, right);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    for clipped in &output.shapes {
+                        walk(&clipped.shape, &mut right);
+                    }
+                    assert!(
+                        right <= screen.x + 0.5,
+                        "at {screen:?} in {lang:?} with denoise {denoise} a shape reached x = {right} past the window's {}",
+                        screen.x
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_draft_follows_the_window_and_the_picture_is_never_stretched_past_its_pixels() {
+        // U164: the draft's size is the room's own physical size while it follows the window, so the
+        // picture is one pixel per pixel; a size a person typed or the print plate stops that, and a
+        // picture is never enlarged past the pixels it was rendered with.
+        let room = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(943.0, 530.0));
+        let mut settings = Settings::draft();
+        fit_draft_to_room(&mut settings, room, 1.0, bounds());
+        assert_eq!((settings.width, settings.height), (943, 530), "the draft is the room's own pixels");
+
+        fit_draft_to_room(&mut settings, room, 2.0, bounds());
+        assert_eq!((settings.width, settings.height), (1886, 1060), "and scales with the display's pixels");
+
+        // A huge room is capped and stays inside the tracer's bounds.
+        let huge = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(8_000.0, 4_500.0));
+        fit_draft_to_room(&mut settings, huge, 1.0, bounds());
+        assert_eq!(settings.width.max(settings.height), AUTO_DRAFT_LONG_SIDE);
+        assert!(u64::from(settings.width) * u64::from(settings.height) <= bounds().max_pixels);
+
+        // Print fixes A4 and stops following; a draft follows again.
+        settings.apply(Preset::Print);
+        assert!(!settings.auto_size);
+        let print = (settings.width, settings.height);
+        fit_draft_to_room(&mut settings, room, 1.0, bounds());
+        assert_eq!((settings.width, settings.height), print, "a print plate does not follow the window");
+        settings.apply(Preset::Draft);
+        assert!(settings.auto_size);
+
+        // A picture larger than its native pixels is not enlarged: at a device scale of two a
+        // hundred-pixel picture occupies a hundred points.
+        let native =
+            native_window(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 400.0)), 200, 100, 2.0);
+        assert_eq!(native.size(), egui::vec2(100.0, 50.0), "never enlarged past its pixels");
+        // A small picture still shrinks to fit a room it is too large for.
+        let fitted =
+            native_window(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 100.0)), 800, 400, 1.0);
+        assert_eq!(fitted.size(), egui::vec2(100.0, 50.0));
+    }
+
+    #[test]
+    fn the_environment_card_offers_a_map_and_a_sky_and_dispatches_the_record() {
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        page.screen = egui::vec2(1400.0, 2600.0);
+        let (_, output) = page.frame(Vec::new());
+        for label in [
+            Message::RenderEnvironmentHdri.text(text::Lang::En),
+            Message::RenderEnvironmentSky.text(text::Lang::En),
+            Message::RenderEnvironmentNone.text(text::Lang::En),
+        ] {
+            assert!(text_center_where(&output, |text| text == label).is_some(), "`{label}` is drawn");
+        }
+        let sky = match page.click(Message::RenderEnvironmentSky.text(text::Lang::En)) {
+            Some(Action::SetEnvironment(environment)) => environment,
+            other => panic!("the sky button asked for {other:?}"),
+        };
+        let model::Environment::Sky(sky_fields) = sky else { panic!("the sky mode names a sky") };
+        assert_eq!(sky_fields.sun_elevation().millidegrees(), 45_000);
+        assert_eq!(sky_fields.sun_azimuth().millidegrees(), 180_000);
+        assert_eq!(sky_fields.turbidity(), 2.5);
+
+        // The document answers with the sky: the draft syncs to it and the HDRI path is editable.
+        let mut hdri = model::Environment::hdri("studio.hdr", units::Degrees::ZERO, 1.5).expect("a map");
+        page.environment = hdri.clone();
+        let (_, output) = page.frame(Vec::new());
+        assert!(
+            text_center_where(&output, |text| text.contains("studio.hdr")).is_some(),
+            "the document's map path is drawn in the field"
+        );
+        let action = page.click(Message::RenderEnvironmentApply.text(text::Lang::En));
+        assert_eq!(
+            action,
+            Some(Action::SetEnvironment(hdri.clone())),
+            "Use map dispatches the same record; draft {:?} error {:?}",
+            page.settings.environment,
+            page.settings.environment_error
+        );
+        hdri = model::Environment::None;
+        page.environment = hdri.clone();
+        let (_, output) = page.frame(Vec::new());
+        assert!(
+            text_center_where(&output, |text| text == Message::RenderEnvironmentPathHint.text(text::Lang::En))
+                .is_some(),
+            "an empty draft shows the path hint"
+        );
+    }
+
+    #[test]
+    fn an_environment_edit_validates_and_round_trips_every_mode() {
+        let sky = model::Environment::sky(
+            units::Degrees::from_millidegrees(35_000),
+            units::Degrees::from_millidegrees(90_000),
+            2.5,
+            1.2,
+        )
+        .expect("a sky");
+        let edit = EnvironmentEdit::from_environment(&sky);
+        assert_eq!(edit.mode, EnvironmentMode::Sky);
+        assert_eq!(edit.build().expect("the sky builds"), sky);
+        let hdri =
+            model::Environment::hdri("studio.hdr", units::Degrees::from_millidegrees(30_000), 2.0).expect("a map");
+        let mut edit = EnvironmentEdit::from_environment(&hdri);
+        assert_eq!(edit.mode, EnvironmentMode::Hdri);
+        assert_eq!(edit.build().expect("the map builds"), hdri);
+        edit.path = String::new();
+        assert!(edit.build().is_err(), "an empty map path is refused");
+        let mut edit = EnvironmentEdit::from_environment(&model::Environment::None);
+        assert!(matches!(edit.build(), Ok(model::Environment::None)));
+        edit.mode = EnvironmentMode::Sky;
+        edit.sun_elevation = 100.0;
+        assert!(edit.build().is_err(), "a sky outside its elevation range is refused");
+        edit.sun_elevation = 30.0;
+        let built = edit.build().expect("a valid sky");
+        edit.sync(&built);
+        assert_eq!(edit.source, built);
     }
 }

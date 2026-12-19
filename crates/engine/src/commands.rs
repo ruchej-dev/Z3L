@@ -4,22 +4,26 @@ use catalog::Catalogue;
 use geom::Contact;
 use model::{FillRefusal, Id, ItemId, Level, MachiningId, Project, ProjectError, Resting};
 use schemars::JsonSchema;
-use serde_json::Value;
+use serde_json::{Value, json};
 use text::Message;
 use thiserror::Error;
 
 use crate::area_cmds;
 use crate::catalogue_cmds;
 use crate::class_rules::ClassRefusal;
+use crate::connection_cmds;
 use crate::contour_cmds;
 use crate::drilling_cmds;
 use crate::mesh_cmds;
 use crate::node_cmds;
 use crate::object_cmds;
 use crate::panel_cmds;
+use crate::plinth_cmds;
 use crate::product_cmds;
+use crate::profile_cmds;
 use crate::scene_cmds;
 use crate::session::Session;
+use crate::sweep_cmds;
 
 /// The result of a successful command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,6 +179,14 @@ impl CommandSpec {
         (self.schema)()
     }
 
+    /// Echoes one parameter object with the units its schema names, and the unit problems found.
+    ///
+    /// The schema is the source of the unit, so a new command cannot forget the echo: a field's
+    /// `unit` annotation is what the dry run prints and what the physical-bound refusal reads.
+    pub fn param_echo(self, params: &Value) -> crate::param_echo::ParamEcho {
+        crate::param_echo::echo_params(&self, params)
+    }
+
     /// Declares what the command creates, so a discovery surface can say which level it builds.
     pub const fn creating(mut self, creation: Creation) -> Self {
         self.creation = Some(creation);
@@ -309,11 +321,13 @@ static COMMANDS: &[CommandSpec] = &[
     product_cmds::PRODUCT_ENVELOPE_SET,
     panel_cmds::RENAME,
     node_cmds::NODE_RENAME,
+    node_cmds::NODE_NAME_AUTO,
     panel_cmds::RESIZE,
     panel_cmds::TRIM_SET,
     panel_cmds::MATERIAL_SET,
     panel_cmds::THICKNESS_SET,
     panel_cmds::EDGE_BANDING_SET,
+    panel_cmds::EDGE_BANDING_SET_MANY,
     panel_cmds::EDGE_BANDING_CLEAR,
     panel_cmds::CORNER_BANDING_SET,
     panel_cmds::CORNER_BANDING_CLEAR,
@@ -325,6 +339,12 @@ static COMMANDS: &[CommandSpec] = &[
     panel_cmds::BOW_CLEAR,
     panel_cmds::BEVEL_SET,
     panel_cmds::BEVEL_CLEAR,
+    panel_cmds::BEND_SET,
+    panel_cmds::BEND_CLEAR,
+    plinth_cmds::OBJECT_PLINTH_CREATE,
+    plinth_cmds::OBJECT_PLINTH_TYPE_SET,
+    panel_cmds::EDGE_PROFILE_SET,
+    panel_cmds::EDGE_PROFILE_CLEAR,
     panel_cmds::MACHINING_ADD,
     panel_cmds::MACHINING_UPDATE,
     panel_cmds::MACHINING_REMOVE,
@@ -337,8 +357,11 @@ static COMMANDS: &[CommandSpec] = &[
     node_cmds::NODE_PLACEMENT_SET,
     node_cmds::NODE_PLACEMENT_WORLD_ZERO,
     node_cmds::NODE_PLACEMENT_SET_MANY,
+    node_cmds::NODE_CUTAWAY_SET,
     node_cmds::NODE_DECOR_SET,
+    node_cmds::NODE_DECOR_DIRECTION_SET,
     node_cmds::NODE_MATERIAL_SET,
+    node_cmds::NODE_MATERIAL_SET_MANY,
     node_cmds::NODE_PIVOT_SET,
     node_cmds::NODE_PIVOT_CENTER,
     node_cmds::NODE_ORIGIN_REBASE,
@@ -361,6 +384,19 @@ static COMMANDS: &[CommandSpec] = &[
     object_cmds::OBJECT_COLLAPSE,
     object_cmds::OBJECT_MESH_CREATE,
     object_cmds::OBJECT_CONSTRUCTIVE_CREATE,
+    profile_cmds::OBJECT_PROFILE_CREATE,
+    profile_cmds::OBJECT_PROFILE_GUIDE_SET,
+    profile_cmds::OBJECT_PROFILE_CONTOUR_SET,
+    profile_cmds::OBJECT_PROFILE_SECTION_SET,
+    profile_cmds::OBJECT_PROFILE_ENDS_SET,
+    profile_cmds::OBJECT_PROFILE_ORIENTATION_SET,
+    sweep_cmds::OBJECT_SWEEP_CREATE,
+    sweep_cmds::OBJECT_SWEEP_SECTION_SET,
+    sweep_cmds::OBJECT_SWEEP_GUIDE_SET,
+    sweep_cmds::OBJECT_SWEEP_SCALE_SET,
+    sweep_cmds::OBJECT_SWEEP_TWIST_SET,
+    sweep_cmds::OBJECT_SWEEP_ORIENTATION_SET,
+    sweep_cmds::OBJECT_SWEEP_ENDS_SET,
     area_cmds::OBJECT_AREA_EXTRUDE,
     contour_cmds::CONTOUR_UNION,
     contour_cmds::CONTOUR_SUBTRACT,
@@ -372,15 +408,105 @@ static COMMANDS: &[CommandSpec] = &[
     drilling_cmds::DRILLING_APPLY,
     drilling_cmds::DRILLING_REMOVE,
     scene_cmds::CAMERA_CREATE,
+    scene_cmds::CAMERA_AIM_SET,
+    scene_cmds::LIGHT_AIM_SET,
     scene_cmds::LIGHT_CREATE,
+    scene_cmds::LIGHT_RIG_CREATE,
     scene_cmds::SCENE_ACTIVE_CAMERA_SET,
     scene_cmds::CAMERA_PROJECTION_SET,
     scene_cmds::CAMERA_LENS_SET,
+    scene_cmds::CAMERA_SIZE_SET,
+    scene_cmds::SCENE_ROOM_CREATE,
+    scene_cmds::SCENE_ENVIRONMENT_SET,
+    scene_cmds::LIGHT_IES_SET,
     scene_cmds::LIGHT_PARAMS_SET,
+    connection_cmds::CONNECTION_CREATE,
+    connection_cmds::CONNECTION_JOIN,
+    connection_cmds::CONNECTION_FASTENER_SET,
+    connection_cmds::CONNECTION_JOINTS_SET,
+    connection_cmds::CONNECTION_SPAN_SET,
+    connection_cmds::CONNECTION_RULE_SET,
+    connection_cmds::CONNECTION_PLUG_SET,
+    connection_cmds::CONNECTION_PATCH_SET,
+    connection_cmds::CONNECTION_REMOVE,
     catalogue_cmds::INSERT,
     catalogue_cmds::DETACH,
     catalogue_cmds::INSTANCE_DRILL_SET,
 ];
+
+/// A worked minimal example of one command's parameters, with the units its fields carry.
+///
+/// The example is the one a person copies into a recipe after `z3l command <id> --example`: its
+/// ids are the sample scene's (panel 2, camera 5, light 6), its fields are the required ones and
+/// its `units` map names every physical field from the schema's own annotation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommandExample {
+    /// The stable command id.
+    pub id: &'static str,
+    /// A minimal parameters object that parses and dispatches on the sample scene.
+    pub params: Value,
+    /// The unit name by parameter path, from the schema's `unit` annotations.
+    pub units: serde_json::Map<String, Value>,
+    /// One sentence naming the command's unit rule.
+    pub says: &'static str,
+}
+
+/// The curated examples for the commands a unit trap is easiest to fall into.
+///
+/// The sample ids are the starter scene's: panel 2 (and 4 inside the group 3), camera 5 and
+/// light 6. Each object includes only the required parameters, so it is the minimal request the
+/// command accepts.
+fn worked_example(id: &str) -> Option<(Value, &'static str)> {
+    match id {
+        "node.placement.set" => Some((
+            json!({
+                "node": 2,
+                "placement": {
+                    "translation": [100.0, 0.0, 500.0],
+                    "rotation": [0.0, 0.0, 0.0, 1.0]
+                }
+            }),
+            "`placement.translation` is in millimetres (100 is 0.1 m, 500 is 500 mm) and \
+             `placement.rotation` is a unit quaternion [x, y, z, w], not degrees; every `Length` \
+             field elsewhere — a panel's nominal size, an aim target, a profile radius — is in \
+             micrometres, 1000× a millimetre number. Id 2 is the sample shelf.",
+        )),
+        "camera.aim.set" => Some((
+            json!({
+                "camera": 5,
+                "target": [0, 0, 500000]
+            }),
+            "`target` is a world point in micrometres (500000 is 500 mm = 0.5 m), while a \
+             placement's translation is in millimetres; the camera keeps its position and only its \
+             rotation is aimed at the point. Id 5 is the sample scene's camera.",
+        )),
+        "light.params.set" => Some((
+            json!({
+                "light": 6,
+                "kind": "area",
+                "color": [1.0, 0.98, 0.95],
+                "intensity": 40.0,
+                "size": {"width": 1_200_000, "height": 1_400_000}
+            }),
+            "`size.width` and `size.height` are micrometres (1200000 is 1200 mm), while a \
+             placement translation is millimetres; `color` is linear RGB inside 0.0..=1.0, and \
+             `intensity` is watts for an area or point light or a sun's multiplier. Id 6 is the \
+             sample scene's light.",
+        )),
+        "panel.edge_profile.set" => Some((
+            json!({
+                "panel": 2,
+                "target": {"kind": "edge", "source": {"kind": "rect", "edge": 1}},
+                "profile": {"kind": "roundover", "top_radius": 3000, "bottom_radius": 0}
+            }),
+            "`profile.top_radius`, `profile.bottom_radius`, `offset` and `length` are micrometres \
+             (3000 is 3 mm), while a placement translation is in millimetres; `target` names an \
+             outline edge by its id or a ring segment, never a coordinate. Id 2 is the sample \
+             shelf and edge 1 is its first straight outline edge.",
+        )),
+        _ => None,
+    }
+}
 
 /// A lookup table for the compiled command specs.
 #[derive(Clone, Copy, Debug, Default)]
@@ -400,6 +526,19 @@ impl CommandRegistry {
     /// Finds a command by its stable id.
     pub fn get(&self, id: &str) -> Option<&'static CommandSpec> {
         COMMANDS.iter().find(|spec| spec.id == id)
+    }
+
+    /// The worked example of `id`, when the command has one.
+    pub fn example(&self, id: &str) -> Option<CommandExample> {
+        let spec = self.get(id)?;
+        let (params, says) = worked_example(id)?;
+        let units = (*spec).param_echo(&params).units();
+        Some(CommandExample { id: spec.id(), params, units, says })
+    }
+
+    /// Every worked example in registry order.
+    pub fn examples(&self) -> Vec<CommandExample> {
+        self.specs().iter().filter_map(|spec| self.example(spec.id())).collect()
     }
 }
 
@@ -587,6 +726,56 @@ mod tests {
     use text::Lang;
 
     #[test]
+    fn the_unit_trap_examples_parse_and_dispatch_on_the_sample_scene() {
+        // U193: the four commands whose units the kitchen session confused carry a minimal
+        // request that parses and dispatches on the sample scene (panels 2 and 4, camera 5 and
+        // light 6). The examples name their units, so a caller copying one sees both scales.
+        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let root = session.project().root().id();
+        session
+            .dispatch(
+                "camera.create",
+                &json!({
+                    "parent": root,
+                    "name": "Camera",
+                    "placement": {"translation": [0.0, -2300.0, 1600.0], "rotation": [0.0, 0.0, 0.0, 1.0]},
+                    "projection": {"kind": "perspective", "fov_y": 50000}
+                }),
+            )
+            .expect("the sample camera is created");
+        session
+            .dispatch(
+                "light.create",
+                &json!({
+                    "parent": root,
+                    "name": "Window",
+                    "placement": {"translation": [0.0, -2000.0, 2000.0], "rotation": [0.0, 0.0, 0.0, 1.0]},
+                    "kind": "area",
+                    "color": [1.0, 1.0, 1.0],
+                    "intensity": 40.0,
+                    "size": {"width": 1200000, "height": 1400000}
+                }),
+            )
+            .expect("the sample light is created");
+        assert!(session.project().camera(model::Id::new(5).expect("an id")).is_some());
+        assert!(session.project().light(model::Id::new(6).expect("an id")).is_some());
+
+        let registry = CommandRegistry::new();
+        assert_eq!(registry.examples().len(), 4, "the four unit-trap examples");
+        for id in ["panel.edge_profile.set", "node.placement.set", "camera.aim.set", "light.params.set"] {
+            let example = registry.example(id).expect("a curated example exists");
+            assert!(example.params.is_object(), "{id}: the example is a parameter object");
+            assert!(!example.units.is_empty(), "{id}: the example names its units");
+            assert!(
+                example.says.contains("micrometres") && example.says.contains("millimetres"),
+                "{id}: the sentence names both units: {}",
+                example.says
+            );
+            session.dispatch(id, &example.params).unwrap_or_else(|error| panic!("{id} example refused: {error}"));
+        }
+    }
+
+    #[test]
     fn only_a_command_that_reads_the_instances_declares_it() {
         // The session resolves the instances, and walks the whole document to do it, for the
         // commands whose spec says they read `Deps::instances` — and for no others (K18). A command
@@ -675,6 +864,9 @@ mod tests {
         let clear = registry.get("panel.edge_banding.clear").expect("panel.edge_banding.clear is registered");
         assert_eq!(clear.id(), "panel.edge_banding.clear");
         assert_eq!(clear.label().text(Lang::En), "Clear edge banding");
+        let band_many = registry.get("panel.edge_banding.set_many").expect("panel.edge_banding.set_many is registered");
+        assert_eq!(band_many.id(), "panel.edge_banding.set_many");
+        assert_eq!(band_many.label().text(Lang::En), "Assign edge banding to selection");
         let corner_band_set = registry.get("panel.corner_banding.set").expect("panel.corner_banding.set is registered");
         assert_eq!(corner_band_set.id(), "panel.corner_banding.set");
         assert_eq!(corner_band_set.label().text(Lang::En), "Set corner banding");
@@ -832,14 +1024,41 @@ mod tests {
         // (Y11, ADR 0249).
         let lens = registry.get("camera.lens.set").expect("camera.lens.set is registered");
         assert_eq!(lens.label().text(Lang::En), "Set camera lens");
+        // A camera's frame size is its own field and command too (U167).
+        let frame = registry.get("camera.size.set").expect("camera.size.set is registered");
+        assert_eq!(frame.label().text(Lang::En), "Set camera frame size");
         // A node's own picture placement is its own command: the numbers belong to the board, not
         // to the record the library holds (Y15).
         let decor = registry.get("node.decor.set").expect("node.decor.set is registered");
         assert_eq!(decor.label().text(Lang::En), "Place the material's picture");
+        // A wall's saved cutaway flag is its own command, so the frame follows the active camera
+        // without rewriting the document (U175).
+        let cutaway = registry.get("node.cutaway.set").expect("node.cutaway.set is registered");
+        assert_eq!(cutaway.label().text(Lang::En), "Cut away from the camera");
+        // A room shell is one scene-family command: walls, floor, ceiling, frame and glass with
+        // render materials and no catalogue board (U176).
+        let room = registry.get("scene.room.create").expect("scene.room.create is registered");
+        assert_eq!(room.label().text(Lang::En), "Create room shell");
+        // Aiming is its own pair of commands and the room rig is one preset command (U177).
+        let aim_camera = registry.get("camera.aim.set").expect("camera.aim.set is registered");
+        assert_eq!(aim_camera.label().text(Lang::En), "Aim camera");
+        let aim_light = registry.get("light.aim.set").expect("light.aim.set is registered");
+        assert_eq!(aim_light.label().text(Lang::En), "Aim light");
+        let rig = registry.get("light.rig.create").expect("light.rig.create is registered");
+        assert_eq!(rig.label().text(Lang::En), "Stage a light rig");
         // The slot the frame reads is written by its own command, so the card, the palette and the
         // assistant all take one undo entry per assignment (U129, ADR 0245).
         let slot = registry.get("node.material.set").expect("node.material.set is registered");
         assert_eq!(slot.label().text(Lang::En), "Assign material");
+        // A bend is a post-deform stage of the whole finished body (D9, ADR 0346).
+        let bend = registry.get("panel.bend.set").expect("panel.bend.set is registered");
+        assert_eq!(bend.label().text(Lang::En), "Bend panel");
+        let unbend = registry.get("panel.bend.clear").expect("panel.bend.clear is registered");
+        assert_eq!(unbend.label().text(Lang::En), "Remove bend");
+        // The bulk twin of the slot: one selector, one revision, one undo entry for a whole group
+        // (U173).
+        let slots = registry.get("node.material.set_many").expect("node.material.set_many is registered");
+        assert_eq!(slots.label().text(Lang::En), "Assign material to selection");
         // An imported model becomes a mesh object of its own: the payload is the file's triangles,
         // which the shell bakes once and one command stores (H1).
         let mesh = registry.get("object.mesh.create").expect("object.mesh.create is registered");
@@ -852,7 +1071,24 @@ mod tests {
         // one command stores it as one body, the way the mesh beside it is stored (I5).
         let solid = registry.get("object.constructive.create").expect("object.constructive.create is registered");
         assert_eq!(solid.label().text(Lang::En), "Create solid body");
-        assert_eq!(registry.specs().len(), 83);
+        // A fastener joint is a record of the document and not a node, so authoring one is a command
+        // of its own rather than a machining row on one panel (K13).
+        let joint = registry.get("connection.create").expect("connection.create is registered");
+        assert_eq!(joint.label().text(Lang::En), "Create joint");
+        // Naming the board a fastener line stands against turns the line into the joint the document
+        // records, and the line goes with it in the same act (U159).
+        let join = registry.get("connection.join").expect("connection.join is registered");
+        assert_eq!(join.label().text(Lang::En), "Join the fastener to a board");
+        // A name derived from geometry, applied by pattern, impersonation of the import's
+        // placeholders or an explicit list (U182).
+        let name = registry.get("node.name.auto").expect("node.name.auto is registered");
+        assert_eq!(name.label().text(Lang::En), "Name by geometry");
+        // The scene's own environment and a lamp's photometric profile are document data (Y32).
+        let environment = registry.get("scene.environment.set").expect("scene.environment.set is registered");
+        assert_eq!(environment.label().text(Lang::En), "Set scene environment");
+        let ies = registry.get("light.ies.set").expect("light.ies.set is registered");
+        assert_eq!(ies.label().text(Lang::En), "Set light photometry");
+        assert_eq!(registry.specs().len(), 123);
     }
 
     #[test]

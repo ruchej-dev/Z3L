@@ -156,6 +156,17 @@ impl FieldParam {
     }
 }
 
+/// A side count is a whole number inside the model's polygon range; anything else is refused so
+/// the plate names the typo instead of silently clamping the figure.
+fn parse_sides(text: &str) -> Result<f64, Message> {
+    let sides: u32 = text.trim().parse().map_err(|_| Message::NumberInvalid)?;
+    if (MIN_POLYGON_SIDES..=MAX_POLYGON_SIDES).contains(&sides) {
+        Ok(f64::from(sides))
+    } else {
+        Err(Message::NumberInvalid)
+    }
+}
+
 /// One plate: what it edits, where it sits and what it shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FieldRow {
@@ -537,12 +548,18 @@ impl FieldSet {
                                 None => {}
                             }
                             let mut value = row.value;
-                            let field = Scrub::new(&mut value)
+                            let mut scrub = Scrub::new(&mut value)
                                 .range(row.range.clone())
                                 .decimals(row.decimals)
                                 .unit(row.unit)
-                                .focus(request)
-                                .show(ui);
+                                .focus(request);
+                            if row.param == FieldParam::Sides {
+                                scrub = scrub.parse(parse_sides);
+                            }
+                            let field = scrub.show(ui);
+                            if let Some(error) = field.error {
+                                ui.label(RichText::new(error.text(lang)).small().color(theme::danger(ui)));
+                            }
                             result = Some(PlateResult {
                                 value,
                                 commit: field.commit,

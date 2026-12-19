@@ -1,7 +1,10 @@
 # Fasteners
 
-Status: **discussion draft — the three layers and the two shapes were accepted by the owner on
-2026-12-05; nothing of the connection is implemented, and it is filed as K13.** Where this
+Status: **the record landed (K13) and the authoring surface with it (U159): a fastener line on a
+board's end names the board it stands against and becomes the joint, the joint's own rule and its
+contact patch are picked on the card, and a joint is selected by its own id. What is still missing is
+a gesture that authors a joint from two surfaces picked in the viewport, and the per-detail choices,
+which wait for the catalogue.** Where this
 file says *measured*, the tree or a run showed it; where it says *proposed*, only the conversation
 did. The class row `50.13` and the domain checks are in the tree (`docs/domain/classes.md` §5.1,
 §7.5); everything built on the connection waits for its own entry.
@@ -183,15 +186,29 @@ should take.
 
 ## 8. What ships when
 
-- **Now (O35, the catalogue and the domain):** the class row `50.13` (landed, `6f7f91f`); the domain
+- **Landed with O35 (the catalogue and the domain):** the class row `50.13` (`6f7f91f`); the domain
   checks in `classes.md`; the record's rule name, `min-wall` and `engagement` as kind data; the derived
   positions; the purchase line for the one-sided run; and the two refusals `FastenFit` computes — a
   bore with no wall and a fastener longer than the stack.
-- **Next (K13, the application):** the connection as a project record, its commands, the
-  derived lines, the layout rule per joint, the plug from exposure, the report table, the inspection
-  codes.
-- **Later:** the free line; plugs as their own covering record; a workshop's rule overrides beyond the
-  standard owner.
+- **Landed with K13 (the application):** the connection as a project record (`model::Connection`), its
+  commands (`connection.create`, `fastener.set`, `joints.set`, `span.set`, `rule.set`, `plug.set`,
+  `patch.set`, `remove`), the derived lines and bores (one placement shared with a panel's authored
+  row), the layout rule per joint (its own table, then the record's, then the workshop's), the contact
+  patch as the stretch a run covers (`Project::connection_interval`, K3's «пятно контакта»), the
+  `joints` table of the order package, and the findings `connection_lost`, `connection_stack` and
+  `connection_patch`.
+- **Landed with U159 (the surface):** the card's fastener row names the board it stands against and
+  the line becomes the joint in one `connection.join` (the line removed in the same revision), the
+  boards offered are the ones the end really meets (`Project::standing_against`), the joint's row
+  picks the rule it is laid by and the contact patch, and the derivation, the card's count and the
+  order package read that rule (`Catalogue::fastener_positions_by`). A joint is selected by its own
+  id: the selection keeps it beside the nodes, a click on the fasteners it places names it, and the
+  card shows the host board's card with the joint named (ADR 0295).
+- **Still owed:** a gesture that authors a joint from two surfaces picked in the viewport; the plug
+  from exposure (`Code::ConnectionPlug`); `fasten_fit` over a joint; and the per-detail choices, which
+  need the catalogue to carry a type's details.
+- **Later:** the free line; plugs as their own covering record, chosen by colour; a workshop's rule
+  overrides beyond the standard owner.
 
 ## 9. The owner's answers (2026-12-05)
 

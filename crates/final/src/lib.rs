@@ -47,6 +47,8 @@ pub mod gpu;
 pub mod image;
 pub mod job;
 pub mod light;
+pub mod look;
+pub mod neural;
 pub mod ray;
 pub mod sampler;
 pub mod soup;
@@ -55,8 +57,17 @@ pub mod view;
 pub use bvh::Bvh;
 pub use denoise::{Frame, Guide, Sample};
 pub use gpu::{Accumulation, Progress, Snapshot, Snapshots, Tracer, Watch};
-pub use image::{Image, encode_rgba8, save};
-pub use job::{Input, RENDER_FINAL_ID, Settings, run};
+pub use image::{
+    ContactCell, Image, blend, compose_cells, contact_sheet, encode_png, encode_png_with, encode_rgba8, fit_cell,
+    fit_cell_with, save, save_rgba8, save_with,
+};
+pub use job::{Input, LightIds, MixFactor, Pictures, RENDER_FINAL_ID, Settings, run};
+
+/// The longest render time budget, in seconds: an hour of tracing is a print, and past it a request
+/// is a mistake rather than a slow plate.
+pub const MAX_TIME_BUDGET_SECONDS: f32 = 3600.0;
+pub use look::{Curve, Look};
+pub use neural::{NeuralPass, Weights};
 pub use ray::{Hit, Ray, Triangle};
 pub use soup::{Face, MAX_TRIANGLES, faces_of};
 
@@ -79,6 +90,21 @@ pub const MAX_SIDE: u32 = 8192;
 /// (RGBA, `f32`): the cap owns about 256 MB beside the BVH and the device's own buffers.
 pub const MAX_PIXELS: u64 = 16_000_000;
 
+/// The fewest light bounces a path may take before it stops.
+pub const MIN_BOUNCES: u32 = 1;
+
+/// The most light bounces a path may take before it stops.
+pub const MAX_BOUNCES: u32 = 2048;
+
+/// The bounce count a render starts with: the depth earlier builds traced.
+pub const DEFAULT_BOUNCES: u32 = 24;
+
+/// The largest sample-radiance clamp a render accepts, in linear radiance.
+///
+/// Zero means off; the effective ceiling is this value, the one clamp the tracer always keeps so a
+/// path cannot overflow an `f32` accumulator.
+pub const MAX_SAMPLE_CLAMP: f32 = 1.0e6;
+
 /// The fewest samples per pixel a render may ask for.
 pub const MIN_SAMPLES: u32 = 1;
 
@@ -88,7 +114,90 @@ pub const MIN_SAMPLES: u32 = 1;
 /// enough for a print and short enough that its progress and its cancel still mean something.
 pub const MAX_SAMPLES: u32 = 4096;
 
-/// What a final render was asked for: an image size and a sample count.
+/// The fewest photons one photon-map pass emits.
+///
+/// A pass of a few hundred photons is a grid of one sample per cell and a caustic made of holes: the
+/// floor is a thousandth of the count below, which is what a prototype's caustic needs.
+pub const MIN_PHOTON_COUNT: u32 = 1024;
+
+/// The most photons one photon-map pass emits.
+///
+/// The cap bounds the photon pass's work (Y26): a million paths through the scene is a fraction of
+/// a second on a device and a request past it is a mistake rather than a slower image.
+pub const MAX_PHOTON_COUNT: u32 = 1_048_576;
+
+/// The photon count a render starts with when the photon map is switched on.
+pub const DEFAULT_PHOTON_COUNT: u32 = 131_072;
+
+/// The fewest cells along the longest side of the photon grid.
+pub const MIN_PHOTON_RESOLUTION: u32 = 4;
+
+/// The most cells along the longest side of the photon grid.
+///
+/// The grid is one dense table of 16 bytes per cell over the frame bounds: 32 cells a side is at most
+/// 32 768 cells and 512 KB, which is what bounds the memory the photon map costs (`AGENTS.md` §4.4).
+pub const MAX_PHOTON_RESOLUTION: u32 = 32;
+
+/// The grid resolution a photon-map render starts with.
+pub const DEFAULT_PHOTON_RESOLUTION: u32 = 16;
+
+/// The most scene lights one light-mix render keeps a channel for (Y27).
+///
+/// A channel is one `vec4` per pixel on the device and one linear triple per pixel on the host,
+/// beside the guide; eight lights plus the world channel is what a mixed picture's memory cap
+/// carries at a screen plate. A frame with more live scene lights refuses the mix by name instead
+/// of silently folding one light into another.
+pub const MAX_LIGHT_MIX_LIGHTS: u32 = 8;
+
+/// The most memory a light mix may keep, device and host pictures together, in bytes (Y27).
+///
+/// Counted as `pixels × (channels × 28 + 44)`: per channel a device `vec4` (16 bytes) and a host
+/// linear triple (12 bytes), plus the guide, the kept variance and the sample count per pixel
+/// (44 bytes). Past it a mixed request is refused by name rather than allocating an unbounded
+/// per-light picture.
+pub const MAX_LIGHT_MIX_BYTES: u64 = 1_536 * 1024 * 1024;
+
+/// How many pixels beyond a cropped window the denoise filter reads.
+///
+/// A crop rendered with the filter on traces this many pixels of margin around the requested
+/// rectangle and crops the finished image back, so its pixels are the full render's own pixels and
+/// the filter sees the neighbours it would see in the full frame. Zero when the filter is off.
+pub fn denoise_pad_rows() -> u32 {
+    2 << (denoise::LEARNED_LEVELS.saturating_sub(1))
+}
+
+/// A rectangle of a full camera frame, in pixels from its top-left corner.
+///
+/// The rectangle is the window a render traces: `--crop x,y,w,h` names one by hand and `--region`
+/// derives one from a node's projected bounds. Its width and height are also the output image's
+/// size, so one pixel of the window is one pixel of the picture and a crop matches the full render
+/// over that sub-rectangle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Window {
+    /// The first column in the full frame.
+    pub x: u32,
+    /// The first row in the full frame.
+    pub y: u32,
+    /// The width of the window, which is the output image's width.
+    pub width: u32,
+    /// The height of the window, which is the output image's height.
+    pub height: u32,
+}
+
+impl Window {
+    /// The whole of a `width` by `height` frame.
+    pub fn whole(width: u32, height: u32) -> Self {
+        Self { x: 0, y: 0, width, height }
+    }
+
+    /// Whether this window lies inside a `frame_width` by `frame_height` frame.
+    pub fn fits(self, frame_width: u32, frame_height: u32) -> bool {
+        self.x.checked_add(self.width).is_some_and(|right| right <= frame_width)
+            && self.y.checked_add(self.height).is_some_and(|bottom| bottom <= frame_height)
+    }
+}
+
+/// What a final render was asked for: an image size, a sample count and the camera window.
 ///
 /// Every field is inside the range the crate can allocate, because the only constructor checks them;
 /// the tracer therefore never validates a size again and never allocates what a request asked for
@@ -98,6 +207,9 @@ pub struct Request {
     width: u32,
     height: u32,
     samples: u32,
+    frame_width: u32,
+    frame_height: u32,
+    window: Window,
 }
 
 impl Request {
@@ -106,25 +218,52 @@ impl Request {
     /// The sentence names the field and the limit, so a refusal can be shown as it is: a session that
     /// asked for a 40000-pixel side reads which bound it crossed, not "invalid parameters".
     pub fn new(width: u32, height: u32, samples: u32) -> Result<Self, FinalError> {
-        for side in [width, height] {
-            if side < MIN_SIDE {
-                return Err(FinalError::SideTooSmall { side, min: MIN_SIDE });
-            }
-            if side > MAX_SIDE {
-                return Err(FinalError::SideTooLarge { side, max: MAX_SIDE });
-            }
+        validate_size(width, height, samples)?;
+        Ok(Self {
+            width,
+            height,
+            samples,
+            frame_width: width,
+            frame_height: height,
+            window: Window::whole(width, height),
+        })
+    }
+
+    /// A request that traces `window` of a `frame_width` by `frame_height` camera frame.
+    ///
+    /// The output image has the window's size and one pixel of it is one pixel of the full frame;
+    /// the camera keeps the full frame's aspect ratio, so a cropped ray is the same ray the full
+    /// render takes at that pixel. The full frame and the window are both held to the same bounds
+    /// as any image, and the window must lie inside the frame.
+    pub fn windowed(frame_width: u32, frame_height: u32, window: Window, samples: u32) -> Result<Self, FinalError> {
+        validate_size(frame_width, frame_height, samples)?;
+        validate_size(window.width, window.height, samples)?;
+        if !window.fits(frame_width, frame_height) {
+            return Err(FinalError::WindowOutsideFrame {
+                x: window.x,
+                y: window.y,
+                width: window.width,
+                height: window.height,
+                frame_width,
+                frame_height,
+            });
         }
-        let pixels = u64::from(width) * u64::from(height);
-        if pixels > MAX_PIXELS {
-            return Err(FinalError::TooManyPixels { pixels, max: MAX_PIXELS });
-        }
-        if samples < MIN_SAMPLES {
-            return Err(FinalError::TooFewSamples { samples, min: MIN_SAMPLES });
-        }
-        if samples > MAX_SAMPLES {
-            return Err(FinalError::TooManySamples { samples, max: MAX_SAMPLES });
-        }
-        Ok(Self { width, height, samples })
+        Ok(Self { width: window.width, height: window.height, samples, frame_width, frame_height, window })
+    }
+
+    /// The full frame's width in pixels, which is the output width when no window is cropped.
+    pub fn frame_width(self) -> u32 {
+        self.frame_width
+    }
+
+    /// The full frame's height in pixels, which is the output height when no window is cropped.
+    pub fn frame_height(self) -> u32 {
+        self.frame_height
+    }
+
+    /// The rectangle of the full frame this request traces.
+    pub fn window(self) -> Window {
+        self.window
     }
 
     /// The image width in pixels.
@@ -146,6 +285,29 @@ impl Request {
     pub fn pixels(self) -> u64 {
         u64::from(self.width) * u64::from(self.height)
     }
+}
+
+/// Checks the side, pixel and sample bounds of one image.
+fn validate_size(width: u32, height: u32, samples: u32) -> Result<(), FinalError> {
+    for side in [width, height] {
+        if side < MIN_SIDE {
+            return Err(FinalError::SideTooSmall { side, min: MIN_SIDE });
+        }
+        if side > MAX_SIDE {
+            return Err(FinalError::SideTooLarge { side, max: MAX_SIDE });
+        }
+    }
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels > MAX_PIXELS {
+        return Err(FinalError::TooManyPixels { pixels, max: MAX_PIXELS });
+    }
+    if samples < MIN_SAMPLES {
+        return Err(FinalError::TooFewSamples { samples, min: MIN_SAMPLES });
+    }
+    if samples > MAX_SAMPLES {
+        return Err(FinalError::TooManySamples { samples, max: MAX_SAMPLES });
+    }
+    Ok(())
 }
 
 /// What the final render refuses.
@@ -194,6 +356,56 @@ pub enum FinalError {
         samples: u32,
         /// The most samples the crate accepts.
         max: u32,
+    },
+    /// A bounce count outside its range.
+    #[error("a final render takes {min} to {max} bounces, and {bounces} was asked for")]
+    Bounces {
+        /// The bounce count the request carried.
+        bounces: u32,
+        /// The fewest bounces the crate accepts.
+        min: u32,
+        /// The most bounces the crate accepts.
+        max: u32,
+    },
+    /// A sample clamp outside its range or not a number.
+    #[error("a sample clamp is 0 (off) to {max}, and {value} was asked for")]
+    SampleClamp {
+        /// The value the request carried.
+        value: f32,
+        /// The largest clamp the crate accepts.
+        max: f32,
+    },
+    /// A crop rectangle that does not lie inside the image it crops.
+    #[error("a {image_width} by {image_height} image has no {width} by {height} crop at {x},{y}")]
+    CropOutsideImage {
+        /// The crop's first column.
+        x: u32,
+        /// The crop's first row.
+        y: u32,
+        /// The crop's width.
+        width: u32,
+        /// The crop's height.
+        height: u32,
+        /// The source image's width.
+        image_width: u32,
+        /// The source image's height.
+        image_height: u32,
+    },
+    /// A camera window that does not lie inside the full frame.
+    #[error("a final render window of {width} by {height} at {x},{y} leaves the {frame_width} by {frame_height} frame")]
+    WindowOutsideFrame {
+        /// The window's first column.
+        x: u32,
+        /// The window's first row.
+        y: u32,
+        /// The window's width.
+        width: u32,
+        /// The window's height.
+        height: u32,
+        /// The full frame's width.
+        frame_width: u32,
+        /// The full frame's height.
+        frame_height: u32,
     },
     /// A frame with more triangles than one render accepts.
     #[error("a final render holds at most {max} triangles, and this frame has {count}")]
@@ -261,6 +473,84 @@ pub enum FinalError {
         /// The value the request carried.
         exposure: f32,
     },
+    /// A denoise strength outside zero to one, or not a number.
+    #[error("a denoise strength is between 0 and 1, and {strength} was asked for")]
+    DenoiseStrength {
+        /// The value the request carried.
+        strength: f32,
+    },
+    /// The learned denoise pass cannot run on this adapter.
+    #[error("the learned denoise pass cannot run on this adapter: {reason}")]
+    NeuralUnavailable {
+        /// What the adapter or the driver said.
+        reason: String,
+    },
+    /// A learned denoise tile past the limit the adapter can allocate.
+    #[error("a learned denoise tile holds at most {max} pixels, and {pixels} were asked for")]
+    NeuralTile {
+        /// The pixels the tile would hold.
+        pixels: u64,
+        /// The most the pass accepts or the adapter can bind.
+        max: u64,
+    },
+    /// A weight asset that cannot be read.
+    #[error("the learned denoise weights are unreadable: {reason}")]
+    NeuralWeights {
+        /// What is wrong with the asset.
+        reason: String,
+    },
+    /// A time budget outside its range or not a number.
+    #[error("a render time budget is 0 to {max} seconds, and {seconds} was asked for")]
+    TimeBudget {
+        /// The seconds the request carried.
+        seconds: f32,
+        /// The longest budget the crate accepts.
+        max: f32,
+    },
+    /// A photon count outside its range.
+    #[error("a photon map emits {min} to {max} photons, and {count} was asked for")]
+    PhotonCount {
+        /// The photon count the request carried.
+        count: u32,
+        /// The fewest photons the crate accepts.
+        min: u32,
+        /// The most photons the crate accepts.
+        max: u32,
+    },
+    /// A photon grid resolution outside its range.
+    #[error("a photon map grid is {min} to {max} cells along its longest side, and {resolution} was asked for")]
+    PhotonResolution {
+        /// The grid resolution the request carried.
+        resolution: u32,
+        /// The fewest cells the crate accepts along the longest side.
+        min: u32,
+        /// The most cells the crate accepts along the longest side.
+        max: u32,
+    },
+    /// A look number outside its bound or not a number.
+    #[error("a look's {field} is between {min} and {max}, and {value} was asked for")]
+    Look {
+        /// The field the look carried.
+        field: &'static str,
+        /// The value the look carried.
+        value: f32,
+        /// The smallest value the field accepts.
+        min: f32,
+        /// The largest value the field accepts.
+        max: f32,
+    },
+    /// Two pictures a blend was asked to mix that are not the same size.
+    #[error("a blend takes two pictures of one size, and {width} by {height} met {other_width} by {other_height}")]
+    MismatchedPictures {
+        /// The first picture's width.
+        width: u32,
+        /// The first picture's height.
+        height: u32,
+        /// The second picture's width.
+        other_width: u32,
+        /// The second picture's height.
+        other_height: u32,
+    },
     /// A progress counter that belongs to another request's sample count.
     #[error("this render takes {samples} samples and its counter carries {total}; one progress bar, one render")]
     Progress {
@@ -291,6 +581,37 @@ pub enum FinalError {
         /// How many the request asked for.
         total: u32,
     },
+    /// A frame with more live scene lights than one mixed render keeps channels for.
+    #[error("a light mix keeps {max} scene lights and this frame carries {lights}")]
+    LightMixTooMany {
+        /// How many live scene lights the frame carries.
+        lights: usize,
+        /// The most lights a mix keeps.
+        max: u32,
+    },
+    /// A light mix whose kept per-light pictures would exceed the memory cap.
+    #[error("a light mix of this image needs {bytes} bytes and keeps at most {max}")]
+    LightMixMemory {
+        /// The bytes the mixed picture would hold.
+        bytes: u64,
+        /// The most bytes a mix keeps.
+        max: u64,
+    },
+    /// A light mix that cannot share a run with another render setting.
+    #[error("a light mix cannot run with {feature}: the mix recombines the kept per-light pictures")]
+    LightMixIncompatible {
+        /// The setting that has no per-light channel.
+        feature: &'static str,
+    },
+    /// A per-light mix factor that is not a finite non-negative number.
+    #[error("a light mix factor is zero or a positive number, and {value} was asked for")]
+    MixScale {
+        /// The value the factor carried.
+        value: f32,
+    },
+    /// A recombination asked of pictures that kept no per-light channels.
+    #[error("this render kept no light mix; render with the light mix switched on to recombine it")]
+    LightMixMissing,
 }
 
 impl FinalError {

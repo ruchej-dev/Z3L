@@ -36,6 +36,7 @@ mod draw_gizmo;
 mod drill_copy;
 mod drilling_gizmo;
 mod drilling_paint;
+mod environment_load;
 mod extrude_gizmo;
 mod file_menu;
 /// The system file manager: *Open* and *Save as* ask the operating system for a path (X91).
@@ -46,22 +47,28 @@ mod fill_gizmo;
 mod frame_tests;
 mod gizmo;
 mod gizmo_math;
+mod hardware_set;
 mod header;
 mod insert_gizmo;
 mod logging;
+mod material_preview;
 mod materials_watch;
 mod measure_gizmo;
 mod mesh_boolean;
 mod mesh_pick;
 mod model_list;
 mod open_frame;
+mod opening;
 /// The on-screen display: the diagnostic block in the free corner (U106).
 mod osd;
+mod part_convert;
 /// Reading a record's part document out of the package folder (O13).
 mod part_source;
 mod points_gizmo;
 mod preview;
+mod render_menu;
 mod render_place;
+mod render_plan;
 mod rotate_gizmo;
 mod scene_build;
 mod scene_gizmo;
@@ -72,6 +79,7 @@ mod shortcuts;
 mod side_panels;
 mod status_bar;
 mod strip;
+mod sweep_gizmo;
 mod tabs;
 #[cfg(test)]
 mod test_support;
@@ -85,7 +93,8 @@ mod view_layout;
 mod void_gizmo;
 mod work_cursor;
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eframe::egui;
@@ -114,7 +123,7 @@ use crate::settings_store::{SettingsStore, StandardsStore};
 use crate::shortcuts::{take_assistant_key, take_shortcuts};
 use crate::side_panels::{
     ANIMATION_SECONDS, Chrome, PanelEvent, PanelHead, PanelRects, PanelSide, PanelSlot, Panels, STRIP_WIDTH, panel_top,
-    scroll_body, scroll_wide_body, show as show_panel,
+    scroll_wide_body, show as show_panel,
 };
 use crate::strip::strip_rect;
 use crate::tabs::{CloseOutcome, TabId, Tabs};
@@ -332,10 +341,6 @@ struct App {
     settings_open: bool,
     /// Whether the Home surface is open.
     home_open: bool,
-    /// Whether the workspace shows the render place instead of the scene (ADR 0211).
-    render_open: bool,
-    /// The render place's numbers, its run and where the last one got to.
-    render_place: render_place::RenderPlace,
     /// The command palette and its last-used order; session state, never document data.
     palette: Palette,
     /// The product-frame card: window chrome, like the File dialogs, so it outlives a tab switch.
@@ -352,11 +357,20 @@ struct App {
     /// The tab that asked for the pick in flight, so its answer lands there and not in whichever tab
     /// is in front when the file manager returns (ADR 0081).
     pick_tab: Option<TabId>,
+    /// The reader a scene open uses: the disk reader in the window and a test's own staged one in a
+    /// headless run (X156).
+    scene_reader: crate::opening::SceneReader,
+    /// The scene open in flight, or the sentence a failed one stopped on, drawn over the workspace
+    /// until it is cancelled or dismissed (X156).
+    opening: Option<crate::opening::Opening>,
     /// The close or the deletion that is waiting for the user's answer.
     pending_question: Option<PendingQuestion>,
     /// Whether the frame should close the window: the context that sends the command is only at
     /// hand there, and quitting is a window operation, not a document one.
     quit_requested: bool,
+    /// A render the Render menu or F12 asked for, started after the place is drawn so an auto-sized
+    /// draft uses the picture room's own size instead of the page's opening numbers (U167).
+    pending_render: bool,
     /// The local control channel an agent attaches to, while the settings let it listen.
     ///
     /// The channel owns the socket, the token file and its thread; dropping it closes the door and
@@ -396,6 +410,23 @@ struct App {
     material_use_key: Vec<(u64, u64)>,
     /// The decor picture of the record the window edits, decoded once per record and path.
     material_preview: Option<(materials::MaterialId, String, egui::ColorImage)>,
+    /// The selected texture asset's decoded picture, with the token the window caches it under (U202).
+    texture_preview: Option<(String, egui::ColorImage)>,
+    /// A number bumped whenever `texture_preview` is decoded, so the window re-uploads it once.
+    texture_preview_token: u64,
+    /// The texture a replace-file picker in flight is replacing, when one is open (U202).
+    pick_texture_replace: Option<String>,
+    /// The small decor pictures the material list chips draw, decoded once per record and path.
+    material_thumbnails: HashMap<(u32, String), egui::ColorImage>,
+    /// The small texture pictures the Textures tab gallery draws, decoded once per source and path.
+    texture_thumbnails: HashMap<(usize, String), egui::ColorImage>,
+    /// The 3D preview worker and its newest picture.
+    material_preview_3d: material_preview::Preview,
+    /// Whether the picture picker in flight is asking for a normal map rather than a decor.
+    pick_normal: bool,
+    pick_texture: bool,
+    /// Whether the picture picker in flight is asking for a Light's emission mask (U201).
+    pick_mask: bool,
 }
 
 impl App {
@@ -451,10 +482,37 @@ impl App {
             app.failed(refusal);
         }
         if let Some(refusal) = materials.refusal {
-            log::warn!("the workshop material library could not be read; no material is named: {refusal}");
-            app.failed(refusal);
+            app.apply_library_refusal(Some(refusal));
         }
         Ok(app)
+    }
+
+    /// Shows a refused workshop material library: an older schema this build can convert keeps its
+    /// upgrade offer on the material window and names the condition in the status bar, without
+    /// opening the window on its own; opening Materials shows the banner and the two explicit ways
+    /// forward — upgrade and keep the old bytes, or keep the standard set (ADR 0325, ADR 0306).
+    fn apply_library_refusal(&mut self, refusal: Option<materials_watch::Refusal>) {
+        let Some(refusal) = refusal else {
+            return;
+        };
+        self.show_library_refusal(refusal);
+    }
+
+    /// The one host for a refused workshop library, at the start and when the watcher meets one.
+    fn show_library_refusal(&mut self, refusal: materials_watch::Refusal) {
+        log::warn!("the workshop material library could not be read; no material is named: {}", refusal.sentence);
+        if let Some(upgrade) = refusal.upgrade {
+            self.material_window.offer_upgrade(ui::material_window::UpgradeOffer {
+                path: upgrade.path,
+                found: upgrade.found,
+                expected: upgrade.expected,
+                backup: upgrade.backup,
+            });
+            let lang = self.settings.appearance.language.lang();
+            self.failed(text::Message::MaterialsUpgradeNeedsAct.text(lang).to_owned());
+        } else {
+            self.failed(refusal.sentence);
+        }
     }
 
     /// Builds the application without a window and without a GPU.
@@ -503,8 +561,11 @@ impl App {
         // The library beside the test's own settings file, watched the same way the window watches
         // the workshop's: a test that replaces a picture drives the same reload path (Y8).
         let store = settings_store.materials();
-        let materials = materials_watch::Watch::start(store.clone(), materials_watch::open(store.as_ref()).revision);
-        Self::build(
+        let start = materials_watch::open(store.as_ref());
+        let session =
+            if session.materials().is_empty() { session.with_materials(start.library.clone()) } else { session };
+        let materials = materials_watch::Watch::start(store.clone(), start.revision);
+        let mut app = Self::build(
             ctx,
             render_state,
             settings_store,
@@ -512,7 +573,9 @@ impl App {
             standards,
             session,
             Watching { catalogue: directory, materials },
-        )
+        )?;
+        app.apply_library_refusal(start.refusal);
+        Ok(app)
     }
 
     /// Composes the shell around one document, one workspace and, when the window has one, its GPU.
@@ -543,7 +606,6 @@ impl App {
             &shell,
             plan_mode(session),
             PreservedSections::new(),
-            settings_store.materials(),
             settings_store.parts(),
         )?;
         Ok(Self {
@@ -557,16 +619,17 @@ impl App {
             assistant_models: model_list::Models::default(),
             settings_open: false,
             home_open: false,
-            render_open: false,
-            render_place: render_place::RenderPlace::new(),
             palette: Palette::new(),
             product_card: ProductCard::new(),
             settings_notice: standards.notice.or(loaded.notice),
             standards: standards.standards,
             picker: Picker::new(),
             pick_tab: None,
+            scene_reader: crate::opening::disk_reader(),
+            opening: None,
             pending_question: None,
             quit_requested: false,
+            pending_render: false,
             channel: None,
             mailbox: None,
             queued: Vec::new(),
@@ -576,6 +639,15 @@ impl App {
             material_use: ui::material_window::Use::default(),
             material_use_key: Vec::new(),
             material_preview: None,
+            texture_preview: None,
+            texture_preview_token: 0,
+            pick_texture_replace: None,
+            material_thumbnails: HashMap::new(),
+            texture_thumbnails: HashMap::new(),
+            material_preview_3d: material_preview::Preview::new(),
+            pick_normal: false,
+            pick_texture: false,
+            pick_mask: false,
         })
     }
 
@@ -615,29 +687,213 @@ impl App {
 
     /// Draws the material window and performs the one act it asked for (Y14).
     ///
-    /// The window writes nothing: an act is filed here — the record goes into the library, the whole
-    /// library is written through its own store and swapped into every tab — and the sentence a
-    /// refusal carries goes back into the window, which keeps the fields the person typed. A picture
-    /// is the file manager's answer and the store's own copy; the shell only carries the path.
+    /// The window writes nothing: an act is filed here — the record goes into the workspace library,
+    /// the whole library is written through its own store and a fresh catalog is swapped into every
+    /// tab — and a refusal goes back into the window, which keeps the fields the person typed. An
+    /// external library is a folder the file manager chose and a connection written beside
+    /// `library.json`; a standard record is read-only until it is copied into the workspace.
     fn material_window_frame(&mut self, ctx: &egui::Context) {
         if !self.material_window.is_open() {
             return;
         }
+        let repainted = self.material_preview_3d.poll();
+        if let Some(refusal) = self.material_preview_3d.take_error() {
+            self.material_window.refused(refusal);
+        }
+        let _ = repainted;
         let library = self.tabs.active().session.materials_shared();
         self.refresh_material_use(&library);
+        self.refresh_material_thumbnails(&library);
+        self.refresh_texture_thumbnails(&library);
         self.refresh_material_preview(&library);
-        let preview = self.material_preview.as_ref().map(|(material, picture, image)| ui::material_window::Preview {
-            material: *material,
-            picture,
-            image,
-        });
-        let act =
-            ui::material_window::show(ctx, &mut self.material_window, library.as_ref(), &self.material_use, preview);
+        self.refresh_texture_preview(&library);
+        let render = self.material_preview_3d.shown();
+        let selected_texture = self.material_window.texture_selected().map(str::to_owned);
+        let texture = match (selected_texture.as_deref(), self.texture_preview.as_ref()) {
+            (Some(path), Some((held, image))) if path == held => {
+                Some(ui::material_window::TexturePreview { path, token: self.texture_preview_token, image })
+            }
+            _ => None,
+        };
+        let preview = match (self.material_preview.as_ref(), render) {
+            (Some((material, picture, image)), render) => Some(ui::material_window::Preview {
+                material: *material,
+                picture,
+                image: Some(image),
+                render: render.map(|(token, image)| ui::material_window::PreviewRender { token, image }),
+            }),
+            (None, Some(render)) => self.material_window.editing().map(|material| ui::material_window::Preview {
+                material,
+                picture: "",
+                image: None,
+                render: Some(ui::material_window::PreviewRender { token: render.0, image: render.1 }),
+            }),
+            (None, None) => None,
+        };
+        let act = ui::material_window::show(
+            ctx,
+            &mut self.material_window,
+            library.as_ref(),
+            &self.material_use,
+            preview,
+            texture,
+        );
         match act {
             Some(ui::material_window::Act::Set(material)) => self.file_material(*material),
             Some(ui::material_window::Act::Remove(material)) => self.remove_material(material),
-            Some(ui::material_window::Act::Pick(_)) => self.ask_for_picture(ctx),
+            Some(ui::material_window::Act::Pick(_)) => self.ask_for_picture(ctx, false),
+            Some(ui::material_window::Act::PickNormal(_)) => self.ask_for_picture(ctx, true),
+            Some(ui::material_window::Act::PickMask(_)) => self.ask_for_mask(ctx),
+            Some(ui::material_window::Act::ImportTexture) => self.ask_for_texture(ctx),
+            Some(ui::material_window::Act::ReplaceTexture { path }) => self.ask_for_texture_replace(ctx, &path),
+            Some(ui::material_window::Act::DuplicateTexture { path }) => self.duplicate_material_texture(&path),
+            Some(ui::material_window::Act::DeleteTexture { path }) => self.delete_material_texture(&path),
+            Some(ui::material_window::Act::CreateFolder { parent, name }) => {
+                self.create_material_folder(&parent, &name);
+            }
+            Some(ui::material_window::Act::KeepStandard) => {
+                let lang = self.settings.appearance.language.lang();
+                let sentence = text::Message::MaterialsUpgradeNeedsAct.text(lang);
+                for (_, document) in self.tabs.iter_mut() {
+                    if document.last_error.as_deref() == Some(sentence) {
+                        document.last_error = None;
+                    }
+                }
+            }
+            Some(ui::material_window::Act::ConnectLibrary) => self.ask_for_library(ctx),
+            Some(ui::material_window::Act::Disconnect(path)) => self.disconnect_library(&path),
+            Some(ui::material_window::Act::Duplicate(material)) => self.duplicate_material(material),
+            Some(ui::material_window::Act::ResetStandard(material)) => self.reset_standard_material(material),
+            Some(ui::material_window::Act::UpgradeLibrary) => self.upgrade_library(ctx),
+            Some(ui::material_window::Act::SaveProceduralMap { name, emboss }) => {
+                self.save_procedural_map(&name, &emboss);
+            }
+            Some(ui::material_window::Act::DeleteProceduralMap { name }) => {
+                self.delete_procedural_map(&name);
+            }
+            Some(ui::material_window::Act::MoveMaterial { id, folder }) => {
+                self.move_material(id, &folder);
+            }
+            Some(ui::material_window::Act::RenameFolder { library, from, to }) => {
+                self.rename_material_folder(library, &from, &to);
+            }
+            Some(ui::material_window::Act::RenameLibrary { path, name }) => {
+                self.rename_material_library(&path, &name);
+            }
+            Some(ui::material_window::Act::RenameMaterial { id, name }) => {
+                self.rename_material_record(id, &name);
+            }
+            Some(ui::material_window::Act::RenameTexture { from, name }) => {
+                self.rename_material_texture(&from, &name);
+            }
+            Some(ui::material_window::Act::SaveLibraryAs) => self.ask_save_material_package(ctx),
+            Some(ui::material_window::Act::ExportArchive) => self.ask_export_material_archive(ctx),
+            Some(ui::material_window::Act::ImportArchive) => self.ask_import_material_archive(ctx),
+            Some(ui::material_window::Act::PickPreviewModel) => self.ask_for_preview_model(ctx),
             None => {}
+        }
+        // The preview's view state: shape, environment, model, resolution, live/pause, render once
+        // and pin. The pinned preview keeps the material it showed while another is chosen (U203).
+        let draft = self.material_window.draft();
+        let pinned = self.material_window.preview_pinned();
+        let shown_material = if pinned { self.material_preview_3d.shown_material().cloned() } else { None };
+        let material = shown_material.as_ref().or(draft.as_ref());
+        let render_once = self.material_window.take_render_once();
+        let live = self.material_window.preview_live();
+        if live || render_once {
+            let mut spec = material_preview::PreviewSpec::at_resolution(self.material_window.preview_resolution());
+            spec.view = self.material_window.preview_view();
+            spec.shape = self.material_window.preview_shape();
+            spec.environment = self.material_window.preview_environment();
+            spec.model = self.material_window.preview_model().clone();
+            spec.samples = self.material_window.preview_samples();
+            spec.exposure = self.material_window.preview_exposure();
+            spec.model_turn = self.material_window.preview_model_turn();
+            self.material_preview_3d.request(
+                ctx,
+                self.render_state.as_ref(),
+                material,
+                Some(&library),
+                &spec,
+                render_once,
+            );
+        }
+    }
+
+    /// Decodes one small picture per decor record so the list chip shows the material, not its
+    /// base colour alone.
+    fn refresh_material_thumbnails(&mut self, library: &materials::Catalog) {
+        enum Wanted {
+            Decor,
+            Normal,
+            Mask,
+        }
+        let draft = self.material_window.draft();
+        let mut records: Vec<&materials::Material> = Vec::new();
+        if let Some(draft) = draft.as_ref() {
+            records.push(draft);
+        }
+        records.extend(library.records());
+        for record in records {
+            // The decor and normal-map pictures of a Surface and the emission mask of a Light.
+            let mut wanted: Vec<(String, Wanted)> = Vec::new();
+            if let Some(base) = record.base() {
+                if let Some(decor) = base.decor() {
+                    wanted.push((decor.picture().to_owned(), Wanted::Decor));
+                }
+                if let Some(normal) = base.normal_map() {
+                    wanted.push((normal.picture().to_owned(), Wanted::Normal));
+                }
+            }
+            if let Some(mask) = record.light_block().and_then(materials::Light::mask) {
+                wanted.push((mask.to_owned(), Wanted::Mask));
+            }
+            for (path, kind) in wanted {
+                let key = (record.id().get(), path.clone());
+                if self.material_thumbnails.contains_key(&key) {
+                    continue;
+                }
+                let decoded = match kind {
+                    Wanted::Decor => library.picture(record),
+                    Wanted::Normal => library.normal_picture(record),
+                    Wanted::Mask => library.mask_picture(record),
+                };
+                match decoded {
+                    Ok(Some(decoded)) => {
+                        let size = [decoded.width() as usize, decoded.height() as usize];
+                        let full = egui::ColorImage::from_rgba_unmultiplied(size, decoded.rgba8());
+                        let small = material_preview::thumbnail(&full, 24);
+                        let preview = material_preview::thumbnail_fit(&full, ui::material_window::PICTURE_PREVIEW_SIDE);
+                        self.material_window.thumbnail(record.id(), &path, small.clone());
+                        self.material_window.preview_picture(record.id(), &path, preview);
+                        self.material_thumbnails.insert(key, small);
+                    }
+                    Ok(None) => {}
+                    Err(refusal) => log::warn!("the picture of material {} could not be read: {refusal}", record.id()),
+                }
+            }
+        }
+    }
+
+    /// Decodes one small picture per texture asset so every card of the Textures tab shows the
+    /// picture itself, not its name alone (U204).
+    fn refresh_texture_thumbnails(&mut self, library: &materials::Catalog) {
+        for asset in library.texture_assets() {
+            let key = (asset.source(), asset.path().to_owned());
+            if self.texture_thumbnails.contains_key(&key) {
+                continue;
+            }
+            match library.texture_picture(asset.source(), asset.path()) {
+                Ok(Some(picture)) => {
+                    let size = [picture.width() as usize, picture.height() as usize];
+                    let full = egui::ColorImage::from_rgba_unmultiplied(size, picture.rgba8());
+                    let small = material_preview::thumbnail_fit(&full, ui::material_window::TEXTURE_THUMBNAIL_SIDE);
+                    self.material_window.texture_thumbnail(asset.source(), asset.path(), small.clone());
+                    self.texture_thumbnails.insert(key, small);
+                }
+                Ok(None) => {}
+                Err(refusal) => log::warn!("the texture {} could not be read: {refusal}", asset.path()),
+            }
         }
     }
 
@@ -645,7 +901,7 @@ impl App {
     ///
     /// The map is the window's list of users and of ids that are gone; it is derived, so it is rebuilt
     /// only when something it is derived from changed, and never on a frame that changed nothing.
-    fn refresh_material_use(&mut self, library: &materials::Library) {
+    fn refresh_material_use(&mut self, library: &materials::Catalog) {
         let key: Vec<(u64, u64)> = self
             .tabs
             .iter()
@@ -674,12 +930,13 @@ impl App {
     /// One picture per record and per path: a scan a shop replaced is the path's own new picture, and
     /// a record the window leaves takes its picture with it. `ui` never reads a file, so the decode
     /// is here, beside every other read of the library's folder (ADR 0244).
-    fn refresh_material_preview(&mut self, library: &materials::Library) {
+    fn refresh_material_preview(&mut self, library: &materials::Catalog) {
         let Some(editing) = self.material_window.editing() else {
             self.material_preview = None;
             return;
         };
-        let Some(record) = library.get(editing) else {
+        let draft = self.material_window.draft();
+        let Some(record) = draft.as_ref().or_else(|| library.get(editing)) else {
             self.material_preview = None;
             return;
         };
@@ -692,13 +949,18 @@ impl App {
             return;
         }
         self.material_preview = None;
-        let Some(store) = self.settings_store.materials() else {
-            return;
-        };
-        match store.picture(record) {
+        match library.picture(record) {
             Ok(Some(decoded)) => {
                 let size = [decoded.width() as usize, decoded.height() as usize];
                 let image = egui::ColorImage::from_rgba_unmultiplied(size, decoded.rgba8());
+                let key = (editing.get(), picture.clone());
+                if !self.material_thumbnails.contains_key(&key) {
+                    let small = material_preview::thumbnail(&image, 24);
+                    self.material_window.thumbnail(editing, &picture, small.clone());
+                    self.material_thumbnails.insert(key, small);
+                }
+                let preview = material_preview::thumbnail_fit(&image, ui::material_window::PICTURE_PREVIEW_SIDE);
+                self.material_window.preview_picture(editing, &picture, preview);
                 self.material_preview = Some((editing, picture, image));
             }
             Ok(None) => {}
@@ -709,77 +971,255 @@ impl App {
         }
     }
 
-    /// Files one record into the workshop's library: one atomic write, then every tab draws with it.
+    /// The workshop material layer, over the folder beside the settings file (J34).
+    fn material_workshop(&self) -> materials::Workshop {
+        materials::Workshop::new(self.settings_store.materials())
+    }
+
+    /// Installs a fresh catalog snapshot after a shared operation changed the library, or reports
+    /// the operation's refusal in the window.
+    fn material_outcome(
+        &mut self,
+        outcome: Result<materials::Outcome, materials::OpError>,
+    ) -> Option<materials::Outcome> {
+        match outcome {
+            Ok(outcome) => {
+                if outcome.changed && !outcome.dry_run {
+                    let Some(store) = self.settings_store.materials() else { return Some(outcome) };
+                    match materials::Catalog::open(Some(&store)) {
+                        Ok(catalog) => {
+                            self.install_materials(Arc::new(catalog));
+                        }
+                        Err(refusal) => {
+                            self.material_window.refused(refusal.to_string());
+                            return None;
+                        }
+                    }
+                }
+                Some(outcome)
+            }
+            Err(refusal) => {
+                self.material_window.refused(refusal.to_string());
+                None
+            }
+        }
+    }
+
+    /// Files one record into the workspace library through the shared operation layer (J34).
     fn file_material(&mut self, material: materials::Material) {
-        let records: Vec<materials::Material> = self
-            .tabs
-            .active()
-            .session
-            .materials()
-            .records()
-            .filter(|record| record.id() != material.id())
-            .cloned()
-            .chain([material.clone()])
-            .collect();
-        if self.write_materials(records).is_some() {
+        if !self.tabs.active().session.materials().is_editable(material.id()) {
+            self.material_window
+                .refused(text::Message::MaterialsReadOnly.text(self.settings.appearance.language.lang()));
+            return;
+        }
+        let workshop = self.material_workshop();
+        let outcome = workshop.save_record(&material, false);
+        if self.material_outcome(outcome).is_some() {
             self.material_window.filed(material.id());
         }
     }
 
-    /// Removes one record, leaving every reference to it in the documents (ADR 0251).
+    /// Removes the workspace override of a standard record and selects the embedded default again.
+    fn reset_standard_material(&mut self, material: materials::MaterialId) {
+        if !self.tabs.active().session.materials().overridden(material) {
+            return;
+        }
+        let workshop = self.material_workshop();
+        let outcome =
+            workshop.execute(&materials::MaterialRequest::ResetStandard { id: material.get(), dry_run: false });
+        if self.material_outcome(outcome).is_some() {
+            let library = self.tabs.active().session.materials_shared();
+            if let Some(record) = library.get(material).cloned() {
+                self.material_window.select(&record);
+                self.material_preview = None;
+            }
+        }
+    }
+
+    /// Removes one record of the workspace library, leaving every reference in the documents.
     fn remove_material(&mut self, material: materials::MaterialId) {
-        let records: Vec<materials::Material> = self
-            .tabs
-            .active()
-            .session
-            .materials()
-            .records()
-            .filter(|record| record.id() != material)
-            .cloned()
-            .collect();
-        if self.write_materials(records).is_some() {
+        if !self.tabs.active().session.materials().is_editable(material) {
+            return;
+        }
+        let workshop = self.material_workshop();
+        let mut outcome = workshop.execute(&materials::MaterialRequest::Delete { id: material.get(), dry_run: false });
+        if matches!(outcome, Err(materials::OpError::Missing { .. })) {
+            // A session snapshot that has not reached disk yet (a headless or test window) still
+            // deletes through the same validated write, using the snapshot the window shows.
+            let session_workspace =
+                self.tabs.active().session.materials().workspace_library().cloned().unwrap_or_default();
+            if session_workspace.get(material).is_some() {
+                outcome = workshop.save_workspace_library(&session_workspace.without_record(material), false);
+            }
+        }
+        if self.material_outcome(outcome).is_some() {
             self.material_window.forget(material);
             self.material_preview = None;
         }
     }
 
-    /// Writes a library the window built and hands it to every tab, or says why it could not.
-    ///
-    /// The whole library is validated before anything is written, so a second record named `Oak` or
-    /// an id two records claim leaves the file exactly as it was; the write itself is the store's
-    /// atomic one, so a crash during it cannot leave half a library behind. A snapshot the frame
-    /// could not read is the window's own sentence, and the records in use stay where they are.
-    fn write_materials(&mut self, records: Vec<materials::Material>) -> Option<std::sync::Arc<materials::Library>> {
-        let library = match materials::Library::new(records) {
-            Ok(library) => library,
-            Err(refusal) => {
-                self.material_window.refused(refusal.to_string());
-                return None;
-            }
+    /// Lists a new folder path in the workspace library, scoped to the selected node (ADR 0319).
+    fn create_material_folder(&mut self, parent: &str, name: &str) {
+        let path = if parent.trim().is_empty() {
+            name.trim().to_owned()
+        } else {
+            format!("{}/{}", parent.trim_end_matches('/'), name.trim())
         };
-        let Some(store) = self.settings_store.materials() else {
-            let lang = self.settings.appearance.language.lang();
-            self.material_window.refused(text::Message::MaterialsNoFolder.text(lang));
-            return None;
-        };
-        if let Err(refusal) = store.write(&library) {
-            self.material_window.refused(refusal.to_string());
-            return None;
-        }
-        let library = std::sync::Arc::new(library);
+        let workshop = self.material_workshop();
+        let outcome = workshop.execute(&materials::MaterialRequest::FolderCreate { path, dry_run: false });
+        let _ = self.material_outcome(outcome);
+    }
+
+    /// Hands one validated catalog snapshot to every open tab and answers it.
+    fn install_materials(&mut self, catalog: Arc<materials::Catalog>) -> Option<Arc<materials::Catalog>> {
         for (_, document) in self.tabs.iter_mut() {
-            document.set_materials(std::sync::Arc::clone(&library));
+            document.set_materials(Arc::clone(&catalog));
         }
-        // The watcher sees the stamp move and hands the same library back; the tab then rebuilds one
-        // frame it already has, which costs a frame and never a wrong picture.
-        Some(library)
+        // A library revision may have replaced a picture or moved a path: decode the selected
+        // texture and the gallery thumbnails again on the next frame (U202, U204, U205).
+        self.texture_preview = None;
+        self.texture_thumbnails.clear();
+        self.material_thumbnails.clear();
+        self.material_window.clear_texture_thumbnails();
+        self.material_window.clear_material_thumbnails();
+        Some(catalog)
     }
 
     /// Asks the system file manager for a decor picture, starting in the library's own folder.
-    fn ask_for_picture(&mut self, ctx: &egui::Context) {
+    fn ask_for_picture(&mut self, ctx: &egui::Context, normal: bool) {
         let lang = ui::language(ctx);
         let folder = self.settings_store.materials().map(|store| store.textures());
         let order = file_picker::Order { mode: PickMode::Picture, folder, name: None, lang };
+        self.pick_normal = normal;
+        self.pick_texture = false;
+        self.pick_mask = false;
+        if let Err(error) = self.picker.start(ctx, order) {
+            self.material_window.refused(error);
+        }
+    }
+
+    /// Asks the system file manager for an emission mask picture for a Light record (U201).
+    fn ask_for_mask(&mut self, ctx: &egui::Context) {
+        let lang = ui::language(ctx);
+        let folder = self.settings_store.materials().map(|store| store.textures());
+        let order = file_picker::Order { mode: PickMode::Picture, folder, name: None, lang };
+        self.pick_normal = false;
+        self.pick_texture = false;
+        self.pick_mask = true;
+        if let Err(error) = self.picker.start(ctx, order) {
+            self.pick_mask = false;
+            self.material_window.refused(error);
+        }
+    }
+
+    /// Asks the system file manager for a picture to import into the workspace textures folder.
+    fn ask_for_texture(&mut self, ctx: &egui::Context) {
+        let lang = ui::language(ctx);
+        let folder = self.settings_store.materials().map(|store| store.textures());
+        let order = file_picker::Order { mode: PickMode::Picture, folder, name: None, lang };
+        self.pick_normal = false;
+        self.pick_texture = true;
+        self.pick_mask = false;
+        if let Err(error) = self.picker.start(ctx, order) {
+            self.material_window.refused(error);
+        }
+    }
+
+    /// Asks the system file manager for a new PNG for one workspace texture (U202).
+    fn ask_for_texture_replace(&mut self, ctx: &egui::Context, path: &str) {
+        let lang = ui::language(ctx);
+        let folder = self.settings_store.materials().map(|store| store.textures());
+        let order = file_picker::Order { mode: PickMode::Picture, folder, name: None, lang };
+        self.pick_normal = false;
+        self.pick_texture = false;
+        self.pick_texture_replace = Some(path.to_owned());
+        if let Err(error) = self.picker.start(ctx, order) {
+            self.pick_texture_replace = None;
+            self.material_window.refused(error);
+        }
+    }
+
+    /// Copies one workspace texture under a fresh name in its own folder and selects the copy (U202).
+    fn duplicate_material_texture(&mut self, path: &str) {
+        let lang = self.settings.appearance.language.lang();
+        let workshop = self.material_workshop();
+        let outcome =
+            workshop.execute(&materials::MaterialRequest::TextureDuplicate { path: path.to_owned(), dry_run: false });
+        if let Some(outcome) = self.material_outcome(outcome)
+            && let Some(copy) = outcome.texture
+        {
+            self.material_window.texture_added(copy.clone());
+            self.material_window.informed(text::Message::MaterialsTextureDuplicated.with(lang, [copy]));
+        }
+    }
+
+    /// Deletes one unreferenced workspace texture, keeping its bytes as a backup (U202).
+    fn delete_material_texture(&mut self, path: &str) {
+        let lang = self.settings.appearance.language.lang();
+        let catalog = self.tabs.active().session.materials_shared();
+        if catalog.texture_assets().iter().any(|asset| asset.path() == path && !asset.links().is_empty()) {
+            self.material_window.refused(text::Message::MaterialsTextureDeleteInUse.text(lang).to_owned());
+            return;
+        }
+        let workshop = self.material_workshop();
+        let outcome =
+            workshop.execute(&materials::MaterialRequest::TextureDelete { path: path.to_owned(), dry_run: false });
+        if let Some(outcome) = self.material_outcome(outcome) {
+            let name = outcome
+                .backup
+                .as_ref()
+                .and_then(|backup| backup.file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            self.material_window.texture_removed(path);
+            self.material_window.informed(text::Message::MaterialsTextureDeleted.with(lang, [name]));
+        }
+    }
+
+    /// Decodes the selected texture asset's picture once, for the Textures tab's preview (U202).
+    ///
+    /// The bytes stay as the file holds them: the window decides whether the selected slot paints
+    /// them as sRGB colour or as linear data (`texture_display`), so the asset carries no role.
+    fn refresh_texture_preview(&mut self, library: &materials::Catalog) {
+        let Some(path) = self.material_window.texture_selected().map(str::to_owned) else {
+            return;
+        };
+        if self.texture_preview.as_ref().is_some_and(|(held, _)| *held == path) {
+            return;
+        }
+        let Some(asset) = library.texture_assets().into_iter().find(|asset| asset.path() == path) else {
+            return;
+        };
+        let picture = match library.texture_picture(asset.source(), asset.path()) {
+            Ok(Some(picture)) => picture,
+            Ok(None) => return,
+            Err(refusal) => {
+                log::warn!("the texture {path} could not be read: {refusal}");
+                return;
+            }
+        };
+        self.texture_preview_token = self.texture_preview_token.wrapping_add(1).max(1);
+        let image = egui::ColorImage::from_rgba_unmultiplied(
+            [picture.width() as usize, picture.height() as usize],
+            picture.rgba8(),
+        );
+        self.texture_preview = Some((path, image));
+    }
+
+    /// Asks the system file manager for a model file for the preview swatch (U203).
+    fn ask_for_preview_model(&mut self, ctx: &egui::Context) {
+        let lang = ui::language(ctx);
+        let order = file_picker::Order { mode: PickMode::PreviewModel, folder: None, name: None, lang };
+        if let Err(error) = self.picker.start(ctx, order) {
+            self.material_window.refused(error);
+        }
+    }
+
+    /// Asks the system file manager for a folder holding an external material library.
+    fn ask_for_library(&mut self, ctx: &egui::Context) {
+        let lang = ui::language(ctx);
+        let folder = self.settings_store.folder().map(Path::to_path_buf);
+        let order = file_picker::Order { mode: PickMode::MaterialLibrary, folder, name: None, lang };
         if let Err(error) = self.picker.start(ctx, order) {
             self.material_window.refused(error);
         }
@@ -787,13 +1227,323 @@ impl App {
 
     /// Copies the picture the person chose beside the library and names it on the record.
     fn take_material_picture(&mut self, path: std::path::PathBuf) {
+        if let Some(target) = self.pick_texture_replace.take() {
+            let lang = self.settings.appearance.language.lang();
+            let workshop = self.material_workshop();
+            let outcome = workshop.execute(&materials::MaterialRequest::TextureReplace {
+                path: target.clone(),
+                from: path.display().to_string(),
+                dry_run: false,
+            });
+            if let Some(outcome) = self.material_outcome(outcome) {
+                let name = outcome
+                    .backup
+                    .as_ref()
+                    .and_then(|backup| backup.file_name())
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.material_window.texture_added(target);
+                self.material_window.informed(text::Message::MaterialsTextureReplaced.with(lang, [name]));
+            }
+            return;
+        }
+        let workshop = self.material_workshop();
+        let outcome = workshop.execute(&materials::MaterialRequest::TextureImport {
+            from: path.display().to_string(),
+            target: None,
+            dry_run: false,
+        });
+        let Some(outcome) = self.material_outcome(outcome) else { return };
+        let Some(named) = outcome.texture else { return };
+        if std::mem::take(&mut self.pick_texture) {
+            self.material_window.texture_added(named);
+        } else if std::mem::take(&mut self.pick_normal) {
+            self.material_window.normal_picture(named);
+        } else if std::mem::take(&mut self.pick_mask) {
+            self.material_window.mask_picture(named);
+        } else {
+            self.material_preview = None;
+            self.material_window.picture(named);
+        }
+    }
+
+    /// Connects the folder the picker answered as an external material library.
+    pub(crate) fn take_material_library(&mut self, path: std::path::PathBuf) {
+        self.connect_material_library_folder(&path);
+    }
+
+    /// Connects one folder with `library.json` + `textures/` as an external read-only library.
+    fn connect_material_library_folder(&mut self, path: &Path) -> bool {
+        let workshop = self.material_workshop();
+        let outcome = workshop.execute(&materials::MaterialRequest::LibraryConnect {
+            path: path.display().to_string(),
+            name: None,
+            dry_run: false,
+        });
+        self.material_outcome(outcome).is_some()
+    }
+
+    /// Asks the system file manager for a folder to write the workspace library package into.
+    fn ask_save_material_package(&mut self, ctx: &egui::Context) {
+        let lang = ui::language(ctx);
+        let folder = self.settings_store.folder().map(Path::to_path_buf);
+        let order = file_picker::Order { mode: PickMode::MaterialPackageFolder, folder, name: None, lang };
+        if let Err(error) = self.picker.start(ctx, order) {
+            self.material_window.refused(error);
+        }
+    }
+
+    /// Asks the system file manager for a file path to export the library archive to.
+    fn ask_export_material_archive(&mut self, ctx: &egui::Context) {
+        let lang = ui::language(ctx);
+        let folder = self.settings_store.folder().map(Path::to_path_buf);
+        let name = Some("material-library.zip".to_owned());
+        let order = file_picker::Order { mode: PickMode::MaterialArchiveSave, folder, name, lang };
+        if let Err(error) = self.picker.start(ctx, order) {
+            self.material_window.refused(error);
+        }
+    }
+
+    /// Asks the system file manager for a library archive to extract and connect.
+    fn ask_import_material_archive(&mut self, ctx: &egui::Context) {
+        let lang = ui::language(ctx);
+        let folder = self.settings_store.folder().map(Path::to_path_buf);
+        let order = file_picker::Order { mode: PickMode::MaterialArchiveImport, folder, name: None, lang };
+        if let Err(error) = self.picker.start(ctx, order) {
+            self.material_window.refused(error);
+        }
+    }
+
+    /// Writes the workspace library as a self-contained folder package at `target`.
+    fn save_material_library_as(&mut self, target: PathBuf) {
+        let lang = self.settings.appearance.language.lang();
+        let workshop = self.material_workshop();
+        let outcome = workshop
+            .execute(&materials::MaterialRequest::PackageSave { target: target.display().to_string(), dry_run: false });
+        if let Some(outcome) = self.material_outcome(outcome) {
+            let path = outcome.path.map(|path| path.display().to_string()).unwrap_or_default();
+            self.material_window.informed(text::Message::MaterialsPackageWritten.with(lang, [path]));
+        }
+    }
+
+    /// Packs the workspace library and its pictures into one stored ZIP archive at `target`.
+    fn export_material_archive(&mut self, target: PathBuf) {
+        let lang = self.settings.appearance.language.lang();
+        let workshop = self.material_workshop();
+        let outcome = workshop.execute(&materials::MaterialRequest::ArchiveExport {
+            target: target.display().to_string(),
+            dry_run: false,
+        });
+        if let Some(outcome) = self.material_outcome(outcome) {
+            let path = outcome.path.map(|path| path.display().to_string()).unwrap_or_default();
+            self.material_window.informed(text::Message::MaterialsArchiveExported.with(lang, [path]));
+        }
+    }
+
+    /// Extracts a library archive under the workspace folder and connects it read-only.
+    fn import_material_archive(&mut self, archive: PathBuf) {
+        let lang = self.settings.appearance.language.lang();
+        let workshop = self.material_workshop();
+        let outcome = workshop.execute(&materials::MaterialRequest::ArchiveImport {
+            archive: archive.display().to_string(),
+            name: None,
+            dry_run: false,
+        });
+        if let Some(outcome) = self.material_outcome(outcome) {
+            let path = outcome.path.map(|path| path.display().to_string()).unwrap_or_default();
+            self.material_window.informed(text::Message::MaterialsArchiveImported.with(lang, [path]));
+        }
+    }
+
+    /// Renames or moves a folder path of the workspace library and writes it with a backup.
+    fn rename_material_folder(&mut self, library_index: usize, from: &str, to: &str) {
+        let lang = self.settings.appearance.language.lang();
+        let catalog = self.tabs.active().session.materials_shared();
+        let is_workspace = catalog
+            .sources()
+            .find(|info| info.index() == library_index)
+            .is_some_and(|info| *info.kind() == materials::LibraryKind::Workspace);
+        if !is_workspace {
+            self.material_window.refused(text::Message::MaterialsRenameUnavailable.text(lang).to_owned());
+            return;
+        }
+        let workshop = self.material_workshop();
+        let outcome = workshop.execute(&materials::MaterialRequest::FolderRename {
+            from: from.to_owned(),
+            to: to.to_owned(),
+            dry_run: false,
+        });
+        if self.material_outcome(outcome).is_some() {
+            self.material_window.folder_renamed(library_index, from, to);
+            self.material_window.informed(text::Message::MaterialsFolderRenamed.with(lang, [to.to_owned()]));
+        }
+    }
+
+    /// Renames a connected external library's display name in `libraries.json`.
+    fn rename_material_library(&mut self, path: &Path, name: &str) {
+        let lang = self.settings.appearance.language.lang();
+        let workshop = self.material_workshop();
+        let outcome = workshop.execute(&materials::MaterialRequest::LibraryRename {
+            path: path.display().to_string(),
+            name: name.to_owned(),
+            dry_run: false,
+        });
+        if self.material_outcome(outcome).is_some() {
+            self.material_window.informed(text::Message::MaterialsLibraryRenamed.with(lang, [name.trim().to_owned()]));
+        }
+    }
+
+    /// Renames a workspace material record, refusing a duplicate name or a dirty draft.
+    fn rename_material_record(&mut self, id: materials::MaterialId, name: &str) {
+        let lang = self.settings.appearance.language.lang();
+        if self.material_window.is_dirty() {
+            self.material_window.refused(text::Message::MaterialUnsaved.text(lang).to_owned());
+            return;
+        }
+        let catalog = self.tabs.active().session.materials_shared();
+        let is_workspace = catalog.source_of(id).is_some_and(|info| *info.kind() == materials::LibraryKind::Workspace);
+        if !is_workspace {
+            self.material_window.refused(text::Message::MaterialsRenameUnavailable.text(lang).to_owned());
+            return;
+        }
+        let workshop = self.material_workshop();
+        let outcome = workshop.execute(&materials::MaterialRequest::Rename {
+            id: id.get(),
+            name: name.to_owned(),
+            dry_run: false,
+        });
+        if self.material_outcome(outcome).is_some() {
+            let catalog = self.tabs.active().session.materials_shared();
+            if let Some(record) = catalog.get(id).cloned() {
+                self.material_window.material_renamed(&record);
+            }
+            self.material_window.informed(text::Message::MaterialsMaterialRenamed.with(lang, [name.trim().to_owned()]));
+        }
+    }
+
+    /// Renames or moves one workspace texture file and rewrites records that name it.
+    /// Saves a named procedural relief map through the shared workshop layer (U205).
+    fn save_procedural_map(&mut self, name: &str, emboss: &materials::Emboss) {
+        let workshop = self.material_workshop();
+        let outcome = workshop.save_procedural_map(name, emboss, false);
+        if let Some(outcome) = self.material_outcome(outcome) {
+            self.material_window.procedural_saved(name);
+            self.material_window.informed(outcome.sentence);
+        }
+    }
+
+    /// Deletes a workspace procedural relief map through the shared workshop layer (U205).
+    fn delete_procedural_map(&mut self, name: &str) {
+        let workshop = self.material_workshop();
+        let outcome = workshop.delete_procedural_map(name, false);
+        if let Some(outcome) = self.material_outcome(outcome) {
+            self.material_window.procedural_removed(name);
+            self.material_window.informed(outcome.sentence);
+        }
+    }
+
+    /// Moves one workspace record into a folder with the shared validated edit (U205).
+    fn move_material(&mut self, id: materials::MaterialId, folder: &str) {
+        let edit = materials::MaterialEdit { group: Some(folder.to_owned()), ..materials::MaterialEdit::default() };
+        let request = materials::MaterialRequest::Edit { id: id.get(), edit, dry_run: false };
+        let workshop = self.material_workshop();
+        let outcome = workshop.execute(&request);
+        if let Some(outcome) = self.material_outcome(outcome) {
+            self.material_window.material_moved(id, folder);
+            self.material_window.informed(outcome.sentence);
+        }
+    }
+
+    fn rename_material_texture(&mut self, from: &str, name: &str) {
+        let lang = self.settings.appearance.language.lang();
+        let workshop = self.material_workshop();
+        let outcome = workshop.execute(&materials::MaterialRequest::TextureRename {
+            path: from.to_owned(),
+            target: name.to_owned(),
+            dry_run: false,
+        });
+        if let Some(outcome) = self.material_outcome(outcome)
+            && let Some(renamed_path) = outcome.texture
+        {
+            let moved = renamed_path.rsplit_once('/').map(|(folder, _)| folder)
+                != from.rsplit_once('/').map(|(folder, _)| folder);
+            self.material_window.texture_renamed(&renamed_path);
+            let message =
+                if moved { text::Message::MaterialsTextureMoved } else { text::Message::MaterialsTextureRenamed };
+            self.material_window.informed(message.with(lang, [renamed_path]));
+        }
+    }
+
+    /// Removes one external connection from the workspace manifest.
+    fn disconnect_library(&mut self, path: &Path) {
+        let workshop = self.material_workshop();
+        let outcome = workshop.execute(&materials::MaterialRequest::LibraryDisconnect {
+            path: path.display().to_string(),
+            dry_run: false,
+        });
+        let _ = self.material_outcome(outcome);
+    }
+
+    /// Copies a read-only record into the workspace under a fresh id and selects the copy.
+    fn duplicate_material(&mut self, source: materials::MaterialId) {
+        let workshop = self.material_workshop();
+        let outcome = workshop.execute(&materials::MaterialRequest::Duplicate {
+            id: source.get(),
+            new_id: None,
+            name: None,
+            dry_run: false,
+        });
+        if let Some(outcome) = self.material_outcome(outcome)
+            && let Some(copy) = outcome.material
+        {
+            self.material_window.select(&copy);
+        }
+    }
+
+    /// Rewrites the workshop's own material library in the schema this build reads, after the
+    /// store keeps the old file byte for byte as a backup, then swaps the records back into every
+    /// tab (ADR 0306, U181).
+    fn upgrade_library(&mut self, _ctx: &egui::Context) {
+        let workshop = self.material_workshop();
+        let outcome = workshop.execute(&materials::MaterialRequest::Upgrade { dry_run: false });
+        let Some(outcome) = self.material_outcome(outcome) else { return };
+        let field = |key: &str| -> String {
+            outcome
+                .body
+                .get(key)
+                .map(|value| match value {
+                    serde_json::Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                })
+                .unwrap_or_default()
+        };
+        log::info!(
+            target: "z3l::shell",
+            "the workshop material library was upgraded from schema {} to {} ({} records); the old file is kept as {}",
+            field("from"),
+            field("to"),
+            field("records"),
+            outcome.backup.as_ref().map(|path| path.display().to_string()).unwrap_or_default()
+        );
+        self.material_window.library_loaded();
+        let lang = self.settings.appearance.language.lang();
+        let sentence = text::Message::MaterialsUpgradeNeedsAct.text(lang);
+        for (_, document) in self.tabs.iter_mut() {
+            if document.last_error.as_deref() == Some(sentence) {
+                document.last_error = None;
+            }
+        }
+    }
+
+    /// Re-reads the workspace catalog after a connection changed and swaps it into every tab.
+    #[cfg(test)]
+    fn reload_materials(&mut self) {
         let Some(store) = self.settings_store.materials() else {
             return;
         };
-        match store.import_picture(&path) {
-            Ok(named) => {
-                self.material_preview = None;
-                self.material_window.picture(named);
+        match materials::Catalog::open(Some(&store)) {
+            Ok(catalog) => {
+                self.install_materials(Arc::new(catalog));
             }
             Err(refusal) => self.material_window.refused(refusal.to_string()),
         }
@@ -833,13 +1583,13 @@ impl App {
         while let Some(reload) = self.watching.materials.take() {
             match reload {
                 materials_watch::Reload::Loaded(library) => {
+                    self.material_window.library_loaded();
                     for (_, document) in self.tabs.iter_mut() {
                         document.set_materials(Arc::clone(&library));
                     }
                 }
                 materials_watch::Reload::Refused(refusal) => {
-                    log::warn!("the workshop material library could not be read; the records in use stay: {refusal}");
-                    self.failed(refusal);
+                    self.show_library_refusal(refusal);
                 }
             }
         }
@@ -857,7 +1607,15 @@ impl App {
         // written, and the page keeps drawing while the file manager is up (ADR 0182, Y12).
         if order.mode == PickMode::Image {
             if let Some(path) = answer {
-                self.render_place.save(path);
+                self.tabs.active_mut().render_place.save(path);
+            }
+            return;
+        }
+        // The viewport picture is the File menu's save of what the scene in front draws, written
+        // straight to the path the person picked (U180).
+        if order.mode == PickMode::ViewportImage {
+            if let Some(path) = answer {
+                self.save_viewport_picture(&path);
             }
             return;
         }
@@ -865,6 +1623,37 @@ impl App {
         if order.mode == PickMode::Picture {
             if let Some(path) = answer {
                 self.take_material_picture(path);
+            }
+            return;
+        }
+        // A preview model belongs to the material window's swatch and never to a document (U203).
+        if order.mode == PickMode::PreviewModel {
+            if let Some(path) = answer {
+                self.material_window.preview_model_picked(path);
+            }
+            return;
+        }
+        if order.mode == PickMode::MaterialLibrary {
+            if let Some(path) = answer {
+                self.take_material_library(path);
+            }
+            return;
+        }
+        if order.mode == PickMode::MaterialPackageFolder {
+            if let Some(path) = answer {
+                self.save_material_library_as(path);
+            }
+            return;
+        }
+        if order.mode == PickMode::MaterialArchiveSave {
+            if let Some(path) = answer {
+                self.export_material_archive(file_picker::archive_file(path));
+            }
+            return;
+        }
+        if order.mode == PickMode::MaterialArchiveImport {
+            if let Some(path) = answer {
+                self.import_material_archive(path);
             }
             return;
         }
@@ -886,6 +1675,8 @@ impl App {
             // A supplier's model joins the scene in front of the person rather than opening a tab:
             // an import is an edit of this document, and undo takes it back like any other.
             PickMode::Model => FileAction::Import(path),
+            // A preview model was answered before the tab routing above and never reaches here.
+            PickMode::PreviewModel => return,
             // A K3 project is an import too: it lands as an edit of this document in one undo entry,
             // so the person can take it back, and saving as a scene is what keeps it.
             PickMode::Project => FileAction::ImportProject(path),
@@ -897,9 +1688,18 @@ impl App {
             // without one becomes a file the next *Open* can see.
             PickMode::Save => FileAction::Save(scene_file(path)),
             // The editor never asks for a price list: that pick belongs to the directory application.
-            PickMode::Prices | PickMode::Image | PickMode::Picture => {
+            PickMode::Prices
+            | PickMode::Image
+            | PickMode::ViewportImage
+            | PickMode::Picture
+            | PickMode::CatalogueModel
+            | PickMode::CatalogueSet
+            | PickMode::MaterialLibrary
+            | PickMode::MaterialPackageFolder
+            | PickMode::MaterialArchiveSave
+            | PickMode::MaterialArchiveImport => {
                 // Both are answered before this point: the price list belongs to the directory
-                // application, and an image to the render place.
+                // application, and an image to the render place or the viewport picture.
                 log::warn!("a pick that is not a scene reached the tab that asked for it");
                 return;
             }
@@ -948,11 +1748,11 @@ impl App {
             }
             HeaderAction::ActivateTab(id) => {
                 self.tabs.activate(id);
-                // A document tab is the way back from the render place: the place is a view of the
-                // scene in front, never a replacement for it (ADR 0211).
-                self.render_open = false;
             }
-            HeaderAction::Render => self.render_open = !self.render_open,
+            HeaderAction::Render => {
+                let document = self.tabs.active_mut();
+                document.render_open = !document.render_open;
+            }
             HeaderAction::CloseTab(id) => self.close_tab(id, lang),
         }
     }
@@ -962,8 +1762,9 @@ impl App {
         let lang = ui::language(ctx);
         self.tabs.active_mut().last_error = None;
         let recorded = match &action {
-            FileAction::Open(path) | FileAction::Save(path) => Some(path.clone()),
-            FileAction::New
+            FileAction::Save(path) => Some(path.clone()),
+            FileAction::Open(_)
+            | FileAction::New
             | FileAction::Pick(_)
             | FileAction::Import(_)
             | FileAction::ImportProject(_)
@@ -1022,20 +1823,89 @@ impl App {
     fn open_tab(&mut self, path: &Path) -> Result<(), String> {
         if let Some(id) = self.tabs.find(|document| document.path() == Some(path)) {
             self.tabs.activate(id);
+            self.settings.remember(path);
+            self.persist_settings();
             return Ok(());
         }
         // A tab opened beside another one opens on the same shared snapshots: the directory the
-        // window holds and the materials every tab is drawn with (Y8, Y7).
+        // window holds and the materials every tab is drawn with (Y8, Y7). The read, the decode and
+        // the first evaluation run on the opening worker, so the opening state paints on the next
+        // frame and the window keeps drawing while the file is prepared (X156).
+        self.cancel_opening();
         let workspace = crate::document::Workspace {
             directory: self.tabs.active().session.catalogue_shared(),
             library: self.tabs.active().session.materials_shared(),
-            pictures: self.settings_store.materials(),
             parts: self.settings_store.parts(),
         };
-        let mut document = Document::open(self.render_state.as_ref(), &self.settings, &self.shell, path, workspace)?;
-        document.use_standards(&self.standards);
-        self.tabs.add(document);
+        self.opening = Some(crate::opening::Opening::start(path, workspace, Arc::clone(&self.scene_reader)));
         Ok(())
+    }
+
+    /// Takes what the opening worker left since the last frame and installs the tab when ready.
+    ///
+    /// A refusal does not vanish into the status bar: it becomes the sentence the opening surface
+    /// keeps until the person dismisses it, and whatever tab was in front stays exactly as it was
+    /// (X156).
+    fn poll_opening(&mut self) {
+        let Some(polled) = self.opening.as_mut().and_then(crate::opening::Opening::poll) else {
+            return;
+        };
+        self.opening = None;
+        match polled.result {
+            Ok(prepared) => {
+                let finished =
+                    Document::finish(prepared, self.render_state.as_ref(), &self.settings, self.shell.colors);
+                match finished {
+                    Ok(mut document) => {
+                        document.use_standards(&self.standards);
+                        self.tabs.add(document);
+                        self.settings.remember(&polled.path);
+                        self.persist_settings();
+                    }
+                    Err(error) => {
+                        self.opening = Some(crate::opening::Opening::Failed { path: polled.path, error });
+                    }
+                }
+            }
+            Err(error) => {
+                self.opening = Some(crate::opening::Opening::Failed { path: polled.path, error });
+            }
+        }
+    }
+
+    /// Stops the open in flight, if there is one, and clears the opening state.
+    fn cancel_opening(&mut self) {
+        if let Some(opening) = self.opening.as_mut() {
+            opening.cancel();
+        }
+        self.opening = None;
+    }
+
+    /// Draws the opening state and performs the one action it asked for.
+    fn opening_surface(&mut self, ctx: &egui::Context) {
+        let action = {
+            let Some(opening) = self.opening.as_ref() else {
+                return;
+            };
+            let path = opening.path();
+            let file_name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_owned)
+                .unwrap_or_else(|| path.display().to_string());
+            let status = match opening {
+                crate::opening::Opening::Loading(_) => ui::home::OpeningStatus::Loading {
+                    stage: opening.stage().unwrap_or(ui::home::OpeningStage::Reading { done: 0, total: None }),
+                },
+                crate::opening::Opening::Failed { error, .. } => ui::home::OpeningStatus::Failed { error },
+            };
+            ui::home::show_opening(ctx, &file_name, status)
+        };
+        match action {
+            Some(ui::home::OpeningAction::Cancel) => self.cancel_opening(),
+            Some(ui::home::OpeningAction::Dismiss) => self.opening = None,
+            None => {}
+        }
     }
 
     /// Opens an empty *Untitled* scene in a new tab.
@@ -1046,14 +1916,12 @@ impl App {
             .with_profile(self.standards.profile.clone());
         let settings = &self.settings;
         let shell = &self.shell;
-        let pictures = self.settings_store.materials();
         let document = Document::new(
             self.render_state.as_ref(),
             settings,
             shell,
             session,
             PreservedSections::new(),
-            pictures,
             self.settings_store.parts(),
         )?;
         self.tabs.add(document);
@@ -1162,7 +2030,6 @@ impl App {
     fn empty_tab(&mut self, id: TabId) {
         let directory = self.tabs.active().session.catalogue_shared();
         let library = self.tabs.active().session.materials_shared();
-        let pictures = self.settings_store.materials();
         let built = empty_session_with(directory).and_then(|session| {
             Document::new(
                 self.render_state.as_ref(),
@@ -1170,7 +2037,6 @@ impl App {
                 &self.shell,
                 plan_mode(session.with_materials(library).with_profile(self.standards.profile.clone())),
                 PreservedSections::new(),
-                pictures,
                 self.settings_store.parts(),
             )
         });
@@ -1302,7 +2168,7 @@ impl App {
     fn answer_channel(&mut self, call: &mcp::Call) -> mcp::Answer {
         match call {
             mcp::Call::List(request) => mcp::listing(&self.tabs.active().session, request.command.as_deref()),
-            mcp::Call::Ask(query) => mcp::asking(&self.tabs.active().session, *query),
+            mcp::Call::Ask(query) => mcp::asking(&self.tabs.active().session, query.clone()),
             // Undoing is the person's own Ctrl+Z, performed by the tab whose history holds the entry
             // a caller is taking back; the session's dirty marker follows it, so the tab row says the
             // document moved (ADR 0190, ADR 0230).
@@ -1320,6 +2186,11 @@ impl App {
                 // (ADR 0228).
                 let previewer = self.render_state.clone().map(preview::ScenePreview::new);
                 mcp::preview(&self.tabs.active().session, request, previewer.as_ref().map(|p| p as &dyn mcp::Previewer))
+            }
+            mcp::Call::Materials(request) => {
+                let workshop = materials::Workshop::new(self.settings_store.materials());
+                let previewer = self.render_state.clone().map(preview::ScenePreview::new);
+                mcp::material_request(request, &workshop, previewer.as_ref().map(|p| p as &dyn mcp::Previewer))
             }
             mcp::Call::Dispatch(request) => {
                 // A batch that arrives while a chat turn is open lands in the turn's own edit scope,
@@ -1619,7 +2490,7 @@ impl App {
     ///
     /// The panel owns no heading and no tools of its own: the header row names it and folds it, and
     /// the body is only the tree. Grouping survives in the row context menu. The body scrolls through
-    /// the same [`scroll_body`] the inspector uses, so both panels keep one inset and one route (X39).
+    /// the same [`crate::side_panels::scroll_body`] the inspector uses, so both panels keep one inset and one route (X39).
     fn scene_tree(&mut self, ctx: &egui::Context, rect: egui::Rect) {
         let Self { shell, tabs, settings, .. } = self;
         let head = PanelHead { title: text::Message::PanelScene, icon: icons::scene::ASSEMBLY };
@@ -1644,7 +2515,7 @@ impl App {
         // The inspector's rows (the name field and its button, the property rows) are wider than a
         // panel, so the body scrolls sideways instead of widening the panel (U73).
         match show_panel(ctx, slot, settings.appearance.panel_opacity, |ui| {
-            scroll_body(ui, |ui| tabs.active_mut().show_card(ui, rect));
+            tabs.active_mut().show_inspector(ui, rect);
         }) {
             PanelEvent::Fold => shell.panels.inspector.expanded = false,
             PanelEvent::Restore => shell.panels.inspector.expanded = true,
@@ -1705,7 +2576,7 @@ impl App {
     /// viewport is not handed over and the system arrow stays over its rail, its status row and its
     /// air (X138).
     fn draw_work_cursor(&mut self, ctx: &egui::Context) {
-        let scene = if self.render_open { None } else { self.tabs.active().scene_rect() };
+        let scene = if self.tabs.active().render_open { None } else { self.tabs.active().scene_rect() };
         let widget = self.shell.orientation_rect;
         // The carry puts the pointer away while a camera gesture moves the view under the piece it
         // holds, and asks the window to bring it back to the piece once the gesture ends (X69).
@@ -1800,6 +2671,14 @@ impl App {
                 document.set_weld(weld);
             }
         }
+        // The selection ink and outline width are drawn over every tab's picked shapes, so a change
+        // reaches each of them at once and re-uploads the frame whose edges carry the old ink (U196).
+        if self.settings.selection != before.selection {
+            let selection = self.settings.selection.clone();
+            for (_, document) in self.tabs.iter_mut() {
+                document.set_selection(selection.clone());
+            }
+        }
     }
 
     /// Writes the snap choice a tab switched into the workspace settings, and into every other tab.
@@ -1865,45 +2744,276 @@ impl App {
     /// image under it (ADR 0210, ADR 0211).
     fn render_page(&mut self, ui: &mut egui::Ui) {
         let lang = ui::language(ui.ctx());
-        let scene = self.tabs.active().file_name(lang);
-        let stage = self.render_place.stage();
-        let picture = self.render_place.picture();
-        // The numbers, the kept image and the last save are borrowed from one place at once, so the
-        // page draws them without the shell cloning a path every frame (Y12).
-        let (settings, has_image, saved) = self.render_place.page_parts();
+        let (scene, camera_free, cameras, camera_selected, camera_size, camera_base, lights, regions, environment) = {
+            let document = self.tabs.active();
+            let project = document.session.project();
+            let mut cameras: Vec<ui::render_page::CameraOption> = project
+                .camera_ids()
+                .into_iter()
+                .filter_map(|id| {
+                    project.camera(id).map(|camera| ui::render_page::CameraOption {
+                        choice: ui::render_page::CameraChoice::Camera(id),
+                        name: camera.name().to_owned(),
+                    })
+                })
+                .collect();
+            cameras.push(ui::render_page::CameraOption {
+                choice: ui::render_page::CameraChoice::View,
+                name: text::Message::RenderViewCameraName.text(lang).to_owned(),
+            });
+            let camera_selected = document
+                .render_place
+                .effective_camera_choice(project.active_camera(), |id| project.camera(id).is_some());
+            let camera_size = match camera_selected {
+                ui::render_page::CameraChoice::Camera(id) => project.camera(id).map(model::CameraNode::size),
+                ui::render_page::CameraChoice::View => None,
+            };
+            let camera_base = render_camera_base(project, document.camera(), camera_selected);
+            let flags = document.editor.flags();
+            let lights: Vec<ui::render_page::LightOption> = project
+                .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Light))
+                .into_iter()
+                .filter_map(|id| {
+                    let light = project.light(id)?;
+                    let on = !flags.hides(project, id);
+                    let mut blocked = false;
+                    let mut parent = project.parent_of(id);
+                    while let Some(ancestor) = parent {
+                        if flags.is_hidden(ancestor) {
+                            blocked = true;
+                            break;
+                        }
+                        parent = project.parent_of(ancestor);
+                    }
+                    let mix = document.render_place.mix_option(id);
+                    Some(ui::render_page::LightOption {
+                        id,
+                        name: light.name().to_owned(),
+                        kind: light.kind(),
+                        on,
+                        blocked,
+                        mix,
+                    })
+                })
+                .collect();
+            // The nodes the region picker can frame: every named panel, object and container with
+            // a world box, in tree order (Y28).
+            let regions: Vec<ui::render_page::RegionOption> = project
+                .query(&model::NodeQuery::any())
+                .into_iter()
+                .filter(|id| *id != project.root().id())
+                .filter_map(|id| {
+                    project.bounds_world(id)?;
+                    let node = project.node(id)?;
+                    match node {
+                        model::Node::Container(_)
+                        | model::Node::Panel(_)
+                        | model::Node::Object(_)
+                        | model::Node::Instance(_) => {
+                            Some(ui::render_page::RegionOption { id, name: node.name().to_owned() })
+                        }
+                        _ => None,
+                    }
+                })
+                .collect();
+            (
+                document.file_name(lang),
+                document.render_place.is_free_camera(),
+                cameras,
+                camera_selected,
+                camera_size,
+                camera_base,
+                lights,
+                regions,
+                project.environment().clone(),
+            )
+        };
+        let document = self.tabs.active_mut();
+        let stage = document.render_place.stage();
+        let picture = document.render_place.picture();
+        let mode = document.render_place.mode();
+        let draft = document.render_place.is_draft_shown();
+        // The numbers, the kept image, the last save and the picture view are borrowed from one
+        // place at once, so the page draws them without the shell cloning a path every frame (Y12).
+        let (settings, has_image, saved, view) = document.render_place.page_parts();
         let action = ui::render_page::show(
             ui,
             ui::render_page::Page {
                 scene: &scene,
+                cameras: &cameras,
+                lights: &lights,
+                regions: &regions,
+                camera_selected,
+                camera_size,
+                camera_free,
+                environment: &environment,
                 settings,
                 bounds: render_place::RenderPlace::bounds(),
                 stage: &stage,
                 picture,
                 has_image,
                 saved,
+                mode,
+                view,
+                draft,
             },
         );
         match action {
             Some(ui::render_page::Action::Render) => self.start_render(ui.ctx()),
-            Some(ui::render_page::Action::Cancel) => self.render_place.cancel(),
+            Some(ui::render_page::Action::Cancel) => self.tabs.active_mut().render_place.cancel(),
             Some(ui::render_page::Action::Save) => self.ask_for_image(ui.ctx()),
             Some(ui::render_page::Action::Materials) => self.material_window.open(),
-            Some(ui::render_page::Action::Close) => self.render_open = false,
+            Some(ui::render_page::Action::Camera(movement)) => {
+                let place = &mut self.tabs.active_mut().render_place;
+                match movement {
+                    ui::render_page::CameraMove::Orbit { dx, dy } => place.orbit(camera_base, dx, dy),
+                    ui::render_page::CameraMove::Pan { dx, dy, height } => {
+                        place.pan(camera_base, dx, dy, height);
+                    }
+                    ui::render_page::CameraMove::Zoom { points } => {
+                        place.zoom(camera_base, points);
+                        place.settle_zoom();
+                    }
+                    ui::render_page::CameraMove::Settled => place.settle_camera(),
+                }
+            }
+            Some(ui::render_page::Action::ChooseCamera(choice)) => {
+                self.tabs.active_mut().render_place.set_camera_choice(choice);
+            }
+            Some(ui::render_page::Action::SetEnvironment(environment)) => {
+                let document = self.tabs.active_mut();
+                let params = serde_json::json!({ "environment": environment });
+                if let Err(error) = document.session.dispatch(engine::SCENE_ENVIRONMENT_SET_ID, &params) {
+                    self.failed(error.to_string());
+                }
+            }
+            Some(ui::render_page::Action::SetLight { id, on }) => {
+                self.tabs.active_mut().set_light_visible(id, on);
+            }
+            Some(ui::render_page::Action::SetMixLight { id, on }) => {
+                let state = self.render_state.clone();
+                self.tabs.active_mut().render_place.edit_mix(state.as_ref(), render_place::MixEdit::Switch { id, on });
+            }
+            Some(ui::render_page::Action::SetMixStrength { id, percent }) => {
+                let state = self.render_state.clone();
+                self.tabs
+                    .active_mut()
+                    .render_place
+                    .edit_mix(state.as_ref(), render_place::MixEdit::Strength { id, percent });
+            }
+            Some(ui::render_page::Action::SetMixColour { id, colour }) => {
+                let state = self.render_state.clone();
+                self.tabs
+                    .active_mut()
+                    .render_place
+                    .edit_mix(state.as_ref(), render_place::MixEdit::Colour { id, colour });
+            }
+            Some(ui::render_page::Action::UseCameraSize(size)) => {
+                self.tabs.active_mut().render_place.use_camera_size(size);
+            }
+            Some(ui::render_page::Action::SetMode(mode)) => self.tabs.active_mut().render_place.set_mode(mode),
+            Some(ui::render_page::Action::ResetCamera) => self.tabs.active_mut().render_place.reset_camera(),
+            Some(ui::render_page::Action::Close) => self.tabs.active_mut().render_open = false,
             None => {}
         }
     }
 
     /// Starts the run the page asked for, or reports on the place why it could not.
     fn start_render(&mut self, ctx: &egui::Context) {
-        let document = self.tabs.active();
-        let frame = document.drawn_frame().clone();
-        // The image is the document's camera when it has one — with that camera's lens — and the view's
-        // own camera otherwise, which is exactly what the viewport draws through (Y11).
-        let camera = crate::scene_build::scene_camera(document.session.project(), document.camera());
-        let revision = document.session.project().revision().get();
+        let (frame, camera, revision, light_ids, light_bases, plan) = {
+            let document = self.tabs.active();
+            let project = document.session.project();
+            let choice = document
+                .render_place
+                .effective_camera_choice(project.active_camera(), |id| project.camera(id).is_some());
+            let camera = document.render_place.camera_for(render_camera_base(project, document.camera(), choice));
+            let flags = document.editor.flags();
+            let light_ids = crate::scene_build::authored_lighting_slots(project, flags, None)
+                .map(|(_, slots)| slots.to_final())
+                .unwrap_or_default();
+            let light_bases: Vec<(u64, [f32; 3])> = project
+                .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Light))
+                .into_iter()
+                .filter_map(|id| project.light(id).map(|light| (id.get(), light.color())))
+                .collect();
+            let plan = document.render_place.plan(camera, Some(project));
+            (document.drawn_frame().clone(), camera, project.revision().get(), light_ids, light_bases, plan)
+        };
+        let document = self.tabs.active_mut();
+        document.render_place.set_light_ids(light_ids);
+        document.render_place.set_light_bases(light_bases);
+        document.render_place.set_plan(plan);
         let state = self.render_state.clone();
-        if let Err(reason) = self.render_place.start(ctx, state.as_ref(), frame, camera, revision) {
-            self.render_place.failed(reason);
+        match crate::environment_load::load_environment_map(document.path(), document.session.project().environment()) {
+            Ok(map) => document.render_place.set_environment_map(map),
+            Err(reason) => {
+                document.render_place.failed(reason);
+                return;
+            }
+        }
+        if let Err(reason) = document.render_place.start(ctx, state.as_ref(), frame, camera, revision) {
+            document.render_place.failed(reason);
+        }
+    }
+
+    /// Opens the render place and asks for a full render of the scene in front (F12 and the Render
+    /// menu). The start happens after this frame's page has fitted an auto-sized draft to the room.
+    fn render_scene_now(&mut self, _ctx: &egui::Context) {
+        self.tabs.active_mut().render_open = true;
+        if !self.tabs.active().render_place.is_running() {
+            self.pending_render = true;
+        }
+    }
+
+    /// Starts the short camera draft preview the place asked for, if one is due (U167).
+    fn start_draft(&mut self, ctx: &egui::Context) {
+        let (frame, camera, revision) = {
+            let document = self.tabs.active();
+            let project = document.session.project();
+            let choice = document
+                .render_place
+                .effective_camera_choice(project.active_camera(), |id| project.camera(id).is_some());
+            let camera = document.render_place.camera_for(render_camera_base(project, document.camera(), choice));
+            (document.drawn_frame().clone(), camera, project.revision().get())
+        };
+        let document = self.tabs.active_mut();
+        let state = self.render_state.clone();
+        match crate::environment_load::load_environment_map(document.path(), document.session.project().environment()) {
+            Ok(map) => document.render_place.set_environment_map(map),
+            Err(reason) => {
+                log::warn!(target: "z3l::shell", "the camera draft has no environment map: {reason}");
+                return;
+            }
+        }
+        if let Err(error) = document.render_place.start_draft(ctx, state.as_ref(), frame, camera, revision) {
+            log::warn!(target: "z3l::shell", "the camera draft did not start: {error}");
+        }
+    }
+
+    /// Saves what the active tab's viewport draws to `path` as one PNG (U180).
+    ///
+    /// The picture is the preview port's own drawing: the scene evaluated as the viewport evaluates
+    /// it, framed by the active authored camera when the document has one and fitted to the scene
+    /// otherwise, at the frame that camera carries (or 1920×1080). It reads the session and writes
+    /// no field of it, so the document's revision, selection, history and dirty flag stay where they
+    /// were; a window with no device refuses with a sentence instead of a file.
+    pub(crate) fn save_viewport_picture(&mut self, path: &Path) {
+        let Some(state) = self.render_state.clone() else {
+            self.failed("this window has no device to draw a viewport picture with: it has no GPU adapter".to_owned());
+            return;
+        };
+        let result = {
+            let document = self.tabs.active();
+            let size = preview::picture_size(document.session.project());
+            preview::write_picture(&state, &document.session, size, path)
+                .map(|()| format!("{} x {}", size.width(), size.height()))
+        };
+        match result {
+            Ok(size) => {
+                self.tabs.active_mut().last_error = None;
+                log::info!(target: "z3l::shell", "saved the viewport picture to {} ({size})", path.display());
+            }
+            Err(error) => self.failed(error),
         }
     }
 
@@ -1918,7 +3028,7 @@ impl App {
         };
         let order = file_picker::Order { mode: PickMode::Image, folder, name: Some(name), lang };
         if let Err(error) = self.picker.start(ctx, order) {
-            self.render_place.failed(error);
+            self.tabs.active_mut().render_place.failed(error);
         }
     }
 
@@ -1934,7 +3044,7 @@ impl App {
     /// over the place, so the chrome it covers is empty.
     fn design_area(&mut self, ui: &mut egui::Ui) -> Chrome {
         let design = ui.available_rect_before_wrap();
-        if self.render_open {
+        if self.tabs.active().render_open {
             self.render_page(ui);
             self.status_bar(ui);
             return Chrome::empty();
@@ -1971,6 +3081,8 @@ impl App {
             menu: self.tabs.active().menu_rect(),
             tool: self.tabs.active().tool_card_rect(),
             operation: self.tabs.active().operation_card_rect(),
+            picker: self.tabs.active().material_picker_rect(),
+            product: self.product_card.rect(),
         };
         self.workspace(ui, &chrome);
         if let Some(rect) = rects.left {
@@ -2001,6 +3113,12 @@ impl App {
         // The system cursor is the base the whole frame starts from: every surface may ask for an
         // icon of its own, and the shell replaces a `Default` with its square at the end (X40).
         ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
+        // A scene open answers at the frame boundary, before anything this frame derives: the tab
+        // lands ready to draw, or its refusal takes the opening surface's sentence (X156).
+        self.poll_opening();
+        if self.opening.as_ref().is_some_and(crate::opening::Opening::is_loading) {
+            ui.ctx().request_repaint();
+        }
         // An agent's call is answered here, between frames, before anything this frame derives: a
         // command lands in the active document and the scene is built from what it left (ADR 0187).
         self.serve_channel(ui.ctx());
@@ -2033,7 +3151,27 @@ impl App {
         // frame so its counter keeps moving even while the person is back in the document
         // (ADR 0211).
         let state = self.render_state.clone();
-        if self.render_place.poll(ui.ctx(), state.as_ref()) || self.render_place.is_running() {
+        let mut animating = false;
+        for (_, document) in self.tabs.iter_mut() {
+            animating |= document.render_place.poll(ui.ctx(), state.as_ref()) || document.render_place.is_running();
+        }
+        // A camera gesture in the place asks for its own redraw: a drag at once when it lets go, the
+        // wheel after its notches pause. A run of the old camera is cancelled first and the new one
+        // starts on the frame the old worker has answered (U163).
+        if self.tabs.active_mut().render_place.take_due_re_render(std::time::Instant::now()) {
+            self.start_render(ui.ctx());
+        }
+        if self.tabs.active().render_open
+            && self.tabs.active_mut().render_place.take_due_draft(std::time::Instant::now())
+        {
+            self.start_draft(ui.ctx());
+        }
+        if self.tabs.active().render_place.has_pending_re_render()
+            || self.tabs.active().render_place.has_pending_draft()
+        {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+        }
+        if animating {
             ui.ctx().request_repaint();
         }
         // The language is workspace settings, published once per frame so every surface draws the
@@ -2063,6 +3201,7 @@ impl App {
         // Treating it as a modal is what made Delete do nothing with the chat open (X123).
         let modals = self.settings_open
             || self.home_open
+            || self.opening.is_some()
             || self.palette.is_open()
             || self.product_card.is_open()
             || self.pending_question.is_some()
@@ -2071,7 +3210,10 @@ impl App {
             || self.material_window.is_open()
             // The inspector's parameter card is the same kind of window: a treatment list and a
             // number field that must not also save, undo or leave a tool (U146).
-            || self.tabs.active().operation_card_is_open();
+            || self.tabs.active().operation_card_is_open()
+            // The catalogue material browser is a window of its own too: its search field owns the
+            // keys and Escape closes it without writing (U141).
+            || self.tabs.active().material_picker_is_open();
         let chat_open = self.assistant_open;
         {
             let Self { tabs, shell, .. } = self;
@@ -2095,6 +3237,9 @@ impl App {
             if shortcuts.assistant {
                 self.toggle_assistant();
             }
+            if shortcuts.render_image {
+                self.render_scene_now(ui.ctx());
+            }
             let requested = self.tabs.active_mut().handle_shortcuts(shortcuts, ui::language(ui.ctx()));
             if let Some(action) = requested {
                 self.handle_file_action(action, ui.ctx());
@@ -2111,6 +3256,10 @@ impl App {
             }
             if shortcuts.grid_snap {
                 self.tabs.active_mut().toggle_draw_grid();
+            }
+            if shortcuts.find_in_tree && self.tabs.active_mut().find_in_tree() {
+                self.shell.panels.reveal_scene();
+                ui.ctx().request_repaint();
             }
             if shortcuts.shadows {
                 self.tabs.active_mut().toggle_shadows();
@@ -2149,7 +3298,7 @@ impl App {
                         id,
                         title: document.file_name(ui::language(ui.ctx())),
                         dirty: document.is_dirty(),
-                        active: id == active && !self.render_open,
+                        active: id == active,
                     })
                     .collect(),
                 can_undo: self.tabs.active().can_undo(),
@@ -2157,22 +3306,37 @@ impl App {
                 ribbon_open: self.tabs.active().ribbon_open(),
                 panels_hidden: !self.shell.panels.any_visible(),
                 panels_collapsed: self.shell.panels.all_collapsed(),
-                render_open: self.render_open,
                 assistant_open: self.assistant_open,
             }
         };
         let mut header_action = None;
         let mut file_action = None;
+        let mut render_action = None;
         {
             let Self { tabs, .. } = self;
+            let lang = ui::language(ui.ctx());
             egui::Panel::top("header").show(ui, |ui| {
                 header_action = header::show(ui, &header_state, |ui| {
                     file_action = tabs.active_mut().show_file_menu(ui);
+                    if let Some(action) = crate::render_menu::show(ui, lang) {
+                        render_action = Some(action);
+                    }
                 });
             });
         }
         if let Some(action) = file_action {
             self.handle_file_action(action, ui.ctx());
+        }
+        if let Some(action) = render_action {
+            match action {
+                crate::render_menu::RenderMenuAction::Place => {
+                    if !self.tabs.active().render_open {
+                        self.handle_header_action(crate::header::HeaderAction::Render, ui.ctx());
+                    }
+                }
+                crate::render_menu::RenderMenuAction::Image => self.render_scene_now(ui.ctx()),
+                crate::render_menu::RenderMenuAction::Materials => self.material_window.open(),
+            }
         }
         if let Some(action) = header_action {
             self.handle_header_action(action, ui.ctx());
@@ -2180,11 +3344,15 @@ impl App {
         self.answer_question(ui.ctx());
 
         let chrome = self.design_area(ui);
+        if std::mem::take(&mut self.pending_render) {
+            self.start_render(ui.ctx());
+        }
         // The parameter card an inspector button opened floats over the scene, so it is drawn once
         // the workspace has taken this frame's pointer, like the tool card. The render place
         // replaces the workspace, so the card and its inspector are not on screen there.
-        if !self.render_open {
+        if !self.tabs.active().render_open {
             self.tabs.active_mut().show_operation_card(ui.ctx());
+            self.tabs.active_mut().show_material_picker(ui.ctx());
         }
         self.command_palette(ui);
         // The cluster's *Configure…* link is drawn inside the viewport, which only has the shell;
@@ -2200,13 +3368,18 @@ impl App {
         if self.material_window.is_open()
             && ui.ctx().input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
-            self.material_window.close();
+            if self.material_window.has_filter() {
+                self.material_window.clear_filter();
+            } else {
+                self.material_window.close();
+            }
         }
         self.material_window_frame(ui.ctx());
         self.assistant(ui.ctx());
         self.take_snaps();
         self.product_frame_card(ui.ctx());
         self.home_surface(ui.ctx());
+        self.opening_surface(ui.ctx());
         self.draw_work_cursor(ui.ctx());
         // The close command needs the context, which only the frame has: everything else a quit
         // touches — the questions, the settings write — has already happened by now.
@@ -2215,6 +3388,19 @@ impl App {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
         chrome
+    }
+}
+
+/// The scene camera a render choice names: the authored camera by its document id, or the viewport's
+/// own view. A camera the document no longer holds falls back to the view rather than failing a run.
+fn render_camera_base(
+    project: &model::Project,
+    view: scene::Camera,
+    choice: ui::render_page::CameraChoice,
+) -> scene::Camera {
+    match choice {
+        ui::render_page::CameraChoice::Camera(id) => crate::scene_build::camera_by_id(project, id).unwrap_or(view),
+        ui::render_page::CameraChoice::View => view,
     }
 }
 

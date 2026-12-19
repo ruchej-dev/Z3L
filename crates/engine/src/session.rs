@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use catalog::Catalogue;
 use geom::Contact;
-use materials::Library;
+use materials::Catalog;
 use model::{
     BandingSpec, ClassCode, DerivedHoles, EdgeBanding, EdgeBevel, Geometry, Id, ItemId, PanelGeometry,
     PanelNominalSize, PanelOutline, PanelTrims, Placement, Project, ProjectError, WorkshopProfile,
@@ -90,6 +90,8 @@ pub struct FillRowCreate {
     pub trims: PanelTrims,
     /// The furniture class the parts play.
     pub class: Option<ClassCode>,
+    /// The standard type every board of the row is born as (U139).
+    pub kind: model::PanelType,
     /// The first board's placement in the parent frame.
     pub placement: Placement,
     /// The parent axis the row repeats along: the panel's own thickness axis.
@@ -158,7 +160,7 @@ pub struct Session {
     ///
     /// A frame is built from it and no document field holds it: a shop edits its materials once and
     /// every part that names one follows (ADR 0243, Y8).
-    materials: Arc<Library>,
+    materials: Arc<Catalog>,
     /// How often the shell installed a newer material library. The library is not the document, so a
     /// reload moves no document revision; the frame follows this counter instead.
     materials_version: u64,
@@ -254,7 +256,7 @@ impl Session {
             dirty: false,
             catalogue: catalogue.into(),
             directory_version: 0,
-            materials: Arc::new(Library::default()),
+            materials: Arc::new(Catalog::default()),
             materials_version: 0,
             edit: None,
             next_scope: 0,
@@ -484,12 +486,12 @@ impl Session {
     }
 
     /// The render's read-only material library.
-    pub fn materials(&self) -> &Library {
+    pub fn materials(&self) -> &Catalog {
         &self.materials
     }
 
     /// The library as the one value every tab shares, for a tab that is about to open.
-    pub fn materials_shared(&self) -> Arc<Library> {
+    pub fn materials_shared(&self) -> Arc<Catalog> {
         Arc::clone(&self.materials)
     }
 
@@ -504,15 +506,15 @@ impl Session {
     /// pushes no undo entry and leaves the saved-content marker alone. What was derived from it is
     /// the frame, which the shell re-derives from this counter — a picture a shop replaced is read
     /// again, and no panel, its thickness or its geometry depends on a material here.
-    pub fn set_materials(&mut self, materials: Arc<Library>) {
+    pub fn set_materials(&mut self, materials: Arc<Catalog>) {
         self.materials = materials;
         self.materials_version = self.materials_version.wrapping_add(1);
     }
 
     /// The same session sharing the render library of `other`, which is how a new tab takes the
     /// workshop's materials from the tab in front of the user.
-    pub fn with_materials(mut self, materials: impl Into<Arc<Library>>) -> Self {
-        self.materials = materials.into();
+    pub fn with_materials(mut self, materials: impl Into<Catalog>) -> Self {
+        self.materials = Arc::new(materials.into());
         self
     }
 
@@ -576,6 +578,29 @@ impl Session {
         self.catalogue.tool(cutter)?.radius()
     }
 
+    /// Resolves a base-and-finish appearance against the session's render library (O18).
+    ///
+    /// The base supplies the base group and the finish the coat group; a missing base or finish is a
+    /// refusal naming the record, and a record that is the wrong half is refused by its name.
+    pub fn resolve_material(
+        &self,
+        appearance: model::Appearance,
+    ) -> Result<materials::Composition<'_>, materials::ComposeError> {
+        resolve::appearance(&self.materials, appearance)
+    }
+
+    /// Resolves one catalogue record's own appearance against the session's render library.
+    ///
+    /// `None` is a record that names no appearance, or no such record; a record naming one answers
+    /// the same composition a part naming the same base and finish answers (O18).
+    pub fn resolve_record_material(
+        &self,
+        record: ItemId,
+    ) -> Option<Result<materials::Composition<'_>, materials::ComposeError>> {
+        let appearance = self.catalogue.item(record)?.appearance()?;
+        Some(self.resolve_material(appearance))
+    }
+
     /// Resolves the derived issues of one panel against the session catalogue.
     pub fn panel_diagnostics(&self, panel_id: Id) -> Vec<PanelDiagnostic> {
         diagnose_panel(&self.project, &self.catalogue, panel_id)
@@ -592,7 +617,7 @@ impl Session {
 
     /// Answers one question about the scene, reading it and writing nothing.
     ///
-    /// The five questions are the read model of [`Query`] and every answer reuses the derivation
+    /// The questions are the read model of [`Query`] and every answer reuses the derivation
     /// that already owns it, so a headless caller, the assistant and the window cannot disagree
     /// about what the document holds. A question never enters the history and never moves the
     /// revision: [`Session::can_undo`] and `project().revision()` are the same after it as before.
@@ -895,6 +920,7 @@ impl Session {
             bevels,
             trims,
             class,
+            kind,
             placement,
             axis,
             pitch,
@@ -919,6 +945,7 @@ impl Session {
                 name: board,
                 nominal_size,
                 material,
+                kind,
                 placement,
                 class,
                 outline: outline.clone(),
@@ -1099,10 +1126,11 @@ mod tests {
 
     use crate::batch::{BatchEffect, BatchOptions, BatchStep};
     use model::{
-        ClassCode, Constructive, Contour, ContourSegmentId, CornerFeatureKind, Cutout, CutoutDepth, CutoutShape,
-        DecorMapping, EdgeId, Envelope, FaceSide, FrameAnchor, Geometry, Id, Level, MachiningAnchor, MachiningParams,
-        MaterialRef, PanelContourError, PanelNominalSize, PanelOutline, PivotLocal, Placement, ProjectError,
-        PropertyValue, RectCorner, RectEdge, Revision, SYSTEM_CLASS, SegmentSource, Turns, VertexId,
+        Appearance, ClassCode, Constructive, Contour, ContourSegmentId, CornerFeatureKind, Cutout, CutoutDepth,
+        CutoutShape, DecorMapping, EdgeId, Envelope, FaceSide, FrameAnchor, Geometry, GeometryKind, Id, Level,
+        MachiningAnchor, MachiningParams, MaterialRef, Mesh, PanelBend, PanelContourError, PanelNominalSize,
+        PanelOutline, Path, PivotLocal, Placement, ProjectError, PropertyValue, RectCorner, RectEdge, Revision,
+        SYSTEM_CLASS, SegmentSource, StructuralKind, Turns, VertexId,
     };
     use testkit::{
         sample_band_thickness, sample_band_width, sample_blind_depth, sample_catalog, sample_cutout_rect,
@@ -1111,20 +1139,23 @@ mod tests {
         sample_panel_nominal_size, sample_panel_thickness, sample_product_project, sample_project,
         sample_resized_panel_nominal_size, sample_thin_panel_thickness, sample_wide_band_thickness,
     };
-    use units::Length;
+    use units::{Degrees, Length};
 
     use crate::class_rules::{ClassRefusal, Dimension};
     use crate::node_cmds::{
-        AssemblyCreate, NodeComponentConvertToGroup, NodeDecorSet, NodeDelete, NodeDeleteMany, NodeDuplicate,
-        NodeGroup, NodeMaterialSet, NodeOriginRebase, NodePivotCenter, NodePivotSet, NodePlacement, NodePlacementSet,
-        NodePlacementSetMany, NodePlacementWorldZero, NodeProperty, NodePropertyClear, NodePropertySet,
-        NodePropertySetMany, NodeRename, NodeUngroup,
+        AssemblyCreate, NODE_CUTAWAY_SET_ID, NODE_DELETE_MANY_ID, NODE_MATERIAL_SET_MANY_ID, NODE_NAME_AUTO_ID,
+        NodeComponentConvertToGroup, NodeCutawaySet, NodeDecorDirectionSet, NodeDecorSet, NodeDelete, NodeDeleteMany,
+        NodeDuplicate, NodeGroup, NodeMaterialSet, NodeMaterialSetMany, NodeNameAuto, NodeOriginRebase,
+        NodePivotCenter, NodePivotSet, NodePlacement, NodePlacementSet, NodePlacementSetMany, NodePlacementWorldZero,
+        NodeProperty, NodePropertyClear, NodePropertySet, NodePropertySetMany, NodeRename, NodeSelector, NodeUngroup,
+        SelectorBox,
     };
     use crate::panel_cmds::{
-        PanelBowClear, PanelBowSet, PanelContourCreate, PanelCornerBandingClear, PanelCornerBandingSet,
-        PanelCornerClear, PanelCornerSet, PanelCreate, PanelEdgeBandingClear, PanelEdgeBandingSet, PanelMachiningAdd,
-        PanelMachiningUpdate, PanelMaterialSet, PanelOutlineSet, PanelOutlineToContour, PanelRename, PanelResize,
-        PanelRingBandingClear, PanelRingBandingSet,
+        EdgeRule, PanelBendClear, PanelBendSet, PanelBowClear, PanelBowSet, PanelContourCreate,
+        PanelCornerBandingClear, PanelCornerBandingSet, PanelCornerClear, PanelCornerSet, PanelCreate,
+        PanelEdgeBandingClear, PanelEdgeBandingSet, PanelEdgeBandingSetMany, PanelMachiningAdd, PanelMachiningUpdate,
+        PanelMaterialSet, PanelOutlineSet, PanelOutlineToContour, PanelRename, PanelResize, PanelRingBandingClear,
+        PanelRingBandingSet,
     };
 
     fn sample_session() -> Session {
@@ -1169,6 +1200,7 @@ mod tests {
             name: name.to_owned(),
             nominal_size: sample_panel_nominal_size(),
             material: sample_material_id(),
+            kind: model::PanelType::Shelf,
             placement: Placement::IDENTITY,
             class: None,
             outline: None,
@@ -1395,6 +1427,7 @@ mod tests {
             name: "Shelf".to_owned(),
             nominal_size: size,
             material: sample_material_id(),
+            kind: model::PanelType::Shelf,
             placement: Placement::IDENTITY
                 .with_translation(millimetres_length(100), Length::ZERO, millimetres_length(350))
                 .expect("a placement"),
@@ -1451,6 +1484,7 @@ mod tests {
             name: "Shelf".to_owned(),
             nominal_size: PanelNominalSize::new(mm(400), mm(560)).expect("a size"),
             material: sample_material_id(),
+            kind: model::PanelType::Shelf,
             placement: Placement::IDENTITY,
             class: None,
             outline: Some(PanelOutline::Contour { contour: ring }),
@@ -1491,6 +1525,7 @@ mod tests {
             name: "Shelf".to_owned(),
             nominal_size: size,
             material: sample_material_id(),
+            kind: model::PanelType::Shelf,
             placement: Placement::IDENTITY,
             class: None,
             outline: Some(PanelOutline::Rect { corner_features: vec![feature], edge_bows: Vec::new() }),
@@ -1537,6 +1572,7 @@ mod tests {
             name: "Shelf".to_owned(),
             nominal_size: size,
             material: sample_material_id(),
+            kind: model::PanelType::Shelf,
             placement: Placement::IDENTITY,
             class: None,
             outline: Some(PanelOutline::Rect { corner_features: features, edge_bows: Vec::new() }),
@@ -1946,7 +1982,8 @@ mod tests {
             materials::Base::matte([0.62, 0.42, 0.22]).expect("a board"),
         )
         .expect("a record");
-        session.set_materials(Arc::new(materials::Library::new([board]).expect("one record")));
+        session
+            .set_materials(Arc::new(materials::Catalog::from(materials::Library::new([board]).expect("one record"))));
 
         assert_eq!(session.materials().len(), 1, "the frame is built from the new snapshot");
         assert_eq!(session.materials_version(), 1, "the shell is told the frame it holds is stale");
@@ -2099,6 +2136,7 @@ mod tests {
             bevels: Vec::new(),
             trims: model::PanelTrims::ZERO,
             class: None,
+            kind: model::PanelType::Shelf,
             placement: Placement::IDENTITY,
             axis: 2,
             pitch: 120.0,
@@ -2147,6 +2185,7 @@ mod tests {
             bevels: Vec::new(),
             trims: model::PanelTrims::ZERO,
             class: None,
+            kind: model::PanelType::Shelf,
             placement: Placement::IDENTITY,
             axis: 3,
             pitch: 120.0,
@@ -2981,6 +3020,7 @@ mod tests {
             name: "Narrow".to_owned(),
             nominal_size: PanelNominalSize::new(mm(700), mm(220)).expect("a size"),
             material: sample_material_id(),
+            kind: model::PanelType::Shelf,
             placement: Placement::IDENTITY,
             class: None,
             outline: Some(PanelOutline::Contour { contour: ring }),
@@ -3747,7 +3787,7 @@ mod tests {
         let front = Id::new(4).expect("panel id");
         let revision = session.project().revision();
 
-        let delete = NodeDeleteMany { nodes: vec![shelf, drawer, front] };
+        let delete = NodeDeleteMany { nodes: vec![shelf, drawer, front], selector: None };
         let outcome = session.dispatch("node.delete.many", &json_params(&delete)).expect("delete the selection");
         assert_eq!(outcome, CommandOutcome::changed());
         let project = session.project();
@@ -3768,7 +3808,7 @@ mod tests {
     fn deleting_one_node_is_the_same_command() {
         let mut session = sample_session();
         let shelf = Id::new(2).expect("panel id");
-        let request = NodeDeleteMany { nodes: vec![shelf] };
+        let request = NodeDeleteMany { nodes: vec![shelf], selector: None };
         session.dispatch("node.delete.many", &json_params(&request)).expect("delete one node");
         assert!(session.project().panel(shelf).is_none());
         session.undo().expect("undo it");
@@ -3783,14 +3823,16 @@ mod tests {
         let missing = Id::new(999).expect("id");
         let delete = CommandRegistry::new().get("node.delete.many").expect("registered");
 
-        assert!(delete.enabled(&session, &json_params(&NodeDeleteMany { nodes: vec![shelf] })));
-        assert!(delete.enabled(&session, &json_params(&NodeDeleteMany { nodes: vec![root, shelf] })));
-        assert!(!delete.enabled(&session, &json_params(&NodeDeleteMany { nodes: Vec::new() })));
-        assert!(!delete.enabled(&session, &json_params(&NodeDeleteMany { nodes: vec![root] })));
-        assert!(!delete.enabled(&session, &json_params(&NodeDeleteMany { nodes: vec![missing] })));
+        assert!(delete.enabled(&session, &json_params(&NodeDeleteMany { nodes: vec![shelf], selector: None })));
+        assert!(delete.enabled(&session, &json_params(&NodeDeleteMany { nodes: vec![root, shelf], selector: None })));
+        assert!(!delete.enabled(&session, &json_params(&NodeDeleteMany { nodes: Vec::new(), selector: None })));
+        assert!(!delete.enabled(&session, &json_params(&NodeDeleteMany { nodes: vec![root], selector: None })));
+        assert!(!delete.enabled(&session, &json_params(&NodeDeleteMany { nodes: vec![missing], selector: None })));
         assert!(!delete.enabled(&session, &Value::Null));
         assert!(
-            session.dispatch("node.delete.many", &json_params(&NodeDeleteMany { nodes: vec![missing] })).is_err(),
+            session
+                .dispatch("node.delete.many", &json_params(&NodeDeleteMany { nodes: vec![missing], selector: None }))
+                .is_err(),
             "a list that names nothing the tree holds is refused, not silently accepted"
         );
     }
@@ -4385,6 +4427,80 @@ mod tests {
     }
 
     #[test]
+    fn a_panels_texture_direction_is_one_command_and_one_undo_entry() {
+        // U183: the texture direction is panel data written in one revision and one undo entry; an
+        // object, the root and an out-of-range angle are refused by name, and clearing returns to
+        // the record's default.
+        let mut session = Session::with_directory(sample_project(), sample_catalog());
+        let panel = Id::new(2).expect("the shelf");
+        let drawer = Id::new(3).expect("the drawer");
+        let root = session.project().root().id();
+        let revision = session.project().revision();
+        session
+            .dispatch(
+                "node.decor_direction.set",
+                &json_params(&NodeDecorDirectionSet {
+                    node: panel,
+                    direction: Some(model::DecorDirection::AlongLength),
+                }),
+            )
+            .expect("along the length");
+        assert_eq!(
+            session.project().panel(panel).and_then(model::Panel::decor_direction),
+            Some(model::DecorDirection::AlongLength)
+        );
+        assert_eq!(session.project().revision().get(), revision.get() + 1, "one revision");
+        session.undo().expect("one undo");
+        assert_eq!(
+            session.project().panel(panel).and_then(model::Panel::decor_direction),
+            None,
+            "one undo clears the direction"
+        );
+
+        let angled = model::DecorDirection::angle(units::Degrees::from_millidegrees(30_500)).expect("30.5 degrees");
+        session
+            .dispatch(
+                "node.decor_direction.set",
+                &json_params(&NodeDecorDirectionSet { node: panel, direction: Some(angled) }),
+            )
+            .expect("an angle");
+        assert_eq!(session.project().panel(panel).and_then(model::Panel::decor_direction), Some(angled));
+
+        let registry = CommandRegistry::new();
+        let command = registry.get("node.decor_direction.set").expect("node.decor_direction.set is registered");
+        assert!(command.enabled(
+            &session,
+            &json_params(&NodeDecorDirectionSet { node: panel, direction: Some(model::DecorDirection::AlongWidth) })
+        ));
+        assert!(!command.enabled(
+            &session,
+            &json_params(&NodeDecorDirectionSet { node: drawer, direction: Some(model::DecorDirection::AlongWidth) })
+        ));
+        assert!(!command.enabled(&session, &json_params(&NodeDecorDirectionSet { node: root, direction: None })));
+        let error = session
+            .dispatch(
+                "node.decor_direction.set",
+                &json_params(&NodeDecorDirectionSet {
+                    node: drawer,
+                    direction: Some(model::DecorDirection::AlongWidth),
+                }),
+            )
+            .expect_err("an object carries no texture direction");
+        let message = error.to_string();
+        assert!(message.contains("texture direction") && message.contains(&drawer.to_string()), "{message}");
+
+        let bad = serde_json::json!({"node": panel, "direction": {"angle": 360000}});
+        let error = session.dispatch("node.decor_direction.set", &bad).expect_err("a full turn is out of range");
+        let message = error.to_string();
+        assert!(message.contains("360000") && message.contains("360"), "{message}");
+
+        session
+            .dispatch("node.decor_direction.set", &serde_json::json!({"node": panel, "direction": null}))
+            .expect("clearing is one command");
+        assert_eq!(session.project().panel(panel).and_then(model::Panel::decor_direction), None);
+    }
+
+    #[test]
     fn a_nodes_render_material_slot_is_one_command_and_one_undo_entry() {
         let mut project = sample_project();
         let root = project.root().id();
@@ -4402,18 +4518,24 @@ mod tests {
         let oak = MaterialRef::new(1).expect("a non-zero material");
 
         session
-            .dispatch("node.material.set", &json_params(&NodeMaterialSet { node: panel, material: Some(oak) }))
+            .dispatch(
+                "node.material.set",
+                &json_params(&NodeMaterialSet { node: panel, material: Some(oak), finish: None }),
+            )
             .expect("the panel wears the record");
         assert_eq!(session.project().panel(panel).expect("the panel").render_material(), Some(oak));
         assert!(session.can_undo());
 
         session
-            .dispatch("node.material.set", &json_params(&NodeMaterialSet { node: object, material: Some(oak) }))
+            .dispatch(
+                "node.material.set",
+                &json_params(&NodeMaterialSet { node: object, material: Some(oak), finish: None }),
+            )
             .expect("an object wears the record too");
         assert_eq!(session.project().object(object).expect("the object").render_material(), Some(oak));
 
         session
-            .dispatch("node.material.set", &json_params(&NodeMaterialSet { node: panel, material: None }))
+            .dispatch("node.material.set", &json_params(&NodeMaterialSet { node: panel, material: None, finish: None }))
             .expect("the slot is cleared");
         assert_eq!(
             session.project().panel(panel).expect("the panel").render_material(),
@@ -4433,17 +4555,29 @@ mod tests {
         // and the frame draws the placeholder tone (ADR 0245).
         assert_eq!(session.materials().len(), 0, "the fixture has no library");
         session
-            .dispatch("node.material.set", &json_params(&NodeMaterialSet { node: panel, material: Some(oak) }))
+            .dispatch(
+                "node.material.set",
+                &json_params(&NodeMaterialSet { node: panel, material: Some(oak), finish: None }),
+            )
             .expect("an unknown reference is stored, not refused");
         assert_eq!(session.project().panel(panel).expect("the panel").render_material(), Some(oak));
 
         let registry = CommandRegistry::new();
         let set = registry.get("node.material.set").expect("registered");
-        assert!(set.enabled(&session, &json_params(&NodeMaterialSet { node: panel, material: Some(oak) })));
-        assert!(!set.enabled(&session, &json_params(&NodeMaterialSet { node: drawer, material: Some(oak) })));
-        assert!(!set.enabled(&session, &json_params(&NodeMaterialSet { node: root, material: Some(oak) })));
+        assert!(
+            set.enabled(&session, &json_params(&NodeMaterialSet { node: panel, material: Some(oak), finish: None }))
+        );
+        assert!(
+            !set.enabled(&session, &json_params(&NodeMaterialSet { node: drawer, material: Some(oak), finish: None }))
+        );
+        assert!(
+            !set.enabled(&session, &json_params(&NodeMaterialSet { node: root, material: Some(oak), finish: None }))
+        );
         let error = session
-            .dispatch("node.material.set", &json_params(&NodeMaterialSet { node: drawer, material: Some(oak) }))
+            .dispatch(
+                "node.material.set",
+                &json_params(&NodeMaterialSet { node: drawer, material: Some(oak), finish: None }),
+            )
             .expect_err("a container draws no surface");
         assert!(matches!(error, CommandError::Model(ProjectError::NodeHasNoMaterial { id }) if id == drawer));
 
@@ -4457,6 +4591,122 @@ mod tests {
             "the refusal names the command"
         );
         assert_eq!(session.project().revision(), revision, "a refused slot writes nothing");
+
+        // O18: a finish rides beside the base and composes into one appearance; a finish with no
+        // base is refused by name, and clearing the base clears the finish with it.
+        let finish = MaterialRef::new(9).expect("a finish material");
+        session
+            .dispatch(
+                "node.material.set",
+                &json_params(&NodeMaterialSet { node: panel, material: Some(oak), finish: Some(finish) }),
+            )
+            .expect("a panel wears a base and a finish");
+        assert_eq!(session.project().panel(panel).expect("the panel").render_material(), Some(oak));
+        assert_eq!(session.project().panel(panel).expect("the panel").render_finish(), Some(finish));
+        assert!(session.can_undo(), "the composed assignment is one undo entry");
+        let refused = session
+            .dispatch(
+                "node.material.set",
+                &json_params(&NodeMaterialSet { node: panel, material: None, finish: Some(finish) }),
+            )
+            .expect_err("a finish with no base has nothing to sit on");
+        assert!(
+            matches!(refused, CommandError::Model(ProjectError::FinishWithoutBase { id, finish: f }) if id == panel && f == finish),
+            "{refused:?}"
+        );
+        assert!(
+            !registry
+                .get("node.material.set")
+                .expect("registered")
+                .enabled(&session, &serde_json::json!({"node": panel, "finish": finish})),
+            "the command is disabled for a finish with no base"
+        );
+        session
+            .dispatch("node.material.set", &json_params(&NodeMaterialSet { node: panel, material: None, finish: None }))
+            .expect("clearing the base clears the finish too");
+        assert_eq!(session.project().panel(panel).expect("the panel").render_appearance(), None);
+    }
+
+    #[test]
+    fn thirty_bases_and_five_finishes_compose_one_surface_each_over_thirty_five_records() {
+        use materials::{Base, Coat, Library, Material, MaterialId};
+        let base_material = |id: u32| {
+            materials::Material::of_base(
+                MaterialId::new(id).expect("id"),
+                format!("Base {id}"),
+                Base::matte([0.5, 0.4, 0.3]).expect("a board"),
+            )
+            .expect("a record")
+        };
+        let finish_material = |id: u32| {
+            Material::new(
+                MaterialId::new(id).expect("id"),
+                format!("Finish {id}"),
+                None,
+                Some(Coat::glossed(90.0).expect("a coat")),
+            )
+            .expect("a record")
+        };
+        let records: Vec<Material> = (1..=30).map(base_material).chain((31..=35).map(finish_material)).collect();
+        assert_eq!(records.len(), 35, "thirty bases and five finishes");
+        let session = Session::new(sample_project()).with_materials(Library::new(records).expect("a library"));
+
+        let mut composed = 0usize;
+        let mut seen = std::collections::BTreeSet::new();
+        for base in 1..=30u32 {
+            for finish in 31..=35u32 {
+                let appearance = model::Appearance::new(
+                    MaterialRef::new(base).expect("a base"),
+                    Some(MaterialRef::new(finish).expect("a finish")),
+                );
+                let surface = session.resolve_material(appearance).expect("a composition");
+                assert!(surface.coat().is_some(), "the finish supplies the coat of every pair");
+                assert!(seen.insert((base, finish)), "each pair is one surface of its own");
+                composed += 1;
+            }
+        }
+        assert_eq!(composed, 150, "thirty by five surfaces from thirty-five records, never a matrix of records");
+        assert_eq!(seen.len(), 150);
+    }
+
+    #[test]
+    fn a_wrong_half_is_refused_by_the_record_it_names() {
+        use materials::{Base, Coat, Library, Material, MaterialId};
+        let base = Material::of_base(
+            MaterialId::new(1).expect("id"),
+            "Veneer oak",
+            Base::matte([0.6, 0.45, 0.25]).expect("a bail"),
+        )
+        .expect("a base");
+        let finish = Material::new(
+            MaterialId::new(2).expect("id"),
+            "Lacquer 90",
+            None,
+            Some(Coat::glossed(90.0).expect("a coat")),
+        )
+        .expect("a finish");
+        let session = Session::new(sample_project()).with_materials(Library::new([base, finish]).expect("a library"));
+        let veneer = MaterialRef::new(1).expect("a material");
+        let lacquer = MaterialRef::new(2).expect("a material");
+
+        let base_is_finish = session
+            .resolve_material(model::Appearance::new(lacquer, None))
+            .expect_err("a finish used as a base has no base group");
+        let text = base_is_finish.to_string();
+        assert!(text.contains("Lacquer 90") && text.contains("material 2"), "{text}");
+
+        let finish_has_no_coat = session
+            .resolve_material(model::Appearance::new(veneer, Some(veneer)))
+            .expect_err("a base used as a finish has no coat");
+        let text = finish_has_no_coat.to_string();
+        assert!(text.contains("Veneer oak") && text.contains("material 1"), "{text}");
+
+        let missing = MaterialRef::new(9).expect("a material");
+        let missing_finish = session
+            .resolve_material(model::Appearance::new(veneer, Some(missing)))
+            .expect_err("a finish the library does not hold is named");
+        let text = missing_finish.to_string();
+        assert!(text.contains("material 9"), "{text}");
     }
 
     #[test]
@@ -4636,27 +4886,31 @@ mod tests {
     }
 
     #[test]
-    fn a_class_without_cutouts_refuses_a_cutout() {
-        let (mut session, plinth) = classed_shelf("20.02");
-        let shape = CutoutShape::Rectangle(sample_cutout_rect());
-        let params = json_params(&cutout_request(plinth, shape, CutoutDepth::Through, FaceSide::A));
+    fn a_class_without_cutouts_refuses_a_cutout_and_every_panel_takes_one() {
+        // T21, the owner's ruling of 2026-12-13: every panel admits a cutout. The rail is a rod and
+        // not a board, so it still refuses one — and it is drilled, which its own row says.
         let registry = CommandRegistry::new();
         let add = registry.get("panel.machining.add").expect("machining add is registered");
-        assert!(!add.enabled(&session, &params), "a plinth admits no cutout");
+        let (mut session, rail) = classed_shelf("20.06");
+        let shape = CutoutShape::Rectangle(sample_cutout_rect());
+        let params = json_params(&cutout_request(rail, shape, CutoutDepth::Through, FaceSide::A));
+        assert!(!add.enabled(&session, &params), "a hanging rail admits no cutout");
         assert!(matches!(
-            session.dispatch("panel.machining.add", &params).expect_err("no cutout in a plinth"),
+            session.dispatch("panel.machining.add", &params).expect_err("no cutout in a rail"),
             CommandError::ClassRefused { command: "panel.machining.add", refusal: ClassRefusal::Operation(_) }
         ));
 
-        let (mut session, worktop) = classed_shelf("20.01");
-        let params = json_params(&cutout_request(
-            worktop,
-            CutoutShape::Rectangle(sample_cutout_rect()),
-            CutoutDepth::Through,
-            FaceSide::A,
-        ));
-        assert!(add.enabled(&session, &params), "a worktop takes a sink cutout");
-        session.dispatch("panel.machining.add", &params).expect("a cutout in a worktop");
+        for code in ["20.01", "20.02", "20.07", "10.10", "10.11", "10.12"] {
+            let (mut session, panel) = classed_shelf(code);
+            let params = json_params(&cutout_request(
+                panel,
+                CutoutShape::Rectangle(sample_cutout_rect()),
+                CutoutDepth::Through,
+                FaceSide::A,
+            ));
+            assert!(add.enabled(&session, &params), "{code} takes a cutout");
+            session.dispatch("panel.machining.add", &params).unwrap_or_else(|error| panic!("{code}: {error}"));
+        }
     }
 
     #[test]
@@ -4683,17 +4937,17 @@ mod tests {
             assert!(shelf.machining().iter().any(|record| record.params().kind() == model::MachiningKind::Fasten));
         }
 
-        // The same shelf still refuses the cut its class does not admit.
-        let (mut session, shelf) = classed_shelf("10.11");
+        // A rod still refuses the cut its class does not admit (T21 gave every board a cutout).
+        let (mut session, rail) = classed_shelf("20.06");
         let cutout = json_params(&cutout_request(
-            shelf,
+            rail,
             CutoutShape::Rectangle(sample_cutout_rect()),
             CutoutDepth::Through,
             FaceSide::A,
         ));
-        assert!(!add.enabled(&session, &cutout), "a shelf admits no cutout");
+        assert!(!add.enabled(&session, &cutout), "a hanging rail admits no cutout");
         assert!(matches!(
-            session.dispatch("panel.machining.add", &cutout).expect_err("no cutout in a shelf"),
+            session.dispatch("panel.machining.add", &cutout).expect_err("no cutout in a rail"),
             CommandError::ClassRefused { command: "panel.machining.add", refusal: ClassRefusal::Operation(_) }
         ));
     }
@@ -4764,6 +5018,829 @@ mod tests {
         });
         session.dispatch("node.property.set", &set).expect("a rail hangs in a wardrobe");
         assert_eq!(session.project().class(rail), Some(rail_class));
+    }
+
+    /// A cabinet group holding panels, a nested drawer with a body, two path objects and a micro
+    /// mesh, on top of the sample project's own shelf and drawer.
+    struct Cabinet {
+        group: Id,
+        nested: Id,
+        outer_panel: Id,
+        inner_panel: Id,
+        body: Id,
+        path_a: Id,
+        path_b: Id,
+        micro: Id,
+    }
+
+    fn cabinet_session() -> (Session, Cabinet) {
+        let p = |value: i64| Length::from_millimetres(value).expect("a length");
+        let mut project = sample_project();
+        let root = project.root().id();
+        let group = project.add_component(root, "Cabinet", Placement::IDENTITY).expect("a group");
+        let nested = project.add_component(group, "Drawer", Placement::IDENTITY).expect("a nested group");
+        let size = PanelNominalSize::new(p(200), p(100)).expect("a panel size");
+        let outer_panel = project.add_panel(group, "Side", size, None, p(18), Placement::IDENTITY).expect("a panel");
+        let inner_panel = project.add_panel(nested, "Door", size, None, p(18), Placement::IDENTITY).expect("a panel");
+        let cuboid = Mesh::cuboid([p(0); 3], [p(100), p(80), p(60)]).expect("a box");
+        let body = project.add_object(nested, "Body", Placement::IDENTITY, Geometry::mesh(cuboid)).expect("a body");
+        let closed = Path::rectangle([p(0), p(0)], [p(100), p(50)]).expect("a closed rectangle");
+        let path_a = project.add_object(group, "Outline", Placement::IDENTITY, Geometry::Path(closed)).expect("a path");
+        let open = Path::polyline(vec![[p(0), p(0)], [p(100), p(0)]], false).expect("an open line");
+        let path_b = project.add_object(group, "Line", Placement::IDENTITY, Geometry::Path(open)).expect("a path");
+        let triangle = Mesh::new(vec![[p(0), p(0), p(0)], [p(3), p(0), p(0)], [p(0), p(2), p(0)]], vec![vec![0, 1, 2]])
+            .expect("a triangle");
+        let micro = project.add_object(group, "Shard", Placement::IDENTITY, Geometry::mesh(triangle)).expect("a shard");
+        let session = Session::with_directory(project, sample_catalog());
+        (session, Cabinet { group, nested, outer_panel, inner_panel, body, path_a, path_b, micro })
+    }
+
+    #[test]
+    fn a_cutaway_flag_is_one_command_one_undo_and_survives_the_scene() {
+        let mut session = sample_session();
+        let shelf = Id::new(2).expect("the shelf");
+        let revision = session.project().revision();
+        let outcome = session
+            .dispatch("node.cutaway.set", &json_params(&NodeCutawaySet { node: shelf, cutaway: true }))
+            .expect("the flag is written");
+        assert_eq!(outcome, CommandOutcome::changed());
+        assert!(session.project().cutaway(shelf), "the wall carries the saved flag");
+        assert_eq!(session.project().revision().get(), revision.get() + 1, "one revision");
+        session.undo().expect("one undo");
+        assert!(!session.project().cutaway(shelf), "one undo takes the flag back");
+        session.redo().expect("redo");
+        assert!(session.project().cutaway(shelf));
+
+        // A room group carries the flag too; the root and a node without a box are refused.
+        let root = session.project().root().id();
+        let group = session
+            .dispatch(
+                "assembly.create",
+                &json_params(&AssemblyCreate { parent: root, name: "Room".to_owned(), placement: Placement::IDENTITY }),
+            )
+            .expect("a room group")
+            .created_id()
+            .expect("an id");
+        let registry = CommandRegistry::new();
+        let cutaway = registry.get(NODE_CUTAWAY_SET_ID).expect("node.cutaway.set is registered");
+        assert!(cutaway.enabled(&session, &json_params(&NodeCutawaySet { node: group, cutaway: true })));
+        assert!(!cutaway.enabled(&session, &json_params(&NodeCutawaySet { node: root, cutaway: true })));
+        assert!(
+            !cutaway
+                .enabled(&session, &json_params(&NodeCutawaySet { node: Id::new(999).expect("id"), cutaway: true }))
+        );
+        session
+            .dispatch("node.cutaway.set", &json_params(&NodeCutawaySet { node: group, cutaway: true }))
+            .expect("a room group is a wall holder");
+        assert!(session.project().cutaway(group));
+        let error = session
+            .dispatch("node.cutaway.set", &json_params(&NodeCutawaySet { node: root, cutaway: true }))
+            .expect_err("the root is not a wall");
+        assert!(error.to_string().contains("not a wall panel"), "{error}");
+    }
+
+    #[test]
+    fn a_material_selector_paints_a_cabinet_group_in_one_undo() {
+        let (mut session, ids) = cabinet_session();
+        let base = MaterialRef::new(1_000_001).expect("a material");
+        let finish = MaterialRef::new(1_000_002).expect("a finish");
+        let before = session.project().revision();
+        let request = NodeMaterialSetMany {
+            selector: NodeSelector { group: Some(ids.group), ..NodeSelector::default() },
+            material: Some(base),
+            finish: Some(finish),
+        };
+        let outcome = session
+            .dispatch(NODE_MATERIAL_SET_MANY_ID, &json_params(&request))
+            .expect("the selector paints the cabinet");
+        assert_eq!(outcome, CommandOutcome::changed());
+        let project = session.project();
+        assert_eq!(project.revision().get(), before.get() + 1, "one revision for the whole group");
+        let wanted = Appearance::new(base, Some(finish));
+        for id in [ids.outer_panel, ids.inner_panel, ids.body, ids.path_a, ids.path_b, ids.micro] {
+            let appearance = match project.node(id) {
+                Some(model::Node::Panel(panel)) => panel.render_appearance(),
+                Some(model::Node::Object(object)) => object.render_appearance(),
+                _ => None,
+            };
+            assert_eq!(appearance, Some(wanted), "node {id} wears base and finish");
+        }
+        assert_eq!(project.node_render_material(ids.group), None, "a container draws no surface");
+        assert_eq!(
+            project.node_render_material(Id::new(2).expect("the shelf")),
+            None,
+            "a node outside the group is untouched"
+        );
+        session.undo().expect("one undo");
+        let project = session.project();
+        for id in [ids.outer_panel, ids.inner_panel, ids.body, ids.path_a, ids.path_b, ids.micro] {
+            assert_eq!(project.node_render_material(id), None, "one undo takes the paint back: {id}");
+        }
+
+        session.dispatch(NODE_MATERIAL_SET_MANY_ID, &json_params(&request)).expect("paint again");
+        let clear = NodeMaterialSetMany { selector: request.selector.clone(), material: None, finish: None };
+        session.dispatch(NODE_MATERIAL_SET_MANY_ID, &json_params(&clear)).expect("the selector clears the slot");
+        assert_eq!(session.project().node_render_material(ids.outer_panel), None, "a bare selector clears it");
+    }
+
+    /// A catalogue with two panel-edge records — 0.5 mm and 2.0 mm — and a 250 mm band that empties
+    /// a 500 mm panel width when it covers both opposing edges.
+    fn two_band_catalogue() -> catalog::Catalogue {
+        let millimetres = |value: i64| Length::from_micrometres(value * 1_000);
+        catalog::Starter::new()
+            .board("chipboard", 1, "Chipboard", "chipboard", millimetres(18))
+            .decor("white")
+            .banding(101, "Half millimetre edge", "abs", Length::from_micrometres(500), millimetres(22))
+            .decor("white")
+            .banding(102, "Two millimetre edge", "abs", millimetres(2), millimetres(22))
+            .decor("white")
+            .banding(103, "Wide edge", "abs", millimetres(250), millimetres(22))
+            .decor("white")
+            .currency(catalog::Currency::new("RUB", 100).ok())
+            .catalogue()
+            .expect("the two-band package is valid")
+    }
+
+    /// A session whose root holds two body panels and two facade panels; the shelf carries one
+    /// legacy band on its bottom edge.
+    fn body_and_facade_session() -> (Session, Id, Id, Id, Id) {
+        let mut session = Session::with_directory(sample_project(), two_band_catalogue());
+        let shelf = Id::new(2).expect("the shelf");
+        let front = Id::new(4).expect("the front");
+        session
+            .dispatch("panel.rename", &json_params(&PanelRename { panel: shelf, name: "Body shelf".to_owned() }))
+            .expect("rename the shelf");
+        session
+            .dispatch("panel.rename", &json_params(&PanelRename { panel: front, name: "Facade front".to_owned() }))
+            .expect("rename the front");
+        let side = session
+            .dispatch("panel.create", &json_params(&panel_create(&session, "Body side")))
+            .expect("create a body panel")
+            .created_id()
+            .expect("a panel id");
+        let door = session
+            .dispatch("panel.create", &json_params(&panel_create(&session, "Facade door")))
+            .expect("create a facade panel")
+            .created_id()
+            .expect("a panel id");
+        let legacy = PanelEdgeBandingSet {
+            panel: shelf,
+            edge: RectEdge::Bottom.id(),
+            material: model::ItemId::new(testkit::SAMPLE_PACKAGE, 102).expect("the legacy band"),
+            included_in_size: false,
+        };
+        session.dispatch("panel.edge_banding.set", &json_params(&legacy)).expect("a legacy band");
+        (session, shelf, side, front, door)
+    }
+
+    #[test]
+    fn the_edge_banding_selector_bands_a_matched_panel_set_in_one_undo() {
+        let (mut session, shelf, side, front, door) = body_and_facade_session();
+        let half_mm = Length::from_micrometres(500);
+        let two_mm = Length::from_millimetres(2).expect("2 mm");
+        let thin = model::ItemId::new(testkit::SAMPLE_PACKAGE, 101).expect("the 0.5 mm record");
+        let thick = model::ItemId::new(testkit::SAMPLE_PACKAGE, 102).expect("the 2.0 mm record");
+        let wide = model::ItemId::new(testkit::SAMPLE_PACKAGE, 103).expect("the wide record");
+        let body = NodeSelector { name: Some("body".to_owned()), ..NodeSelector::default() };
+        let facade = NodeSelector { name: Some("facade".to_owned()), ..NodeSelector::default() };
+        let before = session.project().revision();
+
+        // A band that would empty one matched panel's core refuses the whole command and writes
+        // nothing: the shelf comes first, and its third edge is the one that pushes the core under
+        // zero, so the refusal names both the panel and the edge.
+        let wide_request = PanelEdgeBandingSetMany {
+            selector: body.clone(),
+            material: wide,
+            included_in_size: true,
+            edges: EdgeRule::All,
+        };
+        let registry = CommandRegistry::new();
+        let spec = registry.get("panel.edge_banding.set_many").expect("registered");
+        assert!(!spec.enabled(&session, &json_params(&wide_request)), "the emptying band is not offered");
+        let error = session
+            .dispatch("panel.edge_banding.set_many", &json_params(&wide_request))
+            .expect_err("the wide band empties the shelf's core");
+        assert!(
+            matches!(
+                error,
+                CommandError::Model(ProjectError::BandingEmptiesCore { panel, segment: SegmentSource::Edge(edge) })
+                    if panel == shelf && edge == RectEdge::Top.id()
+            ),
+            "the refusal names the panel and the edge: {error}"
+        );
+        assert_eq!(session.project().revision(), before, "a refused batch bumps no revision");
+        assert!(session.project().panel(side).expect("side").edge_banding().is_empty(), "nothing was written");
+        let shelf_panel = session.project().panel(shelf).expect("shelf");
+        assert_eq!(shelf_panel.edge_banding().len(), 1, "the shelf keeps only its legacy band");
+        assert_eq!(shelf_panel.edge_banding()[0].material(), thick);
+
+        // The body panels take the 0.5 mm record on every rectangle edge in one revision.
+        let body_request =
+            PanelEdgeBandingSetMany { selector: body, material: thin, included_in_size: true, edges: EdgeRule::All };
+        assert!(spec.enabled(&session, &json_params(&body_request)));
+        let outcome = session
+            .dispatch("panel.edge_banding.set_many", &json_params(&body_request))
+            .expect("the body panels take the thin band");
+        assert_eq!(outcome, CommandOutcome::changed());
+        assert_eq!(session.project().revision().get(), before.get() + 1, "one revision for the matched set");
+        for id in [shelf, side] {
+            let panel = session.project().panel(id).expect("body panel");
+            let edges: Vec<u32> = panel.edge_banding().iter().map(|band| band.edge().get()).collect();
+            assert_eq!(edges, vec![1, 2, 3, 4], "every rectangle edge is banded on {id}");
+            for band in panel.edge_banding() {
+                assert_eq!(band.material(), thin, "the catalogue record's id is stored");
+                assert_eq!(band.last_known_thickness(), half_mm, "the catalogue thickness resolves on {id}");
+                assert!(band.included_in_size());
+            }
+            let geometry = panel.geometry_with_fallbacks().expect("banded geometry");
+            assert_eq!(geometry.core_length(), Length::from_micrometres(699_000), "length less two 0.5 mm bands");
+            assert_eq!(geometry.core_width(), Length::from_micrometres(499_000), "width less two 0.5 mm bands");
+        }
+        assert!(session.project().panel(front).expect("front").edge_banding().is_empty(), "facades untouched");
+        assert!(session.project().panel(door).expect("door").edge_banding().is_empty(), "facades untouched");
+
+        // The facade panels take the 2.0 mm record the same way.
+        let facade_request =
+            PanelEdgeBandingSetMany { selector: facade, material: thick, included_in_size: true, edges: EdgeRule::All };
+        session
+            .dispatch("panel.edge_banding.set_many", &json_params(&facade_request))
+            .expect("the facade panels take the thick band");
+        assert_eq!(session.project().revision().get(), before.get() + 2, "one revision for the second set");
+        for id in [front, door] {
+            let panel = session.project().panel(id).expect("facade panel");
+            assert_eq!(panel.edge_banding().len(), 4, "every rectangle edge is banded on {id}");
+            for band in panel.edge_banding() {
+                assert_eq!(band.material(), thick);
+                assert_eq!(band.last_known_thickness(), two_mm, "the catalogue thickness resolves on {id}");
+            }
+            let geometry = panel.geometry_with_fallbacks().expect("banded geometry");
+            assert_eq!(geometry.core_length(), Length::from_millimetres(696).expect("696 mm"));
+            assert_eq!(geometry.core_width(), Length::from_millimetres(496).expect("496 mm"));
+        }
+        // The body panels keep the thin band when the facade set moves.
+        assert!(
+            session.project().panel(side).expect("side").edge_banding().iter().all(|band| band.material() == thin),
+            "the earlier set stands"
+        );
+
+        // One undo entry per command: the facade set comes off in one step, the body set in one
+        // more, and the shelf's legacy 2.0 mm band is back.
+        session.undo().expect("undo the facade set");
+        assert!(session.project().panel(front).expect("front").edge_banding().is_empty());
+        assert!(session.project().panel(door).expect("door").edge_banding().is_empty());
+        assert_eq!(session.project().panel(side).expect("side").edge_banding().len(), 4, "the body set stands");
+        session.undo().expect("undo the body set");
+        assert!(session.project().panel(side).expect("side").edge_banding().is_empty());
+        let legacy = session.project().panel(shelf).expect("shelf").edge_banding().to_vec();
+        assert_eq!(legacy.len(), 1, "only the legacy band returns");
+        assert_eq!(legacy[0].edge(), RectEdge::Bottom.id());
+        assert_eq!(legacy[0].material(), thick);
+        assert_eq!(legacy[0].last_known_thickness(), two_mm);
+        assert!(!legacy[0].included_in_size());
+        assert_eq!(
+            session.project().revision().get(),
+            before.get() + 4,
+            "two writes and two undos each advance the revision once"
+        );
+
+        // An unmatched selector and an unknown material are named refusals that write nothing.
+        let settled = session.project().revision();
+        let nothing = NodeSelector { name: Some("no such node".to_owned()), ..NodeSelector::default() };
+        let unmatched =
+            PanelEdgeBandingSetMany { selector: nothing, material: thin, included_in_size: true, edges: EdgeRule::All };
+        let error = session
+            .dispatch("panel.edge_banding.set_many", &json_params(&unmatched))
+            .expect_err("an unmatched selector is refused");
+        assert!(error.to_string().contains("the selector matches no node"), "{error}");
+        let missing = PanelEdgeBandingSetMany {
+            selector: NodeSelector { name: Some("body".to_owned()), ..NodeSelector::default() },
+            material: model::ItemId::new(testkit::SAMPLE_PACKAGE, 999).expect("a missing id"),
+            included_in_size: true,
+            edges: EdgeRule::All,
+        };
+        let error = session
+            .dispatch("panel.edge_banding.set_many", &json_params(&missing))
+            .expect_err("an unknown material is refused");
+        assert!(matches!(error, CommandError::UnknownMaterial { .. }), "{error}");
+        assert_eq!(session.project().revision(), settled, "refusals write nothing");
+    }
+
+    #[test]
+    fn the_panel_bend_commands_are_one_undo_each_and_keep_the_developed_size() {
+        let mut session = sample_session();
+        let panel_id = Id::new(2).expect("the shelf");
+        let millimetres = |value: i64| Length::from_millimetres(value).expect("a length");
+        let developed = session.project().panel(panel_id).expect("panel").nominal_size().length();
+        let wall =
+            PanelBend::wall(millimetres(200), Degrees::from_millidegrees(90_000), millimetres(150)).expect("wall");
+        let registry = CommandRegistry::new();
+        let spec = registry.get("panel.bend.set").expect("panel.bend.set is registered");
+        let before = session.project().revision();
+        assert!(spec.enabled(&session, &json_params(&PanelBendSet { panel: panel_id, bend: wall })));
+        let outcome = session
+            .dispatch("panel.bend.set", &json_params(&PanelBendSet { panel: panel_id, bend: wall }))
+            .expect("bend the shelf");
+        assert_eq!(outcome, CommandOutcome::changed());
+        assert_eq!(session.project().revision().get(), before.get() + 1, "one revision for the bend");
+        let panel = session.project().panel(panel_id).expect("panel");
+        assert_eq!(panel.bend(), Some(wall));
+        assert_eq!(panel.nominal_size().length(), developed, "the developed flat length is preserved");
+        assert_eq!(panel.geometry_with_fallbacks().expect("geometry").core_length(), developed);
+
+        // Editing the radius is one undo entry that restores the earlier wall.
+        let wider =
+            PanelBend::wall(millimetres(200), Degrees::from_millidegrees(90_000), millimetres(180)).expect("wall");
+        session
+            .dispatch("panel.bend.set", &json_params(&PanelBendSet { panel: panel_id, bend: wider }))
+            .expect("edit the radius");
+        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(wider));
+        session.undo().expect("one undo for the radius");
+        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(wall));
+        session.undo().expect("one undo for the first bend");
+        assert!(session.project().panel(panel_id).expect("panel").bend().is_none());
+
+        // A wall arc takes the sagitta, and editing it is one undo entry too.
+        let arc = PanelBend::arc(millimetres(120)).expect("arc");
+        session
+            .dispatch("panel.bend.set", &json_params(&PanelBendSet { panel: panel_id, bend: arc }))
+            .expect("bend an arc");
+        let deeper = PanelBend::arc(millimetres(150)).expect("deeper arc");
+        session
+            .dispatch("panel.bend.set", &json_params(&PanelBendSet { panel: panel_id, bend: deeper }))
+            .expect("edit the sagitta");
+        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(deeper));
+        session.undo().expect("one undo for the sagitta");
+        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(arc));
+
+        // A sagitta deeper than a semicircle is a named refusal that writes nothing.
+        let too_deep = PanelBend::arc(millimetres(500)).expect("value");
+        let before = session.project().revision();
+        assert!(!spec.enabled(&session, &json_params(&PanelBendSet { panel: panel_id, bend: too_deep })));
+        let error = session
+            .dispatch("panel.bend.set", &json_params(&PanelBendSet { panel: panel_id, bend: too_deep }))
+            .expect_err("an impossible arc is refused");
+        let message = error.to_string();
+        assert!(message.contains("panel 2") && message.contains("too deep"), "{message}");
+        assert_eq!(session.project().revision(), before, "a refusal writes nothing");
+        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(arc));
+
+        // Clearing is its own command and one undo entry.
+        let clear = registry.get("panel.bend.clear").expect("panel.bend.clear is registered");
+        assert!(clear.enabled(&session, &json_params(&PanelBendClear { panel: panel_id })));
+        session
+            .dispatch("panel.bend.clear", &json_params(&PanelBendClear { panel: panel_id }))
+            .expect("clear the bend");
+        assert!(session.project().panel(panel_id).expect("panel").bend().is_none());
+        assert!(!clear.enabled(&session, &json_params(&PanelBendClear { panel: panel_id })));
+        session.undo().expect("one undo for the clear");
+        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(arc));
+    }
+
+    #[test]
+    fn the_edge_banding_rule_covers_corners_rings_and_existing_records() {
+        // A chamfered corner takes the corner band under `all`; a corner without a feature does not.
+        let mut session = sample_session();
+        let panel_id = Id::new(2).expect("the shelf");
+        let corner = RectCorner::TopRight.id();
+        session
+            .dispatch(
+                "panel.corner.set",
+                &json_params(&PanelCornerSet {
+                    panel: panel_id,
+                    corner,
+                    feature: CornerFeatureKind::Chamfer {
+                        incoming: Length::from_millimetres(10).expect("incoming"),
+                        outgoing: Length::from_millimetres(20).expect("outgoing"),
+                    },
+                }),
+            )
+            .expect("chamfer a corner");
+        let by_name = |name: &str| NodeSelector { name: Some(name.to_owned()), ..NodeSelector::default() };
+        let all = PanelEdgeBandingSetMany {
+            selector: by_name("shelf"),
+            material: sample_edge_material_id(),
+            included_in_size: false,
+            edges: EdgeRule::All,
+        };
+        session.dispatch("panel.edge_banding.set_many", &json_params(&all)).expect("band the shelf");
+        let panel = session.project().panel(panel_id).expect("panel");
+        assert_eq!(panel.edge_banding().len(), 4, "all four rectangle edges are banded");
+        assert_eq!(panel.corner_banding().len(), 1, "only the chamfered corner is banded");
+        assert_eq!(panel.corner_banding()[0].corner(), corner);
+
+        // `edge` touches one named rectangle edge and leaves the corner band where it is.
+        let edge = PanelEdgeBandingSetMany {
+            selector: by_name("shelf"),
+            material: sample_edge_material_id(),
+            included_in_size: true,
+            edges: EdgeRule::Edge { edge: RectEdge::Right.id() },
+        };
+        session.dispatch("panel.edge_banding.set_many", &json_params(&edge)).expect("band the right edge");
+        let panel = session.project().panel(panel_id).expect("panel");
+        assert_eq!(panel.edge_banding().len(), 4, "the other edges keep their records");
+        let right = panel.edge_banding().iter().find(|band| band.edge() == RectEdge::Right.id()).expect("right band");
+        assert!(right.included_in_size(), "the named edge took the new record");
+        assert_eq!(panel.corner_banding().len(), 1, "the corner band stays");
+
+        // `existing` replaces only segments that already carry a record.
+        let existing = PanelEdgeBandingSetMany {
+            selector: by_name("shelf"),
+            material: sample_edge_material_id(),
+            included_in_size: false,
+            edges: EdgeRule::Existing,
+        };
+        session.dispatch("panel.edge_banding.set_many", &json_params(&existing)).expect("replace existing bands");
+        let panel = session.project().panel(panel_id).expect("panel");
+        assert_eq!(panel.edge_banding().len(), 4);
+        assert!(panel.edge_banding().iter().all(|band| !band.included_in_size()));
+        assert_eq!(panel.corner_banding().len(), 1);
+
+        // A contour panel has ring segments instead of rectangle edges: `all` bands every segment.
+        let (mut contour_session, contour_panel) = session_with_contour_panel();
+        let contour_segments = contour_session
+            .project()
+            .panel(contour_panel)
+            .expect("the contour panel")
+            .outline_contour()
+            .expect("a stored contour")
+            .entries()
+            .len();
+        let ring_request = PanelEdgeBandingSetMany {
+            selector: by_name("top"),
+            material: sample_edge_material_id(),
+            included_in_size: false,
+            edges: EdgeRule::All,
+        };
+        contour_session
+            .dispatch("panel.edge_banding.set_many", &json_params(&ring_request))
+            .expect("band the contour ring");
+        let panel = contour_session.project().panel(contour_panel).expect("panel");
+        assert!(panel.edge_banding().is_empty(), "a contour panel has no rectangle edges");
+        assert_eq!(panel.ring_banding().len(), contour_segments, "every ring segment is banded");
+        assert!(panel.ring_banding().iter().all(|band| band.material() == sample_edge_material_id()));
+        contour_session.undo().expect("one undo clears the ring bands");
+        assert!(
+            contour_session.project().panel(contour_panel).expect("panel").ring_banding().is_empty(),
+            "undo restores every ring segment"
+        );
+    }
+
+    #[test]
+    fn a_delete_selector_removes_the_paths_and_the_micro_mesh_but_keeps_the_big_mesh() {
+        let (mut session, ids) = cabinet_session();
+        let before = session.project().revision();
+        let paths = NodeSelector { geometry: Some(GeometryKind::Path), ..NodeSelector::default() };
+        let request = NodeDeleteMany { nodes: Vec::new(), selector: Some(paths) };
+        session.dispatch(NODE_DELETE_MANY_ID, &json_params(&request)).expect("every path object goes");
+        let project = session.project();
+        assert!(project.node(ids.path_a).is_none(), "the closed path goes");
+        assert!(project.node(ids.path_b).is_none(), "the open path goes too");
+        assert!(project.object(ids.body).is_some(), "a mesh above the threshold stays");
+        assert!(project.node(ids.micro).is_some(), "an asset mesh is not a path");
+        assert_eq!(project.revision().get(), before.get() + 1);
+        session.undo().expect("one undo");
+        assert!(session.project().node(ids.path_a).is_some() && session.project().node(ids.path_b).is_some());
+
+        let small = NodeSelector {
+            geometry: Some(GeometryKind::Asset),
+            size_under: Some(Length::from_millimetres(5).expect("5 mm")),
+            ..NodeSelector::default()
+        };
+        let request = NodeDeleteMany { nodes: Vec::new(), selector: Some(small) };
+        session.dispatch(NODE_DELETE_MANY_ID, &json_params(&request)).expect("the micro mesh goes");
+        let project = session.project();
+        assert!(project.node(ids.micro).is_none(), "the shard under the threshold goes");
+        assert!(project.object(ids.body).is_some(), "and no mesh above the threshold");
+        assert!(project.node(ids.path_a).is_some(), "paths are not asset meshes");
+        session.undo().expect("one undo");
+        assert!(session.project().node(ids.micro).is_some());
+    }
+
+    #[test]
+    fn a_dry_run_reports_the_selector_match_ids_and_writes_nothing() {
+        let (mut session, ids) = cabinet_session();
+        let before = session.project().revision();
+        let delete = BatchStep::new(
+            NODE_DELETE_MANY_ID,
+            json_params(&NodeDeleteMany {
+                nodes: Vec::new(),
+                selector: Some(NodeSelector { group: Some(ids.nested), ..NodeSelector::default() }),
+            }),
+        );
+        let report = session.batch(&[delete], BatchOptions::ALL_OR_NOTHING.dry_run(true));
+        assert_eq!(report.effect(), BatchEffect::Planned);
+        assert_eq!(report.removed(), [ids.nested, ids.inner_panel, ids.body], "the match count is the id list");
+        assert_eq!(report.removed().len(), 3, "three nodes matched");
+        assert_eq!(session.project().revision(), before, "a dry run writes nothing");
+        assert!(session.project().node(ids.nested).is_some());
+        assert!(!session.is_dirty());
+
+        let base = MaterialRef::new(7).expect("a material");
+        let paint = BatchStep::new(
+            NODE_MATERIAL_SET_MANY_ID,
+            json_params(&NodeMaterialSetMany {
+                selector: NodeSelector { group: Some(ids.group), ..NodeSelector::default() },
+                material: Some(base),
+                finish: None,
+            }),
+        );
+        let report = session.batch(&[paint], BatchOptions::ALL_OR_NOTHING.dry_run(true));
+        assert_eq!(report.effect(), BatchEffect::Planned);
+        assert_eq!(report.changed().len(), 6, "the six panels and objects of the group");
+        for id in [ids.outer_panel, ids.inner_panel, ids.body, ids.path_a, ids.path_b, ids.micro] {
+            assert!(report.changed().contains(&id), "the report names {id}");
+        }
+        assert_eq!(session.project().revision(), before);
+        assert_eq!(session.project().node_render_material(ids.outer_panel), None, "a dry run paints nothing");
+    }
+
+    #[test]
+    fn a_selector_refuses_an_unknown_key_and_an_empty_match_writes_nothing() {
+        let (mut session, ids) = cabinet_session();
+        let before = session.project().revision();
+        let base = MaterialRef::new(7).expect("a material");
+
+        for (command, params) in [
+            (NODE_DELETE_MANY_ID, serde_json::json!({"selector": {"colour": "red"}})),
+            (NODE_MATERIAL_SET_MANY_ID, serde_json::json!({"selector": {"colour": "red"}, "material": 7})),
+        ] {
+            let error = session.dispatch(command, &params).expect_err("an unknown selector key is refused");
+            let message = error.to_string();
+            assert!(message.contains("colour"), "the refusal names the field: {message}");
+            assert!(message.contains("missing_material"), "and lists the selector's keys: {message}");
+        }
+
+        let nothing = NodeSelector { name: Some("no such node".to_owned()), ..NodeSelector::default() };
+        for (command, params) in [
+            (NODE_DELETE_MANY_ID, json_params(&NodeDeleteMany { nodes: Vec::new(), selector: Some(nothing.clone()) })),
+            (
+                NODE_MATERIAL_SET_MANY_ID,
+                json_params(&NodeMaterialSetMany { selector: nothing, material: Some(base), finish: None }),
+            ),
+        ] {
+            let error = session.dispatch(command, &params).expect_err("an empty match is refused");
+            assert!(error.to_string().contains("the selector matches no node"), "{error}");
+        }
+        assert_eq!(session.project().revision(), before, "nothing was written");
+        assert!(!session.can_undo(), "no undo entry for a refusal");
+
+        let containers_only = NodeSelector { kind: Some(StructuralKind::Container), ..NodeSelector::default() };
+        let error = session
+            .dispatch(
+                NODE_MATERIAL_SET_MANY_ID,
+                &json_params(&NodeMaterialSetMany { selector: containers_only, material: Some(base), finish: None }),
+            )
+            .expect_err("a container draws no surface");
+        assert!(error.to_string().contains("no panel or object"), "{error}");
+
+        let both = NodeDeleteMany {
+            nodes: vec![ids.micro],
+            selector: Some(NodeSelector { kind: Some(StructuralKind::Object), ..NodeSelector::default() }),
+        };
+        let error = session.dispatch(NODE_DELETE_MANY_ID, &json_params(&both)).expect_err("both sources");
+        assert!(error.to_string().contains("not both"), "{error}");
+        let neither = NodeDeleteMany { nodes: Vec::new(), selector: None };
+        let error = session.dispatch(NODE_DELETE_MANY_ID, &json_params(&neither)).expect_err("no source");
+        assert!(error.to_string().contains("`nodes` or `selector`"), "{error}");
+
+        let error = session
+            .dispatch(
+                NODE_DELETE_MANY_ID,
+                &json_params(&NodeDeleteMany { nodes: Vec::new(), selector: Some(NodeSelector::default()) }),
+            )
+            .expect_err("an empty selector is refused");
+        assert!(error.to_string().contains("names no criterion"), "{error}");
+        let bounds = SelectorBox {
+            min: [Length::from_millimetres(10).expect("10 mm"), Length::ZERO, Length::ZERO],
+            max: [
+                Length::ZERO,
+                Length::from_millimetres(10).expect("10 mm"),
+                Length::from_millimetres(10).expect("10 mm"),
+            ],
+        };
+        let error = session
+            .dispatch(
+                NODE_DELETE_MANY_ID,
+                &json_params(&NodeDeleteMany {
+                    nodes: Vec::new(),
+                    selector: Some(NodeSelector { bounds: Some(bounds), ..NodeSelector::default() }),
+                }),
+            )
+            .expect_err("a box whose minimum is above its maximum is refused");
+        assert!(error.to_string().contains("`bounds`") && error.to_string().contains("x axis"), "{error}");
+        let error = session
+            .dispatch(
+                NODE_DELETE_MANY_ID,
+                &json_params(&NodeDeleteMany {
+                    nodes: Vec::new(),
+                    selector: Some(NodeSelector { group: Some(ids.outer_panel), ..NodeSelector::default() }),
+                }),
+            )
+            .expect_err("a panel is no group");
+        assert!(error.to_string().contains("not a container"), "{error}");
+        let error = session
+            .dispatch(
+                NODE_DELETE_MANY_ID,
+                &json_params(&NodeDeleteMany {
+                    nodes: Vec::new(),
+                    selector: Some(NodeSelector { size_under: Some(Length::ZERO), ..NodeSelector::default() }),
+                }),
+            )
+            .expect_err("a zero size threshold is refused");
+        assert!(error.to_string().contains("`size_under`"), "{error}");
+    }
+
+    #[test]
+    fn the_selector_matches_every_criterion_the_scene_states() {
+        let (mut session, ids) = cabinet_session();
+        let base = MaterialRef::new(7).expect("a material");
+        session
+            .dispatch(
+                "node.material.set",
+                &json_params(&NodeMaterialSet { node: ids.inner_panel, material: Some(base), finish: None }),
+            )
+            .expect("paint the door");
+        let project = session.project();
+        let numbers =
+            |selector: NodeSelector| -> Vec<u64> { selector.select(project).into_iter().map(Id::get).collect() };
+        assert_eq!(
+            numbers(NodeSelector { kind: Some(StructuralKind::Panel), ..NodeSelector::default() }),
+            vec![2, 4, 8, 7],
+            "the sample's shelf and front, the nested door and the side, in tree order"
+        );
+        assert_eq!(
+            numbers(NodeSelector { kind: Some(StructuralKind::Container), ..NodeSelector::default() }),
+            vec![3, 5, 6]
+        );
+        assert_eq!(
+            numbers(NodeSelector { geometry: Some(GeometryKind::Path), ..NodeSelector::default() }),
+            vec![10, 11]
+        );
+        assert_eq!(
+            numbers(NodeSelector { geometry: Some(GeometryKind::Asset), ..NodeSelector::default() }),
+            vec![9, 12]
+        );
+        assert_eq!(
+            numbers(NodeSelector { group: Some(ids.group), ..NodeSelector::default() }),
+            vec![5, 6, 8, 9, 7, 10, 11, 12]
+        );
+        assert_eq!(numbers(NodeSelector { group: Some(ids.nested), ..NodeSelector::default() }), vec![6, 8, 9]);
+        assert_eq!(
+            numbers(NodeSelector {
+                size_under: Some(Length::from_millimetres(5).expect("5 mm")),
+                ..NodeSelector::default()
+            }),
+            vec![12],
+            "only the micro mesh fits under 5 mm"
+        );
+        let tiny = SelectorBox { min: [Length::ZERO; 3], max: [Length::from_millimetres(5).expect("5 mm"); 3] };
+        assert_eq!(numbers(NodeSelector { bounds: Some(tiny), ..NodeSelector::default() }), vec![12]);
+        let nowhere = SelectorBox {
+            min: [Length::from_millimetres(100).expect("100 mm"); 3],
+            max: [Length::from_millimetres(200).expect("200 mm"); 3],
+        };
+        assert_eq!(numbers(NodeSelector { bounds: Some(nowhere), ..NodeSelector::default() }), Vec::<u64>::new());
+        assert_eq!(numbers(NodeSelector { material: Some(base), ..NodeSelector::default() }), vec![8]);
+        assert_eq!(
+            numbers(NodeSelector { missing_material: Some(true), ..NodeSelector::default() }),
+            vec![2, 4, 9, 7, 10, 11, 12]
+        );
+        assert_eq!(numbers(NodeSelector { missing_material: Some(false), ..NodeSelector::default() }), vec![8]);
+        assert_eq!(numbers(NodeSelector { name: Some("front".to_owned()), ..NodeSelector::default() }), vec![4]);
+        assert_eq!(numbers(NodeSelector { name: Some("SHARD".to_owned()), ..NodeSelector::default() }), vec![12]);
+    }
+
+    #[test]
+    fn the_bulk_commands_enable_only_on_a_selector_that_matches_a_target() {
+        let (session, ids) = cabinet_session();
+        let registry = CommandRegistry::new();
+        let delete = registry.get(NODE_DELETE_MANY_ID).expect("node.delete.many is registered");
+        let paint = registry.get(NODE_MATERIAL_SET_MANY_ID).expect("node.material.set_many is registered");
+        let base = MaterialRef::new(7).expect("a material");
+        assert!(delete.enabled(
+            &session,
+            &json_params(&NodeDeleteMany {
+                nodes: Vec::new(),
+                selector: Some(NodeSelector { group: Some(ids.group), ..NodeSelector::default() }),
+            })
+        ));
+        assert!(!delete.enabled(
+            &session,
+            &json_params(&NodeDeleteMany {
+                nodes: Vec::new(),
+                selector: Some(NodeSelector { name: Some("nothing".to_owned()), ..NodeSelector::default() }),
+            })
+        ));
+        assert!(paint.enabled(
+            &session,
+            &json_params(&NodeMaterialSetMany {
+                selector: NodeSelector { group: Some(ids.group), ..NodeSelector::default() },
+                material: Some(base),
+                finish: None,
+            })
+        ));
+        assert!(!paint.enabled(
+            &session,
+            &json_params(&NodeMaterialSetMany {
+                selector: NodeSelector { kind: Some(StructuralKind::Container), ..NodeSelector::default() },
+                material: Some(base),
+                finish: None,
+            })
+        ));
+        assert!(!paint.enabled(
+            &session,
+            &json_params(&NodeMaterialSetMany {
+                selector: NodeSelector { group: Some(ids.group), ..NodeSelector::default() },
+                material: None,
+                finish: Some(base),
+            })
+        ));
+    }
+
+    #[test]
+    fn a_name_by_geometry_command_names_nodes_by_placeholders_pattern_or_list_in_one_undo() {
+        // U182: `node.name.auto` applies the naming pass to existing nodes — the import's own
+        // placeholder names, a name pattern with `*` wildcards or an explicit list — in one revision
+        // and one undo entry, and refuses a criterion that names nothing.
+        let (mut session, ids) = cabinet_session();
+        let root = session.project().root().id();
+        for (id, name) in [(ids.outer_panel, "Part 123"), (ids.inner_panel, "Group 4"), (ids.body, "Part 7")] {
+            session
+                .dispatch("node.rename", &json_params(&NodeRename { node: id, name: name.to_owned() }))
+                .expect("a placeholder name");
+        }
+        let before = session.project().revision();
+        session
+            .dispatch(NODE_NAME_AUTO_ID, &json_params(&NodeNameAuto { imported: true, ..NodeNameAuto::default() }))
+            .expect("the placeholders are named from their geometry");
+        assert_eq!(session.project().revision().get(), before.get() + 1, "one revision");
+        let project = session.project();
+        assert_eq!(project.panel(ids.outer_panel).map(model::Panel::name), Some("Panel 200 × 100 × 18 mm"));
+        assert_eq!(project.panel(ids.inner_panel).map(model::Panel::name), Some("Panel 200 × 100 × 18 mm"));
+        assert_eq!(project.object(ids.body).map(model::Object::name), Some("Board 100 × 80 × 60 mm"));
+        assert_eq!(project.object(ids.path_a).map(model::Object::name), Some("Outline"), "a named node keeps its name");
+        session.undo().expect("one undo takes the whole batch back");
+        assert_eq!(
+            session.project().panel(ids.outer_panel).map(model::Panel::name),
+            Some("Part 123"),
+            "the placeholder is restored in one entry"
+        );
+
+        // A pattern with a wildcard names the nodes whose names match it.
+        session
+            .dispatch(
+                NODE_NAME_AUTO_ID,
+                &json_params(&NodeNameAuto { pattern: Some("Part *".to_owned()), ..NodeNameAuto::default() }),
+            )
+            .expect("the pattern matches the two Part placeholders");
+        assert_eq!(session.project().panel(ids.outer_panel).map(model::Panel::name), Some("Panel 200 × 100 × 18 mm"));
+        assert_eq!(session.project().object(ids.body).map(model::Object::name), Some("Board 100 × 80 × 60 mm"));
+        assert_eq!(session.project().panel(ids.inner_panel).map(model::Panel::name), Some("Group 4"));
+
+        // An explicit list names paths and meshes by what they are.
+        let names = [ids.path_a, ids.path_b, ids.micro];
+        session
+            .dispatch(
+                NODE_NAME_AUTO_ID,
+                &json_params(&NodeNameAuto { nodes: names.to_vec(), ..NodeNameAuto::default() }),
+            )
+            .expect("the explicit nodes are named by their geometry");
+        let project = session.project();
+        assert_eq!(project.object(ids.path_a).map(model::Object::name), Some("Frame 100 × 50 mm"));
+        assert_eq!(project.object(ids.path_b).map(model::Object::name), Some("Profile 100 mm"));
+        assert_eq!(project.object(ids.micro).map(model::Object::name), Some("Mesh 3 × 2 × 0 mm"));
+
+        // A node already carrying its geometric name is left alone: no revision moves.
+        let revision = session.project().revision();
+        session
+            .dispatch(
+                NODE_NAME_AUTO_ID,
+                &json_params(&NodeNameAuto { nodes: vec![ids.path_b], ..NodeNameAuto::default() }),
+            )
+            .expect("the same name is no change");
+        assert_eq!(session.project().revision(), revision);
+
+        // Refusals: no criterion, several criteria, nothing matched, an empty pattern, the root.
+        let registry = CommandRegistry::new();
+        let command = registry.get(NODE_NAME_AUTO_ID).expect("node.name.auto is registered");
+        for (params, needle) in [
+            (NodeNameAuto::default(), "name `nodes`"),
+            (NodeNameAuto { nodes: vec![ids.body], imported: true, ..NodeNameAuto::default() }, "not several"),
+            (
+                NodeNameAuto { pattern: Some("nothing-matches".to_owned()), ..NodeNameAuto::default() },
+                "nothing-matches",
+            ),
+            (NodeNameAuto { pattern: Some("  ".to_owned()), ..NodeNameAuto::default() }, "`pattern` is empty"),
+            (NodeNameAuto { nodes: vec![root], ..NodeNameAuto::default() }, "the root names no geometry"),
+            (
+                NodeNameAuto { nodes: vec![Id::new(999).expect("an id")], ..NodeNameAuto::default() },
+                "not in this document",
+            ),
+        ] {
+            assert!(!command.enabled(&session, &json_params(&params)), "disabled: {params:?}");
+            let error = session.dispatch(NODE_NAME_AUTO_ID, &json_params(&params)).expect_err("refused");
+            assert!(error.to_string().contains(needle), "`{needle}` is missing from: {error}");
+        }
     }
 }
 

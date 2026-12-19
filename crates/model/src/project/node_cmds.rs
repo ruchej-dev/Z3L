@@ -81,13 +81,13 @@ impl Project {
         self.set_node_pivot(id, pivot)
     }
 
-    /// Assigns or clears the render material every surface of a node wears, bumping the revision.
+    /// Assigns or clears the render appearance every surface of a node wears, bumping the revision.
     ///
-    /// A panel and an object draw a surface, so each wears one material of the workshop's library
-    /// and the frame paints all of it with that material. A container, a camera and a light draw
-    /// nothing and are refused. `None` clears the assignment, and the frame keeps its placeholder
-    /// tone until one is named (Y7).
-    pub fn set_node_material(&mut self, id: Id, material: Option<MaterialRef>) -> Result<Revision, ProjectError> {
+    /// A panel and an object draw a surface, so each wears a base material of the workshop's
+    /// library and at most one finish over it, and the frame composes the two into one surface. A
+    /// container, a camera and a light draw nothing and are refused. `None` clears the assignment,
+    /// and the frame keeps its placeholder tone until one is named (Y7, O18).
+    pub fn set_node_material(&mut self, id: Id, appearance: Option<Appearance>) -> Result<Revision, ProjectError> {
         if id == self.root.id() {
             return Err(ProjectError::RootImmutable { id });
         }
@@ -96,10 +96,42 @@ impl Project {
             return Err(ProjectError::NodeNotFound { id });
         };
         match node {
-            Node::Panel(panel) => panel.set_render_material(material),
-            Node::Object(object) => object.set_render_material(material),
+            Node::Panel(panel) => panel.set_render_material(appearance),
+            Node::Object(object) => object.set_render_material(appearance),
             Node::Container(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => {
                 return Err(ProjectError::NodeHasNoMaterial { id });
+            }
+        }
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
+    /// Assigns or clears the render appearance of many nodes, bumping the revision once (U173).
+    ///
+    /// Every node must be a panel or an object below the root; the first one that is not refuses
+    /// the whole batch and nothing is written, so a selector that happened to include a container
+    /// cannot leave half the scene painted.
+    pub fn set_nodes_material(&mut self, changes: &[(Id, Option<Appearance>)]) -> Result<Revision, ProjectError> {
+        if changes.is_empty() {
+            return Ok(self.revision);
+        }
+        for (id, _) in changes {
+            if *id == self.root.id() {
+                return Err(ProjectError::RootImmutable { id: *id });
+            }
+            match self.node(*id) {
+                Some(Node::Panel(_) | Node::Object(_)) => {}
+                Some(_) => return Err(ProjectError::NodeHasNoMaterial { id: *id }),
+                None => return Err(ProjectError::NodeNotFound { id: *id }),
+            }
+        }
+        let next_revision = self.next_revision()?;
+        for (id, appearance) in changes {
+            match self.node_mut(*id) {
+                Some(Node::Panel(panel)) => panel.set_render_material(*appearance),
+                Some(Node::Object(object)) => object.set_render_material(*appearance),
+                Some(_) => return Err(ProjectError::NodeHasNoMaterial { id: *id }),
+                None => return Err(ProjectError::NodeNotFound { id: *id }),
             }
         }
         self.revision = next_revision;
@@ -129,6 +161,38 @@ impl Project {
             Node::Container(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => {
                 return Err(ProjectError::NodeHasNoDecor { id });
             }
+        }
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
+    /// Assigns or clears the texture direction of a panel's material picture, bumping the revision
+    /// once (U183).
+    ///
+    /// Only a panel carries a texture direction: an object, a container, a camera, a light, an
+    /// instance and a drilling draw no panel material slot and are refused with the node id. `None`
+    /// clears the direction, so the frame falls back to the record's default and then to the
+    /// quarter-turn mapping.
+    pub fn set_node_decor_direction(
+        &mut self,
+        id: Id,
+        direction: Option<DecorDirection>,
+    ) -> Result<Revision, ProjectError> {
+        if id == self.root.id() {
+            return Err(ProjectError::RootImmutable { id });
+        }
+        let next_revision = self.next_revision()?;
+        let Some(node) = self.node_mut(id) else {
+            return Err(ProjectError::NodeNotFound { id });
+        };
+        match node {
+            Node::Panel(panel) => panel.set_decor_direction(direction),
+            Node::Object(_)
+            | Node::Container(_)
+            | Node::Camera(_)
+            | Node::Light(_)
+            | Node::Instance(_)
+            | Node::Drilling(_) => return Err(ProjectError::NodeHasNoTextureDirection { id }),
         }
         self.revision = next_revision;
         Ok(next_revision)
@@ -224,6 +288,31 @@ impl Project {
             return Err(ProjectError::NodeNotFound { id });
         };
         node.set_name(name);
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
+    /// Renames several nodes in one revision and one undo entry (U182).
+    ///
+    /// Every id must be in the document; the first missing one refuses the whole batch and writes
+    /// nothing. The names are stored verbatim, as [`Project::rename_node`] stores one.
+    pub fn rename_nodes(&mut self, renames: &[(Id, String)]) -> Result<Revision, ProjectError> {
+        if renames.is_empty() {
+            return Ok(self.revision);
+        }
+        for (id, _) in renames {
+            if !self.contains_node(*id) {
+                return Err(ProjectError::NodeNotFound { id: *id });
+            }
+        }
+        let next_revision = self.next_revision()?;
+        for (id, name) in renames {
+            if *id == self.root.id() {
+                self.root.set_name(name.clone());
+            } else if let Some(node) = self.node_mut(*id) {
+                node.set_name(name.clone());
+            }
+        }
         self.revision = next_revision;
         Ok(next_revision)
     }
@@ -352,6 +441,14 @@ impl Project {
         let mut map = BTreeMap::new();
         let new_id = assign_new_ids(&mut copy, &mut ids.into_iter(), &mut map)?;
         remap_references(&mut copy, &map);
+        // A copied pair carries its joints and a copied board does not: the joint joins the copy only
+        // when every panel it names was copied with it (K13, `docs/domain/fasteners.md` §5).
+        let drafts = self.copy_connections(&map);
+        let joint_ids = self.allocate_ids(drafts.len() as u64)?;
+        let mut joints = Vec::with_capacity(drafts.len());
+        for (draft, joint_id) in drafts.into_iter().zip(joint_ids) {
+            joints.push(Connection::new(joint_id, draft)?);
+        }
         let index = self
             .container(parent_id)
             .and_then(|container| container.children().iter().position(|child| child.id() == id))
@@ -359,6 +456,7 @@ impl Project {
         if self.attach(parent_id, Some(index.saturating_add(1)), copy).is_none() {
             return Err(ProjectError::ContainerNotFound { id: parent_id });
         }
+        self.connections.extend(joints);
         self.revision = next_revision;
         Ok(new_id)
     }
@@ -529,7 +627,7 @@ fn rebase_node_origin(node: Node, strategy: FrameAnchor) -> Result<Node, Project
                     object.set_pivot(pivot);
                     Ok(Node::Object(object))
                 }
-                Geometry::Primitive(_) => Err(ProjectError::OriginRebase { id }),
+                Geometry::Primitive(_) | Geometry::Profile(_) => Err(ProjectError::OriginRebase { id }),
             }
         }
         Node::Container(mut container) => {
@@ -1021,16 +1119,16 @@ mod tests {
         let mut project = Project::new(root).expect("a project around one object");
         let object = Id::new(2).expect("object id");
         let root = project.root().id();
-        let oak = MaterialRef::new(1).expect("a non-zero material");
+        let oak = Appearance::base_only(MaterialRef::new(1).expect("a non-zero material"));
 
         assert_eq!(project.set_node_material(object, Some(oak)).expect("an object wears a material").get(), 1);
-        assert_eq!(project.object(object).expect("object").render_material(), Some(oak));
+        assert_eq!(project.object(object).expect("object").render_material(), Some(oak.base()));
         assert!(project.object(object).expect("object").geometry().as_mesh().is_some(), "the body is untouched");
 
         let panel = Id::new(2).expect("panel id");
         let mut project = sample_project();
         assert_eq!(project.set_node_material(panel, Some(oak)).expect("a panel wears a material").get(), 1);
-        assert_eq!(project.panel(panel).expect("panel").render_material(), Some(oak));
+        assert_eq!(project.panel(panel).expect("panel").render_material(), Some(oak.base()));
         assert_eq!(project.set_node_material(panel, None).expect("the assignment is cleared").get(), 2);
         assert_eq!(project.panel(panel).expect("panel").render_material(), None, "a cleared panel keeps no material");
 

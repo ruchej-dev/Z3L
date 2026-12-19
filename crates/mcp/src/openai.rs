@@ -475,10 +475,13 @@ fn tools() -> Value {
             "function": {
                 "name": TOOL_QUERY,
                 "description": "Ask the open document a question and write nothing: the node tree, \
+                                the node rows with geometry, bounds, materials and leftovers, \
                                 one node's box or measured bounds, the parts table, the panel \
-                                diagnostics, the niche around a point, or `materials` — the records \
+                                diagnostics, the niche around a point, `materials` — the records \
                                 the workshop's catalogue carries, with the id a board or a band is \
-                                named by and its thickness. Call it to see what a batch left before \
+                                named by and its thickness — or `render_materials`, the merged \
+                                render library with ids, origins, read-only flags, channels and \
+                                decor/roughness summaries. Call it to see what a batch left before \
                                 you say what it did, and to name a material a command needs.",
                 "parameters": schema::<Query>(),
             }
@@ -538,9 +541,10 @@ fn system_message() -> String {
          rotation `[0, 0, 0, 1]`, never a bare array; a box is one `object.cuboid.create` with all \
          three sides, never one body per face.\n\n\
          The program, as it describes itself:\n{guide}\n\n\
-         The command ids of this build, each with its label:\n{catalogue}",
+         The command ids of this build, each with its label:\n{catalogue}{skills}",
         guide = engine::guide(),
         catalogue = index,
+        skills = crate::skills::system_section(),
     )
 }
 
@@ -1250,6 +1254,10 @@ mod tests {
         assert!(system.contains("Never ask the person for an id"), "and an id is never demanded");
         assert!(system.contains("\"translation\""), "the placement shape is stated");
         assert!(system.contains("never one body per face"), "one box is one body");
+        assert!(system.contains("scene-clean-materialize"), "the cleanup skill reaches the model");
+        assert!(system.contains("visual-render-check"), "the visual check skill reaches the model");
+        assert!(system.contains("node.delete.many"), "the cleanup recipe guidance reaches the model");
+        assert!(system.contains("coplanar"), "the noise diagnosis reaches the model");
     }
 
     #[test]

@@ -160,7 +160,7 @@ pub const BOARD_WITH_RADIUS: f64 = 40.0;
 pub const BOARD_WITH_RADIUS_SIZE: [f64; 2] = [200.0, 100.0];
 
 /// The field names of the header block.
-const HEADER_NAMES: &[&str] = &["", "Header", "Version", "Thumbnail", "Article", "Name", "FileType"];
+const HEADER_NAMES: &[&str] = &["", "Header", "Version", "Thumbnail", "Article", "Name", "FileType", "Code"];
 
 /// The id of a name in the document's dictionary.
 fn at(name: &str) -> u32 {
@@ -188,10 +188,45 @@ pub fn hardware() -> Vec<u8> {
     file
 }
 
+/// A whole hardware document holding **two** models and no boolean step.
+///
+/// The downloaded sets state this shape in 4 890 of their 6 810 documents — a hinge beside the cups
+/// it ships with — and I7's ruling of 2026-12-14 is one group in the tree for the file, one node per
+/// model.
+pub fn hardware_pair() -> Vec<u8> {
+    let mut file = MAGIC.to_vec();
+    file.extend_from_slice(&raw(&hardware_header()));
+    file.extend_from_slice(&raw(&hardware_pair_document()));
+    file
+}
+
 /// The header block of a hardware document: its article and its own file type (`2`).
 fn hardware_header() -> Vec<u8> {
-    let article = object(4, &[text(5, "Держатель"), int(6, 2)]);
-    body(HEADER_NAMES, &[object(1, &[int(2, 11), article])])
+    header_with("Держатель", None, 2, None)
+}
+
+/// A hardware document whose header states the article code and the preview picture a set's file
+/// carries, for a catalogue import test that joins the document by its article.
+pub fn hardware_article(code: &str, name: &str, thumbnail: &[u8]) -> Vec<u8> {
+    let mut file = MAGIC.to_vec();
+    file.extend_from_slice(&raw(&header_with(name, Some(code), 2, Some(thumbnail))));
+    file.extend_from_slice(&raw(&hardware_document()));
+    file
+}
+
+/// One header block: version 11, an optional thumbnail, the name, the file type and an optional
+/// article code.
+fn header_with(name: &str, code: Option<&str>, file_type: i32, thumbnail: Option<&[u8]>) -> Vec<u8> {
+    let mut fields = vec![int(2, 11)];
+    if let Some(bytes) = thumbnail {
+        fields.push(blob(3, bytes));
+    }
+    let mut article = vec![text(5, name), int(6, file_type)];
+    if let Some(code) = code {
+        article.push(text(7, code));
+    }
+    fields.push(object(4, &article));
+    body(HEADER_NAMES, &[object(1, &fields)])
 }
 
 /// The document block of a hardware document: one `1004` over two `2004`s.
@@ -235,6 +270,40 @@ fn hardware_document() -> Vec<u8> {
                 object(at("Camera"), &[]),
             ],
         )],
+    )
+}
+
+/// The document block of a hardware document whose model holds two profiles.
+fn hardware_pair_document() -> Vec<u8> {
+    let arm = profile("Плечо", [0.0, 0.0, 0.0], BODY_PROFILE);
+    let cup = profile("Чашка", [0.0, 40.0, 0.0], [20.0, 20.0]);
+    body(
+        NAMES,
+        &[object(
+            at("Document"),
+            &[
+                int(at("VersionMajor"), 25),
+                int(at("VersionMinor"), 17),
+                object(at("FurnList"), &[]),
+                object(at("Model"), &[arm, cup]),
+                object(at("ModelParams"), &[]),
+                object(at("Camera"), &[]),
+            ],
+        )],
+    )
+}
+
+/// One `2004` extrusion: a rectangle profile at `placed`, its thickness and its material.
+fn profile(name: &str, placed: [f64; 3], extent: [f64; 2]) -> Vec<u8> {
+    node(
+        2004,
+        name,
+        Some([placed[0], placed[1], placed[2], 0.0, 0.0, 0.0, 1.0]),
+        &[
+            blob(at("Contour"), &rectangle([0.0, 0.0], extent)),
+            real(at("Thickness"), BODY_THICKNESS),
+            text(at("Mat"), BODY_MATERIAL),
+        ],
     )
 }
 

@@ -9,6 +9,7 @@ use units::Length;
 
 use crate::error::CatalogError;
 use crate::price::Price;
+use crate::rule::RuleFamily;
 use crate::slug::Slug;
 
 /// A property's code, allocated by the package that declares the row.
@@ -246,6 +247,14 @@ pub enum PropertyType {
     Enum(Vec<String>),
     /// Another item's id.
     Ref,
+    /// The name of a rule table of `family` that the connected packages declare.
+    ///
+    /// A reference and never a free name: the card offers the rules the package holds, and a record
+    /// naming one nobody declares is refused when the package loads (O45, ADR 0260).
+    Rule {
+        /// The family the rule belongs to: a fastener pattern, a hardware table.
+        family: RuleFamily,
+    },
     /// A calendar date.
     Date,
     /// A colour, for display.
@@ -285,6 +294,10 @@ impl PropertyType {
             | (Self::Ref, PropertyValue::Ref(_))
             | (Self::Bool, PropertyValue::Bool(_))
             | (Self::Asset, PropertyValue::Asset(_)) => Ok(()),
+            (Self::Rule { .. }, PropertyValue::Rule(rule)) => {
+                Slug::new(rule.clone()).map_err(|error| error.to_string())?;
+                Ok(())
+            }
             (Self::Text { max_chars }, PropertyValue::Text(text)) => {
                 let length = text.chars().count();
                 if length > *max_chars {
@@ -314,12 +327,34 @@ pub const MAX_ASSET_PATH_CHARS: usize = 512;
 /// A file inside a package: where it sits relative to the package's root, and the hash that versions
 /// it (`§5.5`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "AssetWire", into = "AssetWire")]
 pub struct Asset {
     /// The path, relative to the package's root.
     path: String,
     /// The content hash, which is the file's version.
     hash: String,
+}
+
+/// The written form before validation, where a path may still leave its package.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssetWire {
+    path: String,
+    hash: String,
+}
+
+impl TryFrom<AssetWire> for Asset {
+    type Error = CatalogError;
+
+    fn try_from(wire: AssetWire) -> Result<Self, Self::Error> {
+        Self::new(wire.path, wire.hash)
+    }
+}
+
+impl From<Asset> for AssetWire {
+    fn from(asset: Asset) -> Self {
+        Self { path: asset.path, hash: asset.hash }
+    }
 }
 
 impl Asset {
@@ -479,6 +514,8 @@ pub enum PropertyValue {
     Enum(String),
     /// Another item's id.
     Ref(ItemId),
+    /// The name of a rule table the property's family declares.
+    Rule(String),
     /// A calendar date.
     Date(Date),
     /// A colour, for display.
@@ -501,6 +538,7 @@ impl PropertyValue {
             Self::Text(_) => "a text",
             Self::Enum(_) => "a listed value",
             Self::Ref(_) => "an item reference",
+            Self::Rule(_) => "a rule reference",
             Self::Date(_) => "a date",
             Self::Color(_) => "a colour",
             Self::Asset(_) => "a file",

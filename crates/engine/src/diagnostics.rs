@@ -7,7 +7,7 @@
 //! only its picture is gone.
 
 use catalog::Catalogue;
-use materials::{Library, MaterialId};
+use materials::{Catalog, MaterialId};
 use model::{
     ContourSegmentId, CoreViolation, CutoutDepth, EdgeId, Id, ItemId, MachiningId, MaterialRef, PanelGeometryError,
     Project, ProjectError, VertexId,
@@ -204,6 +204,15 @@ pub fn diagnose_panel(project: &Project, catalog: &Catalogue, panel_id: Id) -> V
     diagnostics
 }
 
+/// Which half of a record's render appearance a missing material was named as (O18).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MaterialRole {
+    /// The material the surface is made of.
+    Base,
+    /// The finish laid over the base.
+    Finish,
+}
+
 /// One catalogue record whose render material the workshop's library does not carry.
 ///
 /// The record is not broken: it keeps its id, its kind, its numbers and every query that answers
@@ -214,24 +223,33 @@ pub fn diagnose_panel(project: &Project, catalog: &Catalogue, panel_id: Id) -> V
 pub struct RecordMaterialGap {
     /// The record that names the material.
     pub record: ItemId,
+    /// Which role of the appearance the missing number answers to.
+    pub role: MaterialRole,
     /// The number it names.
     pub material: MaterialRef,
 }
 
-/// Every record whose render material `library` does not carry, in catalogue id order.
+/// Every record whose render appearance `library` does not carry, in catalogue id order.
 ///
 /// The directory and the library are two values with one reader (`§7`, ADR 0244): the catalogue
 /// never sees the library, so the comparison happens here, in the one place that holds both. A
-/// record that names no material is complete and is not reported.
-pub fn record_material_gaps(directory: &Catalogue, library: &Library) -> Vec<RecordMaterialGap> {
-    directory
-        .items()
-        .filter_map(|item| {
-            let material = item.render_material()?;
-            let wanted = MaterialId::new(material.get())?;
-            library.get(wanted).is_none().then_some(RecordMaterialGap { record: item.id(), material })
-        })
-        .collect()
+/// record that names no material is complete and is not reported; a finish named without a base
+/// cannot reach this point because the appearance refuses it at load (O18).
+pub fn record_material_gaps(directory: &Catalogue, library: &Catalog) -> Vec<RecordMaterialGap> {
+    let mut gaps = Vec::new();
+    for item in directory.items() {
+        let Some(appearance) = item.appearance() else { continue };
+        let base = appearance.base();
+        if MaterialId::new(base.get()).is_none_or(|wanted| library.get(wanted).is_none()) {
+            gaps.push(RecordMaterialGap { record: item.id(), role: MaterialRole::Base, material: base });
+        }
+        if let Some(finish) = appearance.finish()
+            && MaterialId::new(finish.get()).is_none_or(|wanted| library.get(wanted).is_none())
+        {
+            gaps.push(RecordMaterialGap { record: item.id(), role: MaterialRole::Finish, material: finish });
+        }
+    }
+    gaps
 }
 
 #[cfg(test)]
@@ -493,6 +511,7 @@ mod tests {
                 "name": "Root",
                 "placement": {"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0]},
                 "children": [{"panel": {
+                    "kind": "shelf",
                     "id": 2,
                     "name": "Broken",
                     "nominal_size": {"length": 700000, "width": 500000},
@@ -527,6 +546,7 @@ mod tests {
                 "name": "Root",
                 "placement": {"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0]},
                 "children": [{"panel": {
+                    "kind": "shelf",
                     "id": 2,
                     "name": "Panel",
                     "nominal_size": {"length": 700000, "width": 500000},
@@ -566,6 +586,7 @@ mod tests {
                 "name": "Root",
                 "placement": {"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0]},
                 "children": [{"panel": {
+                    "kind": "shelf",
                     "id": 2,
                     "name": "Panel",
                     "nominal_size": {"length": 700000, "width": 500000},
@@ -611,6 +632,7 @@ mod tests {
                 "name": "Root",
                 "placement": {"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0]},
                 "children": [{"panel": {
+                    "kind": "shelf",
                     "id": 2,
                     "name": "Panel",
                     "nominal_size": {"length": 700000, "width": 500000},
@@ -728,13 +750,56 @@ mod tests {
     }
 
     /// A library holding the materials `ids` name, each a plain base.
-    fn library_of(ids: &[u32]) -> Library {
+    fn library_of(ids: &[u32]) -> Catalog {
         let records = ids.iter().filter_map(|id| {
             let id = MaterialId::new(*id)?;
             let base = materials::Base::new([0.5, 0.4, 0.3], None, 0.4, 0.0, 1.5, 0.0, [0.0; 3]).ok()?;
             materials::Material::of_base(id, format!("Material {id}"), base).ok()
         });
-        Library::new(records).expect("a library")
+        Catalog::from(materials::Library::new(records).expect("a library"))
+    }
+
+    #[test]
+    fn a_missing_finish_is_a_gap_naming_its_role_and_the_record_still_resolves() {
+        let base = MaterialRef::new(4).expect("a material");
+        let finish = MaterialRef::new(9).expect("a material");
+        let library = library_of(&[4]);
+        let kind = catalog::Kind::new(
+            catalog::KindCode::new(1).expect("a kind code"),
+            catalog::Slug::new("sheet-material").expect("a slug"),
+            "Sheet material",
+            [],
+            [],
+            [catalog::Trait::Sheet],
+        )
+        .expect("a kind");
+        let record = catalog::NomenclatureItem::new(
+            ItemId::new(1, 1).expect("a record id"),
+            kind.code(),
+            "Oak board",
+            catalog::Slug::new("oak").expect("a slug"),
+            std::collections::BTreeMap::new(),
+        )
+        .expect("a record")
+        .with_appearance(model::Appearance::new(base, Some(finish)));
+        let directory = Catalogue::new(
+            [record],
+            catalog::Registries {
+                kinds: catalog::KindRegistry::new([kind]).expect("one kind"),
+                ..catalog::Registries::default()
+            },
+        )
+        .expect("a directory");
+        let gaps = record_material_gaps(&directory, &library);
+        assert_eq!(
+            gaps,
+            vec![RecordMaterialGap {
+                record: ItemId::new(1, 1).expect("a record id"),
+                role: MaterialRole::Finish,
+                material: finish,
+            }],
+            "the base resolves and only the missing finish is reported, by its role"
+        );
     }
 
     #[test]
@@ -744,7 +809,14 @@ mod tests {
         let library = library_of(&[4]);
 
         let gaps = record_material_gaps(&record_catalog(Some(gone)), &library);
-        assert_eq!(gaps, vec![RecordMaterialGap { record: ItemId::new(1, 1).expect("a record id"), material: gone }]);
+        assert_eq!(
+            gaps,
+            vec![RecordMaterialGap {
+                record: ItemId::new(1, 1).expect("a record id"),
+                role: MaterialRole::Base,
+                material: gone,
+            }]
+        );
         let directory = record_catalog(Some(gone));
         assert!(directory.item(ItemId::new(1, 1).expect("a record id")).is_some(), "the record still resolves");
         assert_eq!(directory.items().count(), 1, "and stays the one record the package carries");

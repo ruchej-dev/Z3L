@@ -329,13 +329,25 @@ The frame is drawn from its footprint: the base outline dashed, the same outline
 height, and one dashed vertical at each corner the shape really has — a fillet's tangency is smooth
 and stands none. A plain rectangle therefore still draws twelve edges.
 
-The frame is picked **by its envelope**, not only by its lines: a single click inside the piece, on
-empty space or on a line, selects the frame; a click on a part selects the part. The click is tested
-against the outline, so a cut corner and the space outside a drawn ring reserve nothing. Solids win a
-tie, so a click that hits a panel picks the panel. When several products contain the point, the
-innermost wins — measured by the reserved volume, the outline's own area times the height — which is
-how a product standing in the void of another stays reachable. A double click opens the product under
-the cursor. None of this is document data.
+A **closed** frame is picked by its whole envelope, not only by its lines: a single click inside the
+piece, on empty space or on a line, selects the frame together with every part below it; a click on a
+part selects the part. The click is tested against the outline, so a cut corner and the space outside
+a drawn ring reserve nothing. Solids win a tie, so a click that hits a panel picks the panel. When
+several products contain the point, the innermost wins — measured by the reserved volume, the
+outline's own area times the height — which is how a product standing in the void of another stays
+reachable.
+
+An **open** frame (the product the session works in) is transparent for picking: its empty space is
+empty space, so a click there selects nothing or whatever lies behind it, and only its drawn lines —
+the base outline ring, the top ring and the corner verticals — answer, within the same radius a path
+uses. Picking that way selects the frame alone: the envelope takes the selection ink and the
+screen-space outline and no part inside is highlighted with it. A rubber band skips an open frame's
+envelope for the same reason and takes the parts inside it. A closed frame with parts draws no lines
+and is still picked by its interior (ADR 0100, 0316).
+
+A double click opens the product under the cursor. A light's translucent pane is a source drawn over
+the scene, not a solid: a click through it reaches the panel behind and a rubber band does not take
+it (ADR 0309). None of this is document data.
 
 ## 10. What output sees
 

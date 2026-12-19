@@ -67,6 +67,10 @@ pub(crate) struct ProjectWire {
     root: Container,
     #[serde(default)]
     active_camera: Option<Id>,
+    #[serde(default)]
+    connections: Vec<Connection>,
+    #[serde(default)]
+    environment: Environment,
 }
 
 impl TryFrom<ProjectWire> for Project {
@@ -86,7 +90,18 @@ impl TryFrom<ProjectWire> for Project {
             return Err(ProjectError::RootPivotNotZero { found: root.pivot_local() });
         }
         let mut parents = Parents::default();
-        let max_id = scan_tree(&root, &mut parents)?;
+        let mut max_id = scan_tree(&root, &mut parents)?;
+        // A joint shares the document's id space with every node and machining record, so a file
+        // whose joints repeat an id is refused here rather than making two things one (§4.5).
+        let mut joints = Vec::with_capacity(wire.connections.len());
+        let mut seen: std::collections::HashSet<u64> = std::collections::HashSet::with_capacity(wire.connections.len());
+        for connection in wire.connections {
+            if !seen.insert(connection.id().get()) {
+                return Err(ProjectError::DuplicateId(connection.id()));
+            }
+            max_id = max_id.max(connection.id().get());
+            joints.push(connection);
+        }
         let next_id = match wire.next_id {
             Some(next_id) if next_id.get() <= max_id => {
                 return Err(ProjectError::NextIdNotAfterMax { next: next_id, max: max_id });
@@ -94,6 +109,7 @@ impl TryFrom<ProjectWire> for Project {
             Some(next_id) => next_id,
             None => next_id_after(max_id)?,
         };
+        wire.environment.validate()?;
         let active_camera = match wire.active_camera {
             Some(id) if node_at(&root, &parents, id).is_some_and(|node| node.as_camera().is_some()) => Some(id),
             Some(id) => return Err(ProjectError::CameraNotFound { id }),
@@ -105,6 +121,8 @@ impl TryFrom<ProjectWire> for Project {
             next_id,
             root,
             active_camera,
+            connections: joints,
+            environment: wire.environment,
             parents,
         })
     }
@@ -173,6 +191,63 @@ mod tests {
         wire["root"]["pivot_local"] = serde_json::json!([1000, 0, 0]);
         let error = serde_json::from_value::<Project>(wire).expect_err("the root defines the world frame");
         assert!(error.to_string().contains("root's pivot must be zero"), "error was {error}");
+    }
+
+    /// A project with one fastener joint between the fixture's shelf and its front.
+    fn project_with_a_joint() -> (Project, Id) {
+        let mut project = sample_project();
+        let shelf = Id::new(2).expect("the fixture's shelf");
+        let front = Id::new(4).expect("the fixture's front");
+        let joint = project
+            .add_connection(ConnectionDraft {
+                fastener: ItemId::FIRST,
+                joints: vec![
+                    Joint::new(
+                        shelf,
+                        MachiningAnchor::Edge { edge: EdgeRef::Rect { edge: EdgeId::new(2).expect("a test edge") } },
+                    ),
+                    Joint::new(front, MachiningAnchor::Face { side: FaceSide::B }),
+                ],
+                span: FastenSpan::Whole,
+                rule: None,
+                plug: Plug::Auto,
+                patch: false,
+            })
+            .expect("a joint");
+        (project, joint)
+    }
+
+    #[test]
+    fn a_document_carries_its_joints_through_a_file() {
+        let (project, joint) = project_with_a_joint();
+        let text = serde_json::to_string(&project).expect("serialize a project with a joint");
+        let back: Project = serde_json::from_str(&text).expect("read a project with a joint");
+        assert_eq!(back, project, "a joint survives the file unchanged");
+        assert_eq!(back.connection(joint).map(Connection::id), Some(joint));
+
+        // A document with no joint writes no such section at all.
+        let empty = serde_json::to_string(&sample_project()).expect("serialize an empty project");
+        assert!(!empty.contains("connections"), "an empty joint list is not written: {empty}");
+    }
+
+    #[test]
+    fn a_file_whose_joint_repeats_an_id_or_breaks_the_allocator_is_refused() {
+        let (project, joint) = project_with_a_joint();
+        let text = serde_json::to_string(&project).expect("serialize a project with a joint");
+
+        // The same joint twice: two records would share one id.
+        let once = serde_json::to_value(project.connection(joint).expect("the joint")).expect("a joint value");
+        let list = serde_json::json!([once, once]);
+        let mut value: serde_json::Value = serde_json::from_str(&text).expect("a project value");
+        value["connections"] = list;
+        let error = Project::from_value(value).expect_err("a repeated joint id is refused");
+        assert!(error.to_string().contains("duplicate"), "error was {error}");
+
+        // An allocator that would hand a stored joint's id to the next node.
+        let mut value: serde_json::Value = serde_json::from_str(&text).expect("a project value");
+        value["next_id"] = serde_json::Value::from(joint.get());
+        let error = Project::from_value(value).expect_err("the allocator must stand past every joint");
+        assert!(error.to_string().contains("must be greater than the largest used id"), "error was {error}");
     }
 
     #[test]

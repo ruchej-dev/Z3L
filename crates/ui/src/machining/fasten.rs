@@ -1,10 +1,11 @@
-//! The fastener-line section of the panel card.
+//! The fastener-line section of the panel card, and the parameter card it opens.
 //!
 //! A fastener row removes nothing: it names the record the shop screws in and the stretch of one end
 //! it runs along, and both the positions and the bores follow from that record (ADR 0150,
-//! `docs/domain/technology.md` §3). The section therefore edits four things and no geometry: the
-//! record, which end the row is measured from, how far it starts inside that end, and whether it runs
-//! a length or up to a clearance before the far end.
+//! `docs/domain/technology.md` §3). The section draws one short row per line — the end, a button
+//! carrying the record's name and the delete button — and the button opens the parameter card that
+//! edits the record, the end, the span mode, the inset and the run or clearance (U147, ADR 0292).
+//! The `+` in the section header opens the same card blank and appends a line on confirm.
 //!
 //! The record list is the directory's **fastener kind**: a screw, a dowel and a connector are
 //! records of that kind, and a board, an edge or a cutter is not (X151). A directory that declares no
@@ -13,12 +14,16 @@
 //! number never disappears from the document.
 
 use catalog::{Catalogue, Kind, NomenclatureItem};
-use egui::{ComboBox, Ui};
-use model::{FastenEnd, FastenSpan, Fastening, Id, ItemId, MachiningId};
-use text::Message;
+use egui::{ComboBox, RichText, Ui};
+use model::{
+    EdgeRef, FastenEnd, FastenSpan, Fastening, Id, ItemId, MachiningAnchor, Panel, PanelType, Project, RectEdge,
+};
+use text::{Lang, Message};
 use units::Length;
 
-use crate::panel_card::{millimetre_field, positive_length};
+use crate::panel_card::positive_length;
+use crate::scrub::{self, CommitPolicy, Scrub};
+use crate::theme;
 
 /// The kind a workshop files its fasteners under.
 ///
@@ -26,16 +31,9 @@ use crate::panel_card::{millimetre_field, positive_length};
 /// rather than a code written here; the starter and the recipe package both call it this (X151).
 const FASTENER_KIND: &str = "fastener";
 
-/// What the fastener section wants after one frame.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct FastenEdit {
-    /// Replacement parameters when a field or the picker committed a change.
-    pub(crate) params: Option<Fastening>,
-}
-
-/// The stretch of the end a row runs along, as the card offers it.
+/// The stretch of the end a line runs along, as the card offers it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SpanMode {
+pub(crate) enum SpanMode {
     Whole,
     Bounded,
     Cleared,
@@ -72,84 +70,228 @@ fn parts(span: FastenSpan) -> (FastenEnd, Length, Option<(SpanMode, Length)>) {
     }
 }
 
-/// Draws the fastener body and reports edited parameters.
-pub(crate) fn show(
-    ui: &mut Ui,
-    panel_id: Id,
-    machining: MachiningId,
-    fastening: &Fastening,
-    catalogue: &Catalogue,
-) -> FastenEdit {
-    let lang = crate::language(ui.ctx());
-    let (from, inset, extent) = parts(fastening.span());
-    let mut fastener = fastening.fastener();
-    let mut row_end = from;
-    let mut row_inset = inset;
-    let mut mode = extent.map_or(SpanMode::Whole, |(mode, _)| mode);
-    let mut run = extent.map_or(Length::from_micrometres(100_000), |(_, length)| length);
-    let mut committed = false;
+/// The draft the fastener parameter card edits before its one confirm.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct FastenDraft {
+    /// The record the line is bought as.
+    pub(crate) fastener: ItemId,
+    /// Which of the three stretches the line uses.
+    pub(crate) mode: SpanMode,
+    /// The end the stretch is measured from, when it is not the whole end.
+    pub(crate) from: FastenEnd,
+    /// How far inside the measured end the row starts.
+    pub(crate) inset: Length,
+    /// The length of a bounded run, or the clearance before the far end.
+    pub(crate) run: Length,
+    /// The board the line stands against, when a person named one (U159).
+    pub(crate) join: Option<Id>,
+}
 
-    ui.horizontal(|ui| {
-        ui.label(Message::FieldFastener.text(lang));
-        if let Some(chosen) = fastener_picker(ui, panel_id, machining, fastening.fastener(), catalogue) {
-            fastener = chosen;
-            committed = true;
+impl FastenDraft {
+    /// The draft a recorded line opens with.
+    pub(crate) fn of(fastening: &Fastening) -> Self {
+        let (from, inset, extent) = parts(fastening.span());
+        let (mode, run) = match extent {
+            Some((mode, run)) => (mode, run),
+            None => (SpanMode::Whole, Length::from_micrometres(100_000)),
+        };
+        Self { fastener: fastening.fastener(), mode, from, inset, run, join: None }
+    }
+
+    /// The blank draft a `+` opens: the first fastener the directory holds and the whole end.
+    pub(crate) fn blank(catalogue: &Catalogue) -> Self {
+        let fastener = fastener_choices(catalogue).first().map(|item| item.id()).unwrap_or(ItemId::FIRST);
+        Self {
+            fastener,
+            mode: SpanMode::Whole,
+            from: FastenEnd::Start,
+            inset: Length::ZERO,
+            run: Length::from_micrometres(100_000),
+            join: None,
         }
-        ui.label(Message::FieldSpan.text(lang));
-        ComboBox::from_id_salt(("fasten_span", panel_id.get(), machining.get()))
-            .selected_text(mode.label().text(lang))
+    }
+
+    /// The parameters this draft writes.
+    pub(crate) fn fastening(&self) -> Fastening {
+        let span = match self.mode {
+            SpanMode::Whole => FastenSpan::Whole,
+            SpanMode::Bounded => FastenSpan::Bounded { from: self.from, inset: self.inset, length: self.run },
+            SpanMode::Cleared => FastenSpan::Cleared { from: self.from, inset: self.inset, clearance: self.run },
+        };
+        Fastening::new(self.fastener, span)
+    }
+}
+
+/// The name the row's button and the card print for a record.
+pub(crate) fn record_name(catalogue: &Catalogue, fastener: ItemId, lang: Lang) -> String {
+    match catalogue.item(fastener) {
+        Some(item) => item.name().to_owned(),
+        None => Message::FastenerMissing.with(lang, [fastener.to_string()]),
+    }
+}
+
+/// The panel and draft one fastener parameter card's fields read and write.
+pub(crate) struct FastenFields<'a> {
+    pub(crate) panel_id: Id,
+    pub(crate) salt: u64,
+    pub(crate) anchor: &'a mut MachiningAnchor,
+    pub(crate) panel: &'a Panel,
+    pub(crate) project: &'a Project,
+    pub(crate) catalogue: &'a Catalogue,
+    pub(crate) draft: &'a mut FastenDraft,
+}
+
+/// Draws the four fields of one fastener line inside the parameter card.
+///
+/// The draft is the document's values until the card is confirmed; this writes only the draft.
+pub(crate) fn fields(ui: &mut Ui, fields: FastenFields<'_>) {
+    let FastenFields { panel_id, salt, anchor, panel, project, catalogue, draft } = fields;
+    let kind = PanelType::of_panel(panel, project.class(panel_id));
+    let lang = crate::language(ui.ctx());
+    if let Some(edge) = anchor.as_edge() {
+        caption(ui, Message::FieldEnd, lang);
+        let ends = super::panel_ends(panel, kind, lang);
+        let mut chosen = edge;
+        ComboBox::from_id_salt(("fasten_anchor", panel_id.get(), salt))
+            .width(ui.available_width())
+            .selected_text(super::end_label(&ends, edge, kind, lang))
             .show_ui(ui, |ui| {
-                for option in SpanMode::ALL {
-                    if ui.selectable_label(mode == option, option.label().text(lang)).clicked() && mode != option {
-                        mode = option;
-                        committed = true;
+                for (option, label) in &ends {
+                    let mut response = ui.selectable_label(*option == edge, label);
+                    if let EdgeRef::Rect { edge: id } = option
+                        && let Some(edge) = RectEdge::ALL.iter().find(|candidate| candidate.id() == *id)
+                    {
+                        response = response.on_hover_text(kind.rect_edge_name(*edge).text(lang));
+                    }
+                    if response.clicked() && *option != edge {
+                        chosen = *option;
                     }
                 }
             });
-    });
+        if chosen != edge {
+            *anchor = MachiningAnchor::edge(chosen);
+        }
+    }
 
-    if mode != SpanMode::Whole {
-        ui.horizontal(|ui| {
-            ui.label(Message::FastenMeasuredFrom.text(lang));
-            ComboBox::from_id_salt(("fasten_end", panel_id.get(), machining.get()))
-                .selected_text(end_label(row_end).text(lang))
+    caption(ui, Message::FieldFastener, lang);
+    let choices = fastener_choices(catalogue);
+    if choices.is_empty() {
+        ui.label(Message::FastenerNone.text(lang));
+    } else {
+        let selected = record_name(catalogue, draft.fastener, lang);
+        let current = draft.fastener;
+        ComboBox::from_id_salt(("fasten_record", panel_id.get(), salt))
+            .width(ui.available_width())
+            .selected_text(selected)
+            .show_ui(ui, |ui| {
+                for item in choices {
+                    let label = format!("{} · {}", item.name(), item.id());
+                    if ui.selectable_label(item.id() == current, label).clicked() && item.id() != current {
+                        draft.fastener = item.id();
+                    }
+                }
+            });
+    }
+
+    if let Some(edge) = anchor.as_edge().filter(|edge| matches!(edge, EdgeRef::Rect { .. })) {
+        let boards = project.standing_against(panel_id, edge);
+        if !boards.is_empty() {
+            caption(ui, Message::JointSecondField, lang);
+            let selected = draft
+                .join
+                .and_then(|id| project.node(id))
+                .map_or_else(|| Message::JointSecondNone.text(lang).to_owned(), |node| node.name().to_owned());
+            let current = draft.join;
+            ComboBox::from_id_salt(("fasten_join", panel_id.get(), salt))
+                .width(ui.available_width())
+                .selected_text(selected)
                 .show_ui(ui, |ui| {
-                    for option in ENDS {
-                        if ui.selectable_label(row_end == option, end_label(option).text(lang)).clicked()
-                            && row_end != option
-                        {
-                            row_end = option;
-                            committed = true;
+                    if ui.selectable_label(current.is_none(), Message::JointSecondNone.text(lang)).clicked()
+                        && current.is_some()
+                    {
+                        draft.join = None;
+                    }
+                    for board in &boards {
+                        let Some(node) = project.node(*board) else {
+                            continue;
+                        };
+                        if ui.selectable_label(current == Some(*board), node.name()).clicked() {
+                            draft.join = Some(*board);
                         }
                     }
                 });
-            ui.label(Message::FieldInset.text(lang));
-            if let Some(value) = millimetre_field(ui, row_inset, 0.0..=100_000.0).0.and_then(positive_length) {
-                row_inset = value;
-                committed = true;
-            }
-            let label = match mode {
-                SpanMode::Cleared => Message::FieldClearance,
-                SpanMode::Bounded | SpanMode::Whole => Message::FieldRun,
-            };
-            ui.label(label.text(lang));
-            if let Some(value) = millimetre_field(ui, run, 0.1..=100_000.0).0.and_then(positive_length) {
-                run = value;
-                committed = true;
-            }
-        });
+        } else {
+            draft.join = None;
+        }
+    } else {
+        draft.join = None;
     }
 
-    if !committed {
-        return FastenEdit::default();
+    caption(ui, Message::FieldSpan, lang);
+    let mut mode = draft.mode;
+    ComboBox::from_id_salt(("fasten_span", panel_id.get(), salt))
+        .width(ui.available_width())
+        .selected_text(mode.label().text(lang))
+        .show_ui(ui, |ui| {
+            for option in SpanMode::ALL {
+                if ui.selectable_label(mode == option, option.label().text(lang)).clicked() && mode != option {
+                    mode = option;
+                }
+            }
+        });
+    draft.mode = mode;
+
+    if draft.mode != SpanMode::Whole {
+        caption(ui, Message::FastenMeasuredFrom, lang);
+        let mut from = draft.from;
+        ComboBox::from_id_salt(("fasten_end", panel_id.get(), salt))
+            .width(ui.available_width())
+            .selected_text(end_label(from).text(lang))
+            .show_ui(ui, |ui| {
+                for option in ENDS {
+                    if ui.selectable_label(from == option, end_label(option).text(lang)).clicked() && from != option {
+                        from = option;
+                    }
+                }
+            });
+        draft.from = from;
+
+        caption(ui, Message::FieldInset, lang);
+        length_field(ui, &mut draft.inset, 0.0..=100_000.0, true);
+        let label = match draft.mode {
+            SpanMode::Cleared => Message::FieldClearance,
+            SpanMode::Bounded | SpanMode::Whole => Message::FieldRun,
+        };
+        caption(ui, label, lang);
+        length_field(ui, &mut draft.run, 0.1..=100_000.0, false);
     }
-    let span = match mode {
-        SpanMode::Whole => FastenSpan::Whole,
-        SpanMode::Bounded => FastenSpan::Bounded { from: row_end, inset: row_inset, length: run },
-        SpanMode::Cleared => FastenSpan::Cleared { from: row_end, inset: row_inset, clearance: run },
+}
+
+/// One caption above a control, so a narrow card reads as one column of labelled fields.
+fn caption(ui: &mut Ui, message: Message, lang: Lang) {
+    ui.add_space(2.0);
+    ui.label(RichText::new(message.text(lang)).color(theme::text_dim(ui)));
+}
+
+/// One length field of the card draft; a live drag updates the draft and confirm writes it once.
+fn length_field(ui: &mut Ui, value: &mut Length, range: std::ops::RangeInclusive<f64>, allow_zero: bool) {
+    let mut millimetres = value.millimetres_f64();
+    let _ = Scrub::new(&mut millimetres)
+        .speed(0.5)
+        .range(range)
+        .decimals(3)
+        .unit("mm")
+        .parse(scrub::parse_millimetres)
+        .policy(CommitPolicy::Live)
+        .show(ui);
+    let valid = if allow_zero {
+        scrub::millimetres(millimetres).filter(|length| !length.is_negative())
+    } else {
+        positive_length(millimetres)
     };
-    let params = Fastening::new(fastener, span);
-    FastenEdit { params: (params != *fastening).then_some(params) }
+    if let Some(valid) = valid {
+        *value = valid;
+    }
 }
 
 /// The directory's fasteners, in id order.
@@ -164,43 +306,6 @@ fn fastener_choices(catalogue: &Catalogue) -> Vec<&NomenclatureItem> {
         .map(Kind::code)
         .map(|kind| catalogue.items_of_kind(kind).collect())
         .unwrap_or_default()
-}
-
-/// The fasteners the directory carries, and the row's own record when it lost it.
-///
-/// A record that is gone keeps its id as the current choice and the sentence that says so, so the
-/// picker can replace it without the number vanishing from the panel. A directory with no fastener
-/// kind offers no record and says so in words rather than drawing an empty list.
-fn fastener_picker(
-    ui: &mut Ui,
-    panel_id: Id,
-    machining: MachiningId,
-    current: ItemId,
-    catalogue: &Catalogue,
-) -> Option<ItemId> {
-    let lang = crate::language(ui.ctx());
-    let choices = fastener_choices(catalogue);
-    if choices.is_empty() {
-        ui.label(Message::FastenerNone.text(lang));
-        return None;
-    }
-    let selected = match catalogue.item(current) {
-        Some(item) => item.name().to_owned(),
-        None => Message::FastenerMissing.with(lang, [current.to_string()]),
-    };
-    let mut chosen = None;
-    ComboBox::from_id_salt(("fasten_record", panel_id.get(), machining.get())).selected_text(selected).show_ui(
-        ui,
-        |ui| {
-            for item in choices {
-                let label = format!("{} · {}", item.name(), item.id());
-                if ui.selectable_label(item.id() == current, label).clicked() && item.id() != current {
-                    chosen = Some(item.id());
-                }
-            }
-        },
-    );
-    chosen
 }
 
 #[cfg(test)]
@@ -223,6 +328,20 @@ mod tests {
 
         let span = FastenSpan::Cleared { from: FastenEnd::Start, inset: millimetres(100), clearance: millimetres(30) };
         assert_eq!(parts(span), (FastenEnd::Start, millimetres(100), Some((SpanMode::Cleared, millimetres(30)))));
+    }
+
+    #[test]
+    fn a_draft_reads_back_the_fastening_it_was_made_from() {
+        let id = ItemId::new(1, 302).expect("a fastener");
+        for span in [
+            FastenSpan::Whole,
+            FastenSpan::Bounded { from: FastenEnd::Finish, inset: millimetres(12), length: millimetres(180) },
+            FastenSpan::Cleared { from: FastenEnd::Start, inset: millimetres(30), clearance: millimetres(20) },
+        ] {
+            let fastening = Fastening::new(id, span);
+            let draft = FastenDraft::of(&fastening);
+            assert_eq!(draft.fastening(), fastening, "one round trip keeps the numbers");
+        }
     }
 
     #[test]

@@ -919,10 +919,10 @@ fn a_pick_belongs_to_the_tab_that_asked_for_it() {
 }
 
 #[test]
-fn the_render_tab_turns_the_workspace_into_the_render_place_and_back() {
-    // The render place is a view of the scene in front, not a replacement for it (ADR 0211): the
-    // header's tab opens it, the page draws instead of the viewport and the ribbon, nothing floats
-    // over it, Escape and a document tab both go back, and no document revision moves either way.
+fn the_render_button_turns_the_workspace_into_this_scene_s_render_place_and_back() {
+    // The render place is a mode of the scene in front, not a replacement for it (ADR 0211): the
+    // header's button opens it, the page draws instead of the viewport and the ribbon, nothing floats
+    // over it, Escape and the document tab both go back, and no document revision moves either way.
     let mut harness = Harness::new("frame-render-place");
     let chrome = harness.settle();
     let revision = harness.revision();
@@ -931,7 +931,7 @@ fn the_render_tab_turns_the_workspace_into_the_render_place_and_back() {
     assert!(!chrome.covers(harness.last_scene.expect("the viewport").center()), "the scene is drawn");
 
     harness.app.handle_header_action(crate::header::HeaderAction::Render, &harness.ctx);
-    assert!(harness.app.render_open, "the tab opens the place");
+    assert!(harness.app.tabs.active().render_open, "the button opens the place");
     let chrome = harness.frame();
     let words = harness.drawn.clone();
     let title = Message::RenderTitle.text(text::Lang::En);
@@ -943,7 +943,7 @@ fn the_render_tab_turns_the_workspace_into_the_render_place_and_back() {
 
     // The same tab again goes back to the document, which is what a pressed tab does.
     harness.app.handle_header_action(crate::header::HeaderAction::Render, &harness.ctx);
-    assert!(!harness.app.render_open);
+    assert!(!harness.app.tabs.active().render_open);
     let chrome = harness.settle();
     assert!(chrome.ribbon.is_positive() && chrome.panels.left.is_some(), "the viewport and its chrome are back");
     assert_eq!(harness.revision(), revision, "and still no document was written");
@@ -1090,6 +1090,33 @@ fn the_tree_reads_by_meaning_and_a_part_inside_a_group_still_picks() {
     assert_eq!(harness.revision(), before, "and picking it writes no revision either");
     assert!(harness.drew("Wall cabinet"), "the wall product keeps its own row under the top: {:?}", harness.drawn);
     assert!(wall != floor, "the two products are two nodes");
+}
+
+#[test]
+fn find_in_tree_shows_and_unfolds_the_tree_and_keeps_the_revision() {
+    // U187: with the tree panel hidden, Ctrl+F brings the panel back, unfolds it and leaves the
+    // document alone.
+    let session = engine::Session::with_directory(model::testing::sample_project(), testkit::sample_catalog());
+    let front = Id::new(4).expect("sample front panel");
+    let mut harness = Harness::with_session("frame-find-in-tree", session);
+    harness.app.tabs.active_mut().editor.select_node(Some(front));
+    let before = harness.revision();
+    harness.app.shell.panels.scene.visible = false;
+    harness.frame();
+    assert_eq!(harness.settle().panels.left, None, "the tree is hidden to start");
+    harness.press(egui::Key::F, egui::Modifiers::CTRL);
+    for _ in 0..20 {
+        harness.frame();
+    }
+    assert!(
+        harness.app.shell.panels.scene.visible && harness.app.shell.panels.scene.expanded,
+        "the tree comes back unfolded"
+    );
+    let chrome = harness.frame();
+    let row = harness.tree_row(&chrome, "Front");
+    let left = chrome.panels.left.expect("the tree is up");
+    assert!(left.contains(row), "the selected row is inside the tree panel: {row:?} in {left:?}");
+    assert_eq!(harness.revision(), before, "revealing writes no document revision");
 }
 
 #[test]
@@ -3052,6 +3079,18 @@ fn collect_panels<'a>(children: &'a [model::Node], panels: &mut Vec<&'a model::P
 
 /// A product of 600 x 560 x 720 mm holding one 500 x 400 mm side panel, and both ids.
 /// The middle of a piece's world box, in the points the viewport draws it at.
+/// The screen point on one top edge of a node's world box, where an open frame's own line is.
+///
+/// X162: an open frame is transparent for picking, so a test that takes it by the body of the box
+/// must click one of its drawn edges instead of its middle.
+fn frame_edge_point(harness: &Harness, node: Id) -> egui::Pos2 {
+    let document = harness.app.tabs.active();
+    let (low, high) = document.session.project().world_box(node).expect("the node has a box");
+    let point = geom::DVec3::new((low.x + high.x) * 0.5, low.y, high.z);
+    let rect = document.scene_rect().expect("a settled frame gives the scene a rectangle");
+    gizmo_math::screen_point(document.camera(), rect, point).expect("the frame's edge is on screen")
+}
+
 fn piece_middle(harness: &Harness, node: Id) -> egui::Pos2 {
     let project = harness.app.tabs.active().session.project();
     let (low, high) = project.world_box(node).expect("the piece has a box");
@@ -3110,6 +3149,52 @@ fn a_click_inside_an_open_product_selects_the_part_under_the_pointer() {
         "the status bar names the part: {:?}",
         harness.drawn
     );
+}
+
+#[test]
+fn a_post_created_by_its_type_is_picked_where_its_board_stands() {
+    // U139: the typed post stores an identity placement and its stance stands the board, so the
+    // world box, the drawable and the pick agree and a click on the board selects it.
+    let mm = testkit::millimetres;
+    let root = model::Container::new(Id::new(1).expect("an id"), "Root", model::Placement::IDENTITY, Vec::new());
+    let mut project = model::Project::new(root).expect("an empty project");
+    let envelope = Envelope::new(mm(800), mm(600), mm(800)).expect("a box");
+    let product = project
+        .add_product(project.root().id(), "Cabinet", ClassCode::GENERAL_PRODUCT, envelope, model::Placement::IDENTITY)
+        .expect("a product");
+    let size = model::PanelNominalSize::new(mm(600), mm(400)).expect("a panel size");
+    let placement =
+        model::Placement::new(geom::DVec3::new(100.0, 100.0, 100.0), geom::DQuat::IDENTITY).expect("a placement");
+    let post = project
+        .add_panel_of_kind(product, "Post", size, None, mm(18), placement, model::PanelType::Post)
+        .expect("a post inside the product");
+    let mut session = engine::Session::with_directory(project, testkit::sample_catalog());
+    assert!(session.open_product(product), "the fixture product opens");
+    let mut harness = Harness::with_session("frame-post-pick", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+
+    let at = {
+        let document = harness.app.tabs.active_mut();
+        let world = document.session.project().world_placement(post).expect("a post has a frame");
+        let (low, high) = document.session.project().world_box(post).expect("a post has a box");
+        let centre = (low + high) * 0.5;
+        assert!(
+            world.transform_point(geom::DVec3::new(0.0, 0.0, 0.0)).distance(centre) > 0.0,
+            "the frame is not a point"
+        );
+        let rect = document.scene_rect().expect("a settled frame gives the scene a rectangle");
+        let at = gizmo_math::screen_point(document.camera(), rect, centre).expect("the post is on screen");
+        assert!(rect.contains(at), "the press lands on the scene: {at:?} in {rect:?}");
+        at
+    };
+    harness.click(at, egui::PointerButton::Primary);
+
+    assert_eq!(harness.selected(), vec![post], "a click lands on the upright board");
+    let panel = harness.app.tabs.active().session.project().panel(post).expect("the post");
+    assert_eq!(panel.kind(), model::PanelType::Post, "the board kept its type");
+    assert_eq!(panel.placement().rotation(), geom::DQuat::IDENTITY, "and its placement reads zero");
 }
 
 #[test]
@@ -4191,7 +4276,9 @@ fn the_wall_cell_creates_the_frontal_board_in_one_undo_step() {
         // The wall is the niche's height by its width, and its material runs along the depth.
         assert_eq!(panel.nominal_size().length(), envelope_size.2, "the length is the niche's height");
         assert_eq!(panel.nominal_size().width(), envelope_size.0, "the width is the niche's width");
-        let rotation = panel.placement().rotation();
+        assert_eq!(panel.kind(), model::PanelType::Wall, "the filled board carries its type");
+        assert_eq!(panel.placement().rotation(), geom::DQuat::IDENTITY, "a fresh wall is born at zero");
+        let rotation = panel.frame_placement().expect("the wall's frame").rotation();
         let close = |first: geom::DVec3, second: geom::DVec3| (first - second).length() <= 1.0e-9;
         assert!(close(rotation.mul_vec3(geom::DVec3::X), geom::DVec3::Z), "the length runs up the case");
         assert!(close(rotation.mul_vec3(geom::DVec3::Y), geom::DVec3::X), "the width runs across the front");
@@ -5143,16 +5230,10 @@ fn the_render_place_keeps_the_system_arrow_over_its_own_surfaces() {
         .find(|(_, word)| word.as_str() == Message::RenderSave.text(text::Lang::En))
         .map(|(rect, _)| rect.center())
         .expect("the rail draws its save row");
-    // The rail of numbers is a column on the right of the place, and its last rows leave the air a
-    // maker rests the pointer on; the air beside the picture is the place's own. Both lie inside
-    // the rectangle the viewport had before the place opened.
-    let lowest = harness
-        .drawn_rects
-        .iter()
-        .filter(|(rect, _)| rect.center().x > save.x - 60.0)
-        .map(|(rect, _)| rect.bottom())
-        .fold(f32::MIN, f32::max);
-    let rail = egui::pos2(save.x, lowest + 20.0);
+    // The rail's cards are a column on the right of the place, and the air beside the picture is
+    // the place's own. Both stand inside the rectangle the viewport had before the place opened:
+    // the rail's right gutter is air no card covers.
+    let rail = egui::pos2(scene.right() - 4.0, save.y);
     let air = egui::pos2(scene.left() + 20.0, save.y);
     for (at, surface) in [(rail, "the rail"), (air, "the air beside the picture")] {
         assert!(scene.contains(at), "{surface} stands inside the old work area: {at:?} in {scene:?}");
@@ -7716,7 +7797,7 @@ fn a_frames_brackets_travel_with_the_piece_in_hand() {
     harness.settle();
     assert_eq!(harness.app.tabs.active().brackets.len(), 8, "the open frame brackets its authored box");
 
-    let body = piece_middle(&harness, frame);
+    let body = frame_edge_point(&harness, frame);
     harness.click(body, egui::PointerButton::Primary);
     harness.hover(body + egui::vec2(90.0, -60.0));
     let delta = harness.app.tabs.active().carried_delta();
@@ -7769,7 +7850,7 @@ fn a_carried_frames_old_grip_is_no_target() {
     let high = harness.app.tabs.active().session.project().world_box(frame).expect("the frame has a box").1;
     let grip = gizmo_math::screen_point(harness.camera(), harness.scene(), high).expect("the top grip is on screen");
     let sides = frame_sides(&harness, frame);
-    let body = piece_middle(&harness, frame);
+    let body = frame_edge_point(&harness, frame);
     harness.click(body, egui::PointerButton::Primary);
     assert!(harness.app.tabs.active().holding_piece(), "the click took the frame");
     harness.hover(body + egui::vec2(70.0, -40.0));
@@ -7991,6 +8072,33 @@ fn rings_session(name: &str, rings: Vec<([i64; 2], [i64; 2])>) -> (Harness, Vec<
 /// The ink the frame last uploaded gave each ring it draws as a picked line chain.
 fn chain_inks(harness: &Harness) -> Vec<(Id, Option<[f32; 4]>)> {
     harness.app.tabs.active().highlighted_chains().iter().map(|chain| (chain.id, chain.color)).collect()
+}
+
+#[test]
+fn a_picked_panel_carries_the_selection_ink_on_its_silhouette() {
+    // X161, X168: selecting a panel marks it for a screen-space outline, and that outline is the
+    // silhouette of the shape under the current camera rather than every form edge of it.
+    let (session, shelf) = a_shelf_at(1234, 456, 789);
+    let mut harness = Harness::with_session("frame-panel-pick", session);
+    harness.settle();
+
+    harness.app.tabs.active_mut().editor.select_nodes(vec![shelf]);
+    harness.settle();
+    let edges = harness.app.tabs.active().highlighted_edges();
+    assert_eq!(edges.len(), 1, "the picked panel's silhouette is kept for the outline");
+    assert_eq!(edges[0].color, scene::SELECTION_LINE_COLOR, "and takes the selection ink");
+    assert!(!edges[0].edges.is_empty(), "the panel has fold and boundary edges to read a silhouette from");
+    let placed = edges[0].world_transform.transform_point3(geom::DVec3::ZERO);
+    let matrix = harness.app.tabs.active().session.project().world_matrix(shelf).expect("the shelf's transform");
+    assert_eq!(
+        [placed.x, placed.y, placed.z],
+        [matrix[0][3], matrix[1][3], matrix[2][3]],
+        "the outline reads the transform the uploaded frame gave the drawable"
+    );
+
+    harness.app.tabs.active_mut().editor.select_nodes(Vec::new());
+    harness.settle();
+    assert!(harness.app.tabs.active().highlighted_edges().is_empty(), "clearing the pick drops the outline");
 }
 
 #[test]
@@ -8276,6 +8384,18 @@ fn a_channel_call_is_answered_at_the_frame_boundary() {
     assert_eq!(window.active, 0, "and it is the one in front");
     assert!(!window.mode.is_empty(), "the armed gesture is named: {window:?}");
     assert!(!window.busy, "an idle frame is not a gesture");
+}
+
+#[test]
+fn saving_the_viewport_picture_without_a_device_is_a_readable_refusal() {
+    // U180: the shell's save row draws the viewport picture through the preview port, so a window
+    // built with no device (App::headless) answers the refusal in a sentence and writes no file.
+    let mut harness = Harness::new("frame-viewport-picture-no-device");
+    let out = testkit::scratch_dir("frame-viewport-picture-no-device-out").join("view.png");
+    harness.app.save_viewport_picture(&out);
+    let sentence = harness.app.tabs.active().last_error.clone().expect("the refusal reaches the status bar");
+    assert!(sentence.contains("device"), "the sentence names the missing device: {sentence}");
+    assert!(!out.exists(), "a refusal writes no picture");
 }
 
 #[test]
@@ -8812,6 +8932,140 @@ fn the_panel_says_how_long_the_agent_has_worked_and_what_it_is_doing() {
 }
 
 #[test]
+fn the_settings_view_page_scrolls_to_the_selection_group_and_offers_its_controls() {
+    // U196: the View page outgrew the modal, so its right column scrolls; the Selection group's
+    // width, colour and reset are reachable there and reading them writes no document.
+    let mut harness = Harness::new("frame-settings-selection");
+    harness.settle();
+    let revision = harness.revision();
+    harness.app.settings_open = true;
+    harness.app.settings_section = ui::settings::SettingsSection::Viewport;
+    harness.settle();
+    let title = harness.text_rect("Settings");
+    assert!(title.top() >= 0.0 && title.bottom() <= screen().bottom(), "the modal header is on screen: {title:?}");
+
+    let wheel = |points: f32| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, points),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    let page = egui::pos2(760.0, 480.0);
+    for _ in 0..4 {
+        harness.run(vec![egui::Event::PointerMoved(page), wheel(-240.0)]);
+        harness.settle();
+    }
+    for text in ["Selection", "Outline width", "Selection colour", "Reset selection"] {
+        assert!(harness.drew(text), "the scrolled View page draws `{text}`");
+        let rect = harness.text_rect(text);
+        assert!(screen().contains_rect(rect), "`{text}` is on screen after scrolling: {rect:?}");
+    }
+    assert!(harness.drew("1.5"), "the default outline width is shown in its field");
+    assert_eq!(harness.revision(), revision, "reading the Selection group writes no document");
+}
+
+#[test]
+fn an_open_frame_is_picked_by_its_edges_alone_and_selects_no_parts() {
+    // X162: the open frame is transparent for picking — its empty space selects nothing and the
+    // parts inside are picked on their own — while its own drawn edges pick the frame, and the frame
+    // reads as selected by its outline without any part highlighted with it.
+    let (project, product, panel) = product_with_a_side_panel();
+    let mut session = engine::Session::with_directory(project, testkit::sample_catalog());
+    assert!(session.open_product(product), "the fixture product opens");
+    let mut harness = Harness::with_session("frame-open-frame-edges", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+
+    let at = |harness: &Harness, point: geom::DVec3| {
+        let document = harness.app.tabs.active();
+        let rect = document.scene_rect().expect("a settled frame gives the scene a rectangle");
+        let screen = gizmo_math::screen_point(document.camera(), rect, point).expect("the point is on screen");
+        assert!(rect.contains(screen), "the point lands in the scene: {point:?} at {screen:?} in {rect:?}");
+        screen
+    };
+    // The product was opened before the shell built; nothing is selected when a click starts.
+    harness.app.tabs.active_mut().editor.select_nodes(Vec::new());
+    harness.settle();
+    assert!(harness.selected().is_empty(), "the fixture starts with no selection");
+    let inside = at(&harness, geom::DVec3::new(300.0, 280.0, 360.0));
+    harness.click(inside, egui::PointerButton::Primary);
+    assert!(
+        harness.selected().is_empty(),
+        "a click on the empty space inside an open frame selects nothing: {:?}",
+        harness.selected()
+    );
+
+    let edge = at(&harness, geom::DVec3::new(300.0, 0.0, 720.0));
+    harness.click(edge, egui::PointerButton::Primary);
+    assert_eq!(harness.selected(), vec![product], "a click on the frame's own edge picks the frame");
+    assert!(
+        harness.app.tabs.active().highlighted_edges().is_empty(),
+        "no part inside is highlighted with the open frame"
+    );
+    let envelopes = harness.app.tabs.active().highlighted_envelopes();
+    assert_eq!(envelopes.len(), 1, "the frame's own envelope carries the selection outline");
+    assert_eq!(envelopes[0].color, scene::SELECTION_LINE_COLOR);
+    assert!(!envelopes[0].lines.is_empty(), "the envelope has its rings and verticals to outline");
+    let _ = panel;
+}
+
+#[test]
+fn a_closed_frame_selects_everything_inside_it() {
+    // X162 kept ADR 0100's closed rule: the whole box picks the piece and every part below it is
+    // highlighted with it.
+    let (project, product, _panel) = product_with_a_side_panel();
+    let session = engine::Session::with_directory(project, testkit::sample_catalog());
+    let mut harness = Harness::with_session("frame-closed-frame", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    let inside = {
+        let document = harness.app.tabs.active();
+        let rect = document.scene_rect().expect("a settled frame gives the scene a rectangle");
+        gizmo_math::screen_point(document.camera(), rect, geom::DVec3::new(300.0, 280.0, 600.0))
+            .expect("the empty top of the box is on screen")
+    };
+    harness.click(inside, egui::PointerButton::Primary);
+    assert_eq!(harness.selected(), vec![product], "a closed frame picks as one object");
+    assert_eq!(harness.app.tabs.active().highlighted_edges().len(), 1, "its part is highlighted with the closed frame");
+    assert_eq!(harness.app.tabs.active().highlighted_edges()[0].color, scene::SELECTION_LINE_COLOR);
+    assert!(
+        harness.app.tabs.active().highlighted_envelopes().is_empty(),
+        "a closed frame with parts draws no envelope lines to outline"
+    );
+}
+
+#[test]
+fn the_workspace_selection_colour_reaches_every_open_tabs_picked_outlines() {
+    // U196: a selection colour chosen in the workspace is drawn by both the renderer and the shell
+    // over every open tab, so a change reaches each document and its picked outline takes the ink.
+    let (session, shelf) = a_shelf_at(1234, 456, 789);
+    let mut harness = Harness::with_session("frame-selection-settings", session);
+    harness.settle();
+    harness.app.tabs.active_mut().editor.select_nodes(vec![shelf]);
+    harness.settle();
+    assert_eq!(
+        harness.app.tabs.active().highlighted_edges()[0].color,
+        scene::SELECTION_LINE_COLOR,
+        "the default cyan is the frame's selection ink"
+    );
+
+    let before = harness.app.settings.clone();
+    harness.app.settings.selection = ui::settings::SelectionSettings { width_points: 3.0, color: Some([255, 32, 48]) };
+    let ctx = harness.ctx.clone();
+    harness.app.apply_settings(&before, &ctx);
+    harness.settle();
+    assert_eq!(
+        harness.app.tabs.active().highlighted_edges()[0].color,
+        [1.0, 32.0 / 255.0, 48.0 / 255.0, 1.0],
+        "the chosen colour reaches the picked panel's silhouette"
+    );
+    assert_eq!(harness.app.tabs.active().highlighted_chains().len(), 0, "the shelf is a body and carries no chain");
+}
+
+#[test]
 fn the_workspace_settings_reach_every_open_tab() {
     // The backend is the tab's, so a settings change is applied to every tab and not only to the one
     // in front: a scene that comes forward is already able to send (J24).
@@ -9037,6 +9291,18 @@ fn a_remembered_address_is_one_click_away_from_the_settings_page() {
     harness.app.settings_open = true;
     harness.app.settings_section = ui::settings::SettingsSection::Assistant;
     harness.settle();
+    // The settings page scrolls inside the modal, and the remembered list stands at its bottom.
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -400.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    for _ in 0..6 {
+        harness.run(vec![egui::Event::PointerMoved(egui::pos2(760.0, 420.0)), wheel.clone()]);
+        harness.settle();
+    }
     let point = harness
         .drawn_rects
         .iter()
@@ -9212,6 +9478,24 @@ fn the_assistant_panel_lists_what_the_rules_found() {
     // explains it. The fixture's panel is 700 mm wide in a 600 mm envelope, so the one finding is
     // the envelope rule and it names the panel the person can select.
     let (mut harness, panel) = chat_fixture("frame-findings");
+    // The sample's own shelf and front stand at the origin in the same plane as the new side panel,
+    // and two broad faces in one plane are a `coplanar_faces` finding of their own; move them apart
+    // so the envelope is the one mistake the fixture carries.
+    for (node, x) in [(2_u64, 1000.0), (4, 2000.0)] {
+        harness
+            .app
+            .tabs
+            .active_mut()
+            .session
+            .dispatch(
+                "node.placement.set",
+                &serde_json::json!({
+                    "node": node,
+                    "placement": {"translation": [x, 0, 0], "rotation": [0, 0, 0, 1]},
+                }),
+            )
+            .expect("the sample panel moves aside");
+    }
     harness.app.assistant_open = true;
     harness.frame();
     let findings = harness.app.chat_mut().findings();
@@ -10395,10 +10679,12 @@ fn a_drilling_is_drawn_as_one_depth_tested_axis_and_a_wire_cylinder_per_bore() {
 
 #[test]
 fn a_click_on_the_line_picks_it_and_the_placement_command_moves_it() {
-    // U131: a drilling draws no body, so the line's own projection is what a click picks. Once it is
-    // selected it is a node like any other: the ordinary placement command moves the line, and the
-    // picture and the derived holes follow it.
-    let mut harness = Harness::with_session("drill-pick", crate::scene_build::confirmat_session());
+    // U131, refined by X157: a drilling draws no body, so the line's own projection is what a click
+    // picks where the line is visible — here at its mouth on the board's top face, where U131 used
+    // to pick a line hidden inside the material and take the click from the surface. Once selected
+    // it is a node like any other: the ordinary placement command moves the line, and the picture
+    // and the derived holes follow it.
+    let mut harness = Harness::with_session("drill-pick", drilled_line_session());
     harness.settle();
     // The tree selects a node when the tab opens; the click below is what must select the line.
     harness.app.tabs.active_mut().editor.select_node(None);
@@ -10407,14 +10693,14 @@ fn a_click_on_the_line_picks_it_and_the_placement_command_moves_it() {
         let document = harness.app.tabs.active();
         assert!(document.editor.selected_nodes().is_empty(), "nothing is selected to begin with");
         let shape = document.drilling_shapes.first().expect("the scene draws its line");
-        let start = shape.placement.translation() + shape.placement.rotation() * geom::DVec3::Z * 15.0;
+        let start = shape.placement.translation();
         let at = gizmo_math::screen_point(harness.camera(), harness.scene(), start).expect("the line is on screen");
         let line = shape.id;
         harness.click(at, egui::PointerButton::Primary);
         line
     };
     harness.settle();
-    assert_eq!(harness.selected(), vec![line], "a click on the line selects the line, not the post behind it");
+    assert_eq!(harness.selected(), vec![line], "a click on the visible line selects the line");
 
     let before = harness.revision();
     let placement = harness.app.tabs.active().session.project().world_placement(line).expect("a world frame");
@@ -10536,6 +10822,37 @@ fn drawn_point(harness: &Harness, label: &str) -> egui::Pos2 {
         .unwrap_or_else(|| panic!("the frame never drew `{label}`"))
 }
 
+/// The point of a label inside the material window: the window is drawn after the chrome, so the
+/// last matching text is its own when a header label shares the word.
+fn material_point(harness: &Harness, label: &str) -> egui::Pos2 {
+    harness
+        .drawn_rects
+        .iter()
+        .rev()
+        .find(|(_, text)| text == label)
+        .map(|(rect, _)| rect.center())
+        .unwrap_or_else(|| panic!("the frame never drew `{label}` in the material window"))
+}
+
+/// The middle of an accessible button inside the material window, for an icon-only action (U204).
+fn material_control(harness: &Harness, label: &str) -> egui::Pos2 {
+    harness
+        .control(egui::accesskit::Role::Button, label)
+        .unwrap_or_else(|| panic!("the frame never drew the material control `{label}`"))
+}
+
+/// Creates one Surface draft through the typed Create asset menu, the way a person does.
+fn create_surface(harness: &mut Harness) {
+    harness.settle();
+    harness.click(
+        drawn_point(harness, &format!("{} ▾", Message::MaterialsCreateAsset.text(Lang::En))),
+        egui::PointerButton::Primary,
+    );
+    harness.settle();
+    harness.click(material_point(harness, Message::SectionSurface.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+}
+
 /// Writes one opaque texel as a PNG, so a chosen picture is a file the library reads.
 fn write_scan(path: &std::path::Path, texel: [u8; 4]) {
     let file = std::fs::File::create(path).expect("a fresh file");
@@ -10558,9 +10875,8 @@ fn session_wearing(material: u32, library: materials::Library) -> engine::Sessio
     let mut project = testkit::sample_project();
     let panel = Id::new(2).expect("the fixture's panel");
     let worn = model::MaterialRef::new(material).expect("a non-zero material");
-    project.set_node_material(panel, Some(worn)).expect("a panel wears one record");
-    let materials = std::sync::Arc::new(library);
-    engine::Session::new(project).with_materials(materials)
+    project.set_node_material(panel, Some(model::Appearance::base_only(worn))).expect("a panel wears one record");
+    engine::Session::new(project).with_materials(library)
 }
 
 /// The colour the frame drew `panel` with, which is the record it names or the placeholder.
@@ -10577,6 +10893,529 @@ fn panel_colour(harness: &Harness, panel: Id) -> [f32; 4] {
         .expect("the panel is drawn")
 }
 
+/// Writes a small workspace library with a nested folder and a decor picture, then reloads it.
+fn library_with_nested_folder(harness: &mut Harness) -> materials::Store {
+    let store = material_store(harness);
+    std::fs::create_dir_all(store.textures()).expect("the textures folder");
+    write_scan(&store.textures().join("oak.png"), [0x6d, 0x4b, 0x2a, 0xff]);
+    let decor = materials::Decor::new(
+        "textures/oak.png",
+        units::Length::from_millimetres(600).expect("a length"),
+        materials::Turns::ALONG,
+    )
+    .expect("a decor");
+    let base = materials::Base::matte([0.62, 0.42, 0.22]).expect("a board").with_decor(Some(decor));
+    let oak = materials::Material::of_base(materials::MaterialId::new(1).expect("id"), "Oak", base)
+        .expect("a record")
+        .with_group("Wood/Veneer")
+        .expect("a folder");
+    let steel = board(2, "Steel", [0.7, 0.72, 0.74]);
+    let library = materials::Library::new([oak, steel])
+        .expect("two records")
+        .with_folder("Wood/Veneer/Unused")
+        .expect("an empty nested folder");
+    store.write(&library).expect("the workspace library writes");
+    harness.app.reload_materials();
+    store
+}
+
+/// Folds the standard library in the tree so the workspace library is in view.
+fn collapse_standard_library(harness: &mut Harness) {
+    let rect = harness
+        .drawn_rects
+        .iter()
+        .rev()
+        .find(|(_, text)| text.starts_with("Standard library ("))
+        .map(|(rect, _)| *rect)
+        .expect("the standard library header is drawn");
+    let chevron = egui::pos2(rect.left() - 10.0, rect.center().y);
+    harness.click(chevron, egui::PointerButton::Primary);
+    harness.settle();
+}
+
+/// Removes `chars` characters before the caret, then types `text` into the focused field.
+fn replace_focused_text(harness: &mut Harness, chars: usize, text: &str) {
+    for _ in 0..chars {
+        harness.press(egui::Key::Backspace, egui::Modifiers::NONE);
+    }
+    type_text(harness, text);
+    harness.settle();
+}
+
+#[test]
+fn the_tree_renames_a_nested_folder_and_writes_it_with_a_backup() {
+    let mut harness = Harness::new("frame-materials-rename-folder");
+    let store = library_with_nested_folder(&mut harness);
+    let revision = harness.revision();
+    harness.app.material_window.open();
+    harness.settle();
+    collapse_standard_library(&mut harness);
+    assert!(harness.drew("Veneer (1)"), "the nested folder is listed: {:?}", harness.drawn);
+    let veneer = material_point(&harness, "Veneer (1)");
+    harness.click(veneer, egui::PointerButton::Primary);
+    assert!(
+        harness.drew("Create in: Workspace library / Wood / Veneer"),
+        "selecting the folder scopes creation to it: {:?}",
+        harness.drawn
+    );
+    let rename = material_control(&harness, Message::MaterialsRenameNode.text(Lang::En));
+    harness.click(rename, egui::PointerButton::Primary);
+    harness.settle();
+    replace_focused_text(&mut harness, "Wood/Veneer".chars().count(), "Panels");
+    harness
+        .click(material_point(&harness, Message::MaterialsRenameConfirm.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+
+    let library = store.read().expect("the renamed library reads");
+    assert_eq!(
+        library.get(materials::MaterialId::new(1).expect("id")).and_then(materials::Material::group),
+        Some("Wood/Panels")
+    );
+    assert!(library.folders().iter().any(|folder| folder == "Wood/Panels/Unused"), "nested empty folders move too");
+    assert!(store.library_path().with_file_name("library.json.bak").is_file(), "the old library is kept");
+    assert_eq!(harness.revision(), revision, "renaming a folder moves no document");
+    assert!(harness.drew("Panels (1)"), "the tree lists the renamed folder: {:?}", harness.drawn);
+    let status = harness.app.material_window.status().expect("the window says where it landed");
+    assert!(status.contains("Wood/Panels"), "target feedback names the new path: {status}");
+    assert!(!store.root().join(".library.json.tmp").exists(), "no temporary file is left behind");
+}
+
+#[test]
+fn the_tree_renames_a_material_and_refuses_a_duplicate_name() {
+    let mut harness = Harness::new("frame-materials-rename-material");
+    let store = library_with_nested_folder(&mut harness);
+    harness.app.material_window.open();
+    harness.settle();
+    collapse_standard_library(&mut harness);
+    let oak = material_point(&harness, "Oak");
+    harness.click(oak, egui::PointerButton::Primary);
+    harness.settle();
+    harness
+        .click(material_control(&harness, Message::MaterialsRenameNode.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    replace_focused_text(&mut harness, "Oak".chars().count(), "Golden Oak");
+    harness
+        .click(material_point(&harness, Message::MaterialsRenameConfirm.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    let library = store.read().expect("the renamed library reads");
+    assert_eq!(
+        library.get(materials::MaterialId::new(1).expect("id")).map(materials::Material::name),
+        Some("Golden Oak")
+    );
+    assert_eq!(
+        harness.app.material_window.draft().map(|record| record.name().to_owned()),
+        Some("Golden Oak".to_owned()),
+        "the open draft takes the renamed name"
+    );
+    let status = harness.app.material_window.status().expect("target feedback");
+    assert!(status.contains("Golden Oak"), "{status}");
+
+    // A duplicate name is refused with a sentence and the library is not written again.
+    let before = std::fs::read(store.library_path()).expect("the library file");
+    harness
+        .click(material_control(&harness, Message::MaterialsRenameNode.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    replace_focused_text(&mut harness, "Golden Oak".chars().count(), "Steel");
+    harness
+        .click(material_point(&harness, Message::MaterialsRenameConfirm.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.drew("Steel"), "the refusal names the duplicate");
+    assert!(
+        harness.app.material_window.notice().is_some_and(|notice| notice.contains("Steel")),
+        "the sentence names the record: {:?}",
+        harness.app.material_window.notice()
+    );
+    assert_eq!(std::fs::read(store.library_path()).expect("the file is untouched"), before, "a refusal writes nothing");
+}
+
+#[test]
+fn an_external_library_is_renamed_from_the_tree_and_rewritten_in_its_manifest() {
+    let mut harness = Harness::new("frame-materials-rename-library");
+    let folder = harness.path.parent().expect("the workspace folder").join("Kitchen Set");
+    let external = materials::Store::at(&folder);
+    external
+        .write(&materials::Library::new([board(1, "External oak", [0.45, 0.30, 0.15])]).expect("one record"))
+        .expect("the external library");
+    harness.app.take_material_library(folder);
+    harness.settle();
+    harness.app.material_window.open();
+    harness.settle();
+    collapse_standard_library(&mut harness);
+    assert!(harness.drew("Kitchen Set (1)"), "the connected library is listed: {:?}", harness.drawn);
+    harness.click(material_point(&harness, "Kitchen Set (1)"), egui::PointerButton::Primary);
+    harness.settle();
+    harness
+        .click(material_control(&harness, Message::MaterialsRenameNode.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    replace_focused_text(&mut harness, "Kitchen Set".chars().count(), "Oak set");
+    harness
+        .click(material_point(&harness, Message::MaterialsRenameConfirm.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    let connections = material_store(&harness).read_connections().expect("connections read");
+    assert_eq!(connections.len(), 1);
+    assert_eq!(connections[0].name(), "Oak set");
+    assert!(harness.drew("Oak set (1)"), "the tree shows the new name: {:?}", harness.drawn);
+    let status = harness.app.material_window.status().expect("target feedback");
+    assert!(status.contains("Oak set"), "{status}");
+}
+
+#[test]
+fn save_library_as_writes_a_package_from_the_window_and_refuses_a_conflicting_target() {
+    let mut harness = Harness::new("frame-materials-save-as");
+    let store = library_with_nested_folder(&mut harness);
+    harness.app.material_window.open();
+    harness.settle();
+    let out = testkit::scratch_dir("frame-materials-save-as-out").join("shared");
+    harness.click(
+        material_control(&harness, Message::MaterialsSaveLibraryAs.text(Lang::En)),
+        egui::PointerButton::Primary,
+    );
+    assert!(harness.app.picker.answer(Some(out.clone())), "the folder picker is up");
+    harness.settle();
+    assert!(
+        out.join("library.json").is_file() && out.join("textures/oak.png").is_file(),
+        "the package is a folder with the same layout"
+    );
+    assert_eq!(
+        material_store(&harness).read().expect("the workspace library is not changed"),
+        store.read().expect("the workspace library"),
+        "save-as leaves the workspace library alone"
+    );
+    let status = harness.app.material_window.status().expect("target feedback names the package");
+    assert!(status.contains("shared"), "{status}");
+
+    let before = std::fs::read(out.join("library.json")).expect("the package manifest");
+    harness.click(
+        material_control(&harness, Message::MaterialsSaveLibraryAs.text(Lang::En)),
+        egui::PointerButton::Primary,
+    );
+    assert!(harness.app.picker.answer(Some(out.clone())));
+    harness.settle();
+    assert!(
+        harness.app.material_window.notice().is_some_and(|notice| notice.contains("library.json")),
+        "a conflicting target is refused: {:?}",
+        harness.app.material_window.notice()
+    );
+    assert_eq!(std::fs::read(out.join("library.json")).expect("the package manifest"), before);
+}
+
+#[test]
+fn library_archive_export_and_import_use_the_menu_and_the_same_layout() {
+    let mut harness = Harness::new("frame-materials-archive");
+    let store = library_with_nested_folder(&mut harness);
+    let revision = harness.revision();
+    harness.app.material_window.open();
+    harness.settle();
+    let out_dir = testkit::scratch_dir("frame-materials-archive-out");
+    harness.click(
+        material_control(&harness, Message::MaterialsLibraryMenu.text(Lang::En).trim_end_matches(" ▾")),
+        egui::PointerButton::Primary,
+    );
+    harness.settle();
+    assert!(harness.drew(Message::MaterialsExportArchive.text(Lang::En)), "the menu lists export: {:?}", harness.drawn);
+    harness
+        .click(material_point(&harness, Message::MaterialsExportArchive.text(Lang::En)), egui::PointerButton::Primary);
+    let typed = out_dir.join("shop");
+    assert!(harness.app.picker.answer(Some(typed)), "the save picker is up");
+    harness.settle();
+    let archive = out_dir.join("shop.zip");
+    assert!(archive.is_file(), "the archive carries the .zip extension");
+    let status = harness.app.material_window.status().expect("target feedback");
+    assert!(status.contains("shop.zip"), "{status}");
+    assert_eq!(harness.revision(), revision, "exporting moves no document");
+
+    harness.click(
+        material_control(&harness, Message::MaterialsLibraryMenu.text(Lang::En).trim_end_matches(" ▾")),
+        egui::PointerButton::Primary,
+    );
+    harness.settle();
+    harness
+        .click(material_point(&harness, Message::MaterialsImportArchive.text(Lang::En)), egui::PointerButton::Primary);
+    assert!(harness.app.picker.answer(Some(archive)), "the import picker is up");
+    harness.settle();
+    let connections = store.read_connections().expect("connections read");
+    assert_eq!(connections.len(), 1, "the imported archive is connected as an external library");
+    let catalog = harness.app.tabs.active().session.materials().clone();
+    assert!(
+        catalog.records().any(|record| record.name() == "Oak" && record.id().get() >= 2_000_000),
+        "the imported package's records reach the catalog read-only"
+    );
+    let status = harness.app.material_window.status().expect("target feedback");
+    assert!(status.contains("imported"), "{status}");
+    assert_eq!(harness.revision(), revision, "importing moves no document");
+}
+
+#[test]
+fn a_texture_is_renamed_from_the_textures_tab_and_records_follow() {
+    let mut harness = Harness::new("frame-materials-rename-texture");
+    let store = library_with_nested_folder(&mut harness);
+    harness.app.material_window.open();
+    harness.settle();
+    harness.click(material_point(&harness, Message::MaterialsTabTextures.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    harness.click(material_point(&harness, "oak.png"), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(
+        harness.control(egui::accesskit::Role::Button, Message::MaterialsTextureRename.text(Lang::En)).is_some(),
+        "the texture action is drawn"
+    );
+    harness.click(
+        material_control(&harness, Message::MaterialsTextureRename.text(Lang::En)),
+        egui::PointerButton::Primary,
+    );
+    harness.settle();
+    replace_focused_text(&mut harness, "oak.png".chars().count(), "oak-natural");
+    harness
+        .click(material_point(&harness, Message::MaterialsRenameConfirm.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(store.textures().join("oak-natural.png").is_file(), "the picture is renamed under textures/");
+    assert!(!store.textures().join("oak.png").exists(), "the old file is gone");
+    let library = store.read().expect("the library reads");
+    let record = library.get(materials::MaterialId::new(1).expect("id")).expect("the record");
+    assert_eq!(
+        record.base().and_then(materials::Base::decor).map(materials::Decor::picture),
+        Some("textures/oak-natural.png"),
+        "the record was rewritten to the new relative path"
+    );
+    assert!(store.library_path().with_file_name("library.json.bak").is_file(), "the old library is kept");
+    let status = harness.app.material_window.status().expect("target feedback");
+    assert!(status.contains("oak-natural.png"), "{status}");
+}
+
+#[test]
+fn the_emboss_card_turns_relief_on_in_the_draft_and_never_writes_by_itself() {
+    // U201: the Surface inspector's Emboss card edits the draft (preset, depth, tile, angle, seed,
+    // roughness, contrast, custom settings); nothing is written until Save.
+    let mut harness = Harness::new("frame-material-emboss-card");
+    let _store = library_with_nested_folder(&mut harness);
+    let revision = harness.revision();
+    harness.app.material_window.open();
+    harness.settle();
+    collapse_standard_library(&mut harness);
+    harness.click(material_point(&harness, "Oak"), egui::PointerButton::Primary);
+    harness.settle();
+    // The Emboss card sits under the base, decor, relief and coat cards: scroll the field column
+    // to its end (the scroll is bounded and the pointer stays over the fields).
+    let over_fields = material_point(&harness, Message::MaterialDecor.text(Lang::En));
+    for _ in 0..8 {
+        harness.run(vec![egui::Event::PointerMoved(over_fields), wheel(-600.0)]);
+        harness.settle();
+    }
+    assert!(harness.drew(Message::MaterialEmboss.text(Lang::En)), "the Emboss card is drawn: {:?}", harness.drawn);
+    assert!(!harness.drew(Message::MaterialEmbossPattern.text(Lang::En)), "the emboss is off at first");
+    harness.click(material_point(&harness, Message::MaterialEmboss.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    let draft = harness.app.material_window.draft().expect("the draft is valid");
+    let emboss = draft.emboss().expect("turning the checkbox on gives the record an emboss");
+    assert_eq!(emboss.kind().preset(), Some(materials::EmbossPreset::St10), "it starts from a built-in preset");
+    assert!(harness.drew(Message::MaterialEmbossPattern.text(Lang::En)), "the pattern row appears");
+    assert!(harness.drew("ST10"), "the preset is named: {:?}", harness.drawn);
+    assert_eq!(harness.revision(), revision, "the emboss card edits the draft and moves no document");
+}
+
+#[test]
+fn the_preview_swatch_controls_are_view_state_and_move_no_document() {
+    // U203: Live/Paused, Render once and the preview resolution are the window's own view state;
+    // clicking them traces or defers the swatch and leaves the document's revision alone.
+    let mut harness = Harness::new("frame-material-preview-controls");
+    let _store = library_with_nested_folder(&mut harness);
+    let revision = harness.revision();
+    harness.app.material_window.open();
+    harness.settle();
+    collapse_standard_library(&mut harness);
+    harness.click(material_point(&harness, "Oak"), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.drew(Message::MaterialPreviewLive.text(Lang::En)), "the preview starts live: {:?}", harness.drawn);
+    harness.click(material_point(&harness, Message::MaterialPreviewLive.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(!harness.app.material_window.preview_live(), "Live pauses the preview");
+    assert!(
+        harness.drew(Message::MaterialPreviewPaused.text(Lang::En)),
+        "the button names the paused state: {:?}",
+        harness.drawn
+    );
+    harness.click(
+        material_point(&harness, Message::MaterialPreviewRenderOnce.text(Lang::En)),
+        egui::PointerButton::Primary,
+    );
+    harness.settle();
+    assert!(harness.drew("512 px") && harness.drew("1024 px") && harness.drew("2048 px"), "three visible resolutions");
+    harness.click(material_point(&harness, "2048 px"), egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(harness.app.material_window.preview_resolution(), 2048, "the clicked resolution is chosen directly");
+    harness.click(material_control(&harness, "4"), egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(harness.app.material_window.preview_samples(), 4, "the sample count is chosen directly");
+    assert_eq!(harness.app.material_window.preview_model(), &ui::material_window::PreviewModel::Pozitano);
+    assert_eq!(harness.revision(), revision, "no preview control moves the document");
+}
+
+#[test]
+fn a_texture_is_created_duplicated_moved_replaced_and_deleted_from_the_textures_tab() {
+    // U202: the Textures tab is an asset list over the library's `textures/` folder: a texture is
+    // created (imported), duplicated, moved between folders, replaced in place and deleted while
+    // unreferenced, with the records that name a moved file following it.
+    let mut harness = Harness::new("frame-materials-texture-ops");
+    let store = library_with_nested_folder(&mut harness);
+    let revision = harness.revision();
+    harness.app.material_window.open();
+    harness.settle();
+    harness.click(material_point(&harness, Message::MaterialsTabTextures.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.drew("oak.png"), "the workspace texture is listed: {:?}", harness.drawn);
+    harness.click(material_point(&harness, "oak.png"), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(
+        harness.control(egui::accesskit::Role::Button, Message::MaterialsTextureReplace.text(Lang::En)).is_some(),
+        "the details draw the actions"
+    );
+
+    // Create: an imported picture is listed as a new asset the moment the store copies it.
+    let scan = testkit::scratch_dir("frame-materials-texture-ops-scan").join("stripes.png");
+    write_scan(&scan, [9, 8, 7, 255]);
+    harness.app.pick_texture = true;
+    harness.app.take_material_picture(scan);
+    harness.settle();
+    assert!(store.textures().join("stripes.png").is_file(), "the imported picture lands in textures/");
+    assert_eq!(harness.app.material_window.texture_selected(), Some("textures/stripes.png"), "and is selected");
+
+    // Duplicate: a copy under a fresh name in the same folder, selected next.
+    harness.click(
+        material_control(&harness, Message::MaterialsTextureDuplicate.text(Lang::En)),
+        egui::PointerButton::Primary,
+    );
+    harness.settle();
+    assert!(store.textures().join("stripes-copy.png").is_file(), "the copy is written");
+    assert_eq!(harness.app.material_window.texture_selected(), Some("textures/stripes-copy.png"));
+
+    // Move between folders: the inline rename row takes a `folder/name.png` path under textures/.
+    harness.click(
+        material_control(&harness, Message::MaterialsTextureRename.text(Lang::En)),
+        egui::PointerButton::Primary,
+    );
+    harness.settle();
+    replace_focused_text(&mut harness, "stripes-copy.png".chars().count(), "wallpaper/stripes-copy");
+    harness
+        .click(material_point(&harness, Message::MaterialsRenameConfirm.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(store.textures().join("wallpaper/stripes-copy.png").is_file(), "the file moved into the new folder");
+    assert!(!store.textures().join("stripes-copy.png").exists(), "and left its old one");
+    assert_eq!(harness.app.material_window.texture_selected(), Some("textures/wallpaper/stripes-copy.png"));
+
+    // Replace: the same path keeps its links and the bytes change, with the old picture kept.
+    let newer = testkit::scratch_dir("frame-materials-texture-ops-newer").join("newer.png");
+    write_scan(&newer, [200, 150, 100, 255]);
+    harness.app.pick_texture_replace = Some("textures/wallpaper/stripes-copy.png".to_owned());
+    harness.app.take_material_picture(newer.clone());
+    harness.settle();
+    assert_eq!(
+        std::fs::read(store.textures().join("wallpaper/stripes-copy.png")).expect("the replaced picture"),
+        std::fs::read(&newer).expect("the source"),
+        "the picture's bytes are replaced in place"
+    );
+    assert!(
+        store.textures().join("wallpaper/stripes-copy.png.bak").is_file(),
+        "the old picture is kept as a backup beside the file"
+    );
+
+    // Delete: the unreferenced copy is removed from the listing and its bytes kept as a backup.
+    harness.click(
+        material_control(&harness, Message::MaterialsTextureDelete.text(Lang::En)),
+        egui::PointerButton::Primary,
+    );
+    harness.settle();
+    assert_eq!(harness.app.material_window.texture_selected(), None, "the deleted texture leaves the selection");
+    assert!(!store.textures().join("wallpaper/stripes-copy.png").exists(), "the file is gone from the listing");
+    assert!(
+        store.textures().join("wallpaper/stripes-copy.png.2.bak").is_file(),
+        "the deleted bytes are kept as a backup: {:?}",
+        std::fs::read_dir(store.textures().join("wallpaper"))
+            .ok()
+            .map(|entries| entries.flatten().map(|e| e.file_name()).collect::<Vec<_>>())
+    );
+    assert_eq!(harness.revision(), revision, "no texture operation moves the document");
+}
+
+#[test]
+fn the_material_window_keeps_the_size_it_opens_at() {
+    // X164, the owner's report: the material window widened by itself on every mouse move until it
+    // filled the screen. A resizable egui window follows its content (`desired_size.max(last_content_size)`),
+    // so any row/column that asks for the window's available size plus its sibling spacing or a
+    // frame's stroke asks for more room on every repaint. The whole rect must stay put over 100
+    // pointer frames, in both languages, with the standard catalog, the schema-5 upgrade banner and
+    // an external library header, while a real corner drag still resizes the window both ways.
+    let window_id = egui::Id::unique("material_window");
+    let old = r#"{ "version": 5, "materials": [ { "id": 1, "name": "EGGER H1277 ST9 Light Oak", "base": { "colour": [0.62, 0.45, 0.26], "roughness": 0.55 } } ] }"#;
+    for state in ["standard", "banner", "external"] {
+        for lang in [ui::settings::Language::English, ui::settings::Language::Russian] {
+            let name = format!("frame-materials-size-{state}-{lang:?}");
+            let mut harness = if state == "banner" {
+                Harness::in_folder(&name, crate::scene_build::demo_session().expect("the sample session"), |folder| {
+                    std::fs::write(folder.join("library.json"), old).expect("the old library");
+                })
+            } else {
+                Harness::new(&name)
+            };
+            harness.app.settings.appearance.language = lang;
+            harness.app.material_window.open();
+            if state == "external" {
+                let folder = harness.path.parent().expect("the workspace folder").join("external");
+                let store = materials::Store::at(&folder);
+                store
+                    .write(
+                        &materials::Library::new([board(1, "External oak", [0.45, 0.30, 0.15])]).expect("one record"),
+                    )
+                    .expect("the external library");
+                harness.app.take_material_library(folder);
+                harness.settle();
+            }
+            harness.frame();
+            let opened = harness.ctx.memory(|m| m.area_rect(window_id)).expect("the material window drew");
+            for frame in 0..100 {
+                let phase = frame as f32 * 0.13;
+                let at = opened.min
+                    + egui::vec2(
+                        opened.width() * (0.5 + 0.42 * phase.sin()),
+                        opened.height() * (0.5 + 0.42 * (phase * 1.7).cos()),
+                    );
+                harness.run(vec![egui::Event::PointerMoved(at)]);
+                let rect = harness.ctx.memory(|m| m.area_rect(window_id)).expect("the material window drew");
+                assert_eq!(
+                    rect, opened,
+                    "{lang:?}, state={state}, frame {frame}: the window keeps the rect it opened at"
+                );
+            }
+            let grab = opened.right_bottom() - egui::vec2(4.0, 4.0);
+            harness.drag(grab, egui::vec2(-80.0, -60.0), egui::PointerButton::Primary);
+            let smaller = harness.ctx.memory(|m| m.area_rect(window_id)).expect("the material window drew");
+            assert!(
+                smaller.width() < opened.width() - 40.0 && smaller.height() < opened.height() - 30.0,
+                "{lang:?}, state={state}: the corner drag shrinks the window: opened {opened:?}, smaller {smaller:?}"
+            );
+            let grab = smaller.right_bottom() - egui::vec2(4.0, 4.0);
+            harness.drag(grab, egui::vec2(80.0, 60.0), egui::PointerButton::Primary);
+            let grown = harness.ctx.memory(|m| m.area_rect(window_id)).expect("the material window drew");
+            assert!(
+                grown.width() > smaller.width() + 40.0 && grown.height() > smaller.height() + 30.0,
+                "{lang:?}, state={state}: the corner drag grows it back: smaller {smaller:?}, grown {grown:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_render_menu_opens_the_material_window() {
+    // The Render menu carries the third door to the material window, beside the render itself and
+    // the render place's rail.
+    let mut harness = Harness::new("frame-render-menu-materials");
+    harness.settle();
+    harness.click(drawn_point(&harness, Message::Render.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    harness.click(drawn_point(&harness, Message::MaterialsOpen.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.material_window.is_open(), "Render > Materials opens the material window");
+}
+
 #[test]
 fn the_render_place_opens_the_material_window_and_a_new_record_lands_in_the_library() {
     // The place is where a person says "this board is wrong", so its rail is the window's only door
@@ -10586,23 +11425,294 @@ fn the_render_place_opens_the_material_window_and_a_new_record_lands_in_the_libr
     let store = material_store(&harness);
     let revision = harness.revision();
 
-    harness.app.render_open = true;
+    harness.app.tabs.active_mut().render_open = true;
     harness.settle();
     harness.click(drawn_point(&harness, Message::MaterialsOpen.text(Lang::En)), egui::PointerButton::Primary);
     assert!(harness.app.material_window.is_open(), "the rail's row opens the window");
 
-    harness.settle();
-    harness.click(drawn_point(&harness, Message::MaterialNew.text(Lang::En)), egui::PointerButton::Primary);
+    create_surface(&mut harness);
+    assert!(store.read().expect("the library reads").is_empty(), "Create asset makes a draft, not a file");
+    harness.click(material_point(&harness, Message::MaterialSave.text(Lang::En)), egui::PointerButton::Primary);
     harness.settle();
 
     let library = store.read().expect("the file this build wrote");
-    assert_eq!(library.len(), 1, "the record is in the workshop's library");
+    assert_eq!(library.len(), 1, "Save writes the record into the workshop's library");
     let record = library.records().next().expect("the record");
     assert_eq!(record.name(), "Material 1");
     assert!(record.base().is_some(), "a new record is a board, not a hole");
-    assert_eq!(harness.app.tabs.active().session.materials().len(), 1, "and the frame draws from it");
+    assert!(
+        harness.app.tabs.active().session.materials().get(materials::MaterialId::new(1).expect("an id")).is_some(),
+        "and the frame draws from it"
+    );
     assert_eq!(harness.revision(), revision, "a material moves no document");
     assert_eq!(harness.app.material_window.notice(), None, "nothing refused it");
+}
+
+#[test]
+fn a_light_asset_is_created_from_the_menu_and_saved_with_its_kind() {
+    let mut harness = Harness::new("frame-materials-light");
+    let store = material_store(&harness);
+    harness.app.material_window.open();
+    harness.settle();
+    harness.click(
+        drawn_point(&harness, &format!("{} ▾", Message::MaterialsCreateAsset.text(Lang::En))),
+        egui::PointerButton::Primary,
+    );
+    harness.settle();
+    harness.click(material_point(&harness, Message::SectionLight.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.drew(Message::MaterialEmission.text(Lang::En)), "a Light draft shows its emission card");
+    assert!(!harness.drew(Message::MaterialBase.text(Lang::En)), "and no Base card");
+    harness.click(material_point(&harness, Message::MaterialSave.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    let library = store.read().expect("the workshop library reads");
+    let record = library.records().next().expect("the Light record is saved");
+    assert_eq!(record.kind(), materials::MaterialKind::Light, "the saved record keeps its type");
+}
+
+#[test]
+fn a_folder_created_in_the_workspace_library_is_written_and_listed() {
+    let mut harness = Harness::new("frame-materials-folder");
+    let store = material_store(&harness);
+    harness.app.material_window.open();
+    harness.settle();
+    harness.app.create_material_folder("", "Wood");
+    harness.app.create_material_folder("Wood", "Veneer");
+    harness.settle();
+    let library = store.read().expect("the workshop library reads");
+    assert_eq!(
+        library.folders(),
+        ["Wood".to_owned(), "Wood/Veneer".to_owned()],
+        "the folder paths are written into library.json"
+    );
+    let catalog = harness.app.tabs.active().session.materials().clone();
+    assert_eq!(
+        catalog.folders_of(1),
+        ["Wood".to_owned(), "Wood/Veneer".to_owned()],
+        "the reloaded catalog lists the empty folders for the tree"
+    );
+    assert!(!harness.app.material_window.is_dirty(), "creating a folder moves no draft");
+}
+
+#[test]
+fn the_scene_tree_searches_and_filters_rows_with_a_match_count_and_no_revision() {
+    // U182: the tree's search field and filters are view state: a search keeps the matches and
+    // their path to them, a kind or material filter narrows the same way, the count equals the
+    // matched nodes, and no filter moves the document.
+    let mut harness = Harness::new("frame-tree-search");
+    harness.settle();
+    let revision = harness.revision();
+    assert!(harness.drew(Message::TreeSearchHint.text(Lang::En)), "the search field is drawn");
+    harness.app.tabs.active_mut().editor.tree_filter_mut().search = "drawer".to_owned();
+    harness.settle();
+    assert_eq!(harness.revision(), revision, "a search moves no document");
+    assert!(harness.drew("2 of 5 nodes"), "Drawer and Drawer front match");
+    assert!(harness.drew("Drawer front"), "the matching child is drawn");
+    assert!(harness.drew("Drawer  [component]"), "its container stays as the path to it");
+    assert!(!harness.drew("Loose shelf"), "a non-matching row leaves the tree");
+
+    harness.app.tabs.active_mut().editor.tree_filter_mut().search.clear();
+    harness.app.tabs.active_mut().editor.tree_filter_mut().kind = Some(model::StructuralKind::Panel);
+    harness.settle();
+    assert!(harness.drew("3 of 5 nodes"), "three panels match");
+    assert!(harness.drew("Back panel") && harness.drew("Loose shelf") && harness.drew("Drawer front"));
+    assert_eq!(harness.revision(), revision, "a kind filter moves no document");
+}
+
+#[test]
+fn a_schema_two_library_opens_the_window_with_its_upgrade_and_declining_writes_nothing() {
+    // U181 and X163: an older workshop library is met by the material window opened on a clear
+    // upgrade banner naming the file, both schemas and the backup path — never a raw refusal
+    // stranded in the status bar; declining keeps the file byte for byte and no backup is written.
+    let old = r#"{ "version": 2, "materials": [ { "id": 1, "name": "EGGER oak", "base": { "colour": [0.55, 0.4, 0.25] } } ] }"#;
+    let mut harness = Harness::in_folder(
+        "frame-materials-upgrade-decline",
+        crate::scene_build::demo_session().expect("the sample session"),
+        |folder| {
+            std::fs::write(folder.join("library.json"), old).expect("the old library");
+        },
+    );
+    harness.settle();
+    assert!(!harness.app.material_window.is_open(), "the window does not open on its own at the start");
+    assert!(
+        harness.drew(Message::MaterialsUpgradeNeedsAct.text(Lang::En)),
+        "the status bar names the library that needs its explicit upgrade"
+    );
+    harness.app.material_window.open();
+    harness.settle();
+    let sentence = harness.app.material_window.upgrade_notice(Lang::En).expect("the window offers the upgrade");
+    assert!(
+        sentence.contains("schema 2") && sentence.contains(&format!("reads {}", materials::LIBRARY_VERSION)),
+        "{sentence}"
+    );
+    assert!(sentence.contains("library.json.v2.bak"), "{sentence}");
+    assert_eq!(
+        harness.app.tabs.active().last_error.as_deref(),
+        Some(Message::MaterialsUpgradeNeedsAct.text(Lang::En)),
+        "the status bar names the condition in a sentence, never the raw store refusal"
+    );
+    assert!(harness.drew(Message::MaterialsUpgradeHeading.text(Lang::En)), "the offer heading is drawn");
+    assert!(harness.drew(Message::MaterialsUpgradeLibrary.text(Lang::En)), "the upgrade button is drawn");
+    assert!(harness.drew(Message::MaterialsKeepStandard.text(Lang::En)), "the standard-set button is drawn");
+
+    let keep = Message::MaterialsKeepStandard.text(Lang::En);
+    harness.click(drawn_point(&harness, keep), egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(harness.app.material_window.upgrade_notice(Lang::En), None, "declining closes the offer");
+    assert_eq!(harness.app.tabs.active().last_error, None, "declining clears the status-bar sentence");
+    assert_eq!(std::fs::read_to_string(material_store(&harness).library_path()).expect("the old file"), old);
+    assert!(!material_store(&harness).library_path().with_file_name("library.json.v2.bak").exists());
+}
+
+#[test]
+fn a_schema_five_workshop_library_offers_its_upgrade_when_the_window_opens() {
+    // X163/U198: a schema-5 library keeps its upgrade offer on the material window without opening
+    // the window at the start; the explicit Upgrade library act writes the current schema, keeps
+    // the record and keeps the old bytes as library.json.v5.bak without touching the document.
+    let old = r#"{ "version": 5, "materials": [ { "id": 1, "name": "EGGER H1277 ST9 Light Oak", "base": { "colour": [0.62, 0.45, 0.26], "roughness": 0.55 } } ] }"#;
+    let mut harness = Harness::in_folder(
+        "frame-materials-upgrade-five",
+        crate::scene_build::demo_session().expect("the sample session"),
+        |folder| {
+            std::fs::write(folder.join("library.json"), old).expect("the old library");
+        },
+    );
+    harness.settle();
+    assert!(!harness.app.material_window.is_open(), "the material window does not open on its own");
+    harness.app.material_window.open();
+    harness.settle();
+    let offer = harness.app.material_window.upgrade_offer().cloned().expect("the offer stands");
+    assert_eq!((offer.found, offer.expected), (5, materials::LIBRARY_VERSION));
+    let sentence = harness.app.material_window.upgrade_notice(Lang::En).expect("the offer sentence");
+    assert!(
+        sentence.contains("schema 5") && sentence.contains(&format!("reads {}", materials::LIBRARY_VERSION)),
+        "{sentence}"
+    );
+    assert!(sentence.contains("library.json.v5.bak"), "{sentence}");
+    assert_eq!(
+        harness.app.tabs.active().last_error.as_deref(),
+        Some(Message::MaterialsUpgradeNeedsAct.text(Lang::En)),
+        "the status bar carries the short upgrade sentence, not the raw refusal"
+    );
+    assert!(harness.drew(Message::MaterialsUpgradeHeading.text(Lang::En)));
+    assert!(harness.drew(Message::MaterialsUpgradeLibrary.text(Lang::En)));
+    assert!(harness.drew(Message::MaterialsKeepStandard.text(Lang::En)));
+    let store = material_store(&harness);
+    assert_eq!(store.declared_version().expect("the version probes"), Some(5), "nothing upgraded before the act");
+    let revision = harness.revision();
+
+    let upgrade = Message::MaterialsUpgradeLibrary.text(Lang::En);
+    harness.click(drawn_point(&harness, upgrade), egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(
+        store.declared_version().expect("the version probes"),
+        Some(materials::LIBRARY_VERSION),
+        "the file is the current schema"
+    );
+    let library = store.read().expect("the upgraded file reads");
+    let record = library.records().next().expect("the record is kept");
+    assert_eq!((record.id().get(), record.name()), (1, "EGGER H1277 ST9 Light Oak"));
+    assert_eq!(
+        std::fs::read_to_string(store.library_path().with_file_name("library.json.v5.bak")).expect("the backup"),
+        old
+    );
+    assert_eq!(harness.app.material_window.upgrade_notice(Lang::En), None, "the offer is gone");
+    assert_eq!(harness.app.material_window.notice(), None, "the upgrade is not refused");
+    assert!(
+        harness
+            .app
+            .tabs
+            .active()
+            .session
+            .materials()
+            .records()
+            .any(|record| record.name() == "EGGER H1277 ST9 Light Oak"),
+        "the upgraded record reaches the frame"
+    );
+    assert_eq!(harness.app.tabs.active().last_error, None, "the status bar stays clean");
+    assert_eq!(harness.revision(), revision, "a library upgrade moves no document");
+}
+
+#[test]
+fn the_material_window_saves_deletes_a_procedural_map_and_moves_a_record_with_backups() {
+    let mut harness = Harness::new("frame-materials-procedural-save");
+    let store = library_with_nested_folder(&mut harness);
+    let revision = harness.revision();
+    let emboss = materials::Emboss::preset(materials::EmbossPreset::St10).expect("a preset");
+    harness.app.save_procedural_map("Shop relief", &emboss);
+    let library = store.read().expect("the library reads");
+    assert_eq!(
+        library.procedural_named("Shop relief").map(|saved| saved.kind().preset()),
+        Some(Some(materials::EmbossPreset::St10)),
+        "the saved relief lands in the workspace library"
+    );
+    assert!(store.library_path().with_file_name("library.json.bak").is_file(), "the old library is backed up");
+    assert!(
+        harness.app.tabs.active().session.materials().procedural_named("Shop relief").is_some(),
+        "the catalog snapshot carries the saved map"
+    );
+    assert_eq!(harness.revision(), revision, "saving a library map moves no document revision");
+    let stronger = materials::Emboss::preset(materials::EmbossPreset::St28).expect("a preset");
+    harness.app.save_procedural_map("Shop relief", &stronger);
+    assert_eq!(
+        store
+            .read()
+            .expect("the library reads")
+            .procedural_named("Shop relief")
+            .and_then(|saved| saved.kind().preset()),
+        Some(materials::EmbossPreset::St28),
+        "saving the same name replaces it"
+    );
+    harness.app.delete_procedural_map("Shop relief");
+    let library = store.read().expect("the library reads");
+    assert!(library.procedural_named("Shop relief").is_none(), "Delete removes the workspace map");
+    assert_eq!(library.len(), 2, "the materials stay untouched");
+    harness.app.move_material(materials::MaterialId::new(1).expect("id"), "Archived");
+    let library = store.read().expect("the library reads");
+    assert_eq!(
+        library.get(materials::MaterialId::new(1).expect("id")).and_then(materials::Material::group),
+        Some("Archived"),
+        "a move files the record in its new folder"
+    );
+    assert!(store.library_path().with_file_name("library.json.bak").is_file(), "the move keeps a backup");
+}
+
+#[test]
+fn the_material_window_upgrades_an_older_library_from_its_button() {
+    // U181 and X163: the button rewrites the workshop's library in the current schema with the
+    // record preserved and the old bytes kept as the named backup; the records reach the frame and
+    // the refusal leaves the status bar.
+    let old = r#"{ "version": 2, "materials": [ { "id": 1, "name": "EGGER oak", "base": { "colour": [0.55, 0.4, 0.25] } } ] }"#;
+    let mut harness = Harness::in_folder(
+        "frame-materials-upgrade-click",
+        crate::scene_build::demo_session().expect("the sample session"),
+        |folder| {
+            std::fs::write(folder.join("library.json"), old).expect("the old library");
+        },
+    );
+    harness.settle();
+    assert!(!harness.app.material_window.is_open(), "the window does not open on its own at the start");
+    harness.app.material_window.open();
+    harness.settle();
+    let upgrade = Message::MaterialsUpgradeLibrary.text(Lang::En);
+    harness.click(drawn_point(&harness, upgrade), egui::PointerButton::Primary);
+    harness.settle();
+    let store = material_store(&harness);
+    let library = store.read().expect("the upgraded file loads");
+    let record = library.records().next().expect("the record is kept");
+    assert_eq!((record.id().get(), record.name()), (1, "EGGER oak"));
+    assert_eq!(
+        std::fs::read_to_string(store.library_path().with_file_name("library.json.v2.bak")).expect("the backup"),
+        old
+    );
+    assert_eq!(store.declared_version().expect("the version probes"), Some(materials::LIBRARY_VERSION));
+    assert_eq!(harness.app.material_window.upgrade_notice(Lang::En), None, "the offer is gone");
+    assert_eq!(harness.app.material_window.notice(), None, "the upgrade is not refused");
+    assert!(
+        harness.app.tabs.active().session.materials().records().any(|record| record.name() == "EGGER oak"),
+        "the upgraded records reach the frame"
+    );
+    assert_eq!(harness.app.tabs.active().last_error, None, "the refusal left the status bar");
 }
 
 #[test]
@@ -10656,12 +11766,19 @@ fn a_picture_chosen_for_a_record_lands_in_the_textures_folder_and_is_named_relat
     let mut harness = Harness::new("frame-materials-picture");
     let store = material_store(&harness);
     harness.app.material_window.open();
-    harness.settle();
-    harness.click(drawn_point(&harness, Message::MaterialNew.text(Lang::En)), egui::PointerButton::Primary);
+    create_surface(&mut harness);
 
     let scan = harness.path.parent().expect("the workspace folder").join("oak.png");
     write_scan(&scan, [0x6d, 0x4b, 0x2a, 0xff]);
     harness.app.take_material_picture(scan);
+    harness.settle();
+    let draft_id = harness.app.material_window.editing().expect("a draft is open");
+    assert!(
+        harness.app.material_thumbnails.contains_key(&(draft_id.get(), "textures/oak.png".to_owned())),
+        "the draft's new picture is decoded for the map slot thumbnail before Save"
+    );
+    assert!(store.read().expect("the library reads").is_empty(), "a chosen picture is a draft until Save");
+    harness.click(material_point(&harness, Message::MaterialSave.text(Lang::En)), egui::PointerButton::Primary);
     harness.settle();
 
     let library = store.read().expect("the file this build wrote");
@@ -10673,6 +11790,96 @@ fn a_picture_chosen_for_a_record_lands_in_the_textures_folder_and_is_named_relat
         store.picture(record).expect("the picture reads").expect("a decor").texel(0, 0),
         Some([0x6d, 0x4b, 0x2a, 0xff]),
         "the copy is the file the person chose"
+    );
+}
+
+#[test]
+fn a_standard_record_is_copied_into_the_workspace_from_the_window() {
+    let mut harness = Harness::new("frame-materials-duplicate");
+    let store = material_store(&harness);
+    harness.app.material_window.open();
+    harness.settle();
+    assert!(harness.drew("Gold"), "the window opens on the first standard record");
+    assert!(harness.drew(Message::MaterialSave.text(Lang::En)), "the standard record is editable in a workspace");
+    assert!(!harness.drew(Message::MaterialsReadOnly.text(Lang::En)), "and is not called read-only there");
+    harness.click(material_control(&harness, Message::MaterialsDuplicate.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    let library = store.read().expect("the workspace library writes");
+    let copy = library.records().next().expect("the copy is in the workspace");
+    assert_eq!(copy.name(), "Gold copy");
+    assert!(copy.base().and_then(materials::Base::roughness_noise).is_some(), "the copy keeps the noise");
+    assert!(copy.id().get() < 1_000_000, "the copy takes a workspace id, never the reserved standard range");
+}
+
+#[test]
+fn a_standard_record_saves_as_a_workspace_override_and_reset_restores_the_embedded_one() {
+    let mut harness = Harness::new("frame-materials-standard-override");
+    let store = material_store(&harness);
+    let id = materials::MaterialId::new(1_000_001).expect("the first standard id");
+    let original = harness
+        .app
+        .tabs
+        .active()
+        .session
+        .materials()
+        .standard_record(id)
+        .cloned()
+        .expect("the standard set holds Gold");
+    harness.app.material_window.open();
+    harness.settle();
+    assert_eq!(harness.app.material_window.editing(), Some(id), "the window opens on Gold");
+
+    let scan = harness.path.parent().expect("the workspace folder").join("gold.png");
+    write_scan(&scan, [0xd4, 0xb0, 0x60, 0xff]);
+    harness.app.take_material_picture(scan);
+    harness.settle();
+    harness.click(material_point(&harness, Message::MaterialSave.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+
+    let catalog = harness.app.tabs.active().session.materials().clone();
+    assert!(catalog.overridden(id), "Save writes a workspace override under the standard id");
+    assert!(catalog.get(id).and_then(|record| record.base()).and_then(materials::Base::decor).is_some());
+    assert_eq!(catalog.standard_record(id), Some(&original), "the embedded default is kept for Reset");
+    assert!(store.read().expect("the workshop library reads").get(id).is_some(), "the override is in library.json");
+    assert_eq!(store.read().expect("the workshop library reads").len(), 1, "and no copy took a workspace id");
+
+    harness.click(material_point(&harness, Message::MaterialReset.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    let catalog = harness.app.tabs.active().session.materials().clone();
+    assert!(!catalog.overridden(id), "Reset removes the override");
+    assert_eq!(catalog.get(id), Some(&original), "and the embedded Gold returns");
+    assert!(store.read().expect("the workshop library reads").is_empty(), "the workspace file loses the override");
+}
+
+#[test]
+fn an_external_material_library_connects_and_disconnects_without_touching_the_scene() {
+    let mut harness = Harness::new("frame-materials-connect");
+    let folder = harness.path.parent().expect("the workspace folder").join("external");
+    let external = materials::Store::at(&folder);
+    let record = board(1, "External oak", [0.45, 0.30, 0.15]);
+    external.write(&materials::Library::new([record]).expect("one record")).expect("the external library");
+    let revision = harness.revision();
+    harness.app.material_window.open();
+    harness.app.take_material_library(folder.clone());
+    harness.settle();
+    let catalog = harness.app.tabs.active().session.materials().clone();
+    assert!(
+        catalog.records().any(|record| record.name() == "External oak"),
+        "the connected library's records join the window"
+    );
+    assert_eq!(harness.revision(), revision, "connecting a library is not a document edit");
+    assert_eq!(
+        material_store(&harness).read_connections().expect("connections").len(),
+        1,
+        "the connection is written beside the workspace library"
+    );
+    harness.app.material_window.close();
+    let path = std::fs::canonicalize(&folder).unwrap_or(folder);
+    harness.app.disconnect_library(&path);
+    harness.settle();
+    assert!(
+        !harness.app.tabs.active().session.materials().records().any(|record| record.name() == "External oak"),
+        "a disconnected library leaves the catalog"
     );
 }
 
@@ -10691,7 +11898,7 @@ fn a_deleted_record_leaves_the_reference_and_the_window_names_the_id_it_left_beh
 
     harness.app.material_window.open();
     harness.settle();
-    harness.click(drawn_point(&harness, Message::MaterialDelete.text(Lang::En)), egui::PointerButton::Primary);
+    harness.click(material_control(&harness, Message::MaterialDelete.text(Lang::En)), egui::PointerButton::Primary);
     harness.settle();
 
     assert!(store.read().expect("the library reads").is_empty(), "the file lost the record");
@@ -11043,6 +12250,210 @@ fn a_frame_of_a_selected_kitchen_costs_the_selection_and_not_the_document() {
 }
 
 #[test]
+fn a_fastener_line_is_one_row_and_its_parameter_card_writes_one_undo_entry() {
+    // U147: the fastener section is a row per line — the end, the record's name button and the delete
+    // — and the numbers live in the parameter card over the scene. The section adds a blank card
+    // from the header's `+`, Escape cancels without a write, and every confirmed act is one undo.
+    let catalogue = catalog::default_catalogue().expect("the starter catalogue");
+    let mut session = engine::Session::with_directory(testkit::sample_project(), catalogue);
+    let panel = model::Id::new(2).expect("the shelf");
+    let fastener = model::ItemId::new(1, 302).expect("the dowel");
+    let anchor = model::MachiningAnchor::edge(model::EdgeRef::Rect { edge: model::EdgeId::new(1).expect("edge 1") });
+    let bounded = model::FastenSpan::Bounded {
+        from: model::FastenEnd::Start,
+        inset: testkit::millimetres(37),
+        length: testkit::millimetres(200),
+    };
+    let params = model::MachiningParams::Fasten(model::Fastening::new(fastener, bounded));
+    let request = engine::PanelMachiningAdd { panel, anchor, params };
+    let line = session
+        .dispatch(engine::panel_cmds::MACHINING_ADD_ID, &serde_json::to_value(request).expect("params"))
+        .expect("seed the fastener line")
+        .created_machining_id()
+        .expect("a record id");
+
+    let mut harness = Harness::with_session("frame-fastener-card", session);
+    let chrome = harness.settle();
+    // Select the shelf from the tree so the inspector is the panel's card.
+    let shelf_row = harness.tree_row(&chrome, "Shelf");
+    harness.click(shelf_row, egui::PointerButton::Primary);
+    harness.settle();
+    let header = harness.face(Message::SectionFasteners.text(Lang::En)).expect("the Fasteners header");
+    harness.click(header, egui::PointerButton::Primary);
+    harness.settle();
+
+    // The main card has one row per line: its end and the record's name, with no numbers or combos.
+    for text in ["End Rear", "Dowel 8 x 30"] {
+        assert!(harness.drew(text), "the fastener row draws `{text}`: {:?}", harness.drawn);
+    }
+    for gone in ["Inset", "Length", "Measured from"] {
+        assert!(!harness.drew(gone), "the row is not the inline editor: `{gone}`");
+    }
+    assert!(harness.drew(Message::AddFastenerLine.text(Lang::En)), "the family names its add button");
+    let line_points =
+        harness.faces.iter().filter(|(role, name, _)| *role == egui::accesskit::Role::Button && name == "−").count();
+    assert_eq!(line_points, 1, "one delete button for the one line");
+
+    // The name button opens the parameter card with the line's four values.
+    let button = harness.control(egui::accesskit::Role::Button, "Dowel 8 x 30").expect("the name button");
+    harness.click(button, egui::PointerButton::Primary);
+    let chrome = harness.settle();
+    assert!(harness.app.tabs.active().operation_card_is_open(), "the name button opens the card");
+    let card = chrome.operation.expect("the open card is chrome");
+    assert!(chrome.covers(card.center()), "the card is chrome over the scene");
+    for text in ["Fastener line", "Dowel 8 x 30", "A length", "37", "200"] {
+        assert!(harness.drew(text), "the card draws `{text}`: {:?}", harness.drawn);
+    }
+
+    // Escape closes the card without writing anything.
+    let revision = harness.revision();
+    let before = harness.app.tabs.active().session.project().panel(panel).expect("the shelf").clone();
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!harness.app.tabs.active().operation_card_is_open(), "Escape closes the card");
+    assert_eq!(harness.revision(), revision, "and writes nothing");
+    assert_eq!(harness.app.tabs.active().session.project().panel(panel), Some(&before));
+
+    // The `+` in the section header opens the same card blank; Apply appends one line in one undo.
+    let plus = harness
+        .control(egui::accesskit::Role::Button, Message::AddFastenerLine.text(Lang::En))
+        .expect("the Fasteners header draws the `+` button");
+    harness.click(plus, egui::PointerButton::Primary);
+    let chrome = harness.settle();
+    assert!(harness.app.tabs.active().operation_card_is_open(), "`+` opens the blank card");
+    let card = chrome.operation.expect("the blank card is chrome");
+    assert!(chrome.covers(card.center()), "and is chrome too");
+    let apply =
+        harness.control(egui::accesskit::Role::Button, Message::Apply.text(Lang::En)).expect("the card draws Apply");
+    let before_count = harness.app.tabs.active().session.project().panel(panel).expect("the shelf").machining().len();
+    harness.click(apply, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(!harness.app.tabs.active().operation_card_is_open(), "Apply closes the card");
+    let after_count = harness.app.tabs.active().session.project().panel(panel).expect("the shelf").machining().len();
+    assert_eq!(after_count, before_count + 1, "Apply appends one line");
+    harness.press(egui::Key::Z, egui::Modifiers::CTRL);
+    assert_eq!(
+        harness.app.tabs.active().session.project().panel(panel).expect("the shelf").machining().len(),
+        before_count,
+        "one undo takes the appended line back"
+    );
+
+    // The delete button removes one line, and one undo brings it back.
+    let row_before = harness.app.tabs.active().session.project().panel(panel).expect("the shelf").clone();
+    assert!(row_before.machining().iter().any(|record| record.id() == line));
+    let deletes: Vec<egui::Pos2> = harness
+        .faces
+        .iter()
+        .filter(|(role, name, _)| *role == egui::accesskit::Role::Button && name == "−")
+        .map(|(_, _, rect)| rect.center())
+        .collect();
+    assert_eq!(deletes.len(), 1, "one delete button for the one line");
+    harness.click(deletes[0], egui::PointerButton::Primary);
+    harness.settle();
+    assert!(
+        harness.app.tabs.active().session.project().panel(panel).is_some_and(|panel| panel.machining().is_empty()),
+        "the delete removes the line"
+    );
+    harness.press(egui::Key::Z, egui::Modifiers::CTRL);
+    assert!(
+        harness
+            .app
+            .tabs
+            .active()
+            .session
+            .project()
+            .panel(panel)
+            .is_some_and(|panel| panel.machining().iter().any(|record| record.id() == line)),
+        "one undo brings the line back"
+    );
+}
+
+#[test]
+fn the_panel_material_is_chosen_in_a_browser_window_that_owns_the_pointer() {
+    // U141: the panel's material row is a button that opens a browser over the scene; the family
+    // list and search narrow the rows the directory holds, Escape closes without a write, a press
+    // on the browser is chrome and selecting a row writes one `panel.material.set`.
+    let mut harness = Harness::new("frame-material-picker");
+    let chrome = harness.settle();
+    // The demo session's loose shelf carries the white board; select it from the tree.
+    let shelf = harness.tree_row(&chrome, "Loose shelf");
+    harness.click(shelf, egui::PointerButton::Primary);
+    let panel = harness.selected().first().copied().expect("the shelf is selected");
+    let current = harness.app.tabs.active().session.project().panel(panel).expect("a panel");
+    let current_name = current
+        .material()
+        .and_then(|id| harness.app.tabs.active().session.catalogue().board(id))
+        .map(|board| board.name)
+        .expect("the shelf's material resolves");
+    // The Material section starts folded (U143), so its header is the first press.
+    harness.settle();
+    let header = harness.face(Message::SectionMaterial.text(Lang::En)).expect("the Material header is drawn");
+    harness.click(header, egui::PointerButton::Primary);
+    harness.settle();
+
+    let button = harness
+        .control(egui::accesskit::Role::Button, &current_name)
+        .unwrap_or_else(|| panic!("the material row is a button named `{current_name}`: {:?}", harness.drawn));
+    harness.click(button, egui::PointerButton::Primary);
+    let chrome = harness.settle();
+    assert!(harness.app.tabs.active().material_picker_is_open(), "the material button opens the browser");
+    let picker = chrome.picker.expect("the open browser is chrome");
+    assert!(chrome.covers(picker.center()), "the browser is chrome over the scene");
+    let title = Message::MaterialPickerFor.with(Lang::En, ["Loose shelf"]);
+    assert!(harness.drew(&title), "the browser names the panel it chooses for: {:?}", harness.drawn);
+    for word in [Message::MaterialPickerAll.text(Lang::En), "Oak veneered chipboard"] {
+        assert!(harness.drew(word), "the browser draws `{word}`: {:?}", harness.drawn);
+    }
+
+    // A press inside the browser picks nothing from the scene and writes nothing.
+    let before = harness.revision();
+    let selected = harness.selected();
+    let camera = harness.camera();
+    harness.click(picker.left_top() + egui::vec2(14.0, 14.0), egui::PointerButton::Primary);
+    assert_eq!(harness.selected(), selected, "a press on the browser picks nothing");
+    assert_eq!(harness.camera(), camera, "and starts no camera gesture");
+    assert_eq!(harness.revision(), before, "and writes no revision");
+
+    // Search narrows the rows to the matching board; a board that does not match is no longer drawn
+    // inside the browser. The field takes the text, then the row is one press.
+    let search = harness.text_rect(Message::MaterialPickerSearch.text(Lang::En)).center();
+    harness.click(search, egui::PointerButton::Primary);
+    harness.settle();
+    type_text(&mut harness, "oak");
+    harness.settle();
+    assert!(
+        !harness.drawn_rects.iter().any(|(rect, text)| picker.contains_rect(*rect) && text == "HDF back sheet"),
+        "the search hides a non-matching board: {:?}",
+        harness.drawn
+    );
+    let row = harness
+        .control(egui::accesskit::Role::Button, "Oak veneered chipboard")
+        .expect("the filtered row is a button in the browser");
+    harness.click(row, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(!harness.app.tabs.active().material_picker_is_open(), "choosing a row closes the browser");
+    let project = harness.app.tabs.active().session.project();
+    assert_eq!(
+        project.panel(panel).expect("the shelf").material(),
+        Some(model::ItemId::new(1, 1).expect("the oak board")),
+        "the row wrote the board it names"
+    );
+    assert!(harness.drew("Oak veneered chipboard"), "the card names the new material: {:?}", harness.drawn);
+    assert!(harness.app.tabs.active().can_undo(), "the pick is one undo entry");
+
+    // Reopening and pressing Escape closes the browser without writing anything.
+    let button = harness
+        .control(egui::accesskit::Role::Button, "Oak veneered chipboard")
+        .expect("the material row names the new record");
+    harness.click(button, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.tabs.active().material_picker_is_open(), "the browser opens again");
+    let revision = harness.revision();
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!harness.app.tabs.active().material_picker_is_open(), "Escape closes the browser");
+    assert_eq!(harness.revision(), revision, "and writes nothing");
+}
+
+#[test]
 fn the_corner_parameter_card_floats_over_the_scene_as_chrome() {
     // U146: the corner's treatment list and its numbers live in a card over the scene. The card is
     // chrome, so a press on it is never a pick, and Escape closes it without a write.
@@ -11073,4 +12484,901 @@ fn the_corner_parameter_card_floats_over_the_scene_as_chrome() {
     harness.press(egui::Key::Escape, egui::Modifiers::NONE);
     assert!(!harness.app.tabs.active().operation_card_is_open(), "Escape takes the card down");
     assert_eq!(harness.revision(), revision, "without an edit");
+}
+
+#[test]
+fn the_drill_names_the_click_it_waits_for_and_the_keys_that_click_takes() {
+    // U133, the owner's «Не хватает подсказок, что надо делать, когда ты выбрал какой-то инструмент»:
+    // the drill's draft owns its own words, so the row follows the gesture — a mouth, then an axis —
+    // and a repeat of the mouth is refused where the step was, not only in the log.
+    let mut harness = Harness::with_session("frame-drill-hint", crate::scene_build::empty_session().expect("empty"));
+    harness.settle();
+    assert!(harness.drew(Message::ViewportHint.text(Lang::En)), "an idle bar names no tool: {:?}", harness.drawn);
+
+    harness.app.tabs.active_mut().editor.start_drilling();
+    harness.settle();
+    assert!(
+        harness.drew(Message::DrillingStepMouth.text(Lang::En)),
+        "an armed drill wants the mouth first: {:?}",
+        harness.drawn
+    );
+
+    let scene = harness.scene();
+    harness.click(scene.center() - egui::vec2(120.0, 40.0), egui::PointerButton::Primary);
+    {
+        let document = harness.app.tabs.active();
+        let draft = document.editor.drilling().expect("the drill is still armed");
+        assert_eq!(draft.points().len(), 1, "the click placed the mouth");
+    }
+    assert!(
+        harness.drew(Message::DrillingStepAxis.text(Lang::En)),
+        "the next click names the axis: {:?}",
+        harness.drawn
+    );
+
+    // The same place twice names no axis, so the click is refused and the row says why.
+    harness.click(scene.center() - egui::vec2(120.0, 40.0), egui::PointerButton::Primary);
+    assert!(
+        harness.drew(Message::DrillingNeedTwoPoints.text(Lang::En)),
+        "a refused click says so where the step was: {:?}",
+        harness.drawn
+    );
+    assert!(
+        harness.drew(Message::DrillingStepAxis.text(Lang::En)),
+        "and the tool keeps asking for its axis: {:?}",
+        harness.drawn
+    );
+    assert_eq!(
+        harness.app.tabs.active().editor.drilling().map(|draft| draft.points().len()),
+        Some(1),
+        "a refusal drops the point it refused and keeps the mouth"
+    );
+
+    // Escape drops the tool, and the row goes back to what it says with nothing armed.
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    harness.settle();
+    assert!(harness.app.tabs.active().editor.drilling().is_none(), "Escape drops the drill");
+    assert!(
+        harness.drew(Message::ViewportHint.text(Lang::En)),
+        "and the bar goes back to its idle sentence: {:?}",
+        harness.drawn
+    );
+}
+
+#[test]
+fn a_finished_frame_asks_for_its_height_and_says_how_to_place_it() {
+    // U133: the base's figure is the sketch's, whose own sentence the bar already carries; once the
+    // figure is finished the draft is a pull, and the pull owns the words for its height.
+    let mut harness = Harness::with_session("frame-box-hint", crate::scene_build::empty_session().expect("empty"));
+    harness.settle();
+    {
+        let document = harness.app.tabs.active_mut();
+        document.editor.start_product_box_drawing(ui::DrawTool::Rectangle);
+    }
+    harness.settle();
+    assert!(harness.drew(Message::DrawHint.text(Lang::En)), "the sketch names its own step: {:?}", harness.drawn);
+
+    {
+        let document = harness.app.tabs.active_mut();
+        document.editor.drawing_point([testkit::millimetres(0), testkit::millimetres(0)]).expect("the anchor");
+        document.editor.drawing_point([testkit::millimetres(300), testkit::millimetres(200)]).expect("the base");
+        document.editor.start_product_pull(Lang::En).expect("the pull starts from the finished figure");
+    }
+    harness.run(vec![egui::Event::PointerMoved(harness.scene().center())]);
+    harness.settle();
+    assert!(harness.app.tabs.active().editor.box_draft().is_some(), "the figure is a pull now");
+    assert!(
+        harness.drew(Message::BoxStepHeight.text(Lang::En)),
+        "the pull asks for its height and names Enter and Escape: {:?}",
+        harness.drawn
+    );
+
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    harness.settle();
+    assert!(harness.app.tabs.active().editor.box_draft().is_none(), "Escape drops the pull");
+    assert!(harness.drew(Message::ViewportHint.text(Lang::En)), "and the idle sentence returns: {:?}", harness.drawn);
+}
+
+#[test]
+fn an_extrude_pull_says_what_the_arrow_sets_and_how_to_accept_it() {
+    // U133: the pull is one height with two ways to give it — the arrow and the card's field — and the
+    // row names both and the key that accepts them.
+    let (mut harness, body) = pulling("frame-extrude-hint", testkit::millimetres(40));
+    assert!(
+        harness.drew(Message::ExtrudeStepHeight.text(Lang::En)),
+        "the pull says what it sets and how to accept it: {:?}",
+        harness.drawn
+    );
+    assert!(harness.app.tabs.active().extrude_gizmo.is_active(), "the pull is the tool in hand");
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    harness.settle();
+    assert!(!harness.app.tabs.active().extrude_gizmo.is_active(), "Enter applies the height");
+    assert!(harness.app.tabs.active().session.project().object(body).is_some(), "the body stays");
+    assert!(
+        harness.drew(Message::ViewportHint.text(Lang::En)),
+        "a finished pull leaves the idle sentence: {:?}",
+        harness.drawn
+    );
+}
+
+#[test]
+fn the_contour_edit_says_how_a_corner_drags_and_what_applies_it() {
+    // U133: the working copy owns its sentence, and the card's one switch chooses between the two
+    // motions, so the row and the card never tell the hand two different things about a drag (U115).
+    let (mut harness, _object, _corner) = sketching("frame-contour-hint");
+    assert!(
+        harness.drew(Message::ContourFreeHint.text(Lang::En)),
+        "a contour edit says how a corner moves and how it ends: {:?}",
+        harness.drawn
+    );
+
+    harness.app.tabs.active_mut().contour_gizmo.toggle_along();
+    harness.settle();
+    assert!(
+        harness.drew(Message::ContourAlongHint.text(Lang::En)),
+        "the switch changes the sentence with the motion: {:?}",
+        harness.drawn
+    );
+
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    harness.settle();
+    assert!(harness.app.tabs.active().editor.contour_edit().is_none(), "Escape leaves the edit");
+    assert!(harness.drew(Message::ViewportHint.text(Lang::En)), "and the idle sentence returns: {:?}", harness.drawn);
+}
+
+#[test]
+fn a_model_less_record_warns_before_the_click_and_a_phantom_places_one_undo_entry() {
+    // O33: a record whose library holds no model says so before the click — a row on the card and a
+    // sentence in the status line — and the click places the phantom as one undo entry.
+    let mut harness = Harness::new("frame-insert-missing-phantom");
+    harness.settle();
+    let (pointer, item, name) = {
+        let document = harness.app.tabs.active_mut();
+        let rect = document.scene_rect().expect("the scene has a rectangle");
+        let record = document.session.catalogue().items().next().expect("a record");
+        assert!(record.part().is_none(), "the sample record carries no model");
+        let item = record.id();
+        let name = record.name().to_owned();
+        document.editor.arm_insertion();
+        document.editor.set_insert_item(item);
+        (rect.center(), item, name)
+    };
+    harness.hover(pointer);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert!(document.editor.insert_missing_model(), "the arm knows the record carries no model");
+    assert_eq!(document.editor.insert_on_missing(), Some(engine::OnMissingModel::Phantom));
+    assert!(
+        harness.drawn.iter().any(|text| text.contains("has no model in the library")),
+        "the card and the status line state the missing model: {:?}",
+        harness.drawn
+    );
+    assert!(
+        harness.drawn.iter().any(|text| text == "Place the phantom"),
+        "the card offers the phantom: {:?}",
+        harness.drawn
+    );
+    assert!(harness.drawn.iter().any(|text| text == "Wait for a model"), "and the wait: {:?}", harness.drawn);
+    let before = harness.revision();
+    harness.press_at(pointer, egui::PointerButton::Primary);
+    harness.release_at(pointer, egui::PointerButton::Primary);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    let placed: Vec<Id> = document
+        .session
+        .project()
+        .root()
+        .children()
+        .iter()
+        .map(|child| child.id())
+        .filter(|id| document.session.project().is_instance(*id))
+        .collect();
+    assert_eq!(placed.len(), 1, "the phantom click placed one instance of `{name}` ({item})");
+    assert_eq!(harness.revision().get(), before.get() + 1, "one click, one revision");
+    harness.app.tabs.active_mut().undo();
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert!(!document.session.project().is_instance(placed[0]), "one undo takes the phantom away");
+}
+
+#[test]
+fn waiting_for_a_model_refuses_the_click_naming_the_record_and_writes_nothing() {
+    let mut harness = Harness::new("frame-insert-missing-refuse");
+    harness.settle();
+    let (pointer, name) = {
+        let document = harness.app.tabs.active_mut();
+        let rect = document.scene_rect().expect("the scene has a rectangle");
+        let record = document.session.catalogue().items().next().expect("a record");
+        let name = record.name().to_owned();
+        document.editor.arm_insertion();
+        document.editor.set_insert_item(record.id());
+        (rect.center(), name)
+    };
+    let ctx = harness.ctx.clone();
+    harness.app.tabs.active_mut().apply_tool_outcome(
+        &ctx,
+        ui::ToolOutcome { pick: Some(ui::ToolPick { row: 0, option: 1 }), ..ui::ToolOutcome::default() },
+    );
+    harness.hover(pointer);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert_eq!(document.editor.insert_on_missing(), Some(engine::OnMissingModel::Refuse));
+    let before = harness.revision();
+    harness.press_at(pointer, egui::PointerButton::Primary);
+    harness.release_at(pointer, egui::PointerButton::Primary);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert_eq!(harness.revision(), before, "waiting for a model writes nothing");
+    let instances = document
+        .session
+        .project()
+        .root()
+        .children()
+        .iter()
+        .filter(|child| document.session.project().is_instance(child.id()))
+        .count();
+    assert_eq!(instances, 0, "no phantom was placed");
+    let error = document.last_error.as_deref().unwrap_or_default();
+    assert!(error.contains(&name), "the refusal names the record `{name}`: {error}");
+}
+
+#[test]
+fn a_record_with_a_part_document_draws_no_missing_model_warning() {
+    use catalog::{ContentHash, PartPath, PartRef};
+    let base = testkit::sample_catalog();
+    let target = base.items().next().expect("a record").id();
+    let part =
+        PartRef::new(PartPath::new("parts/hinge.z3l").expect("a part path"), ContentHash::of_bytes(b"hinge"), None);
+    let items: Vec<catalog::NomenclatureItem> = base
+        .items()
+        .cloned()
+        .map(|item| if item.id() == target { item.with_part(part.clone()) } else { item })
+        .collect();
+    let registries = catalog::Registries {
+        kinds: base.kinds().clone(),
+        properties: base.properties().clone(),
+        families: base.families().clone(),
+        systems: base.systems().clone(),
+        sets: base.sets().clone(),
+        units: base.units().clone(),
+        folders: base.folders().clone(),
+        axes: base.axes().clone(),
+    };
+    let catalogue = catalog::Catalogue::new(items, registries)
+        .expect("the catalogue builds")
+        .with_rules(base.rules().iter().cloned())
+        .expect("its rules build");
+    let mut session = engine::Session::with_directory(testkit::sample_project(), catalogue);
+    let _ = &mut session;
+    let mut harness = Harness::with_session("frame-insert-has-model", session);
+    harness.settle();
+    let pointer = {
+        let document = harness.app.tabs.active_mut();
+        let rect = document.scene_rect().expect("the scene has a rectangle");
+        document.editor.arm_insertion();
+        document.editor.set_insert_item(target);
+        rect.center()
+    };
+    harness.hover(pointer);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert!(!document.editor.insert_missing_model(), "the record names its model");
+    assert!(
+        !harness.drawn.iter().any(|text| text.contains("no model in the library") || text == "Place the phantom"),
+        "no warning row or sentence is drawn: {:?}",
+        harness.drawn
+    );
+}
+
+/// K22: how long the click, a drag frame and the drop of one imported part cost.
+#[test]
+#[ignore = "the owner's scene: run with Z3L_SCENE or local/scenes/72.z3l, in release"]
+fn a_drag_of_one_part_in_the_imported_kitchen_holds_the_frame_budget() {
+    use std::time::Instant;
+    const SCENE: &str = "../local/scenes/72.z3l";
+    let path = match std::env::var("Z3L_SCENE") {
+        Ok(path) => path,
+        Err(_) if std::path::Path::new(SCENE).is_file() => SCENE.to_owned(),
+        Err(_) => return,
+    };
+    let scene = project::SceneFile::read(std::path::Path::new(&path)).expect("the owner's scene reads");
+    let session = engine::Session::with_directory(scene.into_document(), testkit::sample_catalog())
+        .with_contact(crate::scene_build::contact_engine())
+        .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine());
+    let mut harness = Harness::in_folder("frame-drag-kitchen", session, |_| {});
+    harness.settle();
+    let ctx = harness.ctx.clone();
+    let time = |harness: &mut Harness, events: Vec<egui::Event>| -> f64 {
+        let started = Instant::now();
+        let mut output =
+            ctx.run_ui(egui::RawInput { screen_rect: Some(screen()), events, ..Default::default() }, |ui| {
+                harness.app.frame(ui);
+            });
+        output.textures_delta.clear();
+        started.elapsed().as_secs_f64() * 1000.0
+    };
+    let part = {
+        let document = harness.app.tabs.active();
+        let project = document.session.project();
+        let names: Vec<(model::Id, String)> = project
+            .query(&model::NodeQuery::any())
+            .into_iter()
+            .filter(|id| project.panel(*id).is_some())
+            .map(|id| (id, project.node(id).map(|node| node.name().to_owned()).unwrap_or_default()))
+            .collect();
+        names
+            .iter()
+            .find(|(_, name)| name.contains("Стойка"))
+            .or_else(|| names.first())
+            .map(|(id, _)| *id)
+            .expect("the kitchen holds a board")
+    };
+    let count = harness.app.tabs.active().session.project().query(&model::NodeQuery::any()).len();
+    harness.app.tabs.active_mut().frame_all();
+    let _ = time(&mut harness, Vec::new());
+    // Best of five, as every probe here reads a machine.
+    let idle = (0..5).map(|_| time(&mut harness, Vec::new())).fold(f64::MAX, f64::min);
+    let button = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    // The click that selects the part, as a hand makes it: pointer, press, release, then the frame
+    // that draws its handles. Five cycles, best of five.
+    let at = harness.node_point(part);
+    let mut clicks = Vec::new();
+    let mut picked = Vec::new();
+    for _ in 0..5 {
+        harness.app.tabs.active_mut().editor.select_nodes(Vec::new());
+        let _ = time(&mut harness, Vec::new());
+        let start = Instant::now();
+        let _ = time(&mut harness, vec![egui::Event::PointerMoved(at)]);
+        let _ = time(&mut harness, vec![button(at, true)]);
+        let _ = time(&mut harness, vec![button(at, false)]);
+        let _ = time(&mut harness, Vec::new());
+        clicks.push(start.elapsed().as_secs_f64() * 1000.0);
+        picked = harness.selected();
+    }
+    let click = clicks.iter().copied().fold(f64::MAX, f64::min);
+    if !picked.contains(&part) {
+        harness.app.tabs.active_mut().editor.select_nodes(vec![part]);
+        let _ = time(&mut harness, Vec::new());
+    }
+    // The selection frame itself, best of five selections.
+    let mut selections = Vec::new();
+    for _ in 0..5 {
+        harness.app.tabs.active_mut().editor.select_nodes(Vec::new());
+        let _ = time(&mut harness, Vec::new());
+        harness.app.tabs.active_mut().editor.select_nodes(vec![part]);
+        selections.push(time(&mut harness, Vec::new()));
+    }
+    let selected = selections.iter().copied().fold(f64::MAX, f64::min);
+    // A drag of the X arrow: press, pointer moves and the release. The press is repeated with no
+    // movement and released at the same point, so its `measure_move` is measured without writing.
+    harness.app.shell.mode = TransformMode::Move;
+    let _ = time(&mut harness, Vec::new());
+    let (handle, direction) = handle_point_on(&harness, part, gizmo_math::ALL_AXES, Some(gizmo_math::Axis::X))
+        .expect("the part draws an X handle");
+    let _ = time(&mut harness, vec![egui::Event::PointerMoved(handle)]);
+    let mut presses = Vec::new();
+    for _ in 0..5 {
+        presses.push(time(&mut harness, vec![button(handle, true)]));
+        let _ = time(&mut harness, vec![button(handle, false)]);
+        let _ = time(&mut harness, Vec::new());
+    }
+    let press = presses.iter().copied().fold(f64::MAX, f64::min);
+    let _ = time(&mut harness, vec![button(handle, true)]);
+    let drag_revision = harness.revision();
+    let drag_refreshes = harness.app.tabs.active().refreshes();
+    let mut drags = Vec::new();
+    for step in 1..=8 {
+        let point = handle + direction * (step as f32 * 6.0);
+        drags.push(time(&mut harness, vec![egui::Event::PointerMoved(point)]));
+    }
+    assert_eq!(harness.revision(), drag_revision, "no drag frame writes a revision");
+    assert_eq!(harness.app.tabs.active().refreshes(), drag_refreshes, "no drag frame evaluates the scene");
+    let drop_at = handle + direction * 48.0;
+    let before = harness.revision();
+    let before_at = harness.app.tabs.active().session.project().node(part).map(|node| node.placement());
+    let before_refreshes = harness.app.tabs.active().refreshes();
+    assert_eq!(harness.app.tabs.active().refreshes(), before_refreshes, "no drag frame evaluated the scene");
+    let drop = time(&mut harness, vec![button(drop_at, false)]);
+    let _ = time(&mut harness, Vec::new());
+    let after_refreshes = harness.app.tabs.active().refreshes();
+    assert_eq!(after_refreshes, before_refreshes + 1, "the release evaluated the scene once");
+    let after = harness.revision();
+    let after_at = harness.app.tabs.active().session.project().node(part).map(|node| node.placement());
+    assert_eq!(after.get(), before.get() + 1, "the released drag commits one revision");
+    let moved = after.get() > before.get() && after_at != before_at;
+    let drag_best = drags.iter().copied().fold(f64::MAX, f64::min);
+    let drag_worst = drags.iter().copied().fold(0.0_f64, f64::max);
+    println!(
+        "{path}: {count} nodes, idle {idle:.1} ms, click {click:.1} ms (picked {picked:?}), \
+         selection frame {selected:.1} ms, press {press:.1} ms, drag frames best {drag_best:.1} ms \
+         worst {drag_worst:.1} ms {drags:?}, drop {drop:.1} ms, moved {moved}"
+    );
+    if !cfg!(debug_assertions) {
+        assert!(click < 100.0, "the click that selects a part cost {click:.1} ms");
+        assert!(selected < 100.0, "the selection frame cost {selected:.1} ms");
+        assert!(
+            drag_best <= idle + 8.0,
+            "a drag frame cost {drag_best:.1} ms against a still frame's {idle:.1} ms: {drags:?}"
+        );
+        assert!(drag_best < 16.7, "a drag frame cost {drag_best:.1} ms: {drags:?}");
+    }
+    assert!(harness.app.tabs.active().can_undo(), "the released drag is one undo entry");
+    let landed = harness.app.tabs.active().session.project().node(part).map(|node| node.placement());
+    harness.app.tabs.active_mut().session.undo().expect("one undo takes the drag back");
+    assert_eq!(
+        harness.app.tabs.active().session.project().node(part).map(|node| node.placement()),
+        before_at,
+        "undo restores the placement the drag started from"
+    );
+    assert_ne!(landed, before_at, "the drag moved the part before it was undone");
+}
+
+/// A reader the test drives: it names a stage and waits for the next command, so the opening state
+/// can be looked at between two steps instead of racing a real file (X156).
+enum ReaderStep {
+    /// Report these bytes against a hundred-byte file.
+    Reading(u64),
+    /// Report the decoding stage and let the reader return the real scene at `source`.
+    Finish,
+    /// Put the decoding stage on screen and then hand the scene over to evaluate.
+    Decoding,
+}
+
+fn driven_reader(
+    source: std::path::PathBuf,
+) -> (crate::opening::SceneReader, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<ReaderStep>) {
+    use std::sync::mpsc;
+
+    let (started, started_rx) = mpsc::channel();
+    let (steps, steps_rx) = mpsc::channel::<ReaderStep>();
+    let steps_rx = std::sync::Arc::new(std::sync::Mutex::new(steps_rx));
+    let reader: crate::opening::SceneReader = std::sync::Arc::new(
+        move |path: &std::path::Path, progress: &mut dyn FnMut(project::ReadStage), cancel: &dyn Fn() -> bool| {
+            progress(project::ReadStage::Reading { bytes: 25, total: Some(100) });
+            let _ = started.send(());
+            loop {
+                if cancel() {
+                    return Err("cancelled".to_owned());
+                }
+                let next = match steps_rx.lock() {
+                    Ok(inbox) => inbox.try_recv(),
+                    Err(_) => return Err("the test reader's lock was poisoned".to_owned()),
+                };
+                match next {
+                    Ok(ReaderStep::Reading(bytes)) => {
+                        progress(project::ReadStage::Reading { bytes, total: Some(100) });
+                    }
+                    Ok(ReaderStep::Decoding) => {
+                        progress(project::ReadStage::Decoding);
+                    }
+                    Ok(ReaderStep::Finish) => break,
+                    Err(mpsc::TryRecvError::Empty) => {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => break,
+                }
+            }
+            if path != source.as_path() {
+                return Err("the reader was asked for another file".to_owned());
+            }
+            project::SceneFile::read(path).map_err(|error| error.to_string())
+        },
+    );
+    (reader, started_rx, steps)
+}
+
+#[test]
+fn a_delayed_reader_paints_the_opening_state_and_cancel_keeps_the_old_tab() {
+    use std::time::Duration;
+
+    let mut harness = Harness::new("frame-open-cancel");
+    harness.settle();
+    let directory = testkit::scratch_dir("frame-open-cancel-scene");
+    let path = directory.join("delayed.z3l");
+    project::SceneFile::new(testkit::sample_project()).write(&path).expect("the fixture scene writes");
+    let (reader, started, steps) = driven_reader(path.clone());
+    harness.app.scene_reader = reader;
+    let previous = harness.app.tabs.active_id();
+    let tabs = harness.app.tabs.iter().count();
+    let ctx = harness.ctx.clone();
+
+    harness.app.handle_file_action(FileAction::Open(path.clone()), &ctx);
+    assert!(started.recv_timeout(Duration::from_secs(5)).is_ok(), "the worker started reading");
+    // A modal measures its content on one pass and paints it on the next, exactly as the live window
+    // does when the frame asks for the repaint the loading state requests (X156).
+    harness.frame();
+    harness.frame();
+    assert!(harness.drew(Message::OpeningScene.text(Lang::En)), "the surface names itself: {:?}", harness.drawn);
+    assert!(harness.drew("delayed.z3l"), "the surface names the file: {:?}", harness.drawn);
+    assert!(harness.drew(Message::OpeningReading.text(Lang::En)), "the reading stage is drawn: {:?}", harness.drawn);
+    assert!(harness.drew("25%"), "the determinate bar shows the bytes read: {:?}", harness.drawn);
+
+    steps.send(ReaderStep::Reading(75)).expect("the delayed reader takes the next step");
+    assert!(
+        harness.until(|app| {
+            app.opening
+                .as_ref()
+                .and_then(crate::opening::Opening::stage)
+                .is_some_and(|stage| stage == ui::home::OpeningStage::Reading { done: 75, total: Some(100) })
+        }),
+        "the stage follows the worker's progress"
+    );
+    harness.frame();
+    harness.frame();
+    assert!(harness.drew("75%"), "the bar moves with the bytes: {:?}", harness.drawn);
+
+    // Esc cancels the wait at once and leaves the tab that was in front as it was.
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(harness.app.opening.is_none(), "Escape clears the opening state");
+    assert_eq!(harness.app.tabs.iter().count(), tabs, "a cancelled open adds no tab");
+    assert_eq!(harness.app.tabs.active_id(), previous, "the old tab stays in front");
+    assert!(harness.app.tabs.active().last_error.is_none(), "a cancel is not a failure");
+    drop(steps);
+}
+
+#[test]
+fn a_delayed_reader_shows_the_stage_and_installs_the_tab_when_ready() {
+    use std::time::Duration;
+
+    let mut harness = Harness::new("frame-open-ready");
+    harness.settle();
+    let directory = testkit::scratch_dir("frame-open-ready-scene");
+    let path = directory.join("ready.z3l");
+    project::SceneFile::new(testkit::sample_project()).write(&path).expect("the fixture scene writes");
+    let (reader, started, steps) = driven_reader(path.clone());
+    harness.app.scene_reader = reader;
+    let tabs = harness.app.tabs.iter().count();
+    let ctx = harness.ctx.clone();
+
+    harness.app.handle_file_action(FileAction::Open(path.clone()), &ctx);
+    assert!(started.recv_timeout(Duration::from_secs(5)).is_ok(), "the worker started reading");
+    harness.frame();
+    steps.send(ReaderStep::Decoding).expect("the delayed reader names decoding");
+    assert!(
+        harness.until(|app| {
+            app.opening
+                .as_ref()
+                .and_then(crate::opening::Opening::stage)
+                .is_some_and(|stage| stage == ui::home::OpeningStage::Decoding)
+        }),
+        "the decoding stage is reported"
+    );
+    harness.frame();
+    assert!(harness.drew(Message::OpeningDecoding.text(Lang::En)), "the surface names decoding: {:?}", harness.drawn);
+    steps.send(ReaderStep::Finish).expect("the delayed reader finishes");
+    assert!(
+        harness.until(|app| app.tabs.iter().count() == tabs + 1 && app.opening.is_none()),
+        "the prepared tab lands when the worker is ready"
+    );
+    assert_eq!(harness.app.tabs.active().path(), Some(path.as_path()), "the new tab is in front");
+    assert!(harness.app.settings.recent.contains(&path), "a successful open is remembered");
+}
+
+#[test]
+fn a_failed_open_keeps_its_sentence_in_the_opening_surface() {
+    let mut harness = Harness::new("frame-open-failed");
+    harness.settle();
+    let directory = testkit::scratch_dir("frame-open-failed-scene");
+    let path = directory.join("missing.z3l");
+    let tabs = harness.app.tabs.iter().count();
+    let ctx = harness.ctx.clone();
+
+    harness.app.handle_file_action(FileAction::Open(path.clone()), &ctx);
+    assert!(
+        harness.until(|app| app
+            .opening
+            .as_ref()
+            .is_some_and(|opening| matches!(opening, crate::opening::Opening::Failed { .. }))),
+        "the missing file stops the open with a sentence"
+    );
+    harness.frame();
+    harness.frame();
+    assert!(harness.drew("missing.z3l"), "the failed surface names the file: {:?}", harness.drawn);
+    assert!(harness.drew(Message::OpeningFailed.text(Lang::En)), "{:?}", harness.drawn);
+    assert_eq!(harness.app.tabs.iter().count(), tabs, "the failed open adds no tab");
+
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(harness.app.opening.is_none(), "Escape dismisses the sentence");
+    assert!(harness.app.tabs.active().last_error.is_none(), "the old tab is untouched");
+}
+
+/// X156: how long a large scene takes to show its opening state and how long the whole open takes.
+///
+/// The owner's kitchen is 13 MB and thousands of nodes; the probe drives the real window frame, the
+/// disk reader and the worker, and prints the time to the first frame that painted the opening state
+/// and the total until the tab landed. It runs only when `Z3L_SCENE` names a scene, because the file
+/// belongs to the owner.
+#[test]
+#[ignore = "the owner's scene: run with Z3L_SCENE, in release"]
+fn opening_a_large_scene_paints_first_and_keeps_the_window_drawing() {
+    use std::time::{Duration, Instant};
+
+    let Ok(path) = std::env::var("Z3L_SCENE") else {
+        println!("Z3L_SCENE names no saved scene");
+        return;
+    };
+    let mut harness = Harness::new("frame-open-kitchen");
+    harness.settle();
+    let tabs = harness.app.tabs.iter().count();
+    let ctx = harness.ctx.clone();
+    let started = Instant::now();
+    harness.app.handle_file_action(FileAction::Open(std::path::PathBuf::from(&path)), &ctx);
+    harness.frame();
+    harness.frame();
+    let first_paint = started.elapsed();
+    assert!(
+        harness.drew(Message::OpeningScene.text(Lang::En)),
+        "the opening state painted before the scene was ready: {:?}",
+        harness.drawn
+    );
+    while harness.app.opening.is_some() {
+        std::thread::sleep(Duration::from_millis(2));
+        harness.frame();
+    }
+    let total = started.elapsed();
+    assert_eq!(harness.app.tabs.iter().count(), tabs + 1, "the kitchen opened as a new tab");
+    let nodes = harness.app.tabs.active().session.project().query(&model::NodeQuery::any()).len();
+    println!(
+        "opening a {nodes}-node scene: first paint {:.1} ms, total open {:.1} ms",
+        first_paint.as_secs_f64() * 1000.0,
+        total.as_secs_f64() * 1000.0
+    );
+}
+
+/// X157: a click on the visible kitchen countertop selects that countertop, not a light, a
+/// drilling line or a part behind the light's pane.
+#[test]
+#[ignore = "the owner's scene: run with Z3L_SCENE, in release"]
+fn the_kitchen_camera_probe_selects_the_countertop_on_the_first_click() {
+    let Ok(path) = std::env::var("Z3L_SCENE") else {
+        println!("Z3L_SCENE names no saved scene");
+        return;
+    };
+    let scene = project::SceneFile::read(std::path::Path::new(&path)).expect("the owner's scene reads");
+    let session = engine::Session::with_directory(scene.into_document(), testkit::sample_catalog())
+        .with_contact(crate::scene_build::contact_engine())
+        .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine());
+    let mut kernel = kernel_truck::TruckKernel::new();
+    let mut cache = mesh::EvaluationCache::new();
+    let mut evaluated =
+        crate::scene_build::evaluate(&mut cache, &mut kernel, &session, &ui::ViewFlags::default(), None)
+            .expect("the kitchen evaluates");
+    evaluated.frame.camera = crate::scene_build::scene_camera(session.project(), scene::Camera::default());
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+    let shapes = crate::drilling_paint::shapes_of(&session, &ui::ViewFlags::default());
+    let project = session.project();
+    let points = [(687u64, geom::DVec3::new(685.2, 60.0, 858.0)), (689u64, geom::DVec3::new(60.0, 966.0, 858.0))];
+    for (id, centre) in points {
+        let pointer = gizmo_math::screen_point(evaluated.frame.camera, rect, centre).expect("on screen");
+        assert_eq!(
+            crate::drilling_paint::pick(&shapes, &evaluated.frame, rect, pointer),
+            None,
+            "no hidden line takes the countertop's click"
+        );
+        assert_eq!(
+            crate::scene_gizmo::pick(evaluated.frame.camera, rect, project, pointer, &[], &ui::ViewFlags::default()),
+            None,
+            "no light glyph takes the countertop's click"
+        );
+        assert_eq!(
+            crate::mesh_pick::pick_scene(rect, &evaluated.frame, pointer),
+            Some(model::Id::new(id).expect("id")),
+            "the first click selects the visible countertop"
+        );
+    }
+}
+
+/// X158: scrubbing a placement field in the inspector previews the number without evaluating the
+/// kitchen per frame, and commits one command, one revision and one undo entry on release.
+#[test]
+#[ignore = "the owner's scene: run with Z3L_SCENE, in release"]
+fn a_kitchen_parameter_scrub_evaluates_once_on_release_and_not_per_frame() {
+    use std::time::Instant;
+    let Ok(path) = std::env::var("Z3L_SCENE") else {
+        println!("Z3L_SCENE names no saved scene");
+        return;
+    };
+    let scene = project::SceneFile::read(std::path::Path::new(&path)).expect("the owner's scene reads");
+    let session = engine::Session::with_directory(scene.into_document(), testkit::sample_catalog())
+        .with_contact(crate::scene_build::contact_engine())
+        .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine());
+    let mut harness = Harness::in_folder("frame-kitchen-scrub", session, |_| {});
+    harness.settle();
+    let panel = model::Id::new(687).expect("the worktop");
+    harness.app.tabs.active_mut().editor.select_node(Some(panel));
+    let chrome = harness.settle();
+    let inspector = chrome.panels.right.expect("the inspector is up");
+    let header = harness
+        .drawn_rects
+        .iter()
+        .find(|(rect, text)| inspector.contains_rect(*rect) && text == "Dimensions")
+        .map(|(rect, _)| rect.center())
+        .expect("the Dimensions section header");
+    harness.click(header, egui::PointerButton::Primary);
+    let chrome = harness.settle();
+    let inspector = chrome.panels.right.expect("the inspector is up");
+    let before = harness.app.tabs.active().session.project().panel(panel).expect("the worktop").nominal_size();
+    let field = harness
+        .field_at(inspector, &before.length().millimetres_f64().round().to_string())
+        .expect("the Length field prints the nominal length");
+    let revision = harness.revision();
+    let refreshes = harness.app.tabs.active().refreshes();
+
+    // Press and drag: the field shows its running number, the document stays still.
+    let started = Instant::now();
+    harness.press_at(field, egui::PointerButton::Primary);
+    let press = started.elapsed().as_secs_f64() * 1000.0;
+    let mut moves = Vec::new();
+    for step in 7..=8 {
+        let started = Instant::now();
+        harness.run(vec![egui::Event::PointerMoved(field + egui::vec2(step as f32, 0.0))]);
+        moves.push(started.elapsed().as_secs_f64() * 1000.0);
+    }
+    assert_eq!(harness.revision(), revision, "a scrub previews without writing a revision per frame");
+    assert_eq!(harness.app.tabs.active().refreshes(), refreshes, "a scrub frame evaluates no scene");
+
+    // Release commits the number once and the next frame evaluates the scene once.
+    let started = Instant::now();
+    harness.release_at(field + egui::vec2(8.0, 0.0), egui::PointerButton::Primary);
+    let release_frame = started.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(harness.revision().get(), revision.get() + 1, "release is one command and one revision");
+    let started = Instant::now();
+    harness.frame();
+    let first_frame = started.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(harness.app.tabs.active().refreshes(), refreshes + 1, "release evaluates the scene once");
+    let after = harness.app.tabs.active().session.project().panel(panel).expect("the worktop").nominal_size();
+    assert!(
+        (after.length().millimetres_f64() - before.length().millimetres_f64() - 4.0).abs() < 0.001,
+        "eight points move the field four millimetres: {} from {}",
+        after.length().millimetres_f64(),
+        before.length().millimetres_f64()
+    );
+    assert!(harness.app.tabs.active().can_undo(), "the scrub is one undo entry");
+    println!(
+        "scrub: press {press:.1} ms, move frames {moves:?}, release frame {release_frame:.1} ms, first frame {first_frame:.1} ms"
+    );
+    harness.app.tabs.active_mut().session.undo().expect("one undo takes the scrub back");
+    assert_eq!(
+        harness.app.tabs.active().session.project().panel(panel).expect("the worktop").nominal_size(),
+        before,
+        "undo restores the nominal size"
+    );
+    if !cfg!(debug_assertions) {
+        assert!(moves.iter().all(|ms| *ms < 16.7), "every scrub frame stays inside the frame budget: {moves:?}");
+        assert!(release_frame < 16.7, "the release frame stays inside the frame budget: {release_frame:.1} ms");
+        assert!(first_frame < 16.7, "the one evaluation frame stays inside the budget: {first_frame:.1} ms");
+    }
+}
+
+/// X159/N40: the owner's 687 worktop takes the profile on its banded front and end edges, trims
+/// those bands and meshes a smooth arc; the contour worktop 689 takes one whole-contour roundover
+/// on its rounded plan ring and builds without a missing panel.
+#[test]
+#[ignore = "the owner's scene: run with Z3L_SCENE, in release"]
+fn the_kitchen_worktops_take_the_profile_and_trim_their_bands() {
+    let Ok(path) = std::env::var("Z3L_SCENE") else {
+        println!("Z3L_SCENE names no saved scene");
+        return;
+    };
+    let scene = project::SceneFile::read(std::path::Path::new(&path)).expect("the owner's scene reads");
+    let mut project = scene.into_document();
+    let worktop = model::Id::new(687).expect("the worktop");
+    let ring = model::Id::new(689).expect("the contour worktop");
+    assert!(!project.panel(worktop).expect("worktop").is_contour());
+    assert!(project.panel(ring).expect("ring worktop").is_contour());
+    let right = model::EdgeRef::Rect { edge: model::RectEdge::Right.id() };
+    let top = model::EdgeRef::Rect { edge: model::RectEdge::Top.id() };
+    for (edge, radius) in [(right, 6), (top, 6)] {
+        let profile = model::EdgeProfile::roundover(edge, testkit::millimetres(radius)).expect("profile");
+        project.set_panel_profile(worktop, profile).expect("the banded worktop edge takes the profile");
+    }
+    let panel = project.panel(worktop).expect("worktop");
+    assert!(panel.profile_at(right).is_some() && panel.profile_at(top).is_some());
+    assert!(!panel.has_band_on(right), "the end band is trimmed");
+    assert!(!panel.has_band_on(top), "the front band is trimmed");
+    assert!(panel.edge_banding().is_empty(), "both bands of 687 were on the profiled edges");
+    let ring_profile = model::EdgeProfile::postform(
+        model::ProfileTarget::WholeContour,
+        testkit::millimetres(6),
+        units::Length::ZERO,
+        model::ThicknessShift::ZERO,
+    )
+    .expect("whole-contour ring profile");
+    project.set_panel_profile(ring, ring_profile).expect("the contour worktop takes the whole-contour profile");
+    assert!(
+        project.panel(ring).expect("ring worktop").profile_on(model::ProfileTarget::WholeContour).is_some(),
+        "689 carries the whole-contour profile"
+    );
+
+    let session = engine::Session::with_directory(project, testkit::sample_catalog());
+    let mut kernel = kernel_truck::TruckKernel::new();
+    let mut cache = mesh::EvaluationCache::new();
+    let evaluated = crate::scene_build::evaluate(&mut cache, &mut kernel, &session, &ui::ViewFlags::default(), None)
+        .expect("the profiled kitchen evaluates");
+    assert!(evaluated.failures.is_empty(), "no profile failure: {:?}", evaluated.failures);
+    assert!(
+        evaluated.frame.drawables().iter().any(|drawable| drawable.id == ring),
+        "the rounded contour worktop 689 is still drawn"
+    );
+    let drawable =
+        evaluated.frame.drawables().iter().find(|drawable| drawable.id == worktop).expect("the worktop body draws");
+    let mut arc: std::collections::BTreeSet<(i64, i64)> = std::collections::BTreeSet::new();
+    for position in &drawable.mesh.positions {
+        let (y, z) = (f64::from(position[1]), f64::from(position[2]));
+        if y > 600.0 - 6.0 + 0.05 && y < 600.0 - 0.05 && z > 32.05 && z < 37.95 {
+            let distance = (y - 594.0).hypot(z - 32.0);
+            if (distance - 6.0).abs() < 0.02 {
+                arc.insert(((y * 1000.0).round() as i64, (z * 1000.0).round() as i64));
+            }
+        }
+    }
+    println!("kitchen worktop arc points {}", arc.len());
+    assert!(arc.len() >= 10, "the front roundover is a smooth sampled arc: {} points", arc.len());
+}
+
+#[test]
+fn the_sweep_tool_previews_the_default_flame_and_commits_it_in_one_undo_entry() {
+    let mut harness = Harness::new("sweep-tool");
+    harness.settle();
+    let before = harness.revision();
+    {
+        let document = harness.app.tabs.active_mut();
+        document.editor.start_sweep().expect("the sweep cell arms the tool");
+        assert_eq!(document.session.project().revision(), before, "arming a tool writes nothing");
+        let draft = document.editor.sweep_draft().cloned().expect("the draft is armed");
+        let body = draft.constructive().expect("the default flame is a valid swept body");
+        let mesh = param::build_sweep_mesh(&body).expect("the preview is the body's own mesh");
+        assert!(mesh.faces().len() > 20, "the flame is a swept teardrop, not a box: {} faces", mesh.faces().len());
+        let (min, max) = mesh.bounds_micrometres();
+        assert!(max[2] - min[2] >= 118_000, "the flame reaches its spine's tip: {:?}..{:?}", min, max);
+    }
+    // The pointer places the ghost on the work plane without writing a revision.
+    let rect = harness.app.tabs.active().scene_rect().expect("the scene rectangle");
+    harness.hover(rect.center());
+    let document = harness.app.tabs.active();
+    assert_eq!(document.session.project().revision(), before, "moving the preview writes nothing");
+    let placed = document.editor.sweep_draft().expect("the tool is still armed").placement();
+    assert!(placed.translation().length() > 1.0, "the pointer placed the flame away from the origin");
+    // The tool card carries the sweep's one number and its pair of commit buttons.
+    let view = document.card_view(Lang::En).expect("the sweep card shows");
+    assert_eq!(view.title, Some(Message::ToolSweep));
+    assert_eq!(view.rows.len(), 1);
+    assert_eq!(view.rows[0].param, ui::ToolParam::SweepAngle);
+    assert_eq!(view.rows[0].range, -89.0..=89.0);
+    // A typed angle turns the previewed section plane without writing the document.
+    harness.app.tabs.active_mut().editor.set_sweep_angle(25.0);
+    assert_eq!(harness.app.tabs.active().editor.sweep_draft().expect("still armed").orientation().degrees_f64(), 25.0);
+    assert_eq!(harness.app.tabs.active().session.project().revision(), before);
+
+    // Enter commits the previewed body in one undo entry and selects it.
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    let document = harness.app.tabs.active();
+    assert!(document.editor.sweep_draft().is_none(), "the tool ended with its command");
+    assert_eq!(document.session.project().revision().get(), before.get() + 1, "one command, one revision");
+    let selected = document.editor.selected_nodes().to_vec();
+    let [object] = selected.as_slice() else {
+        panic!("the committed sweep is the selection: {selected:?}");
+    };
+    let sweep = document.session.project().object_sweep(*object).expect("a sweep body").clone();
+    assert_eq!(sweep.orientation().degrees_f64(), 25.0, "the stored angle is the value the card showed");
+    assert_eq!(sweep.ends().end, model::SweepEnd::Collapse, "the flame tip is collapsed");
+    let stored = document.session.project().object(*object).expect("the object").placement();
+    assert!((stored.translation() - placed.translation()).length() < 1e-6, "the node stands where the ghost was");
+
+    // Escape drops the next draft for free: no revision and no node.
+    {
+        let document = harness.app.tabs.active_mut();
+        document.editor.start_sweep().expect("the sweep arms again");
+    }
+    harness.settle();
+    let revision = harness.revision();
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    let document = harness.app.tabs.active();
+    assert!(document.editor.sweep_draft().is_none(), "Escape drops the draft");
+    assert_eq!(document.session.project().revision(), revision, "and writes nothing");
 }

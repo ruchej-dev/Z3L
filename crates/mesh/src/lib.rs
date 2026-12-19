@@ -28,11 +28,14 @@ use std::sync::Arc;
 use geom::{Aabb, DVec3, MeshData, triangulate_face};
 use kernel::{BodyId, KernelError, SolidKernel, TessOptions};
 use model::{
-    BandingSpec, Constructive, CornerBanding, DerivedHoles, Drilling, EdgeBanding, EdgeBevel, HoleError, Id, ItemId,
-    Machining, Mesh, Object, Panel, PanelGeometry, PanelNominalSize, PanelOutline, PanelTrims, Path, Placement,
-    Primitive, Revision, RingBanding, SegmentSource, derive_holes,
+    BandingSpec, Constructive, CornerBanding, DerivedHoles, Drilling, EdgeBanding, EdgeBevel, EdgeProfile, HoleError,
+    Id, ItemId, Machining, Mesh, Object, Panel, PanelBend, PanelGeometry, PanelNominalSize, PanelOutline, PanelTrims,
+    Path, Placement, Primitive, ProfileMember, Revision, RingBanding, SegmentSource, derive_holes,
 };
-use param::{EdgeBandProfile, ParamError, build_constructive_mesh, build_panel_parts_with};
+use param::{
+    BandSource, EdgeBandProfile, ParamError, build_constructive_mesh, build_panel_parts_with,
+    build_profile_member_mesh, deform_bent_mesh,
+};
 use thiserror::Error;
 use units::Length;
 
@@ -96,6 +99,25 @@ pub fn constructive_mesh(constructive: &Constructive) -> Result<MeshData, MeshEr
     object_mesh(&evaluate_constructive(constructive)?)
 }
 
+/// Evaluates a profile linear member into its document mesh.
+///
+/// This is the one definition of the swept section (ADR 0349): the viewport draws it and a collapse
+/// bakes it. The parameters are document data, so the sweep and the trigonometry happen in `param`,
+/// at the geometry boundary.
+pub fn evaluate_profile_member(member: &ProfileMember) -> Result<Mesh, MeshError> {
+    Ok(build_profile_member_mesh(member)?)
+}
+
+/// Evaluates a profile linear member into render triangles with smooth normals where the surface
+/// is curved and sharp normals across a section corner.
+///
+/// The member compiles onto the shared sweep (N44, ADR 0354), so a bent guide and a round section
+/// are curved bodies: the same per-corner smoothing a parametric primitive gets keeps an arc round
+/// while a rectangular section keeps its four sharp corners.
+pub fn profile_member_mesh(member: &ProfileMember) -> Result<MeshData, MeshError> {
+    smooth_mesh(&evaluate_profile_member(member)?)
+}
+
 /// Evaluates a parametric primitive into its document mesh.
 ///
 /// This is the one definition of the mesh a primitive's parameters produce: the viewport draws it
@@ -139,9 +161,90 @@ pub fn primitive_mesh_with(
     data
 }
 
-/// Evaluates a parametric primitive into flat-shaded render triangles.
+/// Evaluates a parametric primitive into render triangles with smooth normals where the surface is
+/// smooth, and sharp normals across a crease.
+///
+/// A primitive is a curved body — a ball, a vase — and flat-shading every facet made its silhouette
+/// and its reflections read as a low-resolution polygon. The normals are averaged at a welded vertex
+/// across the faces that belong to the same surface (within a crease angle), so a sphere is smooth
+/// and a cone's rim stays sharp (U165).
 pub fn primitive_mesh(primitive: &Primitive) -> Result<MeshData, MeshError> {
-    object_mesh(&evaluate_primitive(primitive)?)
+    smooth_mesh(&evaluate_primitive(primitive)?)
+}
+
+/// Triangulates a closed primitive mesh with per-corner smooth normals, split at creases sharper
+/// than sixty degrees.
+fn smooth_mesh(mesh: &Mesh) -> Result<MeshData, MeshError> {
+    const CREASE_COS: f64 = 0.5;
+    let positions: Vec<DVec3> = mesh
+        .positions()
+        .iter()
+        .map(|point| DVec3::new(point[0].millimetres_f64(), point[1].millimetres_f64(), point[2].millimetres_f64()))
+        .collect();
+    // Weld by position at the document's micrometre, so two copies of one corner average together.
+    let mut welded = HashMap::<[i64; 3], usize>::new();
+    let mut owner: Vec<usize> = Vec::with_capacity(mesh.positions().len());
+    for point in mesh.positions() {
+        let key = [point[0].micrometres(), point[1].micrometres(), point[2].micrometres()];
+        let next = welded.len();
+        let id = *welded.entry(key).or_insert(next);
+        owner.push(id);
+    }
+    let mut triangles: Vec<[u32; 3]> = Vec::new();
+    let mut face_normals: Vec<DVec3> = Vec::new();
+    let mut corner_points: Vec<[DVec3; 3]> = Vec::new();
+    for face in mesh.faces() {
+        let Some(first) = face.first().copied() else { continue };
+        for corner in 1..face.len().saturating_sub(1) {
+            let (second, third) = (face[corner], face[corner + 1]);
+            let (Some(a), Some(b), Some(c)) = (
+                positions.get(first as usize).copied(),
+                positions.get(second as usize).copied(),
+                positions.get(third as usize).copied(),
+            ) else {
+                continue;
+            };
+            let Some(normal) = (b - a).cross(c - a).try_normalize() else { continue };
+            triangles.push([first, second, third]);
+            face_normals.push(normal);
+            corner_points.push([a, b, c]);
+        }
+    }
+    let mut incident: Vec<Vec<usize>> = vec![Vec::new(); welded.len()];
+    for (index, triangle) in triangles.iter().enumerate() {
+        for vertex in triangle {
+            if let Some(list) = owner.get(*vertex as usize).and_then(|weld| incident.get_mut(*weld)) {
+                list.push(index);
+            }
+        }
+    }
+    let mut out_positions = Vec::with_capacity(triangles.len() * 3);
+    let mut out_normals = Vec::with_capacity(triangles.len() * 3);
+    let mut out_indices = Vec::with_capacity(triangles.len() * 3);
+    for (index, triangle) in triangles.iter().enumerate() {
+        let face_normal = face_normals.get(index).copied().unwrap_or(DVec3::Z);
+        let points = corner_points.get(index).copied().unwrap_or([DVec3::ZERO; 3]);
+        for (corner, vertex) in triangle.iter().enumerate() {
+            let mut sum = DVec3::ZERO;
+            let weld = owner.get(*vertex as usize).copied();
+            if let Some(list) = weld.and_then(|weld| incident.get(weld)) {
+                for other in list {
+                    let Some(normal) = face_normals.get(*other).copied() else { continue };
+                    if normal.dot(face_normal) >= CREASE_COS {
+                        sum += normal;
+                    }
+                }
+            }
+            let normal = sum.try_normalize().unwrap_or(face_normal);
+            let point = points.get(corner).copied().unwrap_or(DVec3::ZERO);
+            out_positions.push([point.x as f32, point.y as f32, point.z as f32]);
+            out_normals.push([normal.x as f32, normal.y as f32, normal.z as f32]);
+            out_indices.push(out_positions.len().saturating_sub(1) as u32);
+        }
+    }
+    let data = MeshData { positions: out_positions, normals: out_normals, indices: out_indices };
+    validate_mesh(&data)?;
+    Ok(data)
 }
 
 /// Triangulates a document mesh into flat-shaded renderable triangles.
@@ -392,6 +495,7 @@ pub struct NodeGeometry {
     band_bounds: Vec<Option<Aabb>>,
     band_edges: Vec<Arc<[u32]>>,
     band_all_edges: Vec<Arc<[u32]>>,
+    band_materials: Vec<Option<ItemId>>,
     polylines: Vec<Arc<[DVec3]>>,
 }
 
@@ -440,6 +544,14 @@ impl NodeGeometry {
         &self.band_all_edges
     }
 
+    /// The catalogue record each evaluated band names, in the same order as [`NodeGeometry::bands`].
+    ///
+    /// A band's render appearance is the record's own, not the board's, so the frame needs this id
+    /// beside the mesh. `None` is a band whose record vanished while the cache held its mesh.
+    pub fn band_materials(&self) -> &[Option<ItemId>] {
+        &self.band_materials
+    }
+
     /// The line chains of a drawing object, when the node has no solid.
     ///
     /// A path is one chain and a contour set is one chain per ring, in the order the rings are
@@ -471,6 +583,8 @@ struct PanelInputs {
     ring_banding: Vec<RingBanding>,
     band_order: Vec<SegmentSource>,
     bevels: Vec<EdgeBevel>,
+    edge_profiles: Vec<EdgeProfile>,
+    bend: Option<PanelBend>,
     thickness: units::Length,
     profiles: Vec<(BandingSpec, EdgeBandProfile)>,
     cutters: Vec<(ItemId, Option<Length>)>,
@@ -511,6 +625,8 @@ impl PanelInputs {
             ring_banding: panel.ring_banding().to_vec(),
             band_order: panel.band_order().to_vec(),
             bevels: panel.bevels().to_vec(),
+            edge_profiles: panel.edge_profiles().to_vec(),
+            bend: panel.bend(),
             thickness: geometry.thickness(),
             profiles,
             cutters,
@@ -534,6 +650,8 @@ impl PanelInputs {
             && self.ring_banding.as_slice() == panel.ring_banding()
             && self.band_order.as_slice() == panel.band_order()
             && self.bevels.as_slice() == panel.bevels()
+            && self.edge_profiles.as_slice() == panel.edge_profiles()
+            && self.bend == panel.bend()
             && self.thickness == geometry.thickness()
             && self.profiles.iter().all(|(spec, known)| profile(spec) == *known)
             && self.cutters.iter().all(|(wanted, radius)| cutter(*wanted) == *radius)
@@ -550,6 +668,7 @@ enum Payload {
     Mesh(model::MeshAsset),
     Constructive(Constructive),
     Primitive(Primitive),
+    Profile(ProfileMember),
     Path(Path),
     Contours(model::Contours),
 }
@@ -619,6 +738,7 @@ struct HoleInputs {
     trims: PanelTrims,
     machining: Vec<Machining>,
     bevels: Vec<EdgeBevel>,
+    edge_profiles: Vec<EdgeProfile>,
     thickness: units::Length,
     placement: Placement,
     drillings: Vec<Drilling>,
@@ -633,6 +753,7 @@ impl HoleInputs {
             trims: request.panel.trims(),
             machining: request.panel.machining().to_vec(),
             bevels: request.panel.bevels().to_vec(),
+            edge_profiles: request.panel.edge_profiles().to_vec(),
             thickness: request.geometry.thickness(),
             placement: request.placement,
             drillings: request.drillings.to_vec(),
@@ -648,6 +769,7 @@ impl HoleInputs {
             && self.trims == request.panel.trims()
             && self.machining.as_slice() == request.panel.machining()
             && self.bevels.as_slice() == request.panel.bevels()
+            && self.edge_profiles.as_slice() == request.panel.edge_profiles()
             && self.thickness == request.geometry.thickness()
             && self.placement.same_transform(request.placement)
             && self.drillings.as_slice() == request.drillings
@@ -833,7 +955,10 @@ impl EvaluationCache {
         };
         let inputs = PanelInputs::capture(panel, geometry, request.profile, request.cutter);
         let parts = build_panel_parts_with(kernel, panel, geometry, request.profile, request.cutter)?;
-        let body = tessellate_panel(&*kernel, parts.body(), options)?;
+        let mut body = tessellate_panel(&*kernel, parts.body(), options)?;
+        if let Some(bend) = panel.bend() {
+            deform_bent_mesh(&mut body, bend, panel.nominal_size().length(), geometry.thickness())?;
+        }
         let body_bounds = body.local_bounds();
         let body_edges: Arc<[u32]> = mesh_edges(&body).into();
         let body_all_edges: Arc<[u32]> = mesh_all_edges(&body).into();
@@ -841,8 +966,12 @@ impl EvaluationCache {
         let mut band_bounds = Vec::with_capacity(parts.bands().len());
         let mut band_edges = Vec::with_capacity(parts.bands().len());
         let mut band_all_edges = Vec::with_capacity(parts.bands().len());
+        let mut band_materials = Vec::with_capacity(parts.bands().len());
         for part in parts.bands() {
-            let mesh = tessellate_panel(&*kernel, part.body(), options)?;
+            let mut mesh = tessellate_panel(&*kernel, part.body(), options)?;
+            if let Some(bend) = panel.bend() {
+                deform_bent_mesh(&mut mesh, bend, panel.nominal_size().length(), geometry.thickness())?;
+            }
             band_edges.push(Arc::from(mesh_edges(&mesh)));
             band_all_edges.push(Arc::from(mesh_all_edges(&mesh)));
             if let Some(bounds) = mesh.local_bounds() {
@@ -850,6 +979,14 @@ impl EvaluationCache {
             } else {
                 band_bounds.push(None);
             }
+            let material = match part.source() {
+                BandSource::Edge(edge) => {
+                    panel.edge_banding().iter().find(|band| band.edge() == edge).map(EdgeBanding::material)
+                }
+                BandSource::Corner(corner) => panel.corner_banding_at(corner).map(|band| band.material()),
+                BandSource::Ring(segment) => panel.ring_banding_at(segment).map(|band| band.material()),
+            };
+            band_materials.push(material);
             bands.push(Arc::new(mesh));
         }
         kernel.clear();
@@ -862,6 +999,7 @@ impl EvaluationCache {
             band_bounds,
             band_edges,
             band_all_edges,
+            band_materials,
             polylines: Vec::new(),
         };
         self.store(
@@ -944,6 +1082,7 @@ impl EvaluationCache {
                 (Payload::Mesh(cached), model::Geometry::Mesh(current)) => cached == current,
                 (Payload::Constructive(cached), model::Geometry::Constructive(current)) => cached == current,
                 (Payload::Primitive(cached), model::Geometry::Primitive(current)) => cached == current,
+                (Payload::Profile(cached), model::Geometry::Profile(current)) => cached == current,
                 (Payload::Path(cached), model::Geometry::Path(current)) => cached == current,
                 (Payload::Contours(cached), model::Geometry::Contours(current)) => cached == current,
                 _ => false,
@@ -966,6 +1105,10 @@ impl EvaluationCache {
             model::Geometry::Primitive(primitive) => {
                 let data = primitive_mesh_with(primitive, kernel, options)?;
                 (Payload::Primitive(primitive.clone()), solid_geometry(data))
+            }
+            model::Geometry::Profile(member) => {
+                let data = profile_member_mesh(member)?;
+                (Payload::Profile(member.clone()), solid_geometry(data))
             }
             model::Geometry::Path(path) => (
                 Payload::Path(path.clone()),
@@ -1128,6 +1271,10 @@ mod tests {
 
         fn boolean(&mut self, _op: BooleanOp, _target: BodyId, _tool: BodyId) -> kernel::Result<BodyId> {
             Err(KernelError::Unsupported("static kernel does not implement booleans"))
+        }
+
+        fn sweep(&mut self, _profile: &Profile, _sweep: &kernel::Sweep) -> kernel::Result<BodyId> {
+            Err(KernelError::Unsupported("static kernel does not build swept bodies"))
         }
 
         fn mesh(&mut self, _body: &kernel::MeshBody) -> kernel::Result<BodyId> {
@@ -1566,6 +1713,111 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_bent_panel_deforms_its_body_cutout_and_band_along_the_arc() {
+        let first = millimetres(200);
+        let angle = Degrees::from_millidegrees(90_000);
+        let radius = millimetres(100);
+        let second = millimetres(200);
+        let (bend, developed) = model::PanelBend::wall_from_runs(first, angle, radius, second).expect("a wall");
+        let width = millimetres(400);
+        let thickness = millimetres(18);
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        let root = model::Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = model::Project::new(root).expect("project");
+        let root_id = project.root().id();
+        let nominal = PanelNominalSize::new(developed, width).expect("size");
+        let panel_id =
+            project.add_panel(root_id, "Bent", nominal, None, thickness, Placement::IDENTITY).expect("panel");
+        project.set_panel_bend(panel_id, Some(bend)).expect("a bend on the panel");
+        let rect = model::PanelRect::new(millimetres(240), millimetres(150), millimetres(120), millimetres(100))
+            .expect("a cutout");
+        project
+            .add_machining(
+                panel_id,
+                model::MachiningAnchor::face(model::FaceSide::A),
+                model::MachiningParams::Cutout(model::Cutout::new(
+                    model::CutoutShape::Rectangle(rect),
+                    model::CutoutDepth::Through,
+                )),
+            )
+            .expect("a through cutout crossing the arc");
+        project
+            .set_edge_banding(
+                panel_id,
+                EdgeBanding::new(
+                    RectEdge::Bottom.id(),
+                    model::ItemId::new(1, 101).expect("material"),
+                    false,
+                    millimetres(2),
+                    millimetres(22),
+                )
+                .expect("band"),
+            )
+            .expect("a band");
+        let panel = project.panel(panel_id).expect("panel").clone();
+        let geometry = panel.geometry_with_fallbacks().expect("geometry");
+        assert_eq!(geometry.core_length(), developed, "the developed length is the flat panel's");
+        cache.start();
+        let node = cache
+            .panel(Revision::ZERO, &plain(&panel, &geometry), &mut kernel, &TessOptions::default())
+            .expect("bent panel mesh");
+        cache.finish();
+        let body = node.body().expect("the body mesh");
+        let bounds = node.body_bounds().expect("bounds");
+        let half = thickness.millimetres_f64() * 0.5;
+        let r = radius.millimetres_f64();
+        let expected_end_z = half + r + second.millimetres_f64();
+        assert!(
+            (bounds.max().z - expected_end_z).abs() < 0.5,
+            "the second run bends out of the flat plane: {bounds:?} vs {expected_end_z}"
+        );
+        assert!(
+            bounds.max().x < first.millimetres_f64() + r + half + 0.5,
+            "the bent panel spans less along X than its developed length: {bounds:?}"
+        );
+        let cx = first.millimetres_f64();
+        let cz = half + r;
+        let on_arc = body
+            .positions
+            .iter()
+            .filter(|position| {
+                let x = f64::from(position[0]);
+                let z = f64::from(position[2]);
+                let distance = ((x - cx).powi(2) + (z - cz).powi(2)).sqrt();
+                distance >= r - half - 0.8 && distance <= r + half + 0.8
+            })
+            .count();
+        assert!(on_arc >= 6, "the body mesh follows the arc: {on_arc} vertices");
+        assert_eq!(node.bands().len(), 1, "one band follows the bent edge");
+        let band_bounds = node.band_bounds().first().copied().flatten().expect("band bounds");
+        assert!(
+            band_bounds.max().z > half + 20.0,
+            "the band follows the curved edge out of the plane: {band_bounds:?}"
+        );
+
+        // Changing the bend rebuilds the panel; the cache keys on the record.
+        let other = model::PanelBend::arc(millimetres(80)).expect("an arc");
+        project.set_panel_bend(panel_id, Some(other)).expect("a new bend");
+        let changed = project.panel(panel_id).expect("panel").clone();
+        let changed_geometry = changed.geometry_with_fallbacks().expect("geometry");
+        let revision = project.revision();
+        let node = cache
+            .panel(revision, &plain(&changed, &changed_geometry), &mut kernel, &TessOptions::default())
+            .expect("the arc panel mesh");
+        assert_eq!(cache.built_at(panel_id), Some(revision), "the changed bend rebuilt the panel");
+        let arc_bounds = node.body_bounds().expect("bounds");
+        let expected_arc_z = other.shape(developed).expect("shape").radius_mm();
+        let _ = expected_arc_z;
+        let bulge = model::PanelBend::arc(millimetres(80)).expect("an arc").sagitta().expect("sagitta");
+        let expected_top = bulge.millimetres_f64() + thickness.millimetres_f64();
+        assert!(
+            (arc_bounds.max().z - expected_top).abs() < 0.5,
+            "the arc reaches the sagitta above the base plane: {arc_bounds:?} vs {expected_top}"
+        );
+    }
+
     fn sample_panel() -> Panel {
         let size = PanelNominalSize::new(millimetres(700), millimetres(500)).expect("valid panel size");
         Panel::new(Id::new(1).expect("id"), "Panel", size, None, millimetres(18), Placement::IDENTITY)
@@ -1908,6 +2160,138 @@ mod tests {
             !Arc::ptr_eq(before.body().expect("first"), after.body().expect("second")),
             "the new angle is a new body"
         );
+    }
+
+    #[test]
+    fn a_changed_edge_profile_rebuilds_the_panel() {
+        use model::{EdgeProfile, Project};
+
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        let mut project: Project = crate::tests::project_with_two_panels();
+        let id = Id::new(1).expect("id");
+        let source = EdgeRef::Rect { edge: RectEdge::Bottom.id() };
+        let profile = |radius| {
+            EdgeProfile::roundover(source, units::Length::from_millimetres(radius).expect("mm")).expect("profile")
+        };
+        project.set_panel_profile(id, profile(3)).expect("first profile");
+
+        let panel = project.panel(id).expect("panel").clone();
+        let geometry = panel.geometry_with_fallbacks().expect("geometry");
+        cache.start();
+        let before = cache
+            .panel(project.revision(), &plain(&panel, &geometry), &mut kernel, &TessOptions::default())
+            .expect("the first body");
+        cache.finish();
+
+        project.set_panel_profile(id, profile(5)).expect("second radius");
+        let panel = project.panel(id).expect("panel").clone();
+        let geometry = panel.geometry_with_fallbacks().expect("geometry");
+        cache.start();
+        let after = cache
+            .panel(project.revision(), &plain(&panel, &geometry), &mut kernel, &TessOptions::default())
+            .expect("the second body");
+        cache.finish();
+
+        assert!(
+            !Arc::ptr_eq(before.body().expect("first"), after.body().expect("second")),
+            "a changed roundover radius is a new body"
+        );
+    }
+
+    #[test]
+    fn a_changed_profile_radius_rebuilds_a_contour_ring_panel() {
+        use model::{Container, Contour, ContourSegment, Project};
+
+        let ring = Contour::new(vec![
+            ContourSegment::line([millimetres(0), millimetres(0)], [millimetres(90), millimetres(0)]).expect("line"),
+            ContourSegment::arc(
+                [millimetres(90), millimetres(10)],
+                millimetres(10),
+                Degrees::from_millidegrees(-90_000),
+                Degrees::from_millidegrees(90_000),
+            )
+            .expect("quarter arc"),
+            ContourSegment::line([millimetres(100), millimetres(10)], [millimetres(100), millimetres(50)])
+                .expect("line"),
+            ContourSegment::line([millimetres(100), millimetres(50)], [millimetres(0), millimetres(50)]).expect("line"),
+            ContourSegment::line([millimetres(0), millimetres(50)], [millimetres(0), millimetres(0)]).expect("line"),
+        ])
+        .expect("a rounded ring");
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("project");
+        let id = project
+            .add_panel_contour(project.root().id(), "Ring", &ring, None, millimetres(18), Placement::IDENTITY)
+            .expect("contour panel");
+        let profile = |radius| {
+            EdgeProfile::postform(
+                model::ProfileTarget::WholeContour,
+                millimetres(radius),
+                Length::ZERO,
+                model::ThicknessShift::ZERO,
+            )
+            .expect("profile")
+        };
+        project.set_panel_profile(id, profile(3)).expect("first radius");
+        let panel = project.panel(id).expect("panel").clone();
+        let geometry = panel.geometry_with_fallbacks().expect("geometry");
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        cache.start();
+        let before = cache
+            .panel(project.revision(), &plain(&panel, &geometry), &mut kernel, &TessOptions::default())
+            .expect("the ring body");
+        cache.finish();
+
+        project.set_panel_profile(id, profile(5)).expect("second radius");
+        let panel = project.panel(id).expect("panel").clone();
+        let geometry = panel.geometry_with_fallbacks().expect("geometry");
+        cache.start();
+        let after = cache
+            .panel(project.revision(), &plain(&panel, &geometry), &mut kernel, &TessOptions::default())
+            .expect("the second ring body");
+        cache.finish();
+        assert!(
+            !Arc::ptr_eq(before.body().expect("first"), after.body().expect("second")),
+            "a changed ring profile radius is a new body"
+        );
+    }
+
+    #[test]
+    fn a_roundover_profile_meshes_a_smooth_arc_not_two_chords() {
+        // X159: the worktop's 6 mm roundover must show a sampled curve in the mesh, not the two
+        // tangent chords of N38. Count the distinct vertices along the quarter-circle section on
+        // the profiled edge of a 38 mm x 1704 mm worktop.
+        use model::Project;
+
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        let mut project: Project = crate::tests::project_with_two_panels();
+        let id = Id::new(1).expect("id");
+        let profile =
+            EdgeProfile::roundover(EdgeRef::Rect { edge: RectEdge::Bottom.id() }, millimetres(6)).expect("profile");
+        project.set_panel_profile(id, profile).expect("profile");
+        let panel = project.panel(id).expect("panel").clone();
+        let geometry = panel.geometry_with_fallbacks().expect("geometry");
+        cache.start();
+        let built = cache
+            .panel(project.revision(), &plain(&panel, &geometry), &mut kernel, &TessOptions::default())
+            .expect("the profiled panel");
+        cache.finish();
+        let mesh = built.body().expect("the panel body");
+        let thickness = geometry.thickness().millimetres_f64();
+        let radius = 6.0;
+        let mut arc: std::collections::BTreeSet<(i64, i64)> = std::collections::BTreeSet::new();
+        for position in &mesh.positions {
+            let (y, z) = (f64::from(position[1]), f64::from(position[2]));
+            if y > 0.05 && y < radius - 0.05 && z > thickness - radius + 0.05 && z < thickness - 0.05 {
+                let distance = (y - radius).hypot(z - (thickness - radius));
+                if (distance - radius).abs() < 0.02 {
+                    arc.insert(((y * 1000.0).round() as i64, (z * 1000.0).round() as i64));
+                }
+            }
+        }
+        assert!(arc.len() >= 10, "the roundover section is a sampled arc, not two chords: {} arc points", arc.len());
     }
 
     #[test]
@@ -2283,6 +2667,64 @@ mod tests {
             !Arc::ptr_eq(first.body().expect("body"), third.body().expect("body")),
             "the body keys on the path it owns"
         );
+    }
+
+    #[test]
+    fn editing_one_sweep_rebuilds_only_that_mesh_cache_entry() {
+        let section = || {
+            Path::rectangle([millimetres(0), millimetres(0)], [millimetres(20), millimetres(10)]).expect("a section")
+        };
+        let sweep = || {
+            model::Sweep::new(
+                vec![
+                    model::SweepStation::at([millimetres(0), millimetres(0), millimetres(0)]),
+                    model::SweepStation::at([millimetres(0), millimetres(0), millimetres(100)]),
+                ],
+                units::Degrees::ZERO,
+                model::SweepEnds::NONE,
+            )
+            .expect("a sweep")
+        };
+        let body =
+            || Constructive::new(section(), Vec::new(), vec![model::Feature::Sweep(sweep())]).expect("a swept body");
+        let first =
+            Object::new(Id::new(31).expect("id"), "Flame", Placement::IDENTITY, model::Geometry::Constructive(body()));
+        let second =
+            Object::new(Id::new(32).expect("id"), "Match", Placement::IDENTITY, model::Geometry::Constructive(body()));
+        let mut cache = EvaluationCache::new();
+        cache.start();
+        let first_mesh = evaluated(&mut cache, Revision::ZERO, &first).expect("the first swept mesh");
+        let second_mesh = evaluated(&mut cache, Revision::ZERO, &second).expect("the second swept mesh");
+        cache.finish();
+        assert!(!first_mesh.body().is_none() && !second_mesh.body().is_none(), "a sweep has a derived mesh");
+
+        let changed_revision = Revision::ZERO.checked_next().expect("a revision");
+        let mut edited = body();
+        edited.set_sweep_station_scale(1, 500).expect("taper the first sweep");
+        let edited_object =
+            Object::new(first.id(), "Flame", Placement::IDENTITY, model::Geometry::Constructive(edited));
+        cache.start();
+        let rebuilt = evaluated(&mut cache, changed_revision, &edited_object).expect("the tapered mesh");
+        let untouched = evaluated(&mut cache, changed_revision, &second).expect("the second mesh");
+        cache.finish();
+        assert_eq!(cache.built_at(first.id()), Some(changed_revision), "the edited sweep rebuilt");
+        assert_eq!(cache.built_at(second.id()), Some(Revision::ZERO), "the other sweep kept its entry");
+        assert!(Arc::ptr_eq(second_mesh.body().expect("body"), untouched.body().expect("body")));
+        assert!(!Arc::ptr_eq(first_mesh.body().expect("body"), rebuilt.body().expect("body")));
+        // The tapered end ring is half the section: its furthest x falls from 20 mm to 10 mm.
+        let top_extent = |mesh: &geom::MeshData| {
+            let mut max = f64::NEG_INFINITY;
+            for point in &mesh.positions {
+                if point[2] > 99.0 {
+                    max = max.max(f64::from(point[0]));
+                }
+            }
+            max
+        };
+        let before = top_extent(first_mesh.body().expect("body"));
+        let after = top_extent(rebuilt.body().expect("body"));
+        assert!((before - 20.0).abs() < 1e-3, "the plain end spans 20 mm, got {before}");
+        assert!((after - 10.0).abs() < 1e-3, "the tapered end spans 10 mm, got {after}");
     }
 
     #[test]

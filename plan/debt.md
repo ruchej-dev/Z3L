@@ -10,6 +10,9 @@ editing, `[object]` constructive objects, `[panel]` panels and banding, `[scene]
 module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and its format,
 `[import]` the Basis and K3 readers, `[vendor]`.
 
+- `[engine]` `fasten_fit` measures the fastener rows a panel authors and not the document's joints: a joint's bore wall and its reach through the stack are the same numbers of the same rule table, but the finding still reads `Panel::machining` only, so a two-sided joint that a workshop's table would refuse reports nothing. What lands it: the measurement over a joint's host and the panel the joint names instead of the neighbour `panel_behind` guesses, which is now recorded rather than deduced (K13, `docs/domain/fasteners.md` §4).
+- `[engine]` A plug over a covered face is not derived: `docs/domain/fasteners.md` §3 S3 asks for the plug's presence to follow the face's exposure, and the document has no exposure test — the map's `Project::covers_face`/`Project::covered` names were cut from `plan/map.md` because no such method ever existed. What lands it: a query that answers whether another part's body touches a panel's face over a stretch, which the niche probe's `surfaces_meeting` and the move rule's `SurfaceBox` already half answer, and then `Code::ConnectionPlug` beside the two findings K13 landed (K13).
+- `[panel]` A fastener type's **details** are not records yet: `docs/domain/fasteners.md` §1 defines a detail as a part of a type (a connector's screw and nut, a rod and a dowel), and no catalogue record carries one, so a joint names its type and its rule and no per-detail choice, and the order package writes one row per joint where the domain asks for one row per part of the joint. What lands it: the detail as kind data of a type, its series and its shift, and then the connection's per-detail choice — a catalogue task before an application one (K13, O35).
 - `[scene]` A scene's factory numbers are one number and a build's default: `overlay_lap` is
   fourteen millimetres in `DEFAULT_OVERLAY_LAP` (`crates/project/src/lib.rs`) and a file written
   before the `settings` section existed answers it, so a scene built on the default does not say
@@ -110,9 +113,6 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   two cabinets a workshop apart share the same texels.
 - `[render]` An authored camera uses the scene default near and far planes because the model does not
   store them.
-- `[render]` An authored camera pins the view and disables navigation, so the only way back to the
-  navigable view is clearing the active camera in the inspector; a viewport-level "leave camera view"
-  control is not implemented.
 - `[object]` A constructive object supports one `Extrude` feature; there are no booleans, fillets or
   other feature kinds yet. Collapse is a one-way door and only undo brings the history back. The
   object card still offers `X, Y` text lines for a line-only ring beside the viewport editor.
@@ -574,14 +574,6 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   pick, the re-plan — while the two share `gap_fields` and `apply_fill_pick`. A third fill gesture
   would make the tail an atom of its own; two is not yet a pattern (U125).
 
-- `[ui]` A node's own decor mapping is reachable by its command id alone: `node.decor.set` carries
-  the scale, the offset and the quarter turn, the frame draws them, and no card draws a field for
-  them yet. The card's place is beside the render material slot, and that slot is U129's, which has
-  not landed — a mapping row without a material row above it would be a field a person can move with
-  nothing visible to move it against. The entry is `Api` until the card lands, and Y17 is that card; Y15's note
-  (`plan/notes/Y15.md`) records the model, the command and the one shared coordinate function it
-  would draw, and the card arrives with U129 (Y15, Y17).
-
 - `[types]` A workshop's catalogue still keeps its connected-package list in `directory.json`:
   O19 renamed the word everywhere the code says it, and this file was left because it is a
   workshop's own data on its disk rather than a name in our source. Renaming it is a format
@@ -813,3 +805,43 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   one side only (`КР 17`, `ДНО 17`, `СТ ЛВ 6`), while a trim cuts a whole end in or lets it out.
   Making such a board by hand is a contour edit or nothing, so the import keeps the ring as the
   outline and the card's four trims stay what they are (I6).
+
+- `[import]` A folder import is not a capability: the shell imports one file at a time, and a shop's
+  library is a folder tree of 6 810 documents — 4 016 `.fr3d`, 2 773 `.f3d` and 21 whose `FileType`
+  this reader does not name — so bringing a set in stays a gesture per file until a folder gesture
+  exists (I7).
+
+- `[import]` 4 017 instances of the owner's sets name a component with no mesh: the program draws
+  those from its own library, so the model is placed and empty in the scene, and the report counts
+  the instances rather than the files (I7).
+
+- `[import]` 18 906 drills belong to components no instance places, and 40 156 drill points of a
+  pattern and 5 405 slots of a pattern are counted and never made: both wait for the frame of the
+  instance that places the component to be a hole's basis, which the `[import]` entry above about a
+  `.f3d` component's 472 holes already asks for (I7).
+
+- `[import]` 78 documents of the owner's sets are 2-D marks only — a frame, circles, contour sets,
+  markers and annotations, which are the hinge overlay schemes: they plan no node, and the report's
+  counts are all this import can say about them (I7).
+
+- `[import]` A body that is a cylinder stays the mesh it is: `Prototype::Cylinder` is drawn and placed,
+  and a placed part whose surface is two circles of one radius is measured as one, but no command of
+  this build makes a cylinder from numbers — the primitive holds a ball and a cone, and a box is a
+  rectangle swept on Z — so the fit carries a box, a ball and a cone and counts the rest
+  (`body::fitted`, ADR 0270). Wants a circle swept on Z as a primitive or a constructive body from a
+  circle path, and then one arm in the fit; until then a dowel, a rail or a leg the file draws as a
+  block arrives as triangles (K15).
+
+- `[import]` A K3 body whose every face is degenerate arrives as an object that draws nothing: the
+  reader's `build` keeps a one-triangle body (`81_1.k3` has two, which the element list names as no
+  part), `object_mesh` drops the zero-area face on purpose, and since X155 the frame carries no
+  drawable for it — so the node stands in the tree with no surface and no shadow and the log says
+  nothing. What lands it: `body::build` drops a zero-area triangle where it makes one, and a body left
+  with no triangle is counted in `Skipped` and named in the log instead of becoming an object.
+
+- `[plan]` `plan/SESSION.md`'s `blocked:` has no writer: `cargo xtask task start` writes `nothing` and
+  `task step` changes only `now:`, `run:` and `resume:`, so a session whose task waits for the owner
+  cannot say so in the field that answers it — `cargo xtask status` then prints `blocked: nothing`
+  for a task that is blocked, and the wait has to be smuggled into `now:`. What lands it: `blocked`
+  among `task step`'s fields beside `edit::SESSION_FIELDS`, with `nothing` still the value a start
+  writes (K29).

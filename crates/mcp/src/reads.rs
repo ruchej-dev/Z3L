@@ -7,7 +7,8 @@
 //! told two different things about one build (ADR 0185, ADR 0191).
 //!
 //! The reads a model may make are the tool server's own three: `command_list` (the ids and the
-//! schema of one), `query` (the tree, a box, the parts, the diagnostics, a niche) and `inspect` (the
+//! schema of one), `query` (the tree, the node rows, a box, the parts, the diagnostics, a niche, the
+//! materials) and `inspect` (the
 //! rules' findings). A name that is none of them is answered with the sentence that says so,
 //! because a model learns from a refusal and a turn that ends on an unknown tool teaches nothing.
 //!

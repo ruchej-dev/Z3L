@@ -7,9 +7,9 @@ recipe, so the same numbers are a test rather than a conversation. The owner's w
 > секции: справа 5 полок, слева штанга под одежду. Крыша накладная. Дно опорное. 4 ножки высотой
 > 50мм, диаметром 60мм.
 
-Later decisions from the same conversation: the doors are **overlaid**, the hardware is **drawn
-simply** while the model has no furniture entity for it, and every part is banded on its **visible
-ends**, with 0.5 or 1 mm edge — whichever the workshop stocks.
+Later decisions from the same conversation: the doors are **overlaid**, the legs and the rail are
+**bought catalogue records** (`1-301`, `1-402`) placed with `catalogue.insert`, and every part is
+banded on its **visible ends**, with 0.5 or 1 mm edge — whichever the workshop stocks.
 
 ## The files
 
@@ -72,10 +72,12 @@ so copying into `~/.config/z3l` replaces the workshop you work in.
 | `1-304` | hinge 35, model drills Ø35 x 13 | component |
 | `1-305`, `1-306` | runner 450, handle 128 | component |
 | `1-401` | chrome hanging pipe 25 | bar |
+| `1-401` | chrome hanging pipe 25, 2 m stock | bar |
+| `1-402` | hanging rail 25 × 373 | bar |
 | `1-501` | hanging rail assembly | assembly |
 
-The four models under `packages/workshop/parts/` are drawn simply, as the recipe draws its legs: a
-cylinder for the confirmat, boxes for the hinge, the runner and the handle. A model's line of
+The four models under `packages/workshop/parts/` are drawn simply: a cylinder for the confirmat,
+boxes for the hinge, the runner and the handle. A model's line of
 drilling runs along its local `-Z`, so a placement whose `+Z` is the face normal drills into the
 board it hangs on; the confirmat and the hinge carry one, the runner and the handle do not, and the
 dowel has no model at all — a record with no model drills nothing (O39, ADR 0272). `standards.json`
@@ -147,7 +149,7 @@ rule is how the first build came out mirrored (X118).
 - 38 steps, one undo entry, one write; the run leaves the document at revision 53. Re-measured on
   2026-11-21 after the lines were rewritten to name their nodes: the same ids (parts 3–16, bodies
   17–21), the same revision, and no diagnostic on any part.
-- 14 panel parts: 3 × `10.10`, 9 × `10.11`, 1 × `10.12`, 2 × `10.20`; plus 5 bodies (4 legs, 1 rail).
+- 14 panel parts: 3 × `10.10`, 9 × `10.11`, 1 × `10.12`, 2 × `10.20`; plus the rail `1-402` cut to 373 mm in the cut list and four leg records `1-301` in the fittings table.
 - `query parts` reports the sizes above; `query diagnostics` reports no issue on any of the 14 parts.
 - The world box of every part was computed from the recipe and checked by hand: the furthest
   coordinate is 2200 mm, nothing lies outside the envelope, and no two parts overlap. The divider
@@ -168,3 +170,21 @@ rule is how the first build came out mirrored (X118).
   a 2 mm edge, so the recipe runs against the fixture in `catalogue/` instead (O15).
 - **The recipe cannot make its own product.** The CLI opens the product before it runs the batch, so
   the frame has to exist already; `wardrobe-start.z3l` is that frame (J17).
+
+## The studio still life
+
+`studio/studio-still-life.z3l` is a still life a person opens to judge the render: a 1400 × 800 ×
+40 mm oak board carrying three blocks of different sizes and colours, a brass ball, a glass ball and
+a walnut vase, seen by an authored camera under a key softbox, a fill and a rim. Its records live in
+`studio/library.json`, because a render material is the workshop's and not the scene's.
+
+```sh
+mkdir -p /tmp/studio/z3l
+cp app/tests/recipes/studio/library.json /tmp/studio/z3l/library.json
+XDG_CONFIG_HOME=/tmp/studio target/debug/z3l app/tests/recipes/studio/studio-still-life.z3l
+XDG_CONFIG_HOME=/tmp/studio target/debug/z3l render \
+  app/tests/recipes/studio/studio-still-life.z3l --out /tmp/studio/still-life.png --studio 30
+```
+
+Both files are written by `cargo test -p app --test make_scenes -- --ignored`; review the diff rather
+than editing them by hand, because a scene is a binary container whose layout moves with the schema.

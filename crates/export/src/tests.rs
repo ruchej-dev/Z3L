@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use catalog::{Currency, Money, Starter};
 use model::{
-    Bounds, ClassCode, EdgeId, EdgeRef, FastenEnd, FastenSpan, Fastening, ItemId, MachiningAnchor, MachiningParams,
+    Bounds, ClassCode, EdgeId, EdgeRef, FastenEnd, FastenSpan, Fastening, Id, ItemId, MachiningAnchor, MachiningParams,
     PanelNominalSize, Placement, Project, PropertyValue, SYSTEM_CLASS,
 };
 use serde_json::Value;
@@ -287,6 +287,52 @@ fn a_support_and_a_rail_are_counted_against_their_records_and_priced_from_them()
 }
 
 #[test]
+fn a_profile_member_is_a_linear_part_row_with_its_developed_length_and_record() {
+    // A profile member is bought by the metre like a rail: its row carries the developed guide
+    // length, the narrowest section side and the catalogue record it came from (N42, ADR 0349).
+    let catalogue = Starter::new()
+        .profile(103, "Oak cornice", millimetres(2_780), millimetres(40), millimetres(20))
+        .stocked("cornice", Money::from_minor(48_000))
+        .currency(Currency::new("RUB", 100).ok())
+        .catalogue()
+        .expect("the package builds");
+    let (mut project, product) = testkit::sample_product_project();
+    let record = ItemId::new(1, 103).expect("the profile record");
+    let section =
+        model::Path::rectangle([units::Length::ZERO, units::Length::ZERO], [millimetres(40), millimetres(20)])
+            .expect("a section");
+    let member = model::ProfileMember::new(
+        section,
+        Some(record),
+        model::ProfileGuide::bent(millimetres(200), millimetres(100), millimetres(50)).expect("a bent guide"),
+        model::SectionPlacement::IDENTITY,
+        model::ProfileEnds::NONE,
+    )
+    .expect("a profile member");
+    let id = project
+        .add_object(product, "Plinth", Placement::IDENTITY, model::Geometry::Profile(member))
+        .expect("add the profile");
+    project
+        .set_property(id, SYSTEM_CLASS, PropertyValue::class("20.02".parse::<ClassCode>().expect("a class")))
+        .expect("the plinth class");
+
+    let package = OrderPackage::build(&project, &catalogue, golden_options(&project)).expect("the package");
+    let parts = package.table("parts").expect("the parts table");
+    let row = parts
+        .rows()
+        .iter()
+        .find(|row| matches!(row.first(), Some(Cell::Integer(node_id)) if *node_id == id.get() as i64))
+        .expect("the profile is a part of the cut list");
+    let expected = 200_000 + 100_000 + (50_000.0 * std::f64::consts::FRAC_PI_2).round() as i64;
+    assert_eq!(row.get(3), Some(&Cell::Text(record.to_string())), "the part names its catalogue record");
+    let Cell::Integer(length) = row.get(5).expect("a length") else {
+        panic!("length is an integer");
+    };
+    assert!((*length - expected).abs() <= 1, "the length is the developed guide, got {length}");
+    assert_eq!(row.get(6), Some(&Cell::Integer(20_000)), "the section is the narrowest side");
+}
+
+#[test]
 fn a_part_carries_the_sum_of_its_banding_units() {
     let package = built();
     let parts = package.table("parts").expect("the parts table");
@@ -414,6 +460,37 @@ fn the_manifest_declares_the_rules_and_the_currency() {
 }
 
 #[test]
+fn a_panels_texture_direction_is_the_grain_column_of_its_part_row() {
+    // U185: the panel's own texture direction fills the cutting list's grain column; a panel with no
+    // direction or an angle the three-value contract does not carry writes none.
+    let (mut project, product) = testkit::sample_product_project();
+    let catalog = testkit::sample_catalog();
+    let size = model::PanelNominalSize::new(millimetres(600), millimetres(400)).expect("a size");
+    let panel = project
+        .add_panel(product, "Shelf", size, Some(sample_material_id()), millimetres(18), Placement::IDENTITY)
+        .expect("a panel");
+    let grain = |project: &Project| {
+        let package = OrderPackage::build(project, &catalog, golden_options(project)).expect("a package");
+        package
+            .table("parts")
+            .expect("the parts table")
+            .rows()
+            .iter()
+            .find(|row| row.first() == Some(&Cell::Integer(panel.get() as i64)))
+            .and_then(|row| row.get(10))
+            .cloned()
+    };
+    assert_eq!(grain(&project), Some(Cell::Text("none".to_owned())));
+    project.set_node_decor_direction(panel, Some(model::DecorDirection::AlongLength)).expect("the direction writes");
+    assert_eq!(grain(&project), Some(Cell::Text("length".to_owned())));
+    project.set_node_decor_direction(panel, Some(model::DecorDirection::AlongWidth)).expect("the direction writes");
+    assert_eq!(grain(&project), Some(Cell::Text("width".to_owned())));
+    let angle = model::DecorDirection::angle(units::Degrees::from_millidegrees(45_000)).expect("45 degrees");
+    project.set_node_decor_direction(panel, Some(angle)).expect("the direction writes");
+    assert_eq!(grain(&project), Some(Cell::Text("none".to_owned())));
+}
+
+#[test]
 fn a_catalogue_without_stock_writes_no_sheet_row_and_no_currency() {
     let (project, _) = fixture();
     let catalog = catalog::Starter::new()
@@ -510,6 +587,67 @@ fn a_price_older_than_the_workshop_limit_is_flagged_by_the_export_time() {
         Some(catalog::Freshness::Undated)
     );
     assert_eq!(exported_on("not a timestamp"), None, "a package with no clock makes no judgement");
+}
+
+#[test]
+fn a_post_with_its_type_and_one_turned_in_its_placement_make_the_same_package() {
+    // U139: the same board's order-package rows are unchanged from the version that carried the turn
+    // in the placement; the node row keeps the frame the board really stands in.
+    let catalog = testkit::sample_catalog();
+    let mm = testkit::millimetres;
+    let size = PanelNominalSize::new(mm(600), mm(400)).expect("a size");
+    let at = geom::DVec3::new(100.0, 200.0, 300.0);
+    let build = |kind: model::PanelType, placement: Placement| {
+        let (mut project, product) = testkit::sample_product_project();
+        project
+            .add_panel_of_kind(product, "Post", size, Some(sample_material_id()), mm(18), placement, kind)
+            .expect("a post");
+        OrderPackage::build(&project, &catalog, golden_options(&project)).expect("the package builds")
+    };
+    let stored = Placement::new(at, geom::DQuat::IDENTITY).expect("a placement");
+    let typed = build(model::PanelType::Post, stored);
+    let turned =
+        build(model::PanelType::Shelf, Placement::new(at, model::PanelType::Post.rotation()).expect("a frame"));
+
+    let first = scratch("post-typed");
+    let second = scratch("post-turned");
+    typed.write_dir(&first).expect("the typed package is written");
+    turned.write_dir(&second).expect("the turned package is written");
+    assert_dirs_equal(&first, &second);
+}
+
+#[test]
+fn an_end_profile_round_trips_into_the_order_package() {
+    let (mut project, catalog) = fixture();
+    let panel_id = Id::new(6).expect("id");
+    assert_eq!(project.panel(panel_id).expect("side").name(), "Side");
+    let machining = project.panel(panel_id).expect("side").machining().first().expect("cutout").id();
+    let target = model::ProfileTarget::Cutout { machining };
+    let profile = model::EdgeProfile::postform(
+        target,
+        millimetres(4),
+        millimetres(2),
+        model::ThicknessShift::from_parts(2_500).expect("shift"),
+    )
+    .expect("postform")
+    .with_span(millimetres(10), millimetres(30))
+    .expect("span")
+    .with_finish(model::FinishSection::FaceA);
+    project.set_panel_profile(panel_id, profile).expect("set cutout profile");
+    let package = OrderPackage::build(&project, &catalog, golden_options(&project)).expect("the package");
+    let profiles = package.table("profiles").expect("the profiles table");
+    assert_eq!(profiles.rows().len(), 1, "one profile row for the side");
+    let row = &profiles.rows()[0];
+    assert_eq!(row[0], Cell::Integer(panel_id.get() as i64));
+    assert_eq!(row[1], Cell::Integer(0));
+    assert_eq!(row[2], Cell::Json(serde_json::to_value(target).expect("target json")));
+    assert_eq!(row[3], Cell::Text("roundover".to_owned()));
+    assert_eq!(row[4], Cell::Integer(4_000));
+    assert_eq!(row[5], Cell::Integer(2_000));
+    assert_eq!(row[6], Cell::Integer(2_500));
+    assert_eq!(row[7], Cell::Integer(10_000));
+    assert_eq!(row[8], Cell::Integer(30_000));
+    assert_eq!(row[9], Cell::Text("face_a".to_owned()));
 }
 
 #[test]
@@ -710,4 +848,241 @@ fn a_run_of_fasteners_is_a_purchase_line_of_the_panel_it_is_drilled_into() {
     // 581 mm of it, the last position keeping 50 mm from the far end.
     assert_eq!(row.get(6), Some(&Cell::Integer(18)), "the count is the rule's positions over the run");
     assert_eq!(row.get(8), Some(&Cell::Integer(18 * 450)), "the price is the record's price times the count");
+}
+
+#[test]
+fn a_joint_is_a_purchase_row_of_its_own() {
+    // A joint is not a run on a panel: it names the boards it joins, so the package writes it in its
+    // own table with the count its rule derives (`docs/domain/fasteners.md` §6, K13).
+    let (mut project, product) = testkit::sample_product_project();
+    let catalog = catalog::default_catalogue().expect("the starter package");
+    let board = catalog.boards().next().map(|board| board.id).expect("the starter's board");
+    let confirmat = ItemId::new(1, 302).expect("the confirmat");
+    let size = PanelNominalSize::new(millimetres(700), millimetres(500)).expect("a valid size");
+    let shelf =
+        project.add_panel(product, "Shelf", size, Some(board), millimetres(18), Placement::IDENTITY).expect("a shelf");
+    let side =
+        project.add_panel(product, "Side", size, Some(board), millimetres(18), Placement::IDENTITY).expect("a side");
+    let span = FastenSpan::Cleared { from: FastenEnd::Start, inset: millimetres(37), clearance: millimetres(32) };
+    let joint = project
+        .add_connection(model::ConnectionDraft {
+            fastener: confirmat,
+            joints: vec![
+                model::Joint::new(
+                    shelf,
+                    MachiningAnchor::edge(EdgeRef::Rect { edge: EdgeId::new(1).expect("edge 1") }),
+                ),
+                model::Joint::new(side, model::MachiningAnchor::face(model::FaceSide::B)),
+            ],
+            span,
+            rule: None,
+            plug: model::Plug::Auto,
+            patch: false,
+        })
+        .expect("a joint between the shelf and the side");
+
+    let package = OrderPackage::build(&project, &catalog, golden_options(&project)).expect("the package");
+    let joints = package.table("joints").expect("the joints table");
+    let row = joints
+        .rows()
+        .iter()
+        .find(|row| matches!(row.first(), Some(Cell::Integer(id)) if *id == joint.get() as i64))
+        .expect("the joint is a purchase row");
+    assert_eq!(row.get(1), Some(&Cell::Integer(shelf.get() as i64)), "the host panel carries the run");
+    assert_eq!(row.get(2), Some(&Cell::Integer(product.get() as i64)), "and the row names its piece");
+    assert_eq!(row.get(5), Some(&Cell::Text("50.13".to_owned())), "a fastener is a fastener's class");
+    assert_eq!(row.get(6), Some(&Cell::Text(confirmat.to_string())), "the record is the fastener's");
+    // The same 700 mm end, 37 mm in and 32 mm kept: the rule lays 18 positions.
+    assert_eq!(row.get(7), Some(&Cell::Integer(18)), "the count is the rule's positions over the run");
+    assert_eq!(row.get(8), Some(&Cell::Text(String::new())), "the joint uses the record's own rule");
+    assert_eq!(row.get(9), Some(&Cell::Text("auto".to_owned())), "and its plug is derived");
+    assert_eq!(row.get(10), Some(&Cell::Integer(18 * 450)), "the price is the record's price times the count");
+    let panels = row.get(4).and_then(|cell| match cell {
+        Cell::Json(value) => value.as_array().cloned(),
+        _ => None,
+    });
+    let panels = panels.expect("the row names the panels it joins");
+    assert_eq!(panels.len(), 2, "both boards are named");
+    assert!(panels.iter().any(|panel| panel["panel"] == shelf.get()), "the host is one of them");
+}
+
+#[test]
+fn a_hinge_system_resolves_one_fitting_row_per_part_with_its_price() {
+    // O32: a mechanism is a class whose parts a hardware rule names; the order package writes one
+    // fitting row per part, in the rule's field order, priced at the part record's piece price.
+    let slug = |text: &str| catalog::Slug::new(text).expect("a slug");
+    let id = |serial: u32| ItemId::new(7, serial).expect("an item id");
+    let price = |minor: u64| {
+        catalog::PropertyValue::Money(catalog::Price::typed(
+            Money::from_minor(minor),
+            Currency::new("RUB", 100).expect("a currency"),
+        ))
+    };
+    let class = "50.02".parse::<ClassCode>().expect("a class");
+    let mechanism = catalog::NomenclatureItem::new(
+        id(1),
+        catalog::KindCode::new(1).expect("a kind"),
+        "Cup hinge system",
+        slug("cup-hinge-system"),
+        std::collections::BTreeMap::from([(
+            catalog::PropertyCode::new(2).expect("a code"),
+            catalog::PropertyValue::Rule("hinge-system".to_owned()),
+        )]),
+    )
+    .expect("the mechanism")
+    .classed_as(class);
+    let part = |serial: u32, name: &str, minor: u64| {
+        catalog::NomenclatureItem::new(
+            id(serial),
+            catalog::KindCode::new(1).expect("a kind"),
+            name,
+            slug(name),
+            std::collections::BTreeMap::from([(catalog::PropertyCode::new(1).expect("a code"), price(minor))]),
+        )
+        .expect("a part")
+        .classed_as(class)
+    };
+    let properties = catalog::PropertyRegistry::new([
+        catalog::Property::new(
+            catalog::PropertyCode::new(1).expect("a code"),
+            slug("price"),
+            "Price",
+            catalog::PropertyType::Money,
+        )
+        .expect("price"),
+        catalog::Property::new(
+            catalog::PropertyCode::new(2).expect("a code"),
+            slug("layout-rule"),
+            "Layout rule",
+            catalog::PropertyType::Rule { family: catalog::RuleFamily::Hardware },
+        )
+        .expect("layout rule"),
+    ])
+    .expect("two rows");
+    let kind = catalog::Kind::new(
+        catalog::KindCode::new(1).expect("a kind"),
+        slug("hinge-part"),
+        "Hinge part",
+        [catalog::PropertyCode::new(1).expect("a code"), catalog::PropertyCode::new(2).expect("a code")],
+        [],
+        [catalog::Trait::Bought, catalog::Trait::PricePiece],
+    )
+    .expect("a kind");
+    let directory = catalog::Catalogue::new(
+        [mechanism, part(2, "cup", 30_000), part(3, "plate", 15_000), part(4, "cap", 500)],
+        catalog::Registries {
+            kinds: catalog::KindRegistry::new([kind]).expect("one kind"),
+            properties,
+            ..catalog::Registries::default()
+        },
+    )
+    .expect("a directory");
+
+    let thickness = slug("thickness");
+    let overlay = slug("overlay");
+    let angle = slug("angle");
+    let mounting = slug("mounting");
+    let fields = ["cup", "cup-count", "plate", "plate-count", "cap", "cap-count"].map(slug);
+    let mut cells = Vec::new();
+    for thick in [15_000i64, 16_000, 17_000] {
+        for overlay_value in ["inset", "overlay"] {
+            for angle_value in [95_000i64, 110_000] {
+                let special = thick == 16_000 && overlay_value == "overlay" && angle_value == 110_000;
+                let cast = |count: u64| if special { count } else { 1 };
+                cells.push(catalog::RuleCell::new(
+                    [
+                        catalog::AxisKey::point(catalog::AxisValue::Length(units::Length::from_micrometres(thick))),
+                        catalog::AxisKey::point(catalog::AxisValue::Slug(slug(overlay_value))),
+                        catalog::AxisKey::point(catalog::AxisValue::Number(angle_value)),
+                        catalog::AxisKey::point(catalog::AxisValue::Slug(slug("screw"))),
+                    ],
+                    [
+                        (fields[0].clone(), catalog::RuleValue::Item(id(2))),
+                        (fields[1].clone(), catalog::RuleValue::Count(cast(2))),
+                        (fields[2].clone(), catalog::RuleValue::Item(id(3))),
+                        (fields[3].clone(), catalog::RuleValue::Count(cast(1))),
+                        (fields[4].clone(), catalog::RuleValue::Item(id(4))),
+                        (fields[5].clone(), catalog::RuleValue::Count(cast(2))),
+                    ],
+                ));
+            }
+        }
+    }
+    let table = catalog::RuleTable::new(catalog::RuleTableParts {
+        id: slug("hinge-system-table"),
+        label: "Hinge system".to_owned(),
+        family: catalog::RuleFamily::Hardware,
+        rule: slug("hinge-system"),
+        owner: catalog::RuleOwner::Item(id(1)),
+        axes: vec![
+            catalog::RuleAxis::of(
+                thickness,
+                catalog::AxisType::Length,
+                catalog::AxisDomain::Steps { min: 15_000, max: 17_000, step: 1_000 },
+            ),
+            catalog::RuleAxis::of(
+                overlay,
+                catalog::AxisType::Slug,
+                catalog::AxisDomain::Values(vec![
+                    catalog::AxisValue::Slug(slug("inset")),
+                    catalog::AxisValue::Slug(slug("overlay")),
+                ]),
+            ),
+            catalog::RuleAxis::of(
+                angle,
+                catalog::AxisType::Number,
+                catalog::AxisDomain::Values(vec![
+                    catalog::AxisValue::Number(95_000),
+                    catalog::AxisValue::Number(110_000),
+                ]),
+            ),
+            catalog::RuleAxis::of(
+                mounting,
+                catalog::AxisType::Slug,
+                catalog::AxisDomain::Values(vec![catalog::AxisValue::Slug(slug("screw"))]),
+            ),
+        ],
+        fields: vec![
+            catalog::RuleField::new(fields[0].clone(), catalog::FieldType::Item, true),
+            catalog::RuleField::new(fields[1].clone(), catalog::FieldType::Count, false),
+            catalog::RuleField::new(fields[2].clone(), catalog::FieldType::Item, true),
+            catalog::RuleField::new(fields[3].clone(), catalog::FieldType::Count, false),
+            catalog::RuleField::new(fields[4].clone(), catalog::FieldType::Item, true),
+            catalog::RuleField::new(fields[5].clone(), catalog::FieldType::Count, false),
+        ],
+        cells,
+    })
+    .expect("a complete table");
+    let catalog = directory.with_rules([table]).expect("the rule answers");
+
+    let (mut project, product) = testkit::sample_product_project();
+    let node = project
+        .add_instance(product, "Cup hinge system", id(1), Placement::IDENTITY, None)
+        .expect("the mechanism node");
+    project.set_property(node, "thickness", PropertyValue::length(millimetres(16))).expect("a 16 mm carcass");
+    project.set_property(node, "overlay", PropertyValue::text("overlay")).expect("an overlay door");
+    project
+        .set_property(node, "angle", PropertyValue::angle(units::Degrees::from_millidegrees(110_000)))
+        .expect("a 110 degree opening");
+    project.set_property(node, "mounting", PropertyValue::text("screw")).expect("a screwed cup");
+
+    let package = OrderPackage::build(&project, &catalog, golden_options(&project)).expect("the package");
+    let fittings = package.table("fittings").expect("the fittings table");
+    let rows: Vec<_> = fittings
+        .rows()
+        .iter()
+        .filter(|row| matches!(row.first(), Some(Cell::Integer(id)) if *id == node.get() as i64))
+        .collect();
+    assert_eq!(rows.len(), 3, "one row per part of the system");
+    let materials: Vec<&Cell> = rows.iter().map(|row| row.get(7).expect("a material")).collect();
+    assert_eq!(materials[0], &Cell::Text(id(2).to_string()), "the cup first");
+    assert_eq!(materials[1], &Cell::Text(id(3).to_string()), "the plate second");
+    assert_eq!(materials[2], &Cell::Text(id(4).to_string()), "the cap third");
+    assert_eq!(rows[0].get(4), Some(&Cell::Text("50.02".to_owned())), "each row carries the part class");
+    assert_eq!(rows[0].get(6), Some(&Cell::Integer(2)), "the cup count from the rule");
+    assert_eq!(rows[1].get(6), Some(&Cell::Integer(1)));
+    assert_eq!(rows[2].get(6), Some(&Cell::Integer(2)), "the cap count from the rule");
+    assert_eq!(rows[0].get(8), Some(&Cell::Integer(2 * 30_000)), "price is the piece price times count");
+    assert_eq!(rows[1].get(8), Some(&Cell::Integer(15_000)));
+    assert_eq!(rows[2].get(8), Some(&Cell::Integer(2 * 500)));
 }

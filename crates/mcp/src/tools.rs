@@ -17,6 +17,7 @@
 use std::sync::Arc;
 
 use engine::Query;
+use materials::MaterialRequest;
 use model::Id;
 use rmcp::model::{JsonObject, Tool};
 use schemars::JsonSchema;
@@ -40,13 +41,15 @@ pub const TOOL_FINDINGS: &str = "inspect";
 pub const TOOL_INSPECT: &str = "ui_inspect";
 /// The tool that draws the scene and answers the picture, which only a process with a device can.
 pub const TOOL_PREVIEW: &str = "render_preview";
+/// The tool that performs the material-library operations the window and the CLI share (J34).
+pub const TOOL_MATERIALS: &str = "materials";
 
 /// The arguments of `render_preview`: the size of the picture.
 ///
 /// Both sides are pixels and both are bounded; a call that names no size asks for the default, and a
 /// size outside the bounds is refused with the bound in the sentence rather than clamped into a
 /// picture the caller did not ask for (ADR 0228).
-#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PreviewRequest {
     /// The picture's width in pixels, from 64 to 1600.
@@ -55,11 +58,24 @@ pub struct PreviewRequest {
     /// The picture's height in pixels, from 64 to 1600.
     #[serde(default = "default_height")]
     pub height: u32,
+    /// Keep only this node and its descendants, framing its world bounds (U179).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Id>,
+    /// Omit these nodes and their descendants from the picture (U179).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hide: Vec<Id>,
 }
 
 impl Default for PreviewRequest {
     fn default() -> Self {
-        Self { width: default_width(), height: default_height() }
+        Self { width: default_width(), height: default_height(), only: None, hide: Vec::new() }
+    }
+}
+
+impl PreviewRequest {
+    /// The frame selection this request names, for the shell's previewer.
+    pub fn selection(&self) -> engine::FrameSelection {
+        engine::FrameSelection { only: self.only, hide: self.hide.clone() }
     }
 }
 
@@ -419,24 +435,38 @@ pub fn headless_definitions() -> Vec<Tool> {
         ),
         Tool::new(
             TOOL_QUERY,
-            "Ask the scene one question and write nothing: `tree`, `box`, `bounds`, `parts`, \
-             `diagnostics`, `niche`, or `materials` — the records the workshop's catalogue carries, \
-             with the id a command names a board or a band by, its thickness, the sheet it is bought \
-             in and the width a band covers. The answer is the report the command line prints, so a \
-             caller and the window cannot disagree about the document.",
+            "Ask the scene one question and write nothing: `tree`, `nodes`, `node`, `box`, `bounds`, \
+             `parts`, `diagnostics`, `niche`, `materials` — the records the workshop's catalogue \
+             carries, with the id a command names a board or a band by, its thickness, the sheet it \
+             is bought in and the width a band covers — or `render_materials`, the merged render \
+             material library with each record's global id, name, library origin, read-only flag, \
+             base channels and compact decor and roughness summaries, narrowed by an optional \
+             `filter` (`library`, `name`, `id`). `nodes` is one row per node with its geometry kind, \
+             vertex and face counts, bounds, material and render material and its import leftover, \
+             narrowed by an optional `filter` (`kind`, `geometry`, `group`, `missing_material`, \
+             `under`, `in_bounds`, `near`, `limit`); the answer carries `total`, the bounded `nodes` \
+             rows and the `leftovers` counts of the selection. `node` reads one node in detail; \
+             `full` adds its placement, world matrix, outline segments with local and world \
+             coordinates, banding, profiles, machining and materials. The answer is the report the \
+             command line prints, so a caller and the window cannot disagree about the document.",
             object_schema::<Query>(),
         ),
         Tool::new(
             TOOL_FINDINGS,
-            "Inspect the scene for the seven mistakes the rules can prove: a part that leaves its \
-             product's envelope, two bodies that share volume, a shelf that does not fit the opening \
-             between its uprights, a hanging rail in the wrong place, a visible edge with no banding \
-             or a hidden one that carries it, a front whose gap or width is wrong, and a part larger \
-             than the sheet it is cut from. The answer is one list ordered by severity then code: \
-             every finding names the document ids it blames, says in one sentence what a person \
-             would see, and carries the commands a fix would dispatch (an empty list when the fix is \
-             a decision rather than a command). The pass writes nothing and moves no revision. Read \
-             this before explaining a scene: the rules find the mistake and the model explains it.",
+            "Inspect the scene for the mistakes the rules can prove: a part that leaves its product's \
+             envelope, two bodies that share volume, a shelf that does not fit the opening between \
+             its uprights, a hanging rail in the wrong place, a visible edge with no banding or a \
+             hidden one that carries it, a front whose gap or width is wrong, a part larger than the \
+             sheet it is cut from, a fastener run that does not fit its board, a joint whose panel \
+             is gone, two joints stacked on one end or one whose contact patch is empty, two panels \
+             whose broad faces lie in one world plane and overlap (`coplanar_faces`), and the scene's \
+             import leftovers — closed paths, meshes under 5 mm, flat fragments, degenerate \
+             extrusions and empty containers — counted once (`import_leftover`). The answer is one \
+             list ordered by severity then code: every finding names the document ids it blames, \
+             says in one sentence what a person would see, and carries the commands a fix would \
+             dispatch (an empty list when the fix is a decision rather than a command). The pass \
+             writes nothing and moves no revision. Read this before explaining a scene: the rules \
+             find the mistake and the model explains it.",
             object_schema::<FindingsRequest>(),
         ),
         Tool::new(
@@ -445,11 +475,40 @@ pub fn headless_definitions() -> Vec<Tool> {
              document's own camera when it has one and otherwise framed to fit the whole scene. The \
              arguments are `width` and `height` in pixels, each from 64 to 1600, and the default is \
              640 by 480; a size outside the bounds is refused with the bound in the sentence, and a \
-             picture that encodes to more than 4 MiB is refused rather than sent. The answer carries \
-             the image as a block of its own beside a JSON report of the width, height, byte count \
-             and revision it drew — a picture is what a person would look at, so look at it before \
-             describing what you built. The call writes nothing and moves no revision.",
+             picture that encodes to more than 4 MiB is refused rather than sent. Optional `only` \
+             and `hide` by node id narrow a diagnostic picture: `only` keeps one node and its \
+             descendants and frames its bounds, `hide` omits each named node's subtree, and an id \
+             not in the scene is refused with the id. The answer carries the image as a block of its \
+             own beside a JSON report of the width, height, byte count and revision it drew — a \
+             picture is what a person would look at, so look at it before describing what you \
+             built. The call writes nothing and moves no revision.",
             object_schema::<PreviewRequest>(),
+        ),
+        Tool::new(
+            TOOL_MATERIALS,
+            "Work the workshop's render-material library the way the material window and `z3l \
+             materials` do: one request whose `action` names the act. `list`, `libraries`, \
+             `textures` and `read` write nothing. `create` makes a Surface or Light asset with its \
+             explicit immutable `kind` and returns its full record (a channel alias for every \
+             rendered channel lives in the schema; `emboss` is a preset code or a custom row, \
+             `light` is the Light's colour/temperature, intensity, mask, spread, near fade and \
+             two-sided flag). `edit` changes only the channels it names, `rename`, `duplicate`, \
+             `delete`, `override_standard` and `reset_standard` follow the window's own rules, \
+             including workspace overrides of standard records. `folder_create` and `folder_rename` \
+             manage material folders; `texture_import`, `texture_replace`, `texture_rename`, \
+             `texture_duplicate` and `texture_delete` manage the workspace `textures/` assets; \
+             `library_connect`, `library_disconnect` and `library_rename` manage external read-only \
+             libraries; `package_save`, `archive_export`, `archive_import` and `package_import` \
+             move a whole library package; `upgrade` converts an older library schema; `preview` \
+             traces one record to a PNG image block. Every write validates before touching a file, \
+             keeps the old file byte for byte as a backup and returns the same JSON body the CLI \
+             prints; `dry_run` validates and writes nothing. The assistant never edits \
+             `library.json`, `libraries.json` or `textures/` directly. To assign a material to a \
+             node dispatch `node.material.set` with `command_run`, and read records back with \
+             `query` (`render_materials`) or this tool's `read`/`list`. On this wire a length is \
+             an integer count of micrometres (so `scale: 400` is 0.4 mm) and a colour channel is \
+             linear RGB, 0 to 1.",
+            object_schema::<MaterialRequest>(),
         ),
     ]
 }
@@ -549,14 +608,55 @@ mod tests {
         }
         let headless = headless_definitions();
         let names: Vec<&str> = headless.iter().map(|tool| tool.name.as_ref()).collect();
-        assert_eq!(names, vec![TOOL_LIST, TOOL_RUN, TOOL_BATCH, TOOL_UNDO, TOOL_QUERY, TOOL_FINDINGS, TOOL_PREVIEW]);
+        assert_eq!(
+            names,
+            vec![TOOL_LIST, TOOL_RUN, TOOL_BATCH, TOOL_UNDO, TOOL_QUERY, TOOL_FINDINGS, TOOL_PREVIEW, TOOL_MATERIALS]
+        );
         let offered = attached_definitions();
         let attached: Vec<&str> = offered.iter().map(|tool| tool.name.as_ref()).collect();
         assert_eq!(
             attached,
-            vec![TOOL_LIST, TOOL_RUN, TOOL_BATCH, TOOL_UNDO, TOOL_QUERY, TOOL_FINDINGS, TOOL_PREVIEW, TOOL_INSPECT],
+            vec![
+                TOOL_LIST,
+                TOOL_RUN,
+                TOOL_BATCH,
+                TOOL_UNDO,
+                TOOL_QUERY,
+                TOOL_FINDINGS,
+                TOOL_PREVIEW,
+                TOOL_MATERIALS,
+                TOOL_INSPECT,
+            ],
             "an attached channel adds the window's own report to the same tools"
         );
+    }
+
+    #[test]
+    fn the_query_tool_reads_the_nodes_filter_and_refuses_an_unknown_key() {
+        let arguments = serde_json::from_value::<JsonObject>(json!({
+            "kind": "nodes",
+            "filter": {"kind": "object", "geometry": "asset", "missing_material": true, "limit": 25},
+        }))
+        .expect("an arguments object");
+        let query: Query = parse(TOOL_QUERY, Some(arguments)).expect("the nodes filter parses");
+        assert_eq!(query.name(), "nodes");
+        assert!(
+            matches!(query, Query::Nodes { filter } if filter.limit == Some(25) && filter.geometry.is_some()),
+            "the filter keeps its typed fields"
+        );
+
+        let arguments = serde_json::from_value::<JsonObject>(json!({
+            "kind": "nodes",
+            "filter": {"colour": "red"},
+        }))
+        .expect("an arguments object");
+        let refusal = parse::<Query>(TOOL_QUERY, Some(arguments)).expect_err("an unknown filter key is refused");
+        let sentence = refusal.body()["error"].as_str().unwrap_or_default();
+        assert!(sentence.contains("colour"), "the sentence names the key: {sentence}");
+        assert!(sentence.contains("missing_material"), "and lists the filter keys: {sentence}");
+
+        let schema = serde_json::to_string(&schemars::schema_for!(Query)).expect("the schema is JSON");
+        assert!(schema.contains("\"nodes\""), "the query tool publishes the nodes question: {schema}");
     }
 
     #[test]
@@ -634,6 +734,19 @@ mod tests {
         let misspelt = serde_json::from_value::<JsonObject>(json!({ "widht": 320 })).expect("an arguments object");
         parse::<PreviewRequest>(TOOL_PREVIEW, Some(misspelt))
             .expect_err("a misspelt side is refused instead of ignored");
+
+        // The diagnostic selectors parse as ids, and an absent selector keeps the default picture.
+        let narrowed =
+            serde_json::from_value::<JsonObject>(json!({ "only": 7, "hide": [11, 12] })).expect("an arguments object");
+        let narrowed: PreviewRequest = parse(TOOL_PREVIEW, Some(narrowed)).expect("the selector parses");
+        assert_eq!(
+            narrowed.selection(),
+            engine::FrameSelection {
+                only: Some(Id::new(7).expect("id")),
+                hide: vec![Id::new(11).expect("id"), Id::new(12).expect("id")]
+            }
+        );
+        assert!(default.selection().is_empty(), "a call with no selector draws the full scene");
     }
 
     #[test]

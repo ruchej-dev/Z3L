@@ -57,7 +57,9 @@ pub fn guide() -> Value {
         "units": units(),
         "sides": sides(),
         "placements": placements(),
+        "aiming": aiming(),
         "checks": checks(),
+        "texture_direction": texture_direction(),
     })
 }
 
@@ -220,7 +222,7 @@ fn steps() -> Value {
 
 /// The two doors that check a build, and the question each one answers.
 ///
-/// They are not two answers to one question: the rules' findings are the seven mistakes a build can
+/// They are not two answers to one question: the rules' findings are the mistakes a build can
 /// carry — a part outside its product's envelope included — and the panel diagnostics are the
 /// problems a panel's own derivation resolves. A caller that reads the wrong one concludes the
 /// scene is clean, which is exactly what an acceptance run did before this section existed (X116).
@@ -228,14 +230,18 @@ fn checks() -> Value {
     json!([
         {
             "question": "inspect",
-            "says": "The seven mistakes the rules can prove, in severity order: a part outside the \
+            "says": "The mistakes the rules can prove, in severity order: a part outside the \
                      product's envelope (`envelope_out`), two bodies sharing volume \
                      (`body_overlap`), a shelf that does not fit its opening (`shelf_fit`), a rail \
                      where the workshop does not hang it (`rail_place`), an exposed edge with no band \
                      (`edge_band`), a door gap that is not the gap the class asks for (`door_gap`), \
-                     and a part that leaves its sheet (`sheet_fit`). Each finding names the ids it \
-                     blames and the commands that would fix it. `inspect` writes nothing and runs on \
-                     the open document.",
+                     a part that leaves its sheet (`sheet_fit`), a fastener run that does not fit \
+                     its board (`fasten_fit`), a joint whose panel is gone (`connection_lost`), two \
+                     joints stacked on one end (`connection_stack`), a joint whose contact patch is \
+                     empty (`connection_patch`), two panels whose broad faces lie in one plane and \
+                     overlap (`coplanar_faces`), and the scene's import leftovers \
+                     (`import_leftover`). Each finding names the ids it blames and the commands that \
+                     would fix it. `inspect` writes nothing and runs on the open document.",
         },
         {
             "question": "diagnostics",
@@ -246,6 +252,27 @@ fn checks() -> Value {
                      which `inspect` answers.",
         },
     ])
+}
+
+/// How a panel's material picture is oriented, and the K3 convention it follows (U183).
+fn texture_direction() -> Value {
+    json!({
+        "command": crate::node_cmds::NODE_DECOR_DIRECTION_SET_ID,
+        "field": "decor_direction",
+        "says": "A panel may name the direction its material picture's grain runs: along the panel's \
+                 length (local +X, 0°), along its width (local +Y, 90°), or at an angle in degrees \
+                 measured anticlockwise from the length. The direction places the fibre axis the \
+                 material record names for its decor picture (width by default, height for a \
+                 portrait scan); a record with no direction puts a height fibre along the length \
+                 and a width fibre as its quarter turns always did. The direction sits on the panel \
+                 beside its material slot and decor mapping; a material record may name a default \
+                 direction for an anisotropic decor, and clearing the panel's direction returns to \
+                 it, and then to the quarter turns. K3-Mebel names the first two by its end letters \
+                 and the third by the angle; Z3L names the direction in its own words and never by \
+                 an edge letter.",
+        "choices": ["along_length", "along_width", {"angle": "millidegrees"}],
+        "angle": {"min_millidegrees": 0, "max_exclusive_millidegrees": 360_000},
+    })
 }
 
 /// The shapes a product frame may take, with one real envelope a caller can read and copy.
@@ -411,10 +438,34 @@ fn niches() -> Value {
 fn placements() -> Value {
     json!({
         "shape": {"translation": "[x, y, z]", "rotation": "[x, y, z, w]"},
-        "example": {"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0]},
+        "example": {"translation": [2100.0, 4600.0, 1600.0], "rotation": [0.0, 0.0, 0.0, 1.0]},
         "translation": "millimetres from the parent's origin",
-        "rotation": "a unit quaternion; the identity is [0, 0, 0, 1]",
+        "rotation": "a unit quaternion [x, y, z, w], never degrees; the identity is [0, 0, 0, 1]",
         "rule": "a placement is this object, never a bare array or a map of named parts",
+    })
+}
+
+/// The one aiming convention of a camera and a light (U177).
+///
+/// A camera looks and a sun or an area light emits along its local `-Z`; a point light radiates from
+/// its origin. The guide states it once so a caller never guesses whether up is `+Z` or a second
+/// Euler triple, and the room rig's defaults with their names and powers.
+fn aiming() -> Value {
+    json!({
+        "convention": "A camera looks and a sun or a rectangular light emits along its local -Z; a \
+                       point light radiates from its origin. An aim takes local -Z onto the \
+                       direction from the eye to a world point and keeps local +Y as close to \
+                       world +Z as that direction allows.",
+        "look_at": "`camera.create` and `light.create` take an optional `look_at` world point in \
+                    micrometres: the placement's translation is the eye and its rotation is \
+                    replaced by the aimed one. `camera.aim.set` and `light.aim.set` re-aim a node \
+                    at a world `target` in micrometres (a target at the eye is refused).",
+        "commands": ["camera.aim.set", "light.aim.set", "light.rig.create"],
+        "rig": "`light.rig.create` with preset `room` stages five named lights around a world \
+                `centre` (default the origin): Key sun (sun, intensity 2.5, colour \
+                1.0/0.96/0.90), Window (area, 40 W, 1200 x 1400 mm, 0.90/0.95/1.0), Fill (area, \
+                20 W, 1000 x 1000 mm, 1.0/0.98/0.95), Ceiling (point, 60 W, 1.0/0.82/0.64) and \
+                Pendant (point, 40 W, 1.0/0.78/0.56).",
     })
 }
 
@@ -530,6 +581,13 @@ fn units() -> Value {
                   in degrees is that number printed",
         "rotation": "a unit quaternion [x, y, z, w] in a placement; Euler angles are a presentation \
                      and are never stored",
+        "trap": "`node.placement.set` takes `placement.translation` in millimetres while \
+                 `camera.aim.set`, `light.aim.set`, `light.params.set` `size` and every `Length` \
+                 field take micrometres: 2.3 m is 2300 in a placement and 2300000 in a Length \
+                 field, 1000× apart. `Degrees` fields are millidegrees (44000 is 44°). Run \
+                 `z3l command <id> --example` (or `z3l commands --examples`) for a worked minimal \
+                 parameter object, and `z3l run --dry-run` to echo every parsed parameter with its \
+                 unit and refuse a value past the scene's 1 km physical bound",
         "rule": "the published parameter schema says which shape a field has, and every field that \
                  carries a length, an angle or a placement is annotated with the `unit` its type is \
                  in; an answer that carries a measurement names the unit in the key (`size_um`, \
@@ -618,14 +676,34 @@ mod tests {
     }
 
     #[test]
+    fn the_guide_states_one_aiming_convention_and_the_room_rig() {
+        let guide = guide();
+        let aiming = &guide["aiming"];
+        let convention = aiming["convention"].as_str().expect("a convention");
+        assert!(convention.contains("local -Z") && convention.contains("world +Z"), "{convention}");
+        let rig = aiming["rig"].as_str().expect("a rig description");
+        for (word, value) in
+            [("Key sun", "2.5"), ("Window", "40 W"), ("Fill", "20 W"), ("Ceiling", "60 W"), ("Pendant", "40 W")]
+        {
+            assert!(rig.contains(word) && rig.contains(value), "{word} {value} is missing from: {rig}");
+        }
+    }
+
+    #[test]
     fn the_guide_states_the_placement_shape_a_model_must_not_guess() {
         // X127: the model tried a map, an array of three and an array of four in one turn because
         // nothing told it the shape. The guide now names both fields and the identity.
         let placements = &guide()["placements"];
         assert_eq!(placements["shape"]["translation"], "[x, y, z]");
         assert_eq!(placements["shape"]["rotation"], "[x, y, z, w]");
+        assert_eq!(placements["example"]["translation"], json!([2100.0, 4600.0, 1600.0]));
         assert_eq!(placements["example"]["rotation"], json!([0.0, 0.0, 0.0, 1.0]));
         assert_eq!(placements["rule"], "a placement is this object, never a bare array or a map of named parts");
+        let units = &guide()["units"];
+        let trap = units["trap"].as_str().expect("the unit trap is stated");
+        assert!(trap.contains("2300") && trap.contains("2300000"), "{trap}");
+        assert!(trap.contains("millimetres") && trap.contains("micrometres"), "{trap}");
+        assert!(trap.contains("--example") && trap.contains("--dry-run"), "{trap}");
     }
 
     #[test]

@@ -79,6 +79,8 @@ pub struct Coat {
     pub alpha: f32,
     /// The layer's own index of refraction.
     pub ior: f32,
+    /// The layer's linear RGB tint.
+    pub tint: [f32; 3],
 }
 
 impl Coat {
@@ -86,7 +88,7 @@ impl Coat {
     pub const IOR: f32 = 1.5;
 
     /// No layer: the surface is its base alone, sample for sample.
-    pub const NONE: Self = Self { weight: 0.0, alpha: 1.0, ior: Self::IOR };
+    pub const NONE: Self = Self { weight: 0.0, alpha: 1.0, ior: Self::IOR, tint: [1.0; 3] };
 
     /// The same coat with every field inside the range its lobe is defined on.
     ///
@@ -97,7 +99,8 @@ impl Coat {
         let weight = if self.weight.is_finite() { self.weight.clamp(0.0, 1.0) } else { 0.0 };
         let alpha = if self.alpha.is_finite() { self.alpha.clamp(0.0, 1.0) } else { 1.0 };
         let ior = if self.ior.is_finite() { self.ior.max(1.0) } else { Self::IOR };
-        Self { weight, alpha, ior }
+        let tint = self.tint.map(|channel| if channel.is_finite() { channel.clamp(0.0, 1.0) } else { 1.0 });
+        Self { weight, alpha, ior, tint }
     }
 
     /// The GGX width the lobe is evaluated at, which is never a Dirac delta.
@@ -109,6 +112,13 @@ impl Coat {
     pub fn reflectance(self, cos: f64) -> f64 {
         let coat = self.sanitised();
         f64::from(coat.weight) * fresnel_dielectric(cos, f64::from(coat.ior))
+    }
+
+    /// The same reflectance as a tinted colour: the scalar share controls the energy split, while
+    /// the tint tints what the layer reflects and the rest is absorbed by the layer.
+    pub fn reflectance_rgb(self, cos: f64) -> DVec3 {
+        let coat = self.sanitised();
+        DVec3::from_array(coat.tint.map(f64::from)) * self.reflectance(cos)
     }
 }
 
@@ -139,6 +149,20 @@ pub struct Material {
     pub transmission: f32,
     /// Beer-Lambert extinction inside the material, per millimetre, linear RGB.
     pub absorption: [f32; 3],
+    /// Dielectric specular level of an opaque base, `0..=1`.
+    pub specular: f32,
+    /// Linear RGB emitted radiance colour.
+    pub emission: [f32; 3],
+    /// Emission multiplier.
+    pub emission_strength: f32,
+    /// Sheen layer weight, `0..=1`.
+    pub sheen: f32,
+    /// Sheen layer roughness, `0..=1`.
+    pub sheen_roughness: f32,
+    /// Sheen layer tint, linear RGB.
+    pub sheen_tint: [f32; 3],
+    /// Bump strength read from the decor's luminance, `0..=1`.
+    pub bump: f32,
     /// The clear layer over the base, or [`Coat::NONE`] for a surface that is its base alone.
     pub coat: Coat,
 }
@@ -153,18 +177,25 @@ impl Material {
             ior: 1.5,
             transmission: 0.0,
             absorption: [0.0; 3],
+            specular: 0.0,
+            emission: [0.0; 3],
+            emission_strength: 0.0,
+            sheen: 0.0,
+            sheen_roughness: 0.5,
+            sheen_tint: [1.0; 3],
+            bump: 0.0,
             coat: Coat::NONE,
         }
     }
 
     /// A rough conductor: a handle, a rail, a satin fitting.
     pub fn metal(albedo: [f32; 3], roughness: f32) -> Self {
-        Self { albedo, roughness, metallic: 1.0, ior: 1.5, transmission: 0.0, absorption: [0.0; 3], coat: Coat::NONE }
+        Self { metallic: 1.0, roughness, ..Self::diffuse(albedo) }
     }
 
     /// A pane: glass with an index of refraction and a tint per millimetre.
     pub fn glass(ior: f32, roughness: f32, absorption: [f32; 3]) -> Self {
-        Self { albedo: [0.0; 3], roughness, metallic: 0.0, ior, transmission: 1.0, absorption, coat: Coat::NONE }
+        Self { albedo: [0.0; 3], roughness, ior, transmission: 1.0, absorption, ..Self::diffuse([0.0; 3]) }
     }
 
     /// The same surface under `coat`, which is how a veneer at 90 % lacquer is one material.
@@ -182,6 +213,7 @@ impl Material {
     pub fn sanitised(self) -> Self {
         let channel = |value: f32| if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 };
         let absorption = self.absorption.map(|value| if value.is_finite() { value.max(0.0) } else { 0.0 });
+        let strength = if self.emission_strength.is_finite() { self.emission_strength.max(0.0) } else { 0.0 };
         Self {
             albedo: self.albedo.map(channel),
             roughness: channel(self.roughness),
@@ -189,8 +221,39 @@ impl Material {
             ior: if self.ior.is_finite() { self.ior.max(1.0) } else { 1.5 },
             transmission: channel(self.transmission),
             absorption,
+            specular: channel(self.specular),
+            emission: self.emission.map(channel),
+            emission_strength: strength,
+            sheen: channel(self.sheen),
+            sheen_roughness: channel(self.sheen_roughness),
+            sheen_tint: self.sheen_tint.map(channel),
+            bump: channel(self.bump),
             coat: self.coat.sanitised(),
         }
+    }
+
+    /// The opaque dielectric's normal-incidence reflectance share, `0` for a metal or a pane.
+    pub fn dielectric_specular(self) -> f64 {
+        let material = self.sanitised();
+        if material.metallic > 0.0 || material.is_pane() {
+            return 0.0;
+        }
+        let ior = f64::from(material.ior.max(1.0));
+        let f0 = ((ior - 1.0) / (ior + 1.0)).powi(2);
+        (f64::from(material.specular) * f0).clamp(0.0, 1.0)
+    }
+
+    /// How much of the non-metal base the sheen layer covers, `0..=1`.
+    pub fn sheen_share(self) -> f64 {
+        let material = self.sanitised();
+        if material.metallic >= 1.0 { 0.0 } else { f64::from(material.sheen).clamp(0.0, 1.0) }
+    }
+
+    /// The grazing weight of the sheen layer at `cos`, `0` at the normal and one at the grazing.
+    pub fn sheen_weight(self, cos: f64) -> f64 {
+        let material = self.sanitised();
+        let exponent = 1.0 + 4.0 * (1.0 - f64::from(material.sheen_roughness).clamp(0.0, 1.0));
+        (1.0 - cos.clamp(0.0, 1.0)).powf(exponent)
     }
 
     /// GGX's `alpha`, which is Disney's roughness squared.
@@ -653,10 +716,14 @@ pub fn interface_ratio(material: Material, inside: bool) -> f64 {
 pub struct Probabilities {
     /// The diffuse lobe of a board.
     pub diffuse: f64,
-    /// The microfacet reflection.
+    /// The microfacet reflection of a conductor.
     pub specular: f64,
     /// The multiple-scattering completion of a conductor.
     pub completion: f64,
+    /// The dielectric specular lobe of an opaque base.
+    pub dielectric: f64,
+    /// The sheen lobe of a base.
+    pub sheen: f64,
     /// The clear layer's own reflection.
     pub coat: f64,
     /// A pane's transmitted beam, below the surface: a smooth delta at zero roughness and a microfacet
@@ -674,6 +741,8 @@ pub fn probabilities(material: Material, wo: DVec3, inside: bool) -> Probabiliti
             diffuse: 0.0,
             specular: reflectance,
             completion: 0.0,
+            dielectric: 0.0,
+            sheen: 0.0,
             coat: 0.0,
             transmitted: 1.0 - reflectance,
         };
@@ -690,10 +759,16 @@ pub fn probabilities(material: Material, wo: DVec3, inside: bool) -> Probabiliti
     // multiplies to a zero here, so the base keeps the share it always had.
     let coat = material.coat.reflectance(wo.z);
     let base = 1.0 - coat;
+    let nonmetal = (1.0 - metal) * base;
+    let spec_share = material.dielectric_specular();
+    let after_spec = 1.0 - spec_share;
+    let sheen = material.sheen_share().min(1.0);
     Probabilities {
-        diffuse: (1.0 - metal) * base,
+        diffuse: nonmetal * after_spec * (1.0 - sheen),
         specular: metal * (1.0 - multiple) * base,
         completion: metal * multiple * base,
+        dielectric: nonmetal * spec_share,
+        sheen: nonmetal * after_spec * sheen,
         coat,
         transmitted: 0.0,
     }
@@ -718,6 +793,10 @@ pub fn eval(material: Material, wo: DVec3, wi: DVec3, inside: bool) -> DVec3 {
     let f0 = DVec3::from_array(material.albedo.map(f64::from));
     // The base is seen through the coat, so every base term carries the layer's transmittance.
     let transmittance = material.transmittance(wo.z);
+    let nonmetal = (1.0 - metal) * transmittance;
+    let spec_share = material.dielectric_specular();
+    let after_spec = 1.0 - spec_share;
+    let sheen = material.sheen_share().min(1.0);
     let mut total = DVec3::ZERO;
     if metal > 0.0 {
         total += ggx_eval(wo, wi, alpha, |cos| fresnel_schlick(cos, f0)) * (metal * transmittance);
@@ -725,7 +804,17 @@ pub fn eval(material: Material, wo: DVec3, wi: DVec3, inside: bool) -> DVec3 {
             * (metal * transmittance);
     }
     if metal < 1.0 {
-        total += f0 * ((1.0 - metal) * transmittance / PI);
+        total += f0 * (nonmetal * after_spec * (1.0 - sheen) / PI);
+        if spec_share > 0.0 {
+            let ior = f64::from(material.ior.max(1.0));
+            let specular = f64::from(material.specular);
+            total += ggx_eval(wo, wi, alpha, |cos| DVec3::splat(fresnel_dielectric(cos, ior) * specular)) * nonmetal;
+        }
+        if sheen > 0.0 {
+            let tint = DVec3::from_array(material.sheen_tint.map(f64::from));
+            let g = material.sheen_weight(wo.z) * material.sheen_weight(wi.z);
+            total += tint * (sheen * g * nonmetal / PI);
+        }
     }
     // The coat's own reflection, at its own width and with one Fresnel for the whole event — the
     // same number the transmittance above took out, so what the layer reflects and what it passes is
@@ -733,7 +822,7 @@ pub fn eval(material: Material, wo: DVec3, wi: DVec3, inside: bool) -> DVec3 {
     // bare surface the picture it was.
     if material.coat.weight > 0.0 {
         let coat = material.coat;
-        let reflectance = DVec3::splat(coat.reflectance(wo.z));
+        let reflectance = coat.reflectance_rgb(wo.z);
         total += ggx_eval(wo, wi, coat.alpha(), |_| reflectance);
     }
     total
@@ -752,9 +841,9 @@ pub fn pdf(material: Material, wo: DVec3, wi: DVec3, inside: bool) -> f64 {
     }
     let probabilities = probabilities(material, wo, inside);
     let alpha = material.alpha();
-    let cosine = (probabilities.diffuse + probabilities.completion) * wi.z / PI;
-    // The coat's lobe has its own width, so its density is not the conductor's.
-    let density = probabilities.specular * ggx_pdf(wo, wi, alpha)
+    let cosine = (probabilities.diffuse + probabilities.completion + probabilities.sheen) * wi.z / PI;
+    // The dielectric lobe shares the base's roughness; the coat has its own width.
+    let density = (probabilities.specular + probabilities.dielectric) * ggx_pdf(wo, wi, alpha)
         + probabilities.coat * ggx_pdf(wo, wi, material.coat.alpha())
         + cosine;
     if density.is_finite() { density.max(0.0) } else { 0.0 }
@@ -844,6 +933,7 @@ pub fn sample(material: Material, wo: DVec3, u: DVec2, pick: f64, inside: bool) 
     } else {
         0.0
     };
+    let after_spec = (1.0 - material.dielectric_specular()).max(1.0e-9);
     if pick < probabilities.diffuse {
         let wi = sample_cosine(u)?;
         // `f |cos| / pdf` of the diffuse lobe is its albedo, whatever the draw probability was.
@@ -859,8 +949,38 @@ pub fn sample(material: Material, wo: DVec3, u: DVec2, pick: f64, inside: bool) 
         let weight = value * (PI / share.max(1.0e-9));
         return Some(Scatter { direction: wi, weight, pdf, transmitted: false });
     }
+    if pick < probabilities.diffuse + probabilities.completion + probabilities.sheen {
+        let wi = sample_cosine(u)?;
+        let tint = DVec3::from_array(material.sheen_tint.map(f64::from));
+        let g = material.sheen_weight(wo.z) * material.sheen_weight(wi.z);
+        let weight = tint * (g / after_spec);
+        let pdf = probabilities.sheen * wi.z / PI;
+        return Some(Scatter { direction: wi, weight, pdf, transmitted: false });
+    }
+    if pick < probabilities.diffuse + probabilities.completion + probabilities.sheen + probabilities.dielectric {
+        let h = sample_visible_normal(wo, alpha, u)?;
+        let dot = wo.dot(h);
+        if dot <= 0.0 {
+            return None;
+        }
+        let wi = h * (2.0 * dot) - wo;
+        if wi.z <= 0.0 {
+            return None;
+        }
+        let ior = f64::from(material.ior.max(1.0));
+        let fresnel = fresnel_dielectric(dot.clamp(0.0, 1.0), ior) * f64::from(material.specular);
+        let keep = masking(wo.z, wi.z, alpha) * (1.0 + lambda(wo.z, alpha));
+        let share = material.dielectric_specular();
+        let weight = DVec3::splat(fresnel * keep / share.max(1.0e-9));
+        let pdf = probabilities.dielectric * ggx_pdf(wo, wi, alpha);
+        return Some(Scatter { direction: wi, weight, pdf, transmitted: false });
+    }
     let base = metal * (1.0 - multiple);
-    let coat_turn = probabilities.diffuse + probabilities.completion + probabilities.specular;
+    let coat_turn = probabilities.diffuse
+        + probabilities.completion
+        + probabilities.sheen
+        + probabilities.dielectric
+        + probabilities.specular;
     if probabilities.coat > 0.0 && pick >= coat_turn {
         // The layer's own reflection, at its own width: the same visible-normal draw and the same
         // masking the conductor uses, weighted by the layer's Fresnel and the share it covers.
@@ -878,7 +998,7 @@ pub fn sample(material: Material, wo: DVec3, u: DVec2, pick: f64, inside: bool) 
         let keep = masking(wo.z, wi.z, coat_alpha) * (1.0 + lambda(wo.z, coat_alpha));
         // One Fresnel for the whole event, which is the share the draw was taken with, so the weight
         // is the microfacet's own `G2 / G1` and a lacquer draws no fireflies.
-        let weight = DVec3::splat(coat.reflectance(wo.z) * keep / probabilities.coat.max(1.0e-9));
+        let weight = coat.reflectance_rgb(wo.z) * (keep / probabilities.coat.max(1.0e-9));
         let pdf = probabilities.coat * ggx_pdf(wo, wi, coat_alpha);
         return Some(Scatter { direction: wi, weight, pdf, transmitted: false });
     }
@@ -1044,7 +1164,7 @@ mod tests {
         // else. The second reading is an independent quadrature: no sampler, no visible normals, and
         // no energy table turn up in it.
         for gloss in [99.0f32, 70.0, 20.0] {
-            let coat = Coat { weight: 1.0, alpha: (1.0 - gloss / 100.0).powi(2), ior: Coat::IOR };
+            let coat = Coat { weight: 1.0, alpha: (1.0 - gloss / 100.0).powi(2), ior: Coat::IOR, tint: [1.0; 3] };
             let alpha = coat.alpha();
             // The quadrature is the single-scattering albedo when the layer reflects everything,
             // which is the number the energy table measured: two independent readings of one lobe.
@@ -1077,7 +1197,7 @@ mod tests {
         // coat takes its share and the base keeps the rest, under every weight and every angle,
         // whether the base is a board, a handle or a pane.
         for weight in [0.0f32, 0.25, 0.5, 1.0] {
-            let coat = Coat { weight, alpha: 0.25, ior: Coat::IOR };
+            let coat = Coat { weight, alpha: 0.25, ior: Coat::IOR, tint: [1.0; 3] };
             for material in [
                 Material::diffuse([0.7, 0.5, 0.3]).with_coat(coat),
                 Material::metal([0.9, 0.8, 0.3], 0.6).with_coat(coat),
@@ -1086,10 +1206,17 @@ mod tests {
                 for cos in [0.0f64, 0.01, 0.1, 0.5, 0.9, 1.0] {
                     let wo = DVec3::new((1.0 - cos * cos).max(0.0).sqrt(), 0.0, cos);
                     let p = probabilities(material, wo, false);
-                    let total = p.diffuse + p.specular + p.completion + p.coat + p.transmitted;
+                    let total = p.diffuse + p.specular + p.completion + p.dielectric + p.sheen + p.coat + p.transmitted;
                     assert!((0.0..=1.0 + 1.0e-12).contains(&total), "{material:?} at cos {cos}: {p:?}");
                     assert!((total - 1.0).abs() < 1.0e-12, "{material:?} at cos {cos} sums to {total}");
-                    assert!(p.diffuse >= 0.0 && p.specular >= 0.0 && p.coat >= 0.0 && p.completion >= 0.0);
+                    assert!(
+                        p.diffuse >= 0.0
+                            && p.specular >= 0.0
+                            && p.coat >= 0.0
+                            && p.completion >= 0.0
+                            && p.dielectric >= 0.0
+                            && p.sheen >= 0.0
+                    );
                 }
             }
         }
@@ -1100,7 +1227,7 @@ mod tests {
         // The energy the coat takes it also returns, so a full coat over a white board is the board
         // it was, within the single scattering the layer itself loses. A model that adds a lobe
         // without taking the share out of the base is brighter than white here.
-        let coat = Coat { weight: 1.0, alpha: (1.0 - 0.5f32).powi(2), ior: Coat::IOR };
+        let coat = Coat { weight: 1.0, alpha: (1.0 - 0.5f32).powi(2), ior: Coat::IOR, tint: [1.0; 3] };
         let board = Material::diffuse([1.0; 3]).with_coat(coat);
         for cos in [0.1f64, 0.5, 1.0] {
             let measured = albedo_by_sampling(board, cos);
@@ -1117,9 +1244,9 @@ mod tests {
         // when every other field of the layer is nonsense, which proves the layer is never read.
         let materials = [Material::diffuse([0.8, 0.6, 0.4]), Material::metal([0.9, 0.8, 0.3], 0.4)];
         let nonsense = [
-            Coat { weight: 0.0, alpha: 0.0, ior: 0.0 },
-            Coat { weight: -3.0, alpha: f32::NAN, ior: f32::INFINITY },
-            Coat { weight: 0.0, alpha: 1.0, ior: Coat::IOR },
+            Coat { weight: 0.0, alpha: 0.0, ior: 0.0, tint: [1.0; 3] },
+            Coat { weight: -3.0, alpha: f32::NAN, ior: f32::INFINITY, tint: [1.0; 3] },
+            Coat { weight: 0.0, alpha: 1.0, ior: Coat::IOR, tint: [1.0; 3] },
         ];
         for material in materials {
             for cos in [0.1f64, 0.5, 1.0] {
@@ -1132,6 +1259,8 @@ mod tests {
                     assert_eq!(p.diffuse.to_bits(), plain.diffuse.to_bits(), "{coat:?}");
                     assert_eq!(p.specular.to_bits(), plain.specular.to_bits());
                     assert_eq!(p.completion.to_bits(), plain.completion.to_bits());
+                    assert_eq!(p.dielectric, plain.dielectric);
+                    assert_eq!(p.sheen, plain.sheen);
                     assert_eq!(p.coat, 0.0);
                     for step in 0..16 {
                         let u = DVec2::new(0.1 + 0.05 * f64::from(step), 0.2 + 0.03 * f64::from(step));
@@ -1154,7 +1283,7 @@ mod tests {
         // A density is the other half of a sampler: the mass the mixture puts on the directions above
         // the surface must be the fraction of draws that land there. A lobe whose density and sampler
         // disagree biases every bounce that uses it, and no picture would say so.
-        let lacquer = Coat { weight: 1.0, alpha: 0.25, ior: Coat::IOR };
+        let lacquer = Coat { weight: 1.0, alpha: 0.25, ior: Coat::IOR, tint: [1.0; 3] };
         for material in [
             Material::diffuse([0.5; 3]),
             Material::metal([0.7, 0.6, 0.5], 0.6),
@@ -1263,7 +1392,14 @@ mod tests {
             ior: 0.2,
             transmission: -4.0,
             absorption: [f32::INFINITY, -1.0, 0.5],
-            coat: Coat { weight: 4.0, alpha: f32::NAN, ior: 0.5 },
+            specular: f32::NAN,
+            emission: [f32::INFINITY, -1.0, 0.5],
+            emission_strength: f32::NAN,
+            sheen: f32::NAN,
+            sheen_roughness: f32::INFINITY,
+            sheen_tint: [f32::NAN, -1.0, 2.0],
+            bump: f32::NAN,
+            coat: Coat { weight: 4.0, alpha: f32::NAN, ior: 0.5, tint: [f32::NAN, -1.0, 2.0] },
         }
         .sanitised();
         assert_eq!(broken.albedo, [0.0, 1.0, 0.0]);
@@ -1272,11 +1408,15 @@ mod tests {
         assert_eq!(broken.ior, 1.0, "an index below one is not a dielectric");
         assert_eq!(broken.transmission, 0.0);
         assert_eq!(broken.absorption, [0.0, 0.0, 0.5]);
-        assert_eq!(broken.coat, Coat { weight: 1.0, alpha: 1.0, ior: 1.0 }, "a coat outside its range is repaired");
-        let none = Coat { weight: f32::NAN, alpha: f32::INFINITY, ior: f32::NAN }.sanitised();
+        assert_eq!(
+            broken.coat,
+            Coat { weight: 1.0, alpha: 1.0, ior: 1.0, tint: [1.0, 0.0, 1.0] },
+            "a coat outside its range is repaired"
+        );
+        let none = Coat { weight: f32::NAN, alpha: f32::INFINITY, ior: f32::NAN, tint: [1.0; 3] }.sanitised();
         assert_eq!(none, Coat::NONE, "a coat nobody can read is no coat at all");
         assert_eq!(
-            Coat { weight: 0.5, alpha: 0.25, ior: -2.0 }.sanitised().ior,
+            Coat { weight: 0.5, alpha: 0.25, ior: -2.0, tint: [1.0; 3] }.sanitised().ior,
             1.0,
             "an index below one is no interface"
         );
@@ -1575,5 +1715,48 @@ mod tests {
             println!("roughness {roughness}: density mass {integrated:.4}, sampler crosses {measured:.4}");
             assert!((integrated - measured).abs() < 0.01, "density {integrated} against draws {measured}");
         }
+    }
+    #[test]
+    fn the_sheen_and_specular_levels_are_lobes_the_sampler_and_eval_agree_on() {
+        // Both new levels are part of the same probability split, and the sampled albedo must equal
+        // the integrated one, exactly as the three original lobes did.
+        let mut board = Material::diffuse([0.6, 0.45, 0.25]);
+        board.specular = 1.0;
+        let mut velvet = Material::diffuse([0.6, 0.45, 0.25]);
+        velvet.sheen = 0.8;
+        velvet.sheen_tint = [0.9, 0.8, 0.7];
+        for (name, material) in [("a glossy board", board), ("a velvet board", velvet)] {
+            for cos in [0.25f64, 0.75] {
+                let wo = DVec3::new((1.0 - cos * cos).sqrt(), 0.0, cos);
+                let p = probabilities(material, wo, false);
+                let total = p.diffuse + p.specular + p.completion + p.dielectric + p.sheen + p.coat + p.transmitted;
+                assert!((total - 1.0).abs() < 1.0e-12, "{name} at cos {cos} sums to {total}");
+                let sampled = albedo_by_sampling(material, cos);
+                let integrated = albedo_by_quadrature(material, cos);
+                assert!(
+                    (sampled - integrated).length() < 0.02,
+                    "{name} at cos {cos}: sampled {sampled:?}, integrated {integrated:?}"
+                );
+            }
+        }
+        let plain = albedo_by_sampling(Material::diffuse([0.6, 0.45, 0.25]), 0.25);
+        let glazed = albedo_by_sampling(board, 0.25);
+        assert!(glazed.x >= plain.x, "the dielectric specular lobe adds reflection instead of taking it");
+        let velvet_lit = albedo_by_sampling(velvet, 0.25);
+        assert!(velvet_lit.x > 0.0 && velvet_lit.x != plain.x, "the sheen layer changes the grazing response");
+    }
+
+    #[test]
+    fn a_tinted_coat_tints_what_it_reflects() {
+        let plain = Coat { weight: 1.0, alpha: 0.09, ior: Coat::IOR, tint: [1.0; 3] };
+        let red = Coat { weight: 1.0, alpha: 0.09, ior: Coat::IOR, tint: [0.2, 0.05, 0.05] };
+        let board = Material::diffuse([0.0; 3]);
+        let cos = 0.8f64;
+        let wo = DVec3::new((1.0 - cos * cos).sqrt(), 0.0, cos);
+        let wi = DVec3::new(-wo.x, 0.0, wo.z);
+        let clear = eval(board.with_coat(plain), wo, wi, false);
+        let tinted = eval(board.with_coat(red), wo, wi, false);
+        assert!(tinted.x < clear.x && tinted.x > 0.0, "the tint absorbs red less than green");
+        assert!(tinted.z < tinted.x, "and reflects red more than blue");
     }
 }

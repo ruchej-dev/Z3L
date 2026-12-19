@@ -51,6 +51,56 @@ impl CameraProjection {
     }
 }
 
+/// The pixel frame an authored camera carries: the width and height the render place resets its
+/// picture size to, and the frame a saved scene remembers.
+///
+/// The limits are the final render's own (16 to 8192 pixels a side and at most 16 megapixels), written
+/// here so a camera cannot hold a frame the renderer refuses; the model is the document's validator
+/// and does not depend on the renderer crate (`AGENTS.md` §3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CameraSize {
+    width: u32,
+    height: u32,
+}
+
+impl CameraSize {
+    /// Smallest accepted side, in pixels.
+    pub const MIN_SIDE: u32 = 16;
+    /// Largest accepted side, in pixels.
+    pub const MAX_SIDE: u32 = 8192;
+    /// Largest accepted frame, in pixels.
+    pub const MAX_PIXELS: u64 = 16_000_000;
+    /// The frame a camera is born with: full high definition, the screen a maker works on.
+    pub const DEFAULT: Self = Self { width: 1920, height: 1080 };
+
+    /// Creates a frame after checking both sides and the pixel cap.
+    pub fn new(width: u32, height: u32) -> Result<Self, CameraError> {
+        let size = Self { width, height };
+        if !size.is_valid() {
+            return Err(CameraError::InvalidSize);
+        }
+        Ok(size)
+    }
+
+    /// Whether both sides are inside their range and the pixel count inside its cap.
+    pub fn is_valid(self) -> bool {
+        (Self::MIN_SIDE..=Self::MAX_SIDE).contains(&self.width)
+            && (Self::MIN_SIDE..=Self::MAX_SIDE).contains(&self.height)
+            && u64::from(self.width) * u64::from(self.height) <= Self::MAX_PIXELS
+    }
+
+    /// The frame's width, in pixels.
+    pub const fn width(self) -> u32 {
+        self.width
+    }
+
+    /// The frame's height, in pixels.
+    pub const fn height(self) -> u32 {
+        self.height
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CameraProjectionWire {
@@ -93,7 +143,9 @@ impl<'de> Deserialize<'de> for CameraProjection {
 /// the focus distance decides where. Both are the document's own lengths, so a saved scene renders
 /// the picture its author framed, from the window, the command line and the assistant alike
 /// (ADR 0249). A radius of zero is a pinhole — the camera every scene had before there was a lens —
-/// and then the focus is a number nothing reads.
+/// and then the focus is a number nothing reads. The sensor height is the film the lens forms the
+/// picture on: the renderer needs only the aperture and the field of view, and the height lets the
+/// card show focal length and f-stop beside them (ADR 0350).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CameraLens {
@@ -101,18 +153,29 @@ pub struct CameraLens {
     aperture: Length,
     /// The distance from the eye to the plane the lens focuses on, in the document's units.
     focus: Length,
+    /// The vertical film height in the document's units that focal length is read against.
+    sensor_height: Length,
 }
 
 impl CameraLens {
-    /// A pinhole: no aperture and the default focus.
-    pub const PINHOLE: Self = Self { aperture: Length::ZERO, focus: CameraNode::DEFAULT_FOCUS };
+    /// A pinhole: no aperture, the default focus and full-frame film height.
+    pub const PINHOLE: Self = Self {
+        aperture: Length::ZERO,
+        focus: CameraNode::DEFAULT_FOCUS,
+        sensor_height: CameraNode::DEFAULT_SENSOR_HEIGHT,
+    };
 
-    /// Creates a lens after checking the aperture against its range and the focus against its own.
+    /// Creates a lens with full-frame film height, checking the aperture and the focus.
     pub fn new(aperture: Length, focus: Length) -> Result<Self, CameraError> {
-        if !valid_aperture(aperture) || !valid_focus(focus) {
+        Self::with_sensor_height(aperture, focus, CameraNode::DEFAULT_SENSOR_HEIGHT)
+    }
+
+    /// Creates a lens after checking the aperture, the focus and the film height.
+    pub fn with_sensor_height(aperture: Length, focus: Length, sensor_height: Length) -> Result<Self, CameraError> {
+        if !valid_aperture(aperture) || !valid_focus(focus) || !valid_sensor(sensor_height) {
             return Err(CameraError::InvalidLens);
         }
-        Ok(Self { aperture, focus })
+        Ok(Self { aperture, focus, sensor_height })
     }
 
     /// The aperture radius in the document's units; zero is a pinhole.
@@ -125,15 +188,20 @@ impl CameraLens {
         self.focus
     }
 
+    /// The vertical film height focal length is read against, in the document's units.
+    pub const fn sensor_height(self) -> Length {
+        self.sensor_height
+    }
+
     /// Whether the lens is a pinhole, which renders everything sharp.
     pub const fn is_pinhole(self) -> bool {
         self.aperture.micrometres() <= 0
     }
 }
 
-/// Whether a lens is inside both of its ranges, which the project's command reads too.
+/// Whether a lens is inside its ranges, which the project's command reads too.
 pub(crate) fn valid_lens(lens: CameraLens) -> bool {
-    valid_aperture(lens.aperture) && valid_focus(lens.focus)
+    valid_aperture(lens.aperture) && valid_focus(lens.focus) && valid_sensor(lens.sensor_height)
 }
 
 fn valid_aperture(aperture: Length) -> bool {
@@ -142,6 +210,10 @@ fn valid_aperture(aperture: Length) -> bool {
 
 fn valid_focus(focus: Length) -> bool {
     (CameraNode::MIN_FOCUS..=CameraNode::MAX_FOCUS).contains(&focus)
+}
+
+fn valid_sensor(sensor_height: Length) -> bool {
+    (CameraNode::MIN_SENSOR_HEIGHT..=CameraNode::MAX_SENSOR_HEIGHT).contains(&sensor_height)
 }
 
 /// A camera the user authored.
@@ -162,6 +234,7 @@ pub struct CameraNode {
     properties: Properties,
     projection: CameraProjection,
     lens: CameraLens,
+    size: CameraSize,
 }
 
 impl CameraNode {
@@ -179,6 +252,12 @@ impl CameraNode {
     pub const MAX_FOCUS: Length = Length::from_micrometres(1_000_000_000);
     /// The focus a camera is born with: a metre and a fifth, the distance the default view orbits at.
     pub const DEFAULT_FOCUS: Length = Length::from_micrometres(1_200_000);
+    /// Smallest accepted vertical film height: one millimetre.
+    pub const MIN_SENSOR_HEIGHT: Length = Length::from_micrometres(1_000);
+    /// Largest accepted vertical film height: one metre, which is a large-format back and then some.
+    pub const MAX_SENSOR_HEIGHT: Length = Length::from_micrometres(1_000_000);
+    /// The film height a camera is born with: 24 mm, the height of 35 mm full frame (36 by 24).
+    pub const DEFAULT_SENSOR_HEIGHT: Length = Length::from_micrometres(24_000);
 
     /// Creates a camera after validating its projection.
     pub fn new(
@@ -198,6 +277,7 @@ impl CameraNode {
             properties: Properties::new(),
             projection,
             lens: CameraLens::PINHOLE,
+            size: CameraSize::DEFAULT,
         })
     }
 
@@ -255,6 +335,26 @@ impl CameraNode {
         Ok(())
     }
 
+    /// The pixel frame the camera carries.
+    pub const fn size(&self) -> CameraSize {
+        self.size
+    }
+
+    /// The same camera with `size`, or the refusal it would answer.
+    pub fn with_size(mut self, size: CameraSize) -> Result<Self, CameraError> {
+        self.set_size(size)?;
+        Ok(self)
+    }
+
+    /// Replaces the pixel frame after validating it.
+    pub fn set_size(&mut self, size: CameraSize) -> Result<(), CameraError> {
+        if !size.is_valid() {
+            return Err(CameraError::InvalidSize);
+        }
+        self.size = size;
+        Ok(())
+    }
+
     /// Replaces the user-visible name; the caller has already rejected a blank one.
     pub(crate) fn set_name(&mut self, name: impl Into<String>) {
         self.name = name.into();
@@ -306,9 +406,14 @@ pub enum CameraError {
     /// The field of view or the orthographic height is outside its range.
     #[error("camera projection is outside its accepted range")]
     InvalidProjection,
-    /// The aperture radius or the focus distance is outside its range.
-    #[error("a camera's lens takes an aperture of 0 to 500 mm of radius and a focus of 1 mm to 1 km")]
+    /// The aperture radius, the focus distance or the film height is outside its range.
+    #[error(
+        "a camera's lens takes an aperture of 0 to 500 mm of radius, a focus of 1 mm to 1 km and a film height of 1 to 1000 mm"
+    )]
     InvalidLens,
+    /// The frame's width, height or pixel count is outside its range.
+    #[error("a camera's frame takes sides of 16 to 8192 pixels and at most 16 megapixels")]
+    InvalidSize,
 }
 
 /// Serialized form of [`CameraNode`]; validation happens in its `TryFrom` implementation.
@@ -324,6 +429,7 @@ struct CameraNodeWire {
     properties: Properties,
     projection: CameraProjection,
     lens: CameraLens,
+    size: CameraSize,
 }
 
 impl TryFrom<CameraNodeWire> for CameraNode {
@@ -336,6 +442,9 @@ impl TryFrom<CameraNodeWire> for CameraNode {
         if !valid_lens(wire.lens) {
             return Err(CameraError::InvalidLens);
         }
+        if !wire.size.is_valid() {
+            return Err(CameraError::InvalidSize);
+        }
         Ok(Self {
             id: wire.id,
             name: wire.name,
@@ -344,6 +453,7 @@ impl TryFrom<CameraNodeWire> for CameraNode {
             properties: wire.properties,
             projection: wire.projection,
             lens: wire.lens,
+            size: wire.size,
         })
     }
 }
@@ -405,8 +515,10 @@ mod tests {
         assert_eq!(node.lens().aperture(), Length::ZERO);
         assert_eq!(node.lens().focus(), CameraNode::DEFAULT_FOCUS, "a pinhole still carries a focus");
 
+        assert_eq!(node.lens().sensor_height(), CameraNode::DEFAULT_SENSOR_HEIGHT, "and full-frame film");
         let millimetres = |value: i64| Length::from_millimetres(value).expect("a length");
-        let lens = CameraLens::new(millimetres(45), millimetres(2_000)).expect("a lens");
+        let lens =
+            CameraLens::with_sensor_height(millimetres(45), millimetres(2_000), millimetres(36)).expect("a lens");
         let before = project.revision();
         project.set_camera_lens(camera, lens).expect("a lens on a camera");
         assert_eq!(project.revision(), before.checked_next().expect("one revision"), "a lens is one edit");
@@ -420,6 +532,12 @@ mod tests {
         // Both ends are accepted and just outside them is a sentence, on the value and on the file.
         assert!(CameraLens::new(CameraNode::MAX_APERTURE, millimetres(1)).is_ok());
         assert!(CameraLens::new(CameraNode::MAX_APERTURE, millimetres(1_000_000)).is_ok());
+        assert!(
+            CameraLens::with_sensor_height(millimetres(45), millimetres(2_000), CameraNode::MIN_SENSOR_HEIGHT).is_ok()
+        );
+        assert!(
+            CameraLens::with_sensor_height(millimetres(45), millimetres(2_000), CameraNode::MAX_SENSOR_HEIGHT).is_ok()
+        );
         for (aperture, focus) in [
             (millimetres(-1), millimetres(2_000)),
             (millimetres(501), millimetres(2_000)),
@@ -428,18 +546,63 @@ mod tests {
         ] {
             assert_eq!(CameraLens::new(aperture, focus), Err(CameraError::InvalidLens), "{aperture:?} at {focus:?}");
         }
+        for sensor in [Length::ZERO, millimetres(1_001)] {
+            assert_eq!(
+                CameraLens::with_sensor_height(millimetres(45), millimetres(2_000), sensor),
+                Err(CameraError::InvalidLens),
+                "a film height of {sensor:?} is outside 1 mm to 1 m"
+            );
+        }
         // The node refuses it too, so a document built in memory cannot hold what the wire refuses.
         let mut node =
             CameraNode::new(Id::new(9).expect("id"), "Camera", Placement::IDENTITY, CameraProjection::DEFAULT)
                 .expect("a camera");
-        let too_wide = CameraLens { aperture: millimetres(900), focus: millimetres(2_000) };
+        let too_wide =
+            CameraLens { aperture: millimetres(900), focus: millimetres(2_000), sensor_height: millimetres(24) };
         assert_eq!(node.set_lens(too_wide), Err(CameraError::InvalidLens));
         assert_eq!(node.lens(), CameraLens::PINHOLE, "a refusal writes nothing");
         // A broken lens on disk is a readable error and leaves the document's own lens alone.
         let mut broken: serde_json::Value = serde_json::from_str(&text).expect("valid json");
         broken["root"]["children"][0]["camera"]["lens"]["aperture"] = serde_json::json!(-5);
         assert!(serde_json::from_value::<Project>(broken).is_err(), "a negative aperture is refused");
+        let mut bad_film: serde_json::Value = serde_json::from_str(&text).expect("valid json");
+        bad_film["root"]["children"][0]["camera"]["lens"]["sensor_height"] = serde_json::json!(0);
+        assert!(serde_json::from_value::<Project>(bad_film).is_err(), "a zero film height is refused on load");
         assert_eq!(project.camera(camera).expect("the camera").lens(), lens);
+        assert_eq!(lens.sensor_height(), millimetres(36), "the film height survives the wire");
+    }
+
+    #[test]
+    fn a_camera_carries_its_frames_size_as_document_data() {
+        // U167: a camera's frame is its own width and height in pixels, written with the camera and
+        // validated against the same side and pixel caps the final render refuses.
+        let mut project = sample_project();
+        let root = project.root().id();
+        let camera =
+            project.add_camera(root, "Camera", Placement::IDENTITY, CameraProjection::DEFAULT).expect("add camera");
+        assert_eq!(project.camera(camera).expect("the camera").size(), CameraSize::DEFAULT);
+        assert_eq!(CameraSize::DEFAULT, CameraSize::new(1920, 1080).expect("full high definition"));
+
+        let size = CameraSize::new(2560, 1440).expect("a wide screen");
+        let before = project.revision();
+        let after = project.set_camera_size(camera, size).expect("a frame on a camera");
+        assert_eq!(after, before.checked_next().expect("one revision"), "a frame is one edit");
+        assert_eq!(project.camera(camera).expect("the camera").size(), size);
+        let text = serde_json::to_string(&project).expect("serialize");
+        assert!(text.contains("\"size\":{"), "the frame is written: {text}");
+        let decoded: Project = serde_json::from_str(&text).expect("deserialize");
+        assert_eq!(decoded.camera(camera).expect("the camera").size(), size);
+
+        // Every end of the range is refused by the value, by the node and by the wire.
+        for (width, height) in [(0, 1080), (16, 16), (8192, 8192), (8193, 1080), (1080, 0)] {
+            let valid = CameraSize::new(width, height).is_ok();
+            assert_eq!(valid, (width, height) == (16, 16), "{width} × {height}");
+        }
+        assert_eq!(CameraSize::new(4096, 4096), Err(CameraError::InvalidSize), "the pixel cap refuses 16.7 MP");
+        assert!(CameraSize::new(4096, 3900).is_ok(), "under 16 MP is accepted");
+        let mut broken: serde_json::Value = serde_json::from_str(&text).expect("valid json");
+        broken["root"]["children"][0]["camera"]["size"]["width"] = serde_json::json!(9000);
+        assert!(serde_json::from_value::<Project>(broken).is_err(), "a 9000-pixel side is refused on load");
     }
 
     #[test]

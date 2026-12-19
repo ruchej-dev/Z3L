@@ -15,11 +15,14 @@
 //! skipped by both the scene builder and picking, and a locked node is refused a drag and a
 //! destructive edit by the shell.
 
+use std::cell::RefCell;
+use std::collections::HashSet;
+
 use egui::collapsing_header::CollapsingState;
-use egui::{Align2, Color32, CornerRadius, FontId, RichText, Sense, Ui, Vec2};
+use egui::{Align, Align2, Color32, CornerRadius, FontId, RichText, Sense, Ui, Vec2};
 use engine::Session;
-use model::{Container, Id, Mount, Node, Panel, Project, Supply};
-use text::Message;
+use model::{Container, GeometryKind, Id, Mount, Node, Panel, Project, StructuralKind, Supply};
+use text::{Lang, Message};
 
 use crate::icons;
 use crate::node_actions::{self, MenuSource, NodeAction, Subject};
@@ -69,16 +72,133 @@ impl Pick {
     }
 }
 
-/// The selected document nodes, in click order. The last one is the primary selection.
+/// What the scene tree's search field and filters narrow the rows to (U182).
+///
+/// The state is the tab's view state, never document data: a search or a filter changes what the
+/// tree draws and writes no revision, no undo entry and no hidden flag. An empty filter shows the
+/// whole tree; any criterion keeps the matching nodes and their ancestors so a match inside a
+/// collapsed or filtered container still stands under the path to it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Filter {
+    /// A substring the node's name must contain, compared without case.
+    pub search: String,
+    /// Only nodes of this structural kind (`panel`, `container`, `object`, ...).
+    pub kind: Option<StructuralKind>,
+    /// Only objects of this geometry kind (`path`, `asset`, `feature`, `primitive`).
+    pub geometry: Option<GeometryKind>,
+    /// Only panels and objects that carry no render material.
+    pub missing_material: bool,
+    /// Only nodes hidden by the session's hidden flags, own or an ancestor's.
+    pub hidden: bool,
+}
+
+impl Filter {
+    /// Whether the filter names no criterion, so every node is shown.
+    pub fn is_empty(&self) -> bool {
+        self.search.trim().is_empty()
+            && self.kind.is_none()
+            && self.geometry.is_none()
+            && !self.missing_material
+            && !self.hidden
+    }
+
+    /// Whether `id` passes every criterion the filter names.
+    pub fn matches(&self, project: &Project, flags: &ViewFlags, id: Id) -> bool {
+        if id == project.root().id() {
+            return false;
+        }
+        let search = self.search.trim().to_lowercase();
+        if !search.is_empty() {
+            let name = project.node(id).map(Node::name).unwrap_or_default();
+            if !name.to_lowercase().contains(&search) {
+                return false;
+            }
+        }
+        if let Some(kind) = self.kind
+            && structural_kind(project, id) != Some(kind)
+        {
+            return false;
+        }
+        if let Some(geometry) = self.geometry
+            && project.geometry_kind(id) != Some(geometry)
+        {
+            return false;
+        }
+        if self.missing_material && !(project.takes_render_material(id) && project.node_render_material(id).is_none()) {
+            return false;
+        }
+        if self.hidden && !flags.hides(project, id) {
+            return false;
+        }
+        true
+    }
+}
+
+/// The structural kind of one node, for the tree's kind filter.
+fn structural_kind(project: &Project, id: Id) -> Option<StructuralKind> {
+    if project.panel(id).is_some() {
+        Some(StructuralKind::Panel)
+    } else if project.is_container(id) {
+        Some(StructuralKind::Container)
+    } else if project.object(id).is_some() {
+        Some(StructuralKind::Object)
+    } else if project.camera(id).is_some() {
+        Some(StructuralKind::Camera)
+    } else if project.light(id).is_some() {
+        Some(StructuralKind::Light)
+    } else if project.instance(id).is_some() {
+        Some(StructuralKind::Instance)
+    } else if project.drilling(id).is_some() {
+        Some(StructuralKind::Drilling)
+    } else {
+        None
+    }
+}
+
+/// The nodes the tree keeps while a filter stands: every match and all its ancestors, so a match
+/// is drawn under the path to it.
+fn kept_ids(project: &Project, flags: &ViewFlags, filter: &Filter) -> HashSet<Id> {
+    let root = project.root().id();
+    let mut keep = HashSet::new();
+    for entry in project.node_entries() {
+        if entry.id == root || !filter.matches(project, flags, entry.id) {
+            continue;
+        }
+        let mut current = entry.id;
+        for _ in 0..=Project::MAX_ASSEMBLY_DEPTH {
+            if !keep.insert(current) {
+                break;
+            }
+            match project.parent_of(current) {
+                Some(parent) if current != root => current = parent,
+                _ => break,
+            }
+        }
+    }
+    keep
+}
+
+/// The selected document nodes, in click order, and the one joint a click may name instead.
+///
+/// A joint is a record of the project and not a node, so it cannot stand in the node list: the
+/// selection keeps it beside the list and drops it the moment a node is picked. That is what lets a
+/// click on a joint's line in the viewport reach the card the joint belongs to (U159).
 #[derive(Debug, Default)]
 pub(crate) struct Selection {
     ids: Vec<Id>,
+    /// The joint a click named, which clears every node selection.
+    joint: Option<Id>,
 }
 
 impl Selection {
     /// The node whose card is shown and whose context actions are enabled.
     pub(crate) fn primary(&self) -> Option<Id> {
         self.ids.last().copied()
+    }
+
+    /// The joint a click named, when one is selected instead of a node.
+    pub(crate) fn joint(&self) -> Option<Id> {
+        self.joint
     }
 
     /// All selected node ids, oldest first.
@@ -93,17 +213,20 @@ impl Selection {
 
     /// Replaces the selection with one node.
     pub(crate) fn replace(&mut self, id: Id) {
+        self.joint = None;
         self.ids.clear();
         self.ids.push(id);
     }
 
     /// Replaces the selection with several nodes, in the given order.
     pub(crate) fn replace_all(&mut self, ids: Vec<Id>) {
+        self.joint = None;
         self.ids = ids;
     }
 
     /// Empties the selection.
     pub(crate) fn clear(&mut self) {
+        self.joint = None;
         self.ids.clear();
     }
 
@@ -112,6 +235,7 @@ impl Selection {
     /// The toggle is what Shift does: a second Shift-click on the same node takes it back out, so a
     /// member added by mistake is one modifier away from leaving.
     pub(crate) fn toggle(&mut self, id: Id) {
+        self.joint = None;
         if let Some(index) = self.ids.iter().position(|selected| *selected == id) {
             self.ids.remove(index);
         } else {
@@ -121,6 +245,7 @@ impl Selection {
 
     /// Removes the node and leaves every other member where it is.
     pub(crate) fn remove(&mut self, id: Id) {
+        self.joint = None;
         self.ids.retain(|selected| *selected != id);
     }
 
@@ -133,9 +258,22 @@ impl Selection {
         }
     }
 
+    /// Selects one joint, which is never a member of a node selection.
+    ///
+    /// A joint is not a node: it has no body to add to a set and no action that takes several of
+    /// them, so every modifier picks it alone. The click that picks a joint clears the nodes, exactly
+    /// as a click on a node clears the joint.
+    pub(crate) fn pick_joint(&mut self, joint: Id) {
+        self.ids.clear();
+        self.joint = Some(joint);
+    }
+
     /// Drops ids that no longer exist, for example after undo or delete.
     pub(crate) fn retain_existing(&mut self, project: &Project) {
         self.ids.retain(|id| project.contains_node(*id));
+        if self.joint.is_some_and(|joint| project.connection(joint).is_none()) {
+            self.joint = None;
+        }
     }
 
     /// Selects the first panel in depth-first order.
@@ -209,25 +347,235 @@ fn group_of(project: &Project, node: &Node) -> Group {
 /// The tree owns no toolbar and no heading: the surface it sits on draws its own header, and every
 /// node action is reached from the row's context menu. The one multi-node action, grouping, is
 /// offered there while two or more nodes are selected.
+/// The view state one tree frame draws with: the armed boolean's base, the axes frame and the
+/// optional reveal request (U187).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct TreeView {
+    /// The base ring of an armed boolean, marked in the base ink (X99).
+    pub(crate) base: Option<Id>,
+    /// The axes frame the node menu's two rows tick, which is the window's own value (U152).
+    pub(crate) orientation: Orientation,
+    /// The node to reveal this frame: its ancestors open and its row scrolls into view (U187).
+    pub(crate) reveal: Option<Id>,
+}
+
 pub(crate) fn show(
     ui: &mut Ui,
     session: &Session,
     selection: &mut Selection,
     flags: &mut ViewFlags,
-    base: Option<Id>,
-    orientation: Orientation,
+    filter: &mut Filter,
+    view: TreeView,
 ) -> Vec<NodeAction> {
-    let rows = Rows { project: session.project(), active: session.active_product(), base, orientation };
+    let project = session.project();
+    if !filter.is_empty() && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        *filter = Filter::default();
+    }
+    let pending =
+        ui.data_mut(|data| data.remove_temp::<Option<Id>>(egui::Id::unique("scene_tree_keyboard_reveal"))).flatten();
+    let reveal = view.reveal.or(pending);
+    if let Some(target) = reveal {
+        open_path(ui, project, target);
+    }
     let mut actions = Vec::new();
+    if search_controls(ui, project, flags, filter, selection) {
+        actions.push(NodeAction::FindInTree);
+    }
+    let keep = (!filter.is_empty()).then(|| kept_ids(project, flags, filter));
+    let seen = RefCell::new(Vec::new());
+    let rows = Rows {
+        project,
+        active: session.active_product(),
+        base: view.base,
+        orientation: view.orientation,
+        keep,
+        reveal,
+        seen: &seen,
+    };
     for group in Group::ALL {
-        let members: Vec<&Node> =
-            rows.project.root().children().iter().filter(|node| group_of(rows.project, node) == group).collect();
+        let members: Vec<&Node> = rows
+            .project
+            .root()
+            .children()
+            .iter()
+            .filter(|node| group_of(rows.project, node) == group && rows.visible(node.id()))
+            .collect();
         if members.is_empty() {
             continue;
         }
         show_group(ui, &rows, group, &members, selection, flags, &mut actions);
     }
+    if !ui.ctx().text_edit_focused() {
+        let mut direction = 0isize;
+        ui.input_mut(|input| {
+            if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+                direction = 1;
+            }
+            if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                direction = -1;
+            }
+        });
+        if direction != 0 {
+            let seen = seen.borrow();
+            if !seen.is_empty() {
+                let current = selection.primary().and_then(|id| seen.iter().position(|seen| *seen == id));
+                let index = match current {
+                    Some(index) => (index as isize + direction).rem_euclid(seen.len() as isize) as usize,
+                    None if direction > 0 => 0,
+                    None => seen.len() - 1,
+                };
+                if let Some(next) = seen.get(index).copied() {
+                    selection.pick(next, Pick::Replace);
+                    ui.data_mut(|data| {
+                        data.insert_temp(egui::Id::unique("scene_tree_keyboard_reveal"), Some(next));
+                    });
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+    }
     actions
+}
+
+/// The stable memory key under which one container keeps its open state.
+fn container_fold_id(id: Id) -> egui::Id {
+    egui::Id::unique(("scene_container", id.get()))
+}
+
+/// The stable memory key under which one top-level meaning group keeps its open state.
+fn group_fold_id(group: Group) -> egui::Id {
+    egui::Id::unique(("scene_group", group.slot()))
+}
+
+/// Opens every ancestor container and the meaning group above `target`, so its row is drawn.
+///
+/// The tree keeps each container's fold in egui memory under the same persistent id its header
+/// reads; writing the open state before the rows draw makes the reveal take effect in one frame.
+fn open_path(ui: &Ui, project: &Project, target: Id) {
+    let root = project.root().id();
+    if target == root {
+        return;
+    }
+    let mut current = target;
+    while let Some(parent) = project.parent_of(current) {
+        if parent == root {
+            break;
+        }
+        let id = container_fold_id(parent);
+        let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, true);
+        state.set_open(true);
+        state.store(ui.ctx());
+        current = parent;
+    }
+    if let Some(node) = project.node(current) {
+        let group = group_of(project, node);
+        let id = group_fold_id(group);
+        let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, true);
+        state.set_open(true);
+        state.store(ui.ctx());
+    }
+}
+
+/// The search field, the find-in-tree button and the four filter switches, and the count of what
+/// the filter keeps.
+///
+/// The count line names the matches out of the nodes below the root and is drawn only while a
+/// criterion stands, so the tree at rest keeps its height and a filtered tree says how many rows
+/// it matched even when the height below the controls is short. The find button returns `true` when
+/// pressed; it is disabled until a node is selected.
+fn search_controls(
+    ui: &mut Ui,
+    project: &Project,
+    flags: &ViewFlags,
+    filter: &mut Filter,
+    selection: &Selection,
+) -> bool {
+    let lang = crate::language(ui.ctx());
+    let can_find = selection.primary().is_some_and(|id| id != project.root().id() && project.contains_node(id));
+    let mut find = false;
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            let button = ui.add_enabled(can_find, egui::Button::new(Message::FindInTree.text(lang)));
+            let button = if can_find {
+                button.on_hover_text(Message::FindInTreeHint.text(lang))
+            } else {
+                button.on_disabled_hover_text(Message::SelectNodeInTree.text(lang))
+            };
+            find = button.clicked();
+            ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut filter.search)
+                        .hint_text(Message::TreeSearchHint.text(lang))
+                        .desired_width(ui.available_width()),
+                );
+            });
+        });
+    });
+    ui.horizontal_wrapped(|ui| {
+        egui::ComboBox::from_id_salt("tree.filter.kind")
+            .selected_text(filter.kind.map_or_else(|| Message::TreeFilterAll.text(lang), |kind| kind_word(kind, lang)))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut filter.kind, None, Message::TreeFilterAll.text(lang));
+                for kind in StructuralKind::ALL {
+                    ui.selectable_value(&mut filter.kind, Some(kind), kind_word(kind, lang));
+                }
+            });
+        egui::ComboBox::from_id_salt("tree.filter.geometry")
+            .selected_text(
+                filter.geometry.map_or_else(|| Message::TreeFilterAll.text(lang), |kind| geometry_word(kind, lang)),
+            )
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut filter.geometry, None, Message::TreeFilterAll.text(lang));
+                for kind in GeometryKind::ALL {
+                    ui.selectable_value(&mut filter.geometry, Some(kind), geometry_word(kind, lang));
+                }
+            });
+        ui.checkbox(&mut filter.missing_material, Message::TreeFilterNoMaterial.text(lang));
+        ui.checkbox(&mut filter.hidden, Message::TreeFilterHidden.text(lang));
+    });
+    if !filter.is_empty() {
+        let root = project.root().id();
+        let total = project.node_entries().into_iter().filter(|entry| entry.id != root).count();
+        let shown = project
+            .node_entries()
+            .into_iter()
+            .filter(|entry| entry.id != root && filter.matches(project, flags, entry.id))
+            .count();
+        let shown_text = shown.to_string();
+        let total_text = total.to_string();
+        ui.label(
+            RichText::new(Message::TreeFilterCount.with(lang, [shown_text.as_str(), total_text.as_str()]))
+                .small()
+                .color(theme::text_dim(ui)),
+        );
+    }
+    find
+}
+
+/// The structural kind's name in the tree filter.
+fn kind_word(kind: StructuralKind, lang: Lang) -> &'static str {
+    match kind {
+        StructuralKind::Panel => Message::TreeFilterPanel,
+        StructuralKind::Container => Message::TreeFilterContainer,
+        StructuralKind::Object => Message::TreeFilterObject,
+        StructuralKind::Camera => Message::TreeFilterCamera,
+        StructuralKind::Light => Message::TreeFilterLight,
+        StructuralKind::Instance => Message::TreeFilterInstance,
+        StructuralKind::Drilling => Message::TreeFilterDrilling,
+    }
+    .text(lang)
+}
+
+/// The geometry kind's name in the tree filter.
+fn geometry_word(kind: GeometryKind, lang: Lang) -> &'static str {
+    match kind {
+        GeometryKind::Path => Message::TreeFilterPath,
+        GeometryKind::Asset => Message::TreeFilterAsset,
+        GeometryKind::Feature => Message::TreeFilterFeature,
+        GeometryKind::Primitive => Message::TreeFilterPrimitive,
+        GeometryKind::Profile => Message::TreeFilterProfile,
+    }
+    .text(lang)
 }
 
 /// One group: a heading that names it and counts what it holds, and its members under it.
@@ -244,7 +592,7 @@ fn show_group(
     flags: &mut ViewFlags,
     actions: &mut Vec<NodeAction>,
 ) {
-    let state_id = ui.make_persistent_id(("scene_group", group.slot()));
+    let state_id = group_fold_id(group);
     let state = CollapsingState::load_with_default_open(ui.ctx(), state_id, true);
     let label = group.label().text(crate::language(ui.ctx()));
     let label = RichText::new(format!("{label}  ({})", members.len())).strong();
@@ -275,6 +623,24 @@ struct Rows<'a> {
     base: Option<Id>,
     /// The axes frame the node menu's two rows tick, which is the window's own value (U152).
     orientation: Orientation,
+    /// The nodes a filter keeps, matches and their ancestors; `None` while the filter is empty.
+    keep: Option<HashSet<Id>>,
+    /// The node to scroll into view this frame, after its ancestors were opened (U187).
+    reveal: Option<Id>,
+    /// The node rows drawn this frame, in drawing order, for keyboard arrows (U205).
+    seen: &'a RefCell<Vec<Id>>,
+}
+
+impl Rows<'_> {
+    /// Whether the tree draws `id` in this frame.
+    fn visible(&self, id: Id) -> bool {
+        self.keep.as_ref().is_none_or(|keep| keep.contains(&id))
+    }
+
+    /// Whether a filter stands, so every container opens to expose its matches.
+    fn filtering(&self) -> bool {
+        self.keep.is_some()
+    }
 }
 
 /// What one row is in the frame's selection, and whether it is a boolean's base.
@@ -337,17 +703,24 @@ fn show_container(
 ) {
     let id = container.id();
     let is_product = container.is_product();
-    let state_id = ui.make_persistent_id(("scene_container", id.get()));
-    let state = CollapsingState::load_with_default_open(ui.ctx(), state_id, depth < 2);
+    let state_id = container_fold_id(id);
+    let state = CollapsingState::load_with_default_open(ui.ctx(), state_id, depth < 2 || rows.filtering());
     let label = container_label(ui, rows.project, container, rows.active);
     let role = role_of(rows, selection, id);
+    rows.seen.borrow_mut().push(id);
     let (_toggle, header, _) =
         state.show_header(ui, |ui| row(ui, RowKey::Node(id), label.0, role, flags, true)).body(|ui| {
             for child in container.children() {
+                if !rows.visible(child.id()) {
+                    continue;
+                }
                 show_node(ui, rows, child, selection, flags, actions, depth.saturating_add(1));
             }
         });
     let mut header = header.inner;
+    if rows.reveal == Some(id) {
+        header.scroll_to_me_animation(Some(Align::Center), egui::style::ScrollAnimation::none());
+    }
     if let Some(tooltip) = label.1 {
         header = header.on_hover_text(tooltip);
     }
@@ -373,6 +746,9 @@ fn show_node(
     actions: &mut Vec<NodeAction>,
     depth: u32,
 ) {
+    if !rows.visible(node.id()) {
+        return;
+    }
     match node {
         Node::Container(container) => show_container(ui, rows, container, selection, flags, actions, depth),
         Node::Panel(panel) => show_panel(ui, rows, panel, selection, flags, actions),
@@ -397,7 +773,11 @@ fn show_leaf(
     let id = node.id();
     let label = RichText::new(format!("{}  [{}]", node.name(), kind.text(crate::language(ui.ctx()))));
     let role = role_of(rows, selection, id);
+    rows.seen.borrow_mut().push(id);
     let response = row(ui, RowKey::Node(id), label, role, flags, true);
+    if rows.reveal == Some(id) {
+        response.scroll_to_me_animation(Some(Align::Center), egui::style::ScrollAnimation::none());
+    }
     if response.clicked() {
         select(ui, selection, id);
     }
@@ -423,10 +803,15 @@ fn show_object(
         model::Geometry::Constructive(_) => Message::TreeBadgeContour,
         model::Geometry::Path(_) => Message::TreeBadgePath,
         model::Geometry::Contours(_) => Message::TreeBadgeContours,
+        model::Geometry::Profile(_) => Message::TreeBadgeProfile,
     };
     let label = RichText::new(format!("{}  [{}]", object.name(), kind.text(lang)));
     let role = role_of(rows, selection, id);
+    rows.seen.borrow_mut().push(id);
     let response = row(ui, RowKey::Node(id), label, role, flags, true);
+    if rows.reveal == Some(id) {
+        response.scroll_to_me_animation(Some(Align::Center), egui::style::ScrollAnimation::none());
+    }
     if response.clicked() {
         select(ui, selection, id);
     }
@@ -470,7 +855,11 @@ fn show_panel(
 ) {
     let id = panel.id();
     let role = role_of(rows, selection, id);
+    rows.seen.borrow_mut().push(id);
     let response = row(ui, RowKey::Node(id), RichText::new(panel.name()), role, flags, true);
+    if rows.reveal == Some(id) {
+        response.scroll_to_me_animation(Some(Align::Center), egui::style::ScrollAnimation::none());
+    }
     if response.clicked() {
         select(ui, selection, id);
     }
@@ -563,6 +952,10 @@ fn row(ui: &mut Ui, key: RowKey, label: RichText, role: Role, flags: &mut ViewFl
     // label that stops before two floating captions.
     if role.picked || hovered {
         ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS), visuals.weak_bg_fill);
+    }
+    if role.picked {
+        let bar = egui::Rect::from_min_size(rect.min, egui::vec2(2.0, rect.height()));
+        ui.painter().rect_filled(bar, 1, theme::accent(ui));
     }
     // The base of an armed boolean keeps its ink at rest, under the pointer and while it is also
     // picked: it is a role of the operation, not a state of the pointer (X99).
@@ -721,15 +1114,32 @@ mod tests {
         flags: &mut ViewFlags,
         base: Option<Id>,
     ) -> (Vec<(String, Color32)>, usize) {
+        draw_with_filter(session, selection, flags, base, &mut Filter::default())
+    }
+
+    /// One run of the tree with a search/filter applied.
+    fn draw_with_filter(
+        session: &Session,
+        selection: &mut Selection,
+        flags: &mut ViewFlags,
+        base: Option<Id>,
+        filter: &mut Filter,
+    ) -> (Vec<(String, Color32)>, usize) {
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);
         let output = ctx.run_ui(Default::default(), |ui| {
-            show(ui, session, selection, flags, base, Orientation::Global);
+            show(ui, session, selection, flags, filter, TreeView { base, ..TreeView::default() });
         });
         let texts = drawn_text(&output.shapes);
         let images = drawn_images(&output.shapes);
         output.drop_without_applying_deltas();
         (texts, images)
+    }
+
+    /// The labels the tree drew for one search/filter.
+    fn filtered_labels(session: &Session, flags: &mut ViewFlags, filter: &mut Filter) -> Vec<String> {
+        let (texts, _) = draw_with_filter(session, &mut Selection::default(), flags, None, filter);
+        texts.into_iter().map(|(text, _)| text).collect()
     }
 
     /// The ink a run painted `row` in, for a row the tree drew.
@@ -931,7 +1341,7 @@ mod tests {
         let mut content = 0.0;
         let output = ctx.run_ui(Default::default(), |ui| {
             ui.set_max_width(PANEL);
-            show(ui, &session, &mut selection, &mut flags, None, Orientation::Global);
+            show(ui, &session, &mut selection, &mut flags, &mut Filter::default(), TreeView::default());
             content = ui.min_rect().width();
         });
         let texts = drawn_text(&output.shapes);
@@ -1074,5 +1484,329 @@ mod tests {
             &[camera, light],
             "a camera and a light are scene nodes, so the next frame keeps them selected"
         );
+    }
+    /// The sample project plus a mesh object and a closed path object, so the geometry and
+    /// material filters have every kind to choose from (U182).
+    fn filter_session() -> (Session, Id, Id) {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let cube = model::Mesh::cuboid(
+            [units::Length::ZERO; 3],
+            [
+                units::Length::from_millimetres(100).expect("a length"),
+                units::Length::from_millimetres(80).expect("a length"),
+                units::Length::from_millimetres(60).expect("a length"),
+            ],
+        )
+        .expect("a mesh");
+        let mesh =
+            project.add_object(root, "Body", Placement::IDENTITY, model::Geometry::mesh(cube)).expect("a mesh object");
+        project
+            .set_node_material(mesh, Some(model::Appearance::base_only(model::MaterialRef::new(7).expect("a record"))))
+            .expect("the mesh wears a render material");
+        let closed = model::Path::rectangle(
+            [units::Length::ZERO, units::Length::ZERO],
+            [
+                units::Length::from_millimetres(100).expect("a length"),
+                units::Length::from_millimetres(50).expect("a length"),
+            ],
+        )
+        .expect("a closed path");
+        let path =
+            project.add_object(root, "Outline", Placement::IDENTITY, model::Geometry::Path(closed)).expect("a path");
+        let session = Session::with_directory(project, sample_catalog());
+        (session, mesh, path)
+    }
+
+    #[test]
+    fn the_search_field_finds_a_node_by_a_name_substring_and_shows_the_match_count() {
+        // U182: a search keeps the matching node and its ancestors, hides the other branches and
+        // says how many nodes matched out of the whole tree.
+        let (session, _, _) = filter_session();
+        let mut flags = ViewFlags::default();
+        let mut filter = Filter { search: "front".to_owned(), ..Filter::default() };
+        let texts = filtered_labels(&session, &mut flags, &mut filter);
+        assert!(texts.iter().any(|text| text.contains("Front")), "the matching panel is drawn: {texts:?}");
+        assert!(texts.iter().any(|text| text.contains("Drawer")), "its container stands above it: {texts:?}");
+        assert!(!texts.iter().any(|text| text.contains("Shelf")), "a non-matching sibling is hidden");
+        assert!(!texts.iter().any(|text| text.contains("Body")), "and another branch too");
+        assert!(texts.iter().any(|text| text == "1 of 5 nodes"), "one match out of five: {texts:?}");
+        let matched_rows = texts.iter().filter(|text| text.contains("Front")).count();
+        assert_eq!(matched_rows, 1, "the shown count equals the matched rows drawn");
+    }
+
+    #[test]
+    fn reveal_opens_the_ancestors_and_scrolls_the_selected_row_into_the_viewport() {
+        // U187: a selected node inside a closed container near the bottom of a long list is
+        // unreachable until the reveal opens every ancestor and scrolls the row into view.
+        let inner = container(3, vec![Node::Panel(panel(4))]);
+        let outer = container(2, vec![Node::Container(inner)]);
+        let mut children: Vec<Node> = (100..130).map(|id| Node::Panel(panel(id))).collect();
+        children.push(Node::Container(outer));
+        let root = container(1, children);
+        let project = Project::new(root).expect("a deep project");
+        let target = Id::new(4).expect("target id");
+        let session = Session::with_directory(project, sample_catalog());
+        let revision = session.project().revision();
+
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let mut flags = ViewFlags::default();
+        let mut selection = Selection::default();
+        selection.replace(target);
+        let mut filter = Filter::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 160.0));
+        let mut viewport = egui::Rect::NOTHING;
+        let mut found = None;
+        // The first frame opens the path and sets the scroll target; the next frames draw the list
+        // at the scrolled offset, which is where the row lands inside the viewport.
+        for frame in 0..4 {
+            let reveal = (frame == 0).then_some(target);
+            let output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                let scrolled = egui::ScrollArea::both().id_salt("reveal_test").max_height(120.0).show(ui, |ui| {
+                    show(
+                        ui,
+                        &session,
+                        &mut selection,
+                        &mut flags,
+                        &mut filter,
+                        TreeView { reveal, ..TreeView::default() },
+                    );
+                });
+                viewport = scrolled.inner_rect;
+            });
+            let mut rect = None;
+            fn walk(shape: &egui::Shape, rect: &mut Option<egui::Rect>) {
+                match shape {
+                    egui::Shape::Text(text) if text.galley.text() == "Panel 4" => {
+                        *rect = Some(egui::Rect::from_min_size(text.pos, text.galley.size()));
+                    }
+                    egui::Shape::Vec(shapes) => {
+                        for shape in shapes {
+                            walk(shape, rect);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for clipped in &output.shapes {
+                walk(&clipped.shape, &mut rect);
+            }
+            output.drop_without_applying_deltas();
+            if frame >= 1 {
+                found = rect;
+            }
+        }
+        let row = found.expect("the target row is drawn after its ancestors open");
+        assert!(
+            viewport.expand(1.0).contains_rect(row),
+            "the revealed row sits inside the tree viewport: {row:?} in {viewport:?}"
+        );
+        assert_eq!(session.project().revision(), revision, "revealing writes no revision");
+        assert!(filter.is_empty(), "a direct reveal leaves the filter empty");
+    }
+
+    #[test]
+    fn the_search_header_find_button_echoes_the_tree_action_and_is_off_when_nothing_is_selected() {
+        let session = Session::with_directory(sample_project(), sample_catalog());
+        let target = Id::new(2).expect("shelf id");
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        crate::set_language(&ctx, crate::Lang::En);
+        ctx.enable_accesskit();
+        let label = Message::FindInTree.text(crate::Lang::En);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 320.0));
+        let mut flags = ViewFlags::default();
+        let mut filter = Filter::default();
+        let mut selection = Selection::default();
+        let frame = |ctx: &egui::Context,
+                     selection: &mut Selection,
+                     flags: &mut ViewFlags,
+                     filter: &mut Filter,
+                     events: Vec<egui::Event>|
+         -> (Vec<NodeAction>, egui::FullOutput) {
+            let mut actions = Vec::new();
+            let output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                actions = show(ui, &session, selection, flags, filter, TreeView::default());
+            });
+            (actions, output)
+        };
+        let button_at = |output: &egui::FullOutput| -> egui::Pos2 {
+            output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .and_then(|update| {
+                    update.nodes.iter().find_map(|(_, node)| {
+                        if node.label() == Some(label) {
+                            let bounds = node.bounds()?;
+                            Some(egui::pos2(
+                                ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                                ((bounds.y0 + bounds.y1) / 2.0) as f32,
+                            ))
+                        } else {
+                            None
+                        }
+                    })
+                })
+                .unwrap_or(egui::Pos2::ZERO)
+        };
+        let click = |ctx: &egui::Context,
+                     selection: &mut Selection,
+                     flags: &mut ViewFlags,
+                     filter: &mut Filter|
+         -> Vec<NodeAction> {
+            let (_, output) = frame(ctx, selection, flags, filter, Vec::new());
+            let at = button_at(&output);
+            output.drop_without_applying_deltas();
+            let press = |pressed: bool| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let (_, output) = frame(ctx, selection, flags, filter, vec![egui::Event::PointerMoved(at)]);
+            output.drop_without_applying_deltas();
+            let (_, output) = frame(ctx, selection, flags, filter, vec![press(true)]);
+            output.drop_without_applying_deltas();
+            let (actions, output) = frame(ctx, selection, flags, filter, vec![press(false)]);
+            output.drop_without_applying_deltas();
+            actions
+        };
+        assert!(click(&ctx, &mut selection, &mut flags, &mut filter).is_empty(), "disabled with no selection");
+        selection.replace(target);
+        assert_eq!(
+            click(&ctx, &mut selection, &mut flags, &mut filter),
+            vec![NodeAction::FindInTree],
+            "the header button echoes the tree action"
+        );
+    }
+
+    #[test]
+    fn the_tree_filters_by_missing_material_geometry_kind_node_kind_and_hidden_state() {
+        let (session, mesh, path) = filter_session();
+        let mut flags = ViewFlags::default();
+
+        // Missing render material keeps the panels without one and hides the object that wears one.
+        let mut missing = Filter { missing_material: true, ..Filter::default() };
+        let texts = filtered_labels(&session, &mut flags, &mut missing);
+        assert!(texts.iter().any(|text| text.contains("Shelf")) && texts.iter().any(|text| text.contains("Front")));
+        assert!(!texts.iter().any(|text| text.contains("Body")), "the materialled mesh is hidden: {texts:?}");
+        assert!(texts.iter().any(|text| text.contains("Outline")), "the path with no material is kept");
+        assert!(texts.iter().any(|text| text == "3 of 5 nodes"), "three nodes miss a material: {texts:?}");
+
+        // Geometry kind keeps the objects whose payload is that kind, with the path above them.
+        let mut assets = Filter { geometry: Some(model::GeometryKind::Asset), ..Filter::default() };
+        let texts = filtered_labels(&session, &mut flags, &mut assets);
+        assert!(texts.iter().any(|text| text.contains("Body")));
+        assert!(!texts.iter().any(|text| text.contains("Outline")), "a path is not an asset: {texts:?}");
+        assert!(texts.iter().any(|text| text == "1 of 5 nodes"));
+
+        // Structural kind keeps the panels (their container is kept only as the path to a match).
+        let mut panels = Filter { kind: Some(model::StructuralKind::Panel), ..Filter::default() };
+        let texts = filtered_labels(&session, &mut flags, &mut panels);
+        assert!(texts.iter().any(|text| text.contains("Shelf")) && texts.iter().any(|text| text.contains("Front")));
+        assert!(!texts.iter().any(|text| text.contains("Body")) && !texts.iter().any(|text| text.contains("Outline")));
+        assert!(texts.iter().any(|text| text == "2 of 5 nodes"));
+
+        // Hidden state keeps only the nodes a hidden flag (own or ancestor) covers.
+        flags.set_hidden(mesh, true);
+        let mut hidden = Filter { hidden: true, ..Filter::default() };
+        let texts = filtered_labels(&session, &mut flags, &mut hidden);
+        assert!(texts.iter().any(|text| text.contains("Body")), "the hidden mesh is listed: {texts:?}");
+        assert!(!texts.iter().any(|text| text.contains("Shelf")), "a visible node is hidden by the filter");
+        assert!(texts.iter().any(|text| text == "1 of 5 nodes"));
+
+        // Object with material is visible again once its hidden flag is cleared.
+        flags.set_hidden(mesh, false);
+        let mut hidden = Filter { hidden: true, ..Filter::default() };
+        let texts = filtered_labels(&session, &mut flags, &mut hidden);
+        assert!(!texts.iter().any(|text| text.contains("Body")), "nothing is hidden now: {texts:?}");
+        assert!(texts.iter().any(|text| text == "0 of 5 nodes"), "an active filter says nothing matched: {texts:?}");
+        let _ = path;
+    }
+    fn scene_key_frame(
+        context: &egui::Context,
+        session: &engine::Session,
+        selection: &mut Selection,
+        flags: &mut ViewFlags,
+        filter: &mut Filter,
+        screen: egui::Rect,
+        events: Vec<egui::Event>,
+    ) {
+        let output =
+            context.run_pass(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ctx| {
+                ctx.root_ui(|ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        show(ui, session, selection, flags, filter, TreeView::default());
+                    });
+                });
+            });
+        output.drop_without_applying_deltas();
+    }
+
+    fn scene_arrow(key: egui::Key) -> Vec<egui::Event> {
+        vec![
+            egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    }
+
+    #[test]
+    fn arrow_keys_move_the_selection_through_the_visible_scene_rows() {
+        let session = engine::Session::new(sample_project());
+        let revision = session.project().revision();
+        let context = egui::Context::default();
+        context.all_styles_mut(|style| style.animation_time = 0.0);
+        let mut selection = Selection::default();
+        let mut flags = ViewFlags::default();
+        let mut filter = Filter::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(380.0, 700.0));
+        scene_key_frame(&context, &session, &mut selection, &mut flags, &mut filter, screen, Vec::new());
+        scene_key_frame(
+            &context,
+            &session,
+            &mut selection,
+            &mut flags,
+            &mut filter,
+            screen,
+            scene_arrow(egui::Key::ArrowDown),
+        );
+        let first = selection.primary().expect("ArrowDown selects the first visible row");
+        scene_key_frame(
+            &context,
+            &session,
+            &mut selection,
+            &mut flags,
+            &mut filter,
+            screen,
+            scene_arrow(egui::Key::ArrowDown),
+        );
+        let second = selection.primary().expect("ArrowDown moves to the next row");
+        assert_ne!(first, second, "the second arrow moves the selection");
+        scene_key_frame(
+            &context,
+            &session,
+            &mut selection,
+            &mut flags,
+            &mut filter,
+            screen,
+            scene_arrow(egui::Key::ArrowUp),
+        );
+        assert_eq!(selection.primary(), Some(first), "ArrowUp returns");
+        assert_eq!(session.project().revision(), revision, "moving the selection writes no revision");
     }
 }

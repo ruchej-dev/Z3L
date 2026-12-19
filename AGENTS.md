@@ -1,6 +1,6 @@
 # AGENTS.md: guide for AI agents and contributors
 
-Z3L is a free, open-source, native 3D editor for **cabinet furniture**, written in **Rust only**. The user sets dimensions, panels, materials and hardware; the editor builds a parametric 3D model and, later, drawings and CNC programs. The quality bar for interaction is Blender: smooth, native, predictable. Read `BRIEF.md` for the owner's goals and constraints, and `PROJECT.md` for the product and the crate map.
+Z3L is a free, source-available, native 3D editor for **cabinet furniture**, written in **Rust only**. The user sets dimensions, panels, materials and hardware; the editor builds a parametric 3D model and, later, drawings and CNC programs. The quality bar for interaction is Blender: smooth, native, predictable. Read `BRIEF.md` for the owner's goals and constraints, and `PROJECT.md` for the product and the crate map.
 
 The application is a native binary: `wgpu` for graphics, `egui`/`eframe` for UI. **No Electron, Tauri, webview, JavaScript or TypeScript — never**, not as a dependency, build step or packaging target. The product name is always **Z3L** in user-facing text, and it is read from one constant per surface rather than written into a sentence twice (`docs/philosophy.md`, ADR 0135).
 
@@ -97,12 +97,32 @@ where a feature lives.
 
 Before changing anything under `crates/ui/` or the app chrome in `app/src`, read
 `.pi/skills/ui-design/SKILL.md`: it carries the procedure, the invariants and the review form. Its
-`references/checklist.md` is the rubric and `/ui-review` runs it over a diff. Two parts of that work
-have their own procedure: read `.pi/skills/place-capability/SKILL.md` when a command id or a place is
-added, renamed or removed — the inventory row, the places, the context, the key, the icon and the
-atoms it consumes — and `.pi/skills/design-operation/SKILL.md` when a gesture or a mode appears —
-the state machine, the preview, the typed number, the cancel, the one undo entry, the feedback
-budget and the cursor. Naming another program
+`references/checklist.md` is the rubric and `/ui-review` runs it over a diff. The interface audit in
+`.pi/skills/ui-design/references/audit.md` is mandatory before and after adding or changing any
+panel, card, form, dialog, menu (a context-menu row above all), button, field or shortcut: the
+pre-flight audit goes in the task note before the first edit, the post-flight audit before the task
+is called done. A context menu carries only the actions the object under the pointer owns and an
+engineer expects there; a new form, button or menu row that was not audited is not finished.
+**A new kind of object ships with its creation control.** A feature that introduces a new body, part
+or document entity is not finished until the interface has a control that creates one — a ribbon
+cell, a creation gesture or a card button that dispatches the create command in one undo entry — in
+the same change. A create command reachable only through the API, a raw parameter form, or an
+`Api`-only inventory row with a debt note is not delivered; the control gets its inventory row, its
+icon when it is a ribbon cell and its interface audit like any other surface. Two
+parts of that work have their own procedure: read `.pi/skills/place-capability/SKILL.md` when a
+command id or a place is added, renamed or removed — the inventory row, the places, the context,
+the key, the icon and the atoms it consumes — and `.pi/skills/design-operation/SKILL.md` when a
+gesture or a mode appears — the state machine, the preview, the typed number, the cancel, the one
+undo entry, the feedback budget and the cursor. Scene work has its own procedures: read
+`.pi/skills/render-photo-staging/SKILL.md` before staging or iterating a photographic render,
+`.pi/skills/headless-recipe-workflow/SKILL.md` before editing a scene through `z3l run` or any
+headless recipe, `.pi/skills/panel-geometry-feature/SKILL.md` before adding or changing a
+kernel-backed panel feature, `.pi/skills/visual-render-check/SKILL.md` before judging a render, a
+viewport picture or a suspected image defect, and `.pi/skills/scene-clean-materialize/SKILL.md`
+before cleaning an imported or messy scene. Read `.pi/skills/material-authoring/SKILL.md` when authoring or tuning a render material: the
+family ranges, the decor scale and fibre axis, the coat and normal choices, and the preview/render
+check; read `.pi/skills/material-library/SKILL.md` for the asset, texture, emboss, external-library
+and package operations through the `z3l materials` command line and the MCP `materials` tool. Naming another program
 — Blender included — states a quality bar, never a specification: decompose the borrowed behaviour
 into the button, the modifier, the feedback, the cancel and the awkward case, decide them in our
 words, and record an ADR when the decision is not reversible. A UI change is verified silently by
@@ -193,6 +213,7 @@ xtask                  the host's rules and the ci gate; no plan logic
 - `render` must not depend on `egui`: the renderer is a library, the shell wires it into `egui_wgpu`. Symmetrically, `ui` must not depend on `wgpu`, and `testkit` is reachable only through `[dev-dependencies]`. `cargo xtask layers` enforces all three.
 - `ui` never mutates the document directly: it dispatches commands and renders session state.
 - `scene` is data about a frame (what to draw), `render` is the driver that draws it. The document stores placements; cameras and viewports belong to the session or the shell.
+- **The renderer core and the material library stay independent of the application** (ADR 0351): `final`, `render`, `scene` and `materials` are meant to be lifted into a standalone renderer application or another program. No new dependency from them on `model`, `project`, `catalog`, `engine`, `ui`, `mcp` or `app`; renderer-facing types (camera, lights, environment, sky, IES, textures, surfaces, geometry) live in `scene` or `materials`, and document-to-frame conversion stays in the shell or a dedicated bridge crate. The existing `scene -> model` id leak and the material-to-surface mapping in `app` are debt to remove, never a licence to add another.
 
 The assistant track (ADR 0028) adds `agent` at a new layer between `engine` and `ui`; `ui`, the shell and `testkit` move up one number in the same change. Do not create those crates or edit the layer map before the code lands.
 
@@ -375,6 +396,7 @@ Then check by hand:
 - [ ] Every question the task raised was asked before the first edit and answered in the note or
       `plan/questions.md`; nothing ambiguous was decided by the session (§8).
 - [ ] New behaviour has tests; a fixed bug has a regression test.
+- [ ] A new kind of object has its creation control in the interface, not only a command.
 - [ ] No new `unwrap`/`expect`/panic path (tests in the same file may use them).
 - [ ] No floating-point physical sizes outside the geometry/render boundary.
 - [ ] No document mutation outside a command.
@@ -494,6 +516,8 @@ line in the commit that closes the task after the merge.
 - `f32`/`f64` millimetres travelling through the domain; unit conversions scattered across crates.
 - Deriving meshes every frame, or storing render data in the document.
 - `unwrap()` on file data, user input, GPU results or locks; "it cannot be None here" assumptions.
+- A feature that creates a new kind of object with no creation control in the interface (an
+  API-only create is not delivered).
 - Adding Tauri, Electron, a web server, a JS runtime, a second GUI toolkit or a second GPU API.
 - Adding a dependency that compiles or vendors C/C++/Objective-C code just to save some Rust work.
 - Inventing document fields, file formats or CNC code "for later".

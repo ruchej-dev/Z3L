@@ -2,11 +2,12 @@
 //!
 //! The coordinates are the origin local to the parent container and are entered in millimetres.
 //! Rotation is shown as intrinsic XYZ Euler angles in degrees; the document keeps a unit
-//! quaternion, so the angles are only a view of it. Every field is a scrub: a drag writes the
-//! document while the hand moves and the whole gesture is one undo entry, typed text lands after a
-//! short debounce, and Escape during a drag puts the value back. Each field changes its own
-//! component and leaves the other five exactly as the document holds them, so a translation edit
-//! keeps the stored quaternion bit-for-bit and a rotation edit keeps the stored translation.
+//! quaternion, so the angles are only a view of it. Every field is a scrub: a drag shows the running
+//! number and commits it once on release, so the whole gesture is one command and one undo entry;
+//! typed text lands after a short debounce, and Escape during a drag puts the value back. Each field
+//! changes its own component and leaves the other five exactly as the document holds them, so a
+//! translation edit keeps the stored quaternion bit-for-bit and a rotation edit keeps the stored
+//! translation.
 //!
 //! A drag moves a coordinate by one millimetre per point of travel and prints whole millimetres: a
 //! place in the workshop is a whole number, and a fraction per point made a piece creep (U137,
@@ -266,7 +267,7 @@ fn draw_axis(ui: &mut Ui, axis: Axis, value: &mut f64, fresh: EditScope) -> crat
         .width(crate::scrub::FIELD_WIDTH)
         .unit(axis.unit())
         .parse(axis.parse())
-        .policy(CommitPolicy::Live)
+        .policy(CommitPolicy::OnRelease)
         .edit(fresh)
         .show(ui)
 }
@@ -474,6 +475,57 @@ mod tests {
     }
 
     #[test]
+    fn a_post_reads_zero_and_typing_ninety_in_y_writes_the_placement_directly() {
+        // U139: a post is born with an identity placement and its type stands its stance, so the
+        // card reads 0/0/0; typing 90 in Y writes the stored quaternion itself, and undo restores it.
+        let mut project = model::Project::new(model::Container::new(
+            Id::new(1).expect("a root id"),
+            "Root",
+            Placement::IDENTITY,
+            Vec::new(),
+        ))
+        .expect("an empty project");
+        let root = project.root().id();
+        let size = model::PanelNominalSize::new(
+            Length::from_millimetres(600).expect("a length"),
+            Length::from_millimetres(400).expect("a width"),
+        )
+        .expect("a size");
+        let post = project
+            .add_panel_of_kind(
+                root,
+                "Post",
+                size,
+                None,
+                Length::from_millimetres(18).expect("a thickness"),
+                Placement::IDENTITY,
+                model::PanelType::Post,
+            )
+            .expect("a post");
+        let mut session = Session::with_directory(project, sample_catalog());
+        let stored = session.project().panel(post).expect("the post").placement();
+        let draft = Draft::new(post, stored).expect("representable translation");
+        assert_eq!((draft.rx, draft.ry, draft.rz), (0.0, 0.0, 0.0), "a fresh post reads 0/0/0");
+        assert_eq!(stored.rotation(), Placement::IDENTITY.rotation(), "and stores no turn");
+
+        let scope = session.edit_scope();
+        apply_axis(&mut session, post, stored, Axis::Ry, 90.0, scope, Lang::En).expect("turn the post");
+        session.end_edit();
+        let after = session.project().panel(post).expect("the post").placement();
+        assert_eq!(after.translation(), stored.translation(), "the turn keeps the translation");
+        assert_eq!(after.rotation_euler().y, Degrees::from_millidegrees(90_000), "the stored placement reads 90 in Y");
+        let expected = geom::DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
+        assert!(
+            after.rotation().dot(expected).abs() > 1.0 - 1.0e-9,
+            "the field writes the stored quaternion directly: {:?}",
+            after.rotation()
+        );
+
+        session.undo().expect("one undo restores it");
+        assert_eq!(session.project().panel(post).expect("the post").placement(), stored);
+    }
+
+    #[test]
     fn an_unchanged_value_does_not_touch_history() {
         let mut session = Session::with_directory(sample_project(), sample_catalog());
         let panel = Id::new(2).expect("panel id");
@@ -568,13 +620,17 @@ mod tests {
     }
 
     #[test]
-    fn a_hostile_translation_has_no_draft() {
-        let huge: Placement = serde_json::from_value(serde_json::json!({
+    fn a_hostile_translation_is_refused_before_a_draft() {
+        // U193: the placement itself refuses a translation past the 1 km scene bound, naming both
+        // millimetres and micrometres, so no card can prefill a hostile number.
+        let refused: Result<Placement, _> = serde_json::from_value(serde_json::json!({
             "translation": [1e300, 0.0, 0.0],
             "rotation": [0.0, 0.0, 0.0, 1.0]
-        }))
-        .expect("finite placement");
+        }));
+        let error = refused.expect_err("a 1e300 mm translation is past the physical bound");
+        let text = error.to_string();
+        assert!(text.contains("millimetres") && text.contains("micrometres"), "{text}");
         let node = Id::new(2).expect("id");
-        assert!(Draft::new(node, huge).is_none());
+        assert!(Draft::new(node, Placement::IDENTITY).is_some(), "a valid placement still makes a draft");
     }
 }

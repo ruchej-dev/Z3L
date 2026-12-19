@@ -166,6 +166,168 @@ batched, depth-tested line pass (ADR 0290), so the cost of a picture follows the
 coordinates and not the frame's, and a bore inside a board is hidden by the board instead of being
 painted over it.
 
+### 1.4 A query over a million records
+
+Release, headless, 2026-12-13, a generated directory of one million boards in eight folders, every
+third filed and every tenth retired; probe
+`a_query_over_a_million_records_costs_the_rows_it_answers` (`crates/catalog/src/catalogue.rs`), run
+with `cargo test --release -p catalog --lib a_query_over_a_million_records -- --ignored --nocapture`.
+The probe takes the best of five runs, as §5 asks; the record generation and the load are measured
+beside the query so a slow machine is visible in its own column.
+
+| cost | |
+|---|---|
+| generating the million records | 1 s |
+| building the index in `Catalogue::new` | **3 s** (the validation of every record is most of it) |
+| a query with no filter, by kind | **6 ms** |
+| the same directory ordered by folder | **11 ms** |
+| a text fragment matching one record | **67 ms** |
+| the same directory ordered by the thickness column | **514 ms** |
+| a headless frame of the window over a hundred thousand matches | **0.52 ms** |
+
+The window used to build its list inside the frame: `catalogue.rs::tree` collected every record of
+every kind into a fresh `Vec`, lowercased every name for the filter and sorted the result, every
+frame, and the crate answered `items_of_kind` and nothing paged. The directory now builds two orders
+once per revision — `(kind, name, id)` and `(folder, name, id)` — and each entry carries the record's
+folded search text (its name, its slug and its foreign keys, lowercased once) shared by both orders
+through an `Arc`. A query walks one index, tests the folded text in place and allocates only the id
+list it answers, so a keystroke costs the shell's worker and a frame costs its rows (O26, ADR 0257).
+
+The index costs 32 bytes per record per order before the text, and the text is one allocation per
+record: at a million records the two orders are about 64 MB plus the folded names, on top of the
+records themselves. What is left is the scan: 67 ms for a text fragment is a walk of every folded
+name, which no index avoids while the counts per scope must be answered under the same filter. A
+prefix index or a trigram table is the next decision if a supplier's million rows prove too slow on a
+person's machine.
+
+A column of the table is a third kind of order (O27): `Sort::Column` filters through the by-kind
+index and sorts the answer, with the value of every match read once into one list — 514 ms for a
+million matches, about 5 ms for ten thousand. That is a worker cost per keystroke rather than a frame
+cost, and it is the price of holding no per-column order in memory; one order per column would cost
+about 8 MB each at a million records and 56 MB for the seven the header offers.
+
+A frame of the catalogue window is the viewport's cost and not the answer's: 0.52 ms over a hundred
+thousand matches and 0.48 ms over ninety-nine, measured by
+`a_frame_of_the_table_costs_the_viewport_and_not_the_answer` (`crates/ui/src/catalogue.rs`), which
+drives the whole window with `RawInput`; the table draws the rows inside its height and the query
+that filled the answer ran on the shell's worker (O27, ADR 0257).
+
+### 1.5 A poll over a million records
+
+Release, headless, 2026-12-15, a generated package of one million records, written directly as files
+with its `index.json`; probe `a_poll_over_a_million_records_reads_one_index_file`
+(`crates/catalog/src/source.rs`), run with
+`cargo test --release -p catalog --lib a_poll_over_a_million_records -- --ignored --nocapture` and
+`Z3L_RECORDS` sizing the package (default one million).
+
+| cost | |
+|---|---|
+| a poll reading the package index (5 polls averaged) | **28 µs** |
+| the same poll reading every record file stamp | **1.88 s** |
+| loading the whole package (read, parse and validate) | **15.8 s** |
+
+The watcher polls every 400 ms; before the package's own index existed each poll stat'ed one million
+record files. The writer now writes `packages/<package>/index.json` last — the package version as its
+stamp and one row per record (`id`, `kind`, `name`, `slug`, `folder`, `unit`, `archived`, and the
+record's file name, in file-name order) — and `revision()` reads that one file per package instead of
+its records. A package written by an older build has no index and is still stamped the old way, so it
+opens unchanged; a snapshot always reads the records themselves, and an index row naming a missing
+record file is a refusal naming both. A hand edit of a record file does not move the stamp of an
+indexed package: the writer owns the index and rewrites it on every write.
+
+### 1.6 One part of a kitchen dragged
+
+Release, headless, 2026-12-15, the owner's `72.k3` saved as `local/scenes/72.z3l` (7 886 nodes);
+probe `a_drag_of_one_part_in_the_imported_kitchen_holds_the_frame_budget`
+(`app/src/frame_tests.rs`), which loads the scene, clicks a part, drags its X arrow and times each
+`App::frame` with `RawInput`, best of five for the repeated frames. The file is the owner's, so the
+probe runs only when `Z3L_SCENE` names a scene or the gitignored `local/scenes/72.z3l` is checked
+out.
+
+| cost (release) | |
+|---|---|
+| a still frame | **1.4 ms** |
+| the click that selects one part, whole (pointer, press, release, frame) | **9.0 ms** |
+| the selection frame itself | **2.8 ms** |
+| the press on an arrow, whose distance fields probe the kitchen twice | **16.7 ms** |
+| a drag frame (pointer moved one step) | **2.7 ms** best, 3.1 ms worst of eight |
+| the drop, one `node.placement.set_many` and its rebuild | **13.2 ms** |
+
+The gesture is inside the 16.7 ms budget already after K19's id → parent index took the quadratic
+walk out of the selection, the gizmo and the tree: clicking a part is 9 ms against the 100 ms the
+task asks, and a drag frame is 2.7 ms (best of eight steps), where the extra millisecond over a still
+frame is the one copy of the `SceneFrame` the preview upload makes. `upload_scene` now copies the
+frame once and applies the picks and the drag preview in place (K22), instead of copying the whole
+scene twice per pointer move; the press is still the one shot that carries `measure_move`'s two
+scans of the kitchen's surfaces and the drop the one guarded document copy plus the resting guard,
+both paid once per gesture and not per pointer move.
+
+### 1.7 Opening a large scene
+
+Release, headless, 2026-12-16, the owner's `kitchen.z3l` (13 MB, 3 631 nodes), probe
+`opening_a_large_scene_paints_first_and_keeps_the_window_drawing` (`app/src/frame_tests.rs`), which
+drives the real `App::frame` with the disk reader and the opening worker; run with
+`Z3L_SCENE=/path/kitchen.z3l cargo test --release -p app --bin z3l opening_a_large_scene -- --ignored --nocapture`.
+Three runs:
+
+| cost (release) | |
+|---|---|
+| the first frame that paints the opening state | **1.3 ms** |
+| the whole open, until the tab lands | **701.8–707.3 ms** |
+
+Before X156 the read, decode and first evaluation all ran inside `Document::open` before eframe
+could paint a frame, so the window showed nothing for the whole wait. The open now runs on its own
+worker: bytes arrive from `project::SceneFile::read_reporting` in 256 KiB chunks with a determinate
+bar and a stage sentence (reading, decoding, preparing), cancellation is one flag checked at every
+chunk and stage boundary, and the prepared scene returns without a GPU handle so the window finishes
+and installs the tab on the frame it lands. The first painting frame is the second pass of the modal
+surface — 1.3 ms after Open — against 0.7 s of work the worker does while the window keeps drawing.
+
+### 1.8 Editing the imported kitchen
+
+Release, headless, 2026-12-16, the owner's `kitchen.z3l` (13 MB, 3 631 nodes, 927 drawables), probes
+`a_kitchen_parameter_scrub_evaluates_once_on_release_and_not_per_frame` and
+`a_drag_of_one_part_in_the_imported_kitchen_holds_the_frame_budget` (`app/src/frame_tests.rs`),
+`a_rebuild_reads_and_decodes_no_decor_it_already_holds` and
+`a_kitchen_edit_uploads_changed_drawables_and_not_the_scene` (`app/src/scene_build.rs`), all run
+with `Z3L_SCENE` naming the kitchen; the upload probe needs a GPU adapter.
+
+The report was a freeze on moving an object, shifting a panel or changing a parameter. Measured
+before the fix, one edit frame paid two full costs: `FrameMaterials::decor_of` asked the picture
+source and decoded the PNG for every drawable on every rebuild even when `Decors` already held it,
+and every document-bound scrub field committed with `CommitPolicy::Live`, so each pointer frame
+dispatched a command and `Document::refresh` re-evaluated and re-uploaded the scene. Release
+headless, one placement edit took 14.7–16.9 ms (evaluate 11.9–14.9 ms, drilling shapes 0.6–0.8 ms,
+upload 0.25–0.46 ms) and the drag's drop frame 16.6 ms; in the debug daily build the same edit cost
+20–23 ms.
+
+After the fix: the decor picture is read and decoded once per library revision (the counting test
+asserts one read across two evaluations), document-bound scrub fields — placement, panel length and
+width and thickness, camera and light numbers, pivot and typed properties — use
+`CommitPolicy::OnRelease`, and the evaluation cache still returns the same mesh `Arc` for every
+unchanged node.
+
+| kitchen cost (release, headless) | before | after |
+|---|---|---|
+| idle frame | 1.3 ms | 1.3 ms |
+| a scrub's press / pointer-move frames | 15–17 ms per frame (live commit) | **2.9 / 1.4–1.6 ms** |
+| the scrub's release frame and its one evaluation | — | **2.9 / 7.5 ms** |
+| a panel drag frame (best–worst of eight) | 1.7–2.3 ms | **1.8–2.2 ms** |
+| the drag's drop frame | 16.6 ms | **8.0 ms** |
+| full scene refreshes per pointer frame | 1 (scrub) / 0 (drag preview) | **0 / 0** |
+
+The scrub probe asserts the revision and the refresh counter do not move during the eight pointer
+steps, that release is one command and one revision, and that the first frame afterwards evaluates
+once. The drag probe asserts no revision and no refresh during the eight drag frames, one refresh on
+the release, one revision and one undo entry that restores the placement.
+
+Upload probe on the real adapter: 927 drawables cold-upload in 61.8 ms, an unchanged frame in
+0.50 ms, one panel placement edit in 1.05 ms (it rebuilds that panel's face and edge slots and keeps
+the other 926), and a preview moving the 64 drawables of the 635-node group `1250` in 4.77 ms.
+`an_edit_uploads_one_drawable_and_not_the_scene` in `scene_build` proves the same ratio on the
+sphere field; the renderer's `SlotCache` keys unchanged buffers by mesh, transform and colour
+(X57), and a group preview rebuilds only the drawables whose transforms changed.
+
 ## 2. Memory layout and alignment
 
 ### 2.1 The four mechanisms, and what each is good for
@@ -211,7 +373,7 @@ Measured with `size_of` on the shipped crates, 2026-11-24:
 | `final::bvh::Node` | 72 | 8 | **7** |
 | `render::MeshVertex` / `FaceVertex` | 40 / 48 | 4 | 0 |
 | `final::gpu::layout::GpuNode` | 48 | 4 | 0 |
-| `final::gpu::layout::GpuFace` | 144 | 4 | 0 |
+| `final::gpu::layout::GpuFace` | 320 | 4 | 0 |
 
 ### 2.3 Verdicts
 

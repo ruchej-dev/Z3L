@@ -372,7 +372,9 @@ impl<'a> Target<'a> {
     /// A panel, an object and a path carry their own id. A product's dashed envelope does too, so
     /// the frame follows an object drag instead of staying behind until the release. A drilling is
     /// not geometry but it is drawn — its axis is a line chain of the frame — so its id travels with
-    /// the drawables and the chain follows the drag like a solid does (U131).
+    /// the drawables and the chain follows the drag like a solid does (U131). A light is drawn as its
+    /// own glyph and, for a rectangle, as a face and an outline: its id travels too, so a window turns
+    /// and moves under the hand instead of waiting for the command that lands on release (U162).
     pub(crate) fn drawables(&self) -> Vec<Id> {
         let mut drawables = Vec::new();
         for target in self.targets {
@@ -381,6 +383,7 @@ impl<'a> Target<'a> {
             }
             drawables.extend(self.project.geometry_ids_under(target.node).unwrap_or_default());
             drawables.extend(self.project.drilling_ids_under(target.node).unwrap_or_default());
+            drawables.extend(self.project.light_ids_under(target.node).unwrap_or_default());
         }
         drawables
     }
@@ -1871,6 +1874,31 @@ mod tests {
             "the line's chain moves with the drag: {:?}",
             gizmo_target.drawables()
         );
+    }
+
+    #[test]
+    fn a_light_travels_with_the_drawables_a_drag_moves() {
+        // A window is drawn as its face and its outline, both carrying the light's id, so a drag has to
+        // hand those ids to the frame: without them the pane stood still while the lighting uniform
+        // and the star turned under the hand (U162).
+        let mut project = sample_project();
+        let root = project.root().id();
+        let light = project
+            .add_light(
+                root,
+                "Window",
+                Placement::IDENTITY,
+                LightSpec::area([1.0; 3], 1000.0, model::LightSize::DEFAULT),
+            )
+            .expect("window");
+        let selection = [light];
+        let groomed = move_targets(&project, &selection);
+        assert!(
+            target(&project, &selection, &groomed).drawables().contains(&light),
+            "the window's face moves with the drag"
+        );
+        assert_eq!(project.light_ids_under(light), Some(vec![light]), "a light names itself");
+        assert_eq!(project.light_ids_under(root), Some(vec![light]), "and a container names the lights below it");
     }
 
     #[test]

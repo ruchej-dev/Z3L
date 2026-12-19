@@ -17,6 +17,7 @@ use scene::{AreaLight, Camera, Lighting, MAX_AREA_LIGHTS, MAX_POINT_LIGHTS, Proj
 
 use crate::bsdf;
 use crate::bvh::Bvh;
+use crate::job::LightIds;
 use crate::soup::MAX_TRIANGLES;
 use crate::{FinalError, Request};
 
@@ -32,6 +33,9 @@ const MAX_AREAS: usize = MAX_AREA_LIGHTS;
 /// How many `vec4`s the alias table of [`MAX_AREAS`] columns occupies.
 const AREA_ALIAS_WORDS: usize = MAX_AREAS.div_ceil(4);
 
+/// The most scene lights one mixed render keeps a channel for, as the array length the uniform reads.
+const MAX_MIX: usize = crate::MAX_LIGHT_MIX_LIGHTS as usize;
+
 /// One face as the shader reads it: three vertices and the surface's colour.
 ///
 /// The fourth channel of every vector is unused and zero. It is there because a `vec3` in a storage
@@ -46,6 +50,12 @@ pub(crate) struct GpuFace {
     pub(crate) b: [f32; 4],
     /// The third vertex and the padding.
     pub(crate) c: [f32; 4],
+    /// The shading normal at the first vertex, and the padding.
+    pub(crate) normal_a: [f32; 4],
+    /// The shading normal at the second vertex, and the padding.
+    pub(crate) normal_b: [f32; 4],
+    /// The shading normal at the third vertex, and the padding.
+    pub(crate) normal_c: [f32; 4],
     /// Linear RGB albedo, and the coat's weight in `w`.
     pub(crate) colour: [f32; 4],
     /// The finish: `x` roughness, `y` metallic, `z` the index of refraction, `w` transmission.
@@ -54,10 +64,30 @@ pub(crate) struct GpuFace {
     pub(crate) tint: [f32; 4],
     /// The decor's coordinate at the first two corners: `xy` the first, `zw` the second.
     pub(crate) uv_a: [f32; 4],
-    /// The third corner's coordinate in `xy`, the coat's index of refraction in `z`, and `w` unused.
+    /// The third corner's coordinate in `xy`, the coat's index of refraction in `z`, the dielectric
+    /// specular level in `w`.
     pub(crate) uv_b: [f32; 4],
     /// `x` is the picture's index plus one, or zero for a surface with no decor.
     pub(crate) decor: [u32; 4],
+    /// Linear RGB emission colour and its strength in `w`.
+    pub(crate) emission: [f32; 4],
+    /// `x` sheen weight, `y` sheen roughness, `z` bump strength, `w` unused.
+    pub(crate) sheen: [f32; 4],
+    /// Linear RGB sheen tint.
+    pub(crate) sheen_tint: [f32; 4],
+    /// Linear RGB coat tint.
+    pub(crate) coat_tint: [f32; 4],
+    /// The emission controls (Y18): `x` directionality `0..=1`, `y` and `z` the near fade's start
+    /// and end in millimetres, `w` one when the face emits from both sides.
+    pub(crate) light: [f32; 4],
+    /// `x` the emission mask picture's index plus one (zero for none); `y` the emitter slot plus one
+    /// (zero for a face that does not emit); `z` and `w` unused.
+    pub(crate) emitter: [u32; 4],
+    /// The generated emboss map's coordinate at the first two corners: `xy` the first, `zw` the
+    /// second (Y19).
+    pub(crate) emboss_uv_a: [f32; 4],
+    /// The third corner's emboss coordinate in `xy`; `z` and `w` unused.
+    pub(crate) emboss_uv_b: [f32; 4],
 }
 
 /// One picture as the shader reads it: where its texels start, and how many there are.
@@ -68,12 +98,20 @@ pub(crate) struct GpuDecor {
     pub(crate) info: [u32; 4],
 }
 
-/// The pictures the frame names: their texels, packed one per word, and the table that finds them.
+/// The pictures the frame names, packed into one buffer (Y26).
+///
+/// One buffer and one binding, because the device's eight storage bindings per stage are all spent
+/// and the photon grid needs one: the texels come first, one word each, and the picture entries
+/// follow as four words apiece (`first texel, width, height, unused`), so `base` is where the table
+/// starts.
 pub(crate) struct DecorTable {
-    /// Every picture's texels, eight-bit sRGB RGBA packed little-endian into one `u32`.
-    pub(crate) texels: Vec<u32>,
-    /// One entry per picture, in the order the faces name them.
-    pub(crate) entries: Vec<GpuDecor>,
+    /// Every picture's texels, eight-bit sRGB RGBA packed little-endian into one `u32`, then the
+    /// entries as four words each.
+    pub(crate) data: Vec<u32>,
+    /// How many leading words are texels: the first entry starts here.
+    pub(crate) base: u32,
+    /// How many picture entries follow the texels.
+    pub(crate) count: u32,
 }
 
 /// The frame's decors as the shader reads them: one run of texels per picture, and its entry.
@@ -83,13 +121,13 @@ pub(crate) struct DecorTable {
 /// from it, so the coordinate repeats and repeats need a wrap, which a `fract` does without a
 /// sampler, a bind group or an sRGB view format to keep in step with the viewport's.
 pub(crate) fn decors(decors: &[scene::Decor]) -> DecorTable {
-    let mut texels = Vec::new();
-    let mut entries = Vec::with_capacity(decors.len());
+    let mut data = Vec::new();
+    let mut entries: Vec<GpuDecor> = Vec::with_capacity(decors.len());
     for decor in decors {
         let image = decor.image();
-        let first = texels.len() as u32;
+        let first = data.len() as u32;
         for texel in image.texels() {
-            texels.push(
+            data.push(
                 u32::from(texel[0])
                     | (u32::from(texel[1]) << 8)
                     | (u32::from(texel[2]) << 16)
@@ -98,13 +136,18 @@ pub(crate) fn decors(decors: &[scene::Decor]) -> DecorTable {
         }
         entries.push(GpuDecor { info: [first, image.width(), image.height(), 0] });
     }
-    if texels.is_empty() {
+    if data.is_empty() {
         // An empty storage buffer cannot be created, and a frame of plain paint is the case a
         // render must not refuse: one black texel answers every coordinate it never asks for.
-        texels.push(0);
+        data.push(0);
         entries.push(GpuDecor { info: [0, 1, 1, 0] });
     }
-    DecorTable { texels, entries }
+    let base = data.len() as u32;
+    for entry in &entries {
+        data.extend_from_slice(&entry.info);
+    }
+    let count = entries.len() as u32;
+    DecorTable { data, base, count }
 }
 
 /// One pixel of a strip as the shader writes it: its samples' sums, and what its primary ray met.
@@ -126,6 +169,14 @@ pub(crate) struct GpuPixel {
     pub(crate) albedo: [f32; 4],
     /// `xyz` the shading normal that faced the ray, or the ray's own direction where it met nothing.
     pub(crate) normal: [f32; 4],
+    /// `xyz` the sum of the samples' direct light, `w` how many samples (Y21).
+    pub(crate) direct: [f32; 4],
+    /// `xyz` the sum of the squares of that direct light, `w` unused.
+    pub(crate) direct_squares: [f32; 4],
+    /// `xyz` the sum of the samples' diffuse indirect light, `w` how many samples (Y21).
+    pub(crate) indirect: [f32; 4],
+    /// `xyz` the sum of the squares of that indirect light, `w` unused.
+    pub(crate) indirect_squares: [f32; 4],
 }
 
 impl GpuPixel {
@@ -135,6 +186,36 @@ impl GpuPixel {
             albedo: [self.albedo[0], self.albedo[1], self.albedo[2]],
             normal: [self.normal[0], self.normal[1], self.normal[2]],
             distance: self.albedo[3],
+        }
+    }
+
+    /// The pixel's direct-light part as the filter reads it: mean, variance and count.
+    pub(crate) fn direct_sample(&self) -> crate::denoise::Sample {
+        let count = self.sum[3];
+        let divisor = if count > 0.0 { count } else { 1.0 };
+        crate::denoise::Sample {
+            mean: [self.direct[0] / divisor, self.direct[1] / divisor, self.direct[2] / divisor],
+            variance: crate::denoise::variance_of_mean(
+                [self.direct[0], self.direct[1], self.direct[2]],
+                [self.direct_squares[0], self.direct_squares[1], self.direct_squares[2]],
+                count,
+            ),
+            count: u32::try_from(count.max(0.0) as u64).unwrap_or(u32::MAX),
+        }
+    }
+
+    /// The pixel's diffuse indirect part as the filter reads it: mean, variance and count.
+    pub(crate) fn indirect_sample(&self) -> crate::denoise::Sample {
+        let count = self.sum[3];
+        let divisor = if count > 0.0 { count } else { 1.0 };
+        crate::denoise::Sample {
+            mean: [self.indirect[0] / divisor, self.indirect[1] / divisor, self.indirect[2] / divisor],
+            variance: crate::denoise::variance_of_mean(
+                [self.indirect[0], self.indirect[1], self.indirect[2]],
+                [self.indirect_squares[0], self.indirect_squares[1], self.indirect_squares[2]],
+                count,
+            ),
+            count: u32::try_from(count.max(0.0) as u64).unwrap_or(u32::MAX),
         }
     }
 
@@ -235,9 +316,196 @@ pub(crate) struct Uniform {
     /// `x` the lens radius in millimetres, `y` the distance the lens focuses at, `z` one when the view
     /// is a perspective one that can have a lens, `w` unused (Y5).
     pub(crate) lens: [f32; 4],
+    /// `xy` the cropped window's top-left corner in the full frame, `zw` its width and height.
+    pub(crate) window: [f32; 4],
+    /// `xy` the full frame's width and height in pixels; `z` the maximum bounces of one path and
+    /// `w` the radiance ceiling of one sample.
+    pub(crate) frame: [f32; 4],
+    /// `xyz` the centre of each rectangular light's portal, `w` unused (Y24); a light with no
+    /// portal leaves its slot zero and its mask bit clear.
+    pub(crate) portal_origin: [[f32; 4]; MAX_AREAS],
+    /// `xyz` the half-edge along the portal's `X` in world space, `w` unused.
+    pub(crate) portal_half_width: [[f32; 4]; MAX_AREAS],
+    /// `xyz` the half-edge along the portal's `Y` in world space, `w` unused.
+    pub(crate) portal_half_height: [[f32; 4]; MAX_AREAS],
+    /// `x` bit `i` is set when the compacted area light `i` has a portal; `y`, `z`, `w` unused.
+    pub(crate) portal_mask: [u32; 4],
+    /// `x` the word the decor entries start at, `y` how many entries there are, `z` and `w` unused.
+    pub(crate) decor_base: [u32; 4],
+    /// `xyz` the photon grid's minimum corner and `w` one cell's side, in millimetres (Y26).
+    pub(crate) photon_grid: [f32; 4],
+    /// `x`, `y`, `z` the grid's cells on each axis and `w` one when the map is active.
+    pub(crate) photon_cells: [u32; 4],
+    /// `xyz` the fixed-point scale of each flux channel and `w` the inverse cell area, `1/h²`.
+    pub(crate) photon_scale: [f32; 4],
+    /// `xyz` the share of a photon draw each emitter class takes and `w` the key light's plane area.
+    pub(crate) photon_weights: [f32; 4],
+    /// `xyz` the centre of the key light's emission plane, `w` unused.
+    pub(crate) photon_key_origin: [f32; 4],
+    /// `xyz` the half-edge of that plane along its first axis, `w` unused.
+    pub(crate) photon_key_u: [f32; 4],
+    /// `xyz` the half-edge of that plane along its second axis, `w` unused.
+    pub(crate) photon_key_v: [f32; 4],
+    /// `x` how many photons the pass emits, the rest unused.
+    pub(crate) photon_control: [u32; 4],
+    /// The HDRI environment map (Y32): `x` rotation in radians, `y` intensity, `z` one when the
+    /// map replaces the uniform environment, `w` unused.
+    pub(crate) environment_map: [f32; 4],
+    /// The HDRI map in the shared data buffer: `x` the first texel word (three words per texel,
+    /// linear RGB as `f32` bits), `y` the width, `z` the height, `w` the alias table's first word.
+    pub(crate) environment_map_info: [u32; 4],
+    /// The HDRI alias table: `x` the texel count, `y` the words per column (threshold bits, alias
+    /// column, share bits), `z` and `w` unused.
+    pub(crate) environment_alias: [u32; 4],
+    /// The physical sky's zenith radiance (luminance times colour times intensity) and `w` one when
+    /// a sky is active (Y32).
+    pub(crate) sky_zenith: [f32; 4],
+    /// `xyz` the unit direction towards the sky's sun, `w` unused.
+    pub(crate) sky_sun: [f32; 4],
+    /// `xyz` the sky sun's direct irradiance on a surface facing it, `w` unused.
+    pub(crate) sky_sun_irradiance: [f32; 4],
+    /// The shared-data word offset of each point light's IES profile, 0 for none; eight slots.
+    pub(crate) point_ies: [[u32; 4]; 2],
+    /// The shared-data word offset of each rectangular light's IES profile, 0 for none.
+    pub(crate) area_ies: [u32; 4],
+    /// `xyzw` the local-to-world unit quaternion of each point light, for reading its IES profile
+    /// in the lamp's own frame.
+    pub(crate) point_ies_frame: [[f32; 4]; MAX_POINT_LIGHTS],
+    /// Light mix (Y27): `x` the channel count (zero when off), `y` the key light's channel (zero
+    /// folds it into the world channel), `z` and `w` unused.
+    pub(crate) mix: [u32; 4],
+    /// The channel of each compacted point light, zero for a light folded into the world.
+    pub(crate) point_mix: [[u32; 4]; ALIAS_WORDS],
+    /// The channel of each compacted rectangular light, zero for a light folded into the world.
+    pub(crate) area_mix: [u32; 4],
 }
 
-/// What one checkpoint's average pass is told: the band it reads and the picture it fills.
+/// The light-mix channel of every scene light the frame carries (Y27).
+///
+/// Channel zero is the world — the built-in key, the studio, the HDRI map, the sky, emitting
+/// faces and any scene light the caller did not name. Channels `1..channels` are the named scene
+/// lights in frame order: the authored key when it exists, then live non-proxy point lights, then
+/// live rectangles, using the same skip rules the uniform and the alias tables use. `channels` is
+/// zero when the mix is off, so the shader's `mix.x` gates every per-light store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MixLayout {
+    /// Zero when no light mix is kept; otherwise `1 + ids_count`.
+    pub(crate) channels: u32,
+    /// The key light's channel, or zero when the key is the built-in default or unnamed.
+    pub(crate) key: u32,
+    /// The channel of each compacted point light.
+    pub(crate) point: [[u32; 4]; ALIAS_WORDS],
+    /// The channel of each compacted rectangular light.
+    pub(crate) area: [u32; 4],
+    /// The caller's identity for channels `1..1 + ids_count`, in channel order.
+    pub(crate) ids: [u64; MAX_MIX],
+    /// How many of `ids` are live.
+    pub(crate) ids_count: u32,
+}
+
+impl Default for MixLayout {
+    fn default() -> Self {
+        Self { channels: 0, key: 0, point: [[0; 4]; ALIAS_WORDS], area: [0; 4], ids: [0; MAX_MIX], ids_count: 0 }
+    }
+}
+
+impl MixLayout {
+    /// The caller's light ids in channel order.
+    pub(crate) fn light_ids(&self) -> &[u64] {
+        self.ids.get(..self.ids_count as usize).unwrap_or(&[])
+    }
+}
+
+/// Builds the light-mix layout for one run, or refuses it by name past a cap.
+///
+/// Off is the default and answers the zero layout before reading anything. On, the same skips as
+/// [`scene_tables`] and `uniform_quality` decide which lights have a channel, so a proxy, a dead
+/// lamp or a light past the frame's own cap never becomes a mix row. A frame with more live named
+/// scene lights than [`crate::MAX_LIGHT_MIX_LIGHTS`] and a request whose per-light pictures would
+/// exceed [`crate::MAX_LIGHT_MIX_BYTES`] are named refusals.
+pub(crate) fn mix_layout(
+    lighting: &Lighting,
+    ids: &LightIds,
+    pixels: u64,
+    enabled: bool,
+) -> Result<MixLayout, FinalError> {
+    if !enabled {
+        return Ok(MixLayout::default());
+    }
+    let mut layout = MixLayout::default();
+    let mut count = 0usize;
+    let mut overflow = 0usize;
+    // Assigns the next channel to `id` when it is named and there is room; returns zero for an
+    // unnamed light and counts named lights past the cap so the refusal names the real count.
+    let mut next = 1u32;
+    let key_lit = lighting.key_color.iter().all(|channel| channel.is_finite())
+        && lighting.key_color.iter().any(|channel| *channel > 0.0);
+    if !lighting.key_is_default
+        && key_lit
+        && let Some(id) = ids.key
+    {
+        if let Some(slot) = layout.ids.get_mut(count) {
+            *slot = id;
+            layout.key = next;
+            next = next.saturating_add(1);
+            count += 1;
+        } else {
+            overflow += 1;
+        }
+    }
+    let mut point_slot = 0usize;
+    for (index, light) in lighting.points.iter().enumerate() {
+        if light.proxy || light.power <= 0.0 {
+            continue;
+        }
+        if point_slot >= MAX_POINT_LIGHTS {
+            break;
+        }
+        if let Some(id) = ids.points.get(index).copied().flatten() {
+            if let Some(slot) = layout.ids.get_mut(count) {
+                *slot = id;
+                if let Some(target) = layout.point.get_mut(point_slot / 4).and_then(|row| row.get_mut(point_slot % 4)) {
+                    *target = next;
+                }
+                next = next.saturating_add(1);
+                count += 1;
+            } else {
+                overflow += 1;
+            }
+        }
+        point_slot = point_slot.saturating_add(1);
+    }
+    let mut area_slot = 0usize;
+    for (index, light) in lighting.areas.iter().take(MAX_AREAS).enumerate() {
+        if light.area_mm2() <= 0.0 || light.power <= 0.0 {
+            continue;
+        }
+        if let Some(id) = ids.areas.get(index).copied().flatten() {
+            if let Some(slot) = layout.ids.get_mut(count) {
+                *slot = id;
+                if let Some(target) = layout.area.get_mut(area_slot) {
+                    *target = next;
+                }
+                next = next.saturating_add(1);
+                count += 1;
+            } else {
+                overflow += 1;
+            }
+        }
+        area_slot = area_slot.saturating_add(1);
+    }
+    if overflow > 0 {
+        return Err(FinalError::LightMixTooMany { lights: count + overflow, max: crate::MAX_LIGHT_MIX_LIGHTS });
+    }
+    layout.ids_count = count as u32;
+    layout.channels = 1u32.saturating_add(layout.ids_count);
+    let bytes = pixels.saturating_mul(u64::from(layout.channels) * 28 + 44);
+    if bytes > crate::MAX_LIGHT_MIX_BYTES {
+        return Err(FinalError::LightMixMemory { bytes, max: crate::MAX_LIGHT_MIX_BYTES });
+    }
+    Ok(layout)
+}
+
 ///
 /// The band's rows are whole blocks of the snapshot, so a snapshot pixel is never the sum of a part
 /// of two bands: `band.x` is the band's source width, `band.y` its row count, `band.z` the block one
@@ -253,12 +521,84 @@ pub(crate) struct ReduceUniform {
 }
 
 /// The frame's faces as the shader reads them, in the tree's order.
-pub(crate) fn faces(bvh: &Bvh) -> Result<Vec<GpuFace>, FinalError> {
+/// The shader's code for a roughness pattern, zero meaning no variation.
+fn roughness_pattern_code(pattern: scene::RoughnessPattern) -> u32 {
+    match pattern {
+        scene::RoughnessPattern::Fine => 1,
+        scene::RoughnessPattern::Brushed => 2,
+        scene::RoughnessPattern::Grain => 3,
+        scene::RoughnessPattern::Pores => 4,
+        scene::RoughnessPattern::Cloud => 5,
+    }
+}
+
+/// The emitting faces of one frame as the shader's light sampling reads them (Y18).
+pub(crate) struct Emitters {
+    /// The table: slot zero is the count, and each slot after it names one face and its alias
+    /// column — `[face_index, probability bits, the slot it aliases to, share bits]`.
+    pub(crate) table: Vec<[u32; 4]>,
+    /// Per face in the tree's order, the slot plus one, or zero for a face that does not emit.
+    pub(crate) slots: Vec<u32>,
+}
+
+/// The emitting faces of `bvh` and the alias table by emitted power that samples one of them.
+///
+/// A face emits when its surface names a positive emission strength and a colour with luminance: its
+/// weight is `luminance(colour) · strength · area`, the light it gives over its own face. Any
+/// non-aliased distribution would be unbiased; power is what spends the samples where the light is.
+pub(crate) fn emitters(bvh: &Bvh) -> Result<Emitters, FinalError> {
+    let faces = bvh.faces();
+    let mut slots = vec![0u32; faces.len()];
+    let mut weights: Vec<f32> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+    for (index, face) in faces.iter().enumerate() {
+        let surface = face.surface;
+        let colour = surface.emission;
+        let strength = surface.emission_strength;
+        if !colour.iter().all(|channel| channel.is_finite()) || !strength.is_finite() || strength <= 0.0 {
+            continue;
+        }
+        let luminance = 0.2126 * colour[0].clamp(0.0, 1.0)
+            + 0.7152 * colour[1].clamp(0.0, 1.0)
+            + 0.0722 * colour[2].clamp(0.0, 1.0);
+        let (a, b, c) = (face.triangle.v0, face.triangle.v1, face.triangle.v2);
+        let area = 0.5 * (b - a).cross(c - a).length();
+        let weight = f64::from(luminance) * f64::from(strength) * area;
+        if !weight.is_finite() || weight <= 0.0 {
+            continue;
+        }
+        let Ok(index) = u32::try_from(index) else {
+            return Err(FinalError::Device { reason: "the frame has more faces than a slot can name".to_owned() });
+        };
+        indices.push(index);
+        weights.push(weight.min(1.0e30) as f32);
+    }
+    let count = u32::try_from(indices.len()).unwrap_or(u32::MAX);
+    let mut table = Vec::with_capacity(indices.len().saturating_add(1));
+    table.push([count, 0, 0, 0]);
+    let alias = crate::light::AliasTable::build(&weights);
+    for (local, face_index) in indices.iter().enumerate() {
+        let slot = u32::try_from(local.saturating_add(1)).unwrap_or(u32::MAX);
+        if let Some(entry) = slots.get_mut(*face_index as usize) {
+            *entry = slot;
+        }
+        let (probability, instead) = match &alias {
+            Some(table) => table.column(local),
+            None => (0.0, local as u32),
+        };
+        let share = alias.as_ref().map_or(0.0, |table| table.share(local) as f32);
+        table.push([*face_index, probability.clamp(0.0, 1.0).to_bits(), instead.saturating_add(1), share.to_bits()]);
+    }
+    Ok(Emitters { table, slots })
+}
+
+/// The frame's faces as the shader reads them, in the tree's order.
+pub(crate) fn faces(bvh: &Bvh, emitter_slots: &[u32]) -> Result<Vec<GpuFace>, FinalError> {
     if bvh.face_count() > MAX_TRIANGLES {
         return Err(FinalError::TooManyTriangles { count: bvh.face_count(), max: MAX_TRIANGLES });
     }
     let mut faces = Vec::with_capacity(bvh.face_count());
-    for face in bvh.faces() {
+    for (index, face) in bvh.faces().iter().enumerate() {
         let mut slots = [[0.0f32; 4]; VERTEX_SLOTS];
         for (slot, vertex) in slots.iter_mut().zip(face.triangle.vertices()) {
             *slot = [vertex.x as f32, vertex.y as f32, vertex.z as f32, 0.0];
@@ -270,6 +610,12 @@ pub(crate) fn faces(bvh: &Bvh) -> Result<Vec<GpuFace>, FinalError> {
             a,
             b,
             c,
+            // The normals' spare `w` channels carry the U of the three corners of the normal
+            // map's own coordinate; its V values ride in `emitter.zw` and `emboss_uv_b.z`, so the
+            // face keeps its 320 bytes (U205).
+            normal_a: [face.normals[0][0], face.normals[0][1], face.normals[0][2], face.normal_uv[0][0]],
+            normal_b: [face.normals[1][0], face.normals[1][1], face.normals[1][2], face.normal_uv[1][0]],
+            normal_c: [face.normals[2][0], face.normals[2][1], face.normals[2][2], face.normal_uv[2][0]],
             // The coat rides in the three channels a face had spare — `colour.w`, `tint.w` and
             // `uv_b.z` — so a face keeps its 144 bytes and its place in one memory sector
             // (`docs/performance.md` §2, ADR 0243).
@@ -277,9 +623,43 @@ pub(crate) fn faces(bvh: &Bvh) -> Result<Vec<GpuFace>, FinalError> {
             finish: [surface.roughness, surface.metallic, surface.ior, surface.transmission],
             tint: [surface.absorption[0], surface.absorption[1], surface.absorption[2], surface.coat.alpha],
             uv_a: [uv[0][0], uv[0][1], uv[1][0], uv[1][1]],
-            uv_b: [uv[2][0], uv[2][1], surface.coat.ior, 0.0],
-            // One-based, so zero — the value a cleared slot holds — is "no picture".
-            decor: [face.decor.map_or(0, |index| index.saturating_add(1)), 0, 0, 0],
+            uv_b: [uv[2][0], uv[2][1], surface.coat.ior, surface.specular],
+            // One-based, so zero — the value a cleared slot holds — is "no picture". `y` names the
+            // normal map's picture, if the face has one.
+            decor: [
+                face.decor.map_or(0, |index| index.saturating_add(1)),
+                face.normal_map.map_or(0, |index| index.saturating_add(1)),
+                surface.roughness_noise.map_or(0, |noise| roughness_pattern_code(noise.pattern)),
+                face.emboss.map_or(0, |index| index.saturating_add(1)),
+            ],
+            emission: [surface.emission[0], surface.emission[1], surface.emission[2], surface.emission_strength],
+            sheen: [surface.sheen, surface.sheen_roughness, surface.bump, face.normal_strength],
+            sheen_tint: [
+                surface.sheen_tint[0],
+                surface.sheen_tint[1],
+                surface.sheen_tint[2],
+                surface.roughness_noise.map_or(0.0, |noise| noise.scale_mm.max(0.001)),
+            ],
+            coat_tint: [
+                surface.coat.tint[0],
+                surface.coat.tint[1],
+                surface.coat.tint[2],
+                surface.roughness_noise.map_or(0.0, |noise| noise.strength.clamp(0.0, 1.0)),
+            ],
+            light: [
+                if surface.emission_spread.is_finite() { surface.emission_spread.clamp(0.0, 1.0) } else { 0.0 },
+                surface.emission_near_fade[0].max(0.0),
+                surface.emission_near_fade[1].max(0.0),
+                if surface.emission_two_sided { 1.0 } else { 0.0 },
+            ],
+            emitter: [
+                face.emission_mask.map_or(0, |mask| mask.saturating_add(1)),
+                emitter_slots.get(index).copied().unwrap_or(0),
+                face.normal_uv[0][1].to_bits(),
+                face.normal_uv[1][1].to_bits(),
+            ],
+            emboss_uv_a: [face.emboss_uv[0][0], face.emboss_uv[0][1], face.emboss_uv[1][0], face.emboss_uv[1][1]],
+            emboss_uv_b: [face.emboss_uv[2][0], face.emboss_uv[2][1], face.normal_uv[2][1], 0.0],
         });
     }
     Ok(faces)
@@ -309,6 +689,367 @@ pub(crate) fn nodes(bvh: &Bvh) -> Result<Vec<GpuNode>, FinalError> {
 /// `sample` counts from zero, so the shader's noise changes with it and the same image is reproducible
 /// from the same numbers: two renders of one revision and one camera are the same pixels. `counts` is
 /// the frame's own face and node counts, and `strip` is the run of rows this dispatch covers.
+/// The uniform fields the shared scene-data buffer needs (Y32).
+///
+/// The buffer holds the decor pictures first, then the HDRI environment map and its alias table,
+/// then each IES photometric table. Every field here is an offset or a constant the shader reads
+/// from the uniform, so the CPU packer and the shader agree on where each table starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct TableFields {
+    pub(crate) environment_map: [f32; 4],
+    pub(crate) environment_map_info: [u32; 4],
+    pub(crate) environment_alias: [u32; 4],
+    pub(crate) point_ies: [[u32; 4]; 2],
+    pub(crate) area_ies: [u32; 4],
+    pub(crate) point_ies_frame: [[f32; 4]; MAX_POINT_LIGHTS],
+}
+
+/// Packs the render's environment map and IES tables after the decor data into one shared buffer
+/// (Y32).
+///
+/// The frame's eight storage bindings are spent, so the new tables ride in the buffer the decor
+/// pictures already use. The base `decor` words are kept as they are first, then the map's texels
+/// and its alias table, then each light's photometric table. A malformed table or a hostile map is
+/// a refusal naming the field, never an allocation or a silent zero.
+pub(crate) fn scene_tables(
+    decor_words: &[u32],
+    lighting: &Lighting,
+    map: Option<&scene::EnvironmentMap>,
+) -> Result<(Vec<u32>, TableFields), FinalError> {
+    let mut data = Vec::with_capacity(decor_words.len().saturating_add(1024));
+    data.extend_from_slice(decor_words);
+    let mut fields = TableFields::default();
+    if let Some(map) = map {
+        let image = map.image();
+        let width = image.width();
+        let height = image.height();
+        if width == 0 || height == 0 || u64::from(width) * u64::from(height) != image.texels().len() as u64 {
+            return Err(refuse("the HDRI environment map's texel count does not match its size"));
+        }
+        let texel_start = u32::try_from(data.len()).map_err(|_| refuse("the scene data is too large to index"))?;
+        let mut weights = Vec::with_capacity(image.texels().len());
+        for (index, texel) in image.texels().iter().enumerate() {
+            if texel.iter().any(|channel| !channel.is_finite() || *channel < 0.0) {
+                return Err(refuse("an HDRI environment texel is not a finite non-negative radiance"));
+            }
+            data.push(texel[0].to_bits());
+            data.push(texel[1].to_bits());
+            data.push(texel[2].to_bits());
+            let row = (index / width as usize) as f32 + 0.5;
+            let theta = row / height as f32 * std::f32::consts::PI;
+            let luminance = 0.2126 * texel[0] + 0.7152 * texel[1] + 0.0722 * texel[2];
+            weights.push((luminance * theta.sin()).max(0.0));
+        }
+        let alias_start = u32::try_from(data.len()).map_err(|_| refuse("the scene data is too large to index"))?;
+        let alias = crate::light::AliasTable::build(&weights);
+        let count = alias.as_ref().map_or(0, |table| table.len());
+        if let Some(table) = &alias {
+            for index in 0..count {
+                let (probability, instead) = table.column(index);
+                data.push(probability.clamp(0.0, 1.0).to_bits());
+                data.push(instead);
+                data.push((table.share(index) as f32).to_bits());
+            }
+        }
+        fields.environment_map = [map.rotation(), map.intensity(), 1.0, 0.0];
+        fields.environment_map_info = [texel_start, width, height, alias_start];
+        fields.environment_alias = [count as u32, 3, 0, 0];
+    }
+    // Point lights in the same compacted order the uniform packs them: proxy and dead lamps skip.
+    let mut point_slot = 0usize;
+    for (index, light) in lighting.points.iter().enumerate() {
+        if light.proxy || light.power <= 0.0 {
+            continue;
+        }
+        if point_slot >= MAX_POINT_LIGHTS {
+            break;
+        }
+        if let Some(profile) = lighting.point_ies.get(index).and_then(Option::as_ref) {
+            let start = pack_ies(&mut data, profile)?;
+            fields.point_ies[point_slot / 4][point_slot % 4] = start;
+        }
+        if let Some(rotation) = lighting.point_ies_frames.get(index).and_then(Option::as_ref) {
+            fields.point_ies_frame[point_slot] =
+                [rotation.x as f32, rotation.y as f32, rotation.z as f32, rotation.w as f32];
+        } else {
+            fields.point_ies_frame[point_slot] = [0.0, 0.0, 0.0, 1.0];
+        }
+        point_slot += 1;
+    }
+    let mut area_slot = 0usize;
+    for (index, light) in lighting.areas.iter().take(MAX_AREAS).enumerate() {
+        if light.area_mm2() <= 0.0 || light.power <= 0.0 {
+            continue;
+        }
+        if let Some(profile) = lighting.area_ies.get(index).and_then(Option::as_ref) {
+            let start = pack_ies(&mut data, profile)?;
+            fields.area_ies[area_slot] = start;
+        }
+        area_slot = area_slot.saturating_add(1);
+    }
+    Ok((data, fields))
+}
+
+/// Packs one IES profile into `data` and returns its first word.
+///
+/// Layout: four header words (vertical count, horizontal count, mean candela over the sphere and
+/// mean over the downward hemisphere, both as `f32` bits), then the vertical angles, the horizontal
+/// angles and the row-major candela values, each as `f32` bits.
+fn pack_ies(data: &mut Vec<u32>, profile: &scene::IesProfile) -> Result<u32, FinalError> {
+    profile.validate().map_err(|error| refuse(&format!("an IES photometric profile is refused: {error}")))?;
+    let nv = profile.vertical_angles.len();
+    let nh = profile.horizontal_angles.len();
+    let expected = nv.checked_mul(nh).ok_or_else(|| refuse("an IES profile's table overflows its size"))?;
+    if profile.candela.len() != expected {
+        return Err(refuse("an IES profile's candela table does not match its angle counts"));
+    }
+    let start = u32::try_from(data.len()).map_err(|_| refuse("the scene data is too large to index"))?;
+    data.push(nv as u32);
+    data.push(nh as u32);
+    data.push(profile.mean_candela_sphere().to_bits());
+    data.push(profile.mean_candela_hemisphere().to_bits());
+    for angle in &profile.vertical_angles {
+        data.push(angle.to_bits());
+    }
+    for angle in &profile.horizontal_angles {
+        data.push(angle.to_bits());
+    }
+    for value in &profile.candela {
+        data.push(value.to_bits());
+    }
+    Ok(start)
+}
+
+/// The path quality a sample is traced with: its bounce limit, its per-sample radiance clamp, the
+/// photon map's grid and emission tables, the packed table offsets and the environment fields.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Quality {
+    /// The most light bounces one path takes.
+    pub(crate) bounces: u32,
+    /// The sample's radiance ceiling in linear units.
+    pub(crate) sample_clamp: f32,
+    /// The photon map's grid and emission tables for this run (inactive when the switch is off).
+    pub(crate) photons: PhotonSetup,
+    /// `x` the word the decor entries start at, `y` how many entries there are.
+    pub(crate) decor_base: [u32; 4],
+    /// The shared scene-data table offsets and environment fields (Y32).
+    pub(crate) tables: TableFields,
+    /// The light-mix channels of this run; the zero layout when the mix is off (Y27).
+    pub(crate) mix: MixLayout,
+}
+
+impl Default for Quality {
+    fn default() -> Self {
+        Self {
+            bounces: crate::DEFAULT_BOUNCES,
+            sample_clamp: crate::MAX_SAMPLE_CLAMP,
+            photons: PhotonSetup::default(),
+            decor_base: [1, 1, 0, 0],
+            tables: TableFields::default(),
+            mix: MixLayout::default(),
+        }
+    }
+}
+
+/// The photon map's grid and emission bookkeeping for one run (Y26).
+///
+/// The grid is a dense table of 16 bytes per cell over the frame's bounds, with at most 32 cells on
+/// each axis: 512 KB at the cap. The scale turns a photon's flux into a fixed-point integer so the
+/// atomic sums are exact and order-independent, and the class shares name the probability of each
+/// source family so the shader can divide each photon by the draw it cost.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PhotonSetup {
+    /// `xyz` the grid's minimum corner and `w` the cell side `h`, in millimetres.
+    pub(crate) grid: [f32; 4],
+    /// `x`, `y`, `z` the cells on each axis and `w` one when the map is active.
+    pub(crate) cells: [u32; 4],
+    /// `xyz` the fixed-point scale of each flux channel and `w` the inverse cell area.
+    pub(crate) scale: [f32; 4],
+    /// `xyz` each emitter class's share of a draw and `w` the key light's plane area.
+    pub(crate) weights: [f32; 4],
+    /// `xyz` the centre of the key light's emission plane.
+    pub(crate) key_origin: [f32; 4],
+    /// `xyz` the half-edge of that plane along its first axis.
+    pub(crate) key_u: [f32; 4],
+    /// `xyz` the half-edge of that plane along its second axis.
+    pub(crate) key_v: [f32; 4],
+    /// How many photons the pass emits.
+    pub(crate) count: u32,
+    /// How many cells the grid buffer holds.
+    pub(crate) total_cells: u32,
+}
+
+impl Default for PhotonSetup {
+    fn default() -> Self {
+        Self {
+            grid: [0.0; 4],
+            cells: [0; 4],
+            scale: [0.0; 4],
+            weights: [0.0; 4],
+            key_origin: [0.0; 4],
+            key_u: [0.0; 4],
+            key_v: [0.0; 4],
+            count: 0,
+            total_cells: 0,
+        }
+    }
+}
+
+/// Builds the photon map's grid and emission tables over `bounds` for one run (Y26).
+///
+/// Returns the inactive setup when the frame has no geometry or no emitter gives light, so a scene
+/// without a point light, a rectangle or the key keeps the tracer's own path even with the switch
+/// on. Everything the shader quantises is scaled from the emitters' own total flux, so no number is
+/// chosen by hand.
+pub(crate) fn photon_setup(
+    bounds: Option<(DVec3, DVec3)>,
+    lighting: &Lighting,
+    count: u32,
+    resolution: u32,
+) -> Result<PhotonSetup, FinalError> {
+    let count = count.clamp(crate::MIN_PHOTON_COUNT, crate::MAX_PHOTON_COUNT);
+    let resolution = resolution.clamp(crate::MIN_PHOTON_RESOLUTION, crate::MAX_PHOTON_RESOLUTION);
+    let Some((min, max)) = bounds else { return Ok(PhotonSetup::default()) };
+    if !min.is_finite() || !max.is_finite() {
+        return Err(refuse("the frame's bounds are not finite"));
+    }
+    let extent = max - min;
+    let longest = extent.x.max(extent.y).max(extent.z);
+    if !longest.is_finite() || longest <= 0.0 {
+        return Ok(PhotonSetup::default());
+    }
+    let h = (longest / f64::from(resolution)).max(1.0e-3);
+    let dim_of = |length: f64| -> u32 {
+        let cells = (length / h).ceil();
+        if !cells.is_finite() || cells < 1.0 { 1 } else { (cells as u32).min(resolution) }
+    };
+    let (dx, dy, dz) = (dim_of(extent.x), dim_of(extent.y), dim_of(extent.z));
+    let total_cells = dx.saturating_mul(dy).saturating_mul(dz);
+
+    let luminance = |colour: [f64; 3]| 0.2126 * colour[0] + 0.7152 * colour[1] + 0.0722 * colour[2];
+    let mut total = [0.0f64; 3];
+    let mut point_weight = 0.0f64;
+    let mut area_weight = 0.0f64;
+    let mut key_weight = 0.0f64;
+    // Point lights, in the same compacted order the uniform packs them: proxy and dead lamps are
+    // not sources and a hostile number stops the render exactly as the uniform does.
+    for light in &lighting.points {
+        if !light.position.is_finite()
+            || !light.power.is_finite()
+            || !light.color.iter().all(|channel| channel.is_finite())
+        {
+            return Err(refuse("a point light's numbers are not finite"));
+        }
+        if light.proxy || light.power <= 0.0 {
+            continue;
+        }
+        let power = f64::from(light.power) * f64::from(scene::LIGHT_EXPOSURE) * 1.0e6;
+        let flux =
+            [f64::from(light.color[0]) * power, f64::from(light.color[1]) * power, f64::from(light.color[2]) * power];
+        for (sum, value) in total.iter_mut().zip(flux) {
+            *sum += value;
+        }
+        point_weight += luminance(flux);
+    }
+    // Rectangular lights, in `area_lights`' own order and with its own skip rule.
+    for light in lighting.areas.iter().take(MAX_AREAS) {
+        let area = light.area_mm2();
+        if area <= 0.0 || light.power <= 0.0 {
+            continue;
+        }
+        let finite = light.origin.is_finite()
+            && light.half_width.is_finite()
+            && light.half_height.is_finite()
+            && light.color.iter().all(|channel| channel.is_finite())
+            && light.power.is_finite();
+        if !finite {
+            return Err(refuse("a rectangular light's numbers are not finite"));
+        }
+        let radiance = light.radiance();
+        let scale = f64::from(scene::LIGHT_EXPOSURE) * area * std::f64::consts::PI;
+        let flux = [f64::from(radiance[0]) * scale, f64::from(radiance[1]) * scale, f64::from(radiance[2]) * scale];
+        for (sum, value) in total.iter_mut().zip(flux) {
+            *sum += value;
+        }
+        area_weight += luminance(flux);
+    }
+    // The key light, when the uniform would upload one: its power is an irradiance, so the flux is
+    // that irradiance over a plane perpendicular to it that covers the whole frame bounds.
+    let key_finite = lighting.key_color.iter().all(|channel| channel.is_finite());
+    let key_lit =
+        key_finite && lighting.key_color.iter().any(|channel| *channel > 0.0) && lighting.key_direction.is_finite();
+    if !key_finite {
+        return Err(refuse("the key light's colour is not finite"));
+    }
+    if !lighting.key_direction.is_finite() || lighting.key_direction.length() <= 0.0 {
+        return Err(refuse("the key light's direction is not a unit vector"));
+    }
+    let mut key_origin = [0.0f32; 4];
+    let mut key_u = [0.0f32; 4];
+    let mut key_v = [0.0f32; 4];
+    let mut key_area = 0.0f64;
+    if key_lit {
+        let direction = lighting.key_direction.try_normalize().unwrap_or(DVec3::Z);
+        let helper = if direction.z.abs() < 0.9 { DVec3::Z } else { DVec3::X };
+        let u = direction.cross(helper).try_normalize().unwrap_or(DVec3::X);
+        let v = direction.cross(u).try_normalize().unwrap_or(DVec3::Y);
+        let centre = (min + max) * 0.5;
+        let (mut half_u, mut half_v, mut max_proj) = (0.0f64, 0.0f64, 0.0f64);
+        for corner_x in [min.x, max.x] {
+            for corner_y in [min.y, max.y] {
+                for corner_z in [min.z, max.z] {
+                    let offset = DVec3::new(corner_x, corner_y, corner_z) - centre;
+                    half_u = half_u.max(offset.dot(u).abs());
+                    half_v = half_v.max(offset.dot(v).abs());
+                    max_proj = max_proj.max(offset.dot(direction));
+                }
+            }
+        }
+        let half_u = half_u * 1.02 + 1.0;
+        let half_v = half_v * 1.02 + 1.0;
+        let origin = centre + direction * (max_proj + 1.0);
+        let edge_u = u * half_u;
+        let edge_v = v * half_v;
+        key_origin = [origin.x as f32, origin.y as f32, origin.z as f32, 0.0];
+        key_u = [edge_u.x as f32, edge_u.y as f32, edge_u.z as f32, 0.0];
+        key_v = [edge_v.x as f32, edge_v.y as f32, edge_v.z as f32, 0.0];
+        key_area = 4.0 * half_u * half_v;
+        let flux = [
+            f64::from(lighting.key_color[0]) * key_area,
+            f64::from(lighting.key_color[1]) * key_area,
+            f64::from(lighting.key_color[2]) * key_area,
+        ];
+        for (sum, value) in total.iter_mut().zip(flux) {
+            *sum += value;
+        }
+        key_weight += luminance(flux);
+    }
+    let weight_total = point_weight + area_weight + key_weight;
+    if !weight_total.is_finite() || weight_total <= 0.0 {
+        return Ok(PhotonSetup::default());
+    }
+    let scale_of = |channel: f64| -> f32 {
+        if channel > 0.0 && channel.is_finite() { (67_108_864.0 / channel) as f32 } else { 0.0 }
+    };
+    Ok(PhotonSetup {
+        grid: [min.x as f32, min.y as f32, min.z as f32, h as f32],
+        cells: [dx, dy, dz, 1],
+        scale: [scale_of(total[0]), scale_of(total[1]), scale_of(total[2]), (1.0 / (h * h)) as f32],
+        weights: [
+            (point_weight / weight_total) as f32,
+            (area_weight / weight_total) as f32,
+            (key_weight / weight_total) as f32,
+            key_area as f32,
+        ],
+        key_origin,
+        key_u,
+        key_v,
+        count,
+        total_cells,
+    })
+}
+
+#[cfg(test)]
 pub(crate) fn uniform(
     camera: Camera,
     lighting: &Lighting,
@@ -317,14 +1058,33 @@ pub(crate) fn uniform(
     strip: (u32, u32),
     sample: u32,
 ) -> Result<Uniform, FinalError> {
+    let (_, tables) = scene_tables(&[0], lighting, None)?;
+    let quality = Quality { tables, ..Quality::default() };
+    uniform_quality(camera, lighting, request, counts, strip, sample, quality)
+}
+
+/// The same uniform with the path's bounce limit and sample clamp carried in the frame's spare
+/// channels (`frame.z` and `frame.w`).
+pub(crate) fn uniform_quality(
+    camera: Camera,
+    lighting: &Lighting,
+    request: Request,
+    counts: (u32, u32),
+    strip: (u32, u32),
+    sample: u32,
+    quality: Quality,
+) -> Result<Uniform, FinalError> {
     let finite = |vector: DVec3| vector.is_finite();
     let (eye, right, up, forward) = (camera.eye(), camera.right(), camera.up(), camera.forward());
     if !finite(eye) || !finite(right) || !finite(up) || !finite(forward) {
         return Err(refuse("the camera's basis is not finite"));
     }
-    let Some(aspect) = crate::view::aspect(request.width(), request.height()) else {
-        return Err(FinalError::ImageSize { width: request.width(), height: request.height() });
+    let full_width = request.frame_width();
+    let full_height = request.frame_height();
+    let Some(aspect) = crate::view::aspect(full_width, full_height) else {
+        return Err(FinalError::ImageSize { width: full_width, height: full_height });
     };
+    let window = request.window();
     let (orthographic, half_height) = match camera.projection() {
         Projection::Perspective { fov_y } => {
             if !fov_y.is_finite() || fov_y <= 0.0 {
@@ -342,14 +1102,18 @@ pub(crate) fn uniform(
     let mut point_position = [[0.0f32; 4]; MAX_POINT_LIGHTS];
     let mut point_colour = [[0.0f32; 4]; MAX_POINT_LIGHTS];
     let mut point_count = 0usize;
-    for (index, (position, colour)) in point_position.iter_mut().zip(point_colour.iter_mut()).enumerate() {
-        let Some(light) = lighting.points.get(index) else { break };
+    for light in &lighting.points {
         if !light.position.is_finite() || !light.power.is_finite() || !light.color.iter().all(|c| c.is_finite()) {
             return Err(refuse("a point light's numbers are not finite"));
         }
-        if light.power <= 0.0 {
+        // An area light's centre is the viewport's proxy, never a final light; a dead lamp is no
+        // light at all. Both are skipped before packing, so the alias table reads a compact list
+        // of lit point lights and a proxy can neither double-count a window nor cast a hard shadow.
+        if light.proxy || light.power <= 0.0 {
             continue;
         }
+        let Some(position) = point_position.get_mut(point_count) else { break };
+        let Some(colour) = point_colour.get_mut(point_count) else { break };
         *position = [light.position.x as f32, light.position.y as f32, light.position.z as f32, 0.0];
         *colour = [light.color[0], light.color[1], light.color[2], light.power];
         point_count = point_count.saturating_add(1);
@@ -394,6 +1158,21 @@ pub(crate) fn uniform(
         }
     }
     let environment = lighting.environment.map(|channel| if channel.is_finite() { channel.max(0.0) } else { 0.0 });
+    let (sky_zenith, sky_sun, sky_sun_irradiance) = match &lighting.sky {
+        Some(sky) => {
+            sky.validate().map_err(|error| refuse(&format!("the physical sky is refused: {error}")))?;
+            let luminance = sky.zenith_luminance() * sky.intensity;
+            let color = sky.zenith_color();
+            let direction = sky.sun_direction();
+            let irradiance = sky.sun_irradiance();
+            (
+                [color[0] * luminance, color[1] * luminance, color[2] * luminance, 1.0],
+                [direction.x as f32, direction.y as f32, direction.z as f32, 0.0],
+                [irradiance[0], irradiance[1], irradiance[2], 0.0],
+            )
+        }
+        None => ([0.0; 4], [0.0; 4], [0.0; 4]),
+    };
     let (areas, area_table) = area_lights(&lighting.areas)?;
     Ok(Uniform {
         eye: [eye.x as f32, eye.y as f32, eye.z as f32, orthographic],
@@ -407,7 +1186,7 @@ pub(crate) fn uniform(
             crate::denoise::MIN_SAMPLES as f32,
             crate::denoise::TARGET_RELATIVE_ERROR,
             crate::denoise::LIGHT_FLOOR,
-            0.0,
+            crate::denoise::RETIRE_RELATIVE_ERROR,
         ],
         key: [
             if key_lit { lighting.key_color[0] } else { 0.0 },
@@ -442,6 +1221,42 @@ pub(crate) fn uniform(
             },
             0.0,
         ],
+        window: [window.x as f32, window.y as f32, window.width as f32, window.height as f32],
+        frame: [
+            full_width as f32,
+            full_height as f32,
+            quality.bounces.clamp(crate::MIN_BOUNCES, crate::MAX_BOUNCES) as f32,
+            if quality.sample_clamp.is_finite() && quality.sample_clamp > 0.0 {
+                quality.sample_clamp.min(crate::MAX_SAMPLE_CLAMP)
+            } else {
+                crate::MAX_SAMPLE_CLAMP
+            },
+        ],
+        portal_origin: areas.portal_origin,
+        portal_half_width: areas.portal_half_width,
+        portal_half_height: areas.portal_half_height,
+        portal_mask: [areas.portal_mask, 0, 0, 0],
+        decor_base: quality.decor_base,
+        photon_grid: quality.photons.grid,
+        photon_cells: quality.photons.cells,
+        photon_scale: quality.photons.scale,
+        photon_weights: quality.photons.weights,
+        photon_key_origin: quality.photons.key_origin,
+        photon_key_u: quality.photons.key_u,
+        photon_key_v: quality.photons.key_v,
+        photon_control: [quality.photons.count, 0, 0, 0],
+        environment_map: quality.tables.environment_map,
+        environment_map_info: quality.tables.environment_map_info,
+        environment_alias: quality.tables.environment_alias,
+        sky_zenith,
+        sky_sun,
+        sky_sun_irradiance,
+        point_ies: quality.tables.point_ies,
+        area_ies: quality.tables.area_ies,
+        point_ies_frame: quality.tables.point_ies_frame,
+        mix: [quality.mix.channels, quality.mix.key, 0, 0],
+        point_mix: quality.mix.point,
+        area_mix: quality.mix.area,
     })
 }
 
@@ -452,6 +1267,10 @@ struct Areas {
     half_height: [[f32; 4]; MAX_AREAS],
     radiance: [[f32; 4]; MAX_AREAS],
     count: u32,
+    portal_origin: [[f32; 4]; MAX_AREAS],
+    portal_half_width: [[f32; 4]; MAX_AREAS],
+    portal_half_height: [[f32; 4]; MAX_AREAS],
+    portal_mask: u32,
 }
 
 /// The alias table of the rectangles, in the same shape the point lights use.
@@ -472,11 +1291,15 @@ fn area_lights(lights: &[AreaLight]) -> Result<(Areas, AreaTable), FinalError> {
         half_height: [[0.0; 4]; MAX_AREAS],
         radiance: [[0.0; 4]; MAX_AREAS],
         count: 0,
+        portal_origin: [[0.0; 4]; MAX_AREAS],
+        portal_half_width: [[0.0; 4]; MAX_AREAS],
+        portal_half_height: [[0.0; 4]; MAX_AREAS],
+        portal_mask: 0,
     };
     let mut powers: Vec<f32> = Vec::new();
     for light in lights.iter().take(MAX_AREAS) {
         let area = light.area_mm2();
-        if area <= 0.0 {
+        if area <= 0.0 || light.power <= 0.0 {
             continue;
         }
         let finite = light.origin.is_finite()
@@ -499,6 +1322,24 @@ fn area_lights(lights: &[AreaLight]) -> Result<(Areas, AreaTable), FinalError> {
             *u = [light.half_width.x as f32, light.half_width.y as f32, light.half_width.z as f32, 0.0];
             *v = [light.half_height.x as f32, light.half_height.y as f32, light.half_height.z as f32, 0.0];
             *scale = [radiance[0], radiance[1], radiance[2], area as f32];
+        }
+        if let Some(portal) = light.portal {
+            let finite = portal.origin.is_finite() && portal.half_width.is_finite() && portal.half_height.is_finite();
+            if !finite {
+                return Err(refuse("a portal's numbers are not finite"));
+            }
+            if portal.area_mm2() > 0.0
+                && let (Some(origin), Some(u), Some(v)) = (
+                    areas.portal_origin.get_mut(index),
+                    areas.portal_half_width.get_mut(index),
+                    areas.portal_half_height.get_mut(index),
+                )
+            {
+                *origin = [portal.origin.x as f32, portal.origin.y as f32, portal.origin.z as f32, 0.0];
+                *u = [portal.half_width.x as f32, portal.half_width.y as f32, portal.half_width.z as f32, 0.0];
+                *v = [portal.half_height.x as f32, portal.half_height.y as f32, portal.half_height.z as f32, 0.0];
+                areas.portal_mask |= 1u32 << index;
+            }
         }
         areas.count = areas.count.saturating_add(1);
         powers.push(light.power);
@@ -552,6 +1393,23 @@ pub(crate) fn energy_values() -> Vec<f32> {
     values
 }
 
+/// The static tables the shader reads: the energy table's words first, then the Sobol direction
+/// numbers (Y27 merged them into one binding so the light-mix buffer has a slot).
+///
+/// The energy values are bit-cast into the same `u32` words; the shader's `ENERGY_BASE` and
+/// `SOBOL_BASE` name the two regions.
+pub(crate) fn tables() -> Vec<u32> {
+    let mut words = Vec::with_capacity(ENERGY_VALUES + DIMENSIONS_WORDS);
+    for value in energy_values() {
+        words.push(value.to_bits());
+    }
+    words.extend(sobol_directions());
+    words
+}
+
+/// How many words the Sobol direction numbers occupy: eight dimensions of thirty-two words.
+pub(crate) const DIMENSIONS_WORDS: usize = 8 * 32;
+
 /// How many `f32`s the energy table occupies, padded to a whole `vec4`.
 pub(crate) const ENERGY_VALUES: usize = 288;
 
@@ -588,7 +1446,7 @@ mod tests {
     fn a_face_reaches_the_device_with_its_vertices_and_its_colour() {
         let tree =
             bvh(vec![face(DVec3::ZERO, DVec3::new(10.0, 0.0, 0.0), DVec3::new(0.0, 10.0, 0.0), [0.25, 0.5, 0.75])]);
-        let faces = faces(&tree).expect("a flat face list");
+        let faces = faces(&tree, &emitters(&tree).expect("emitter slots").slots).expect("a flat face list");
         assert_eq!(faces.len(), 1);
         assert_eq!(faces[0].a, [0.0, 0.0, 0.0, 0.0]);
         assert_eq!(faces[0].b, [10.0, 0.0, 0.0, 0.0]);
@@ -611,15 +1469,60 @@ mod tests {
         let surface = scene::Surface { coat, ..scene::Surface::MATTE };
         let mut coated = face(DVec3::ZERO, DVec3::new(10.0, 0.0, 0.0), DVec3::new(0.0, 10.0, 0.0), [0.25, 0.5, 0.75]);
         coated.surface = surface;
-        let faces = faces(&bvh(vec![coated])).expect("a flat face list");
+        let tree = bvh(vec![coated]);
+        let faces = faces(&tree, &emitters(&tree).expect("emitter slots").slots).expect("a flat face list");
         assert_eq!(faces[0].colour[3], 1.0, "the coat's weight in the colour's spare channel");
         assert_eq!(faces[0].tint[3], coat.alpha, "its GGX width in the tint's");
         assert_eq!(faces[0].uv_b[2], coat.ior, "and its index in the third corner's");
         assert!((coat.alpha - 0.01).abs() < 1.0e-6, "90 % gloss is a hundredth of a width: {}", coat.alpha);
-        assert_eq!(std::mem::size_of::<GpuFace>(), 144, "the coat costs the face no bytes");
+        // The face carries its normals, the coat, the emission, the sheen, the both tints, the
+        // emission controls and the relief coordinate.
+        assert_eq!(
+            std::mem::size_of::<GpuFace>(),
+            320,
+            "the face layout is twelve vec4s, the emission, the emboss coordinate and its slots"
+        );
         // No coat at all is a zero in the two weights, so the shader reads a surface it always had.
         assert_eq!(surface.coat.weight, 1.0);
         assert_eq!(scene::Coat::NONE.alpha, 1.0);
+    }
+
+    #[test]
+    fn a_roughness_noise_rides_in_the_spare_channels_and_keeps_the_face_layout() {
+        // The shader needs the pattern code, its strength and its cell size. They ride in the two
+        // spare words of the decor slot and the spare channel of each tint, so the face stays 256
+        // bytes and the shader can evaluate the variation per hit (ADR 0305).
+        let noise = scene::RoughnessNoise { pattern: scene::RoughnessPattern::Grain, strength: 0.3, scale_mm: 7.0 };
+        let surface = scene::Surface { roughness_noise: Some(noise), ..scene::Surface::MATTE };
+        let mut faced = face(DVec3::ZERO, DVec3::new(10.0, 0.0, 0.0), DVec3::new(0.0, 10.0, 0.0), [0.25, 0.5, 0.75]);
+        faced.surface = surface;
+        let tree = bvh(vec![faced]);
+        let flat = faces(&tree, &emitters(&tree).expect("slots").slots).expect("a flat face list");
+        assert_eq!(flat[0].decor[2], 3, "grain is the third pattern the shader knows");
+        assert_eq!(flat[0].coat_tint[3], 0.3, "the strength in the tint's spare channel");
+        assert_eq!(flat[0].sheen_tint[3], 7.0, "the cell size in the sheen tint's");
+        assert_eq!(std::mem::size_of::<GpuFace>(), 320, "the face layout is the same size with the relief coordinate");
+        let plain_tree = bvh(vec![face(DVec3::ZERO, DVec3::X, DVec3::Y, [0.5; 3])]);
+        let plain = faces(&plain_tree, &emitters(&plain_tree).expect("slots").slots).expect("plain face");
+        assert_eq!(plain[0].decor[2], 0, "no noise is code zero and zero strength");
+        assert_eq!(plain[0].coat_tint[3], 0.0);
+    }
+
+    #[test]
+    fn an_emitting_face_is_in_the_alias_table_and_a_dark_one_is_not() {
+        let mut emitter = face(DVec3::ZERO, DVec3::X, DVec3::Y, [0.0; 3]);
+        emitter.surface.emission = [1.0, 0.5, 0.25];
+        emitter.surface.emission_strength = 2.0;
+        let tree = bvh(vec![
+            face(DVec3::new(0.0, 0.0, 10.0), DVec3::new(10.0, 0.0, 10.0), DVec3::new(0.0, 10.0, 10.0), [0.5; 3]),
+            emitter,
+        ]);
+        let table = emitters(&tree).expect("the table builds");
+        assert_eq!(table.table[0][0], 1, "one emitting face of two");
+        assert_eq!(table.slots, vec![0, 1], "the second face is the emitter");
+        assert_eq!(table.table[1][0], 1, "the slot names the face's index in the tree's order");
+        assert_eq!(table.table[1][2], 1, "one emitter aliases to itself");
+        assert_eq!(f32::from_bits(table.table[1][3]), 1.0, "and carries the whole share");
     }
 
     #[test]
@@ -669,18 +1572,60 @@ mod tests {
             position: DVec3::new(500.0, 0.0, 300.0),
             color: [1.0, 0.9, 0.8],
             power: 1000.0,
+            proxy: false,
         });
-        frame.lighting.points.push(PointLight { position: DVec3::new(0.0, 0.0, 0.0), color: [1.0; 3], power: 0.0 });
+        frame.lighting.points.push(PointLight {
+            position: DVec3::new(0.0, 0.0, 0.0),
+            color: [1.0; 3],
+            power: 0.0,
+            proxy: false,
+        });
+        frame.lighting.points.push(PointLight {
+            position: DVec3::new(900.0, 0.0, 0.0),
+            color: [1.0; 3],
+            power: 5000.0,
+            proxy: true,
+        });
+        frame.lighting.points.push(PointLight {
+            position: DVec3::new(750.0, 25.0, 300.0),
+            color: [0.5, 0.6, 0.7],
+            power: 250.0,
+            proxy: false,
+        });
         let camera = Camera::new(DVec3::new(0.0, 0.0, 500.0), 2000.0).expect("a camera");
         let uniform = uniform(camera, &frame.lighting, request(), (3, 5), (0, 100), 7).expect("a uniform");
-        assert_eq!(uniform.counts, [3, 5, 7, 1], "one lit point light: the key light is not in the table");
+        assert_eq!(uniform.counts, [3, 5, 7, 2], "a dead lamp and an area proxy are not point lights");
         assert!((uniform.view[0] - (scene::DEFAULT_FOV_Y * 0.5).tan() as f32).abs() < 1e-6);
         assert!((uniform.view[1] - 2.0).abs() < 1e-6, "200 by 100 is two to one");
         assert_eq!(&uniform.view[2..], &[200.0, 100.0]);
         assert_eq!(uniform.eye[3], 0.0, "a perspective view");
         assert_eq!(uniform.point_position[0], [500.0, 0.0, 300.0, 0.0]);
         assert_eq!(uniform.point_colour[0], [1.0, 0.9, 0.8, 1000.0]);
-        assert_eq!(uniform.point_colour[1], [0.0; 4], "a dead light is not uploaded as a lamp");
+        assert_eq!(
+            uniform.point_colour[1],
+            [0.5, 0.6, 0.7, 250.0],
+            "a lit point after a dead light and a proxy is packed into slot one, with no gap"
+        );
+        assert_eq!(uniform.point_colour[2], [0.0; 4], "the dead lamp and the proxy are not uploaded");
+    }
+
+    #[test]
+    fn a_dead_area_light_is_not_uploaded_and_cannot_block_a_ray() {
+        // A light at zero watts is off: it is not a rectangle a path can hit as a black face and not
+        // a member of the alias table.
+        let mut frame = SceneFrame::default();
+        frame.lighting.areas.push(scene::AreaLight {
+            origin: DVec3::new(0.0, 500.0, 1000.0),
+            half_width: DVec3::new(500.0, 0.0, 0.0),
+            half_height: DVec3::new(0.0, 0.0, 500.0),
+            color: [1.0; 3],
+            power: 0.0,
+            portal: None,
+        });
+        let camera = Camera::new(DVec3::ZERO, 1000.0).expect("a camera");
+        let uniform = uniform(camera, &frame.lighting, request(), (0, 0), (0, 100), 0).expect("a uniform");
+        assert_eq!(uniform.area_count, [0, 0, 0, 0], "a dead area light is not an emitter to trace");
+        assert_eq!(uniform.counts[3], 0, "and its proxy is not a point light");
     }
 
     #[test]
@@ -709,6 +1654,7 @@ mod tests {
             half_height: DVec3::new(0.0, 700.0, 0.0),
             color: [1.0, 0.5, 0.25],
             power: 40.0,
+            portal: None,
         });
         frame.lighting.areas.push(scene::AreaLight {
             origin: DVec3::new(2_000.0, 0.0, 1_000.0),
@@ -716,6 +1662,7 @@ mod tests {
             half_height: DVec3::new(0.0, 100.0, 0.0),
             color: [1.0; 3],
             power: 40.0,
+            portal: None,
         });
         let camera = Camera::new(DVec3::new(0.0, 0.0, 500.0), 2_000.0).expect("a camera");
         let packed = uniform(camera, &frame.lighting, request(), (3, 5), (0, 100), 0).expect("a uniform");
@@ -745,6 +1692,53 @@ mod tests {
     }
 
     #[test]
+    fn a_portal_reaches_the_uniform_only_when_the_light_has_a_positive_one() {
+        let mut frame = SceneFrame::default();
+        frame.lighting.areas.push(scene::AreaLight {
+            origin: DVec3::new(0.0, 0.0, 500.0),
+            half_width: DVec3::new(600.0, 0.0, 0.0),
+            half_height: DVec3::new(0.0, 600.0, 0.0),
+            color: [1.0; 3],
+            power: 40.0,
+            portal: None,
+        });
+        let camera = Camera::new(DVec3::ZERO, 2_000.0).expect("a camera");
+        let without = uniform(camera, &frame.lighting, request(), (0, 0), (0, 100), 0).expect("a uniform");
+        assert_eq!(without.portal_mask, [0, 0, 0, 0], "a scene with no portal carries no portal bit");
+        assert_eq!(without.portal_origin, [[0.0; 4]; 4]);
+        assert_eq!(without.portal_half_width, [[0.0; 4]; 4]);
+        assert_eq!(without.portal_half_height, [[0.0; 4]; 4]);
+
+        // A zero-area portal is not a portal: the uniform is the same value as the one with none.
+        let mut degenerate = frame.clone();
+        degenerate.lighting.areas[0].portal = Some(scene::Portal {
+            origin: DVec3::ZERO,
+            half_width: DVec3::ZERO,
+            half_height: DVec3::new(0.0, 0.0, 0.0),
+        });
+        let dropped = uniform(camera, &degenerate.lighting, request(), (0, 0), (0, 100), 0).expect("a uniform");
+        assert_eq!(dropped, without, "an empty portal leaves the uniform byte for byte unchanged");
+
+        frame.lighting.areas[0].portal = Some(scene::Portal {
+            origin: DVec3::new(0.0, 0.0, 0.0),
+            half_width: DVec3::new(200.0, 0.0, 0.0),
+            half_height: DVec3::new(0.0, 250.0, 0.0),
+        });
+        let packed = uniform(camera, &frame.lighting, request(), (0, 0), (0, 100), 0).expect("a uniform");
+        assert_eq!(packed.portal_mask, [1, 0, 0, 0]);
+        assert_eq!(packed.portal_origin[0], [0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(packed.portal_half_width[0], [200.0, 0.0, 0.0, 0.0]);
+        assert_eq!(packed.portal_half_height[0], [0.0, 250.0, 0.0, 0.0]);
+
+        frame.lighting.areas[0].portal = Some(scene::Portal {
+            origin: DVec3::new(f64::NAN, 0.0, 0.0),
+            half_width: DVec3::new(200.0, 0.0, 0.0),
+            half_height: DVec3::new(0.0, 250.0, 0.0),
+        });
+        assert!(uniform(camera, &frame.lighting, request(), (0, 0), (0, 100), 0).is_err(), "a NaN portal is refused");
+    }
+
+    #[test]
     fn an_orthographic_view_says_so_and_a_black_key_light_is_no_light() {
         let mut camera = Camera::new(DVec3::ZERO, 1000.0).expect("a camera");
         camera.set_orthographic();
@@ -757,13 +1751,48 @@ mod tests {
     }
 
     #[test]
+    fn the_frame_quality_channels_carry_the_bounce_limit_and_sample_clamp() {
+        let camera = Camera::new(DVec3::ZERO, 1000.0).expect("a camera");
+        let request = request();
+        let packed = uniform_quality(
+            camera,
+            &SceneFrame::default().lighting,
+            request,
+            (0, 0),
+            (0, 100),
+            0,
+            Quality { bounces: 7, sample_clamp: 12.5, ..Quality::default() },
+        )
+        .expect("a uniform");
+        assert_eq!(packed.frame[2], 7.0);
+        assert_eq!(packed.frame[3], 12.5);
+        let default =
+            uniform(camera, &SceneFrame::default().lighting, request, (0, 0), (0, 100), 0).expect("a uniform");
+        assert_eq!(default.frame[2], crate::DEFAULT_BOUNCES as f32);
+        assert_eq!(default.frame[3], crate::MAX_SAMPLE_CLAMP);
+        let hostile = uniform_quality(
+            camera,
+            &SceneFrame::default().lighting,
+            request,
+            (0, 0),
+            (0, 100),
+            0,
+            Quality { bounces: 0, sample_clamp: f32::NAN, ..Quality::default() },
+        )
+        .expect("a uniform");
+        assert_eq!(hostile.frame[2], crate::MIN_BOUNCES as f32, "bounces are clamped to one");
+        assert_eq!(hostile.frame[3], crate::MAX_SAMPLE_CLAMP, "an unusable clamp is the tracer's own");
+    }
+
+    #[test]
     fn a_frame_with_no_geometry_at_all_still_builds_a_uniform() {
         let empty = SceneFrame::default();
         let camera = Camera::new(DVec3::ZERO, 1000.0).expect("a camera");
         let uniform = uniform(camera, &empty.lighting, request(), (0, 0), (0, 100), 0).expect("a uniform");
         assert_eq!(uniform.counts[0], 0);
         assert_eq!(uniform.counts[1], 0);
-        assert!(faces(&Bvh::default()).expect("no faces").is_empty());
+        let empty = Bvh::default();
+        assert!(faces(&empty, &emitters(&empty).expect("slots").slots).expect("no faces").is_empty());
         assert!(nodes(&Bvh::default()).expect("no nodes").is_empty());
         // A default frame has a key light and no point light, so the table a sample draws from is
         // empty and every light it traces is the sun.
@@ -776,7 +1805,7 @@ mod tests {
         let mut camera = Camera::new(DVec3::ZERO, 1000.0).expect("a camera");
         let mut frame = SceneFrame::default();
         let request = request();
-        frame.lighting.points.push(PointLight { position: DVec3::NAN, color: [1.0; 3], power: 10.0 });
+        frame.lighting.points.push(PointLight { position: DVec3::NAN, color: [1.0; 3], power: 10.0, proxy: false });
         assert!(uniform(camera, &frame.lighting, request, (0, 0), (0, 100), 0).is_err(), "a NaN light is refused");
         frame.lighting.points.clear();
         frame.lighting.key_color = [f32::NAN, 1.0, 1.0];
@@ -792,5 +1821,143 @@ mod tests {
         // through it; the guard here stays for a future caller that builds a uniform from raw numbers.
         camera.roll_to(f64::NAN);
         assert!(camera.right().is_finite() && camera.forward().is_finite(), "the camera keeps a usable basis");
+    }
+    #[test]
+    fn a_normal_map_coordinate_rides_in_the_spare_channels_of_the_320_byte_face() {
+        let mut faced = face(DVec3::ZERO, DVec3::new(10.0, 0.0, 0.0), DVec3::new(0.0, 10.0, 0.0), [0.5; 3]);
+        faced.normal_uv = [[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]];
+        let tree = bvh(vec![faced]);
+        let flat = faces(&tree, &emitters(&tree).expect("slots").slots).expect("a flat face list");
+        assert_eq!(std::mem::size_of::<GpuFace>(), 320, "the face stays 320 bytes");
+        assert_eq!(flat[0].normal_a[3], 0.1, "first corner U in the normal's spare channel");
+        assert_eq!(flat[0].normal_b[3], 0.3);
+        assert_eq!(flat[0].normal_c[3], 0.5);
+        assert_eq!(f32::from_bits(flat[0].emitter[2]), 0.2, "first corner V in the emitter's spare word");
+        assert_eq!(f32::from_bits(flat[0].emitter[3]), 0.4);
+        assert_eq!(flat[0].emboss_uv_b[2], 0.6, "third corner V beside the emboss coordinate");
+    }
+    #[test]
+    fn the_photon_grid_spans_the_bounds_and_keeps_its_memory_capped() {
+        let bounds = Some((DVec3::new(0.0, 0.0, 0.0), DVec3::new(1400.0, 1400.0, 500.0)));
+        let lighting = scene::Lighting::default();
+        let setup = photon_setup(bounds, &lighting, crate::DEFAULT_PHOTON_COUNT, 16).expect("a setup");
+        assert_eq!(setup.cells, [16, 16, 6, 1], "the longest side takes the resolution and z follows");
+        assert_eq!(setup.total_cells, 16 * 16 * 6);
+        assert_eq!(setup.count, crate::DEFAULT_PHOTON_COUNT);
+        assert_eq!(setup.grid[0..3], [0.0, 0.0, 0.0], "the grid starts at the frame's minimum corner");
+        assert!((setup.grid[3] - 87.5).abs() < 1.0e-4, "one cell is {}", setup.grid[3]);
+        assert!((setup.scale[3] - 1.0 / (87.5f32 * 87.5)).abs() < 1.0e-9, "the inverse cell area");
+        for resolution in [crate::MIN_PHOTON_RESOLUTION, 17, crate::MAX_PHOTON_RESOLUTION] {
+            let packed = photon_setup(bounds, &lighting, crate::MIN_PHOTON_COUNT, resolution).expect("a setup");
+            let cells = packed.cells[0] * packed.cells[1] * packed.cells[2];
+            assert!(cells <= resolution * resolution * resolution, "{resolution}: {cells} cells");
+            assert!(cells <= crate::MAX_PHOTON_RESOLUTION.pow(3), "the grid stays inside 512 KB");
+        }
+        // A frame that is all x extent uses every cell on x and one on the other axes; a degenerate
+        // extent still gives a positive cell size and one cell rather than dividing by zero.
+        let flat =
+            photon_setup(Some((DVec3::ZERO, DVec3::new(100.0, 0.0, 0.0))), &lighting, 1024, 16).expect("a flat frame");
+        assert_eq!(flat.cells, [16, 1, 1, 1]);
+        assert!(flat.grid[3] > 0.0);
+        let point = photon_setup(Some((DVec3::ZERO, DVec3::ZERO)), &lighting, 1024, 16).expect("no extent");
+        assert_eq!(point.cells[3], 0, "a frame with no extent is not a grid");
+    }
+
+    #[test]
+    fn the_photon_scale_and_emitter_shares_come_from_the_lights() {
+        let bounds = Some((DVec3::ZERO, DVec3::new(1000.0, 1000.0, 500.0)));
+        let mut lighting = scene::Lighting { key_color: [0.0; 3], ..scene::Lighting::default() };
+        lighting.points.clear();
+        lighting.areas.clear();
+        lighting.points.push(PointLight {
+            position: DVec3::new(0.0, 0.0, 250.0),
+            color: [1.0, 0.5, 0.25],
+            power: 120.0,
+            proxy: false,
+        });
+        lighting.areas.push(scene::AreaLight {
+            origin: DVec3::new(0.0, 0.0, 300.0),
+            half_width: DVec3::new(100.0, 0.0, 0.0),
+            half_height: DVec3::new(0.0, 100.0, 0.0),
+            color: [1.0; 3],
+            power: 60.0,
+            portal: None,
+        });
+        let setup = photon_setup(bounds, &lighting, 131_072, 16).expect("a setup");
+        assert_eq!(setup.cells[3], 1);
+        assert!((setup.weights[0] + setup.weights[1] + setup.weights[2] - 1.0).abs() < 1.0e-6);
+        assert!(setup.weights[0] > 0.0 && setup.weights[1] > 0.0 && setup.weights[2] == 0.0);
+        // The fixed point sums to 2^26 over every photon of the class, so scale = 2^26 / total flux.
+        let point_flux = 120.0f64 * f64::from(scene::LIGHT_EXPOSURE) * 1.0e6;
+        let area_flux = 60.0f64 * f64::from(scene::LIGHT_EXPOSURE) * 1.0e6;
+        let total_r = point_flux + area_flux;
+        assert!(
+            (f64::from(setup.scale[0]) * total_r - 67_108_864.0).abs() / 67_108_864.0 < 1.0e-5,
+            "the scale fits 2^26 over the total flux"
+        );
+        assert!(
+            (f64::from(setup.scale[1]) * (0.5 * point_flux + area_flux) - 67_108_864.0).abs() / 67_108_864.0 < 1.0e-5
+        );
+
+        // A key light only: the share is one and the emission plane covers every corner of the frame.
+        let mut keyed = scene::Lighting {
+            key_color: [2.0, 2.0, 2.0],
+            key_direction: DVec3::new(0.3, -0.4, 0.8).try_normalize().expect("a unit direction"),
+            ..scene::Lighting::default()
+        };
+        keyed.points.clear();
+        keyed.areas.clear();
+        let key = photon_setup(bounds, &keyed, 2048, 16).expect("a key setup");
+        assert_eq!(key.weights[2], 1.0, "a key-only scene draws only from the key");
+        assert!(key.weights[3] > 0.0, "and its plane has an area");
+        assert!((key.weights[0] + key.weights[1]).abs() < 1.0e-7);
+        let origin =
+            DVec3::new(f64::from(key.key_origin[0]), f64::from(key.key_origin[1]), f64::from(key.key_origin[2]));
+        for x in [0.0, 1000.0] {
+            for y in [0.0, 1000.0] {
+                for z in [0.0, 500.0] {
+                    let corner = DVec3::new(x, y, z);
+                    assert!(
+                        (corner - origin).dot(keyed.key_direction) < 0.0,
+                        "the emission plane stands in front of every corner"
+                    );
+                    let offset = corner - origin;
+                    let u = DVec3::new(f64::from(key.key_u[0]), f64::from(key.key_u[1]), f64::from(key.key_u[2]));
+                    let v = DVec3::new(f64::from(key.key_v[0]), f64::from(key.key_v[1]), f64::from(key.key_v[2]));
+                    assert!(offset.dot(u) <= u.length_squared() + 1.0e-6);
+                    assert!(offset.dot(v) <= v.length_squared() + 1.0e-6);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_dark_or_empty_frame_has_no_active_photon_map_and_hostile_input_is_refused() {
+        let bounds = Some((DVec3::ZERO, DVec3::new(100.0, 100.0, 100.0)));
+        let mut dark = scene::Lighting { key_color: [0.0; 3], ..scene::Lighting::default() };
+        dark.points.clear();
+        dark.areas.clear();
+        assert_eq!(photon_setup(bounds, &dark, 1024, 16).expect("dark setup").cells[3], 0);
+        assert_eq!(photon_setup(None, &scene::Lighting::default(), 1024, 16).expect("no bounds").cells[3], 0);
+        let hostile = Some((DVec3::new(f64::NAN, 0.0, 0.0), DVec3::new(1.0, 1.0, 1.0)));
+        assert!(photon_setup(hostile, &scene::Lighting::default(), 1024, 16).is_err());
+        dark.points.push(PointLight { position: DVec3::NAN, color: [1.0; 3], power: 10.0, proxy: false });
+        assert!(photon_setup(bounds, &dark, 1024, 16).is_err(), "a NaN light is refused");
+    }
+
+    #[test]
+    fn the_uniform_carries_the_photon_grid_and_the_packed_decor_table() {
+        let camera = Camera::new(DVec3::ZERO, 1000.0).expect("a camera");
+        let lighting = scene::Lighting::default();
+        let bounds = Some((DVec3::ZERO, DVec3::new(500.0, 500.0, 500.0)));
+        let photons = photon_setup(bounds, &lighting, 4096, 8).expect("a setup");
+        let quality = Quality { photons, decor_base: [12, 3, 0, 0], ..Quality::default() };
+        let packed = uniform_quality(camera, &lighting, request(), (0, 0), (0, 100), 0, quality).expect("a uniform");
+        assert_eq!(packed.photon_cells, photons.cells);
+        assert_eq!(packed.photon_grid, photons.grid);
+        assert_eq!(packed.photon_scale, photons.scale);
+        assert_eq!(packed.photon_weights, photons.weights);
+        assert_eq!(packed.photon_control, [4096, 0, 0, 0]);
+        assert_eq!(packed.decor_base, [12, 3, 0, 0]);
     }
 }

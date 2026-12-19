@@ -101,12 +101,17 @@ carried that no other sample did is a board whose back is a face with **eight ho
 
 `110.k3` (1 436 886 B) is a 7.4.2295 cabinet and reads as one too: its pool begins with a page
 header at 41 436, before three blocks and three parameter records, and holds 34 blocks, 41
-prototypes and 391 mesh records; its tree is one root at 129 0315 with seven children and 8 boards.
-Measured on 2026-12-11 after the pool's start was fixed: the reader had begun the pool at the first
-parameter record in front of a block, which left the first three blocks out of the prototype list,
-so every leaf named a block three entries away and the file was refused. `1517.k3` (71 453 B) is a
-different question: it holds a 76-byte prefix, a `u32 1` and one 209-byte type-6 leaf, so it is a
-product document whose geometry lives beside it.
+prototypes (34 blocks and 7 parameter records) and 391 mesh records; its tree is one root at
+1 290 311 with seven children, 8 boards and 143 leaves. Every leaf names a prototype in that
+41-entry list: 103 name a block and 40 name one of the seven parameter records (cylinders), so the
+conversion creates one product, 8 panels, 119 bodies, 40 solids, 125 containers and 64 guides
+(K17, measured 2026-12-15). `$ProtoInfo` in this file is the shop's layer table of 8 records and
+not a prototype table (K29). Measured on 2026-12-11 after the pool's start was fixed: the reader
+had begun the pool at the first parameter record in front of a block, which left the first three
+blocks out of the prototype list, so every leaf named a block three entries away and the file was
+refused. `1517.k3` (71 453 B) is a different question: it holds a 76-byte prefix, a `u32 1` and one
+209-byte type-6 leaf and no mesh record at all, so it is refused with a sentence saying it carries
+no geometry rather than imported as an empty product.
 
 A file the reader cannot place is refused with the title the file itself carries, never with a
 version this build does not read (K12).
@@ -197,18 +202,28 @@ The chunks that carry meaning for a conversion:
 | `FurnType` | the furniture types the project states, as the classifier's six-digit codes |
 | `ProtoParams` | one parameter recipe per prototype-created object, keyed by its `FurnType` code |
 
-The three size arrays are what makes a name useful: entry `i` of `ElemName` is the part whose size is
-entry `i` of each array. For a cabinet this list is the parts and their edges in storage order — a
-panel blank (`Полотно панели`), then one entry per banded edge (`Кромка`), then the named element
-itself (`Полка`, `Стойка`, `Дно`, `Крышка`, `Задняя стенка`, `Фасад 'Глухой'`). A banded edge's
-entry carries the edge length in `XUnit`; the band's material and colour are the product's own
-constants (7230 and 260 in the cabinet sample) and are not read by this build.
+Where the columns are the same list, entry `i` of `ElemName` is the part whose size is entry `i` of
+each array: the cabinet's 74 names with their 36 sizes pair row for row through the rows the list
+anchors. For a cabinet this list is the parts and their edges in storage order — a panel blank
+(`Полотно панели`), then one entry per banded edge (`Кромка`), then the named element itself (`Полка`,
+`Стойка`, `Дно`, `Крышка`, `Задняя стенка`, `Фасад 'Глухой'`). A banded edge's entry carries the edge
+length in `XUnit`; the band's material and colour are the product's own constants (7230 and 260 in the
+cabinet sample) and are not read by this build.
 
-The arrays are not the same length, which is the one trap in this layer: the cabinet's name list has
-74 entries and each size array has 36, and a size array opens with one `type 2` service record before
-its reals. So the reals are filtered out of the record list and paired by their own position, and an
-element past the end of a size array has no size rather than a zero. A hardware element the shop
-never sized reads as `0, 0, 0`.
+**A size is paired with a name only when that pairing proves itself (K29).** The size arrays are
+ragged and open with one `type 2` service record before their reals: the cabinet lists 74 names
+against 36 sizes, the room (`1.k3`) 349 against 337, the wardrobe (`80_7.k3`) 662 against 222, the
+kitchen (`81_1.k3`) 2 230 against 626, and the owner's `3.k3`/`72.k3` 2 862/2 860 against 953/951.
+In the larger files the rows do not run beside the names at all — the room's sizes skip a row at
+row 14 and never line up again, and in the kitchen a `Саморез` name sits beside a board's box. So the
+reader keeps a size only when the three size arrays have one length, that length fits inside the
+name list, every number is finite, and every row the list itself anchors reads as its element: a
+`Кромка` entry carries one length on X and zeros on the other axes, a blank carries three positive
+sides, and a complete board record's part agrees with its blank within the banding allowance (5 mm;
+the aligned fixtures differ by 0.8 mm at most). Any row that disagrees drops every size of the file:
+the names stay, no size is claimed, and the stored `k3.elements` list shows empty size fields rather
+than a shifted row's numbers. The cabinet's and the small 7.4 sample's columns pass and keep their
+sizes; `1.k3`, `80_7.k3`, `3.k3`, `72.k3` and `81_1.k3` fail and claim none.
 
 ### A node's name is its product's block, not its size (K20)
 
@@ -230,9 +245,14 @@ identical — `Дно` and `Крышка` of one carcass — are told apart by t
 The band count is the file's own word about a part beside the blank: the prefix byte `3` or `4`, or
 `14` (both measured), and a strip whose cap does not cover the blank still counts. A block may hold one
 record more or one fewer than the tree has boards — the room lists one board less, the kitchen one
-more — and that one record is matched rather than losing the product its names. What remains inexact
-is the same-count tie and it is filed with the owner: the shop's stored order is K3's own `TElems`
-rows, which this build does not have.
+more — and that one record is matched rather than losing the product its names. **A same-count tie is
+decided by the board's own position code where the part's standard name states one (K23):** the file
+still carries no `TElems` rows and no stored field reproduces the shop's block order (K20 ruled out
+the unit counter, and the blank's prototype id repeats across boards of one shape), so `Стойка`
+binds to a code-11 upright, `Полка`/`Дно`/`Крышка`/`Горизонт` to a code-12 shelf and `Задняя стенка`
+to a code-13/14 wall; a shop's own name keeps the stored order. Measured on the owner's `3.k3` and
+`72.k3`, all 36 and 32 `Стойка` land on uprights and every `Полка` on a shelf, with no fixing name on
+a board.
 
 ### The set a project made with a database export carries
 
@@ -472,14 +492,53 @@ would lose it; a file that states one is not approximated by a second rule yet.
 
 The tree carries no names, so a name comes from the element list, and the list writes a panel as three
 things in a row: its blank (`Полотно панели`), one `Кромка` per banded edge carrying that edge's
-length, and then the part itself — `Полка`, `Стойка`, `Дно`, `Крышка`, `Задняя стенка`, `Фасад`. The
-body the file draws is the *blank*, with its size, so a body is matched to a blank by its size and
-named after the part that follows that blank's bands; each element is used once, so seven shelves are
-named by seven shelf entries. A body that is not a blank is named by its own element, and a body whose
-size matches nothing keeps a name built from its block. A banded edge is never a part.
+length, and then the part itself — `Полка`, `Стойка`, `Дно`, `Крышка`, `Задняя стенка`, `Фасад`. A
+board is named by the one content it shares with its record, **how many edges it bands**, against its
+product's block of the list (`docs/domain/k3-file.md` › *A node's name is its product's block, not its
+size*; K20), and the same-count parts are told apart by that block's order; a board the list states no
+record for keeps the shell's own name and is counted in `Skipped::unnamed`.
 
-The match is by size, so it is a guess where two elements are the same size — the element list keeps
-that ambiguity and a wrong name is a defect worth seeing, not one worth hiding behind a default.
+Everything else — a group, a product, a placed body — has no content a record shares, so the only
+name the list can give it is a size match, and that match is used only where the size columns proved
+their rows (K29, above). Where they did, a node takes the first unused element of its own size within
+the tolerance, once each, and a product two different names share stays unnamed rather than choosing.
+Where they did not — the kitchen `81_1.k3`, the owner's `3.k3` and `72.k3`, the wardrobe `80_7.k3` and
+the room `1.k3` — no size is claimed, no placed part is named from the columns, the shell names
+each node from its geometry (U182) instead of `Part N`, and the reader counts them in
+`Skipped::unnamed_parts`: 2 382 placed parts in `81_1.k3`, 2 501
+bodies and one box in `3.k3`, 630 parts in `80_7.k3`. A banded edge is never a part.
+
+Even where the columns align, the size match is a match, not a key: two elements of one size are told
+apart by nothing but their order, so the count of what the reader had to leave unnamed is what tells a
+shop whether its file was read whole.
+
+### A stored name the geometry refuses is an alias, not the identity (I8)
+
+K3 can store a name that is false for the node it names — the owner's kitchen had 38 mm worktops called
+`Карниз` and `Цоколь`, a 98 mm block called `Задняя стенка`, and groups that import as `81_1` because
+the file states none. So the plan reads a stored name as a **claim** in the shop's standard part
+vocabulary (the words above and in the classifier table) and checks it against the geometry:
+
+- a name with no letter at all (`81_1`, `214`) or an old placeholder (`Part N`, `Group N`,
+  `Imported model`) is a machine tag, not a name (`model::naming::machine_like`);
+- `Стойка`, `Стенка боковая`, `Боковина` claim an upright panel (position code 11); `Полка`, `Дно`,
+  `Крышка`, `Горизонт`, `Перемычка`, `Пол` claim a shelf (12); `Задняя стенка` and `Стеновая панель`
+  claim a wall (13 or 14) whose thickness is at most a quarter of its narrower in-plane side; `Цоколь`
+  and `Карниз` claim a trim strip at least four times longer than it is wide;
+- `Полотно панели`, `Кромка` and `Отверстие` are never a node; `Группа …` must be a container and
+  `Линия …` a drilling or a guide; a fastener word (`Саморез`, `Конфирмат`, `Гвоздь`, `Винт`,
+  `Шкант`, `Экцентрик`, `Дюбель`, `Полкодержатели`) is not a panel or a container; a product word
+  (`Шкаф`, `Стол`, `Корпус`, `Тумба`, `Ниша`, `Кухня`) is not a panel, a body or a line.
+
+A name outside that vocabulary is the shop's own word and stays exactly as the file wrote it, and a
+material name is never rewritten. Where the claim cannot hold, the node takes the name its geometry
+gives it (`Panel 1380 × 600 × 38 mm`, `Group · 1 panel`, `Group · 12 panels, 90 parts, 6 drillings,
+24 guides`) and the file's own string is kept as the `source.name` text property, so the node card and
+the scene show both; `Plan::corrected_names` counts them and the import report says so. An unnamed
+first-level group is summarized from what it holds instead of taking the file's name. The fixture
+`misnamed.k3` is the cabinet `214.k3` with `Корпус прямой` rewritten as `81_1` and `Полка` as `Стол`;
+its two corrections and the unchanged truthful names are the test. Measured on `81_1.k3`: 10 stored
+names corrected, and every first-level group reads `Group · …` instead of `81_1`.
 
 ## The furniture classifier
 
@@ -582,23 +641,28 @@ carries. The conversion makes a panel of it (`crates/import/src/k3/board.rs`):
   own prefix also states what it is — its second byte is `1` for a blank, `3` or `4` for a band (the
   value differs between the samples) and something else for a hinge, a rail or any other part — so
   blank-versus-band is the file's word and the millimetre rule is only its fallback.
-- **A band names its edge by its box.** The file places each band as a part of the solid with its own
-  local box; the strip is 0.4 mm thick on one of the blank's in-plane axes and lies against the
-  blank's box on that axis, so which end it covers is geometry and not a length to match. The shelf
-  of `214.k3` carries four such strips (both ends of both axes), an upright three (its bottom is
-  bare), the top and bottom one, and the door and the back none. The band's own thickness in the
-  document is the catalogue record's, as a hand-authored band's is.
+- **A band names its edge by its box, and carries its own size there (K21).** The file places each
+  band as a part of the solid with its own local box; the strip is 0.4 mm thick on one of the blank's
+  in-plane axes and lies against the blank's box on that axis, so which end it covers is geometry and
+  not a length to match. The shelf of `214.k3` carries four such strips (both ends of both axes), an
+  upright three (its bottom is bare), the top and bottom one, and the door and the back none. The
+  strip's box is the band's own size: its thinnest side is the thickness and the next thinnest is the
+  width across the edge — 0.4 × 16 mm on `214.k3`, 0.5 × 16 mm on `72.k3` and `3.k3`, 1 × 16 or
+  1 × 22 mm on `81_1.k3`, 0.1 × 16.5 mm on `1-74.k3`. The element list's size columns are not that
+  number (K29 showed they are shifted), so the strip's geometry is what a band wears. A catalogue
+  record is used only when it carries exactly those two numbers, and otherwise the program's
+  temporary banding record keeps the file's numbers (nomenclature §7).
 - **A band's material is a parameter string.** The scene's parameter area — the bytes between the
   geometry pool and the tree, which declare no length — holds one `material#colour#mask#width` string
   per banding type (`7230#260#9#16` in `214.k3`, `9323#259#9#16` and `9323#259#8#16` in `1.k3`). The
   mask is `setpan6par`'s `arr[4]`: bit 0 says the band is inside the panel's declared size and bit 3
   that it covers the front edge. The strings are found by their own shape, exactly as a chunk name is,
   because that area has no framing of its own. The number is K3's, not ours: the workshop's settings
-  carry the map that turns it into a catalogue band record (`Settings.files.k3_banding`), and until a
-  workshop writes that table a band is picked by the board it covers — the narrowest catalogue record
-  whose width is at least the panel's thickness, which is how a shop trims a stock band to an end.
-  A board whose class admits no edge banding keeps its edge bare with a sentence, and so does a board
-  no catalogue record is wide enough for.
+  carry the map that turns it into a catalogue band record (`Settings.files.k3_banding`); the map names
+  the material only when its record carries the strip's exact thickness and width (K21). A band the
+  file does not size at all falls back to the narrowest catalogue record wide enough for the panel's
+  thickness, with a sentence naming the number, and a board whose class admits no edge banding keeps
+  its edge bare with a sentence, as does a board no catalogue record is wide enough for.
 - **The frame is the blank's.** A panel's zero corner is its outline's base corner (ADR 0083), so the
   placement is the blank's own matrix moved to that corner and turned by the axes its cap was read
   in; no world matrix enters the document and the panel is a rigid turn of the board the file drew.
@@ -611,23 +675,53 @@ carries. The conversion makes a panel of it (`crates/import/src/k3/board.rs`):
   thickness (`chipboard 16 mm`, `HDF 3 mm`, O36). A thickness no row carries takes the nearest row
   with a sentence naming the number the file asked for.
 
-**An object whose class we do not carry is a primitive when its shape is one.** A unit whose
-`FurnType` or position code has no row in the table stays unclassified, and its body is read for what
-it is: a surface that is a box, a sphere, a cone or a cylinder within the document's tolerance is
-created by the command that builds that shape from its numbers (`object.cuboid.create`,
-`object.primitive.create`), so a plinth or a spacer arrives with three typed sides rather than a
-triangle soup; anything else is the mesh it is, and the import counts both (ADR 0270).
+**An object whose class we do not carry is a primitive when its own surface is one.** A unit whose
+`FurnType` or position code has no row in the table stays unclassified, and its body is measured
+rather than guessed (`body::fitted`, K15): the surface welded above is a box when every triangle lies
+in one of the box's six planes — its normal within a thousandth of the axis, its three corners
+agreeing to a micrometre — and the six collect their own area; a ball when its three diameters are one
+number, every corner stands on the sphere to three micrometres and every face of it points the same
+way, none nearer the centre than 0.4 of the radius; a cone when every corner stands on one of two
+circles of different radii, about the node's own `+Z`. The fitted shape is created by the command that
+builds it — `object.cuboid.create` for three sides, `object.primitive.create` for a ball or a cone — so
+a plinth or a spacer arrives with typed sides rather than a triangle soup, its placement moved to the
+shape's own frame (a box's base corner, a ball's centre, a cone's base circle) so every world point
+stays where the file drew it. Everything else stays the mesh it is: a box two degrees skewed, a box
+with a face missing or a wall inside it, a ball with a bore through it or cut in half, an open shell
+such as a hinge, and a cylinder, which no command of this build makes. `Plan::skipped::primitives`
+counts the fit and `PlannedKind::Body` the rest, so the log says both (ADR 0270).
 
 The file's own element list travels with the import: the product keeps it as the reserved text
 property `k3.elements` (`model::K3_ELEMENTS`), one line per element — `name;length;width;thickness` in
 whole millimetres, an empty field where the file states no size, in the file's order — so a scene can
-always be traced back to the list that named its parts (K11).
+always be traced back to the list that named its parts (K11, K29: a ragged size column states no size
+at all).
 
 What the panel cannot hold yet — the band strips as geometry, the blind bores, the milling profile,
 the material and the UV — is counted rather than invented (`Plan::skipped`), and `plan/debt.md` names
 each one. A board never becomes sixteen triangles of nothing: its bands are written through
 `panel.edge_banding.set`, with their thickness outside the panel's own size because the panel is the
 blank the file draws and the part's finished size is the blank plus its bands.
+
+**A fixing unit becomes the joint and the drilling it states, not its symbol (K31).** A unit of kind
+69, 70 or 71 is a fixing; the instances under it are drawing symbols (2 128 of `81_1.k3`'s 2 344
+bodies are under 70 mm on every side), so no symbol becomes an object. Its drilling segment becomes a
+drilling line with the `FixHole` bores of K30, and a joint whose host is the panel its axis crosses
+is planned with the second panel's face when the line meets one; the remaining symbol strokes stay
+drilling lines or guides. A prototype whose surface has no area (a few microns across) is counted in
+`Skipped` and named in the log instead of becoming a valueless object. On `81_1.k3` 1 477 symbols
+are left behind, 439 joints are planned, and 2 degenerate prototypes are counted; on `214.k3` 16
+symbols are left behind and 8 joints are planned. The document's `connection.create` command writes
+each joint in the import's one edit scope, so one undo takes the whole file back out.
+
+**An operation the class refuses is dropped, counted and named — never the file.** A ring on both
+caps is a hole through the board and `panel.machining.add` writes it as a cutout; a slot in an end,
+a channel in a face and an end mitre are the board's own machining. Every one of them is asked
+whether the command will take it before it is written, so a class that admits no cutout — a shelf,
+a back panel, a bulkhead — leaves the board whole and the import finishes: the refusal is counted in
+the bar's *not carried* number and named in the log, and no other board loses its operations (X154).
+The class is the file's own and the reader never touches it; whether a shelf or a back panel should
+admit a cutout is a question for the registry, not for the reader (`plan/questions.md`).
 
 A hinge, a handle or a rail beside a board stays a body in the group the file put it in: the board's
 own unit is not a container in the document, so whatever K3 nested under the board is created in the
@@ -653,6 +747,22 @@ So the same sentence is written twice: the fastener's own record names the hole,
 places it. Our document derives a hole from a drilling object that crosses a panel and keeps the
 hardware that caused it (O10); a drilling object authored from a segment — one axis, two diameters
 and two depths, one fastener record — is the shape this file needs and the editor does not have yet.
+
+**The nine strings of `81_1.k3` (K30), measured 2026-12-15.** The `FixHole` chunk holds a dictionary
+of the values the file uses: `0,0,13,35,0`, `0,0,20,2,715`, `12,2,0,0,713`, `12,35,0,0,0`,
+`14,2,3,3,713`, `14,3,0,0,714`, `35,5,-16,7,447`, `38,5,0,0,809` and `6,8,10,12,0` (the last saved
+as a type-2 record). The first four fields are the two bores `h1,d1,h2,d2`; the fifth is the fixing
+record the value belongs to (or zero for a free hole). A zero depth or diameter is no bore; a
+negative depth is the same bore with its direction reversed. `FixSide` holds the `side;length` pairs
+(`0;168` … `1;7`) and `FixHz` the panel thickness (`16`), read with the same rules.
+
+A line under a fixing, hinge, hanger or rail unit whose own length equals `|h1| + |h2|` becomes a
+**drilling segment** (`PlannedKind::Drilling`): its start stands `|h2|` along the line from its first
+point, the response bore behind the start is `(|h2|, d2)`, the main bore ahead is `(|h1|, d1)`, and
+the line's own points are the world axis. A unit whose lines match no span falls back to the value
+naming its record (the 7.6 cabinet's short line); every other line stays a guide. On `81_1.k3` 513 of
+the 3 107 lines become drillings and the remaining 2 594 lines stay guides; on `214.k3` 14 of its 32
+lines become drillings. What no value proves stays a guide and is named, never guessed.
 
 ## A face becomes triangles
 
@@ -685,8 +795,9 @@ folder they came from.
 
 `80_7.k3` (1 883 576 B) is the 8.0 fixture: a wardrobe written by 8.0.1093.25324, in UTF-16LE. It
 proves the chunk layer against two-byte text — 70 named chunks and 661 element names whose first
-entries are `Полотно панели`, `Цоколь`, `Стенка накладная` — and it refuses at the geometry pool,
-which is the next thing K26 measures.
+entries are `Полотно панели`, `Цоколь`, `Стенка накладная` — and the pool behind it: 90 blocks, 451
+mesh records, one root, 35 boards and 630 parts, of which two 1 x 1 x 2 047 strips, each drawn six
+times over, are boxes and the other 618 are the meshes they are (K15, K26).
 
 | | `215.k3` | `Накладная.k3` | `214.k3` | `1.k3` | `1-74.k3` |
 |---|---:|---:|---:|---:|---:|

@@ -28,5 +28,9 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&printed).expect("the report is JSON");
         assert_eq!(value, engine::guide(), "the command line and the tool server read one value");
         assert_eq!(value["worlds"].as_array().map(Vec::len), Some(4), "the four families");
+        assert!(
+            value["aiming"]["convention"].as_str().is_some_and(|text| text.contains("local -Z")),
+            "the command line shows the one aiming convention of cameras and lights: {value}"
+        );
     }
 }

@@ -49,7 +49,7 @@ const RADIUS: f32 = 38.0;
 const DOT_RADIUS: f32 = 8.5;
 
 /// Side of the square click target around a ball, in points.
-const HIT_SIZE: f32 = 22.0;
+const HIT_SIZE: f32 = 24.0;
 
 /// Radius of the roll ring, in points.
 const RING_RADIUS: f32 = 52.0;
@@ -70,10 +70,10 @@ const NODE_HIT: f32 = 9.0;
 const HANDLE_RADIUS: f32 = 5.0;
 
 /// Side of the home button in the cube's top-right corner, in points.
-const HOME_SIZE: f32 = 22.0;
+const HOME_SIZE: f32 = 24.0;
 
 /// Side of the projection button under the cube, in points.
-const BUTTON_SIZE: f32 = 22.0;
+const BUTTON_SIZE: f32 = 24.0;
 
 /// Point size of the projection glyph, in points.
 const BUTTON_ICON_POINT_SIZE: f32 = 20.0;
@@ -340,6 +340,27 @@ pub(crate) fn widget_rect(view: Rect, chrome: &Chrome) -> Option<Rect> {
     })
 }
 
+/// The rectangle of the compact camera picker beside the orientation widget (U188).
+///
+/// The picker sits on the inner side of the cube — left of a right-hand widget, right of a left-hand
+/// one — and falls back to just below it when a narrow window leaves no room beside it. Only a
+/// rectangle inside the view and clear of the ribbon and both panels is offered.
+pub(crate) fn camera_picker_rect(view: Rect, chrome: &Chrome, widget: Rect) -> Option<Rect> {
+    let size = Vec2::new(26.0, 24.0);
+    let gap = 6.0;
+    let beside = if widget.center().x > view.center().x {
+        Rect::from_min_size(egui::pos2(widget.left() - gap - size.x, widget.top()), size)
+    } else {
+        Rect::from_min_size(egui::pos2(widget.right() + gap, widget.top()), size)
+    };
+    let below = Rect::from_min_size(egui::pos2(widget.center().x - size.x / 2.0, widget.bottom() + gap), size);
+    [beside, below].into_iter().find(|rect| {
+        view.contains_rect(*rect)
+            && !chrome.panels.panels().any(|panel| panel.intersects(*rect))
+            && !chrome.ribbon.intersects(*rect)
+    })
+}
+
 /// The widget rectangle in the top corner of `available` on `side`, pulled clear of the panel there.
 ///
 /// A panel that reaches into the corner's vertical band pushes the rectangle to its inner edge, so
@@ -485,6 +506,8 @@ mod tests {
             menu: None,
             tool: None,
             operation: None,
+            picker: None,
+            product: None,
         }
     }
 
@@ -505,7 +528,20 @@ mod tests {
             menu: None,
             tool: None,
             operation: None,
+            picker: None,
+            product: None,
         }
+    }
+
+    #[test]
+    fn the_camera_picker_stays_inside_the_corner_at_the_minimum_window() {
+        // U188: beside the orientation widget and inside the view even at 640 pt wide.
+        let viewport = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(640.0, 480.0));
+        let widget = placement(viewport);
+        let picker = camera_picker_rect(viewport, &plain(viewport), widget).expect("room beside the cube");
+        assert!(viewport.contains_rect(picker));
+        assert!((picker.top() - widget.top()).abs() < 1.0, "the picker sits level with the cube");
+        assert!(picker.right() < widget.left(), "on the inner side of the right-hand cube");
     }
 
     #[test]

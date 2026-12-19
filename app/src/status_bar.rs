@@ -54,12 +54,15 @@ struct StatusInfo {
     drawing: Option<(DrawTool, usize, bool)>,
     /// Why the pointer cannot extend the live draft, if it cannot.
     preview_error: Option<String>,
+    /// The step an armed tool of the viewport waits for, as its own draft states it (U133).
+    step: Option<Step>,
     /// The armed ruler: the step it waits for and the length it shows, if it has one.
     measure: Option<(MeasureStage, Option<Length>)>,
     /// The armed niche: the cell's three sides, or the reason the pointer names none.
     void: Option<Result<[Length; 3], VoidRefusal>>,
-    /// The armed insertion: the record it would place, or `None` while the card has chosen none (O14).
-    insert: Option<Option<String>>,
+    /// The armed insertion: the record it would place (or `None` while unchosen) and whether the
+    /// library holds no model for it (O14, O33).
+    insert: Option<(Option<String>, bool)>,
     /// The row an evenly fill is laying: how many boards the second click would make (U125).
     row: Option<usize>,
     /// The armed area pull: what the next click takes, or the reason the pointer names no pullable area.
@@ -82,6 +85,20 @@ struct StatusInfo {
     projection: Projection,
     /// Whether this frame evaluates the scene, which the right zone reports.
     rebuilding: bool,
+}
+
+/// What an armed tool waits for, and why the last click was refused when it was.
+///
+/// A tool that has steps answers this from its own draft — the drill from the mouth and the face it
+/// holds, the frame from the base it drew — so the bar prints one sentence per step without keeping a
+/// list of where any gesture is (U133). Both halves are [`Message`]s, so a step nobody wrote the words
+/// for does not compile rather than drawing an empty bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Step {
+    /// What the next click does, with the keys the step takes.
+    words: Message,
+    /// Why the last click was refused, while the draft still keeps it.
+    refusal: Option<Message>,
 }
 
 /// The selection context, built once per frame from the selection the editor already resolved.
@@ -174,6 +191,7 @@ impl StatusSummary {
                         Geometry::Primitive(_) => Message::PrimitiveBadgePrimitive,
                         Geometry::Path(_) => Message::PrimitiveBadgePath,
                         Geometry::Contours(_) => Message::PrimitiveBadgeContours,
+                        Geometry::Profile(_) => Message::PrimitiveBadgeProfile,
                     }
                     .text(lang)
                     .to_owned(),
@@ -351,6 +369,15 @@ fn status_command_ui(ui: &mut egui::Ui, info: &StatusInfo, center: f32) {
         hint(ui, words.text(lang), center);
         return;
     }
+    if let Some(step) = info.step {
+        // The tool's own sentence, then the refusal of the last click when it kept one: the maker
+        // reads what to do and why the last attempt did not count on one line (U133).
+        hint(ui, step.words.text(lang), center);
+        if let Some(refusal) = step.refusal {
+            hint(ui, refusal.text(lang), center);
+        }
+        return;
+    }
     if let Some(words) = info.area {
         // The pull is a read with one click: the left zone says what the pointer rests on, so a face
         // that cannot be pulled says so before the click instead of after it (G4).
@@ -363,13 +390,20 @@ fn status_command_ui(ui: &mut egui::Ui, info: &StatusInfo, center: f32) {
         hint(ui, Message::VoidHint.text(lang), center);
         return;
     }
-    if let Some(record) = &info.insert {
+    if let Some((record, missing)) = &info.insert {
         // The insertion is one step: the record is chosen on the card and the click hangs it, so the
-        // left zone names the record in hand — or says the card still waits for one (O14).
-        ui.label(match record {
+        // left zone names the record in hand — or says the card still waits for one (O14) — and a
+        // record whose library holds no model says so before the click (O33).
+        let mut sentence = match record {
             Some(name) => Message::InsertStatus.with(lang, [name.as_str()]),
             None => Message::InsertNothingToPlace.text(lang).to_owned(),
-        });
+        };
+        if *missing {
+            let name = record.as_deref().unwrap_or("");
+            sentence.push_str(" — ");
+            sentence.push_str(&Message::InsertMissingModel.with(lang, [name]));
+        }
+        ui.label(sentence);
         hint(ui, Message::InsertRecordHint.text(lang), center);
         return;
     }
@@ -667,6 +701,25 @@ fn warning_chip(ui: &mut egui::Ui, warning: &StatusWarning) -> egui::Response {
 }
 
 impl Document {
+    /// The step the armed tool of the viewport waits for, as its own draft states it (U133).
+    ///
+    /// One sentence per step, owned by the tool: the drill answers from the mouth and the face it
+    /// holds, the frame from the base it drew, the pull from its own arrow. A tool that has no draft
+    /// answers nothing, and the bar falls through to the tools that name their own zone — the ruler's
+    /// stage, the niche's cell, the insertion's record — and at last to the idle sentence.
+    fn armed_step(&self) -> Option<Step> {
+        if let Some(draft) = self.editor.drilling() {
+            return Some(Step { words: draft.hint(), refusal: draft.refusal() });
+        }
+        if let Some(draft) = self.editor.box_draft() {
+            return Some(Step { words: draft.hint(), refusal: None });
+        }
+        if let Some(arm) = self.editor.boolean_arm() {
+            return Some(Step { words: arm.hint(), refusal: arm.refusal_message() });
+        }
+        self.extrude_gizmo.hint().map(|words| Step { words, refusal: None })
+    }
+
     /// Everything the bar reads from this document.
     ///
     /// The armed navigation gesture and the busy state are the window's, so they are handed in
@@ -694,6 +747,7 @@ impl Document {
                 .map(|edit| (edit.draft().segment_count(), edit.is_dirty(), self.contour_gizmo.along())),
             drawing: self.editor.drawing().map(|draft| (draft.tool(), draft.len(), draft.arc_mode())),
             preview_error: self.draw_gizmo.preview_error().map(str::to_owned),
+            step: self.armed_step(),
             measure: self.editor.measure().map(|measure| (measure.stage(), measure.value())),
             // The report row reads the same atom the fill ghost and the part are built from, never a
             // second measurement of the space under the pointer (ADR 0118).
@@ -704,12 +758,15 @@ impl Document {
             // The record in hand, named the way the directory names it; an id the directory lost
             // reads as the id, because that is the only word left for it (ADR 0149).
             insert: self.editor.insert_arm().map(|arm| {
-                arm.item.map(|item| {
-                    self.session
-                        .catalogue()
-                        .item(item)
-                        .map_or_else(|| item.to_string(), |record| record.name().to_owned())
-                })
+                (
+                    arm.item.map(|item| {
+                        self.session
+                            .catalogue()
+                            .item(item)
+                            .map_or_else(|| item.to_string(), |record| record.name().to_owned())
+                    }),
+                    arm.missing_model,
+                )
             }),
             // The row's count is the model's answer, not a second measurement: the bar names what the
             // second click would make (U125).
@@ -762,6 +819,7 @@ mod tests {
             contour: None,
             drawing: None,
             preview_error: None,
+            step: None,
             measure: None,
             void: None,
             insert: None,
@@ -1251,5 +1309,45 @@ mod tests {
                 );
             }
         }
+    }
+    #[test]
+    fn an_armed_boolean_prints_its_step_and_its_refusal() {
+        // U160: the shape U133 gave the draft tools is the boolean arm's too — its own Message while
+        // it waits, and its own refusal when a pick does not build.
+        use model::Placement;
+        let length = |mm: i64| units::Length::from_millimetres(mm).expect("a length");
+        let mut project = testkit::sample_project();
+        let root = project.root().id();
+        let body = project
+            .add_object(
+                root,
+                "Body",
+                Placement::IDENTITY,
+                model::Geometry::mesh(
+                    model::Mesh::cuboid([length(0), length(0), length(0)], [length(100), length(100), length(100)])
+                        .expect("a cube"),
+                ),
+            )
+            .expect("a body");
+        let session = engine::Session::with_directory(project, testkit::sample_catalog());
+        let mut document = crate::document::Document::new(
+            None,
+            &ui::settings::Settings::default(),
+            &crate::Shell::default(),
+            session,
+            crate::PreservedSections::new(),
+            None,
+        )
+        .expect("a document");
+        document.editor.select_nodes(vec![body]);
+        assert!(document.editor.arm_body_boolean(engine::ContourOp::Subtract, document.session.project()));
+        let step = document.armed_step().expect("the boolean answers its step");
+        assert_eq!(step.words, Message::BooleanStepBody);
+        assert_eq!(step.refusal, None);
+        document.editor.refuse_boolean("not a solid".to_owned());
+        let step = document.armed_step().expect("the refusal is a step too");
+        assert_eq!(step.refusal, Some(Message::BooleanNotBuilt));
+        document.editor.cancel_boolean(&mut document.session);
+        assert!(document.armed_step().is_none(), "cancelling returns the bar to idle");
     }
 }

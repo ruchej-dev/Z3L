@@ -41,18 +41,52 @@
     clippy::unreachable
 )]
 
+mod catalog;
+mod edit;
+mod emboss;
 mod id;
 mod library;
+mod light;
 mod material;
+mod ops;
+mod package;
 mod picture;
+mod roughness;
+mod standard;
 mod store;
+mod textures;
 mod wire;
 
-pub use id::MaterialId;
-pub use library::Library;
-pub use material::{
-    Base, Coat, Decor, MAX_ABSORPTION, MAX_IOR, MAX_NAME_CHARS, MAX_PICTURE_CHARS, Material, MaterialError, Turns,
+pub use catalog::{
+    Catalog, Connection, FIRST_EXTERNAL_BASE, LIBRARIES_FILE, LIBRARIES_VERSION, LIBRARY_STRIDE, LibraryInfo,
+    LibraryKind, MAX_CONNECTIONS, PictureSource, STANDARD_BASE, STANDARD_NAME, is_standard_id, next_connection_base,
 };
+pub use edit::{DecorEdit, EditError, EmbossEdit, LightEdit, MaterialEdit, NormalEdit, RoughnessNoiseEdit};
+pub use emboss::{
+    DEFAULT_BOARD_LENGTH, DEFAULT_BOARD_WIDTH, Emboss, EmbossKind, EmbossKnot, EmbossMaps, EmbossPreset,
+    EmbossSettings, MAX_BOARD, MAX_DEPTH, MAX_KNOTS, MAX_MAP_SIDE, MAX_MAP_TEXELS, MIN_BOARD, REFERENCE_TILE_MM,
+};
+pub use id::MaterialId;
+pub use library::{Composition, Library, ProceduralMap};
+pub use light::{
+    DEFAULT_INTENSITY, Light, LightColour, MAX_BEAM_EXPONENT, MAX_NEAR_FADE, MAX_TEMPERATURE, MIN_TEMPERATURE,
+    beam_exponent, kelvin_rgb,
+};
+pub use material::{
+    Base, Coat, ComposeError, Decor, DecorDirection, DecorProjection, FibreAxis, MAX_ABSORPTION, MAX_DECOR_SIZE,
+    MAX_EMISSION_STRENGTH, MAX_GROUP_CHARS, MAX_IOR, MAX_NAME_CHARS, MAX_NORMAL_STRENGTH, MAX_PICTURE_CHARS, Material,
+    MaterialError, MaterialKind, NormalMap, Turns,
+};
+pub use ops::{MaterialRequest, OpError, Outcome, PREVIEW_HEIGHT, PREVIEW_SAMPLES, PREVIEW_WIDTH, Workshop};
+pub use package::{ARCHIVE_EXTENSION, MAX_ARCHIVE_BYTES, MAX_ARCHIVE_ENTRIES, PackageError, Packaged};
 pub use picture::{MAX_PICTURE_SIDE, Picture, PictureError};
-pub use store::{ImportError, LIBRARY_FILE, LoadError, MAX_PICTURE_COPIES, Revision, SaveError, Store, TEXTURES_DIR};
-pub use wire::LIBRARY_VERSION;
+pub use roughness::{MAX_NOISE_SCALE, MIN_NOISE_SCALE, RoughnessNoise, RoughnessPattern};
+pub use standard::{ROOM_CEILING, ROOM_FLOOR, ROOM_FRAME, ROOM_GLASS, ROOM_WALL};
+pub use store::{
+    Edited, ImportError, LIBRARY_FILE, LoadError, MAX_BACKUP_COPIES, MAX_PICTURE_COPIES, Revision, SaveError, Store,
+    TEXTURES_DIR, UpgradeError, Upgraded,
+};
+pub use textures::{TextureAsset, TextureLink, TextureSlot};
+pub use wire::{
+    LIBRARY_VERSION, RecordError, record_from_value, record_to_value, records_from_value, records_to_value,
+};

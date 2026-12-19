@@ -34,19 +34,19 @@ use std::f64::consts::FRAC_1_SQRT_2;
 
 use geom::{DQuat, DVec3};
 use model::{BooleanOp, Bore, BoreDepth, Contour, DrillingSpec, Mesh, PanelNominalSize, PanelOutline, Placement};
-use units::Length;
+use units::{Degrees, Length};
 
 use crate::basis::contour::{self, Record};
 use crate::basis::cut::{self, Reading};
 use crate::basis::outline;
-use crate::basis::{Document, Node, malformed, mesh, revolve};
+use crate::basis::{Document, Kind, Node, malformed, mesh, revolve};
 use crate::error::ImportError;
 use crate::plan::{
     Material, Plan, Planned, PlannedBand, PlannedKind, PlannedMachining, Skipped, Step, StepShape, Swept,
 };
 
 /// The object kinds this module reads, as the file numbers them.
-const K_CONTAINERS: &[i32] = &[1005, 4001, 4004, 10001];
+const K_CONTAINERS: &[i32] = &[1005, 4001, 4004, 4005, 10001];
 const K_PANEL: i32 = 4002;
 const K_INSTANCE: i32 = 3001;
 const K_MESH_BODY: i32 = 10000;
@@ -144,8 +144,19 @@ impl Document {
             }
         }
         if let Some(model) = self.model() {
+            let start = builder.nodes.len();
             for root in objects(model) {
                 builder.walk(root, None, Placement::IDENTITY, true, 0)?;
+            }
+            // A library item that holds several models — a hinge beside the two spare cups it ships
+            // with, a bracket beside the drills it mounts by — arrives as one group named after the
+            // document, so the tree holds one file and not a row of orphan siblings (measured: 4 890
+            // of the owner's 6 810 set documents hold more than one model root).
+            //
+            // A product scene is one model whose parts are its own, so it is not wrapped: the file is
+            // the product, and its 19 roots are the cabinet's parts (measured on `шкаф.b3d`).
+            if self.kind() != Some(Kind::Model) {
+                builder.group(start, model.at(), self.header().name());
             }
         }
         builder.unplaced_components();
@@ -222,6 +233,7 @@ impl<'a> Builder<'a> {
                 offset: node.at(),
                 parent,
                 name,
+                source_name: None,
                 class: None,
                 placement,
                 kind: PlannedKind::Component,
@@ -246,6 +258,7 @@ impl<'a> Builder<'a> {
                         offset: node.at(),
                         parent,
                         name,
+                        source_name: None,
                         class: None,
                         placement: panel.placement,
                         kind: panel.kind,
@@ -274,6 +287,43 @@ impl<'a> Builder<'a> {
         let index = self.nodes.len();
         self.nodes.push(node);
         index
+    }
+
+    /// Wraps the nodes the model's roots made in one group named after the document.
+    ///
+    /// `start` is the index the first of those nodes was pushed at. A document whose roots made a
+    /// single node is left as it is: a group around one thing is a click the person has to learn for
+    /// nothing. The group is inserted *before* them rather than appended, because a parent must
+    /// precede its children in the plan (the importer creates the nodes in this order), so every
+    /// parent index at or after `start` moves up by one.
+    fn group(&mut self, start: usize, offset: usize, name: &str) {
+        let roots = (start..self.nodes.len())
+            .filter(|index| self.nodes.get(*index).is_some_and(|node| node.parent.is_none()))
+            .count();
+        if roots < 2 {
+            return;
+        }
+        let name = match name.split_once('\r') {
+            Some((words, _code)) => words,
+            None => name,
+        };
+        let name = name.trim();
+        let group = Planned {
+            offset,
+            parent: None,
+            name: (!name.is_empty()).then(|| name.to_owned()),
+            source_name: None,
+            class: None,
+            placement: Placement::IDENTITY,
+            kind: PlannedKind::Component,
+        };
+        self.nodes.insert(start, group);
+        for node in self.nodes.iter_mut().skip(start.saturating_add(1)) {
+            node.parent = Some(match node.parent {
+                Some(parent) => parent.saturating_add(1),
+                None => start,
+            });
+        }
     }
 
     /// Counts a node of a kind this build does not make an object of, under its own words.
@@ -405,6 +455,7 @@ impl<'a> Builder<'a> {
         let bands = self.bands(node, &outline_shape.ring, &seats);
         let machining = self.cuts(node, &ring, &seats, shift, thickness)?;
         let material = node.text("Mat").map(Material::of).filter(|material| !material.name().is_empty());
+        let decor_direction = texture_direction(node);
         Ok(Some(PlannedPanel {
             placement: anchored(placement, anchor),
             kind: PlannedKind::Panel {
@@ -416,6 +467,7 @@ impl<'a> Builder<'a> {
                 holes: carried,
                 machining,
                 material,
+                decor_direction,
             },
         }))
     }
@@ -665,9 +717,10 @@ impl<'a> Builder<'a> {
             offset: node.at(),
             parent,
             name,
+            source_name: None,
             class: None,
             placement,
-            kind: PlannedKind::Drilling { spec, drill_mode: mode },
+            kind: PlannedKind::Drilling { spec, fastener: None, drill_mode: mode },
         });
         Ok(())
     }
@@ -712,6 +765,7 @@ impl<'a> Builder<'a> {
             offset: node.at(),
             parent,
             name,
+            source_name: None,
             class: None,
             placement,
             kind: PlannedKind::Constructive { profile, steps: Vec::new(), material, mirrored: false },
@@ -733,6 +787,7 @@ impl<'a> Builder<'a> {
             offset: node.at(),
             parent,
             name,
+            source_name: None,
             class: None,
             placement,
             kind: PlannedKind::Body { mesh, mirrored: false, material },
@@ -758,6 +813,7 @@ impl<'a> Builder<'a> {
             offset: node.at(),
             parent,
             name,
+            source_name: None,
             class: None,
             placement: tree.placement,
             kind: PlannedKind::Constructive {
@@ -1035,12 +1091,38 @@ impl<'a> Builder<'a> {
                 offset: node.at(),
                 parent,
                 name: part_name,
+                source_name: None,
                 class: None,
                 placement,
                 kind: PlannedKind::Body { mesh: part.mesh, mirrored: false, material },
             });
         }
         Ok(())
+    }
+}
+
+/// The texture direction a `4002` panel states, when it states one (U185).
+///
+/// The corpus states `TexDir` as `1` or `2` and `TexAngle` in radians (`1.570796` is a quarter
+/// turn); `TexDir` `1` without an angle is the common default and reads as along the panel's
+/// length, `TexDir` `2` as along its width, and a non-zero `TexAngle` as an angle anticlockwise
+/// from the length, normalised to `0°..360°`. The two directions are measured values; which axis
+/// the shop calls first is read from that common default and falls back to the length.
+fn texture_direction(node: &Node) -> Option<model::DecorDirection> {
+    let angle = node.number("TexAngle").filter(|value| value.is_finite() && *value != 0.0);
+    if let Some(angle) = angle {
+        let degrees = Degrees::from_radians(angle)?;
+        let normalized = degrees.millidegrees().rem_euclid(360_000);
+        return match normalized {
+            0 => Some(model::DecorDirection::AlongLength),
+            90_000 => Some(model::DecorDirection::AlongWidth),
+            millidegrees => model::DecorDirection::angle(Degrees::from_millidegrees(millidegrees)).ok(),
+        };
+    }
+    match node.int("TexDir") {
+        Some(1) => Some(model::DecorDirection::AlongLength),
+        Some(2) => Some(model::DecorDirection::AlongWidth),
+        _ => None,
     }
 }
 
@@ -1246,6 +1328,8 @@ mod tests {
         "Trajectory",
         "Params",
         "typ",
+        "TexDir",
+        "TexAngle",
     ];
 
     /// The id of a name in the fixtures' dictionary.
@@ -1461,6 +1545,56 @@ mod tests {
     }
 
     #[test]
+    fn a_panels_tex_dir_and_tex_angle_become_its_texture_direction() {
+        // U185: the panel states its texture direction in `TexDir` (1 or 2) and `TexAngle` radians;
+        // the plan carries the direction so the shell writes it on the board the file describes.
+        let ring = rectangle(0.0, 0.0, 100.0, 50.0);
+        let roots = vec![container(
+            "Блок",
+            Some([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]),
+            &[
+                panel("Длина", 18.0, "ДСП", &ring, &[fixtures::int(at("TexDir"), 1)]),
+                panel("Ширина", 18.0, "ДСП", &ring, &[fixtures::int(at("TexDir"), 2)]),
+                panel(
+                    "Угол",
+                    18.0,
+                    "ДСП",
+                    &ring,
+                    &[fixtures::int(at("TexDir"), 1), fixtures::real(at("TexAngle"), 0.5)],
+                ),
+                panel(
+                    "Пол-оборота",
+                    18.0,
+                    "ДСП",
+                    &ring,
+                    &[fixtures::int(at("TexDir"), 1), fixtures::real(at("TexAngle"), std::f64::consts::FRAC_PI_2)],
+                ),
+                panel("Нет", 18.0, "ДСП", &ring, &[]),
+            ],
+        )];
+        let document = document(1, &roots, &[]);
+        let plan = document.plan().expect("a scene plans");
+        let directions: Vec<Option<model::DecorDirection>> = plan
+            .nodes()
+            .iter()
+            .filter_map(|node| match &node.kind {
+                PlannedKind::Panel { decor_direction, .. } => Some(*decor_direction),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            directions,
+            vec![
+                Some(model::DecorDirection::AlongLength),
+                Some(model::DecorDirection::AlongWidth),
+                Some(model::DecorDirection::Angle(Degrees::from_radians(0.5).expect("a finite angle"))),
+                Some(model::DecorDirection::AlongWidth),
+                None,
+            ]
+        );
+    }
+
+    #[test]
     fn a_scene_lands_as_a_container_of_a_panel_with_its_hole_its_band_and_the_parts_of_its_fittings() {
         // A block holding one panel — a rectangle with a round hole and a band on its first segment —
         // and one instance of a two-part component, which is the whole of a scene's content.
@@ -1592,6 +1726,74 @@ mod tests {
         assert!(
             turned(first.placement.rotation() * DVec3::X, (-1.0, 0.0, 0.0)),
             "and the file's X axis points the other way, so the maker's left stays their left"
+        );
+    }
+
+    #[test]
+    fn a_hardware_document_that_holds_several_models_arrives_as_one_group() {
+        // Measured on the owner's sets: 4 890 of 6 810 documents hold more than one model root — a
+        // hinge beside the two spare cups it ships with — so importing them flat would leave a row
+        // of orphan siblings at the document's root. The owner's ruling of 2026-12-14 is one group.
+        let arm = extrusion("Плечо", 18.0, "Сталь", &rectangle(0.0, 0.0, 100.0, 50.0), None);
+        let cup = extrusion("Чашка", 18.0, "Сталь", &rectangle(0.0, 0.0, 20.0, 20.0), None);
+        let plan = document(2, &[arm, cup], &[]).plan().expect("the document plans");
+        let nodes = plan.nodes();
+        assert_eq!(nodes.len(), 3, "one group and the two models it holds");
+        let group = nodes.first().expect("the group");
+        assert!(matches!(group.kind, PlannedKind::Component), "a group is a container");
+        assert!(group.parent.is_none(), "the group is the document's own node");
+        assert_eq!(group.name.as_deref(), Some("Шкаф"), "named after the document's own article");
+        for model in nodes.iter().skip(1) {
+            assert!(matches!(model.kind, PlannedKind::Constructive { .. }), "{:?}", model.kind);
+            assert_eq!(model.parent, Some(0), "each model lives in the group");
+        }
+    }
+
+    #[test]
+    fn a_hardware_document_of_one_model_is_not_wrapped() {
+        let only = extrusion("Плечо", 18.0, "Сталь", &rectangle(0.0, 0.0, 100.0, 50.0), None);
+        let plan = document(2, &[only], &[]).plan().expect("the document plans");
+        assert_eq!(plan.nodes().len(), 1);
+        assert!(plan.nodes()[0].parent.is_none(), "a group around one thing is a click for nothing");
+    }
+
+    #[test]
+    fn a_product_scene_keeps_its_parts_at_the_documents_root() {
+        // The cabinet is one product and its roots are the parts it is made of: a level above them
+        // would be the file's own structure and not the product's.
+        let left = extrusion("Боковина", 18.0, "ДСП", &rectangle(0.0, 0.0, 100.0, 50.0), None);
+        let right = extrusion("Боковина2", 18.0, "ДСП", &rectangle(200.0, 0.0, 300.0, 50.0), None);
+        let plan = document(1, &[left, right], &[]).plan().expect("the document plans");
+        assert_eq!(plan.nodes().len(), 2);
+        for root in plan.nodes() {
+            assert!(root.parent.is_none(), "a scene's roots are the document's roots");
+        }
+    }
+
+    #[test]
+    fn a_semi_finished_part_is_a_group_of_the_components_it_holds() {
+        // Measured on the sets: 552 documents — every Kinvaro L-80 lifting mechanism — are one
+        // `4005` root holding placed instances. A reader that skips the kind imports none of them:
+        // the component is then "a component the model does not place" and the file is empty.
+        let bracket = fitting(9, "Кронштейн Kinvaro", &[hole([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 2.5, 13.0, &[])]);
+        let part = node(
+            4005,
+            "Подъёмник Kinvaro L-80",
+            None,
+            &[object(at("Objs"), &[instance("Кронштейн Kinvaro", 9, [500.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0])])],
+        );
+        let plan = document(3, &[part], &[bracket]).plan().expect("the document plans");
+        let nodes = plan.nodes();
+        assert_eq!(nodes.len(), 2, "the part's group and the line its component drills");
+        assert!(matches!(nodes[0].kind, PlannedKind::Component));
+        assert_eq!(nodes[0].name.as_deref(), Some("Подъёмник Kinvaro L-80"));
+        assert!(nodes[0].parent.is_none(), "one model, so no group above it");
+        assert!(matches!(nodes[1].kind, PlannedKind::Drilling { .. }));
+        assert_eq!(nodes[1].parent, Some(0), "the line stands in the part");
+        assert!(
+            !kinds(&plan).iter().any(|(name, _)| *name == "drill of a component the model does not place"),
+            "the instance places its component: {:?}",
+            kinds(&plan)
         );
     }
 
@@ -1761,6 +1963,27 @@ mod tests {
             assert_eq!(bodies, 69, "the fragments\' bodies");
             assert_eq!(counted, 8, "and the sweeps, which this build counts and does not bake");
         }
+        // The owner's ruling of 2026-12-14: a library document that holds several models is one
+        // group, so an import never leaves orphan siblings at the document's root. A product scene
+        // is one model and keeps its parts there (measured: 19 roots in `шкаф.b3d`).
+        let mut grouped = 0usize;
+        for folder in [root.join("f3d"), root.join("fr3d")] {
+            let Ok(entries) = std::fs::read_dir(folder) else { continue };
+            for entry in entries.flatten() {
+                let bytes = std::fs::read(entry.path()).expect("a document");
+                let plan = crate::basis::read(&bytes).expect("it frames").plan().expect("it plans");
+                let roots = plan.nodes().iter().filter(|node| node.parent.is_none()).count();
+                assert!(roots <= 1, "{} left {roots} siblings at the root", entry.path().display());
+                if plan
+                    .nodes()
+                    .first()
+                    .is_some_and(|node| node.parent.is_none() && matches!(node.kind, PlannedKind::Component))
+                {
+                    grouped = grouped.saturating_add(1);
+                }
+            }
+        }
+        assert!(grouped > 0, "a library document of several models arrives as one group");
     }
 
     #[test]
@@ -1810,7 +2033,7 @@ mod tests {
         assert!(near(lines[0].placement.translation(), (1.0, 2.0, 3.0)), "the instance places the line");
         assert!(near(lines[0].placement.transform_vector(DVec3::Z), (1.0, 0.0, 0.0)), "+Z is the file's axis");
         assert!(near(lines[1].placement.translation(), (19.0, 2.0, 3.0)), "the second point is its own");
-        let PlannedKind::Drilling { spec, drill_mode } = &lines[0].kind else { panic!("a line") };
+        let PlannedKind::Drilling { spec, drill_mode, .. } = &lines[0].kind else { panic!("a line") };
         assert_eq!(drill_mode, &None, "the fixture states no `DrillMode`");
         let far = spec.far.expect("the hole is the main bore");
         assert_eq!(far.diameter(), mm(7), "a 3.5 mm radius is a 7 mm bore");
@@ -1824,7 +2047,7 @@ mod tests {
         let body = drill_body("Отверстие", [10.0, 20.0, 30.0, 0.0, 0.0, 0.0, 1.0], 7.5, 13.5);
         let plan = document(1, &[body], &[]).plan().expect("the document plans");
         assert_eq!(plan.nodes().len(), 1, "the cylinder is one node and it is not a body");
-        let PlannedKind::Drilling { spec, drill_mode } = &plan.nodes()[0].kind else { panic!("a line") };
+        let PlannedKind::Drilling { spec, drill_mode, .. } = &plan.nodes()[0].kind else { panic!("a line") };
         assert_eq!(drill_mode, &None);
         assert_eq!(spec.far.map(model::Bore::diameter), Some(mm(15)));
         // The body is a root, so the file's frame is turned once here and only here: the point

@@ -12,8 +12,9 @@ use geom::DVec3;
 use model::{
     ClassCode, Contour, ContourSegment, CutoutDepth, CutoutShape, EdgeRef, Extent, FaceSide, FastenSpan, Fill,
     GrooveSpan, Id, ItemId, Level, Machining, MachiningParams, Measure, Mount, Nesting, Node, Opening, Panel,
-    PanelGeometry, PanelNominalSize, Placement, Project, PropertyValue, SYSTEM_CLASS, SYSTEM_COMPONENT,
-    SYSTEM_PROTOTYPE_ID, SYSTEM_PROTOTYPE_PARAMETERS, SYSTEM_PROTOTYPE_VERSION, Supply,
+    PanelGeometry, PanelNominalSize, Placement, Project, PropertyValue, SYSTEM_CLASS, SYSTEM_COMPARTMENT,
+    SYSTEM_COMPONENT, SYSTEM_MANUAL, SYSTEM_PROTOTYPE_ID, SYSTEM_PROTOTYPE_KIND, SYSTEM_PROTOTYPE_PARAMETERS,
+    SYSTEM_PROTOTYPE_VERSION, Supply,
 };
 use serde_json::{Value, json};
 use text::{Lang, Message};
@@ -47,6 +48,8 @@ pub fn build(project: &Project, catalog: &Catalogue, aging: PriceAging) -> Resul
     push(&mut tables, "facades", &context.facades)?;
     push(&mut tables, "fittings", &context.fittings)?;
     push(&mut tables, "machining", &context.machining)?;
+    push(&mut tables, "profiles", &context.profiles)?;
+    push_joints(&mut tables, project, catalog)?;
     push(&mut tables, "properties", &context.properties)?;
     push_sheets(&mut tables, &context.sheets)?;
     push_products(&mut tables, project, &context.products)?;
@@ -67,6 +70,7 @@ struct Context {
     /// a run of fasteners names the record on its panel (`docs/domain/fasteners.md` §6).
     fittings: BTreeMap<(u64, u64), Vec<Cell>>,
     machining: BTreeMap<u64, Vec<Cell>>,
+    profiles: BTreeMap<(u64, usize), Vec<Cell>>,
     properties: BTreeMap<(u64, String), Vec<Cell>>,
     products: BTreeMap<u64, ProductAgg>,
     materials: BTreeMap<ItemId, MaterialFacts>,
@@ -158,10 +162,25 @@ fn walk(
         let id = child.id();
         let path = if prefix.is_empty() { child.name().to_owned() } else { format!("{prefix}/{}", child.name()) };
         let class = project.class(id).unwrap_or(ClassCode::UNCLASSIFIED);
-        context.nodes.insert(id.get(), node_row(id, parent.get(), child.name(), child.placement(), class, &path));
+        let frame = match child {
+            Node::Panel(panel) => panel.frame_placement()?,
+            _ => child.placement(),
+        };
+        context.nodes.insert(id.get(), node_row(id, parent.get(), child.name(), frame, class, &path));
         note_class(context, class);
         note_properties(context, project.properties(id), id);
-        if level_of(class) == Some(Level::Fitting) {
+        if let Some(instance) = project.instance(id)
+            && let Some(table) = catalog.mechanism_table(instance.item())
+        {
+            // A mechanism is a class whose parts a hardware rule names (O32): one fitting row per
+            // part, in the rule's field order, each priced at its record's piece price times count.
+            let inputs = mechanism_inputs(project, id, table);
+            let parts = catalog.mechanism_parts(instance.item(), &inputs)?;
+            for (index, part) in parts.iter().enumerate() {
+                let ordinal = u64::try_from(index).unwrap_or(0).saturating_add(1);
+                context.fittings.insert((id.get(), ordinal), mechanism_part_row(project, catalog, id, ordinal, part));
+            }
+        } else if level_of(class) == Some(Level::Fitting) {
             context.fittings.insert((id.get(), 0), fitting_row(project, catalog, id, class));
         }
         // A bought bar is cut to length, so it is a row of the cut list even though it is no panel:
@@ -211,7 +230,7 @@ fn panel_rows(project: &Project, catalog: &Catalogue, context: &mut Context, pan
             Cell::Integer(facts.geometry.overall_length().micrometres()),
             Cell::Integer(facts.geometry.overall_width().micrometres()),
             Cell::Integer(area_mm2),
-            Cell::Text("none".to_owned()),
+            Cell::Text(grain_text(panel.decor_direction()).to_owned()),
             Cell::Text(nesting_text(class).to_owned()),
             Cell::Integer(facts.banding_total_um),
             Cell::Integer(price_minor),
@@ -267,6 +286,25 @@ fn panel_rows(project: &Project, catalog: &Catalogue, context: &mut Context, pan
                 Cell::Integer(0),
                 Cell::Integer(depth_um),
                 Cell::Json(params),
+            ],
+        );
+    }
+
+    for (seq, profile) in panel.edge_profiles().iter().enumerate() {
+        let target = serde_json::to_value(profile.target())?;
+        context.profiles.insert(
+            (panel.id().get(), seq),
+            vec![
+                Cell::Integer(panel.id().get() as i64),
+                Cell::Integer(seq as i64),
+                Cell::Json(target),
+                Cell::Text("roundover".to_owned()),
+                Cell::Integer(profile.top_radius().micrometres()),
+                Cell::Integer(profile.bottom_radius().micrometres()),
+                Cell::Integer(i64::from(profile.shift().parts())),
+                Cell::Integer(profile.offset().micrometres()),
+                Cell::Integer(profile.length().micrometres()),
+                Cell::Text(profile.finish().map_or("", model::FinishSection::slug).to_owned()),
             ],
         );
     }
@@ -504,6 +542,68 @@ fn facade_row(facts: &PanelFacts<'_>, product_id: u64, glass: bool) -> Vec<Cell>
     ]
 }
 
+/// The build's own numbers a mechanism node carries, read for the axes its rule declares.
+///
+/// A node stores its chosen axis values as its own properties, named by the axis slug: a length as a
+/// length, an angle as an angle (millidegrees), a count as an integer and a word as text or a choice.
+fn mechanism_inputs(
+    project: &Project,
+    id: Id,
+    table: &catalog::RuleTable,
+) -> BTreeMap<catalog::Slug, catalog::AxisValue> {
+    let mut inputs = BTreeMap::new();
+    let Some(properties) = project.properties(id) else { return inputs };
+    for axis in table.axes() {
+        let Some(value) = properties.get(axis.key().as_str()) else { continue };
+        let typed = match (axis.ty(), value) {
+            (catalog::AxisType::Length, PropertyValue::Length { value }) => Some(catalog::AxisValue::Length(*value)),
+            (catalog::AxisType::Number, PropertyValue::Integer { value }) => Some(catalog::AxisValue::Number(*value)),
+            (catalog::AxisType::Number, PropertyValue::Angle { value }) => {
+                Some(catalog::AxisValue::Number(value.millidegrees()))
+            }
+            (catalog::AxisType::Slug, PropertyValue::Text { value }) => {
+                catalog::Slug::new(value.clone()).ok().map(catalog::AxisValue::Slug)
+            }
+            (catalog::AxisType::Slug, PropertyValue::Choice { key, .. }) => {
+                catalog::Slug::new(key.clone()).ok().map(catalog::AxisValue::Slug)
+            }
+            _ => None,
+        };
+        if let Some(value) = typed {
+            inputs.insert(axis.key().clone(), value);
+        }
+    }
+    inputs
+}
+
+/// One fitting row of a mechanism part: the mechanism node, the part's record, its count and price.
+fn mechanism_part_row(
+    project: &Project,
+    catalog: &Catalogue,
+    id: Id,
+    ordinal: u64,
+    part: &catalog::MechanismPart,
+) -> Vec<Cell> {
+    let item = catalog.item(part.item);
+    let class = item.and_then(|item| item.class());
+    let each = item
+        .and_then(|item| catalog.price(item))
+        .filter(|price| price.unit == catalog::PriceUnit::Piece)
+        .map_or(0, |price| rounded_i64(price.value().minor() as f64).unwrap_or(0));
+    let count = i64::try_from(part.count).unwrap_or(i64::MAX);
+    vec![
+        Cell::Integer(id.get() as i64),
+        Cell::Integer(i64::try_from(ordinal).unwrap_or(i64::MAX)),
+        Cell::Integer(project.parent_of(id).map_or(0, |parent| parent.get() as i64)),
+        Cell::Integer(project.product_of(id).map_or(0, Id::get) as i64),
+        Cell::Text(class.map_or_else(String::new, class_text)),
+        Cell::Text(String::new()),
+        Cell::Integer(count),
+        Cell::Text(part.item.to_string()),
+        Cell::Integer(each.saturating_mul(count)),
+    ]
+}
+
 /// The fitting row of one node whose class names a fitting.
 ///
 /// A fitting bought by the piece is the record an instance names, and its price is that record's price
@@ -569,6 +669,98 @@ fn fastening_row(
     ])
 }
 
+/// The purchase rows of the document's fastener joints, one row per joint and host panel.
+///
+/// A joint is a record of its own and not a run on a panel, so it cannot be a `fittings` row: the
+/// fittings table is keyed by the panel that carries the machining record, and a joint lists the
+/// panels it joins (`docs/domain/fasteners.md` §6, K13). The count is derived from the rule the joint
+/// names — its own table first, then the record's — and a joint whose rule nobody answers is left out
+/// rather than counted as one, exactly as a hand-authored run is.
+fn push_joints(tables: &mut Tables, project: &Project, catalog: &Catalogue) -> Result<(), ExportError> {
+    let table = tables.table_mut("joints").ok_or(ExportError::MissingTable("joints"))?;
+    let mut rows: Vec<(u64, u64, Vec<Cell>)> = Vec::new();
+    for connection in project.connections() {
+        let record = connection.fastener();
+        let item = catalog.item(record);
+        let class = item.and_then(catalog::NomenclatureItem::class).map_or_else(String::new, class_text);
+        let each = item
+            .and_then(|item| catalog.price(item))
+            .filter(|price| price.unit == catalog::PriceUnit::Piece)
+            .map_or(0, |price| rounded_i64(price.value().minor() as f64).unwrap_or(0));
+        for joint in connection.hosts() {
+            let Some(panel) = project.panel(joint.panel()) else {
+                continue;
+            };
+            let thickness = panel
+                .material()
+                .and_then(|material| catalog.board(material))
+                .map_or_else(|| panel.last_known_thickness(), |board| board.thickness);
+            // The stretch the run covers is the document's own answer: the whole end, or the contact
+            // patch the joint shares with the panel it names (K3's «пятно контакта», K13).
+            let edge = joint.surface().as_edge();
+            let run = project
+                .connection_interval(connection, joint)
+                .and_then(|(low, high)| high.checked_sub(low))
+                .and_then(|available| connection.span().along(available))
+                .and_then(|(start, finish)| finish.checked_sub(start));
+            let count = run
+                .and_then(|run| {
+                    catalog.fastener_positions_by(
+                        connection.rule().map(model::RuleName::as_str),
+                        record,
+                        thickness,
+                        run,
+                    )
+                })
+                .map_or(0, |positions| i64::try_from(positions.len()).unwrap_or(i64::MAX));
+            let panels = serde_json::Value::Array(
+                connection
+                    .joints()
+                    .iter()
+                    .map(|joint| {
+                        serde_json::json!({
+                            "panel": joint.panel().get(),
+                            "surface": match joint.surface().as_edge() {
+                                Some(edge) => serde_json::json!({ "edge": edge.to_string() }),
+                                None => serde_json::json!({
+                                    "face": joint.surface().as_face().map(FaceSide::label).unwrap_or(""),
+                                }),
+                            },
+                        })
+                    })
+                    .collect(),
+            );
+            let plug = match connection.plug() {
+                model::Plug::Auto => "auto".to_owned(),
+                model::Plug::Never => "never".to_owned(),
+                model::Plug::Article { item } => item.to_string(),
+            };
+            rows.push((
+                connection.id().get(),
+                joint.panel().get(),
+                vec![
+                    Cell::Integer(connection.id().get() as i64),
+                    Cell::Integer(joint.panel().get() as i64),
+                    Cell::Integer(project.product_of(joint.panel()).map_or(0, Id::get) as i64),
+                    Cell::Text(edge.map(|edge| edge.to_string()).unwrap_or_default()),
+                    Cell::Json(panels),
+                    Cell::Text(class.clone()),
+                    Cell::Text(record.to_string()),
+                    Cell::Integer(count),
+                    Cell::Text(connection.rule().map(|rule| rule.as_str().to_owned()).unwrap_or_default()),
+                    Cell::Text(plug),
+                    Cell::Integer(each.saturating_mul(count)),
+                ],
+            ));
+        }
+    }
+    rows.sort_by_key(|(joint, host, _)| (*joint, *host));
+    for (_, _, row) in rows {
+        table.push(row)?;
+    }
+    Ok(())
+}
+
 /// The length of the edge a fastener run is anchored to, read from the panel's own outline.
 fn edge_length(panel: &Panel, edge: EdgeRef) -> Option<Length> {
     let geometry = panel.geometry_with_fallbacks().ok()?;
@@ -589,33 +781,48 @@ fn edge_length(panel: &Panel, edge: EdgeRef) -> Option<Length> {
 /// workshop buys whole multiples of what a supplier sells, so the charge is the length rounded up to
 /// the record's cut multiple, and a record that names none is charged as asked (`§11`, ADR 0267).
 fn linear_row(project: &Project, catalog: &Catalogue, context: &mut Context, id: Id, class: ClassCode) {
-    let Some(instance) = project.instance(id) else {
-        return;
-    };
-    let Some(bounds) = instance.last_known_bounds() else {
-        return;
-    };
-    let record = catalog.item(instance.item());
     let product_id = project.product_of(id).map_or(0, Id::get);
-    let min = bounds.min();
-    let max = bounds.max();
-    let extents: Vec<i64> = (0..3)
-        .map(|axis| {
-            let (low, high) = (min.get(axis).copied(), max.get(axis).copied());
-            match (low, high) {
-                (Some(low), Some(high)) => high.micrometres().saturating_sub(low.micrometres()),
-                _ => 0,
-            }
-        })
-        .collect();
-    let length = extents.iter().copied().max().unwrap_or(0).max(0);
-    let section = extents.iter().copied().min().unwrap_or(0).max(0);
+    // A profile member has no instance record: the furniture profile compiles onto the shared
+    // sweep (N44, ADR 0354), so its length is the sweep-derived developed length of its trimmed
+    // guide and its section the smaller side of its own section contour (N42, ADR 0349). Its
+    // optional catalogue profile record supplies the purchase unit and the price exactly as an
+    // instance's does.
+    let (length, section, item) =
+        if let Some(member) = project.object(id).and_then(|object| object.geometry().as_profile()) {
+            let length = member.developed_length().micrometres().max(0);
+            let (min, max) = member.section().bounds_micrometres();
+            let width = max[0].saturating_sub(min[0]);
+            let height = max[1].saturating_sub(min[1]);
+            (length, width.min(height).max(0), member.record())
+        } else {
+            let Some(instance) = project.instance(id) else {
+                return;
+            };
+            let Some(bounds) = instance.last_known_bounds() else {
+                return;
+            };
+            let min = bounds.min();
+            let max = bounds.max();
+            let extents: Vec<i64> = (0..3)
+                .map(|axis| {
+                    let (low, high) = (min.get(axis).copied(), max.get(axis).copied());
+                    match (low, high) {
+                        (Some(low), Some(high)) => high.micrometres().saturating_sub(low.micrometres()),
+                        _ => 0,
+                    }
+                })
+                .collect();
+            let length = extents.iter().copied().max().unwrap_or(0).max(0);
+            let section = extents.iter().copied().min().unwrap_or(0).max(0);
+            (length, section, Some(instance.item()))
+        };
+    let record = item.and_then(|item| catalog.item(item));
     let multiple = record
         .and_then(|record| catalog.length(record, catalog::CUT_MULTIPLE_SLUG))
         .map_or(length, |multiple| multiple.micrometres());
     let chargeable = chargeable_length(length, multiple);
     let price = linear_price(catalog, record, chargeable);
-    let material_id = record.map_or(String::new(), |_| instance.item().to_string());
+    let material_id = item.map_or(String::new(), |item| item.to_string());
     let material = record.map_or_else(String::new, |record| record.name().to_owned());
     context.parts.insert(
         id.get(),
@@ -873,8 +1080,17 @@ fn note_properties(context: &mut Context, properties: Option<&model::Properties>
 
 /// Whether a property key belongs to the document rather than to the user.
 fn is_system_key(key: &str) -> bool {
-    [SYSTEM_CLASS, SYSTEM_COMPONENT, SYSTEM_PROTOTYPE_ID, SYSTEM_PROTOTYPE_VERSION, SYSTEM_PROTOTYPE_PARAMETERS]
-        .contains(&key)
+    [
+        SYSTEM_CLASS,
+        SYSTEM_COMPONENT,
+        SYSTEM_COMPARTMENT,
+        SYSTEM_MANUAL,
+        SYSTEM_PROTOTYPE_ID,
+        SYSTEM_PROTOTYPE_KIND,
+        SYSTEM_PROTOTYPE_VERSION,
+        SYSTEM_PROTOTYPE_PARAMETERS,
+    ]
+    .contains(&key)
 }
 
 /// One row of the property table.
@@ -1125,6 +1341,16 @@ fn level_of(class: ClassCode) -> Option<Level> {
 /// The supply trait of a class, or nothing when the class is unknown.
 fn supply_of(class: ClassCode) -> Option<Supply> {
     class.traits().map(|traits| traits.supply())
+}
+
+/// The grain a panel states for the cutting list: its own texture direction when it names one of the
+/// two axes, and `none` when it names none or an angle the package's three values do not carry (U185).
+fn grain_text(direction: Option<model::DecorDirection>) -> &'static str {
+    match direction {
+        Some(model::DecorDirection::AlongLength) => "length",
+        Some(model::DecorDirection::AlongWidth) => "width",
+        Some(model::DecorDirection::Angle(_)) | None => "none",
+    }
 }
 
 /// The nesting flag of a class, or empty when the class says nothing.

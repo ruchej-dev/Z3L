@@ -18,7 +18,8 @@ use model::{
     StructuralKind, ToolBody,
 };
 use project::{
-    Container, DEFAULT_OVERLAY_LAP, FORMAT, FORMAT_VERSION, MAX_SCENE_BYTES, SceneFile, SceneFileError, SceneSettings,
+    Container, DEFAULT_OVERLAY_LAP, FORMAT, FORMAT_VERSION, MAX_SCENE_BYTES, ReadStage, SceneFile, SceneFileError,
+    SceneSettings,
 };
 use units::{Degrees, Length};
 
@@ -117,6 +118,27 @@ fn a_scene_without_the_settings_answers_the_builds_factory_numbers() {
 }
 
 #[test]
+fn a_scene_carries_its_own_material_records_and_an_absent_section_stays_absent() {
+    // U194: a scene may carry records that stand in front of the workshop library for that scene
+    // alone. The section is additive, so a scene without one writes no section and the golden stays
+    // the golden.
+    let bare = SceneFile::parse(GOLDEN).expect("the golden loads");
+    assert!(bare.materials().is_none(), "the golden names no scene-local material");
+    assert_eq!(bare.to_bytes().expect("serializes"), GOLDEN, "no section is invented on save");
+
+    let records = serde_json::json!([{ "id": 1, "name": "Scene oak", "base": { "colour": [0.5, 0.4, 0.3] } }]);
+    let scene = SceneFile::new(bare.document().clone())
+        .with_settings(bare.settings())
+        .with_materials(records.clone())
+        .with_extra(bare.extra().clone());
+    let bytes = scene.to_bytes().expect("a scene serializes");
+    let again = SceneFile::parse(&bytes).expect("the scene reads back");
+    assert_eq!(again.materials(), Some(&records), "the records ride back");
+    assert_eq!(again.to_bytes().expect("a scene serializes"), bytes, "a save gives the same bytes");
+    assert!(!again.extra().contains_key("materials"), "the named section is not also an unknown one");
+}
+
+#[test]
 fn a_settings_section_this_build_cannot_read_is_a_sentence() {
     // The section is denied unknown fields, so a misspelling is not silently ignored: a scene whose
     // lap nobody can read would build parts with one number and say they carry another.
@@ -180,6 +202,23 @@ fn the_golden_file_carries_every_node_kind() {
 
     let ball = document.object(id(5)).expect("the primitive loads");
     assert!(ball.geometry().as_primitive().is_some(), "a primitive stores its parameters");
+
+    let profile = document.object(id(18)).expect("the profile member loads");
+    let member = profile.geometry().as_profile().expect("a profile payload");
+    assert!(!member.guide().is_straight(), "the bent guide survives the file");
+    assert!(member.placement().mirror_x);
+    assert_eq!(member.ends().start.trim, Length::from_millimetres(10).expect("a trim"));
+    assert!(matches!(member.ends().end.cut, model::EndCut::Height { .. }), "the end cut survives");
+    assert_eq!(member.orientation(), Degrees::from_millidegrees(15_000), "the tangent angle survives the file");
+
+    let flame = document.object(id(19)).expect("the swept body loads");
+    let swept = flame.geometry().as_constructive().expect("a constructive payload");
+    let sweep = swept.sweep_feature().expect("a sweep base feature");
+    assert_eq!(sweep.stations().len(), 2, "both guide stations survive the file");
+    assert!(sweep.stations()[1].via.is_some(), "the arc via point survives the file");
+    assert_eq!(sweep.stations()[1].scale, 600, "the station scale survives the file");
+    assert_eq!(sweep.orientation(), Degrees::from_millidegrees(10_000), "the tangent angle survives the file");
+    assert_eq!(sweep.ends().end, model::SweepEnd::Collapse, "the collapsed end survives the file");
 
     // A baked mesh is one asset, and the golden carries two nodes that draw the same one (K7).
     let beam = document.object(id(16)).expect("the beam loads");
@@ -505,4 +544,65 @@ fn an_empty_scene_has_no_camera_or_light() {
     assert!(again.document().query(&NodeQuery::any().with_kind(StructuralKind::Light)).is_empty());
     assert!(again.document().query(&NodeQuery::any().with_kind(StructuralKind::Object)).is_empty());
     assert!(again.document().root().children().is_empty(), "the empty scene holds no nodes");
+}
+
+#[test]
+fn a_staged_read_reports_its_bytes_and_its_decoding_step() {
+    // X156: a scene large enough to be read in chunks reports the bytes as they arrive and says when
+    // decoding starts, so the opening surface can paint a determinate bar and then a spinner.
+    let dir = TempDir::new("staged-read");
+    let target = dir.path().join("scene.z3l");
+    let scene = SceneFile::parse(GOLDEN).expect("the golden loads");
+    scene.write(&target).expect("write");
+
+    let mut stages = Vec::new();
+    let loaded = SceneFile::read_reporting(&target, &mut |stage| stages.push(stage), &|| false)
+        .expect("the golden reads through the staged door");
+    assert_eq!(loaded.document(), scene.document());
+    let total = fs::metadata(&target).expect("the written file").len();
+    assert_eq!(
+        stages.first(),
+        Some(&ReadStage::Reading { bytes: 0, total: Some(total) }),
+        "the read opens by naming the file's size"
+    );
+    let last_reading = stages.iter().rev().find_map(|stage| match stage {
+        ReadStage::Reading { bytes, total } => Some((*bytes, *total)),
+        ReadStage::Decoding => None,
+    });
+    assert_eq!(last_reading, Some((total, Some(total))), "the last reading row reaches the whole file");
+    assert_eq!(stages.last(), Some(&ReadStage::Decoding), "decoding is named after the bytes are in memory");
+}
+
+#[test]
+fn a_cancelled_read_stops_and_reports_cancelled() {
+    // X156: cancelling an open must not wait for a file to be read; the reader stops at its next
+    // chunk and answers a cancelled read that the shell ignores.
+    let dir = TempDir::new("staged-cancel");
+    let target = dir.path().join("scene.z3l");
+    let scene = SceneFile::parse(GOLDEN).expect("the golden loads");
+    scene.write(&target).expect("write");
+
+    let error = SceneFile::read_reporting(&target, &mut |_| {}, &|| true).expect_err("a cancelled read stops");
+    assert!(matches!(error, SceneFileError::Cancelled), "error was {error}");
+}
+
+#[test]
+fn a_bent_panel_round_trips_through_the_scene_file() {
+    let mm = Length::from_micrometres;
+    let directory = TempDir::new("bent");
+    let target = directory.path().join("bent.z3l");
+    let size = model::PanelNominalSize::new(mm(700_000), mm(500_000)).expect("size");
+    let panel = model::Panel::new(id(2), "Bent", size, None, mm(18_000), Placement::IDENTITY).expect("panel");
+    let root = TreeContainer::new(id(1), "Root", Placement::IDENTITY, vec![panel.into()]);
+    let mut project = Project::new(root).expect("a valid project");
+    let bend = model::PanelBend::wall(mm(200_000), Degrees::from_millidegrees(90_000), mm(150_000)).expect("bend");
+    project.set_panel_bend(id(2), Some(bend)).expect("bend the panel");
+    SceneFile::new(project).write(&target).expect("write the scene");
+    let loaded = SceneFile::read(&target).expect("read the scene");
+    assert_eq!(loaded.document().panel(id(2)).expect("the panel").bend(), Some(bend), "the bend survives the file");
+    assert_eq!(
+        loaded.document().panel(id(2)).expect("the panel").nominal_size().length(),
+        mm(700_000),
+        "the developed length survives"
+    );
 }

@@ -208,6 +208,9 @@ pub(crate) fn panel_bounds(children: &[Node], parent: Placement, depth: u32) -> 
         };
         match child {
             Node::Panel(panel) => {
+                let Ok(frame) = Placement::compose(relative, panel.kind().stance()) else {
+                    continue;
+                };
                 let size = panel.nominal_size();
                 let length = size.length().millimetres_f64();
                 let width = size.width().millimetres_f64();
@@ -215,7 +218,7 @@ pub(crate) fn panel_bounds(children: &[Node], parent: Placement, depth: u32) -> 
                 for x in [0.0, length] {
                     for y in [0.0, width] {
                         for z in [0.0, thickness] {
-                            include(relative.transform_point(DVec3::new(x, y, z)));
+                            include(frame.transform_point(DVec3::new(x, y, z)));
                         }
                     }
                 }
@@ -272,6 +275,9 @@ pub(crate) fn object_bounds_mm(geometry: &Geometry) -> Option<(DVec3, DVec3)> {
             Some((to_point(min), to_point(max)))
         }
         Geometry::Constructive(constructive) => {
+            if let Some(sweep) = constructive.sweep_feature() {
+                return sweep.bounds_mm(constructive.path());
+            }
             let (min, max) = constructive.path().bounds_micrometres();
             let height = constructive.height()?.micrometres();
             Some((
@@ -300,6 +306,7 @@ pub(crate) fn object_bounds_mm(geometry: &Geometry) -> Option<(DVec3, DVec3)> {
                 DVec3::new(max[0] as f64 / 1000.0, max[1] as f64 / 1000.0, 0.0),
             ))
         }
+        Geometry::Profile(member) => member.bounds_mm(),
     }
 }
 

@@ -25,8 +25,8 @@ use catalog::{
 };
 use geom::{DQuat, DVec3};
 use model::{
-    Boolean, BooleanOp, BooleanTool, Bore, BoreDepth, Constructive, Container, DrillingSpec, Extrude, Feature,
-    Geometry, Id, ItemId, Path as ContourPath, Placement, Primitive, Project, ToolBody,
+    Boolean, BooleanOp, BooleanTool, Bore, BoreDepth, ClassCode, Constructive, Container, DrillingSpec, Extrude,
+    Feature, Geometry, Id, ItemId, Path as ContourPath, Placement, Primitive, Project, ToolBody,
 };
 use project::SceneFile;
 use units::Length;
@@ -91,7 +91,7 @@ fn registry() -> serde_json::Value {
             { "code": 12, "slug": "cutting-length", "label": "Cutting length", "type": "length", "min_um": 1_000, "max_um": 1_000_000 },
             { "code": 13, "slug": "depth", "label": "Depth", "type": "length", "min_um": 1_000, "max_um": 1_000_000 },
             { "code": 14, "slug": "cut-multiple", "label": "Cut multiple", "type": "length", "min_um": 1_000, "max_um": 6_000_000 },
-            { "code": 15, "slug": "layout-rule", "label": "Layout rule", "type": "text", "max_chars": 64 },
+            { "code": 15, "slug": "layout-rule", "label": "Layout rule", "type": "rule", "family": "fastener" },
             { "code": 16, "slug": "point-angle", "label": "Point angle", "type": "number", "unit": "degree", "min": 30_000, "max": 180_000 }
         ],
         "sets": [
@@ -318,7 +318,7 @@ fn base() -> PathBuf {
 fn the_recipe_catalogue_is_a_directory_this_build_reads() {
     let root = base();
     let catalogue = catalog::FolderSource::at(&root).snapshot().expect("the base reads");
-    assert_eq!(catalogue.items().count(), 20, "every record the base declares");
+    assert_eq!(catalogue.items().count(), 21, "every record the base declares");
     let mut parts = 0;
     for record in catalogue.items() {
         let Some(part) = record.part() else { continue };
@@ -333,7 +333,7 @@ fn the_recipe_catalogue_is_a_directory_this_build_reads() {
     // The confirmat names the shop's two-fastener rule, and the row it derives is one position at
     // each end: 37 mm from the near edge and 37 mm from the far one, on a 500 mm joint.
     let confirmat = catalogue.item(item(303)).expect("the confirmat record");
-    assert_eq!(catalogue.text(confirmat, "layout-rule"), Some("edge-offset"));
+    assert_eq!(catalogue.rule_name(confirmat, "layout-rule"), Some("edge-offset"));
     let positions = catalogue.fastener_positions(item(303), mm(18), mm(500)).expect("the edge rule answers");
     let positions: Vec<i64> = positions.iter().map(|position| position.micrometres() / 1_000).collect();
     assert_eq!(positions, vec![37, 463], "one fastener at each 37 mm setback");
@@ -627,7 +627,7 @@ fn regenerate_the_recipe_catalogue() {
             vec![
                 ("length", PropertyValue::Length(mm(30))),
                 ("diameter", PropertyValue::Length(mm(8))),
-                ("layout-rule", PropertyValue::Text("side-panel-pattern".to_owned())),
+                ("layout-rule", PropertyValue::Rule("side-panel-pattern".to_owned())),
             ],
         ),
         record(
@@ -640,7 +640,7 @@ fn regenerate_the_recipe_catalogue() {
             vec![
                 ("length", PropertyValue::Length(mm(50))),
                 ("diameter", PropertyValue::Length(mm(7))),
-                ("layout-rule", PropertyValue::Text("edge-offset".to_owned())),
+                ("layout-rule", PropertyValue::Rule("edge-offset".to_owned())),
                 (
                     "price",
                     PropertyValue::Money(catalog::Price::typed(
@@ -696,16 +696,24 @@ fn regenerate_the_recipe_catalogue() {
         record(
             301,
             "component",
-            "Adjustable leg 60 x 60 x 50",
+            "Adjustable leg 60 x 50",
             "component-301",
             "components",
             "piece",
             vec![
-                ("length", PropertyValue::Length(mm(60))),
+                ("length", PropertyValue::Length(mm(50))),
                 ("width", PropertyValue::Length(mm(60))),
-                ("depth", PropertyValue::Length(mm(50))),
+                ("depth", PropertyValue::Length(mm(60))),
+                (
+                    "price",
+                    PropertyValue::Money(catalog::Price::typed(
+                        catalog::Money::from_minor(18_000),
+                        catalog::Currency::new("RUB", 100).expect("the shop's money"),
+                    )),
+                ),
             ],
-        ),
+        )
+        .classed_as("50.12".parse::<ClassCode>().expect("a support class")),
         record(
             401,
             "bar",
@@ -719,6 +727,28 @@ fn regenerate_the_recipe_catalogue() {
                 ("cut-multiple", PropertyValue::Length(mm(1_000))),
             ],
         ),
+        // The rail the recipe hangs in the wardrobe: bought by the metre, cut to its 373 mm span.
+        record(
+            402,
+            "bar",
+            "Hanging rail 25 x 373",
+            "bar-402",
+            "profiles",
+            "m",
+            vec![
+                ("length", PropertyValue::Length(mm(373))),
+                ("diameter", PropertyValue::Length(mm(25))),
+                ("cut-multiple", PropertyValue::Length(mm(1_000))),
+                (
+                    "price",
+                    PropertyValue::Money(catalog::Price::typed(
+                        catalog::Money::from_minor(32_000),
+                        catalog::Currency::new("RUB", 100).expect("the shop's money"),
+                    )),
+                ),
+            ],
+        )
+        .classed_as("20.06".parse::<ClassCode>().expect("a hanging rail class")),
         // A shop-made assembly: a name and a price, with no geometry of its own.
         record(501, "assembly", "Hanging rail assembly", "assembly-501", "assemblies", "set", Vec::new()),
     ];

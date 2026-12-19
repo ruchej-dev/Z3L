@@ -32,6 +32,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use engine::Query;
+use materials::MaterialRequest;
 use rmcp::RoleServer;
 use rmcp::ServerHandler;
 use rmcp::model::{
@@ -49,7 +50,8 @@ use crate::ServeError;
 use crate::server::{result, tool_error};
 use crate::tools::{
     Answer, BatchRequest, CommandListRequest, FindingsRequest, PreviewRequest, RunRequest, TOOL_BATCH, TOOL_FINDINGS,
-    TOOL_INSPECT, TOOL_LIST, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_UNDO, UndoRequest, attached_definitions, parse,
+    TOOL_INSPECT, TOOL_LIST, TOOL_MATERIALS, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_UNDO, UndoRequest,
+    attached_definitions, parse,
 };
 
 /// The file the channel publishes its port and token in, inside the settings folder.
@@ -115,6 +117,8 @@ pub enum Call {
     Preview(PreviewRequest),
     /// `ui_inspect`: the window's own state.
     Inspect,
+    /// `materials`: one shared material-library operation or a material preview (J34).
+    Materials(Box<MaterialRequest>),
 }
 
 impl Call {
@@ -128,6 +132,7 @@ impl Call {
             Self::Findings => "inspection",
             Self::Preview(_) => "preview",
             Self::Inspect => "window report",
+            Self::Materials(_) => "material",
         }
     }
 }
@@ -815,11 +820,14 @@ fn intent(name: &str, arguments: Option<Map<String, Value>>) -> Result<Call, Err
         }
         TOOL_PREVIEW => Call::Preview(parse::<PreviewRequest>(TOOL_PREVIEW, arguments).map_err(tool_error)?),
         TOOL_INSPECT => Call::Inspect,
+        TOOL_MATERIALS => {
+            Call::Materials(Box::new(parse::<MaterialRequest>(TOOL_MATERIALS, arguments).map_err(tool_error)?))
+        }
         other => {
             return Err(ErrorData::invalid_params(
                 format!(
                     "no tool is named `{other}`; a window offers {TOOL_INSPECT}, {TOOL_LIST}, {TOOL_RUN}, \
-                     {TOOL_BATCH}, {TOOL_UNDO}, {TOOL_QUERY}, {TOOL_FINDINGS}, {TOOL_PREVIEW}"
+                     {TOOL_BATCH}, {TOOL_UNDO}, {TOOL_QUERY}, {TOOL_FINDINGS}, {TOOL_PREVIEW}, {TOOL_MATERIALS}"
                 ),
                 None,
             ));

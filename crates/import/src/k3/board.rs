@@ -58,6 +58,8 @@ pub struct Band {
     pub edge: model::RectEdge,
     /// The strip's own thickness.
     pub thickness: Length,
+    /// The strip's own width across the board's edge, the second smallest extent of its box.
+    pub width: Length,
 }
 
 /// A board read from its blank: the panel it becomes, in the blank's own frame.
@@ -105,6 +107,15 @@ pub(crate) fn banded(board: &Board, strip: [f64; 6]) -> Option<Band> {
     if !(thickness > 0.0 && thickness <= BAND_MM + CAP_TOLERANCE) {
         return None;
     }
+    // The strip's box is the band's own size: its thinnest side is the thickness and the next
+    // thinnest is the width across the board's edge (the longest is the edge's length).
+    let mut others: Vec<f64> =
+        extent.iter().enumerate().filter(|(axis, _)| *axis != thin).map(|(_, value)| *value).collect();
+    others.sort_by(f64::total_cmp);
+    let width = others.first().copied().unwrap_or_default();
+    if !(width > 0.0 && width.is_finite()) {
+        return None;
+    }
     let low = board.blank.get(thin).copied()?;
     let high = board.blank.get(thin.saturating_add(3)).copied()?;
     let side = if strip.get(thin).copied()? >= high - COVER_TOLERANCE {
@@ -135,7 +146,7 @@ pub(crate) fn banded(board: &Board, strip: [f64; 6]) -> Option<Band> {
         (1, true) => model::RectEdge::Top,
         _ => model::RectEdge::Bottom,
     };
-    Some(Band { edge, thickness: micrometres(thickness).ok()? })
+    Some(Band { edge, thickness: micrometres(thickness).ok()?, width: micrometres(width).ok()? })
 }
 
 /// The three ends of one board's blank, as they were read from the file.

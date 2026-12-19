@@ -217,7 +217,9 @@ primitive is described in section 5.
   keeps every id, so the ring is cut from exactly what the user drew.
 - A path is a drawing, not a solid: it has no mesh, no feature list and no evaluation. The viewport
   draws it as an unlit line chain and picks it within a few screen points
-  ([0018](../decisions/0018-picking-ray-casts-the-scene.md)).
+  ([0018](../decisions/0018-picking-ray-casts-the-scene.md)); a click on a visible solid surface wins over
+  a drilling line hidden inside or behind it, and a light's source pane is never a pick target
+  ([0309](../decisions/0309-a-click-picks-the-visible-solid-surface.md)).
 - Extruding a closed path turns that node into a constructive body that stores this same path, so the
   drawing is not copied and the body can be reshaped through the contour editor.
 - The document stores the drawing as drawn: direction and orientation are kept, and a clockwise

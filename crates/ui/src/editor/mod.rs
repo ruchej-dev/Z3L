@@ -19,7 +19,7 @@ use std::collections::HashSet;
 use model::Id;
 
 use crate::box_tool::BoxDraft;
-use crate::camera_card::CameraCard;
+use crate::camera_card::{CameraCard, ViewCameraRequest, ViewCameraState};
 use crate::container_card::ContainerCard;
 use crate::contour_edit::ContourEdit;
 use crate::draw::{DrawDraft, DrawIntent};
@@ -34,13 +34,15 @@ use crate::pivot_card::PivotCard;
 use crate::placement_card::PlacementCard;
 use crate::properties_card::PropertiesCard;
 use crate::scene_tree::Selection;
+use crate::sweep_tool::SweepDraft;
 use crate::toolbars;
 use crate::view_flags::ViewFlags;
 
 pub use self::boolean::{BooleanArm, BooleanOperand};
 pub use self::creation::PanelShape;
+pub(crate) use self::creation::{default_plinth_create, default_profile_create};
 pub use self::fill::{FILL_CLASSES, FillArm, FillSpread, PanelBuild};
-pub use self::insert::InsertArm;
+pub use self::insert::{InsertArm, InsertPreview, InsertRefusal, InsertSurface};
 pub use self::selection::{BandRule, BandView, SelectionBand};
 mod area;
 mod boolean;
@@ -56,6 +58,7 @@ mod mesh;
 mod points;
 mod ribbon;
 mod selection;
+mod sweep;
 mod visibility;
 mod void;
 
@@ -96,6 +99,8 @@ pub struct Editor {
     points: Option<PointsDraft>,
     /// The drill tool: the mouth, the point on the axis and the two bores the card holds (K10).
     drilling: Option<crate::drilling::DrillingDraft>,
+    /// The sweep tool: the default flame the pointer places before its one command (F1).
+    sweep_draft: Option<SweepDraft>,
     /// The niche under the pointer: one measurement every tool that names a void reads (ADR 0118).
     void: crate::void::Void,
     /// Whether the niche tool itself owns the pointer, rather than a fill that consumes its value.
@@ -124,11 +129,21 @@ pub struct Editor {
     /// it belongs to a tab.
     orientation_request: Option<crate::transform::Orientation>,
     toolbars: toolbars::Toolbars,
+    /// What the scene tree's search field and filters keep (U182); view state like the flags.
+    tree_filter: crate::scene_tree::Filter,
+    /// The node the tree must reveal on its next draw: its ancestors open and its row scrolls into
+    /// view (U187). View state only, cleared once the tree has drawn it.
+    tree_reveal: Option<Id>,
     name_field: NameField,
     card: PanelCard,
     container_card: ContainerCard,
     object_card: ObjectCard,
     camera_card: CameraCard,
+    /// The active view's camera mode the camera card reads (U184); the shell sets it before the card
+    /// draws because the layout belongs to the tab's app state, not to this crate.
+    view_camera: ViewCameraState,
+    /// The view-camera change the camera card asked for, for the shell to apply (U184).
+    view_camera_request: Option<ViewCameraRequest>,
     instance_card: InstanceCard,
     drilling_card: crate::drilling_card::DrillingCard,
     light_card: LightCard,
@@ -143,6 +158,16 @@ impl Editor {
     /// Creates an editor with no node selected; the scene tree selects the first panel on first show.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The scene tree's search and filters (U182), for a shell test that reads or sets them.
+    pub fn tree_filter(&self) -> &crate::scene_tree::Filter {
+        &self.tree_filter
+    }
+
+    /// The scene tree's search and filters, as the tree edits them.
+    pub fn tree_filter_mut(&mut self) -> &mut crate::scene_tree::Filter {
+        &mut self.tree_filter
     }
 
     /// The ribbon's view state, for a test that asserts opening its variant list writes nothing.
@@ -166,5 +191,15 @@ impl Editor {
     /// frame after the menus have drawn (U152).
     pub fn take_orientation_request(&mut self) -> Option<crate::transform::Orientation> {
         self.orientation_request.take()
+    }
+
+    /// Tells the camera card which camera mode the active view holds this frame (U184).
+    pub fn set_view_camera(&mut self, camera: Option<Id>, pinned: bool) {
+        self.view_camera = ViewCameraState { camera, pinned };
+    }
+
+    /// Takes the view-camera change the camera card asked for, leaving none behind (U184).
+    pub fn take_view_camera_request(&mut self) -> Option<ViewCameraRequest> {
+        self.view_camera_request.take()
     }
 }

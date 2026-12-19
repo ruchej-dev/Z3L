@@ -30,6 +30,7 @@
     clippy::unreachable
 )]
 
+mod axes;
 mod catalogue;
 mod error;
 mod external;
@@ -38,6 +39,7 @@ mod folder;
 mod import;
 mod item;
 mod kind;
+mod mechanism;
 mod money;
 mod overlay;
 mod part;
@@ -47,6 +49,7 @@ mod property;
 mod rule;
 mod select;
 mod set;
+mod set_import;
 mod slug;
 mod source;
 mod starter;
@@ -55,7 +58,8 @@ mod view;
 mod wire;
 mod write;
 
-pub use catalogue::{Catalogue, Registries};
+pub use axes::{Axis, AxisCode, AxisRegistry};
+pub use catalogue::{Answer, Catalogue, Column, FolderFilter, Query, Registries, Sort};
 pub use error::CatalogError;
 pub use external::{ExternalSystem, ExternalSystemRegistry};
 pub use family::{Family, FamilyCode, FamilyRegistry};
@@ -63,8 +67,9 @@ pub use folder::{Folder, FolderCode, FolderRegistry, MAX_FOLDER_DEPTH};
 pub use import::{Applied, PRICE_LIST_HEADER, PriceBatch};
 pub use item::{ExternalKey, ExternalSystemId, MAX_EXTERNAL_KEYS, MAX_ITEM_NAME_CHARS, NomenclatureItem};
 pub use kind::{Kind, KindCode, KindRegistry, Trait};
+pub use mechanism::MechanismPart;
 pub use money::{Currency, CurrencyError, Money};
-pub use overlay::{OnHand, StockOverlay};
+pub use overlay::{OnHand, Overlay, PriceOverlay, Quote, StockOverlay, VariantCell, VariantMatrix, VariantRow};
 pub use part::{ContentHash, MAX_HASH_CHARS, MAX_PART_PATH_CHARS, MIN_HASH_CHARS, PartError, PartPath, PartRef};
 pub use plain::{PLAIN_BOARDS, PlainBoard};
 pub use price::{Freshness, Price, PriceSource, PriceUnit, PriceView};
@@ -79,17 +84,22 @@ pub use rule::{
 };
 pub use select::{DEFAULT_SLUG, Selection, Slot, SlotId, Step};
 pub use set::{MAX_SET_ENTRIES, Set, SetCode, SetEntry, SetRegistry};
+pub use set_import::{
+    BaseError, BaseRow, HARDWARE_KIND_SLUG, HardwareSetSpec, PICTURE_SLUG, SetBatch, SetDocument, SetError, SetReport,
+    read_base,
+};
 pub use slug::{MAX_SLUG_CHARS, Slug};
-pub use source::{CatalogueSource, FolderSource, LoadError, Revision};
+pub use source::{AssetState, CatalogueSource, FolderSource, LoadError, ResolvedAsset, Revision};
 pub use starter::{GROUP_SLUG, MATERIAL_SLUG, PRICE_SLUG, Starter, default_catalogue};
 pub use unit::{MAX_DECIMALS, Quantity, Unit, UnitCode, UnitRegistry};
 pub use view::{
     BandingView, BoardView, COLOR_SLUG, CUT_MULTIPLE_SLUG, CUTTING_LENGTH_SLUG, DEPTH_SLUG, DIAMETER_SLUG, GrooveCut,
     KERF_SLUG, LENGTH_SLUG, ProfileView, SHEET_LENGTH_SLUG, SHEET_WIDTH_SLUG, SheetView, StockView, THICKNESS_SLUG,
-    ToolClass, ToolView, WIDTH_SLUG,
+    ToolClass, ToolView, WIDTH_SLUG, temporary_banding, temporary_banding_id,
 };
 pub use wire::{
-    CATALOGUE_VERSION, FamilyWire, ItemWire, KindWire, MANIFEST_VERSION, ManifestWire, PropertyTypeWire, PropertyWire,
-    REGISTRY_VERSION, RegistryWire, RequiresWire,
+    CATALOGUE_VERSION, FamilyWire, FolderWire, INDEX_VERSION, IndexRowWire, IndexWire, ItemWire, KindWire,
+    MANIFEST_VERSION, ManifestWire, PropertyTypeWire, PropertyWire, REGISTRY_VERSION, RegistryWire, RequiresWire,
+    SetEntryWire, SetWire, UnitWire,
 };
-pub use write::{FolderWriter, WriteError};
+pub use write::{FolderWriter, PackageDraft, PackageFile, WriteError};

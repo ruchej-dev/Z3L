@@ -54,6 +54,8 @@ Related decisions: [0005](../decisions/0005-material-catalogue.md),
   - `last_known_thickness`;
   - placement;
   - machining;
+  - `decor` (the per-node picture placement: scale, offset, quarter turns) and `decor_direction`
+    (along the length, along the width, or an angle in `0°..360°`, absent for the record default);
 - panel edge banding:
   - `edge_id`;
   - `material_id`;
@@ -79,11 +81,32 @@ marker and the prototype keys and then flattens the container into its parent. A
 six-digit `GG.TT.VV` code stored in `class`; `000000` means unclassified and is the default. The
 registry, the traits and the query rules live in [Semantic classes](classes.md).
 
+A node that an import leaves unnamed takes a readable name from what its geometry is:
+`Panel 600 × 400 × 18 mm`, `Board …`, `Profile …`, `Frame …`, `Cylinder …`, `Sphere …`, `Cone …` or
+`Mesh …` with its size. A name the source states is kept, and the pass never invents a brand or an
+appliance. `node.name.auto` applies the same naming to existing nodes by an explicit list, a name
+pattern (a substring, or a glob where `*` stands for any run) or the import's placeholders (`Part N`,
+`Group N`, `Imported model`), in one revision and one undo entry; a criterion that matches nothing
+is refused (U182). A K3 stored name that is empty, machine-like or contradicted by the geometry is
+replaced by the geometry's name and the source string is recorded beside it in `source.name`; an
+unnamed first-level group summarizes what geometry it holds, and the import report counts the
+corrections (I8, `docs/domain/k3-file.md`).
+
 Every node carries a property bag: an ordered map from a dotted key to a typed value (`Bool`,
 `Integer`, `Length`, `Angle`, `Text`, `Choice`, `Reference`, `Class` or `Structured` JSON). Name,
 placement, pivot_local, panel size and material stay typed fields and are not duplicated in the bag.
-`component`, `class`, `prototype.id`, `prototype.version` and `prototype.parameters` are reserved
-system keys; user properties live in their own namespaces. An unknown user property survives a load
+`component`, `class`, `prototype.id`, `prototype.version`, `prototype.parameters`, `cutaway`,
+`compartment`, `prototype.kind`, `manual`, `k3.elements` and `source.name` are reserved system keys;
+user properties live in their own namespaces. `source.name` is the text a K3 import records when the
+file's own name contradicted the geometry and the node took a geometry-derived name instead (I8). `cutaway` is a saved boolean flag on a
+wall panel, object or room group (U175): when true the frame leaves the node and its subtree out
+while the document's active authored camera stands on its outer side — the node's local `+Z`,
+beyond its own box — so a reopened scene keeps its cutaway while the session's hidden flag stays
+view state and is never written. `compartment` is a boolean flag marking a container as a section
+of a case, `prototype.kind` is the one word `case`, `fitout` or `assembly` naming the prototype
+kind that built the node (Q1), and `manual` is a boolean flag freezing the node so the parent's
+rebuild skips it; all three live on the node, so a scene reads them while the prototype library
+is missing. An unknown user property survives a load
 unchanged. Arrays and nested attributes that belong to a prototype are stored as one `Structured`
 JSON property and rendered in the UI as fields driven by the prototype schema.
 
@@ -101,7 +124,9 @@ starts with a zero offset, so it turns about its base corner; any container is b
 origin; a group puts the centre of its children's union into the translation while its pivot offset
 stays zero. The root always has a zero pivot offset and cannot be edited. `node.pivot.set` and
 `node.pivot.center` are the only ways to author the offset, and the inspector exposes X/Y/Z and
-Center. `node.origin.rebase` re-anchors a node with an authored pivot and keeps both the world
+Center. The interface calls this point the **turning point** («Точка вращения») rather than the
+internal word pivot (U142): it is the point a container, object, camera or light turns and moves
+about, separate from its origin, and a panel has none of its own. `node.origin.rebase` re-anchors a node with an authored pivot and keeps both the world
 vertices and `pivot_world`; `node.placement.world_zero` clears only the translation. Each drag
 previews the frame and one `node.placement.set` is dispatched on release, so the drag is one undo
 entry. Move and Rotate are one active gizmo at a time. The root container defines the world frame and
@@ -126,7 +151,12 @@ A camera or a light is an ordinary node with a name, a placement, properties, se
 document also stores which camera is active. The built-in camera and the built-in key light are
 defaults, not nodes: they cannot be selected or deleted and are used when the scene has none
 ([ADR 0036](../decisions/0036-cameras-and-lights-are-scene-objects.md)). A scene with no camera and
-no light is valid.
+no light is valid. An aim (`look_at` on `camera.create` or `light.create`, or `camera.aim.set` and
+`light.aim.set`) names a world target point in micrometres, turns the node's local `-Z` at it from
+the eye the placement puts it at and keeps local `+Y` as close to world `+Z` as the direction
+allows; a target at the eye is refused (U177). `light.rig.create` with preset `room` stages five
+named lights — Key sun, Window, Fill, Ceiling and Pendant — around a world centre in one undo
+entry.
 
 A camera looks down its local `-Z` with `+Y` up, and its projection is either a perspective vertical
 field of view or an orthographic visible height. A sun light emits along its local `-Z`; a point
@@ -141,11 +171,23 @@ without a sun keeps the built-in key light, and point lights add to that key. A 
 `XY`, emitting from one side along its local `-Z` with its intensity read as watts over that face.
 Four of them reach one frame, and the final render samples each by solid angle
 ([ADR 0247](../decisions/0247-a-rectangular-light-is-a-face-at-watts.md)); the viewport shades the
-room from the middle of the face, at the same power. While an active camera
-is set the viewport draws through it, and navigation and the projection toggle are disabled, because
-both would change a camera the document owns. Clearing the active camera returns the viewport to the
-built-in, navigable camera, whose projection the viewport toggles between perspective and
-orthographic ([ADR 0049](../decisions/0049-the-viewport-toggles-its-own-projection.md)).
+room from the middle of the face, at the same power. The document's active camera is the scene's **render** camera: the final render, the headless
+commands and the Render place's default read it. Each viewport leaf keeps its own camera mode — Free
+(its navigable camera), Authored (a temporary look through an authored scene camera) or Pinned
+(locked to that camera) — and the document active camera never replaces it. The camera card's *Look
+from this camera* / *Free view* and *Pin view* choose the active leaf's mode, and the viewport corner's
+camera picker lists those choices beside the standard orthographic views; navigating an unpinned
+authored view returns to Free, while a pinned view ignores navigation and the projection toggle.
+Choosing or leaving a view camera writes no field and moves no revision; the scene file stores only
+`active_camera`, never a per-view camera ([ADR 0313](../decisions/0313-every-view-keeps-its-own-camera.md)).
+The viewport's cutaway rule reads the active leaf's effective eye, while the final render and
+headless renders cut from the document active camera ([ADR 0049](../decisions/0049-the-viewport-toggles-its-own-projection.md)).
+
+The viewport picture — what the viewport draws — is saved as one PNG from the File menu's *Save
+viewport picture…* row and from `z3l viewport <scene> --out <path> [--size <w>x<h>]`: it is drawn
+from the active authored camera when the document has one and fitted to the scene otherwise, at that
+camera's frame size or 1920×1080 when the line names no size, and reading the scene for the picture
+moves no revision, selection, history or dirty flag (U180).
 
 ### 2.3. Catalogue instances
 

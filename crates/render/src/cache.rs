@@ -137,14 +137,18 @@ impl Hash for PlacementKey {
     }
 }
 
-/// What one drawable's face buffers were built from: its vertices and the colour baked into them.
+/// What one drawable's face buffers were built from: its vertices, the colour baked into them and
+/// the emission the viewport reads from each vertex.
 ///
 /// The colour is part of the key because a selected drawable's vertices carry the highlight ink
-/// (ADR 0105), so selecting an object rebuilds that object and no other.
+/// (ADR 0105), so selecting an object rebuilds that object and no other. The emission is part of it
+/// because a Light material's colour is black and its colour lives in emission: editing the colour
+/// of a flame or a lamp must rebuild the vertices that carry it.
 #[derive(Clone)]
 pub(crate) struct FaceKey {
     placement: PlacementKey,
     color: [u32; 4],
+    emission: [u32; 4],
     decor: Option<DecorKey>,
 }
 
@@ -201,14 +205,24 @@ impl FaceKey {
         Self {
             placement: PlacementKey::new(mesh, transform),
             color: color.map(f32::to_bits),
+            emission: [0; 4],
             decor: faced.as_ref().map(DecorKey::new),
         }
+    }
+
+    /// The same key with the emission `rgb` and strength `a` the vertices carry.
+    pub(crate) fn with_emission(mut self, emission: [f32; 4]) -> Self {
+        self.emission = emission.map(f32::to_bits);
+        self
     }
 }
 
 impl PartialEq for FaceKey {
     fn eq(&self, other: &Self) -> bool {
-        self.placement == other.placement && self.color == other.color && self.decor == other.decor
+        self.placement == other.placement
+            && self.color == other.color
+            && self.emission == other.emission
+            && self.decor == other.decor
     }
 }
 
@@ -219,6 +233,7 @@ impl std::fmt::Debug for FaceKey {
             .debug_struct("FaceKey")
             .field("mesh", &(Arc::as_ptr(&self.placement.mesh) as usize))
             .field("color", &self.color)
+            .field("emission", &self.emission)
             .field("decor", &self.decor)
             .finish()
     }
@@ -230,6 +245,7 @@ impl Hash for FaceKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.placement.hash(state);
         self.color.hash(state);
+        self.emission.hash(state);
         self.decor.hash(state);
     }
 }
@@ -441,6 +457,17 @@ mod tests {
             FaceKey::new(&second, DMat4::IDENTITY, [1.0; 4], None),
             "two allocations are two buffers"
         );
+    }
+
+    #[test]
+    fn an_emission_change_is_a_new_face_key() {
+        let mesh = mesh();
+        let plain = FaceKey::new(&mesh, DMat4::IDENTITY, [0.0, 0.0, 0.0, 1.0], None);
+        let blue = plain.clone().with_emission([0.05, 0.22, 1.0, 5.0]);
+        let stronger = plain.clone().with_emission([0.05, 0.22, 1.0, 6.0]);
+        assert_ne!(plain, blue, "a lamp that gains emission rebuilds its vertices");
+        assert_ne!(blue, stronger, "a brighter flame rebuilds its vertices");
+        assert_eq!(blue.clone().with_emission([0.05, 0.22, 1.0, 5.0]), blue, "the same emission keeps the buffers");
     }
 
     #[test]

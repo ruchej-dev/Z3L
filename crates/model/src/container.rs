@@ -362,6 +362,14 @@ impl Container {
         self.envelope = envelope;
     }
 
+    /// Whether the container is a saved cutaway wall or room group (U175).
+    ///
+    /// The flag is the reserved `cutaway` property: the frame omits the container and its subtree
+    /// when the active camera stands on its outer side — its local `+Z`, beyond its own box.
+    pub fn cutaway(&self) -> bool {
+        self.properties.cutaway()
+    }
+
     /// Whether the container is marked as a furniture component.
     ///
     /// A non-zero class, a prototype reference or an explicit `component = true` all mark

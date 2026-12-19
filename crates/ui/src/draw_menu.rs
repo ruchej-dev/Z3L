@@ -119,7 +119,8 @@ fn rows(ui: &mut egui::Ui, arc: bool, can_finish: bool) -> Option<DraftMenuChoic
             !current,
             egui::Button::new(egui::RichText::new(label.text(lang))).min_size(egui::vec2(MENU_WIDTH, 0.0)),
         );
-        let response = if current { response.on_hover_text(Message::DraftSegmentCurrent.text(lang)) } else { response };
+        let response =
+            if current { response.on_disabled_hover_text(Message::DraftSegmentCurrent.text(lang)) } else { response };
         if response.clicked() {
             chosen = Some(if is_arc { DraftMenuChoice::Arc } else { DraftMenuChoice::Line });
         }
@@ -129,7 +130,7 @@ fn rows(ui: &mut egui::Ui, arc: bool, can_finish: bool) -> Option<DraftMenuChoic
         can_finish,
         egui::Button::new(egui::RichText::new(Message::DraftFinish.text(lang))).min_size(egui::vec2(MENU_WIDTH, 0.0)),
     );
-    let finish = if can_finish { finish } else { finish.on_hover_text(Message::DraftNeedsTwo.text(lang)) };
+    let finish = if can_finish { finish } else { finish.on_disabled_hover_text(Message::DraftNeedsTwo.text(lang)) };
     if finish.clicked() {
         chosen = Some(DraftMenuChoice::Finish);
     }

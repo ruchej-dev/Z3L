@@ -22,6 +22,323 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A render can keep one channel per scene light with the opt-in `Light mix` switch (off by default, so the picture without it stays byte-identical): while a mixed picture is kept, the Scene lights card's rows switch, scale (0–400 %) and colour each light and recompose the shown and saved picture without tracing again, leaving the scene's lights and session visibility untouched; the mix refuses by name past 8 scene lights or 1.5 GiB and together with a photon map, a time budget or the learned denoiser (Y27, ADR 0356).
+
+- The Render place's Frame card gains an Area selector — Whole frame, Crop rectangle with four pixel fields, or Around node with a scene-node picker — rendering the same padded plan as the CLI into an image of the rectangle's size, with one sentence for a crop outside the frame or a missing node and the crop kept across a light-mix recombination (Y28, ADR 0357).
+
+- A plinth is built as K3-Mebel builds it: a Plinth cell in the Furniture ribbon's Panels group (and the same in the command palette) builds one plinth along the joined lower edges of facades, automatically across every floor-standing cabinet or freely between two points, straight or bent with a radius; it is a panel of 100, 120 or 150 mm or a furniture profile whose section is the chosen plastic plinth (`object.plinth.create`), adjacent runs join into one plinth in one undo entry, and the Type row on the panel and profile cards swaps the entity in place (`object.plinth.type.set`) (N43, ADR 0355).
+
+- A furniture profile is one body for every linear purpose — plinth, cornice, edge profile, hanging rail, filler and sliding-door profile — the purpose coming from its class row: the profile card now shows K3's Parameters, Generatrix and end treatment, and Finishes groups, adds the section's angle to the guide tangent (`object.profile.orientation.set`), compiles onto the shared sweep, and draws a bent or round profile with smooth normals (N44, ADR 0354). A scene file written before schema 58 no longer opens directly.
+
+- A section can now be swept along a 3D guide with a taper and a twist: the Model tab gains a Sweep cell and the command palette the same entry, one press arms a flame-like teardrop preview that follows the pointer on the work plane, its card edits the section's angle to the guide tangent, and Enter or a click stores it in one undo entry; `object.sweep.create` and the section, guide, station scale, twist, orientation and end commands edit the parametric body, which the kernel cuts and measures beside its mesh (F1, ADR 0353). A scene file written before schema 57 no longer opens directly.
+
+- The final render can be lit by an HDRI environment or a physical sun and sky, and a point or rectangular lamp can carry an IES photometric profile: the Render place gains an Environment card and the Light card a Photometry section, both editing the scene in one undo entry, while the CLI carries the scene's environment and a missing field leaves the old picture byte-identical (Y32, ADR 0352). A scene file written before schema 56 no longer opens directly.
+
+- A camera's lens reads in photographic numbers: the camera card edits focal length in millimetres, f-stop, sensor height and focus distance, converts them to the stored aperture and field of view, and disables the f-stop in orthographic view with a sentence (Y31, ADR 0350).
+
+- The Model tab gains a Profile cell in its Create group and the command palette gains the same entry: one press creates a profile member with a 40 × 20 mm section and a 600 mm straight guide in one undo entry, ready to edit on its card (X169). A new kind of object now always ships with its creation control, not only a command (AGENTS.md §1.3).
+
+- A profile is a body of its own, as in K3-Mebel: a closed section contour is swept along a straight or quarter-arc bent guide with section placement (mirror X/Y, turn, offset) and trimmed or angle-cut ends, the object card gains a Profile section with the guide, section and end groups, and `object.profile.create`/`guide.set`/`section.set`/`ends.set` undo in one step (N42, ADR 0349). A scene file written before schema 54 no longer opens directly.
+
+- A photon map cleans glass, metal and diffuse indirect light at 32 samples: `--photon-map`, `--photon-count` and `--photon-resolution` run a GPU photon pass into a world grid and gather it at diffuse surfaces, off by default so the picture without it stays byte-identical (Y26, ADR 0348).
+
+- A panel can be bent as K3-Mebel's bent wall or wall arc: a bend record stores the two straight runs and radius or the sagitta, the finished board — cutouts, banding and end treatments included — deforms around the arc while its developed size stays the flat size, the Shape category gains a Bend section with the K3 numbers and a live preview, and `panel.bend.set`/`panel.bend.clear` undo in one step (D9, ADR 0346). A scene file written before schema 53 no longer opens directly.
+
+- One command bands a matched panel set's edges, chamfered corners and contour ring segments from one catalogue record in one revision and one undo entry (`panel.edge_banding.set_many`), and a catalogue record's length starts at 0.4 mm so a 0.5 mm edge band can be stored (N41).
+
+- A rectangular light behind a wall opening is sampled through the aperture itself, so a window behind its frame renders at 32 samples as clean and as bright as the same light standing in the opening (Y24, ADR 0345).
+
+- The Frame card now carries Bounces (1 to 2048 paths deep, 24 by default) and Sample clamp (0 off, a linear-radiance ceiling on one sample), with `--bounces`, `--clamp` and the matching render-batch sweep keys, so a maker can trade indirect depth and fireflies for clean fast plates (ADR 0344).
+
+- The Render place has a Global light switch, off at start: a scene's authored lamps are the whole lighting unless the maker turns on the built-in key and studio environment, and a Scene lights card lists every light of the scene with its own session checkbox beside the picture (ADR 0342).
+
+- A finished render now ends in a look you can grade without tracing again: a choice between today's filmic curve and an AgX-like one, white balance, soft glare, contrast and saturation, vignette and chromatic aberration, whose neutral defaults keep today's picture and whose controls re-tone the kept picture and the next Save (Y22, ADR 0334).
+
+- An optional learned denoiser refines the filtered picture on the linear samples and their guide in our own WGSL, off by default beside Denoise and selectable with `--neural-denoise`, beating the wavelet filter on 16- and 32-sample renders while leaving edges where it drew them (Y20, ADR 0335).
+
+- A render can be given a time budget in seconds (`--time-budget` or the Frame card), so it finishes on the samples it has and reports how many it took, and a budget run filters the direct and diffuse indirect light apart with the indirect part demodulated by albedo to keep board decor sharp (Y21, ADR 0336).
+
+- The render materials window gains a Procedural maps tab that manages the sixteen built-in relief structures and named workspace maps with generated previews, Use on material and Delete, and the Emboss card replaces its seed number with a four-tile Variation picker and a Save as map recipe that is stored with a backup; a materials library written before schema 11 no longer opens directly: Upgrade library (or `z3l materials --upgrade`) converts it explicitly, copying a decor's placement onto its normal map, and keeps the old `library.json` as a backup (U205, ADR 0333).
+
+- A normal map has its own placement like V-Ray's per-map UVW transform — tile width and height, offset X and Y, grain angle and projection — so it renders without a decor and no longer inherits the decor's tiling; the material window also gives the preview an exposure control (0.25–4.0×), 4/12/32 sample buttons, three direct 512/1024/2048 px resolution buttons, closer wheel zoom and the owner's Pozitano facade as the default reference model, turned so its carved face meets the camera and key light (U205, ADR 0333).
+
+- The assistant and the command line can now do every render-material act the window can: create Surface and Light assets with an immutable type, edit every rendered channel including emboss presets or custom rows and Light colour, temperature, mask, directionality, near fade and two-sided controls, manage textures, folders, external libraries and library packages, trace a material preview and read every channel back through the query — all through one shared, validated, backed-up layer that never writes the library files directly (J34, ADR 0323).
+
+- The material window's inspector follows the asset type: a Light shows its own emission controls — temperature mode (kelvin) or colour, intensity, directionality, near fade start and end, a two-sided switch and an emission mask picture — and no Surface card; a Surface gains an Emboss card that switches the procedural relief on or off, picks a built-in pattern or a custom row, and edits depth, tile size, grain angle, seed, ridge roughness, valley contrast and the generator's own settings (U201, ADR 0332).
+
+- The material window's preview draws one chosen shape at a time — a flat board, a cube, a sphere or a model (built-in handle, support and carving, or your own STL/glTF file) — in one of three studios (dark, studio room with softboxes, light), with Live/Paused, Render once, a 512/1024/2048 px preview size, a pin that holds the shown material and Reset camera, all view state that never touches the scene (U203, ADR 0331).
+
+- The material window's Textures tab is an asset view over a library's `textures/` folder: a tree of the library's texture folders, a searchable list of the pictures (including ones no material names yet) and a preview that shows a decor's sRGB colour or a normal map's linear data; a workspace texture can be renamed or moved into a subfolder (the records that name it follow, keeping `library.json.bak`), replaced in place (the old picture kept as a `.bak`), duplicated and deleted while no material names it; a standard or external library's textures are read-only (U202, ADR 0330).
+
+- A render material can carry a procedural emboss: sixteen built-in EGGER-like structure presets (gloss and matt films, pores, wood figures with knots and cracks, brushed fibres) or a workshop's own row of scale, depth, grain angle, seed, roughness contrast and generator settings generate a seamless normal-and-roughness relief map that the preview and the render read; a workshop material library written before schema 10 no longer opens directly: Upgrade library (or `z3l materials --upgrade`) converts it explicitly and keeps the old `library.json` as a backup (Y19, ADR 0329).
+
+- A Light render material is an emission-only asset with its own controls: a colour or a blackbody temperature in kelvin, an intensity, an emission mask picture, a directionality that narrows the beam, a near fade that removes the hot spot close to the emitter while the far falloff stays and a two-sided switch; the renderer samples an emitting surface as a light source by its emitted power, so an emissive board lights the room and a closed sphere emits outward in every direction. A workshop material library written before schema 9 no longer opens directly: Upgrade library (or `z3l materials --upgrade`) converts it explicitly and keeps the old `library.json` as a backup (Y18, ADR 0328).
+
+- A render material's decor grain is one continuous numeric angle 0–360° in the material window (one shared field, no quarter-turn buttons), and the Surface inspector no longer shows emission controls — emission belongs to the Light asset type; the library format carries the one direction field, and a workshop library written before schema 8 no longer opens directly: Upgrade library (or `z3l materials --upgrade`) converts it explicitly and keeps the old `library.json` as a backup (U200, ADR 0327).
+
+- The render material library is managed as a portable folder package: folders nest and can be renamed or moved (their records follow), workspace materials and textures can be renamed (a texture rename rewrites every record path and keeps `library.json.bak`), an external library name can be renamed, Save library as writes a self-contained `library.json` + `textures/` folder, and Library actions exports or imports a stored `.zip` of the same layout and connects the imported library read-only; a conflicting target or read-only record is refused with a sentence and writes nothing (U199, ADR 0321, ADR 0326).
+
+- The materials window is a render-asset editor: a library tree on the left selects libraries, folders and records (a click selects, the chevron folds), the centre shows a folder's contents or the selected record's settings, and the preview sits on the right with shape, environment and reset-camera icons plus live, render-once, resolution and pin view-state controls; Create asset offers Surface and Light (Texture on the Textures tab) separately from New folder scoped to the selected node, map slots use compact ellipsis and trash icon buttons, and `?` help buttons keep explanations in tooltips (U198, ADR 0319).
+- A Light asset is a stored material type created as Light and never switched from Surface, a library records folders that hold no record yet, and a workshop library written before schema 7 upgrades explicitly to it with the old file kept as a backup (library schema 7, U198, ADR 0319).
+- The materials window no longer opens by itself at start: an older workshop library is named in the status bar and keeps its Upgrade library / Keep the standard set offer on the window, which opens only when asked, and declining clears the sentence without writing (U198, ADR 0325).
+
+- Materials are safer to tune: the material window's Save writes the draft, Reset discards it or restores a modified standard material to its built-in value, a standard record can be edited in place as a workspace override, the library list folds into collapsible libraries and type folders (Metal, Wood, Glass and so on), a record's folder is editable, a decor record shows its picture as a chip that follows the draft, and the 3D preview orbits by dragging, zooms with the wheel and resets its view (U197, ADR 0317).
+
+- The workshop's render-material library can be edited and previewed without a window: `z3l materials set <id>` changes a record's roughness, colour, coat weight and gloss (`--coat`, `--finish`), coat ior and tint, fibre axis or name with the same range checks as the material window, prints the record it wrote back, and keeps the old `library.json` byte for byte as `library.json.bak` before the atomic write; `--dry-run` writes nothing, the standard set and an external library are refused by name as read-only, and `z3l materials preview <id> --out <path>` traces the record to a PNG with the window's preview scene. A recipe line `{"material": {…}}` stores a scene-local material record in the scene file, which a render and a viewport use in front of the workshop library without changing it (U194).
+
+- A render can be cropped to a rectangle of the full frame (`z3l render --crop x,y,w,h`) or to the screen rectangle framing a node (`--region <node>`), with the same rays, tracer and exposure as the full render; `z3l render-batch` sweeps size, samples, studio, exposure and camera from repeated `--sweep key=v1,v2` flags or a JSON manifest, reading the scene once and writing numbered PNGs, a contact sheet and JSON metadata, with a bad parameter refused by name and a geometry failure naming the variant (U192).
+
+- Command help now carries unit-explicit examples: `z3l command <id> --example` prints a minimal parameter object with the units its fields carry named and a sentence, `z3l commands --examples` prints every example, and `z3l run --dry-run` echoes each parsed parameter with its unit and refuses a placement or length past the scene's 1 km bound with a sentence naming both millimetres and micrometres (U193).
+
+- A panel's and an object's card edits where the node places its material's picture: the tile width in millimetres, the offset on the node's own X and Y, a quarter turn and a clear row returning to the material record's numbers, beside the render material slot and only when the record names a picture (Y17, ADR 0252).
+
+- `z3l query` is script-friendly: `node --id <n> --full` prints one node's placement, world matrix, outline segments with local and world coordinates, banding, bevels, profiles, machining and materials; `nodes` gains `--jsonl`, `--fields`, `--in-bounds x0,y0,z0,x1,y1,z1`, `--near x,y,z,r` and `--under <node>` alongside `--compact`; and `z3l scene info <scene>` and `z3l scene diff <a> <b>` print scene summaries and node-by-node changes, while the existing JSON answers keep their shape (U191).
+
+- A material's decor states which axis of its picture the board's fibre runs along — the picture's width (the default for a file written before the field) or height (a portrait scan) — and a panel's texture direction now places that fibre: a portrait material with no panel direction runs its grain along the panel's length, `AlongLength` and `AlongWidth` put the fibre on the board's X and Y, the material window draws the fibre-axis choices, the Basis import carries a panel's `TexDir`/`TexAngle`, and the order package's `grain` column follows the panel's direction (U185, ADR 0314).
+
+- A workshop material library written before schema 5 no longer opens as the current schema: it upgrades explicitly through `z3l materials --upgrade` or the material window's *Upgrade library* button, keeping the old file beside it as `library.json.v4.bak` (library schema 5, U185, ADR 0314).
+
+- A compact camera button beside the viewport's orientation widget opens a picker that lists the active view's choices — *Free view*, the scene's authored cameras and the five standard orthographic views — marks the active leaf's current camera or standard view, and switches it without touching the document or the render camera; it fits beside the corner even at the narrowest window and opens from the keyboard (U188).
+
+- Every viewport leaf keeps its own camera: the camera card can make the active view look through an authored scene camera or pin it, navigating an unpinned view returns to its free camera, a pinned view shows a camera badge with a lock, and the scene's active camera is only the render camera, so ticking the render toggle no longer replaces every view; the viewport cutaway follows the view's eye while the final render follows the active camera, and the scene still stores only `active_camera` (U184, ADR 0313).
+
+- A scene can be geometry-checked before render: `z3l validate <scene>` (alias `z3l eval`) builds every panel, object and instance through the geometry kernel, reports each refused node id and sentence, exits nonzero on failure and writes nothing, with `--json` for a machine report; `z3l run` checks the result by default unless `--no-check`, `z3l render` fails instead of writing a blank picture when a visible node or its `--only` target cannot build, and `z3l inspect --geometry` carries the same checked and failures list (U190).
+
+- The panel card's end-profile rows explain a refused or banded edge before a radius is typed: a beveled edge says why and offers *Clear bevel* with no radius field, a banded edge says the profile trims its band and offers *Clear band*, an overlapping whole-contour or edge profile names its conflict, and radii over the panel thickness are refused with a sentence (U189).
+
+- *Find in tree* in the node context menu, the scene tree search header and on Ctrl+F clears the tree filter, opens every ancestor and scrolls the selected node's row into view, bringing the tree panel back if it was hidden or folded, without changing the document (U187).
+
+- The inspector's first row names the selected node's kind — with a glyph for panel, group, object, camera, light, instance and drilling — its name and a readable identity such as a panel's thickness and material or a group's children, and a group offers *Enter group* to open its contents without changing the document (U186).
+
+- A postform end profile follows a contour ring and curved plan edges: a whole-contour roundover on a rounded worktop and profiles on ring segments build, a baked rectangle carries its profiles onto the ring, and a decor on a curved side face reads continuously along the edge (N40, ADR 0312).
+
+- A postform end profile carries K3's full roundover section — top and bottom radii, thickness shift, offset and length along the edge, an optional finish section and a cutout/contour target — edited in the panel card, exported in the order package's `profiles` table, and the K3 operation-25 input array imports to the record; scene files from schema 51 no longer open (N39, ADR 0311).
+
+- A panel end can be rounded into a postformed worktop edge: `panel.edge_profile.set` / `.clear` give a rectangle edge a face-A roundover radius up to half the board thickness, edited in the panel card's *End profiles* section with a section preview, and planar decor now runs along the edge and across the thickness on side faces instead of smearing the end (N38, ADR 0308).
+
+- A panel's material carries a texture direction: along its length, along its width or at an angle in 0°..360°, edited on the panel card beside the render material and written through `node.decor_direction.set` in one undo entry; a material record may name a default direction, and clearing the panel's direction returns to it. The viewport and the final tracer turn the decor coordinate by it, and an angle outside the range is refused by name (U183, ADR 0307). Scene files from earlier builds no longer open (scene schema 51) and a workshop material library from schema 2 or 3 upgrades through `z3l materials --upgrade` (library schema 4).
+
+- An import names a node the source left unnamed from what its geometry is — a panel, board, profile, frame, cylinder, sphere, cone or mesh with its size — and keeps a name the source states; `node.name.auto` names existing nodes by an explicit list, a name pattern or the import's placeholders, and the scene tree gains a search field with kind, geometry, missing-material and hidden filters, a match count, and the same name filter on `z3l query nodes --name` (U182).
+
+- A workshop's render material library of an older schema is now reported with its file, both schema numbers and the backup path an upgrade would keep the old bytes in, and can be upgraded explicitly from `z3l materials --upgrade` or the material window's *Upgrade library* button: the old file is kept byte for byte as `library.json.v<schema>.bak`, the validated records are written in the current schema, and a current, newer or unconvertible file, an external folder or a declined offer is written nowhere (U181, ADR 0306).
+
+- The viewport picture can be saved as a PNG: **File > Save viewport picture…** and `z3l viewport <scene.z3l> --out <path> [--size <w>x<h>]` write what the viewport draws — the active authored camera when the scene has one, the fitted view otherwise, at that camera's frame size or 1920×1080 — without touching the scene, its selection or its undo history (U180).
+
+- A diagnostic render can frame one node or group and omit named nodes: `z3l render --only <node>` and repeated `--hide <node>` (and the MCP `render_preview` request's `only`/`hide` fields) filter the evaluated frame on a copy without writing the scene, frame the isolated node's bounds, and refuse a node id not in the scene (U179).
+
+- `z3l materials` and the `render_materials` query list the workshop's merged render material library — global id, name, library origin, read-only flag, base channels and compact decor and roughness summaries — with `--library`, `--name`, `--id` filters and a `--short` one-line mode; a library that cannot be read is reported as a sentence naming the file, and the assistant reads the same list through its `query` tool (U178).
+
+- Cameras and lights can be aimed at a world point: `look_at` on `camera.create`/`light.create`, `camera.aim.set` and `light.aim.set` point local `-Z` at a target with up near world `+Z` and refuse a target at the eye, the camera and light cards carry target fields, and `light.rig.create` stages a room rig of Key sun, Window, Fill, Ceiling and Pendant lights in one undo entry (U177).
+
+- One `scene.room.create` command builds a room shell — floor, ceiling, four walls and rectangular window openings with an optional jamb/sill/head frame and centred glass — as one group of painted boards with no catalogue board needed, the near side marked for the cutaway, in one undo entry (U176).
+
+- A wall, object or room group can be marked to cut away from the camera: the saved `cutaway` flag (written by `node.cutaway.set`, one undo entry) leaves the wall out of the frame while the active camera stands outside its outer side and brings it back from the room side, so a reopened scene keeps its cutaway where the session's hidden flag does not (U175).
+
+- The inspector now warns about two panels whose broad faces share a world plane and overlap (`coplanar_faces`, naming both parts, the axis, the plane and the area) and summarizes a scene's import leftovers once (`import_leftover`: closed paths, meshes under 5 mm, flat fragments, degenerate extrusions and empty containers); the command line, the assistant and the MCP `inspect` tool read the same list (U174).
+
+- `node.material.set_many` and a `node.delete.many` selector edit a whole group of nodes in one command and one undo entry: the selector picks by kind, geometry kind, group subtree, world box, size threshold, render material or missing material and name substring, a dry run reports the matched ids and a selector that names an unknown key or matches nothing is refused with a sentence (U173).
+
+- `z3l query <scene> nodes` and the assistant's `query` tool list one row per node with its geometry kind, vertex and face counts, local and world bounds, material, render material and import leftover class, filtered by kind, geometry kind, group or missing material and capped by a row limit, with `total` and a `leftovers` summary of closed paths, submicro meshes, flat fragments, degenerate extrusions and empty containers (U172).
+
+- The built-in assistant carries two workflow skills inside the program — cleaning and materializing an imported scene, and checking a render visually — and reads them in full before acting when a request matches (U171).
+
+- A built-in standard material library ships with the render: metals, glass (clear, frosted, mirror,
+  brown and yellow tinted and a few RAL tints), wood, plastics, laminate floors, wall paints and RAL
+  paints, wallpaper, a matte ceiling and two lacquer finishes, each base with procedural roughness
+  variation; the material window groups records by library, copies a read-only record into the
+  workspace to edit it, and connects or disconnects external material library folders (U170,
+  ADR 0305).
+
+- The material library schema is now 3: a base may name a procedural `roughness_noise` pattern,
+  strength and scale, and the preview and final render vary roughness across it; library files of
+  schema 2 no longer open (U170, ADR 0096).
+
+- The Render menu opens the material window, and the window is a full surface editor with a 3D
+  preview traced with the draft on a plane, sphere and cube: a decor tile has independent width and
+  height in millimetres, offset, projection and turn; a base has specular, emission, sheen and bump;
+  a normal map and a coat tint are authored beside them; and the tile and coat IOR fields keep
+  their fractional parts (U169, ADR 0251, ADR 0243).
+
+- The material library schema is now 2: `library.json` decor tiles carry `width_um`, `height_um`,
+  `offset_um` and `projection`, and a base may name a tangent-space normal map; library files of
+  schema 1 no longer open (U169, ADR 0096).
+
+- The render place is a picture viewer with a camera mode, a card rail and a Render menu beside File
+  (also `F12`): the picture pans and zooms by default with Fit and 1:1, Camera mode turns the scene
+  with an immediate draft preview and redraws the full image on release, and the ready sizes now
+  cover the window draft, four screen resolutions, A5/A4 at 300 dpi and two photo prints (U167,
+  ADR 0304).
+
+- A render can choose any camera in the scene without changing the document's active camera, and a
+  camera now stores its own frame size in pixels, edited on the camera card and used by the render
+  place's *Camera size* reset; a camera's frame defaults to 1920 × 1080 (U167, ADR 0304).
+
+- The picture in the render place can be turned: drag to orbit the scene, right-drag or Shift-drag
+  to pan and the wheel to zoom, with a `Free orbit` camera and `Reset to scene camera` in the rail; a
+  settled gesture redraws the picture from the new camera and never changes the document (U163,
+  ADR 0300).
+
+- A studio still life ships as a recipe: a 1400 × 800 × 40 mm oak board carrying three blocks, a
+  brass ball, a glass ball and a walnut vase on a grey floor, seen by an authored camera under a key,
+  a fill and a rim; `app/tests/recipes/studio/` carries the scene and the workshop library it names,
+  and an ignored test renders it to one PNG (U161).
+
+  - The catalogue window edits the registries row by row — kinds, sets, properties, units and folders —
+  and files records into a folder tree, including by dragging one onto a branch; deleting a folder that
+  still holds records or children is refused naming them, and a package marked read-only refuses writes
+  with a sentence (O23, O28).
+
+- A supplier's price or stock arrives as an overlay from a named source, several sources can answer for
+  one record at once, and the card lists them under *Where to buy* with the preferred source first
+  (O24).
+
+- A catalogue record names a picture or model as a file inside its package; the file is resolved
+  through the workshop's own packages first and a changed file is reported as a new version rather than
+  swapped silently (O25).
+
+- Many records are selected in the catalogue table and edited in one write and one revision, with a
+  bar that names the count and offers only the fields every selected kind accepts; archiving asks once
+  before it writes (O29).
+
+- A package states its own index and stamp, so the editor's poll reads one file per package instead of
+  every record file; a package written by an older build still opens (O30).
+
+- A fitting class names the surface it attaches to — a panel face, an edge, a niche's walls, an underside
+  or freely — and the insertion preview clings to that surface, slides along it and refuses any other
+  surface in words (O31, ADR 0094).
+
+- A mechanism is a class whose parts a hardware rule table names: a hinge resolves its cup, plate and
+  cap from the build's numbers, and the order package writes one priced fitting row per part (O32).
+
+- A record whose library holds no model warns before it is placed, with the choice to place the
+  phantom from its own numbers or to wait for a model and be refused by name (O33).
+
+- The wardrobe recipe places its four legs and hanging rail as classed catalogue records, so they are
+  cut in the list and priced in the order package instead of being drawn as uncounted bodies (O17).
+
+- A bought system is one record whose articles, prices and stock live in a variant matrix keyed by its
+  axes; a missing cell is a sentence naming the record, every axis value and the source (O40, ADR 0273).
+
+- The catalogue card attaches a record's model: choose a scene file, and it is copied into the
+  package's parts folder, hashed, and linked to the record in one revision (O41, ADR 0149).
+- The catalogue imports a downloaded hardware set folder as one package: its XML nomenclature base
+  becomes records filed under the group paths, each Basis `.fr3d`/`.f3d` document is converted into
+  our own part scene file and linked by its article, its thumbnail becomes the record's picture, and
+  supplier prices land as quotes in one overlay (O42).
+
+
+- A part's surface is assembled from a base material and an optional finish chosen as two library
+  records — a veneer and a lacquer — that compose into one surface; a finish named without a base is
+  refused by name, and a catalogue record naming a missing base or finish reports the gap with the
+  half it answers to (O18, ADR 0243).
+
+- A placement rule is a row in the registries directory: it is created and edited in the catalogue
+  window with its axes and its result, saved into the package it belongs to, and a read-only package
+  refuses the write with a sentence; the records tab no longer carries a mode switch (O44).
+
+- The catalogue window is three tabs over a navigator: a workshop's records arrive as a table whose
+  header sorts it and whose filter answers a keystroke, with the record's card beside it, and a
+  package of a million rows stays responsive because the table draws the rows an index answered
+  instead of walking the catalogue inside every frame (O26, O27, ADR 0257).
+
+- A part imported from a K3-Mebelshchik project whose own surface is a box, a ball or a cone arrives as
+  that shape instead of a triangle soup: a box comes with the three sides its own geometry states, so
+  its contour and its height are the document's numbers and the card resizes it, and the class the file
+  did not state stays empty. A part that is no shape this build makes — a hinge, a bored block, a
+  dowel — stays the mesh the file drew, and the log says how many of each (K15, ADR 0270).
+
+- A board's fastener row names the board it stands against, and the line becomes a joint that measures
+  the contact patch between the two; the joint's own row picks the rule it is laid by, and a click on
+  the fasteners a joint places selects the joint (U159, ADR 0295).
+
+- A panel's card lists the fastener joints that name it: the record, the boards it joins, how many
+  fasteners the run places and the «Пятно контакта» switch, so a run that measures the stretch two
+  boards really share says so and a joint whose patch meets nothing says it places nothing (K13).
+
+- An order package carries a `joints` table: one row per fastener joint, with the boards it joins,
+  the end that carries the run, the record it is bought as, the count its layout rule derives and the
+  plug it wears, so a shop reading the package is told how many connectors hold two boards together
+  instead of only what a single panel is drilled with (K13, ADR 0150).
+
+- A panel's material is chosen in a browser window over the scene: the catalogue's sheet families on
+  the left, a search field and the rows the directory holds in the middle, and a preview on the
+  right; the panel's material row is a button naming its current record, and the pick is one undo
+  entry (U141, ADR 0297).
+
+- A panel's fastener section is one short row per line — the end it runs along, a button carrying the
+  record's name and the delete button — and the `+` in its header opens the same parameter card the
+  name opens; confirming writes one undo entry and Escape cancels without a write (U147).
+
+### Changed
+
+- A selected object is outlined by its silhouette — the outer contour seen from the current view — instead of every form edge lighting up in the selection colour, and the outline follows the camera as it turns (X168).
+
+- Procedural emboss now keeps the grain spacing of a real 1300 × 2800 mm EGGER decor scan on every board size: wood presets draw finer bands and lines with gentler warp, fibre pores are physical millimetres, preset relief depths are calibrated so ST22 is linear deep pores rather than coarse grooves, and the existing EGGER materials in the workshop library carry their matching board-sized emboss (U210, ADR 0341).
+- Procedural emboss now covers the whole board once instead of repeating a 240 mm tile: the Emboss card carries Board length and Board width (default 2800 × 1200 mm), the generator builds one non-periodic map at about 1 mm per texel with the long side capped at 2048, and wood figures stretch across the full board without a frequent repeat; an older workshop library (schema 11) must be upgraded to schema 12, and `--emboss-length-mm`/`--emboss-width-mm` replace `--emboss-scale-mm` (U209, ADR 0340).
+
+- Emboss wood structures now run in long, flat-sawn grain: the Emboss card shows a Grain stretch control for every pattern, the wood presets carry values from 16 to 22 for long straight fibres and cathedral arches, and editing the stretch on a preset turns the draft into a custom row (U208, ADR 0339).
+
+- The Learned denoise checkbox now says `next render` and its tooltip explains it refines the filtered picture on the next render, most visibly at 8–32 samples, because it needs the linear samples and cannot re-blend a kept picture live (Y20).
+
+- The material window's 3D preview pans with a right or middle drag (Reset view clears it), the coat tile shows a labelled base and coat cross-section, an empty normal map says so without the yellow circles or a generic placeholder icon, roughness variation draws a smooth pattern, emboss wood figures flow in long grain with cathedral arches around knots, and the built-in Support preview model is named Bracket (U206, ADR 0337).
+
+- The material window's centre is a fixed settings column beside live channel preview tiles for Base, Decor, Normal map, Coat and Roughness variation, with Emboss across the width and its relief preview on the right; a folder picker replaces the free-text Folder field, every colour row gains a colour well, labels share one left-aligned column while numbers right-align, adjacent buttons have a gap, toggles keep their rows in place, the redundant type/id/library line is gone, `?` opens on click, textures are filtered by All/Base/Normal maps/Masks/Unused, and the material and scene trees move with arrow keys while workspace materials drag onto folders with a backup (U205, ADR 0333).
+
+- After a finished render the Denoise switch and its new strength (the share of the filtered picture blended into the samples, 100 % by default) rebuild the shown picture and the next Save from the kept pair without tracing a sample again, and `z3l render --denoise-strength` names the same share in percent on the command line (Y23).
+
+- The render materials window is wider and calmer to scan: a 1216×752 golden-ratio layout with a 248 pt library tree and 320 pt preview, compact icon actions with tooltips and accessible names, two-column setting cards, aligned units and truncated labels, and a Textures tab built as a thumbnail card grid whose right inspector shows the selected picture, its facts and the materials that name it (U204).
+
+- A K3 import no longer keeps a false stored name as a node's identity: where the file's name is machine-like (a group called `81_1`) or contradicts the geometry (a 4 mm back sheet called `Цоколь`, a 38 mm worktop called `Карниз`), the node takes a geometry-derived name — a panel with its millimetres, a group summarizing the panels and parts below it — while the source's own word stays beside it as the `source.name` property, a truthful name is unchanged, and the import report counts the corrections (I8).
+
+- A material record can name a folder, and the material library schema is now 6: a workshop `library.json` from schema 5 no longer opens until it is upgraded through `z3l materials --upgrade` or the material window's *Upgrade library* button, which keeps the old file as `library.json.v5.bak` (U197, ADR 0317).
+
+- The selection outline's width and colour are workspace settings in Settings › Viewport › Selection, with a reset, and a fresh workspace draws the outline thinner at 1.5 pt instead of 2.25 pt (U196).
+
+- The viewport anti-aliases its panels and lines with 4× multisampling, so a slanted panel edge and its outline read as smooth pixels instead of a staircase (U195).
+
+- Scene files written at schema 49 no longer open: a camera now carries its `size` in pixels, and
+  the format is schema 50 (U167, ADR 0304).
+
+- Render is a mode of the scene in front rather than a tab of its own: the window's header opens it,
+  the place names that scene and its camera, carries a way back, and every open scene keeps its own
+  picture, numbers and run, so switching documents no longer shows the previous cabinet's plate (U161, ADR 0298).
+
+- The render rail puts Render first, lets a preset choose a format without starting a run, stops a
+  run from the line under the picture, names the exposure as a multiplier rather than "stops", and
+  adds atmosphere presets and a denoise switch; a draft takes 32 samples and the preview is drawn up
+  to 2048 pixels instead of 1024, so a print plate no longer looks soft before it is saved (U161).
+
+- A panel's ends are labelled by their number, with the product word in the hover — a post's edge 1
+  is the rear and edge 2 the top — in the trim rows, the band picker, the corner rows and the
+  machining end picker (U140).
+
+- A saved scene's schema moves to 49, so a `.z3l` file written by an earlier build stops opening:
+  a panel now stores its type and an identity placement instead of carrying the quarter turn in the
+  quaternion (U139, ADR 0296).
+
+- A fresh shelf, post or wall is born with placement 0/0/0 and the inspector reads zero; the panel's
+  type stands it in the product, and a typed turn writes the placement directly (U139, ADR 0296).
+
+- A saved scene's schema moves to 48, so a `.z3l` file written by an earlier build stops opening: a
+  node's render material is now written as its base and optional finish (O18, ADR 0096).
+
+- A fastener's layout rule is picked from the rules its package declares instead of typed, and a
+  package naming a rule nobody declares is refused at load with the record and the rule named (O45).
+
+- Every panel takes a cutout: the inspector offers one on a shelf, a back panel, a plinth, a cornice and
+  every other board, and a project imported from K3 keeps the holes its boards state instead of
+  counting them as not carried. A trim profile and a hanging rail are not boards and keep their own
+  operations (T21, the owner's ruling of 2026-12-13).
+
+- Every tool that waits for a click says in the status bar what that click does and which keys it
+  takes: the drill names its mouth, its axis and the face a click has already named (with `Ctrl` for
+  a free axis, `Shift` to lock it, `R` and the arrows on a live phantom), a finished frame or box asks
+  for its height opposite Enter and Esc, and an extrusion pull names the arrow the height comes from.
+  A click the tool refuses says why on the same row instead of only in the log (U133).
+
+- A saved scene's schema moves to 47, so a `.z3l` file written by an earlier build stops opening
+  (K13, ADR 0096).
+
 - A Basis-Mebelshchik document now imports: `File ▸ Import ▸ Basis document…` takes a product
   (`.b3d`), a hardware document (`.f3d`) or a fragment (`.fr3d`) and lands it in the open scene in
   one undo entry — the file's blocks as containers, its panels with their own outlines, holes,
@@ -57,6 +374,12 @@ already says what happened; history before this file is `git log --oneline`.
   the parametric panel, so its bands land on the four ends and its treatments are numbers on the
   card; a cut this build cannot make is named under words that say what it is and counted, never
   guessed (I6).
+
+- A Basis library document that holds several models now arrives as one group named after the
+  document's own article, so a fitting brings its spare cups and its drills with it as one row in
+  the tree instead of a row of orphan siblings, and a Kinvaro lifting mechanism — whose single root
+  is a semi-finished part holding its brackets — is imported with its components instead of as an
+  empty file. 129 documents of the owner's 6 810 still plan nothing, each named in the log (I7).
 
 - A K3-Mebel 8.0 project now imports: its two-byte strings read as text, its geometry frames from the
   arrays each record states, and a wardrobe arrives as its product, its 35 boards with the element
@@ -421,6 +744,135 @@ already says what happened; history before this file is `git log --oneline`.
   record's numbers stay (O2, ADR 0259).
 
 ### Fixed
+
+- The profile card now fits the narrowest inspector column in Russian, and a profile's section contour can be chosen from a catalogue profile record or a closed scene contour with a small preview; replacing it is one undo entry (`object.profile.contour.set`) (X170).
+
+- An edge band now draws in the material its catalogue record names — its own base and finish, decor, normal map and relief — instead of borrowing the board's surface; a band record with no appearance keeps the neutral band ink (X166).
+- A refused length on a render material now names the value and bounds in micrometres — the unit the `materials` JSON request and MCP tool speak — and the materials help states that lengths are micrometres on the wire and colours are linear RGB, so `scale: 400` reads as 400 µm rather than 400 mm (X167).
+- The viewport and the saved viewport/agent preview show the scene's materials and tones as the final render does: decor pictures reach the preview again and the viewport uses the tracer's light scale and film curve, so the kitchen is no longer washed out white (X165, ADR 0347).
+
+- Denoise no longer darkens a dim room or freezes black holes: a pixel whose samples all came back black is unknown rather than converged and takes its neighbours' light, the median firefly guard fires only on a true 32-times outlier, and `z3l render --hide <lamp>` now hides the lamp from the lighting too (ADR 0344).
+
+- A room lit by a window, a light strip or several lamps now samples like the studio did: a pixel keeps one Sobol scramble for all its samples instead of a new one per sample, an area light no longer enters the final render twice as its viewport centre point, dead lamps are skipped before the alias table is packed so a zero watt light neither breaks the light table nor blocks rays, and Denoise leaves the raw samples alone below 32 samples instead of turning five-sample grain into large blotches (ADR 0343).
+
+- Denoise now uses a variance-guided three-level edge-avoiding filter that leaves far fewer blotches and specks at 32 samples while keeping board edges and grain lines, and the learned filter refines that same picture with a 48-unit network instead of barely changing the old wavelet (Y20, ADR 0335); a render stops publishing a snapshot when the window has not yet read the previous one.
+
+- The material window's channel previews (Base, Decor, Normal map and map slots) now draw a sharp 512 px picture instead of the 24 px list chip, and the 3D preview frames a 520 × 390 mm sample board under a raking dark-studio key so decor grain and an enabled Emboss relief are visible (U207, ADR 0338).
+
+- Rotating the camera in the render place keeps the tracer between draft previews, so each move reuses the compiled pipeline and the scene's BVH instead of rebuilding both, and a draft no longer waits behind a cancelled full render (U167).
+
+- Turning the render camera in Camera mode stays fast again: each 480-pixel draft preview keeps the page's exposure, studio and wavelet Denoise but no longer runs the learned denoiser or the time budget, and waits for a cancelled full render to leave the GPU first (Y20, Y21).
+
+- Fractional number fields keep a decimal point that was typed with a pause or on a Russian keyboard, and picking a picture that already sits in the library's `textures/` folder names it in place instead of recording a missing `-2.png` copy (U206).
+
+- The material window's map-slot picture and thumbnail now follow the draft's chosen picture instead of the last saved record, a truncated picture name shows one tooltip rather than two, and the `?` help buttons answer a click instead of doing nothing (U205).
+
+- The Textures tab now draws every texture picture as a card thumbnail and as the selected preview instead of showing names alone (U204).
+
+- The material window's tree names stay readable: each record shows its compact `#number` beside a truncated name instead of the long localized id, and the record header keeps clear space between the Surface/Light badge and its id (U198).
+
+- The material window keeps the size it opens at while the pointer moves and frames repaint: the upgrade banner no longer asks for more room than the border leaves, the list and field columns are measured rather than echoing the window width, and dragging the corner still resizes the window both ways (X164).
+- The material window opens by itself when the workshop's material library is written by an older version, showing an *Upgrade library* / *Keep the standard set* banner instead of leaving a raw refusal in the status bar; the library list scrolls through every standard, workspace and external record in a bounded scroll, the editor fields have their own independent scroll, long names and folders truncate with the full text on hover instead of overlapping, and the window fits its minimum size (X163, ADR 0318).
+
+- An open product frame is transparent for picking: a click in its empty space selects nothing, only its drawn edges pick the frame — and picking it then shows the frame alone, without highlighting the parts inside; a closed frame still picks as one object with everything inside it (X162, ADR 0316).
+
+- A selected panel's form edges light up in the selection colour and are drawn over its surface, so picking a panel is visible instead of a near-invisible tint (X161).
+
+- A material's coat edited in the material window now reaches the render like the preview: a base
+  record that carries its own coat keeps it when a node names that record alone, and the preview and
+  the window keep a record's decor fibre axis and default direction through an edit (X160).
+
+- An end profile on a 38 mm worktop is now a real smooth roundover instead of two straight chords:
+  the profiled body is an analytic mesh with sixteen arc chords per edge, a banded edge takes the
+  profile and has its band trimmed away in the same undo entry, and adjacent rectangle edges — the
+  front and end of the worktop — take profiles together up to all four edges; contour rings still
+  refuse by name (X159, ADR 0310).
+
+- Editing a large scene stays responsive: parameter and placement scrubs show their number live and
+  commit one command, one revision and one undo entry on release instead of rebuilding the whole
+  scene every pointer frame, and a rebuild reads and decodes each material decor once instead of
+  once per drawable, so shifting a panel or changing a parameter in a kitchen no longer stalls the
+  window (X158).
+
+- A click on the visible worktop picks the worktop instead of a hidden hole, a fastener or a light's
+  translucent pane: accounting for source light panes and occlusion in the drilling overlay, a click
+  on a solid surface returns that board, a ray through a real cutout reaches the panel behind it, and
+  a light is selected by its glyph or outline (X157, ADR 0309).
+
+- Opening a scene shows a progress state at once and keeps the window responsive while a large file
+  is read, decoded and prepared: the state names the file and the stage, draws a determinate bar
+  while bytes are being read (and a spinner after), and lets Esc or Cancel stop the wait without
+  changing the tab in front; a refusal stays readable in the same surface, and a scene file is read
+  in bounded chunks (X156).
+
+- Wheel zoom in the render place no longer stops after a few notches: the picture now zooms up to
+  4096× instead of freezing at 32×, and in Camera mode the wheel narrows the camera's lens instead
+  of dollying into the fixed orbit target and saturating there (U167, ADR 0304).
+
+- A light's symbol follows the hand: a window's face and outline move and turn under the drag
+  instead of standing still until the release, and a rectangle now wears the same direction arrow as a
+  sun so its turn can be read (U162).
+
+- A rectangular light is a window and not an obstacle: seen from behind it is transparent in the
+  viewport and in the final render, so the cabinet behind it is drawn instead of a dark pane (U161,
+  ADR 0299).
+
+- A lamp is as bright as its watts say: a thousand-watt point light one metre away now reads about
+  half of a key light of intensity one in both the viewport and the final render, instead of a
+  millionth of it in one and a rival of the sun in the other (U161, ADR 0299).
+
+- Switching a light's kind converts its number both ways — a sun of one becomes a thousand-watt lamp
+  and a thousand-watt lamp becomes a sun of one again — so a switched light no longer blows a scene
+  out (U161).
+
+- An armed boolean now says in the status bar what it waits for and why its last pick was refused,
+  the same one-sentence-per-step shape the draft tools have (U160).
+
+- Every number field is a calculator: an expression such as `1000/2-18` or `(12+8)*2` is evaluated
+  on Enter and shown as its number, and a division by zero, an overflow or a broken expression is
+  refused with a readable sentence in both languages (U138).
+
+- A K3-Mebelshchik fixing unit arrives as the joint and the drilling it states, never as its tiny
+  symbol bodies: the boards it crosses keep their holes, the joint is written with them, and a
+  prototype whose surface has no area is counted and named instead of becoming an empty object (K31).
+
+- A K3-Mebelshchik fixing segment that states drilling parameters now arrives as a drilling line with
+  its two bores, instead of a guide path, so the boards it crosses derive their holes; a segment that
+  states no parameters stays a guide (K30).
+
+- An imported board named «Стойка» is an upright and one named «Полка» is a shelf, whichever order
+  the shop stored its element list in, so a shelf no longer wears a side panel's name and a side
+  panel a shelf's (K23).
+
+- Selecting and dragging one part of an imported kitchen holds the frame budget: a click answers in
+  9 ms, and a drag frame costs 2.7 ms because the preview copies the scene once instead of twice per
+  pointer move (K22, K19).
+
+- An imported K3-Mebelshchik board wears the edge band its file draws, 0.4–1 mm thick and as wide as
+  the strip, instead of a catalogue record's 2 mm guess: a matching catalogue record names the
+  material, and a band no record carries keeps the file's numbers as a temporary record named on the
+  card (K21).
+
+- A K3-Mebelshchik project whose geometry lives in a separate file is refused with a sentence saying
+  it carries no geometry, instead of a byte offset that names no fault a person can act on (K17).
+
+- Importing a K3-Mebelshchik project no longer names a part after an element size its file does not pair
+  with the part: a ragged size column claims no size at all, a board keeps the name its product's
+  element block gives it, and the log says how many placed parts still carry the shell's own name (K29).
+
+- A new record's card draws the rows its kind accepts the moment another kind is chosen, instead of
+  a row of em dashes nothing can be typed into, and the card's labels are the registry's in both
+  languages (O43).
+
+- A scene that holds a body with no surface — a part whose every face has zero area, which a project
+  imported from K3 can carry — no longer leaves the viewport on the last picture it drew, with a
+  shadow under nothing: such a body draws nothing and casts nothing, and the rest of the scene is
+  drawn as it is (X155).
+
+- Importing a K3-Mebelshchik project no longer ends on an operation a board's class refuses: a hole
+  that a shelf or a back panel may not carry leaves the board whole, the rest of the file still lands,
+  and the bar's *not carried* number counts what the import dropped instead of taking the whole scene
+  back (X154).
 
 - The inspector's material section holds a record with a long name: the board's name stood a second
   time under the picker that already showed it, and that row grew the column by 90 pt, so
