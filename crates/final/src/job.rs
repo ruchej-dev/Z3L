@@ -55,6 +55,8 @@ pub struct Settings {
     time_budget: f32,
     bounces: u32,
     sample_clamp: f32,
+    irradiance_cache: bool,
+    cache_resolution: u32,
 }
 
 impl Settings {
@@ -79,6 +81,8 @@ impl Settings {
             time_budget: 0.0,
             bounces: crate::DEFAULT_BOUNCES,
             sample_clamp: 0.0,
+            irradiance_cache: false,
+            cache_resolution: crate::DEFAULT_CACHE_RESOLUTION,
         })
     }
 
@@ -171,6 +175,42 @@ impl Settings {
     /// The clamp the shader receives: the requested ceiling, or the tracer's own when zero.
     pub fn effective_sample_clamp(&self) -> f32 {
         if self.sample_clamp > 0.0 { self.sample_clamp } else { crate::MAX_SAMPLE_CLAMP }
+    }
+
+    /// The same render with the diffuse irradiance cache on or off (Y25); off by default.
+    ///
+    /// On, diffuse indirect light is interpolated from cache points filled by path samples over
+    /// the scene; specular and glossy paths stay on raw path tracing. Off, the tracer takes the
+    /// same samples and draws the picture it drew before.
+    pub fn with_irradiance_cache(mut self, enabled: bool) -> Self {
+        self.irradiance_cache = enabled;
+        self
+    }
+
+    /// Whether the diffuse irradiance cache is in this render.
+    pub fn irradiance_cache(&self) -> bool {
+        self.irradiance_cache
+    }
+
+    /// The same render with a cache resolution in cells per side (Y25).
+    ///
+    /// A value outside [`crate::MIN_CACHE_RESOLUTION`] to [`crate::MAX_CACHE_RESOLUTION`] is refused
+    /// by name.
+    pub fn with_cache_resolution(mut self, resolution: u32) -> Result<Self, FinalError> {
+        if !(crate::MIN_CACHE_RESOLUTION..=crate::MAX_CACHE_RESOLUTION).contains(&resolution) {
+            return Err(FinalError::IrradianceCache {
+                resolution,
+                min: crate::MIN_CACHE_RESOLUTION,
+                max: crate::MAX_CACHE_RESOLUTION,
+            });
+        }
+        self.cache_resolution = resolution;
+        Ok(self)
+    }
+
+    /// The cache resolution in cells per side.
+    pub fn cache_resolution(&self) -> u32 {
+        self.cache_resolution
     }
 
     /// The same render with a share of the filter's picture between zero and one (Y23).
@@ -307,6 +347,8 @@ pub fn run(
             budget,
             bounces: settings.bounces,
             sample_clamp: settings.effective_sample_clamp(),
+            irradiance_cache: settings.irradiance_cache,
+            cache_resolution: settings.cache_resolution,
         },
     )?;
     if progress.cancelled() {
@@ -513,6 +555,33 @@ mod tests {
             let error = defaults.clone().with_time_budget(hostile).expect_err("a hostile budget is refused");
             assert!(matches!(error, FinalError::TimeBudget { .. }), "{hostile} was accepted");
             assert!(error.to_string().contains("budget"), "the sentence names the field: {error}");
+        }
+    }
+
+    #[test]
+    fn an_irradiance_cache_resolution_is_a_validated_number_of_cells() {
+        let request = Request::new(64, 64, 1).expect("a small request");
+        let defaults = Settings::default_for(request).expect("a setting");
+        assert!(!defaults.irradiance_cache(), "the diffuse irradiance cache opens off");
+        assert_eq!(defaults.cache_resolution(), crate::DEFAULT_CACHE_RESOLUTION);
+        let cached = defaults.clone().with_irradiance_cache(true);
+        assert!(cached.irradiance_cache());
+        assert_eq!(cached.cache_resolution(), defaults.cache_resolution(), "the switch touches no resolution");
+        let coarse = defaults
+            .clone()
+            .with_cache_resolution(crate::MIN_CACHE_RESOLUTION)
+            .expect("the fewest cells is a legal grid");
+        assert_eq!(coarse.cache_resolution(), crate::MIN_CACHE_RESOLUTION);
+        let fine = defaults
+            .clone()
+            .with_cache_resolution(crate::MAX_CACHE_RESOLUTION)
+            .expect("the most cells is a legal grid");
+        assert_eq!(fine.cache_resolution(), crate::MAX_CACHE_RESOLUTION);
+        for hostile in [0, crate::MIN_CACHE_RESOLUTION - 1, crate::MAX_CACHE_RESOLUTION + 1, u32::MAX] {
+            let error = defaults.clone().with_cache_resolution(hostile).expect_err("a hostile grid is refused");
+            assert!(matches!(error, FinalError::IrradianceCache { .. }), "{hostile} was accepted");
+            assert!(error.to_string().contains("irradiance cache"), "the sentence names the field: {error}");
+            assert!(error.to_string().contains(&hostile.to_string()), "and the value: {error}");
         }
     }
 

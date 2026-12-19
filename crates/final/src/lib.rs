@@ -99,6 +99,17 @@ pub const MAX_BOUNCES: u32 = 2048;
 /// The bounce count a render starts with: the depth earlier builds traced.
 pub const DEFAULT_BOUNCES: u32 = 24;
 
+/// The fewest cells a diffuse irradiance cache has along the scene's longest side.
+pub const MIN_CACHE_RESOLUTION: u32 = 4;
+
+/// The most cells a diffuse irradiance cache has along the scene's longest side.
+///
+/// 32 cubed is 32768 cells and 1.6 MB of entries, which keeps the device's reserve bounded.
+pub const MAX_CACHE_RESOLUTION: u32 = 32;
+
+/// The cache resolution a render with the irradiance cache switched on starts with.
+pub const DEFAULT_CACHE_RESOLUTION: u32 = 16;
+
 /// The largest sample-radiance clamp a render accepts, in linear radiance.
 ///
 /// Zero means off; the effective ceiling is this value, the one clamp the tracer always keeps so a
@@ -331,6 +342,16 @@ pub enum FinalError {
         value: f32,
         /// The largest clamp the crate accepts.
         max: f32,
+    },
+    /// A diffuse irradiance cache resolution outside its range.
+    #[error("an irradiance cache resolution is {min} to {max} cells per side, and {resolution} was asked for")]
+    IrradianceCache {
+        /// The resolution the request carried.
+        resolution: u32,
+        /// The fewest cells per side the crate accepts.
+        min: u32,
+        /// The most cells per side the crate accepts.
+        max: u32,
     },
     /// A crop rectangle that does not lie inside the image it crops.
     #[error("a {image_width} by {image_height} image has no {width} by {height} crop at {x},{y}")]
