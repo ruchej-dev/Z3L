@@ -41,8 +41,8 @@ use std::sync::Arc;
 use bytemuck::{Pod, Zeroable};
 use geom::{Aabb, DMat4, DVec3, MeshData};
 use scene::{
-    Camera, ContactShadows, DecorId, FaceShading, Faced, Frustum, Grid, Lighting, MAX_POINT_LIGHTS, Polyline,
-    ProductEnvelope, SceneFrame, ShadingStyle,
+    Camera, ContactShadows, DecorId, FaceShading, Faced, Frustum, Grid, Lighting, MAX_AREA_LIGHTS, MAX_POINT_LIGHTS,
+    Polyline, ProductEnvelope, SceneFrame, ShadingStyle,
 };
 use thiserror::Error;
 use wgpu::util::DeviceExt as _;
@@ -210,9 +210,18 @@ struct CameraUniform {
     light_direction: [f32; 4],
     light_color: [f32; 4],
     point_count: [u32; 4],
+    /// `xyz` world position, `w` one for an area light's viewport proxy and zero for a real point.
     point_position: [[f32; 4]; MAX_POINT_LIGHTS],
     /// Linear RGB and, in `a`, the radiant power in watts.
     point_color: [[f32; 4]; MAX_POINT_LIGHTS],
+    /// `x` the number of rectangular emitters the viewport shades from their centres.
+    area_count: [u32; 4],
+    /// `xyz` the centre of a rectangular emitter, `w` its radiant power in watts.
+    area_position: [[f32; 4]; MAX_AREA_LIGHTS],
+    /// `xyz` the unit normal of the face the emitter shows the room; `w` unused.
+    area_normal: [[f32; 4]; MAX_AREA_LIGHTS],
+    /// Linear RGB of the emitter in `xyz`; `w` unused.
+    area_color: [[f32; 4]; MAX_AREA_LIGHTS],
     /// Gamma-space RGB and, in `a`, the shadow strength: the ground's plate and the faces' occlusion.
     shadow: [f32; 4],
     /// `x` the floor plate's half-size in millimetres, `y` and `z` one mask texel, `w` the penumbra
@@ -1269,6 +1278,7 @@ fn camera_uniform(
     let eye = camera.eye();
     let light = lighting.key_direction.try_normalize().unwrap_or(DVec3::Z);
     let (point_count, point_position, point_color) = point_uniforms(lighting);
+    let (area_count, area_position, area_normal, area_color) = area_uniforms(lighting);
     CameraUniform {
         view_projection: camera.view_projection(aspect).as_mat4().to_cols_array_2d(),
         camera_position: [eye.x as f32, eye.y as f32, eye.z as f32, 1.0],
@@ -1282,6 +1292,10 @@ fn camera_uniform(
         point_count,
         point_position,
         point_color,
+        area_count,
+        area_position,
+        area_normal,
+        area_color,
         shadow: shadow_uniform(shadows, light),
         shadow_plane: [
             extent_mm as f32,
@@ -1355,11 +1369,45 @@ fn point_uniforms(lighting: &Lighting) -> ([u32; 4], [[f32; 4]; MAX_POINT_LIGHTS
         let position = if point.position.is_finite() { point.position } else { DVec3::ZERO };
         let color = if point.color.iter().all(|component| component.is_finite()) { point.color } else { [1.0; 3] };
         let power = if point.power.is_finite() && point.power >= 0.0 { point.power } else { 0.0 };
-        positions[index] = [position.x as f32, position.y as f32, position.z as f32, 0.0];
+        positions[index] =
+            [position.x as f32, position.y as f32, position.z as f32, if point.proxy { 1.0 } else { 0.0 }];
         colors[index] = [color[0], color[1], color[2], power];
         count += 1;
     }
     ([count as u32, 0, 0, 0], positions, colors)
+}
+
+/// Packs the rectangular emitters for the viewport's centre approximation.
+///
+/// A viewport shades a rectangle from its middle with the face's own normal and watts, so the
+/// diffuse irradiance it gives a surface follows the same cosine the final tracer samples. A
+/// non-finite value is replaced by a dark or unit value rather than allowed to poison a frame.
+/// One row per rectangular emitter in the viewport's uniform: position, face normal or colour.
+type AreaRow = [f32; 4];
+/// The four rows the scene shader reads for a rectangular emitter array.
+type AreaRows = [AreaRow; MAX_AREA_LIGHTS];
+
+fn area_uniforms(lighting: &Lighting) -> ([u32; 4], AreaRows, AreaRows, AreaRows) {
+    let mut positions = [[0.0; 4]; MAX_AREA_LIGHTS];
+    let mut normals = [[0.0; 4]; MAX_AREA_LIGHTS];
+    let mut colors = [[0.0; 4]; MAX_AREA_LIGHTS];
+    let mut count = 0usize;
+    for light in lighting.areas.iter().take(MAX_AREA_LIGHTS) {
+        let finite = light.origin.is_finite()
+            && light.half_width.is_finite()
+            && light.half_height.is_finite()
+            && light.color.iter().all(|channel| channel.is_finite())
+            && light.power.is_finite();
+        if !finite || light.power <= 0.0 || light.area_mm2() <= 0.0 {
+            continue;
+        }
+        let normal = light.normal();
+        positions[count] = [light.origin.x as f32, light.origin.y as f32, light.origin.z as f32, light.power];
+        normals[count] = [normal.x as f32, normal.y as f32, normal.z as f32, 0.0];
+        colors[count] = [light.color[0], light.color[1], light.color[2], 0.0];
+        count += 1;
+    }
+    ([count as u32, 0, 0, 0], positions, normals, colors)
 }
 
 #[cfg(test)]
@@ -1952,6 +2000,35 @@ mod tests {
         assert!((wide - 6.1).abs() < 0.3, "a ten-metre ground carries a sixty-millimetre penumbra, not a texel");
         assert!(close > wide, "half the ground is twice as many texels for the same penumbra");
         assert!(penumbra_texels(0.0).is_finite() && penumbra_texels(f64::NAN).is_finite());
+    }
+
+    #[test]
+    fn an_area_light_reaches_the_uniform_with_its_face_and_its_proxy_is_flagged() {
+        let mut lighting = Lighting::default();
+        lighting.areas.push(scene::AreaLight {
+            origin: DVec3::new(0.0, 500.0, 2_000.0),
+            half_width: DVec3::new(500.0, 0.0, 0.0),
+            half_height: DVec3::new(0.0, 650.0, 0.0),
+            color: [0.9, 0.8, 0.7],
+            power: 40.0,
+            portal: None,
+        });
+        let normal = lighting.areas[0].normal();
+        lighting.points.push(scene::PointLight {
+            position: DVec3::new(0.0, 500.0, 2_000.0),
+            color: [0.9, 0.8, 0.7],
+            power: 40.0,
+            proxy: true,
+        });
+
+        let (count, position, _color) = point_uniforms(&lighting);
+        assert_eq!(count[0], 1);
+        assert_eq!(position[0][3], 1.0, "a proxy point is flagged for the viewport shader to skip");
+        let (areas, origin, face, tint) = area_uniforms(&lighting);
+        assert_eq!(areas[0], 1);
+        assert_eq!(origin[0], [0.0, 500.0, 2_000.0, 40.0]);
+        assert_eq!(face[0], [normal.x as f32, normal.y as f32, normal.z as f32, 0.0]);
+        assert_eq!(tint[0], [0.9, 0.8, 0.7, 0.0]);
     }
 
     #[test]

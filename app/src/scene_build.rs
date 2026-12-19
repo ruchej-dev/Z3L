@@ -647,6 +647,7 @@ pub fn default_catalog() -> Result<catalog::Catalogue, String> {
 /// `open_product` is the session's one open product (ADR 0098), which only decides the ink of its
 /// envelope and whether the frame shows while its parts are closed (ADR 0100). The shell passes
 /// `Session::active_product`; it is view state, never document data.
+#[cfg(test)]
 pub fn evaluate(
     cache: &mut EvaluationCache,
     kernel: &mut TruckKernel,

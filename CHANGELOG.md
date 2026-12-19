@@ -721,6 +721,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- The viewport and the saved viewport/agent preview show the scene's materials and tones as the final render does: decor pictures reach the preview again and the viewport uses the tracer's light scale and film curve, so the kitchen is no longer washed out white (X165, ADR 0347).
+
 - Denoise no longer darkens a dim room or freezes black holes: a pixel whose samples all came back black is unknown rather than converged and takes its neighbours' light, the median firefly guard fires only on a true 32-times outlier, and `z3l render --hide <lamp>` now hides the lamp from the lighting too (ADR 0344).
 
 - A room lit by a window, a light strip or several lamps now samples like the studio did: a pixel keeps one Sobol scramble for all its samples instead of a new one per sample, an area light no longer enters the final render twice as its viewport centre point, dead lamps are skipped before the alias table is packed so a zero watt light neither breaks the light table nor blocks rays, and Denoise leaves the raw samples alone below 32 samples instead of turning five-sample grain into large blotches (ADR 0343).
