@@ -46,8 +46,7 @@ use eframe::wgpu;
 // The crate is named `final`, which Rust reserves, so every path into it is written raw. The package
 // keeps the bare name the layer map and the plan use (ADR 0135, ADR 0210).
 use engine::Session;
-use r#final::{FinalError, Image, Input, Progress, Request, Settings, Snapshots, Tracer, Window, run, save_with};
-use geom::DVec3;
+use r#final::{FinalError, Image, Input, Progress, Settings, Snapshots, Tracer, run, save_with};
 use kernel_truck::TruckKernel;
 use materials::Store;
 use mesh::EvaluationCache;
@@ -198,7 +197,9 @@ fn camera_of(prepared: &Prepared, args: &RenderArgs) -> scene::Camera {
 /// The screen rectangle that frames `id`'s world box under `camera`, in pixels of the full frame.
 ///
 /// Every corner of the box must be in front of the camera; a node that occupies no box or projects
-/// outside the frame is a readable refusal naming the node (U192).
+/// outside the frame is a readable refusal naming the node (U192). The Render place uses the same
+/// resolution (Y28).
+#[cfg(test)]
 fn region_rect(
     project: &model::Project,
     id: model::Id,
@@ -206,93 +207,23 @@ fn region_rect(
     frame_width: u32,
     frame_height: u32,
 ) -> Result<CropRect, CliError> {
-    let Some((min, max)) = project.bounds_world(id) else {
-        return Err(CliError::Render(format!("`region` names node {id}, which occupies no box to frame")));
-    };
-    let aspect = f64::from(frame_width) / f64::from(frame_height.max(1));
-    let mut low = [f64::INFINITY; 2];
-    let mut high = [f64::NEG_INFINITY; 2];
-    for x in [min.x, max.x] {
-        for y in [min.y, max.y] {
-            for z in [min.z, max.z] {
-                let corner = DVec3::new(x, y, z);
-                let Some(ndc) = camera.project_ndc(corner, aspect) else {
-                    return Err(CliError::Render(format!(
-                        "`region` names node {id}, which is not entirely in front of the camera"
-                    )));
-                };
-                low[0] = low[0].min(ndc.x);
-                low[1] = low[1].min(ndc.y);
-                high[0] = high[0].max(ndc.x);
-                high[1] = high[1].max(ndc.y);
-            }
-        }
-    }
-    if !low.iter().all(|value| value.is_finite()) || !high.iter().all(|value| value.is_finite()) {
-        return Err(CliError::Render(format!("`region` names node {id}, whose box cannot be projected")));
-    }
-    let width = f64::from(frame_width);
-    let height = f64::from(frame_height);
-    let left = ((low[0] + 1.0) * 0.5 * width).floor().clamp(0.0, width);
-    let right = ((high[0] + 1.0) * 0.5 * width).ceil().clamp(0.0, width);
-    let top = ((1.0 - high[1]) * 0.5 * height).floor().clamp(0.0, height);
-    let bottom = ((1.0 - low[1]) * 0.5 * height).ceil().clamp(0.0, height);
-    if right <= left || bottom <= top {
-        return Err(CliError::Render(format!("`region` names node {id}, whose box is outside the frame")));
-    }
-    Ok(CropRect { x: left as u32, y: top as u32, width: (right - left) as u32, height: (bottom - top) as u32 })
-}
-
-/// Grows `rect` by `pad` pixels on every side, clipped to the frame (U192).
-fn expand_rect(rect: CropRect, pad: u32, frame_width: u32, frame_height: u32) -> CropRect {
-    let x = rect.x.saturating_sub(pad);
-    let y = rect.y.saturating_sub(pad);
-    let right = rect.x.saturating_add(rect.width).saturating_add(pad).min(frame_width);
-    let bottom = rect.y.saturating_add(rect.height).saturating_add(pad).min(frame_height);
-    CropRect { x, y, width: right.saturating_sub(x), height: bottom.saturating_sub(y) }
+    crate::render_plan::region_rect(project, id, camera, frame_width, frame_height).map_err(CliError::Render)
 }
 
 /// The window one variant traces, and where the requested crop sits inside it.
-struct WindowPlan {
-    request: Request,
-    inner: Option<(u32, u32, CropRect)>,
-}
+type WindowPlan = crate::render_plan::WindowPlan;
 
 /// Builds the tracer request and the crop plan for one variant (U192).
 fn plan_request(args: &RenderArgs, camera: scene::Camera, project: &model::Project) -> Result<WindowPlan, CliError> {
-    // The full frame is held to the same bounds as any image even when only a crop is written.
-    let _full = Request::new(args.width, args.height, args.samples).map_err(describe)?;
-    let rect = match (args.crop, args.region) {
-        (Some(crop), None) => Some(crop),
-        (None, Some(region)) => Some(region_rect(project, region, camera, args.width, args.height)?),
-        (None, None) => None,
-        (Some(_), Some(_)) => {
-            return Err(CliError::Usage("`--crop` and `--region` both name the frame; name one".to_owned()));
-        }
+    let input = crate::render_plan::PlanInput {
+        frame_width: args.width,
+        frame_height: args.height,
+        samples: args.samples,
+        denoise: !args.no_denoise,
+        crop: args.crop,
+        region: args.region,
     };
-    let Some(rect) = rect else {
-        let request = Request::new(args.width, args.height, args.samples).map_err(describe)?;
-        return Ok(WindowPlan { request, inner: None });
-    };
-    let requested = Window { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
-    if !requested.fits(args.width, args.height) {
-        return Err(CliError::Render(format!(
-            "crop {}x{} at {},{}, leaves the {} by {} frame",
-            rect.width, rect.height, rect.x, rect.y, args.width, args.height
-        )));
-    }
-    // The requested crop is a request of its own, so a side below the floor or past the cap is
-    // refused with the same sentence a single render would use.
-    let _requested = Request::windowed(args.width, args.height, requested, args.samples).map_err(describe)?;
-    // With the filter on, trace a margin so its widest tap sees the neighbours of the full frame.
-    let pad = if args.no_denoise { 0 } else { r#final::denoise_pad_rows() };
-    let expanded = expand_rect(rect, pad, args.width, args.height);
-    let window = Window { x: expanded.x, y: expanded.y, width: expanded.width, height: expanded.height };
-    let request = Request::windowed(args.width, args.height, window, args.samples).map_err(describe)?;
-    Ok(WindowPlan {
-        request,
-        inner: Some((rect.x.saturating_sub(expanded.x), rect.y.saturating_sub(expanded.y), rect)),
-    })
+    crate::render_plan::plan(input, camera, Some(project)).map_err(CliError::Render)
 }
 
 /// Renders one variant of an already prepared scene and returns its finished image.
@@ -328,13 +259,20 @@ fn render_one(
     // takes, which is exactly the case the replace rule is for (Y6).
     let snapshots = Snapshots::new();
     let stop = AtomicBool::new(false);
+    let light_ids = crate::scene_build::authored_lighting_slots(
+        prepared.session.project(),
+        &ViewFlags::default(),
+        Some(&prepared.selection),
+    )
+    .map(|(_, slots)| slots.to_final())
+    .unwrap_or_default();
     let progress_lines = std::thread::scope(|scope| {
         scope.spawn(|| watch(&progress, &stop));
         let result = run(
             tracer,
             device,
             queue,
-            Input { frame: &prepared.evaluated.frame, camera, revision: prepared.revision },
+            Input { frame: &prepared.evaluated.frame, camera, revision: prepared.revision, light_ids: &light_ids },
             &settings,
             &progress,
             &snapshots,
@@ -1009,6 +947,8 @@ pub fn parse_crop(text: &str) -> Result<CropRect, CliError> {
 mod tests {
     #![allow(clippy::expect_used)]
 
+    use r#final::Request;
+
     use materials::{Base, Decor, Library, Material, MaterialId, Turns};
     use model::{Container, PanelNominalSize, Placement, Project};
     use units::Length;
@@ -1416,7 +1356,12 @@ mod tests {
             &mut tracer,
             &device,
             &queue,
-            Input { frame: &evaluated.frame, camera, revision: session.project().revision().get() },
+            Input {
+                frame: &evaluated.frame,
+                camera,
+                revision: session.project().revision().get(),
+                light_ids: &r#final::LightIds::default(),
+            },
             &settings,
             &progress,
             &snapshots,
@@ -1858,8 +1803,9 @@ mod tests {
                         photon_map: false,
                         photon_count: r#final::DEFAULT_PHOTON_COUNT,
                         photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
-
                         environment_map: None,
+                        light_mix: false,
+                        light_ids: &r#final::LightIds::default(),
                     },
                 )
                 .expect("the scene renders")
@@ -2008,8 +1954,9 @@ mod tests {
                         photon_map: false,
                         photon_count: r#final::DEFAULT_PHOTON_COUNT,
                         photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
-
                         environment_map: None,
+                        light_mix: false,
+                        light_ids: &r#final::LightIds::default(),
                     },
                 )
                 .expect("the scene renders")
@@ -2099,8 +2046,9 @@ mod tests {
                         photon_map: false,
                         photon_count: r#final::DEFAULT_PHOTON_COUNT,
                         photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
-
                         environment_map: None,
+                        light_mix: false,
+                        light_ids: &r#final::LightIds::default(),
                     },
                 )
                 .expect("the split run renders");

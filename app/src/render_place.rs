@@ -62,6 +62,8 @@ struct Job {
     total: u32,
     /// When it started, which is what the status row's clock counts from.
     started: Instant,
+    /// The crop inside the traced window, when the run renders a crop or region (Y28).
+    inner: Option<[u32; 4]>,
 }
 
 /// One worker's setup, passed as one value so the spawn call stays readable.
@@ -73,6 +75,7 @@ struct RunThread {
     frame: scene::SceneFrame,
     camera: scene::Camera,
     revision: u64,
+    light_ids: r#final::LightIds,
     settings: RenderSettings,
     progress: Arc<Progress>,
     snapshots: Arc<Snapshots>,
@@ -118,6 +121,94 @@ struct Kept {
     pictures: r#final::Pictures,
     display_raw: Image,
     display_filtered: Image,
+}
+
+/// One scene light's kept-mix state (Y27): whether it contributes, its strength as a multiplier
+/// of the light as traced, its chosen linear colour and the light's own colour it is differenced
+/// from to make the per-channel scale.
+#[derive(Clone, Debug, PartialEq)]
+struct MixLightState {
+    id: u64,
+    on: bool,
+    strength: f32,
+    colour: [f32; 3],
+    base: [f32; 3],
+}
+
+/// The kept light mix of the last mixed render (Y27): the shell state the Scene lights card edits
+/// without touching the document or the session's light visibility.
+#[derive(Clone, Debug, PartialEq)]
+struct MixState {
+    lights: Vec<MixLightState>,
+}
+
+impl MixState {
+    /// The mix a finished mixed render starts with: every named light on, at its own colour and
+    /// strength, so the all-on picture stays the picture the run returned.
+    fn new(ids: &[u64], bases: &[(u64, [f32; 3])]) -> Self {
+        let lights = ids
+            .iter()
+            .map(|id| {
+                let base = bases.iter().find(|(known, _)| known == id).map_or([1.0; 3], |(_, colour)| *colour);
+                let finite = |value: f32| if value.is_finite() { value.clamp(0.0, 1.0) } else { 1.0 };
+                let base = base.map(finite);
+                MixLightState { id: *id, on: true, strength: 1.0, colour: base, base }
+            })
+            .collect();
+        Self { lights }
+    }
+
+    /// The factors a recombination takes: identity while every light is untouched, so the all-on
+    /// mixed render stays the exact picture the run returned.
+    fn factors(&self) -> Vec<r#final::MixFactor> {
+        self.lights
+            .iter()
+            .map(|light| {
+                let mut scale = [0.0f32; 3];
+                if light.on {
+                    for ((slot, chosen), base) in scale.iter_mut().zip(light.colour.iter()).zip(light.base.iter()) {
+                        let ratio = if (chosen - base).abs() <= f32::EPSILON {
+                            1.0
+                        } else if *base > 0.001 {
+                            chosen / base
+                        } else {
+                            // A channel the lamp did not emit has no traced contribution to scale;
+                            // a fresh trace is needed to add it.
+                            0.0
+                        };
+                        *slot = light.strength * ratio;
+                    }
+                }
+                r#final::MixFactor { id: light.id, scale }
+            })
+            .collect()
+    }
+}
+
+/// One edit of a light's row in the kept mix (Y27), carried from the page action to the place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum MixEdit {
+    /// Switch one light on or off in the kept picture.
+    Switch {
+        /// The light node's id.
+        id: model::Id,
+        /// Whether it contributes.
+        on: bool,
+    },
+    /// Set one light's strength in percent of the light as traced.
+    Strength {
+        /// The light node's id.
+        id: model::Id,
+        /// The strength in percent, clamped to the card's range.
+        percent: f32,
+    },
+    /// Set one light's colour in linear RGB.
+    Colour {
+        /// The light node's id.
+        id: model::Id,
+        /// The chosen linear colour.
+        colour: [f32; 3],
+    },
 }
 
 /// The render place: its numbers, its run, its picture and the image it keeps for a save.
@@ -167,6 +258,14 @@ pub(crate) struct RenderPlace {
     tracer: Option<Tracer>,
     /// The HDRI environment map loaded from the document's path for the next run (Y32).
     environment_map: Option<scene::EnvironmentMap>,
+    /// The kept light mix of the last mixed render and its per-light overrides (Y27).
+    mix: Option<MixState>,
+    /// The scene light node ids aligned with the frame lighting, for the next mixed run (Y27).
+    light_ids: r#final::LightIds,
+    /// The traced-window plan the shell computed for the next run, or the reason it refused (Y28).
+    pending_plan: Option<Result<crate::render_plan::WindowPlan, String>>,
+    /// Each scene light's own linear colour by node id, for turning a chosen colour into a scale (Y27).
+    light_bases: Vec<(u64, [f32; 3])>,
 }
 
 impl RenderPlace {
@@ -191,7 +290,105 @@ impl RenderPlace {
             draft_pending: false,
             tracer: None,
             environment_map: None,
+            mix: None,
+            light_ids: r#final::LightIds::default(),
+            pending_plan: None,
+            light_bases: Vec::new(),
         }
+    }
+
+    /// Stores the node ids aligned with the frame's lighting before a mixed run (Y27).
+    pub(crate) fn set_light_ids(&mut self, ids: r#final::LightIds) {
+        self.light_ids = ids;
+    }
+
+    /// Stores each scene light's own linear colour, for the kept mix's colour rows (Y27).
+    pub(crate) fn set_light_bases(&mut self, bases: Vec<(u64, [f32; 3])>) {
+        self.light_bases = bases;
+    }
+
+    /// The traced-window plan these settings, the chosen camera and the scene ask for (Y28).
+    ///
+    /// The shell resolves a region node against the document here; a rectangle out of the frame,
+    /// with a side below the tracer's floor or a region node with no box is a readable refusal.
+    pub(crate) fn plan(
+        &self,
+        camera: scene::Camera,
+        project: Option<&model::Project>,
+    ) -> Result<crate::render_plan::WindowPlan, String> {
+        crate::render_plan::from_settings(&self.settings, camera, project)
+    }
+
+    /// Hands the next start the plan the shell computed with the scene in hand (Y28).
+    pub(crate) fn set_plan(&mut self, plan: Result<crate::render_plan::WindowPlan, String>) {
+        self.pending_plan = Some(plan);
+    }
+
+    /// The kept-mix row of one scene light, when the place holds a mixed picture for it (Y27).
+    pub(crate) fn mix_option(&self, id: model::Id) -> Option<ui::render_page::MixOption> {
+        self.mix.as_ref()?.lights.iter().find(|light| light.id == id.get()).map(|light| ui::render_page::MixOption {
+            on: light.on,
+            strength: light.strength * 100.0,
+            colour: light.colour,
+        })
+    }
+
+    /// Applies one edit to the kept light mix and recombines the kept linear pictures without
+    /// tracing a sample (Y27). Returns whether the picture changed.
+    pub(crate) fn edit_mix(&mut self, render_state: Option<&eframe::egui_wgpu::RenderState>, edit: MixEdit) -> bool {
+        let Some(mix) = self.mix.as_mut() else {
+            return false;
+        };
+        let edit_id = match edit {
+            MixEdit::Switch { id, .. } | MixEdit::Strength { id, .. } | MixEdit::Colour { id, .. } => id,
+        };
+        let Some(light) = mix.lights.iter_mut().find(|light| light.id == edit_id.get()) else {
+            return false;
+        };
+        match edit {
+            MixEdit::Switch { on, .. } => light.on = on,
+            MixEdit::Strength { percent, .. } => {
+                if percent.is_finite() {
+                    light.strength = (percent / 100.0).clamp(0.0, ui::render_page::MAX_MIX_STRENGTH_PERCENT / 100.0);
+                }
+            }
+            MixEdit::Colour { colour, .. } => {
+                for (slot, chosen) in light.colour.iter_mut().zip(colour.iter()) {
+                    if chosen.is_finite() {
+                        *slot = chosen.clamp(0.0, 1.0);
+                    }
+                }
+            }
+        }
+        self.recombine(render_state)
+    }
+
+    /// Recombines the kept per-light pictures with the current mix and re-filters them, updating
+    /// the shown and saved picture without starting a run (Y27).
+    fn recombine(&mut self, render_state: Option<&eframe::egui_wgpu::RenderState>) -> bool {
+        let Some(mix) = self.mix.as_ref() else {
+            return false;
+        };
+        let Some(kept) = self.kept.as_ref() else {
+            return false;
+        };
+        let factors = mix.factors();
+        let Ok(pictures) = kept.pictures.with_mix(&factors) else {
+            return false;
+        };
+        let Ok(raw) = Snapshot::of(pictures.raw(), pictures.samples_taken()) else {
+            return false;
+        };
+        let Ok(filtered) = Snapshot::of(pictures.filtered(), pictures.samples_taken()) else {
+            return false;
+        };
+        let (display_raw, display_filtered) = (raw.image().clone(), filtered.image().clone());
+        self.kept = Some(Kept { pictures, display_raw, display_filtered });
+        self.saved = None;
+        if let Some(state) = render_state {
+            self.show_finished(state);
+        }
+        true
     }
 
     /// Stores the decoded HDRI map the document asks for before a run starts (Y32).
@@ -497,6 +694,7 @@ impl RenderPlace {
             .and_then(|settings| settings.with_environment(self.settings.studio / 100.0))
             .map(|settings| settings.with_environment_map(self.environment_map.clone()))
             .map(|settings| settings.with_global_light(self.settings.global_light))
+            .map(|settings| settings.with_light_mix(self.settings.light_mix))
             .and_then(|settings| settings.with_denoise_strength(self.noise_look().strength))
             .and_then(|settings| settings.with_bounces(self.settings.bounces))
             .and_then(|settings| settings.with_sample_clamp(self.settings.sample_clamp))
@@ -519,7 +717,7 @@ impl RenderPlace {
     /// the camera, so it stays the few hundred milliseconds it is for and never pays for the
     /// expensive final-render passes the page keeps for the plate (Y20, Y21).
     fn draft_settings(&self, request: r#final::Request) -> Result<RenderSettings, String> {
-        self.base_settings(request)?.with_time_budget(0.0).map_err(|error| error.to_string())
+        self.base_settings(request)?.with_light_mix(false).with_time_budget(0.0).map_err(|error| error.to_string())
     }
 
     /// The full-resolution picture the look asks for, blended from the kept pair (Y23).
@@ -652,6 +850,19 @@ impl RenderPlace {
                 self.adopt_tracer(tracer);
                 match pictures {
                     Ok(pictures) => {
+                        // A crop or region run traced its padded window for the filter; the output
+                        // image is the requested rectangle, and the crop stays with the kept pair so
+                        // a light-mix recombination cuts to the same rectangle (Y28).
+                        let pictures = match job.inner {
+                            Some([x, y, width, height]) => match pictures.cropped(x, y, width, height) {
+                                Ok(pictures) => pictures,
+                                Err(error) => {
+                                    self.finished = Stage::Failed(error.to_string());
+                                    return true;
+                                }
+                            },
+                            None => pictures,
+                        };
                         let run = Run {
                             width: pictures.raw().width(),
                             height: pictures.raw().height(),
@@ -671,6 +882,10 @@ impl RenderPlace {
                             });
                         match display {
                             Ok((display_raw, display_filtered)) => {
+                                // A mixed run starts a fresh kept mix; a plain run clears the old
+                                // one so the Scene lights rows return to the scene's own lamps (Y27).
+                                self.mix =
+                                    pictures.has_mix().then(|| MixState::new(pictures.mix_ids(), &self.light_bases));
                                 self.kept = Some(Kept { pictures, display_raw, display_filtered });
                                 self.saved = None;
                                 self.finished = Stage::Done(run);
@@ -717,7 +932,11 @@ impl RenderPlace {
     /// finished draft is denoised and shown from [`Self::take_finished_draft`] (U167).
     fn take_running_snapshots(&mut self, state: &egui_wgpu::RenderState) -> bool {
         let mut changed = false;
-        let full = self.job.as_ref().filter(|job| !job.progress.cancelled()).and_then(|job| job.snapshots.take());
+        let full = self
+            .job
+            .as_ref()
+            .filter(|job| !job.progress.cancelled() && job.inner.is_none())
+            .and_then(|job| job.snapshots.take());
         if let Some(snapshot) = full
             && self.kept.is_none()
             && !self.preview_active
@@ -830,7 +1049,8 @@ impl RenderPlace {
     /// compiled pipelines and the frame's BVH instead of paying for them on every move (U167). The
     /// tracer travels back with the worker's result and is kept for the next run.
     fn spawn_run(&mut self, setup: RunThread) -> std::io::Result<JoinHandle<RunOutcome>> {
-        let RunThread { name, device, queue, ctx, frame, camera, revision, settings, progress, snapshots } = setup;
+        let RunThread { name, device, queue, ctx, frame, camera, revision, light_ids, settings, progress, snapshots } =
+            setup;
         let cached = self.tracer.take();
         std::thread::Builder::new().name(name.to_owned()).spawn(move || {
             let mut tracer = match cached {
@@ -847,7 +1067,7 @@ impl RenderPlace {
                 &mut tracer,
                 &device,
                 &queue,
-                Input { frame: &frame, camera, revision },
+                Input { frame: &frame, camera, revision, light_ids: &light_ids },
                 &settings,
                 &progress,
                 &snapshots,
@@ -885,8 +1105,13 @@ impl RenderPlace {
         let Some(render_state) = render_state else {
             return Err("this machine has no device to render with".to_owned());
         };
-        let request = r#final::Request::new(self.settings.width, self.settings.height, self.settings.samples)
-            .map_err(|error| error.to_string())?;
+        let plan = match self.pending_plan.take() {
+            Some(plan) => plan,
+            None => self.plan(camera, None),
+        }?;
+        let request = plan.request;
+        let (output_width, output_height) = plan.output_size();
+        let inner = plan.inner.map(|(x, y, rect)| [x, y, rect.width, rect.height]);
         // The page speaks percent of a white room and the render speaks linear radiance: the one
         // place the two vocabularies meet is here.
         let settings = self.render_settings(request)?;
@@ -900,6 +1125,7 @@ impl RenderPlace {
             frame,
             camera,
             revision,
+            light_ids: self.light_ids.clone(),
             settings,
             progress: Arc::clone(&progress),
             snapshots: Arc::clone(&snapshots),
@@ -912,10 +1138,11 @@ impl RenderPlace {
                     progress,
                     snapshots,
                     thread,
-                    width: request.width(),
-                    height: request.height(),
+                    width: output_width,
+                    height: output_height,
                     total: request.samples(),
                     started: Instant::now(),
+                    inner,
                 });
                 Ok(())
             }
@@ -959,6 +1186,7 @@ impl RenderPlace {
             frame,
             camera,
             revision,
+            light_ids: r#final::LightIds::default(),
             settings,
             progress: Arc::clone(&progress),
             snapshots: Arc::clone(&snapshots),
@@ -973,6 +1201,7 @@ impl RenderPlace {
                     height: request.height(),
                     total: request.samples(),
                     started: Instant::now(),
+                    inner: None,
                 });
                 Ok(())
             }
@@ -1664,7 +1893,16 @@ mod tests {
         let progress = Arc::new(Progress::new(512));
         let snapshots = Arc::new(Snapshots::new());
         let thread = std::thread::spawn(move || (Ok(pictures), None));
-        place.job = Some(Job { progress, snapshots, thread, width: 8, height: 8, total: 512, started: Instant::now() });
+        place.job = Some(Job {
+            progress,
+            snapshots,
+            thread,
+            width: 8,
+            height: 8,
+            total: 512,
+            started: Instant::now(),
+            inner: None,
+        });
         while place.job.as_ref().is_some_and(|job| !job.thread.is_finished()) {
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -1748,5 +1986,310 @@ mod tests {
         assert_eq!(settings.environment_map(), Some(&map), "the map reaches the tracer's render settings");
         place.set_environment_map(None);
         assert!(place.render_settings(request).expect("the settings").environment_map().is_none());
+    }
+    /// A room lit by an authored key and two named point lights, for a mixed render (Y27).
+    fn mixed_fixture() -> (scene::SceneFrame, scene::Camera, r#final::LightIds, Vec<(u64, [f32; 3])>) {
+        let (mut frame, camera) = fixture();
+        frame.lighting.key_color = [0.7, 0.68, 0.64];
+        frame.lighting.key_is_default = false;
+        let first_colour = [1.0, 0.9, 0.8];
+        let second_colour = [0.8, 0.9, 1.0];
+        frame.lighting.points.push(scene::PointLight {
+            position: geom::DVec3::new(-400.0, 1200.0, 900.0),
+            color: first_colour,
+            power: 800.0,
+            proxy: false,
+        });
+        frame.lighting.points.push(scene::PointLight {
+            position: geom::DVec3::new(500.0, 1100.0, 800.0),
+            color: second_colour,
+            power: 600.0,
+            proxy: false,
+        });
+        let ids = r#final::LightIds { key: Some(101), points: vec![Some(102), Some(103)], areas: Vec::new() };
+        let bases = vec![(101, [1.0, 1.0, 1.0]), (102, first_colour), (103, second_colour)];
+        (frame, camera, ids, bases)
+    }
+
+    /// Relative RMSE of one linear picture against another, against the reference's own power.
+    fn picture_error(picture: &Image, reference: &Image) -> f64 {
+        let mut squared = 0.0f64;
+        let mut power = 0.0f64;
+        for (pixel, truth) in picture.linear().iter().zip(reference.linear()) {
+            for channel in 0..3 {
+                let (pixel, truth) = (f64::from(pixel[channel]), f64::from(truth[channel]));
+                squared += (truth - pixel) * (truth - pixel);
+                power += truth * truth;
+            }
+        }
+        if power <= 0.0 { f64::INFINITY } else { (squared / power).sqrt() }
+    }
+
+    #[test]
+    fn the_light_mix_recombines_a_switched_light_without_a_new_run_and_keeps_the_scene_alone() {
+        // Y27: the Shell keeps the per-light channels of one mixed run; a Scene lights row then
+        // switches or scales a light in the kept picture, with no second trace, no job and no
+        // document or visibility change.
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to mix a finished picture on");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera, ids, bases) = mixed_fixture();
+        let mut place = RenderPlace::new();
+        place.settings.width = 32;
+        place.settings.height = 24;
+        place.settings.samples = 96;
+        place.settings.light_mix = true;
+        place.set_light_ids(ids.clone());
+        place.set_light_bases(bases.clone());
+        place.start(&ctx, Some(&state), frame.clone(), camera, 1).expect("the run starts");
+        place.wait(&ctx, Some(&state));
+        assert!(matches!(place.stage(), Stage::Done(_)), "the mixed run finished");
+        let builds = place.tracer.as_ref().map(r#final::Tracer::build_count);
+        let kept = place.kept.as_ref().expect("the place keeps the picture");
+        assert!(kept.pictures.has_mix(), "the run kept per-light channels");
+        assert_eq!(kept.pictures.mix_ids(), &[101, 102, 103], "the key and both lamps");
+        assert!(
+            place.render_settings(r#final::Request::new(32, 24, 96).expect("a request")).expect("settings").light_mix(),
+            "the Light mix tick reaches the next run's settings"
+        );
+        let lamp = model::Id::new(103).expect("a light id");
+        let row = place.mix_option(lamp).expect("the lamp has a kept-mix row");
+        assert!(row.on && (row.strength - 100.0).abs() < 1e-6, "the row starts as traced");
+        let shown_before = place.shown.as_ref().expect("shown").image.clone();
+
+        // Switch the second lamp off in the mix: the picture recomposes at once, with no run.
+        assert!(place.edit_mix(Some(&state), MixEdit::Switch { id: lamp, on: false }), "the mix recomposed");
+        assert!(!place.is_running(), "a mix switch starts no run");
+        assert!(place.job.is_none(), "and no worker thread");
+        assert!(!place.take_due_re_render(Instant::now()), "and asks for no redraw");
+        assert_eq!(place.tracer.as_ref().map(r#final::Tracer::build_count), builds, "no second trace tree");
+        assert!(matches!(place.stage(), Stage::Done(_)), "the finished stage stays finished");
+        assert!(!place.mix_option(lamp).expect("row").on, "the row follows the mix");
+        assert_ne!(place.shown.as_ref().expect("shown").image, shown_before, "the shown picture moved");
+        assert!(place.saved.is_none(), "an earlier save describes an earlier picture");
+        place.settings.denoise = true;
+        let _ = place.poll(&ctx, Some(&state));
+        assert!(!place.is_running());
+
+        // The recombined picture matches a render done with that light removed from the frame.
+        let mut without = frame.clone();
+        without.lighting.points.truncate(1);
+        let mut reference = RenderPlace::new();
+        reference.settings.width = 32;
+        reference.settings.height = 24;
+        reference.settings.samples = 96;
+        reference.start(&ctx, Some(&state), without, camera, 1).expect("the reference starts");
+        reference.wait(&ctx, Some(&state));
+        let switched = &place.kept.as_ref().expect("kept").pictures;
+        let target = &reference.kept.as_ref().expect("kept reference").pictures;
+        let error = picture_error(switched.raw(), target.raw());
+        println!("the switched-off mix raw picture is {:.2}% off the light-off render", error * 100.0);
+        assert!(error < 0.05, "the switched-off mix is the light-off render: {error}");
+
+        // Strength and colour edits recombine the same kept channels, still with no run.
+        let first = model::Id::new(102).expect("a light id");
+        assert!(place.edit_mix(Some(&state), MixEdit::Strength { id: first, percent: 150.0 }));
+        assert_eq!(place.mix_option(first).expect("row").strength, 150.0);
+        assert!(place.edit_mix(Some(&state), MixEdit::Colour { id: first, colour: [1.0, 0.5, 0.2] }));
+        assert_eq!(place.mix_option(first).expect("row").colour, [1.0, 0.5, 0.2]);
+        assert!(!place.is_running(), "strength and colour trace nothing");
+        assert_eq!(place.tracer.as_ref().map(r#final::Tracer::build_count), builds);
+
+        // Switching the lamp back on returns the all-on picture byte for byte: the kept all-on pair
+        // is what the identity mix hands back.
+        assert!(place.edit_mix(Some(&state), MixEdit::Switch { id: lamp, on: true }));
+        assert!(place.edit_mix(Some(&state), MixEdit::Strength { id: first, percent: 100.0 }));
+        assert!(place.edit_mix(
+            Some(&state),
+            MixEdit::Colour {
+                id: first,
+                colour: bases.iter().find(|(id, _)| *id == 102).map_or([1.0; 3], |(_, c)| *c)
+            }
+        ));
+        let back_on = &place.kept.as_ref().expect("kept").pictures;
+        let after = kitchen_placeholder(&ctx, &state, &frame, camera, &ids, &bases);
+        assert_eq!(back_on.raw(), &after.raw, "all lights back on is the all-on raw picture byte for byte");
+        assert_eq!(back_on.filtered(), &after.filtered, "and the all-on filtered picture");
+        place.release(&state);
+        reference.release(&state);
+    }
+
+    /// One plain mixed render of `frame`, for comparing the all-on picture a recombination returns.
+    struct AllOn {
+        raw: Image,
+        filtered: Image,
+    }
+
+    fn kitchen_placeholder(
+        ctx: &eframe::egui::Context,
+        state: &egui_wgpu::RenderState,
+        frame: &scene::SceneFrame,
+        camera: scene::Camera,
+        ids: &r#final::LightIds,
+        bases: &[(u64, [f32; 3])],
+    ) -> AllOn {
+        let mut place = RenderPlace::new();
+        place.settings.width = 32;
+        place.settings.height = 24;
+        place.settings.samples = 96;
+        place.settings.light_mix = true;
+        place.set_light_ids(ids.clone());
+        place.set_light_bases(bases.to_vec());
+        place.start(ctx, Some(state), frame.clone(), camera, 1).expect("the all-on run starts");
+        place.wait(ctx, Some(state));
+        let kept = place.kept.as_ref().expect("the all-on picture is kept");
+        AllOn { raw: kept.pictures.raw().clone(), filtered: kept.pictures.filtered().clone() }
+    }
+    #[test]
+    fn the_render_place_plan_carries_a_crop_and_a_region() {
+        // Y28: the shell's plan turns the page's area settings into the one tracer request: the
+        // camera frame stays the chosen size, the output is the rectangle, and the request is
+        // padded for the filter. A rectangle outside the frame is a sentence with its numbers.
+        let (frame, camera) = fixture();
+        let _ = frame;
+        let mut place = RenderPlace::new();
+        {
+            let (settings, _, _, _) = place.page_parts();
+            settings.width = 64;
+            settings.height = 48;
+            settings.samples = 4;
+            settings.auto_size = false;
+            settings.denoise = true;
+            settings.area = ui::render_page::RenderArea::Crop;
+            settings.crop_x = 16;
+            settings.crop_y = 16;
+            settings.crop_width = 24;
+            settings.crop_height = 16;
+        }
+        let plan = place.plan(camera, None).expect("the crop plans");
+        assert_eq!(plan.output_size(), (24, 16), "the output image is the rectangle's size");
+        assert_eq!((plan.request.frame_width(), plan.request.frame_height()), (64, 48), "the camera frame is whole");
+        let window = plan.request.window();
+        let pad = r#final::denoise_pad_rows();
+        assert_eq!(
+            (window.x, window.y, window.width, window.height),
+            (16 - pad, 16 - pad, 24 + 2 * pad, 16 + 2 * pad),
+            "the traced window is the rectangle with its filter margin"
+        );
+        assert_eq!((plan.request.width(), plan.request.height()), (window.width, window.height));
+        assert!(plan.inner.is_some());
+
+        // Without the filter there is no margin: the request is the rectangle itself.
+        place.settings.denoise = false;
+        let bare = place.plan(camera, None).expect("the unfiltered crop plans");
+        assert_eq!(
+            (bare.request.window().x, bare.request.window().y, bare.request.width(), bare.request.height()),
+            (16, 16, 24, 16)
+        );
+
+        // A rectangle leaving the frame is refused with a sentence naming the numbers.
+        place.settings.crop_x = 50;
+        let error = place.plan(camera, None).expect_err("a crop outside the frame is refused");
+        assert!(error.contains("24") && error.contains("50") && error.contains("64"), "{error}");
+        assert!(error.contains("frame"), "{error}");
+
+        // A region frames the chosen node's projected world box with the same plan.
+        let project = testkit::sample_project();
+        let region = project
+            .query(&model::NodeQuery::any())
+            .into_iter()
+            .find(|id| *id != project.root().id() && project.bounds_world(*id).is_some())
+            .expect("the sample project has a node with a box");
+        let (min, max) = project.bounds_world(region).expect("a box");
+        let centre = (min + max) * 0.5;
+        let radius = (max - min).length().max(100.0);
+        let camera = scene::Camera::new(centre, radius * 2.5 + 500.0).expect("a fitting camera");
+        {
+            let (settings, _, _, _) = place.page_parts();
+            settings.width = 256;
+            settings.height = 192;
+            settings.area = ui::render_page::RenderArea::Region;
+            settings.region = Some(region);
+            settings.denoise = true;
+        }
+        let plan = place.plan(camera, Some(&project)).expect("the region plans");
+        let rect = crate::render_plan::region_rect(&project, region, camera, 256, 192).expect("the region rect");
+        assert_eq!(plan.output_size(), (rect.width, rect.height), "the output is the node's region");
+        assert!(plan.request.window().width >= rect.width);
+        // A region with no node chosen is a sentence, not the whole frame by accident.
+        place.settings.region = None;
+        let error = place.plan(camera, Some(&project)).expect_err("a region needs a node");
+        assert!(error.contains("node"), "{error}");
+    }
+
+    #[test]
+    fn a_crop_render_outputs_the_rectangle_and_matches_the_full_render_pixels() {
+        // Y28: the Render place renders the same request the CLI builds for a crop; the output is
+        // the rectangle's own pixels, and with the filter on the padded margin makes them the full
+        // render's pixels over that rectangle.
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to render a crop on");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera) = fixture();
+        let render = |place: &mut RenderPlace| {
+            place.settings.width = 64;
+            place.settings.height = 48;
+            place.settings.samples = 4;
+            place.settings.auto_size = false;
+            place.settings.denoise = true;
+            let plan = place.plan(camera, None).expect("the plan");
+            place.set_plan(Ok(plan));
+            place.start(&ctx, Some(&state), frame.clone(), camera, 1).expect("the run starts");
+            place.wait(&ctx, Some(&state));
+        };
+        let mut full = RenderPlace::new();
+        full.settings.area = ui::render_page::RenderArea::Full;
+        render(&mut full);
+        let full_raw = full.kept.as_ref().expect("the full picture").pictures.raw().clone();
+        let full_filtered = full.kept.as_ref().expect("the full picture").pictures.filtered().clone();
+        assert_eq!((full_raw.width(), full_raw.height()), (64, 48));
+
+        let (crop_x, crop_y, crop_width, crop_height) = (16, 16, 24, 16);
+        let mut cropped = RenderPlace::new();
+        {
+            let (settings, _, _, _) = cropped.page_parts();
+            settings.area = ui::render_page::RenderArea::Crop;
+            settings.crop_x = crop_x;
+            settings.crop_y = crop_y;
+            settings.crop_width = crop_width;
+            settings.crop_height = crop_height;
+        }
+        render(&mut cropped);
+        match cropped.stage() {
+            Stage::Done(run) => assert_eq!((run.width, run.height, run.done), (24, 16, 4)),
+            other => panic!("the crop run reported {other:?}"),
+        }
+        let picture = cropped.kept.as_ref().expect("the crop picture").pictures.clone();
+        assert_eq!((picture.raw().width(), picture.raw().height()), (24, 16), "the output image is the crop");
+        let raw = picture.raw();
+        let filtered = picture.filtered();
+        for y in 0..crop_height {
+            for x in 0..crop_width {
+                let expected = full_raw.radiance_at(crop_x + x, crop_y + y).expect("the full pixel");
+                assert_eq!(
+                    raw.radiance_at(x, y).expect("the crop pixel"),
+                    expected,
+                    "the raw crop pixel ({x},{y}) is the full render's own"
+                );
+                let expected_filtered =
+                    full_filtered.radiance_at(crop_x + x, crop_y + y).expect("the full filtered pixel");
+                assert_eq!(
+                    filtered.radiance_at(x, y).expect("the crop filtered pixel"),
+                    expected_filtered,
+                    "the filtered crop pixel ({x},{y}) is the full render's own"
+                );
+            }
+        }
+        assert_eq!(
+            cropped.picture().map(|picture| (picture.width, picture.height)),
+            Some((24, 16)),
+            "the page draws the crop at the rectangle's own size"
+        );
+        full.release(&state);
+        cropped.release(&state);
     }
 }

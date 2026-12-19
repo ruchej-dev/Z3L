@@ -19,6 +19,7 @@
 //!
 //! Changes when: what one render takes as input, or what it hands back, changes.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use geom::DVec3;
@@ -27,6 +28,37 @@ use scene::{Camera, SceneFrame};
 use crate::gpu::{Progress, Snapshot, Snapshots, Tracer, Watch};
 use crate::image::Image;
 use crate::{FinalError, Request};
+
+/// The caller's stable identity for each light the frame carries (Y27).
+///
+/// `scene` carries lights positionally and no document ids, and the shell is the one that knows
+/// which node each entry came from; it hands that mapping in here as plain numbers, so the kept
+/// per-light channels come back keyed by the same numbers and the crate never reads a document.
+/// Entries are aligned with the frame's own lighting tables: `points[i]` names `lighting.points[i]`
+/// (a proxy or a dead lamp is `None`), `areas[i]` names `lighting.areas[i]`, and `key` names the
+/// authored sun that became the key light when there is one. An un-named light still lights the
+/// picture and its contribution stays in the world channel.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LightIds {
+    /// The authored sun that is the frame's key light, if one is named.
+    pub key: Option<u64>,
+    /// One optional id per entry of the frame's point-light table.
+    pub points: Vec<Option<u64>>,
+    /// One optional id per entry of the frame's rectangular-light table.
+    pub areas: Vec<Option<u64>>,
+}
+
+/// One scene light's factor in a kept light mix (Y27): its channel is scaled per linear channel.
+///
+/// `[1, 1, 1]` is the light as it was traced and `[0, 0, 0]` switches it off; the factors are
+/// linear in the light's emitted radiance, so strength and colour recompose without a trace.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MixFactor {
+    /// The caller's id for the light, as it was passed in [`LightIds`].
+    pub id: u64,
+    /// The linear RGB scale applied to this light's kept channel.
+    pub scale: [f32; 3],
+}
 
 /// The stable id of a final render, which a surface, a shortcut and the assistant all name.
 ///
@@ -58,6 +90,8 @@ pub struct Settings {
     photon_map: bool,
     photon_count: u32,
     photon_resolution: u32,
+    /// Whether the run keeps one radiance channel per scene light (Y27); off by default.
+    light_mix: bool,
     /// The loaded HDRI environment map the shell decoded from the document's path (Y32).
     environment_map: Option<scene::EnvironmentMap>,
 }
@@ -87,6 +121,7 @@ impl Settings {
             photon_map: false,
             photon_count: crate::DEFAULT_PHOTON_COUNT,
             photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
+            light_mix: false,
             environment_map: None,
         })
     }
@@ -236,6 +271,23 @@ impl Settings {
         self.photon_resolution
     }
 
+    /// The same render keeping one radiance channel per scene light (Y27), off by default.
+    ///
+    /// On, the run keeps each named scene light's contribution beside the world channel so the
+    /// shell can switch, dim or tint a light and re-filter the kept pictures without tracing
+    /// again; off is the single accumulator of before, byte for byte. The mix is opt-in per render:
+    /// it never touches the document's lights. Photon map, time budget and the learned denoiser
+    /// are refused with it by name, because their picture has no per-light channel.
+    pub fn with_light_mix(mut self, light_mix: bool) -> Self {
+        self.light_mix = light_mix;
+        self
+    }
+
+    /// Whether this render keeps one channel per scene light.
+    pub fn light_mix(&self) -> bool {
+        self.light_mix
+    }
+
     /// The same render with a share of the filter's picture between zero and one (Y23).
     ///
     /// The blend is `raw + (filtered - raw) * strength`, so zero is the samples as they averaged,
@@ -332,6 +384,8 @@ pub struct Input<'a> {
     pub camera: Camera,
     /// The document counter the frame was built at, which keys the tracer's BVH cache.
     pub revision: u64,
+    /// The caller's identity for each light of the frame, for a mixed render (Y27).
+    pub light_ids: &'a LightIds,
 }
 
 /// Renders `input` and hands the finished image back, or refuses and draws nothing.
@@ -355,7 +409,21 @@ pub fn run(
     if progress.total() != request.samples() {
         return Err(FinalError::Progress { total: progress.total(), samples: request.samples() });
     }
-    let Input { frame, camera, revision } = input;
+    let Input { frame, camera, revision, light_ids } = input;
+    if settings.light_mix {
+        let refused = if settings.photon_map {
+            Some("the photon map")
+        } else if settings.time_budget > 0.0 {
+            Some("a time budget")
+        } else if settings.neural && settings.denoise {
+            Some("the learned denoiser")
+        } else {
+            None
+        };
+        if let Some(feature) = refused {
+            return Err(FinalError::LightMixIncompatible { feature });
+        }
+    }
     tracer.prepare(device, frame, revision)?;
     // The frame's lights are the scene's; the studio is this render's, so it is written over the
     // frame's own value on the copy the tracer reads and never into the frame a viewport shares.
@@ -388,6 +456,8 @@ pub fn run(
             photon_count: settings.photon_count,
             photon_resolution: settings.photon_resolution,
             environment_map: settings.environment_map(),
+            light_mix: settings.light_mix,
+            light_ids,
         },
     )?;
     if progress.cancelled() {
@@ -396,9 +466,19 @@ pub fn run(
     // Both linear pictures of the one accumulation travel back: the shell keeps them so ticking
     // Denoise or moving its strength re-blends the kept picture without tracing a sample again (Y23).
     let taken = accumulation.samples_taken();
+    let mix = accumulation.mix().cloned();
     let raw = accumulation.raw_image()?;
     let filtered = accumulation.into_image()?;
-    let pictures = Pictures::new(raw, filtered, taken)?;
+    let kept_mix = mix.map(|mix| KeptMix {
+        ids: mix.ids,
+        channels: mix.channels,
+        guides: mix.guides,
+        variances: mix.variances,
+        counts: mix.counts,
+        total_raw: raw.clone(),
+        total_filtered: filtered.clone(),
+    });
+    let pictures = Pictures { raw, filtered, samples_taken: taken, mix: kept_mix.map(Arc::new), crop: None };
     let image = pictures.finished(settings)?;
     // The finished picture is published as the run's last checkpoint: a surface that keeps the
     // newest snapshot keeps the image the caller is handed, not a picture beside it (Y6).
@@ -407,7 +487,8 @@ pub fn run(
 }
 
 /// The two linear pictures one finished render yields: the samples as they averaged, and the
-/// filter's picture of them (Y23).
+/// filter's picture of them (Y23), beside the kept per-light channels when the run had a light mix
+/// (Y27).
 ///
 /// Both are kept by size together, so a caller cannot blend two pictures that do not belong to one
 /// render, and both are full resolution: a save writes the blend the page shows now and the shell
@@ -417,6 +498,30 @@ pub struct Pictures {
     raw: Image,
     filtered: Image,
     samples_taken: u32,
+    mix: Option<Arc<KeptMix>>,
+    /// The sub-rectangle of the traced window these pictures output, when a crop or region was
+    /// rendered (Y28); every recombination crops its result to the same rectangle.
+    crop: Option<[u32; 4]>,
+}
+
+/// The per-light linear pictures of one mixed run, kept so the shell can recombine and re-filter
+/// them without tracing (Y27).
+#[derive(Clone, Debug, PartialEq)]
+struct KeptMix {
+    /// The caller's light ids, one per channel after the world.
+    ids: Vec<u64>,
+    /// Channel zero is the world, `ids[i]` owns channel `i + 1`.
+    channels: Vec<Image>,
+    /// What the primary ray met at each pixel.
+    guides: Vec<crate::denoise::Guide>,
+    /// The run's own per-pixel variance of the all-on picture.
+    variances: Vec<[f32; 3]>,
+    /// How many samples each pixel took.
+    counts: Vec<u32>,
+    /// The all-on raw picture the kept variance belongs to.
+    total_raw: Image,
+    /// The all-on filtered picture, returned exactly when every factor is the identity.
+    total_filtered: Image,
 }
 
 impl Pictures {
@@ -430,7 +535,129 @@ impl Pictures {
                 other_height: filtered.height(),
             });
         }
-        Ok(Self { raw, filtered, samples_taken })
+        Ok(Self { raw, filtered, samples_taken, mix: None, crop: None })
+    }
+
+    /// The same pictures cut to the rectangle `(x, y, width, height)` of the traced window (Y28).
+    ///
+    /// A crop or region render traces a padded window so the filter sees full-frame neighbours,
+    /// then hands back only the requested rectangle; the crop is remembered so a later light-mix
+    /// recombination crops its result to the same rectangle. A rectangle outside the picture or
+    /// with a zero side is refused by name.
+    pub fn cropped(&self, x: u32, y: u32, width: u32, height: u32) -> Result<Self, FinalError> {
+        let (image_width, image_height) = (self.raw.width(), self.raw.height());
+        let fits = width > 0
+            && height > 0
+            && x.checked_add(width).is_some_and(|right| right <= image_width)
+            && y.checked_add(height).is_some_and(|bottom| bottom <= image_height);
+        if !fits {
+            return Err(FinalError::CropOutsideImage { x, y, width, height, image_width, image_height });
+        }
+        Ok(Self {
+            raw: self.raw.crop(x, y, width, height)?,
+            filtered: self.filtered.crop(x, y, width, height)?,
+            samples_taken: self.samples_taken,
+            mix: self.mix.clone(),
+            crop: Some([x, y, width, height]),
+        })
+    }
+
+    /// Whether this render kept one channel per scene light.
+    pub fn has_mix(&self) -> bool {
+        self.mix.is_some()
+    }
+
+    /// The ids of the scene lights the kept mix has a channel for, in channel order.
+    pub fn mix_ids(&self) -> &[u64] {
+        self.mix.as_ref().map(|mix| mix.ids.as_slice()).unwrap_or(&[])
+    }
+
+    /// The same pictures with the light mix `factors` applied: world plus each kept light scaled
+    /// per linear channel, then re-filtered with the run's own guide without tracing a sample.
+    ///
+    /// A factor for a light the mix does not hold has no channel and is ignored; a light with no
+    /// factor keeps `[1, 1, 1]`. All factors `[1, 1, 1]` return these exact pictures, so the all-on
+    /// mixed render stays byte-identical to the render without the mix. The re-filter's variance
+    /// is the kept all-on variance scaled by the recombined mean's share of the all-on mean per
+    /// channel: the mean is exact and the variance only guides the filter's blend, which the tests
+    /// measure against a render done with the light off.
+    pub fn with_mix(&self, factors: &[MixFactor]) -> Result<Self, FinalError> {
+        let Some(kept) = self.mix.as_ref() else {
+            return Err(FinalError::LightMixMissing);
+        };
+        let mix = kept.as_ref();
+        for factor in factors {
+            for value in factor.scale {
+                if !value.is_finite() || value < 0.0 {
+                    return Err(FinalError::MixScale { value });
+                }
+            }
+        }
+        let mut scales = vec![[1.0f32; 3]; mix.channels.len().max(1)];
+        for factor in factors {
+            if let Some(index) = mix.ids.iter().position(|id| *id == factor.id)
+                && let Some(slot) = scales.get_mut(index + 1)
+            {
+                *slot = factor.scale;
+            }
+        }
+        let crop = |image: Image| -> Result<Image, FinalError> {
+            match self.crop {
+                Some([x, y, width, height]) => image.crop(x, y, width, height),
+                None => Ok(image),
+            }
+        };
+        if scales.iter().all(|scale| *scale == [1.0, 1.0, 1.0]) {
+            return Ok(Self {
+                raw: crop(mix.total_raw.clone())?,
+                filtered: crop(mix.total_filtered.clone())?,
+                samples_taken: self.samples_taken,
+                mix: Some(Arc::clone(kept)),
+                crop: self.crop,
+            });
+        }
+        let width = self.raw.width();
+        let height = self.raw.height();
+        let count = usize::try_from(u64::from(width) * u64::from(height))
+            .map_err(|_| FinalError::ImageSize { width, height })?;
+        let mut radiance = vec![[0.0f32; 3]; count];
+        for (index, pixel) in radiance.iter_mut().enumerate() {
+            let mut sum = [0.0f32; 3];
+            for (channel, image) in mix.channels.iter().enumerate() {
+                let Some(value) = image.linear().get(index).copied() else { continue };
+                let scale = scales.get(channel).copied().unwrap_or([1.0; 3]);
+                sum[0] += value[0] * scale[0];
+                sum[1] += value[1] * scale[1];
+                sum[2] += value[2] * scale[2];
+            }
+            *pixel = sum;
+        }
+        let mut samples = Vec::with_capacity(count);
+        for (index, mean) in radiance.iter().enumerate() {
+            let all_on = mix.total_raw.linear().get(index).copied().unwrap_or([0.0; 3]);
+            let kept = mix.variances.get(index).copied().unwrap_or([0.0; 3]);
+            let variance = std::array::from_fn(|channel| {
+                let ratio = if all_on[channel] > 0.0 { mean[channel] / all_on[channel] } else { 0.0 };
+                let value = kept[channel] * ratio * ratio;
+                if value.is_finite() { value.max(0.0) } else { 0.0 }
+            });
+            samples.push(crate::denoise::Sample {
+                mean: *mean,
+                variance,
+                count: mix.counts.get(index).copied().unwrap_or(0),
+            });
+        }
+        let frame = crate::denoise::Frame::new(width, height, samples, mix.guides.clone())?;
+        let filtered = frame.denoise();
+        let raw = Image::from_linear(width, height, &radiance)?;
+        let filtered = Image::from_linear(width, height, &filtered)?;
+        Ok(Self {
+            raw: crop(raw)?,
+            filtered: crop(filtered)?,
+            samples_taken: self.samples_taken,
+            mix: Some(Arc::clone(kept)),
+            crop: self.crop,
+        })
     }
 
     /// How many samples the run took: the request's count, or fewer when the time budget ended it.

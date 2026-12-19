@@ -68,6 +68,7 @@ mod points_gizmo;
 mod preview;
 mod render_menu;
 mod render_place;
+mod render_plan;
 mod rotate_gizmo;
 mod scene_build;
 mod scene_gizmo;
@@ -2743,7 +2744,7 @@ impl App {
     /// image under it (ADR 0210, ADR 0211).
     fn render_page(&mut self, ui: &mut egui::Ui) {
         let lang = ui::language(ui.ctx());
-        let (scene, camera_free, cameras, camera_selected, camera_size, camera_base, lights, environment) = {
+        let (scene, camera_free, cameras, camera_selected, camera_size, camera_base, lights, regions, environment) = {
             let document = self.tabs.active();
             let project = document.session.project();
             let mut cameras: Vec<ui::render_page::CameraOption> = project
@@ -2784,13 +2785,35 @@ impl App {
                         }
                         parent = project.parent_of(ancestor);
                     }
+                    let mix = document.render_place.mix_option(id);
                     Some(ui::render_page::LightOption {
                         id,
                         name: light.name().to_owned(),
                         kind: light.kind(),
                         on,
                         blocked,
+                        mix,
                     })
+                })
+                .collect();
+            // The nodes the region picker can frame: every named panel, object and container with
+            // a world box, in tree order (Y28).
+            let regions: Vec<ui::render_page::RegionOption> = project
+                .query(&model::NodeQuery::any())
+                .into_iter()
+                .filter(|id| *id != project.root().id())
+                .filter_map(|id| {
+                    project.bounds_world(id)?;
+                    let node = project.node(id)?;
+                    match node {
+                        model::Node::Container(_)
+                        | model::Node::Panel(_)
+                        | model::Node::Object(_)
+                        | model::Node::Instance(_) => {
+                            Some(ui::render_page::RegionOption { id, name: node.name().to_owned() })
+                        }
+                        _ => None,
+                    }
                 })
                 .collect();
             (
@@ -2801,6 +2824,7 @@ impl App {
                 camera_size,
                 camera_base,
                 lights,
+                regions,
                 project.environment().clone(),
             )
         };
@@ -2818,6 +2842,7 @@ impl App {
                 scene: &scene,
                 cameras: &cameras,
                 lights: &lights,
+                regions: &regions,
                 camera_selected,
                 camera_size,
                 camera_free,
@@ -2865,6 +2890,24 @@ impl App {
             Some(ui::render_page::Action::SetLight { id, on }) => {
                 self.tabs.active_mut().set_light_visible(id, on);
             }
+            Some(ui::render_page::Action::SetMixLight { id, on }) => {
+                let state = self.render_state.clone();
+                self.tabs.active_mut().render_place.edit_mix(state.as_ref(), render_place::MixEdit::Switch { id, on });
+            }
+            Some(ui::render_page::Action::SetMixStrength { id, percent }) => {
+                let state = self.render_state.clone();
+                self.tabs
+                    .active_mut()
+                    .render_place
+                    .edit_mix(state.as_ref(), render_place::MixEdit::Strength { id, percent });
+            }
+            Some(ui::render_page::Action::SetMixColour { id, colour }) => {
+                let state = self.render_state.clone();
+                self.tabs
+                    .active_mut()
+                    .render_place
+                    .edit_mix(state.as_ref(), render_place::MixEdit::Colour { id, colour });
+            }
             Some(ui::render_page::Action::UseCameraSize(size)) => {
                 self.tabs.active_mut().render_place.use_camera_size(size);
             }
@@ -2877,16 +2920,29 @@ impl App {
 
     /// Starts the run the page asked for, or reports on the place why it could not.
     fn start_render(&mut self, ctx: &egui::Context) {
-        let (frame, camera, revision) = {
+        let (frame, camera, revision, light_ids, light_bases, plan) = {
             let document = self.tabs.active();
             let project = document.session.project();
             let choice = document
                 .render_place
                 .effective_camera_choice(project.active_camera(), |id| project.camera(id).is_some());
             let camera = document.render_place.camera_for(render_camera_base(project, document.camera(), choice));
-            (document.drawn_frame().clone(), camera, project.revision().get())
+            let flags = document.editor.flags();
+            let light_ids = crate::scene_build::authored_lighting_slots(project, flags, None)
+                .map(|(_, slots)| slots.to_final())
+                .unwrap_or_default();
+            let light_bases: Vec<(u64, [f32; 3])> = project
+                .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Light))
+                .into_iter()
+                .filter_map(|id| project.light(id).map(|light| (id.get(), light.color())))
+                .collect();
+            let plan = document.render_place.plan(camera, Some(project));
+            (document.drawn_frame().clone(), camera, project.revision().get(), light_ids, light_bases, plan)
         };
         let document = self.tabs.active_mut();
+        document.render_place.set_light_ids(light_ids);
+        document.render_place.set_light_bases(light_bases);
+        document.render_place.set_plan(plan);
         let state = self.render_state.clone();
         match crate::environment_load::load_environment_map(document.path(), document.session.project().environment()) {
             Ok(map) => document.render_place.set_environment_map(map),

@@ -17,6 +17,7 @@ use scene::{AreaLight, Camera, Lighting, MAX_AREA_LIGHTS, MAX_POINT_LIGHTS, Proj
 
 use crate::bsdf;
 use crate::bvh::Bvh;
+use crate::job::LightIds;
 use crate::soup::MAX_TRIANGLES;
 use crate::{FinalError, Request};
 
@@ -31,6 +32,9 @@ const MAX_AREAS: usize = MAX_AREA_LIGHTS;
 
 /// How many `vec4`s the alias table of [`MAX_AREAS`] columns occupies.
 const AREA_ALIAS_WORDS: usize = MAX_AREAS.div_ceil(4);
+
+/// The most scene lights one mixed render keeps a channel for, as the array length the uniform reads.
+const MAX_MIX: usize = crate::MAX_LIGHT_MIX_LIGHTS as usize;
 
 /// One face as the shader reads it: three vertices and the surface's colour.
 ///
@@ -367,9 +371,141 @@ pub(crate) struct Uniform {
     /// `xyzw` the local-to-world unit quaternion of each point light, for reading its IES profile
     /// in the lamp's own frame.
     pub(crate) point_ies_frame: [[f32; 4]; MAX_POINT_LIGHTS],
+    /// Light mix (Y27): `x` the channel count (zero when off), `y` the key light's channel (zero
+    /// folds it into the world channel), `z` and `w` unused.
+    pub(crate) mix: [u32; 4],
+    /// The channel of each compacted point light, zero for a light folded into the world.
+    pub(crate) point_mix: [[u32; 4]; ALIAS_WORDS],
+    /// The channel of each compacted rectangular light, zero for a light folded into the world.
+    pub(crate) area_mix: [u32; 4],
 }
 
-/// What one checkpoint's average pass is told: the band it reads and the picture it fills.
+/// The light-mix channel of every scene light the frame carries (Y27).
+///
+/// Channel zero is the world — the built-in key, the studio, the HDRI map, the sky, emitting
+/// faces and any scene light the caller did not name. Channels `1..channels` are the named scene
+/// lights in frame order: the authored key when it exists, then live non-proxy point lights, then
+/// live rectangles, using the same skip rules the uniform and the alias tables use. `channels` is
+/// zero when the mix is off, so the shader's `mix.x` gates every per-light store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MixLayout {
+    /// Zero when no light mix is kept; otherwise `1 + ids_count`.
+    pub(crate) channels: u32,
+    /// The key light's channel, or zero when the key is the built-in default or unnamed.
+    pub(crate) key: u32,
+    /// The channel of each compacted point light.
+    pub(crate) point: [[u32; 4]; ALIAS_WORDS],
+    /// The channel of each compacted rectangular light.
+    pub(crate) area: [u32; 4],
+    /// The caller's identity for channels `1..1 + ids_count`, in channel order.
+    pub(crate) ids: [u64; MAX_MIX],
+    /// How many of `ids` are live.
+    pub(crate) ids_count: u32,
+}
+
+impl Default for MixLayout {
+    fn default() -> Self {
+        Self { channels: 0, key: 0, point: [[0; 4]; ALIAS_WORDS], area: [0; 4], ids: [0; MAX_MIX], ids_count: 0 }
+    }
+}
+
+impl MixLayout {
+    /// The caller's light ids in channel order.
+    pub(crate) fn light_ids(&self) -> &[u64] {
+        self.ids.get(..self.ids_count as usize).unwrap_or(&[])
+    }
+}
+
+/// Builds the light-mix layout for one run, or refuses it by name past a cap.
+///
+/// Off is the default and answers the zero layout before reading anything. On, the same skips as
+/// [`scene_tables`] and `uniform_quality` decide which lights have a channel, so a proxy, a dead
+/// lamp or a light past the frame's own cap never becomes a mix row. A frame with more live named
+/// scene lights than [`crate::MAX_LIGHT_MIX_LIGHTS`] and a request whose per-light pictures would
+/// exceed [`crate::MAX_LIGHT_MIX_BYTES`] are named refusals.
+pub(crate) fn mix_layout(
+    lighting: &Lighting,
+    ids: &LightIds,
+    pixels: u64,
+    enabled: bool,
+) -> Result<MixLayout, FinalError> {
+    if !enabled {
+        return Ok(MixLayout::default());
+    }
+    let mut layout = MixLayout::default();
+    let mut count = 0usize;
+    let mut overflow = 0usize;
+    // Assigns the next channel to `id` when it is named and there is room; returns zero for an
+    // unnamed light and counts named lights past the cap so the refusal names the real count.
+    let mut next = 1u32;
+    let key_lit = lighting.key_color.iter().all(|channel| channel.is_finite())
+        && lighting.key_color.iter().any(|channel| *channel > 0.0);
+    if !lighting.key_is_default
+        && key_lit
+        && let Some(id) = ids.key
+    {
+        if let Some(slot) = layout.ids.get_mut(count) {
+            *slot = id;
+            layout.key = next;
+            next = next.saturating_add(1);
+            count += 1;
+        } else {
+            overflow += 1;
+        }
+    }
+    let mut point_slot = 0usize;
+    for (index, light) in lighting.points.iter().enumerate() {
+        if light.proxy || light.power <= 0.0 {
+            continue;
+        }
+        if point_slot >= MAX_POINT_LIGHTS {
+            break;
+        }
+        if let Some(id) = ids.points.get(index).copied().flatten() {
+            if let Some(slot) = layout.ids.get_mut(count) {
+                *slot = id;
+                if let Some(target) = layout.point.get_mut(point_slot / 4).and_then(|row| row.get_mut(point_slot % 4)) {
+                    *target = next;
+                }
+                next = next.saturating_add(1);
+                count += 1;
+            } else {
+                overflow += 1;
+            }
+        }
+        point_slot = point_slot.saturating_add(1);
+    }
+    let mut area_slot = 0usize;
+    for (index, light) in lighting.areas.iter().take(MAX_AREAS).enumerate() {
+        if light.area_mm2() <= 0.0 || light.power <= 0.0 {
+            continue;
+        }
+        if let Some(id) = ids.areas.get(index).copied().flatten() {
+            if let Some(slot) = layout.ids.get_mut(count) {
+                *slot = id;
+                if let Some(target) = layout.area.get_mut(area_slot) {
+                    *target = next;
+                }
+                next = next.saturating_add(1);
+                count += 1;
+            } else {
+                overflow += 1;
+            }
+        }
+        area_slot = area_slot.saturating_add(1);
+    }
+    if overflow > 0 {
+        return Err(FinalError::LightMixTooMany { lights: count + overflow, max: crate::MAX_LIGHT_MIX_LIGHTS });
+    }
+    layout.ids_count = count as u32;
+    layout.channels = 1u32.saturating_add(layout.ids_count);
+    let bytes = pixels.saturating_mul(u64::from(layout.channels) * 28 + 44);
+    if bytes > crate::MAX_LIGHT_MIX_BYTES {
+        return Err(FinalError::LightMixMemory { bytes, max: crate::MAX_LIGHT_MIX_BYTES });
+    }
+    Ok(layout)
+}
+
 ///
 /// The band's rows are whole blocks of the snapshot, so a snapshot pixel is never the sum of a part
 /// of two bands: `band.x` is the band's source width, `band.y` its row count, `band.z` the block one
@@ -698,6 +834,8 @@ pub(crate) struct Quality {
     pub(crate) decor_base: [u32; 4],
     /// The shared scene-data table offsets and environment fields (Y32).
     pub(crate) tables: TableFields,
+    /// The light-mix channels of this run; the zero layout when the mix is off (Y27).
+    pub(crate) mix: MixLayout,
 }
 
 impl Default for Quality {
@@ -708,6 +846,7 @@ impl Default for Quality {
             photons: PhotonSetup::default(),
             decor_base: [1, 1, 0, 0],
             tables: TableFields::default(),
+            mix: MixLayout::default(),
         }
     }
 }
@@ -1115,6 +1254,9 @@ pub(crate) fn uniform_quality(
         point_ies: quality.tables.point_ies,
         area_ies: quality.tables.area_ies,
         point_ies_frame: quality.tables.point_ies_frame,
+        mix: [quality.mix.channels, quality.mix.key, 0, 0],
+        point_mix: quality.mix.point,
+        area_mix: quality.mix.area,
     })
 }
 
@@ -1250,6 +1392,23 @@ pub(crate) fn energy_values() -> Vec<f32> {
     values.resize(ENERGY_VALUES, 0.0);
     values
 }
+
+/// The static tables the shader reads: the energy table's words first, then the Sobol direction
+/// numbers (Y27 merged them into one binding so the light-mix buffer has a slot).
+///
+/// The energy values are bit-cast into the same `u32` words; the shader's `ENERGY_BASE` and
+/// `SOBOL_BASE` name the two regions.
+pub(crate) fn tables() -> Vec<u32> {
+    let mut words = Vec::with_capacity(ENERGY_VALUES + DIMENSIONS_WORDS);
+    for value in energy_values() {
+        words.push(value.to_bits());
+    }
+    words.extend(sobol_directions());
+    words
+}
+
+/// How many words the Sobol direction numbers occupy: eight dimensions of thirty-two words.
+pub(crate) const DIMENSIONS_WORDS: usize = 8 * 32;
 
 /// How many `f32`s the energy table occupies, padded to a whole `vec4`.
 pub(crate) const ENERGY_VALUES: usize = 288;
