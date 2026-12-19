@@ -12,9 +12,12 @@ verticals calm, and the frame leaves a little air around the furniture.
 - `camera.projection.set` — `projection`: `{"kind": "perspective", "fov_y": <millidegrees>}` or
   `{"kind": "orthographic", "height": <micrometres>}`. `fov_y` accepts 1°–179°, written in
   millidegrees (`44000` = 44°).
-- `camera.lens.set` — `lens`: `{"aperture": <µm>, "focus": <µm>}`. Aperture is the radius;
-  `0` is a pinhole and renders everything sharp; `8000` is an 8 mm radius aperture. Focus is the
-  distance from the eye to the plane in focus (1 mm to 1 km).
+- `camera.lens.set` — `lens`: `{"aperture": <µm>, "focus": <µm>, "sensor_height": <µm>}`.
+  Aperture is the radius (`0` is a pinhole that renders everything sharp, `8000` an 8 mm radius);
+  focus is the eye-to-plane distance (1 mm to 1 km); sensor height is the vertical film height
+  (1–1000 mm, born 24 mm full frame). The camera card shows focal length, f-stop, sensor height
+  and focus; focal length and f-stop derive from `fov_y`, `aperture` and `sensor_height`
+  (`a = f / (2 N)`), so a headless recipe sets the stored fields, not an f-stop.
 - `camera.size.set` — `size`: `{"width": <px>, "height": <px>}`, sides 16–8192 px and at most
   16 megapixels.
 - `scene.active_camera.set` — `camera` id; without it `z3l render --camera scene` uses the
@@ -62,6 +65,6 @@ camera.
 - [ ] Eye translation is in millimetres, target in micrometres.
 - [ ] `look_at`/`camera.aim.set` used rather than a guessed rotation.
 - [ ] `scene.active_camera.set` points at this camera.
-- [ ] `fov_y` in millidegrees, lens values in micrometres.
+- [ ] `fov_y` in millidegrees, lens `aperture`/`focus`/`sensor_height` in micrometres.
 - [ ] The eye is on the cutaway side, below the ceiling, and the piece is fully in frame.
 - [ ] Aperture is 0 for a sharp catalogue check, or small enough that focus falloff is intentional.

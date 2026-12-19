@@ -480,6 +480,151 @@ fn the_render_place_is_painted_offscreen() {
     println!("the render place is in {}", path.display());
 }
 
+/// Draws the selected camera card in both themes with a photographic lens: focal length, f-stop,
+/// sensor height and focus distance read from the stored lens and field of view (Y31, ADR 0349).
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/camera-card-{dark,light}.png"]
+fn the_camera_card_is_painted_offscreen_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let catalogue = catalog::default_catalogue().expect("the starter catalogue");
+    for variant in VARIANTS {
+        let name = if variant == ThemeChoice::Dark { "dark" } else { "light" };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("camera-card-workspace-{name}.json"));
+        let mut session = engine::Session::with_directory(testkit::sample_project(), catalogue.clone());
+        let root = session.project().root().id();
+        let params = serde_json::to_value(engine::CameraCreate {
+            parent: root,
+            name: "Camera".to_owned(),
+            placement: model::Placement::IDENTITY,
+            projection: model::CameraProjection::DEFAULT,
+            look_at: None,
+        })
+        .expect("params");
+        let camera = session
+            .dispatch(engine::scene_cmds::CAMERA_CREATE_ID, &params)
+            .expect("the camera is created")
+            .created_id()
+            .expect("an id");
+        let lens = model::CameraLens::with_sensor_height(
+            testkit::millimetres(9),
+            testkit::millimetres(2_000),
+            testkit::millimetres(36),
+        )
+        .expect("a lens");
+        let lens_params = serde_json::to_value(engine::CameraLensSet { camera, lens }).expect("params");
+        session.dispatch(engine::scene_cmds::CAMERA_LENS_SET_ID, &lens_params).expect("the lens is set");
+        let projection = model::CameraProjection::Perspective { fov_y: units::Degrees::from_millidegrees(27_000) };
+        let projection_params =
+            serde_json::to_value(engine::CameraProjectionSet { camera, projection }).expect("params");
+        session
+            .dispatch(engine::scene_cmds::CAMERA_PROJECTION_SET_ID, &projection_params)
+            .expect("the projection is set");
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        settings.panels.inspector = PanelState { visible: true, expanded: true };
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        app.tabs.active_mut().editor.select_nodes(vec![camera]);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+
+        // Open the camera card's folded sections the way a person does: press each header once.
+        // The accessibility tree arrives incrementally, so nodes are collected across the frames;
+        // only the camera card's own headers are pressed, the other panels are left as they open.
+        let mut seen: std::collections::HashMap<egui::accesskit::NodeId, egui::accesskit::Node> =
+            std::collections::HashMap::new();
+        let mut pressed: Vec<String> = Vec::new();
+        for _ in 0..16 {
+            let output = frame_output(&mut app, &ctx, &render_state, screen, Vec::new());
+            if let Some(update) = output.platform_output.accesskit_update.as_ref() {
+                for (id, node) in &update.nodes {
+                    seen.insert(*id, node.clone());
+                }
+            }
+            let at = seen.values().find_map(|node| {
+                if node.role() != egui::accesskit::Role::DisclosureTriangle || node.is_expanded() != Some(false) {
+                    return None;
+                }
+                let label = node.label()?;
+                if !matches!(label, "Projection" | "Lens" | "Frame size" | "Aim" | "Render view")
+                    || pressed.iter().any(|done| done == label)
+                {
+                    return None;
+                }
+                let bounds = node.bounds()?;
+                Some((
+                    label.to_owned(),
+                    egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32),
+                ))
+            });
+            let Some((label, at)) = at else { break };
+            pressed.push(label);
+            let press = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            for events in [vec![egui::Event::PointerMoved(at)], vec![press(true)], vec![press(false)]] {
+                let _ = frame_output(&mut app, &ctx, &render_state, screen, events);
+            }
+        }
+        assert!(pressed.iter().any(|label| label == "Lens"), "the lens section was opened: {pressed:?}");
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the camera card paints");
+        let path = directory.join(format!("camera-card-{name}.png"));
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the camera card is in {}", path.display());
+    }
+}
+
+/// Draws one frame and uploads its texture deltas, returning the egui output for its accessibility
+/// tree (the shot helpers above paint a frame and drop it).
+fn frame_output(
+    app: &mut App,
+    ctx: &egui::Context,
+    render_state: &egui_wgpu::RenderState,
+    screen: egui::Rect,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+        app.frame(ui);
+    });
+    let mut delta = std::mem::take(&mut output.textures_delta);
+    {
+        let mut renderer = render_state.renderer.write();
+        for (id, images) in &delta.set {
+            for image in images {
+                renderer.update_texture(&render_state.device, &render_state.queue, *id, image);
+            }
+        }
+        for id in &delta.free {
+            renderer.free_texture(id);
+        }
+    }
+    delta.clear();
+    output
+}
+
 /// Draws the box tool's base rectangle and pulled height into one picture.
 ///
 /// The gesture is driven through the real shell with pointer events, so the shot proves the whole

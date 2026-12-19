@@ -474,7 +474,7 @@ pub const CAMERA_LENS_SET_LABEL: Message = Message::CmdSetCameraLens;
 pub struct CameraLensSet {
     /// The camera whose lens changes.
     pub camera: Id,
-    /// The aperture radius and the focus distance, validated on the way in.
+    /// The aperture radius, the focus distance and the film height, validated on the way in.
     pub lens: CameraLens,
 }
 
@@ -502,18 +502,22 @@ fn camera_lens_set_run(
     if !lens_is_valid(params.lens) {
         return Err(CommandError::InvalidParams {
             command: CAMERA_LENS_SET_ID,
-            message: "an aperture of 0 to 500 mm of radius and a focus of 1 mm to 1 km".to_owned(),
+            message: "an aperture of 0 to 500 mm of radius, a focus of 1 mm to 1 km and a film height of 1 to 1000 mm"
+                .to_owned(),
         });
     }
     project.set_camera_lens(params.camera, params.lens)?;
     Ok(CommandOutcome::changed())
 }
 
-/// Whether a lens is inside both of its ranges, which the document checks again.
+/// Whether a lens is inside its ranges, which the document checks again.
 fn lens_is_valid(lens: CameraLens) -> bool {
     let aperture = lens.aperture().micrometres();
     let focus = lens.focus().micrometres();
-    (0..=500_000).contains(&aperture) && (1_000..=1_000_000_000).contains(&focus)
+    let sensor = lens.sensor_height().micrometres();
+    (0..=500_000).contains(&aperture)
+        && (1_000..=1_000_000_000).contains(&focus)
+        && (1_000..=1_000_000).contains(&sensor)
 }
 
 /// Stable id of the camera frame-size command.
@@ -1413,6 +1417,9 @@ mod tests {
         let mut broken = serde_json::to_value(CameraLensSet { camera, lens }).expect("params");
         broken["lens"]["aperture"] = serde_json::json!(600_000_000);
         assert!(session.dispatch(CAMERA_LENS_SET_ID, &broken).is_err());
+        let mut bad_film = serde_json::to_value(CameraLensSet { camera, lens }).expect("params");
+        bad_film["lens"]["sensor_height"] = serde_json::json!(0);
+        assert!(session.dispatch(CAMERA_LENS_SET_ID, &bad_film).is_err(), "a zero film height is refused");
         let root = session.project().root().id();
         let wrong = serde_json::to_value(CameraLensSet { camera: root, lens }).expect("params");
         assert!(session.dispatch(CAMERA_LENS_SET_ID, &wrong).is_err(), "a container has no lens");

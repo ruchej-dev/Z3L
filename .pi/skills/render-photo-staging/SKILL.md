@@ -82,7 +82,7 @@ and never assume a number is a length. The traps measured in the kitchen session
 | `camera.aim.set` / `light.aim.set` `target` | micrometres, integer world point |
 | `camera.create` / `light.create` `look_at` | micrometres, integer world point |
 | `camera.projection.set` `fov_y` | millidegrees (`44000` = 44°) |
-| `camera.lens.set` `aperture`, `focus` | micrometres (`8000` = 8 mm radius, `3700000` = 3.7 m) |
+| `camera.lens.set` `aperture`, `focus`, `sensor_height` | micrometres (`8000` = 8 mm radius, `3700000` = 3.7 m, `24000` = 24 mm film) |
 | `light.params.set` `size` | micrometres (`1700000` × `40000` = 1.7 m × 40 mm strip) |
 | `light.params.set` `intensity` | sun multiplier (dimensionless) or point/area watts |
 | `panel.edge_profile.set` `top_radius`/`bottom_radius`, `offset`, `length` | micrometres (`6000` = 6 mm) |

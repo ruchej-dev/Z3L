@@ -42,7 +42,7 @@ prints them all. `target/debug/z3l guide` prints the domain's unit rule and the 
 | `camera.aim.set` / `light.aim.set` | `target` | micrometres |
 | `camera.projection.set` | perspective `fov_y` | millidegrees |
 | `camera.projection.set` | orthographic `height` | micrometres |
-| `camera.lens.set` | `aperture`, `focus` | micrometres |
+| `camera.lens.set` | `aperture`, `focus`, `sensor_height` | micrometres |
 | `light.params.set` | `size.width`, `size.height` | micrometres |
 | `light.params.set` | `intensity` | sun multiplier, or watts for point/area |
 | `light.rig.create` | `centre` | micrometres |

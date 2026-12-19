@@ -862,7 +862,7 @@ mod tests {
         let cases = [
             (product, "Container", "Children"),
             (product, "Create inside", Message::TreeAddChild.text(crate::Lang::En)),
-            (camera, "Projection", Message::FieldOfView.text(crate::Lang::En)),
+            (camera, "Projection", Message::LensFocalLength.text(crate::Lang::En)),
             (camera, "Lens", Message::LensFocus.text(crate::Lang::En)),
             (camera, "Render view", Message::RenderFromCamera.text(crate::Lang::En)),
             (light, "Light", Message::Intensity.text(crate::Lang::En)),

@@ -2881,11 +2881,21 @@ messages! {
     CameraWidth = ["Width", "Ширина"],
     CameraHeight = ["Height", "Высота"],
     CameraSizeRange = ["A frame is 16 to 8192 pixels a side, at most 16 megapixels.", "Кадр — от 16 до 8192 пикселей по стороне, не более 16 мегапикселей."],
-    LensAperture = ["Aperture radius", "Радиус диафрагмы"],
+    LensFocalLength = ["Focal length", "Фокусное расстояние"],
+    LensFocalRange = [
+        "Focal length is 1 to 100000 mm; the vertical field of view stays 1° to 179°.",
+        "Фокусное расстояние от 1 до 100000 мм; вертикальное поле зрения остаётся в пределах от 1° до 179°."
+    ],
+    LensFStop = ["F-stop", "Диафрагма"],
+    LensSensor = ["Sensor height", "Высота сенсора"],
     LensFocus = ["Focus distance", "Дистанция фокуса"],
     LensRange = [
-        "A camera's lens takes an aperture of {} to {} mm of radius and a focus of {} to {} mm.",
-        "Объектив камеры: радиус диафрагмы от {} до {} мм, дистанция фокуса от {} до {} мм."
+        "F-stop 0 is a pinhole; sensor height is 1 to 1000 mm, focus 1 to 1000000 mm and the aperture radius stays at most 500 mm.",
+        "Диафрагма 0 — пинхол; высота сенсора от 1 до 1000 мм, фокус от 1 до 1000000 мм, радиус диафрагмы не более 500 мм."
+    ],
+    LensOrthographic = [
+        "An orthographic view has no focal length or f-stop.",
+        "У ортогонального вида нет фокусного расстояния и диафрагмы."
     ],
     CmdSetLightParameters = ["Set light parameters", "Задать параметры света"],
     CmdCreateAssembly = ["Create assembly", "Создать сборку"],
