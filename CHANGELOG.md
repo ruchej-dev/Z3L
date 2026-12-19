@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- The Render place has a Global light switch, off at start: a scene's authored lamps are the whole lighting unless the maker turns on the built-in key and studio environment, and a Scene lights card lists every light of the scene with its own session checkbox beside the picture (ADR 0342).
+
 - A finished render now ends in a look you can grade without tracing again: a choice between today's filmic curve and an AgX-like one, white balance, soft glare, contrast and saturation, vignette and chromatic aberration, whose neutral defaults keep today's picture and whose controls re-tone the kept picture and the next Save (Y22, ADR 0334).
 
 - An optional learned denoiser refines the filtered picture on the linear samples and their guide in our own WGSL, off by default beside Denoise and selectable with `--neural-denoise`, beating the wavelet filter on 16- and 32-sample renders while leaving edges where it drew them (Y20, ADR 0335).
@@ -712,6 +714,8 @@ already says what happened; history before this file is `git log --oneline`.
   record's numbers stay (O2, ADR 0259).
 
 ### Fixed
+
+- A room lit by a window, a light strip or several lamps now samples like the studio did: a pixel keeps one Sobol scramble for all its samples instead of a new one per sample, an area light no longer enters the final render twice as its viewport centre point, dead lamps are skipped before the alias table is packed so a zero watt light neither breaks the light table nor blocks rays, and Denoise leaves the raw samples alone below 32 samples instead of turning five-sample grain into large blotches (ADR 0343).
 
 - Denoise now uses a variance-guided three-level edge-avoiding filter that leaves far fewer blotches and specks at 32 samples while keeping board edges and grain lines, and the learned filter refines that same picture with a 48-unit network instead of barely changing the old wavelet (Y20, ADR 0335); a render stops publishing a snapshot when the window has not yet read the previous one.
 
