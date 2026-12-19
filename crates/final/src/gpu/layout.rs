@@ -301,7 +301,8 @@ pub(crate) struct Uniform {
     pub(crate) lens: [f32; 4],
     /// `xy` the cropped window's top-left corner in the full frame, `zw` its width and height.
     pub(crate) window: [f32; 4],
-    /// `xy` the full frame's width and height in pixels, `zw` unused.
+    /// `xy` the full frame's width and height in pixels; `z` the maximum bounces of one path and
+    /// `w` the radiance ceiling of one sample.
     pub(crate) frame: [f32; 4],
 }
 
@@ -489,6 +490,22 @@ pub(crate) fn nodes(bvh: &Bvh) -> Result<Vec<GpuNode>, FinalError> {
 /// `sample` counts from zero, so the shader's noise changes with it and the same image is reproducible
 /// from the same numbers: two renders of one revision and one camera are the same pixels. `counts` is
 /// the frame's own face and node counts, and `strip` is the run of rows this dispatch covers.
+/// The path quality a sample is traced with: its bounce limit and its per-sample radiance clamp.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Quality {
+    /// The most light bounces one path takes.
+    pub(crate) bounces: u32,
+    /// The sample's radiance ceiling in linear units.
+    pub(crate) sample_clamp: f32,
+}
+
+impl Default for Quality {
+    fn default() -> Self {
+        Self { bounces: crate::DEFAULT_BOUNCES, sample_clamp: crate::MAX_SAMPLE_CLAMP }
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn uniform(
     camera: Camera,
     lighting: &Lighting,
@@ -496,6 +513,20 @@ pub(crate) fn uniform(
     counts: (u32, u32),
     strip: (u32, u32),
     sample: u32,
+) -> Result<Uniform, FinalError> {
+    uniform_quality(camera, lighting, request, counts, strip, sample, Quality::default())
+}
+
+/// The same uniform with the path's bounce limit and sample clamp carried in the frame's spare
+/// channels (`frame.z` and `frame.w`).
+pub(crate) fn uniform_quality(
+    camera: Camera,
+    lighting: &Lighting,
+    request: Request,
+    counts: (u32, u32),
+    strip: (u32, u32),
+    sample: u32,
+    quality: Quality,
 ) -> Result<Uniform, FinalError> {
     let finite = |vector: DVec3| vector.is_finite();
     let (eye, right, up, forward) = (camera.eye(), camera.right(), camera.up(), camera.forward());
@@ -630,7 +661,16 @@ pub(crate) fn uniform(
             0.0,
         ],
         window: [window.x as f32, window.y as f32, window.width as f32, window.height as f32],
-        frame: [full_width as f32, full_height as f32, 0.0, 0.0],
+        frame: [
+            full_width as f32,
+            full_height as f32,
+            quality.bounces.clamp(crate::MIN_BOUNCES, crate::MAX_BOUNCES) as f32,
+            if quality.sample_clamp.is_finite() && quality.sample_clamp > 0.0 {
+                quality.sample_clamp.min(crate::MAX_SAMPLE_CLAMP)
+            } else {
+                crate::MAX_SAMPLE_CLAMP
+            },
+        ],
     })
 }
 
@@ -1029,6 +1069,40 @@ mod tests {
         assert_eq!(uniform.eye[3], 1.0, "an orthographic view");
         assert_eq!(uniform.counts[3], 0, "a black key light lights nothing");
         assert_eq!(uniform.key, [0.0; 4]);
+    }
+
+    #[test]
+    fn the_frame_quality_channels_carry_the_bounce_limit_and_sample_clamp() {
+        let camera = Camera::new(DVec3::ZERO, 1000.0).expect("a camera");
+        let request = request();
+        let packed = uniform_quality(
+            camera,
+            &SceneFrame::default().lighting,
+            request,
+            (0, 0),
+            (0, 100),
+            0,
+            Quality { bounces: 7, sample_clamp: 12.5 },
+        )
+        .expect("a uniform");
+        assert_eq!(packed.frame[2], 7.0);
+        assert_eq!(packed.frame[3], 12.5);
+        let default =
+            uniform(camera, &SceneFrame::default().lighting, request, (0, 0), (0, 100), 0).expect("a uniform");
+        assert_eq!(default.frame[2], crate::DEFAULT_BOUNCES as f32);
+        assert_eq!(default.frame[3], crate::MAX_SAMPLE_CLAMP);
+        let hostile = uniform_quality(
+            camera,
+            &SceneFrame::default().lighting,
+            request,
+            (0, 0),
+            (0, 100),
+            0,
+            Quality { bounces: 0, sample_clamp: f32::NAN },
+        )
+        .expect("a uniform");
+        assert_eq!(hostile.frame[2], crate::MIN_BOUNCES as f32, "bounces are clamped to one");
+        assert_eq!(hostile.frame[3], crate::MAX_SAMPLE_CLAMP, "an unusable clamp is the tracer's own");
     }
 
     #[test]

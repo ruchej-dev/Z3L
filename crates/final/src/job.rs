@@ -53,6 +53,8 @@ pub struct Settings {
     denoise_strength: f32,
     neural: bool,
     time_budget: f32,
+    bounces: u32,
+    sample_clamp: f32,
 }
 
 impl Settings {
@@ -75,6 +77,8 @@ impl Settings {
             denoise_strength: 1.0,
             neural: false,
             time_budget: 0.0,
+            bounces: crate::DEFAULT_BOUNCES,
+            sample_clamp: 0.0,
         })
     }
 
@@ -126,6 +130,47 @@ impl Settings {
     /// The time budget in seconds; zero is no limit.
     pub fn time_budget(&self) -> f32 {
         self.time_budget
+    }
+
+    /// The same render with a maximum number of light bounces per path.
+    ///
+    /// The setting is the tracer's path-depth limit: one counts only the surface the camera meets,
+    /// and the default reproduces the twenty-four bounces earlier builds traced. A number outside
+    /// [`crate::MIN_BOUNCES`] to [`crate::MAX_BOUNCES`] is refused by name.
+    pub fn with_bounces(mut self, bounces: u32) -> Result<Self, FinalError> {
+        if !(crate::MIN_BOUNCES..=crate::MAX_BOUNCES).contains(&bounces) {
+            return Err(FinalError::Bounces { bounces, min: crate::MIN_BOUNCES, max: crate::MAX_BOUNCES });
+        }
+        self.bounces = bounces;
+        Ok(self)
+    }
+
+    /// The most light bounces one path takes.
+    pub fn bounces(&self) -> u32 {
+        self.bounces
+    }
+
+    /// The same render with a ceiling on one sample's radiance; zero leaves the tracer's own clamp.
+    ///
+    /// A lower ceiling tames fireflies from small bright reflections at the cost of darkening a
+    /// genuine very bright sample. The number is linear radiance, not a display code; out of the
+    /// accepted range, or not a number, is refused by name.
+    pub fn with_sample_clamp(mut self, sample_clamp: f32) -> Result<Self, FinalError> {
+        if !sample_clamp.is_finite() || !(0.0..=crate::MAX_SAMPLE_CLAMP).contains(&sample_clamp) {
+            return Err(FinalError::SampleClamp { value: sample_clamp, max: crate::MAX_SAMPLE_CLAMP });
+        }
+        self.sample_clamp = sample_clamp;
+        Ok(self)
+    }
+
+    /// The requested sample clamp; zero means off.
+    pub fn sample_clamp(&self) -> f32 {
+        self.sample_clamp
+    }
+
+    /// The clamp the shader receives: the requested ceiling, or the tracer's own when zero.
+    pub fn effective_sample_clamp(&self) -> f32 {
+        if self.sample_clamp > 0.0 { self.sample_clamp } else { crate::MAX_SAMPLE_CLAMP }
     }
 
     /// The same render with a share of the filter's picture between zero and one (Y23).
@@ -254,7 +299,15 @@ pub fn run(
         camera,
         &lighting,
         request,
-        Watch { progress, snapshots, neural, keep_frames: false, budget },
+        Watch {
+            progress,
+            snapshots,
+            neural,
+            keep_frames: false,
+            budget,
+            bounces: settings.bounces,
+            sample_clamp: settings.effective_sample_clamp(),
+        },
     )?;
     if progress.cancelled() {
         return Err(FinalError::Cancelled { samples: progress.done(), total: progress.total() });
@@ -358,6 +411,31 @@ mod tests {
         let bare = Settings::default_for(request).expect("one stop").with_global_light(false);
         assert!(!bare.global_light(), "the shell turns the built-in global light off");
         assert_eq!(bare.exposure(), defaults.exposure(), "the switch touches no other setting");
+    }
+
+    #[test]
+    fn bounces_and_a_sample_clamp_are_validated_and_default_to_before() {
+        let request = Request::new(64, 64, 1).expect("a small request");
+        let defaults = Settings::default_for(request).expect("a setting");
+        assert_eq!(defaults.bounces(), crate::DEFAULT_BOUNCES, "the path depth of before");
+        assert_eq!(defaults.effective_sample_clamp(), crate::MAX_SAMPLE_CLAMP);
+        assert_eq!(defaults.sample_clamp(), 0.0, "zero means the tracer's own ceiling");
+        let shallow = defaults.clone().with_bounces(crate::MIN_BOUNCES).expect("one bounce");
+        assert_eq!(shallow.bounces(), crate::MIN_BOUNCES);
+        for hostile in [0, crate::MAX_BOUNCES + 1] {
+            let error = defaults.clone().with_bounces(hostile).expect_err("a bounce count out of range");
+            assert!(matches!(error, FinalError::Bounces { .. }), "{hostile} was accepted");
+            assert!(error.to_string().contains("bounce"), "the sentence names the field: {error}");
+        }
+        let clamped = defaults.clone().with_sample_clamp(12.5).expect("a ceiling");
+        assert_eq!(clamped.sample_clamp(), 12.5);
+        assert_eq!(clamped.effective_sample_clamp(), 12.5);
+        assert_eq!(clamped.bounces(), defaults.bounces(), "the clamp touches no bounce count");
+        for hostile in [-1.0, crate::MAX_SAMPLE_CLAMP + 1.0, f32::NAN, f32::INFINITY] {
+            let error = defaults.clone().with_sample_clamp(hostile).expect_err("a hostile clamp");
+            assert!(matches!(error, FinalError::SampleClamp { .. }), "{hostile} was accepted");
+            assert!(error.to_string().contains("clamp"), "the sentence names the field: {error}");
+        }
     }
 
     #[test]

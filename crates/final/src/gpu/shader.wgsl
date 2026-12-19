@@ -20,7 +20,7 @@
 // leaves the scene — a uniform radiance, not the viewport's background colour — and it is what makes a
 // shadow a value instead of a hole.
 //
-// The one clamp is `MAX_SAMPLE_RADIANCE`: a path that walks into a bright light through a pane can
+// The one clamp is the sample ceiling: a path that walks into a bright light through a pane can
 // carry an arbitrarily large number, and an `f32` accumulator shared by four thousand samples has no
 // room for it. Its bias is measured against an unclamped reference rather than chosen by feel
 // (`plan/notes/Y2.md`).
@@ -49,7 +49,7 @@ const MAX_SAMPLE_RADIANCE: f32 = 1.0e6;
 // How deep a path may go before it is only kept by its own throughput.
 const RR_DEPTH: u32 = 3u;
 // The hard stop: a pane between two mirrors is a path that never ends.
-const MAX_BOUNCES: u32 = 24u;
+const MAX_BOUNCE_LIMIT: u32 = 2048u;
 // The dimensions the Sobol generator carries, which is `sampler::DIMENSIONS`.
 const DIMENSIONS: u32 = 8u;
 // The energy table's resolution, which is `bsdf::ENERGY_STEPS`.
@@ -194,7 +194,8 @@ struct Uniform {
     lens: vec4<f32>,
     // xy: the cropped window's top-left corner in the full frame; zw: its width and height.
     window: vec4<f32>,
-    // xy: the full frame's width and height in pixels; zw unused.
+    // xy: the full frame's width and height in pixels; z: most bounces one path takes; w: radiance
+    // ceiling of one sample.
     frame: vec4<f32>,
 };
 
@@ -1998,8 +1999,15 @@ fn retires(pixel: u32) -> bool {
     }
     let mean = pixels[pixel].sum.xyz / count;
     let variance = variance_of_mean(pixels[pixel].sum.xyz, pixels[pixel].squares.xyz, count);
-    let light = max(luminance_of(mean), camera.denoise.z);
+    let mean_light = luminance_of(mean);
     let width = sqrt(max(luminance_of(variance), 0.0));
+    // Zero samples are not proof that the surface is black: a dim pixel can see dark paths early
+    // and lit paths later. Treat it as unconverged so it keeps sampling and the blend can lift it
+    // from its neighbours instead of freezing a black hole (`crate::denoise::relative_error`).
+    if (mean_light <= camera.denoise.z && width <= 0.0) {
+        return false;
+    }
+    let light = max(mean_light, camera.denoise.z);
     return width / light < camera.denoise.w;
 }
 
@@ -2077,6 +2085,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         write_guide(pixel, camera_ray(centre, vec2<f32>(0.5, 0.5)));
     }
     var ray = camera_ray(centre + jitter, lens_sample);
+    // The path's own settings: a frame of before is twenty-four bounces and the tracer's high
+    // ceiling; an explicit bounce count or firefly clamp changes only these two numbers.
+    let max_bounces = clamp(camera.frame.z, 1.0, f32(MAX_BOUNCE_LIMIT));
+    let sample_ceiling = clamp(camera.frame.w, 1.0e-6, MAX_SAMPLE_RADIANCE);
 
     var throughput = vec3<f32>(1.0);
     var radiance = vec3<f32>(0.0);
@@ -2187,7 +2199,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let direction = to_world(frame, scatter.direction);
         ray = make_ray(position + direction * SURFACE_BIAS, direction);
         bounce = bounce + 1u;
-        if (bounce >= MAX_BOUNCES) {
+        if (f32(bounce) >= max_bounces) {
             break;
         }
         if (bounce > RR_DEPTH) {
@@ -2203,11 +2215,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     // One clamp, documented rather than felt: a pane can concentrate a light into a number an `f32`
     // accumulator has no room for. Its bias is measured against an unclamped reference in the note.
-    radiance = clamp(radiance, vec3<f32>(0.0), vec3<f32>(MAX_SAMPLE_RADIANCE));
+    radiance = clamp(radiance, vec3<f32>(0.0), vec3<f32>(sample_ceiling));
     pixels[pixel].sum = pixels[pixel].sum + vec4<f32>(radiance, 1.0);
     pixels[pixel].squares = pixels[pixel].squares + vec4<f32>(radiance * radiance, 0.0);
-    let direct_radiance = clamp(direct_sum, vec3<f32>(0.0), vec3<f32>(MAX_SAMPLE_RADIANCE));
-    let indirect_radiance = clamp(indirect_sum, vec3<f32>(0.0), vec3<f32>(MAX_SAMPLE_RADIANCE));
+    let direct_radiance = clamp(direct_sum, vec3<f32>(0.0), vec3<f32>(sample_ceiling));
+    let indirect_radiance = clamp(indirect_sum, vec3<f32>(0.0), vec3<f32>(sample_ceiling));
     pixels[pixel].direct = pixels[pixel].direct + vec4<f32>(direct_radiance, 1.0);
     pixels[pixel].direct_squares = pixels[pixel].direct_squares + vec4<f32>(direct_radiance * direct_radiance, 0.0);
     pixels[pixel].indirect = pixels[pixel].indirect + vec4<f32>(indirect_radiance, 1.0);

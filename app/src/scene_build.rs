@@ -744,6 +744,17 @@ pub fn authored_lighting(project: &Project) -> Option<Lighting> {
 /// it lets a sun direction and a point light position follow the pointer before the command that
 /// commits the drag.
 pub fn authored_lighting_with(project: &Project, previewed: &[(Id, Placement)], flags: &ViewFlags) -> Option<Lighting> {
+    authored_lighting_matching(project, previewed, flags, None)
+}
+
+/// The frame lighting from the authored lights the selection also shows: `--hide` and `--only`
+/// filter the lights beside the geometry, so a hidden lamp cannot still illuminate the picture.
+fn authored_lighting_matching(
+    project: &Project,
+    previewed: &[(Id, Placement)],
+    flags: &ViewFlags,
+    selection: Option<&FrameSelection>,
+) -> Option<Lighting> {
     let mut lighting = Lighting::default();
     let mut any_authored = false;
     let mut key_set = false;
@@ -752,7 +763,8 @@ pub fn authored_lighting_with(project: &Project, previewed: &[(Id, Placement)], 
             continue;
         };
         // A hidden light contributes nothing, exactly like a hidden body: the tree says it is off.
-        if flags.hides(project, id) {
+        // A selection hides or isolates it too, so a headless `--hide` dims the whole picture.
+        if flags.hides(project, id) || selection.is_some_and(|selection| !selection.shows(project, id)) {
             continue;
         }
         let Some(world) = previewed_world(project, id, previewed) else {
@@ -1664,6 +1676,10 @@ pub fn filter_frame(project: &Project, frame: &mut SceneFrame, selection: &Frame
     frame.drawables.retain(|drawable| selection.shows(project, drawable.id));
     frame.polylines.retain(|line| selection.shows(project, line.id));
     frame.product_envelopes.retain(|envelope| selection.shows(project, envelope.id));
+    // A lamp outside `--only` or under `--hide` is no light the picture can see: rebuild the
+    // lighting from the same selection so a hidden window really stops lighting the render.
+    frame.lighting =
+        authored_lighting_matching(project, &[], &ViewFlags::default(), Some(selection)).unwrap_or_default();
 }
 
 /// The bounds a picture frames: the isolated node's world box when the selection names one, else
@@ -3080,6 +3096,28 @@ mod tests {
             cache.cached(front).is_none(),
             "a hidden branch releases its mesh like any node the pass did not touch; showing it rebuilds it"
         );
+    }
+
+    #[test]
+    fn a_headless_selection_that_hides_a_light_takes_it_out_of_the_lighting() {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let sun = project.add_light(root, "Sun", Placement::IDENTITY, LightSpec::sun([1.0; 3], 1.0)).expect("sun");
+        let cabinet = project.add_component(root, "Cabinet", Placement::IDENTITY).expect("group");
+        let mut frame = SceneFrame {
+            lighting: authored_lighting(&project).expect("the authored sun lights the frame"),
+            ..Default::default()
+        };
+        let hide = FrameSelection { only: None, hide: vec![sun] };
+        filter_frame(&project, &mut frame, &hide);
+        assert_eq!(frame.lighting, Lighting::default(), "a hidden authored light cannot still illuminate a render");
+        let only = FrameSelection { only: Some(cabinet), hide: Vec::new() };
+        let mut isolated = SceneFrame {
+            lighting: authored_lighting(&project).expect("the authored sun lights the frame"),
+            ..Default::default()
+        };
+        filter_frame(&project, &mut isolated, &only);
+        assert_eq!(isolated.lighting, Lighting::default(), "an isolated subtree keeps only its own lights");
     }
 
     #[test]
