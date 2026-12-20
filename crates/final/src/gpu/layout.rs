@@ -363,6 +363,12 @@ pub(crate) struct Uniform {
     pub(crate) photon_key_v: [f32; 4],
     /// `x` how many photons the pass emits, the rest unused.
     pub(crate) photon_control: [u32; 4],
+    /// `x` the emitting faces' share of a photon draw and `y` the environment map's (Y33).
+    pub(crate) photon_classes: [f32; 4],
+    /// `xyz` the centre of the photon emission sphere and `w` its radius, in millimetres (Y33).
+    pub(crate) photon_bounds: [f32; 4],
+    /// `x` the hash table's bucket count, `y` unused, `z` unused, `w` unused (Y33).
+    pub(crate) photon_hash: [u32; 4],
     /// The HDRI environment map (Y32): `x` rotation in radians, `y` intensity, `z` one when the
     /// map replaces the uniform environment, `w` unused.
     pub(crate) environment_map: [f32; 4],
@@ -559,6 +565,8 @@ pub(crate) struct Emitters {
     pub(crate) table: Vec<[u32; 4]>,
     /// Per face in the tree's order, the slot plus one, or zero for a face that does not emit.
     pub(crate) slots: Vec<u32>,
+    /// The emitting faces' total emitted flux per linear channel, in the tracer's units (Y33).
+    pub(crate) flux: [f64; 3],
 }
 
 /// The emitting faces of `bvh` and the alias table by emitted power that samples one of them.
@@ -571,6 +579,7 @@ pub(crate) fn emitters(bvh: &Bvh) -> Result<Emitters, FinalError> {
     let mut slots = vec![0u32; faces.len()];
     let mut weights: Vec<f32> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
+    let mut flux = [0.0f64; 3];
     for (index, face) in faces.iter().enumerate() {
         let surface = face.surface;
         let colour = surface.emission;
@@ -586,6 +595,11 @@ pub(crate) fn emitters(bvh: &Bvh) -> Result<Emitters, FinalError> {
         let weight = f64::from(luminance) * f64::from(strength) * area;
         if !weight.is_finite() || weight <= 0.0 {
             continue;
+        }
+        let sides = if surface.emission_two_sided { 2.0 } else { 1.0 };
+        let scale = f64::from(strength) * area * std::f64::consts::PI * sides;
+        for (sum, value) in flux.iter_mut().zip(colour) {
+            *sum += f64::from(value.clamp(0.0, 1.0)) * scale;
         }
         let Ok(index) = u32::try_from(index) else {
             return Err(FinalError::Device { reason: "the frame has more faces than a slot can name".to_owned() });
@@ -609,7 +623,7 @@ pub(crate) fn emitters(bvh: &Bvh) -> Result<Emitters, FinalError> {
         let share = alias.as_ref().map_or(0.0, |table| table.share(local) as f32);
         table.push([*face_index, probability.clamp(0.0, 1.0).to_bits(), instead.saturating_add(1), share.to_bits()]);
     }
-    Ok(Emitters { table, slots })
+    Ok(Emitters { table, slots, flux })
 }
 
 /// The frame's faces as the shader reads them, in the tree's order.
@@ -891,8 +905,14 @@ pub(crate) struct PhotonSetup {
     pub(crate) cells: [u32; 4],
     /// `xyz` the fixed-point scale of each flux channel and `w` the inverse cell area.
     pub(crate) scale: [f32; 4],
-    /// `xyz` each emitter class's share of a draw and `w` the key light's plane area.
+    /// `xyz` the point, rectangle and key class shares of a draw and `w` the key light's plane area.
     pub(crate) weights: [f32; 4],
+    /// `x` the emitting faces' class share and `y` the HDR environment's (Y33).
+    pub(crate) classes: [f32; 4],
+    /// `xyz` the centre of the environment beams around the bounds and `w` their half side (Y33).
+    pub(crate) bounds: [f32; 4],
+    /// `x` the compact hash table's bucket count and `w` how many words the buffer holds (Y33).
+    pub(crate) hash: [u32; 4],
     /// `xyz` the centre of the key light's emission plane.
     pub(crate) key_origin: [f32; 4],
     /// `xyz` the half-edge of that plane along its first axis.
@@ -903,6 +923,8 @@ pub(crate) struct PhotonSetup {
     pub(crate) count: u32,
     /// How many cells the grid buffer holds.
     pub(crate) total_cells: u32,
+    /// How many words the hash table's buffer holds.
+    pub(crate) total_words: u32,
 }
 
 impl Default for PhotonSetup {
@@ -912,13 +934,40 @@ impl Default for PhotonSetup {
             cells: [0; 4],
             scale: [0.0; 4],
             weights: [0.0; 4],
+            classes: [0.0; 4],
+            bounds: [0.0; 4],
+            hash: [0; 4],
             key_origin: [0.0; 4],
             key_u: [0.0; 4],
             key_v: [0.0; 4],
             count: 0,
             total_cells: 0,
+            total_words: 0,
         }
     }
+}
+
+/// How many words one occupied cell-and-normal-bin entry takes in the compact hash table (Y33).
+pub(crate) const PHOTON_ENTRY_WORDS: u64 = 5;
+
+/// How many words one normal bin takes: six axis-and-sign bins.
+pub(crate) const PHOTON_BINS: u64 = 6;
+
+/// The hash table's bucket count for a grid of `cells` cells, as a power of two (Y33).
+///
+/// Each cell can hold photons in any of the six normal bins, and an open-addressing table stays
+/// below half full when it holds twice as many buckets as the largest possible key count, so a
+/// photon always finds a slot independent of thread order.
+pub(crate) fn photon_buckets(cells: u32) -> Result<u32, FinalError> {
+    let keys = u64::from(cells).saturating_mul(PHOTON_BINS);
+    let wanted = keys.saturating_mul(2).max(16);
+    let buckets = wanted.next_power_of_two();
+    let words = buckets.saturating_mul(PHOTON_ENTRY_WORDS);
+    let bytes = words.saturating_mul(4);
+    if buckets > u64::from(u32::MAX) || bytes > crate::MAX_PHOTON_BYTES {
+        return Err(FinalError::PhotonMemory { bytes, max: crate::MAX_PHOTON_BYTES });
+    }
+    Ok(buckets as u32)
 }
 
 /// The direct-light reservoir's class shares and candidate count for one run (Y29).
@@ -1011,20 +1060,32 @@ pub(crate) fn reservoir_memory(pixels: u64) -> Result<(), FinalError> {
     Ok(())
 }
 
-/// Builds the photon map's grid and emission tables over `bounds` for one run (Y26).
+/// Builds the photon map's compact hash grid and emission tables over `bounds` for one run (Y33).
 ///
 /// Returns the inactive setup when the frame has no geometry or no emitter gives light, so a scene
-/// without a point light, a rectangle or the key keeps the tracer's own path even with the switch
-/// on. Everything the shader quantises is scaled from the emitters' own total flux, so no number is
-/// chosen by hand.
+/// without any source keeps the tracer's own path even with the switch on. The table is keyed by a
+/// grid cell and one of six normal bins and holds fixed-point flux sums, so it is compact (sized by
+/// the resolution, never by the photon count), exact in its integer additions and independent of
+/// thread order. Everything the shader quantises is scaled from the emitters' own total flux, so no
+/// number is chosen by hand.
 pub(crate) fn photon_setup(
     bounds: Option<(DVec3, DVec3)>,
     lighting: &Lighting,
+    environment_map: Option<&scene::EnvironmentMap>,
+    emissive_flux: [f64; 3],
     count: u32,
     resolution: u32,
 ) -> Result<PhotonSetup, FinalError> {
-    let count = count.clamp(crate::MIN_PHOTON_COUNT, crate::MAX_PHOTON_COUNT);
-    let resolution = resolution.clamp(crate::MIN_PHOTON_RESOLUTION, crate::MAX_PHOTON_RESOLUTION);
+    if !(crate::MIN_PHOTON_COUNT..=crate::MAX_PHOTON_COUNT).contains(&count) {
+        return Err(FinalError::PhotonCount { count, min: crate::MIN_PHOTON_COUNT, max: crate::MAX_PHOTON_COUNT });
+    }
+    if !(crate::MIN_PHOTON_RESOLUTION..=crate::MAX_PHOTON_RESOLUTION).contains(&resolution) {
+        return Err(FinalError::PhotonResolution {
+            resolution,
+            min: crate::MIN_PHOTON_RESOLUTION,
+            max: crate::MAX_PHOTON_RESOLUTION,
+        });
+    }
     let Some((min, max)) = bounds else { return Ok(PhotonSetup::default()) };
     if !min.is_finite() || !max.is_finite() {
         return Err(refuse("the frame's bounds are not finite"));
@@ -1041,6 +1102,10 @@ pub(crate) fn photon_setup(
     };
     let (dx, dy, dz) = (dim_of(extent.x), dim_of(extent.y), dim_of(extent.z));
     let total_cells = dx.saturating_mul(dy).saturating_mul(dz);
+    let buckets = photon_buckets(total_cells)?;
+    let total_words = u64::from(buckets).saturating_mul(PHOTON_ENTRY_WORDS);
+    let total_words = u32::try_from(total_words)
+        .map_err(|_| FinalError::PhotonMemory { bytes: total_words.saturating_mul(4), max: crate::MAX_PHOTON_BYTES })?;
 
     let luminance = |colour: [f64; 3]| 0.2126 * colour[0] + 0.7152 * colour[1] + 0.0722 * colour[2];
     let mut total = [0.0f64; 3];
@@ -1140,7 +1205,51 @@ pub(crate) fn photon_setup(
         }
         key_weight += luminance(flux);
     }
-    let weight_total = point_weight + area_weight + key_weight;
+    // Emitting faces: their total flux was measured over the frame's faces when the tree was packed.
+    let emitter_weight = luminance(emissive_flux);
+    for (sum, value) in total.iter_mut().zip(emissive_flux) {
+        *sum += value;
+    }
+    // The HDR environment map: its integral over the sphere, times the area of the emission sphere
+    // that encloses the frame bounds, is the flux photons carry into the scene (Y33). A map with
+    // non-finite or negative radiance is refused by name, the same rule the shared table applies.
+    let centre = (min + max) * 0.5;
+    let radius = extent.length() * 0.5 * 1.05 + 1.0;
+    let mut environment_weight = 0.0f64;
+    if let Some(map) = environment_map {
+        let image = map.image();
+        let width = image.width();
+        let height = image.height();
+        if width == 0 || height == 0 || u64::from(width) * u64::from(height) != image.texels().len() as u64 {
+            return Err(refuse("the HDRI environment map's texel count does not match its size"));
+        }
+        let intensity = f64::from(map.intensity());
+        if !intensity.is_finite() || intensity < 0.0 {
+            return Err(refuse("the HDRI environment map's intensity is not finite"));
+        }
+        let solid = 2.0 * std::f64::consts::PI * std::f64::consts::PI / (f64::from(width) * f64::from(height));
+        let mut integral = [0.0f64; 3];
+        for (index, texel) in image.texels().iter().enumerate() {
+            if texel.iter().any(|channel| !channel.is_finite() || *channel < 0.0) {
+                return Err(refuse("an HDRI environment texel is not a finite non-negative radiance"));
+            }
+            let row = (index / width as usize) as f64 + 0.5;
+            let theta = row / f64::from(height) * std::f64::consts::PI;
+            let solid_angle = solid * theta.sin();
+            for (sum, value) in integral.iter_mut().zip(texel) {
+                *sum += f64::from(*value) * solid_angle;
+            }
+        }
+        // A distant environment is emitted from a square beam of side 2R perpendicular to each
+        // sampled direction, so every beam covers the frame bounds without converging at the centre.
+        let beam = 4.0 * radius * radius * intensity;
+        let flux = [integral[0] * beam, integral[1] * beam, integral[2] * beam];
+        for (sum, value) in total.iter_mut().zip(flux) {
+            *sum += value;
+        }
+        environment_weight += luminance(flux);
+    }
+    let weight_total = point_weight + area_weight + key_weight + emitter_weight + environment_weight;
     if !weight_total.is_finite() || weight_total <= 0.0 {
         return Ok(PhotonSetup::default());
     }
@@ -1157,11 +1266,15 @@ pub(crate) fn photon_setup(
             (key_weight / weight_total) as f32,
             key_area as f32,
         ],
+        classes: [(emitter_weight / weight_total) as f32, (environment_weight / weight_total) as f32, 0.0, 0.0],
+        bounds: [centre.x as f32, centre.y as f32, centre.z as f32, radius as f32],
+        hash: [buckets, 0, 0, total_words],
         key_origin,
         key_u,
         key_v,
         count,
         total_cells,
+        total_words,
     })
 }
 
@@ -1361,6 +1474,9 @@ pub(crate) fn uniform_quality(
         photon_key_u: quality.photons.key_u,
         photon_key_v: quality.photons.key_v,
         photon_control: [quality.photons.count, 0, 0, 0],
+        photon_classes: quality.photons.classes,
+        photon_bounds: quality.photons.bounds,
+        photon_hash: quality.photons.hash,
         environment_map: quality.tables.environment_map,
         environment_map_info: quality.tables.environment_map_info,
         environment_alias: quality.tables.environment_alias,
@@ -1963,26 +2079,36 @@ mod tests {
     fn the_photon_grid_spans_the_bounds_and_keeps_its_memory_capped() {
         let bounds = Some((DVec3::new(0.0, 0.0, 0.0), DVec3::new(1400.0, 1400.0, 500.0)));
         let lighting = scene::Lighting::default();
-        let setup = photon_setup(bounds, &lighting, crate::DEFAULT_PHOTON_COUNT, 16).expect("a setup");
+        let setup = photon_setup(bounds, &lighting, None, [0.0; 3], crate::DEFAULT_PHOTON_COUNT, 16).expect("a setup");
         assert_eq!(setup.cells, [16, 16, 6, 1], "the longest side takes the resolution and z follows");
         assert_eq!(setup.total_cells, 16 * 16 * 6);
         assert_eq!(setup.count, crate::DEFAULT_PHOTON_COUNT);
+        assert_eq!(setup.hash[0], photon_buckets(setup.total_cells).expect("buckets"));
+        assert_eq!(setup.total_words, setup.hash[0] * PHOTON_ENTRY_WORDS as u32);
+        assert_eq!(setup.hash[3], setup.total_words);
+        assert!(u64::from(setup.total_words) * 4 <= crate::MAX_PHOTON_BYTES);
         assert_eq!(setup.grid[0..3], [0.0, 0.0, 0.0], "the grid starts at the frame's minimum corner");
         assert!((setup.grid[3] - 87.5).abs() < 1.0e-4, "one cell is {}", setup.grid[3]);
         assert!((setup.scale[3] - 1.0 / (87.5f32 * 87.5)).abs() < 1.0e-9, "the inverse cell area");
         for resolution in [crate::MIN_PHOTON_RESOLUTION, 17, crate::MAX_PHOTON_RESOLUTION] {
-            let packed = photon_setup(bounds, &lighting, crate::MIN_PHOTON_COUNT, resolution).expect("a setup");
+            let packed =
+                photon_setup(bounds, &lighting, None, [0.0; 3], crate::MIN_PHOTON_COUNT, resolution).expect("a setup");
             let cells = packed.cells[0] * packed.cells[1] * packed.cells[2];
             assert!(cells <= resolution * resolution * resolution, "{resolution}: {cells} cells");
-            assert!(cells <= crate::MAX_PHOTON_RESOLUTION.pow(3), "the grid stays inside 512 KB");
+            assert!(cells <= crate::MAX_PHOTON_RESOLUTION.pow(3), "the grid stays inside the resolution cap");
+            assert!(
+                u64::from(packed.total_words) * 4 <= crate::MAX_PHOTON_BYTES,
+                "and the hash table stays inside the memory cap"
+            );
         }
         // A frame that is all x extent uses every cell on x and one on the other axes; a degenerate
         // extent still gives a positive cell size and one cell rather than dividing by zero.
-        let flat =
-            photon_setup(Some((DVec3::ZERO, DVec3::new(100.0, 0.0, 0.0))), &lighting, 1024, 16).expect("a flat frame");
+        let flat = photon_setup(Some((DVec3::ZERO, DVec3::new(100.0, 0.0, 0.0))), &lighting, None, [0.0; 3], 1024, 16)
+            .expect("a flat frame");
         assert_eq!(flat.cells, [16, 1, 1, 1]);
         assert!(flat.grid[3] > 0.0);
-        let point = photon_setup(Some((DVec3::ZERO, DVec3::ZERO)), &lighting, 1024, 16).expect("no extent");
+        let point =
+            photon_setup(Some((DVec3::ZERO, DVec3::ZERO)), &lighting, None, [0.0; 3], 1024, 16).expect("no extent");
         assert_eq!(point.cells[3], 0, "a frame with no extent is not a grid");
     }
 
@@ -2006,7 +2132,7 @@ mod tests {
             power: 60.0,
             portal: None,
         });
-        let setup = photon_setup(bounds, &lighting, 131_072, 16).expect("a setup");
+        let setup = photon_setup(bounds, &lighting, None, [0.0; 3], 131_072, 16).expect("a setup");
         assert_eq!(setup.cells[3], 1);
         assert!((setup.weights[0] + setup.weights[1] + setup.weights[2] - 1.0).abs() < 1.0e-6);
         assert!(setup.weights[0] > 0.0 && setup.weights[1] > 0.0 && setup.weights[2] == 0.0);
@@ -2030,7 +2156,7 @@ mod tests {
         };
         keyed.points.clear();
         keyed.areas.clear();
-        let key = photon_setup(bounds, &keyed, 2048, 16).expect("a key setup");
+        let key = photon_setup(bounds, &keyed, None, [0.0; 3], 2048, 16).expect("a key setup");
         assert_eq!(key.weights[2], 1.0, "a key-only scene draws only from the key");
         assert!(key.weights[3] > 0.0, "and its plane has an area");
         assert!((key.weights[0] + key.weights[1]).abs() < 1.0e-7);
@@ -2060,12 +2186,49 @@ mod tests {
         let mut dark = scene::Lighting { key_color: [0.0; 3], ..scene::Lighting::default() };
         dark.points.clear();
         dark.areas.clear();
-        assert_eq!(photon_setup(bounds, &dark, 1024, 16).expect("dark setup").cells[3], 0);
-        assert_eq!(photon_setup(None, &scene::Lighting::default(), 1024, 16).expect("no bounds").cells[3], 0);
+        assert_eq!(photon_setup(bounds, &dark, None, [0.0; 3], 1024, 16).expect("dark setup").cells[3], 0);
+        assert_eq!(
+            photon_setup(None, &scene::Lighting::default(), None, [0.0; 3], 1024, 16).expect("no bounds").cells[3],
+            0
+        );
         let hostile = Some((DVec3::new(f64::NAN, 0.0, 0.0), DVec3::new(1.0, 1.0, 1.0)));
-        assert!(photon_setup(hostile, &scene::Lighting::default(), 1024, 16).is_err());
+        assert!(photon_setup(hostile, &scene::Lighting::default(), None, [0.0; 3], 1024, 16).is_err());
         dark.points.push(PointLight { position: DVec3::NAN, color: [1.0; 3], power: 10.0, proxy: false });
-        assert!(photon_setup(bounds, &dark, 1024, 16).is_err(), "a NaN light is refused");
+        assert!(photon_setup(bounds, &dark, None, [0.0; 3], 1024, 16).is_err(), "a NaN light is refused");
+    }
+
+    #[test]
+    fn the_photon_map_refuses_hostile_counts_resolutions_and_memory_by_name() {
+        let bounds = Some((DVec3::ZERO, DVec3::new(100.0, 100.0, 100.0)));
+        let lighting = scene::Lighting::default();
+        for count in [0, crate::MIN_PHOTON_COUNT - 1, crate::MAX_PHOTON_COUNT + 1, u32::MAX] {
+            let error = photon_setup(bounds, &lighting, None, [0.0; 3], count, 16)
+                .expect_err("a hostile photon count is refused");
+            assert!(matches!(error, FinalError::PhotonCount { .. }), "{count}: {error}");
+            assert!(error.to_string().contains("photon"), "the sentence names the photon count: {error}");
+        }
+        for resolution in [0, crate::MIN_PHOTON_RESOLUTION - 1, crate::MAX_PHOTON_RESOLUTION + 1] {
+            let error = photon_setup(bounds, &lighting, None, [0.0; 3], 4096, resolution)
+                .expect_err("a hostile resolution is refused");
+            assert!(matches!(error, FinalError::PhotonResolution { .. }), "{resolution}: {error}");
+            assert!(error.to_string().contains("grid"), "the sentence names the grid: {error}");
+        }
+        let error = photon_buckets(u32::MAX).expect_err("a table past the memory cap is refused");
+        assert!(matches!(error, FinalError::PhotonMemory { .. }), "{error}");
+        assert!(error.to_string().contains("photon map hash grid"), "the memory refusal names the grid: {error}");
+        // Emitting faces and an HDR environment are photon sources of their own (Y33).
+        let mut dark = scene::Lighting { key_color: [0.0; 3], ..scene::Lighting::default() };
+        dark.points.clear();
+        dark.areas.clear();
+        let emissive = photon_setup(bounds, &dark, None, [10.0, 10.0, 10.0], 4096, 16).expect("an emitter setup");
+        assert_eq!(emissive.cells[3], 1, "a frame lit only by emitting faces has an active map");
+        assert!((emissive.classes[0] - 1.0).abs() < 1.0e-6, "and draws every photon from them");
+        let image = scene::HdriImage::new(2, 1, vec![[1.0, 1.0, 1.0], [1.0, 1.0, 1.0]]).expect("a white map");
+        let map = scene::EnvironmentMap::new(image, 0.0, 1.0).expect("a map");
+        let env = photon_setup(bounds, &dark, Some(&map), [0.0; 3], 4096, 16).expect("an environment setup");
+        assert_eq!(env.cells[3], 1, "a frame lit only by the HDR map has an active map");
+        assert!((env.classes[1] - 1.0).abs() < 1.0e-6, "and draws every photon from the environment");
+        assert!(env.bounds[3] > 0.0, "the emission sphere encloses the bounds");
     }
 
     #[test]
@@ -2073,7 +2236,7 @@ mod tests {
         let camera = Camera::new(DVec3::ZERO, 1000.0).expect("a camera");
         let lighting = scene::Lighting::default();
         let bounds = Some((DVec3::ZERO, DVec3::new(500.0, 500.0, 500.0)));
-        let photons = photon_setup(bounds, &lighting, 4096, 8).expect("a setup");
+        let photons = photon_setup(bounds, &lighting, None, [0.0; 3], 4096, 8).expect("a setup");
         let quality = Quality { photons, decor_base: [12, 3, 0, 0], ..Quality::default() };
         let packed = uniform_quality(camera, &lighting, request(), (0, 0), (0, 100), 0, quality).expect("a uniform");
         assert_eq!(packed.photon_cells, photons.cells);

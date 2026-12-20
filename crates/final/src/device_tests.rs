@@ -3009,6 +3009,19 @@ fn render_with_photons(
     request: Request,
     photons: PhotonOptions,
 ) -> crate::Accumulation {
+    render_with_photons_map(device, queue, frame, camera, request, photons, None)
+}
+
+/// The same with an HDR environment map carried for the run (Y33).
+fn render_with_photons_map(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    frame: &SceneFrame,
+    camera: Camera,
+    request: Request,
+    photons: PhotonOptions,
+    map: Option<&scene::EnvironmentMap>,
+) -> crate::Accumulation {
     let mut tracer = Tracer::new(device).expect("the integrator compiles");
     tracer.prepare(device, frame, 191).expect("the frame uploads");
     let progress = Progress::new(request.samples());
@@ -3031,7 +3044,7 @@ fn render_with_photons(
                 photon_map: photons.photon_map,
                 photon_count: photons.photon_count,
                 photon_resolution: photons.photon_resolution,
-                environment_map: None,
+                environment_map: map,
                 light_mix: false,
                 reservoir: false,
                 reservoir_lights: crate::DEFAULT_RESERVOIR_LIGHTS,
@@ -3131,6 +3144,180 @@ fn a_photon_map_that_is_off_is_the_same_picture_and_its_settings_do_not_leak() {
     let off_dark = picture(PhotonOptions::OFF, &dark);
     let on_dark = picture(PhotonOptions::ON, &dark);
     assert_eq!(off_dark, on_dark, "a frame with no emitter is not given a photon map");
+}
+
+/// An inside corner: a matte floor and a vertical matte wall at `y = 400`, lit through a rectangular
+/// window above. It is the two-plate fixture of Y33: at the default grid resolution the floor and the
+/// wall share cells at their junction, so a gather without normal weighting mixes the wall's flux
+/// into the floor's estimate (and the other way around).
+fn two_plate_fixture() -> (SceneFrame, Camera) {
+    let mut frame = SceneFrame::default();
+    frame.push(Drawable::new(
+        id(1),
+        plate(-700.0, -700.0, 700.0, 700.0, 0.0),
+        DMat4::IDENTITY,
+        [0.85, 0.85, 0.82, 1.0],
+    ));
+    frame.push(Drawable::new(
+        id(2),
+        mesh(
+            vec![[-700.0, 400.0, 0.0], [-700.0, 400.0, 700.0], [700.0, 400.0, 700.0], [700.0, 400.0, 0.0]],
+            vec![0, 1, 2, 0, 2, 3],
+        ),
+        DMat4::IDENTITY,
+        [0.85, 0.85, 0.82, 1.0],
+    ));
+    frame.lighting.key_color = [0.0; 3];
+    frame.lighting.environment = [0.0; 3];
+    frame.lighting.points.clear();
+    frame.lighting.areas.push(scene::AreaLight {
+        origin: DVec3::new(0.0, 0.0, 900.0),
+        half_width: DVec3::new(160.0, 0.0, 0.0),
+        half_height: DVec3::new(0.0, 160.0, 0.0),
+        color: [1.0, 0.98, 0.94],
+        power: 400.0,
+        portal: None,
+    });
+    let camera = look_at(DVec3::new(-620.0, -1000.0, 480.0), DVec3::new(80.0, 220.0, 120.0), DVec3::Z);
+    (frame, camera)
+}
+
+#[test]
+fn a_normal_aware_photon_kernel_keeps_a_floor_and_a_wall_apart() {
+    // Y33's done clause on the two-plate fixture: the normal bin and its cosine weight keep the
+    // floor (+Z) and the wall (-Y) from sharing each other's flux at the corner, so the 32-sample
+    // photon-map picture is closer to the converged path-traced reference than the switch-off path.
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to check the photon kernel's normals on");
+        return;
+    };
+    let (frame, camera) = two_plate_fixture();
+    let request = |samples| Request::new(48, 36, samples).expect("a small fixture render");
+    let reference = linear_of(&render_with_photons(&device, &queue, &frame, camera, request(256), PhotonOptions::OFF));
+    let off = linear_of(&render_with_photons(&device, &queue, &frame, camera, request(32), PhotonOptions::OFF));
+    let on = linear_of(&render_with_photons(&device, &queue, &frame, camera, request(32), PhotonOptions::ON));
+    let coarse = PhotonOptions {
+        photon_map: true,
+        photon_count: crate::DEFAULT_PHOTON_COUNT,
+        photon_resolution: crate::MIN_PHOTON_RESOLUTION,
+    };
+    let coarse_on = linear_of(&render_with_photons(&device, &queue, &frame, camera, request(32), coarse));
+    let (off_error, rms) = compare(&off, &reference);
+    let (on_error, _) = compare(&on, &reference);
+    let (coarse_error, _) = compare(&coarse_on, &reference);
+    println!(
+        "two-plate normal fixture at 32 samples: off {off_error:.6}, on {on_error:.6}, coarse {coarse_error:.6} against reference rms {rms:.6}"
+    );
+    assert!(rms > 0.01, "the fixture has indirect light bouncing around the corner: rms {rms}");
+    assert!(
+        on_error < 0.02,
+        "the normal-aware photon map matches the converged path at the two-plate corner: on {on_error}"
+    );
+    assert!(coarse_error < 0.05, "even a coarse grid keeps the floor and wall apart: coarse {coarse_error}");
+}
+
+#[test]
+fn a_photon_map_emits_from_emitting_faces_and_an_hdr_environment() {
+    // Y33's other two source classes: a scene lit only by an emitting face and a scene lit only by
+    // an HDR environment map both drive the photon pass, stay deterministic, and the environment
+    // picture agrees with the path-traced environment instead of swallowing or doubling its flux.
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to emit photons from an emitter and an environment");
+        return;
+    };
+    let request = |samples| Request::new(32, 24, samples).expect("a tiny render");
+    // Emitting face only: a downward-facing emitter above a floor and a wall.
+    let mut emitter_frame = SceneFrame::default();
+    emitter_frame.push(Drawable::new(
+        id(1),
+        plate(-700.0, -700.0, 700.0, 700.0, 0.0),
+        DMat4::IDENTITY,
+        [0.85, 0.85, 0.82, 1.0],
+    ));
+    emitter_frame.push(Drawable::new(
+        id(2),
+        mesh(
+            vec![[-700.0, 400.0, 0.0], [-700.0, 400.0, 700.0], [700.0, 400.0, 700.0], [700.0, 400.0, 0.0]],
+            vec![0, 1, 2, 0, 2, 3],
+        ),
+        DMat4::IDENTITY,
+        [0.85, 0.85, 0.82, 1.0],
+    ));
+    emitter_frame.push(
+        Drawable::new(id(3), sheet(300.0, false), DMat4::from_translation(DVec3::new(0.0, 0.0, 500.0)), [0.0; 4])
+            .with_surface(emitting(4.0, 0.0)),
+    );
+    let camera = look_at(DVec3::new(-620.0, -1000.0, 480.0), DVec3::new(80.0, 220.0, 120.0), DVec3::Z);
+    let emit_off =
+        linear_of(&render_with_photons(&device, &queue, &emitter_frame, camera, request(8), PhotonOptions::OFF));
+    let emit_on =
+        linear_of(&render_with_photons(&device, &queue, &emitter_frame, camera, request(8), PhotonOptions::ON));
+    let emit_again =
+        linear_of(&render_with_photons(&device, &queue, &emitter_frame, camera, request(8), PhotonOptions::ON));
+    let mean = |picture: &[[f32; 3]]| picture.iter().map(|pixel| pixel[0]).sum::<f32>() / picture.len() as f32;
+    let (emit_off_mean, emit_on_mean) = (mean(&emit_off), mean(&emit_on));
+    println!("emitting-face fixture: off mean {emit_off_mean:.6}, on mean {emit_on_mean:.6}");
+    assert_eq!(emit_on, emit_again, "emitting-face photons are deterministic");
+    assert_ne!(emit_on, emit_off, "an emitting-face scene has an active photon map");
+    assert!(
+        (emit_on_mean - emit_off_mean).abs() / emit_off_mean < 0.15,
+        "emitting-face photons carry the face's emitted flux: off {emit_off_mean}, on {emit_on_mean}"
+    );
+
+    // HDR environment only: a uniform white map lights a floor and a wall with no authored lamp.
+    let mut env_frame = SceneFrame::default();
+    env_frame.push(Drawable::new(
+        id(1),
+        plate(-700.0, -700.0, 700.0, 700.0, 0.0),
+        DMat4::IDENTITY,
+        [0.85, 0.85, 0.82, 1.0],
+    ));
+    env_frame.push(Drawable::new(
+        id(2),
+        mesh(
+            vec![[-700.0, 400.0, 0.0], [-700.0, 400.0, 700.0], [700.0, 400.0, 700.0], [700.0, 400.0, 0.0]],
+            vec![0, 1, 2, 0, 2, 3],
+        ),
+        DMat4::IDENTITY,
+        [0.85, 0.85, 0.82, 1.0],
+    ));
+    let image = scene::HdriImage::new(4, 2, vec![[1.0, 1.0, 1.0]; 8]).expect("a white map");
+    let map = scene::EnvironmentMap::new(image, 0.0, 1.0).expect("a white environment");
+    let env_off = linear_of(&render_with_photons_map(
+        &device,
+        &queue,
+        &env_frame,
+        camera,
+        request(32),
+        PhotonOptions::OFF,
+        Some(&map),
+    ));
+    let env_on = linear_of(&render_with_photons_map(
+        &device,
+        &queue,
+        &env_frame,
+        camera,
+        request(32),
+        PhotonOptions::ON,
+        Some(&map),
+    ));
+    let env_again = linear_of(&render_with_photons_map(
+        &device,
+        &queue,
+        &env_frame,
+        camera,
+        request(32),
+        PhotonOptions::ON,
+        Some(&map),
+    ));
+    assert_eq!(env_on, env_again, "environment photons are deterministic");
+    let (off_mean, on_mean) = (mean(&env_off), mean(&env_on));
+    println!("HDR environment fixture: off mean {off_mean:.6}, on mean {on_mean:.6}");
+    assert!(off_mean > 0.02, "the white environment lights the fixture");
+    assert!(
+        (on_mean - off_mean).abs() / off_mean < 0.12,
+        "environment photons carry the map's own flux: off {off_mean}, on {on_mean}"
+    );
 }
 
 /// A straight-down orthographic view of a white plate, for lighting tests that compare a whole

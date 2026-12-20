@@ -228,6 +228,12 @@ struct Uniform {
     photon_key_v: vec4<f32>,
     // x: how many photons the pass emits, the rest unused.
     photon_control: vec4<u32>,
+    // x: the emitting faces' class share of a photon draw, y: the HDR environment's (Y33).
+    photon_classes: vec4<f32>,
+    // xyz: the centre of the emission sphere around the bounds, w: its radius (Y33).
+    photon_bounds: vec4<f32>,
+    // x: the compact hash table's bucket count (a power of two), y, z, w unused (Y33).
+    photon_hash: vec4<u32>,
     // The HDRI environment map (Y32): x rotation radians, y intensity, z one when active.
     environment_map: vec4<f32>,
     // x first texel word in decor_data, y width, z height, w alias table's first word.
@@ -2708,47 +2714,162 @@ fn diffuse_radiance_factor(material: Material, cos_o: f32) -> vec3<f32> {
     return material.albedo * (nonmetal * (1.0 - spec_share) * (1.0 - sheen) / PI);
 }
 
-// One cell's index in the grid, or NO_LIGHT when the map is inactive. A position on the frame's
-// boundary is clamped to the edge cell: a hit has a few ULPs of float error around a plane, and a
-// surface sitting on the grid's minimum corner must not lose the half of its photons that fell a
-// hair below the corner.
-fn photon_cell_of(position: vec3<f32>) -> u32 {
+// The compact hash grid (Y33): every entry is a cell and one of six normal bins, keyed by an
+// open-addressing hash of the cell and bin. The table is sized by the grid resolution, not by the
+// photon count, and holds fixed-point flux sums so integer additions stay exact and independent of
+// thread order. Photon records carry the surface normal binned to one of six axis-and-sign bins:
+// a receiver weights each bin by the cosine between its normal and the bin's axis (normalised on
+// the dominant axis), so two parallel plates facing opposite ways no longer share each other's flux.
+
+const PHOTON_ENTRY_WORDS: u32 = 5u;
+const PHOTON_BINS: u32 = 6u;
+const PHOTON_BIN_MASK: u32 = 5u;
+
+// The cell coordinates of a world position, clamped to the grid's edge cells. A hit has a few ULPs
+// of float error around a plane, and a surface sitting on the grid's minimum corner must not lose
+// the half of its photons that fell a hair below the corner.
+fn photon_cell_coords(position: vec3<f32>) -> vec3<i32> {
+    let h = camera.photon_grid.w;
+    let coord = (position - camera.photon_grid.xyz) / h;
+    let dims = vec3<i32>(camera.photon_cells.xyz);
+    return vec3<i32>(clamp(floor(coord), vec3<f32>(0.0), vec3<f32>(dims - vec3<i32>(1))));
+}
+
+// A cell's 24-bit code: eight bits per axis, enough for every grid the resolution cap allows.
+fn photon_cell_code(cell: vec3<i32>) -> u32 {
+    return (u32(cell.x) & 255u) | ((u32(cell.y) & 255u) << 8u) | ((u32(cell.z) & 255u) << 16u);
+}
+
+// The key of one cell and normal bin; the shader adds one so zero means an empty bucket.
+fn photon_key(cell_code: u32, bin: u32) -> u32 {
+    return cell_code | ((bin & PHOTON_BIN_MASK) << 24u);
+}
+
+// The normal bin of a shading normal: the axis with the largest absolute component and its sign.
+fn photon_normal_bin(normal: vec3<f32>) -> u32 {
+    let n = safe_normalize(normal);
+    let a = abs(n);
+    if (a.x >= a.y && a.x >= a.z) {
+        return select(1u, 0u, n.x >= 0.0);
+    }
+    if (a.y >= a.z) {
+        return select(3u, 2u, n.y >= 0.0);
+    }
+    return select(5u, 4u, n.z >= 0.0);
+}
+
+// The representative axis of one normal bin: +X, -X, +Y, -Y, +Z, -Z.
+fn photon_bin_axis(bin: u32) -> vec3<f32> {
+    if (bin == 0u) {
+        return vec3<f32>(1.0, 0.0, 0.0);
+    }
+    if (bin == 1u) {
+        return vec3<f32>(-1.0, 0.0, 0.0);
+    }
+    if (bin == 2u) {
+        return vec3<f32>(0.0, 1.0, 0.0);
+    }
+    if (bin == 3u) {
+        return vec3<f32>(0.0, -1.0, 0.0);
+    }
+    if (bin == 4u) {
+        return vec3<f32>(0.0, 0.0, 1.0);
+    }
+    return vec3<f32>(0.0, 0.0, -1.0);
+}
+
+// The normal-aware weight of one bin at a receiver with `normal`: cosine between the bin's axis
+// and the receiver normal when they face the same way, normalised on the dominant component so a
+// flat surface whose normal falls inside a bin keeps weight one.
+fn photon_bin_weight(bin: u32, normal: vec3<f32>, max_component: f32) -> f32 {
+    let cosine = dot(photon_bin_axis(bin), normal);
+    if (cosine <= 0.0 || !(max_component > 0.0)) {
+        return 0.0;
+    }
+    return min(cosine / max_component, 1.0);
+}
+
+// Where the key hashes in the table: Wang's hash over the key, masked to the power-of-two size.
+fn photon_bucket(key: u32, mask: u32) -> u32 {
+    return hash(key * 0x9e3779b9u) & mask;
+}
+
+// Quantises `flux` into the grid's fixed-point channel units and adds it to the photon's cell and
+// normal bin, claiming an empty bucket by compare-exchange when the key is new.
+fn store_photon(position: vec3<f32>, normal: vec3<f32>, flux: vec3<f32>) {
     if (camera.photon_cells.w == 0u) {
-        return NO_LIGHT;
+        return;
     }
     let h = camera.photon_grid.w;
     if (!(h > 0.0)) {
-        return NO_LIGHT;
+        return;
     }
     let coord = (position - camera.photon_grid.xyz) / h;
     if (coord.x != coord.x || coord.y != coord.y || coord.z != coord.z) {
-        return NO_LIGHT;
-    }
-    let dims = vec3<i32>(camera.photon_cells.xyz);
-    let c = vec3<i32>(clamp(floor(coord), vec3<f32>(0.0), vec3<f32>(dims - vec3<i32>(1))));
-    return u32((c.z * dims.y + c.y) * dims.x + c.x);
-}
-
-// Quantises `flux` into the grid's fixed-point channel units and adds it to the photon's cell.
-fn store_photon(position: vec3<f32>, flux: vec3<f32>) {
-    let cell = photon_cell_of(position);
-    if (cell == NO_LIGHT) {
         return;
     }
+    let cell = photon_cell_coords(position);
+    let key = photon_key(photon_cell_code(cell), photon_normal_bin(normal)) + 1u;
+    let mask = camera.photon_hash.x - 1u;
+    var slot = photon_bucket(key, mask);
+    var attempts = 0u;
+    loop {
+        attempts = attempts + 1u;
+        if (attempts > 4096u) {
+            return;
+        }
+        let base = slot * PHOTON_ENTRY_WORDS;
+        let existing = atomicLoad(&photon_grid[base]);
+        if (existing == key) {
+            break;
+        }
+        if (existing == 0u) {
+            let result = atomicCompareExchangeWeak(&photon_grid[base], 0u, key);
+            if (result.exchanged || result.old_value == key) {
+                break;
+            }
+            if (result.old_value == 0u) {
+                continue;
+            }
+        }
+        slot = (slot + 1u) & mask;
+    }
+    let base = slot * PHOTON_ENTRY_WORDS;
     let safe = select(vec3<f32>(0.0), flux, flux >= vec3<f32>(0.0));
     let scaled = min(safe * camera.photon_scale.xyz, vec3<f32>(1073741824.0));
     let q = vec3<u32>(floor(scaled + vec3<f32>(0.5)));
-    let base = cell * 4u;
     if (q.x > 0u) {
-        atomicAdd(&photon_grid[base], q.x);
+        atomicAdd(&photon_grid[base + 1u], q.x);
     }
     if (q.y > 0u) {
-        atomicAdd(&photon_grid[base + 1u], q.y);
+        atomicAdd(&photon_grid[base + 2u], q.y);
     }
     if (q.z > 0u) {
-        atomicAdd(&photon_grid[base + 2u], q.z);
+        atomicAdd(&photon_grid[base + 3u], q.z);
     }
-    atomicAdd(&photon_grid[base + 3u], 1u);
+    atomicAdd(&photon_grid[base + 4u], 1u);
+}
+
+// Finds the base word of `key` in the open-addressing table, or NO_LIGHT when it is absent.
+fn lookup_photon(key: u32, mask: u32) -> u32 {
+    var slot = photon_bucket(key, mask);
+    var attempts = 0u;
+    loop {
+        attempts = attempts + 1u;
+        if (attempts > 4096u) {
+            return NO_LIGHT;
+        }
+        let base = slot * PHOTON_ENTRY_WORDS;
+        let existing = atomicLoad(&photon_grid[base]);
+        if (existing == key) {
+            return base;
+        }
+        if (existing == 0u) {
+            return NO_LIGHT;
+        }
+        slot = (slot + 1u) & mask;
+    }
+    return NO_LIGHT;
 }
 
 // The quadratic B-spline weight of one of the three cells around the sample on one axis.
@@ -2762,10 +2883,36 @@ fn photon_weight(offset: i32, fraction: f32) -> f32 {
     return 0.5 * fraction * fraction;
 }
 
+// The sum of fixed-point flux over the normal bins compatible with `normal` in one cell, weighted
+// by the normal-aware kernel. Bins are visited in ascending order and each reads one entry, so the
+// floating-point sum is independent of thread order.
+fn photon_cell_flux(cell: vec3<i32>, normal: vec3<f32>, max_component: f32, mask: u32) -> vec3<f32> {
+    let code = photon_cell_code(cell);
+    var value = vec3<f32>(0.0);
+    for (var bin = 0u; bin < PHOTON_BINS; bin = bin + 1u) {
+        let normal_weight = photon_bin_weight(bin, normal, max_component);
+        if (!(normal_weight > 0.0)) {
+            continue;
+        }
+        let base = lookup_photon(photon_key(code, bin) + 1u, mask);
+        if (base == NO_LIGHT) {
+            continue;
+        }
+        let flux = vec3<f32>(
+            f32(atomicLoad(&photon_grid[base + 1u])),
+            f32(atomicLoad(&photon_grid[base + 2u])),
+            f32(atomicLoad(&photon_grid[base + 3u])),
+        );
+        value = value + flux * normal_weight;
+    }
+    return value;
+}
+
 // The irradiance at `position` estimated from the cells around it on the surface's tangent plane,
 // in the tracer's own units: a 3x3 B-spline kernel over the two tangent axes of the dominant face
-// axis, on the one cell layer that holds the surface. The tangent weights sum to one, so the flux
-// sum divided by the cell's area `h²` is irradiance without a factor lost along the normal.
+// axis on the one cell layer that holds the surface, summed over the normal-aware bins. The
+// tangent weights sum to one, so the flux sum divided by the cell's area `h²` is irradiance without
+// a factor lost along the normal.
 fn gather_photons(position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     if (camera.photon_cells.w == 0u) {
         return vec3<f32>(0.0);
@@ -2779,7 +2926,13 @@ fn gather_photons(position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     let floor_coord = floor(coord);
     let frac = coord - floor_coord;
     let base = vec3<i32>(floor_coord);
-    let absn = abs(normal);
+    let unit = safe_normalize(normal);
+    let absn = abs(unit);
+    let max_component = max(absn.x, max(absn.y, absn.z));
+    if (!(max_component > 0.0)) {
+        return vec3<f32>(0.0);
+    }
+    let mask = camera.photon_hash.x - 1u;
     var sum = vec3<f32>(0.0);
     var weight_sum = 0.0;
     // The kernel is normalised over the cells inside the grid: a truncated B-spline near the frame's
@@ -2796,7 +2949,7 @@ fn gather_photons(position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
                     if (cy >= 0 && cy < dims.y) {
                         let w = wi * photon_weight(j, frac.y);
                         weight_sum = weight_sum + w;
-                        sum = sum + w * photon_flux(u32((cz * dims.y + cy) * dims.x + cx) * 4u);
+                        sum = sum + w * photon_cell_flux(vec3<i32>(cx, cy, cz), unit, max_component, mask);
                     }
                 }
             }
@@ -2812,7 +2965,7 @@ fn gather_photons(position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
                     if (cz >= 0 && cz < dims.z) {
                         let w = wi * photon_weight(j, frac.z);
                         weight_sum = weight_sum + w;
-                        sum = sum + w * photon_flux(u32((cz * dims.y + cy) * dims.x + cx) * 4u);
+                        sum = sum + w * photon_cell_flux(vec3<i32>(cx, cy, cz), unit, max_component, mask);
                     }
                 }
             }
@@ -2828,7 +2981,7 @@ fn gather_photons(position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
                     if (cz >= 0 && cz < dims.z) {
                         let w = wi * photon_weight(j, frac.z);
                         weight_sum = weight_sum + w;
-                        sum = sum + w * photon_flux(u32((cz * dims.y + cy) * dims.x + cx) * 4u);
+                        sum = sum + w * photon_cell_flux(vec3<i32>(cx, cy, cz), unit, max_component, mask);
                     }
                 }
             }
@@ -2845,15 +2998,6 @@ fn gather_photons(position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     );
     // Fixed-point flux is per cell; dividing by the cell's cross-section `h²` is irradiance.
     return density * camera.photon_scale.w;
-}
-
-// The fixed-point flux of one cell, as decoded fixed-point counts.
-fn photon_flux(cell: u32) -> vec3<f32> {
-    return vec3<f32>(
-        f32(atomicLoad(&photon_grid[cell])),
-        f32(atomicLoad(&photon_grid[cell + 1u])),
-        f32(atomicLoad(&photon_grid[cell + 2u])),
-    );
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -3167,17 +3311,23 @@ fn photons(@builtin(global_invocation_id) id: vec3<u32>) {
     let p_point = camera.photon_weights.x;
     let p_area = camera.photon_weights.y;
     let p_key = camera.photon_weights.z;
+    let p_emitter = camera.photon_classes.x;
+    let p_env = camera.photon_classes.y;
+    let c_key = p_key;
+    let c_area = c_key + p_area;
+    let c_point = c_area + p_point;
+    let c_emitter = c_point + p_emitter;
     var origin = vec3<f32>(0.0);
     var direction = vec3<f32>(0.0);
     var flux = vec3<f32>(0.0);
     var valid = false;
-    if (class_u < p_key && p_key > 0.0) {
+    if (class_u < c_key && p_key > 0.0) {
         let u = sample_pair(1u, index, seed) * 2.0 - vec2<f32>(1.0);
         origin = camera.photon_key_origin.xyz + camera.photon_key_u.xyz * u.x + camera.photon_key_v.xyz * u.y;
         direction = -camera.key_direction.xyz;
         flux = camera.key.xyz * (camera.photon_weights.w / (total * p_key));
         valid = true;
-    } else if (class_u < p_key + p_area && p_area > 0.0) {
+    } else if (class_u < c_area && p_area > 0.0) {
         let on = sample_pair(1u, index, seed);
         let picked = pick_area_light(sample_pair(3u, index, seed));
         if (picked != NO_LIGHT && picked < min(camera.area_count.x, MAX_AREA_LIGHTS)) {
@@ -3194,7 +3344,7 @@ fn photons(@builtin(global_invocation_id) id: vec3<u32>) {
                 valid = true;
             }
         }
-    } else if (p_point > 0.0) {
+    } else if (class_u < c_point && p_point > 0.0) {
         let picked = pick_point_light(sample_pair(3u, index, seed));
         if (picked != NO_LIGHT && picked < camera.counts.w) {
             let share = point_share(picked);
@@ -3210,6 +3360,54 @@ fn photons(@builtin(global_invocation_id) id: vec3<u32>) {
                 flux = power * point_ies_weight(picked, direction) / (total * p_point * share);
                 valid = true;
             }
+        }
+    } else if (class_u < c_emitter && p_emitter > 0.0) {
+        let corners = sample_pair(1u, index, seed);
+        let hemi = sample_pair(2u, index, seed);
+        let pick = sample_pair(3u, index, seed);
+        let slot = pick_emitter(pick);
+        if (slot != NO_LIGHT && slot <= emitter_count()) {
+            let share = emitter_share(slot);
+            let face = faces[emitter_face(slot)];
+            let area = face_area(face);
+            if (share > 0.0 && area > 0.0) {
+                let root = sqrt(clamp(corners.x, 0.0, 1.0));
+                let second = clamp(corners.y, 0.0, 1.0);
+                let first = 1.0 - root;
+                let point =
+                    face.a.xyz * first + face.b.xyz * (root * (1.0 - second)) + face.c.xyz * (root * second);
+                var side_normal = face_normal(face);
+                let two_sided = face.light.w > 0.5;
+                if (two_sided && pick.y >= 0.5) {
+                    side_normal = -side_normal;
+                }
+                let frame = frame_of(side_normal);
+                let out = to_world(frame, sample_cosine(hemi));
+                let emitted = emitted_radiance(face, point, out, FAR_AWAY);
+                if (emitted.r > 0.0 || emitted.g > 0.0 || emitted.b > 0.0) {
+                    let sides = select(1.0, 2.0, two_sided);
+                    flux = emitted * (area * PI * sides / (total * p_emitter * share));
+                    origin = point + side_normal * SURFACE_BIAS;
+                    direction = out;
+                    valid = true;
+                }
+            }
+        }
+    } else if (p_env > 0.0) {
+        let env_pick = sample_pair(1u, index, seed);
+        let env_jitter = sample_pair(2u, index, seed);
+        let offset = sample_pair(3u, index, seed) * 2.0 - vec2<f32>(1.0);
+        let sampled = sample_environment_map(env_pick, env_jitter);
+        if (sampled.valid && sampled.pdf > 0.0) {
+            let radius = camera.photon_bounds.w;
+            let across = frame_of(sampled.direction);
+            origin = camera.photon_bounds.xyz
+                + across.tangent * (offset.x * radius)
+                + across.bitangent * (offset.y * radius)
+                + sampled.direction * (2.0 * radius + SURFACE_BIAS);
+            direction = -sampled.direction;
+            flux = sampled.radiance * (4.0 * radius * radius / (total * p_env * sampled.pdf));
+            valid = true;
         }
     }
     if (!valid) {
@@ -3237,7 +3435,7 @@ fn photons(@builtin(global_invocation_id) id: vec3<u32>) {
             break;
         }
         if (bounce > 0u && is_diffuse_surface(material)) {
-            store_photon(position, flux * weight);
+            store_photon(position, shading, flux * weight);
         }
         let bounce_seed = hash(seed ^ hash(bounce * 2u + 13u));
         let u = sample_pair(0u, index, bounce_seed);

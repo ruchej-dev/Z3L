@@ -528,6 +528,9 @@ line in the commit that closes the task after the merge.
 - Inventing document fields, file formats or CNC code "for later".
 - Copying code, shaders or assets from proprietary CAD or from unrelated projects.
 - Silent data loss on load/save (dropping unknown fields, ignoring malformed values).
+- Prefixing shell commands with a `cd` to an absolute home path: the bash tool already starts in
+  the checkout's working directory, and a guessed or remembered home path is an external-directory
+  read the permission gate refuses.
 - Adding a dependency to save ten lines of safe code.
 
 ## 8. Working with the owner

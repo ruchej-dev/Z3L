@@ -147,22 +147,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    conventions, file anchors and diagnosis steps it teaches; no skill depends on a disabled pi
    MCP configuration; a new interface skill is listed in `AGENTS.md` §1.3 as the gate requires.
   `files: .pi/skills,crates/mcp/src/skills.rs,AGENTS.md`
-- `[ ]` **Y33** The photon map becomes production quality and path guiding cleans hard indirect light
-  Why: Y26 proved a photon map prototype for diffuse indirect light and glass caustics behind a
-   switch, and the owner wants Maxwell-quality convergence without hiding noise behind the
-   denoiser. The prototype emits only from lights (not from emissive faces or the environment),
-   gathers with no normal restriction in a dense grid over the frame bounds, and path guiding
-   or adaptive sampling is absent.
-  Shape: Take the photon map out of prototype: a normal-aware kernel on a compact hash grid
-   over the scene bounds, photon emission from emissive faces and an HDR environment, a
-   deterministic photon count budget, and combined with path guiding or adaptive sampling (the
-   ADR names which, with measured variance); keep the switch-off path byte-identical and the
-   memory refusals named.
-  Done: On the reference bench a fixture with a glass ball and a window lowers raw RMSE at 32
-   samples against the converged reference; repeated renders are bit-identical; the switch off
-   stays byte-identical; normal weighting is fixed on the two-plate fixture; hostile counts and
-   resolutions are named refusals; cargo xtask ci is green.
-  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/light.rs`
 - `[ ]` **Y34** Furniture finishes gain subsurface scattering, anisotropic metal and glass dispersion
   Why: Maxwell material realism comes from more than Lambert, GGX metal, glass and coat.
    Upholstery, plastics and organic skins need subsurface scattering, brushed and turned metal
@@ -321,6 +305,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: xtask/src/main.rs,plan/map.md,AGENTS.md,.pi/skills,docs/domain,plan/STATUS.md`
 
 ## Done
+
+- `[x]` **Y33** The photon map becomes production quality and path guiding cleans hard indirect light
+  Why: Y26 proved a photon map prototype for diffuse indirect light and glass caustics behind a
+   switch, and the owner wants Maxwell-quality convergence without hiding noise behind the
+   denoiser. The prototype emits only from lights (not from emissive faces or the environment),
+   gathers with no normal restriction in a dense grid over the frame bounds, and path guiding
+   or adaptive sampling is absent.
+  Shape: Take the photon map out of prototype: a normal-aware kernel on a compact hash grid
+   over the scene bounds, photon emission from emissive faces and an HDR environment, a
+   deterministic photon count budget, and combined with path guiding or adaptive sampling (the
+   ADR names which, with measured variance); keep the switch-off path byte-identical and the
+   memory refusals named.
+  Done: On the reference bench a fixture with a glass ball and a window lowers raw RMSE at 32
+   samples against the converged reference; repeated renders are bit-identical; the switch off
+   stays byte-identical; normal weighting is fixed on the two-plate fixture; hostile counts and
+   resolutions are named refusals; cargo xtask ci is green.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/light.rs` — `5e6bd65`
 
 - `[x]` **H4** A panel or constructive body blocks by its real cutouts, and an item's cutline contour derives a cutout on its host panel
   Why: Exact contact shapes exist only for Mesh and Primitive; Panel falls back to its box and

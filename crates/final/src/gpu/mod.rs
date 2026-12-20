@@ -180,6 +180,9 @@ struct Uploaded {
     decor_base: [u32; 4],
     /// The frame's world bounds, which the photon grid spans when the map is on.
     bounds: Option<(DVec3, DVec3)>,
+    /// The emitting faces' total emitted flux per linear channel, for the photon map's class
+    /// shares (Y33).
+    emissive_flux: [f64; 3],
 }
 
 impl Tracer {
@@ -430,6 +433,7 @@ impl Tracer {
             _emitters: emitter_buffer,
             decor_base,
             bounds,
+            emissive_flux: emitters.flux,
         });
         self.builds = self.builds.saturating_add(1);
         Ok(true)
@@ -470,13 +474,21 @@ impl Tracer {
             layout::reservoir_memory(request.pixels())?;
         }
         let photons = if watch.photon_map {
-            layout::photon_setup(uploaded.bounds, lighting, watch.photon_count, watch.photon_resolution)?
+            layout::photon_setup(
+                uploaded.bounds,
+                lighting,
+                watch.environment_map,
+                uploaded.emissive_flux,
+                watch.photon_count,
+                watch.photon_resolution,
+            )?
         } else {
             layout::PhotonSetup::default()
         };
-        // The grid is created per run, so the device's zeroed contents make every cell start empty
-        // without a clear pass. An inactive map still binds a small buffer the shader never reads.
-        let photon_bytes = if photons.cells[3] == 1 { u64::from(photons.total_cells.max(1)) * 16 } else { 16 };
+        // The compact hash table is created per run, so the device's zeroed contents make every
+        // bucket empty without a clear pass. An inactive map still binds a small buffer the shader
+        // never reads.
+        let photon_bytes = if photons.cells[3] == 1 { u64::from(photons.total_words.max(1)) * 4 } else { 16 };
         let photon_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Z3L final render photon grid"),
             size: photon_bytes,

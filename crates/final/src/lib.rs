@@ -134,9 +134,17 @@ pub const MIN_PHOTON_RESOLUTION: u32 = 4;
 
 /// The most cells along the longest side of the photon grid.
 ///
-/// The grid is one dense table of 16 bytes per cell over the frame bounds: 32 cells a side is at most
-/// 32 768 cells and 512 KB, which is what bounds the memory the photon map costs (`AGENTS.md` §4.4).
+/// The compact hash grid keys at most `32³ × 6` cell-and-normal bins (Y33): its open-addressing
+/// table holds twice that many entries of five words each, which is at most 10 MiB and is refused by
+/// name before any buffer is allocated (`AGENTS.md` §4.4).
 pub const MAX_PHOTON_RESOLUTION: u32 = 32;
+
+/// The most memory a photon map's compact hash grid may hold, in bytes (Y33).
+///
+/// The table is sized from the grid resolution and the six normal bins, never from the photon count:
+/// at the resolution cap it needs 10 MiB, and a request past this ceiling is refused by name instead
+/// of allocating a table the device cannot bind.
+pub const MAX_PHOTON_BYTES: u64 = 16 * 1024 * 1024;
 
 /// The grid resolution a photon-map render starts with.
 pub const DEFAULT_PHOTON_RESOLUTION: u32 = 16;
@@ -552,6 +560,14 @@ pub enum FinalError {
         min: u32,
         /// The most cells the crate accepts along the longest side.
         max: u32,
+    },
+    /// A photon map hash grid whose table would exceed the memory cap (Y33).
+    #[error("a photon map hash grid needs {bytes} bytes and keeps at most {max}")]
+    PhotonMemory {
+        /// The bytes the table would hold.
+        bytes: u64,
+        /// The most bytes a photon grid keeps.
+        max: u64,
     },
     /// A look number outside its bound or not a number.
     #[error("a look's {field} is between {min} and {max}, and {value} was asked for")]

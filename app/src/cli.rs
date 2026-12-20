@@ -167,8 +167,8 @@ render draws the final image of a saved scene and writes it as a PNG, with no wi
                      off by default, which is the tracer of before byte for byte
   --photon-count <n> photons the pass emits, 1024 to 1048576; 131072 by default
   --photon-resolution <cells>
-                     cells along the frame's longest side of the world-space photon grid, 4 to 32;
-                     16 by default, which bounds the grid at 512 KB
+                     cells along the frame's longest side of the normal-aware photon hash grid, 4 to
+                     32; 16 by default, which bounds the grid at about 10 MiB at the cap
   --reservoir        reuse direct-light samples across neighbour pixels in a weighted reservoir over
                      point and rectangular lights; off by default, which is the tracer of before
                      byte for byte
