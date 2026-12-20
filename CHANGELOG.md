@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- Furniture finishes gain three physically based channels in the material window, CLI/MCP material edits and the tracer: subsurface scattering (weight and radius up to 100 mm), anisotropic GGX metal and coat along the drawable's grain, and glass dispersion that fans a bright edge into an ordered spectrum; neutral defaults keep existing materials and renders bit-identical, and a workshop library written before schema 13 no longer opens directly: Upgrade library (or `z3l materials --upgrade`) converts it explicitly and keeps the old `library.json` as a backup (Y34, ADR 0368).
+
 - An interior asset library holds one origin-zero part per prop, filed in semantic folders beside the nomenclature packages: the scene tree gains an Interior assets section to save a selection as an asset, insert an asset and promote it to a nomenclature item, while `z3l assets list|save|promote` and `catalogue.relink` reach the same operations headlessly; four instances share one part document, a pure interior asset adds no order line and a promoted commodity is counted in the order (N45, ADR 0367).
 
 - A room shell built by `scene.room.create` is now a group of constructive bodies instead of furniture panels: walls with openings are one extrusion with boolean difference cuts, frames and glass are box bodies, every piece carries the standard room material and cutaway flag, and room pieces have no panel kind, catalogue material, banding or machining (N46).

@@ -147,22 +147,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    conventions, file anchors and diagnosis steps it teaches; no skill depends on a disabled pi
    MCP configuration; a new interface skill is listed in `AGENTS.md` §1.3 as the gate requires.
   `files: .pi/skills,crates/mcp/src/skills.rs,AGENTS.md`
-- `[ ]` **Y34** Furniture finishes gain subsurface scattering, anisotropic metal and glass dispersion
-  Why: Maxwell material realism comes from more than Lambert, GGX metal, glass and coat.
-   Upholstery, plastics and organic skins need subsurface scattering, brushed and turned metal
-   needs anisotropy, and thick glass needs dispersion; our BSDF has four isotropic lobes and
-   RGB absorption only.
-  Shape: Add three optional material channels to the BSDF and the scene appearance: subsurface
-   scattering (a bounded diffusion or random-walk model with named parameters and radius),
-   anisotropy on GGX metal and coat (direction tied to the fibre axis or decor direction), and
-   dispersion as a per-channel index offset on glass. Default values leave existing materials
-   and renders byte-identical; validate parameters by name; add material-library and
-   material-window fields; record an ADR.
-  Done: Tests check each new lobe against a converged analytic or Monte Carlo reference (energy
-   conservation and white furnace); defaults stay byte-identical; an anisotropic highlight
-   stretches along the fibre direction; dispersion spreads a bright edge into an ordered
-   spectrum; hostile parameters are named refusals; cargo xtask ci is green.
-  `files: crates/final/src/bsdf.rs,crates/final/src/gpu/shader.wgsl,crates/scene/src/lib.rs,crates/model/src/appearance.rs,crates/materials/src,crates/ui/src/material_window.rs`
 - `[ ]` **Y35** A spectral transport mode and 16-bit image output complete the colour pipeline
   Why: Maxwell is spectral: wavelength-dependent refraction, absorption, dispersion and light
    spectra, and a photographic pipeline writes more than 8-bit PNG. Our tracer is RGB and
@@ -271,6 +255,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: xtask/src/main.rs,plan/map.md,AGENTS.md,.pi/skills,docs/domain,plan/STATUS.md`
 
 ## Done
+
+- `[x]` **Y34** Furniture finishes gain subsurface scattering, anisotropic metal and glass dispersion
+  Why: Maxwell material realism comes from more than Lambert, GGX metal, glass and coat.
+   Upholstery, plastics and organic skins need subsurface scattering, brushed and turned metal
+   needs anisotropy, and thick glass needs dispersion; our BSDF has four isotropic lobes and
+   RGB absorption only.
+  Shape: Add three optional material channels to the BSDF and the scene appearance: subsurface
+   scattering (a bounded diffusion or random-walk model with named parameters and radius),
+   anisotropy on GGX metal and coat (direction tied to the fibre axis or decor direction), and
+   dispersion as a per-channel index offset on glass. Default values leave existing materials
+   and renders byte-identical; validate parameters by name; add material-library and
+   material-window fields; record an ADR.
+  Done: Tests check each new lobe against a converged analytic or Monte Carlo reference (energy
+   conservation and white furnace); defaults stay byte-identical; an anisotropic highlight
+   stretches along the fibre direction; dispersion spreads a bright edge into an ordered
+   spectrum; hostile parameters are named refusals; cargo xtask ci is green.
+  `files: crates/final/src/bsdf.rs,crates/final/src/gpu/shader.wgsl,crates/scene/src/lib.rs,crates/model/src/appearance.rs,crates/materials/src,crates/ui/src/material_window.rs` — `c0981ab`
 
 - `[x]` **N46** The room shell is built from constructive bodies, not furniture panels
   Why: scene.room.create currently builds floor, ceiling and walls as furniture Panels; the
