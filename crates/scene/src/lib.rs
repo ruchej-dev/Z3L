@@ -891,6 +891,12 @@ pub struct Drawable {
     pub local_bounds: Option<Aabb>,
     /// How the viewport draws the faces: lit like a body, or as a source.
     pub faces: FaceShading,
+    /// True when a primary camera ray of the final render passes straight through this shell face.
+    ///
+    /// A room shell surface the viewport hides from its outer side keeps its faces for shadows and
+    /// secondary bounces; only the tracer's own camera rays decline them (U211). The viewport frame
+    /// never carries it: a viewport cut omits the branch from the frame entirely.
+    pub hidden_from_camera: bool,
     /// The ink the shell draws this picked drawable's silhouette in, or `None` when it is not
     /// picked.
     ///
@@ -939,6 +945,7 @@ impl Drawable {
             decor_direction: None,
             local_bounds,
             faces: FaceShading::Lit,
+            hidden_from_camera: false,
             outline_color: None,
         }
     }
@@ -954,6 +961,14 @@ impl Drawable {
     /// metal without a second constructor for every joint of the two.
     pub fn with_surface(mut self, surface: Surface) -> Self {
         self.surface = surface;
+        self
+    }
+
+    /// The same drawable whose shell faces the tracer's primary camera rays pass straight through
+    /// instead of shading (U211): a room shell surface the viewport hides from its outer side keeps its faces
+    /// for shadows and secondary bounces, and only a camera ray declines them.
+    pub fn with_hidden_from_camera(mut self) -> Self {
+        self.hidden_from_camera = true;
         self
     }
 
@@ -2970,6 +2985,17 @@ mod tests {
         assert_eq!(frame.pick(through, 600.0), Some(id), "no measured box means no rejection, not no drawable");
         let beside = Ray::new(DVec3::new(2.0, 2.0, 10.0), -DVec3::Z).expect("ray");
         assert_eq!(frame.pick(beside, 600.0), None);
+    }
+
+    #[test]
+    fn a_hidden_from_camera_drawable_keeps_its_faces_and_says_so() {
+        // U211: the flag tells the tracer to decline the shell on camera rays alone; the viewport's
+        // frame never sets it, because a viewport cut omits the branch from the frame entirely.
+        let plain = Drawable::new(Id::new(1).expect("id"), quad_mesh(), DMat4::IDENTITY, [1.0; 4]);
+        assert!(!plain.hidden_from_camera, "an ordinary drawable is visible to the camera");
+        let shell = plain.with_hidden_from_camera();
+        assert!(shell.hidden_from_camera, "the shell keeps its faces and carries the flag");
+        assert_eq!(shell.mesh.indices, quad_mesh().indices, "the geometry is untouched");
     }
 
     #[test]

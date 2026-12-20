@@ -492,7 +492,8 @@ pub fn check_geometry(session: &Session) -> Result<GeometryCheck, String> {
     let mut decors = Decors::new();
     let materials = FrameMaterials::new(session.materials(), None, &mut decors);
     let flags = ViewFlags::default();
-    let mut evaluation = Evaluation::new(&mut cache, &mut kernel, session, &flags, None, None, materials);
+    let mut evaluation =
+        Evaluation::new(&mut cache, &mut kernel, session, &flags, None, Cutaway::view(None), materials);
     let root_world = Placement::compose(Placement::IDENTITY, session.project().root().placement()).map_err(describe)?;
     let mut checked = 0_usize;
     for child in session.project().root().children() {
@@ -684,7 +685,7 @@ pub fn evaluate_with(
     materials: FrameMaterials<'_>,
 ) -> Result<EvaluatedScene, String> {
     let eye = active_camera_eye(session.project());
-    evaluate_eye(cache, kernel, session, flags, open_product, eye, materials)
+    evaluate_eye(cache, kernel, session, flags, open_product, Cutaway::view(eye), materials)
 }
 
 /// Evaluates the scene with a view's own eye for the cutaway rule (U184).
@@ -701,23 +702,40 @@ pub fn evaluate_view_with(
     eye: DVec3,
     materials: FrameMaterials<'_>,
 ) -> Result<EvaluatedScene, String> {
-    evaluate_eye(cache, kernel, session, flags, open_product, Some(eye), materials)
+    evaluate_eye(cache, kernel, session, flags, open_product, Cutaway::view(Some(eye)), materials)
 }
 
-/// The one evaluation path with the cutaway eye resolved by its caller.
+/// Evaluates the frame the final render traces (U211).
+///
+/// The viewport's rule omits a marked branch from the frame while the camera stands on its outer
+/// side; the render's rule keeps every face in the BVH so shadows and secondary bounces meet the
+/// solid room, and marks the branches whose faces only a camera ray passes through.
+pub fn evaluate_render_with(
+    cache: &mut EvaluationCache,
+    kernel: &mut TruckKernel,
+    session: &Session,
+    flags: &ViewFlags,
+    open_product: Option<Id>,
+    materials: FrameMaterials<'_>,
+) -> Result<EvaluatedScene, String> {
+    let eye = active_camera_eye(session.project());
+    evaluate_eye(cache, kernel, session, flags, open_product, Cutaway::render(eye), materials)
+}
+
+/// The one evaluation path with the cutaway rule and its eye resolved by its caller.
 fn evaluate_eye(
     cache: &mut EvaluationCache,
     kernel: &mut TruckKernel,
     session: &Session,
     flags: &ViewFlags,
     open_product: Option<Id>,
-    camera_eye: Option<DVec3>,
+    cutaway: Cutaway,
     materials: FrameMaterials<'_>,
 ) -> Result<EvaluatedScene, String> {
     let project = session.project();
     let root_world = Placement::compose(Placement::IDENTITY, project.root().placement()).map_err(describe)?;
     cache.start();
-    let mut evaluation = Evaluation::new(cache, kernel, session, flags, open_product, camera_eye, materials);
+    let mut evaluation = Evaluation::new(cache, kernel, session, flags, open_product, cutaway, materials);
     let mut scene_bounds = Bounds::empty();
     for child in project.root().children() {
         scene_bounds.include_bounds(evaluation.collect(std::slice::from_ref(child), root_world));
@@ -725,6 +743,10 @@ fn evaluate_eye(
     // The fasteners a panel's rows place have no node of their own, so they are drawn after the tree
     // and under the panel that owns them (U134).
     scene_bounds.include_bounds(evaluation.collect_fastening());
+    let marked = std::mem::take(&mut evaluation.cutaway_marked);
+    for drawable in &mut evaluation.frame.drawables {
+        drawable.hidden_from_camera = inherits_mark(project, drawable.id, &marked);
+    }
     let Evaluation { cache, frame, levels, failures, .. } = evaluation;
     cache.finish();
     let mut frame = frame;
@@ -1381,6 +1403,61 @@ fn bore_wire(start: f64, end: f64, radius: f64) -> Vec<Vec<DVec3>> {
     chains
 }
 
+/// What a saved cutaway flag does to a frame.
+///
+/// The viewport omits its branch while the camera stands outside it (U175); the final render keeps
+/// every face and marks the branch for the camera ray alone, so shadows and secondary bounces still
+/// meet the solid shell (U211).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CutawayRule {
+    /// The viewport's own eye.
+    View,
+    /// The final render's frame.
+    Render,
+}
+
+/// One evaluation's cutaway rule and the world eye it answers with.
+///
+/// The two are one value because a rule without its eye says nothing: the viewport omits a branch
+/// from its own leaf's eye (U184), the final render from the active camera's (U211).
+#[derive(Clone, Copy)]
+struct Cutaway {
+    rule: CutawayRule,
+    eye: Option<DVec3>,
+}
+
+impl Cutaway {
+    /// The viewport rule read at `eye`, or no cutaway while there is no camera.
+    const fn view(eye: Option<DVec3>) -> Self {
+        Self { rule: CutawayRule::View, eye }
+    }
+
+    /// The final render's mark rule read at the active camera `eye`.
+    const fn render(eye: Option<DVec3>) -> Self {
+        Self { rule: CutawayRule::Render, eye }
+    }
+
+    /// Whether `id` is a saved cutaway node this eye stands outside of.
+    fn opens(&self, project: &Project, id: Id) -> bool {
+        self.eye.is_some_and(|eye| project.cutaway_omits(id, eye))
+    }
+}
+
+/// Whether `id` or any ancestor carries a cutaway mark, which is the render's whole-subtree rule.
+///
+/// Marking rides the drawables instead of threading a parameter through every collect signature: a
+/// marked node's descendants are found by walking the tree back to the root (U211).
+fn inherits_mark(project: &Project, id: Id, marked: &[Id]) -> bool {
+    let mut node = Some(id);
+    while let Some(id) = node {
+        if marked.contains(&id) {
+            return true;
+        }
+        node = project.parent_of(id);
+    }
+    false
+}
+
 /// Mutable state shared by one scene evaluation.
 struct Evaluation<'a> {
     cache: &'a mut EvaluationCache,
@@ -1393,11 +1470,12 @@ struct Evaluation<'a> {
     resolve: &'a Resolve,
     /// The session's hidden set: a hidden node and its whole subtree are skipped.
     flags: &'a ViewFlags,
-    /// The world eye of the document's active camera, when one is active.
-    ///
-    /// The saved cutaway rule reads this eye: a wall marked with the `cutaway` property and the
-    /// camera on its outer side is left out of the frame without any document write (U175).
-    camera_eye: Option<DVec3>,
+    /// The cutaway rule and the world eye it answers with: the viewport cuts the branch from its
+    /// own leaf's eye (U175, U184), the render marks it from the active camera's (U211).
+    cutaway: Cutaway,
+    /// Render mode's marks: the nodes whose cutaway rule fired, so their drawables carry the
+    /// hidden-from-camera flag (U211).
+    cutaway_marked: Vec<Id>,
     /// The one open product, whose envelope takes the active ink, or `None` while none is open.
     open_product: Option<Id>,
     options: TessOptions,
@@ -1419,7 +1497,7 @@ impl<'a> Evaluation<'a> {
         session: &'a Session,
         flags: &'a ViewFlags,
         open_product: Option<Id>,
-        camera_eye: Option<DVec3>,
+        cutaway: Cutaway,
         materials: FrameMaterials<'a>,
     ) -> Self {
         Self {
@@ -1428,7 +1506,8 @@ impl<'a> Evaluation<'a> {
             session,
             resolve: session.instances(),
             flags,
-            camera_eye,
+            cutaway,
+            cutaway_marked: Vec::new(),
             open_product,
             options: TessOptions::default(),
             frame: SceneFrame::default(),
@@ -1442,11 +1521,17 @@ impl<'a> Evaluation<'a> {
     fn collect(&mut self, children: &[Node], parent: Placement) -> Bounds {
         let mut bounds = Bounds::empty();
         for child in children {
-            // A hidden node and a cutaway wall the camera stands outside of take their whole
-            // subtree with them, so the frame, its bounds, its contact shadows and picking all
-            // forget the branch in one place.
-            if self.flags.is_hidden(child.id()) || self.cut_away(child.id()) {
+            if self.flags.is_hidden(child.id()) {
                 continue;
+            }
+            // A cutaway wall the camera stands outside of takes its whole subtree with it in the
+            // viewport, so the frame, its bounds, its contact shadows and picking all forget the
+            // branch in one place. The render keeps the branch and marks it instead (U211).
+            if self.cut_away(child.id()) {
+                if self.cutaway.rule == CutawayRule::View {
+                    continue;
+                }
+                self.cutaway_marked.push(child.id());
             }
             match self.collect_child(child, parent) {
                 Ok(child_bounds) => bounds.include_bounds(child_bounds),
@@ -1459,9 +1544,9 @@ impl<'a> Evaluation<'a> {
         bounds
     }
 
-    /// Whether the node is a saved cutaway wall the active camera stands outside of (U175).
+    /// Whether the node is a saved cutaway wall the evaluation's eye stands outside of (U175).
     fn cut_away(&self, id: Id) -> bool {
-        self.camera_eye.is_some_and(|eye| self.session.project().cutaway_omits(id, eye))
+        self.cutaway.opens(self.session.project(), id)
     }
 
     /// Checks one subtree without skipping hidden or cutaway nodes, returning how many
@@ -5063,7 +5148,6 @@ mod tests {
             "name": "Room",
             "bounds": { "min": [0, 0, 0], "max": [4000, 3000, 2500] },
             "wall_thickness": 100,
-            "cutaway": "front",
             "openings": [{
                 "side": "front", "across": 1500, "width": 1000, "sill": 900, "height": 1100,
                 "frame": 60, "glass": 8
@@ -5097,6 +5181,124 @@ mod tests {
             wall.mesh.indices.len() > 36,
             "the cut wall has more triangles than the twelve-triangle box it started as: {}",
             wall.mesh.indices.len()
+        );
+    }
+
+    #[test]
+    fn the_room_shell_hides_from_the_viewport_eye_and_stays_whole_for_the_render() {
+        // U211: every shell piece carries the saved cutaway flag, so the viewport hides only the
+        // surfaces between the eye and the interior from any side, above and below; the final
+        // render keeps every piece and marks the hiding surface for the camera ray alone.
+        use model::{CameraProjection, Container, Placement, Project};
+
+        let root = Container::new(id(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("a project");
+        let root = project.root().id();
+        let front_camera_at = Placement::new(DVec3::new(2.0, 5.0, 1.2), DQuat::IDENTITY).expect("a camera");
+        let camera = project.add_camera(root, "Camera", front_camera_at, CameraProjection::DEFAULT).expect("a camera");
+        project.set_active_camera(Some(camera)).expect("the render camera is outside the front wall");
+        let mut session = Session::new(project);
+        let params = serde_json::json!({
+            "parent": root,
+            "name": "Room",
+            "bounds": { "min": [0, 0, 0], "max": [4000, 3000, 2500] },
+            "wall_thickness": 100,
+        });
+        let group = session
+            .dispatch(engine::SCENE_ROOM_CREATE_ID, &params)
+            .expect("the room builds")
+            .created_id()
+            .expect("the room group");
+        let named: Vec<(String, Id)> = session
+            .project()
+            .container(group)
+            .expect("the room group")
+            .children()
+            .iter()
+            .map(|child| {
+                let name =
+                    session.project().object(child.id()).map(|object| object.name().to_owned()).unwrap_or_default();
+                (name, child.id())
+            })
+            .collect();
+        let piece = |word: &str| -> Id {
+            named
+                .iter()
+                .find(|(name, _)| name.ends_with(word))
+                .map(|(_, id)| *id)
+                .unwrap_or_else(|| panic!("the room has a `{word}`"))
+        };
+        let shell: Vec<(&str, Id)> = vec![
+            ("floor", piece("floor")),
+            ("ceiling", piece("ceiling")),
+            ("front wall", piece("front wall")),
+            ("back wall", piece("back wall")),
+            ("left wall", piece("left wall")),
+            ("right wall", piece("right wall")),
+        ];
+        let mut cache = EvaluationCache::new();
+        let mut kernel = TruckKernel::new();
+
+        // Each viewport eye keeps every surface it is inside of and omits the one between it and
+        // the room: the box the eye stands outside of is the side that disappears.
+        let views = [
+            (DVec3::new(2.0, 1.5, 1.2), None),
+            (DVec3::new(2.0, 1.5, 4.0), Some("ceiling")),
+            (DVec3::new(2.0, 1.5, -1.0), Some("floor")),
+            (DVec3::new(2.0, 5.0, 1.2), Some("front wall")),
+            (DVec3::new(2.0, -1.0, 1.2), Some("back wall")),
+            (DVec3::new(-1.0, 1.5, 1.2), Some("left wall")),
+            (DVec3::new(6.0, 1.5, 1.2), Some("right wall")),
+        ];
+        for (eye, omitted) in views {
+            let mut decors = Decors::new();
+            let materials = FrameMaterials::new(session.materials(), None, &mut decors);
+            let viewed =
+                evaluate_view_with(&mut cache, &mut kernel, &session, &ViewFlags::default(), None, eye, materials)
+                    .expect("the viewport frame");
+            assert!(viewed.failures.is_empty(), "the room evaluates: {:?}", viewed.failures);
+            for (name, id) in &shell {
+                let drawn = !drawn_for(&viewed.frame, *id).is_empty();
+                assert_eq!(
+                    drawn,
+                    omitted != Some(*name),
+                    "from {eye:?} the {name} is {}",
+                    if omitted == Some(*name) { "between the eye and the room" } else { "around the room" }
+                );
+            }
+        }
+
+        // The final render keeps every face; only the surfaces facing its active camera carry the
+        // hidden-from-camera mark, so shadows and secondary bounces still meet the solid shell.
+        let render = evaluate_render_with(
+            &mut cache,
+            &mut kernel,
+            &session,
+            &ViewFlags::default(),
+            None,
+            FrameMaterials::new(session.materials(), None, &mut Decors::new()),
+        )
+        .expect("the render frame");
+        assert!(render.failures.is_empty(), "the render frame evaluates: {:?}", render.failures);
+        for (name, id) in &shell {
+            let drawn: Vec<_> = drawn_for(&render.frame, *id);
+            assert!(!drawn.is_empty(), "the render keeps the {name} for the light");
+            let hidden = drawn.iter().any(|drawable| drawable.hidden_from_camera);
+            assert_eq!(
+                hidden,
+                *name == "front wall",
+                "only the surface facing the render camera is hidden from its rays: the {name}"
+            );
+        }
+        let soup = r#final::faces_of(&render.frame).expect("the tracer flattens the frame");
+        assert!(soup.faces.iter().any(|face| face.hidden_from_camera), "the hidden wall keeps its faces in the BVH");
+        assert_eq!(
+            soup.faces.iter().filter(|face| face.hidden_from_camera).count(),
+            drawn_for(&render.frame, piece("front wall"))
+                .iter()
+                .map(|drawable| drawable.mesh.indices.len() / 3)
+                .sum::<usize>(),
+            "exactly the front wall's triangles are declined by the camera ray"
         );
     }
 }

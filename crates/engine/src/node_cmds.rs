@@ -1093,16 +1093,17 @@ pub const NODE_CUTAWAY_SET_LABEL: Message = Message::CmdSetCutaway;
 
 /// Parameters for `node.cutaway.set`.
 ///
-/// A wall panel, an object or a room group carries the saved `cutaway` flag: when true the frame
-/// leaves the node and its subtree out while the active camera stands on its outer side, its local
-/// `+Z` beyond its own box (U175). The flag is document data and survives a reopen and an undo; the
-/// session's hidden flag stays view state and is never written.
+/// A wall panel, an object or a room group carries the saved `cutaway` flag: when true the viewport
+/// omits the node and its subtree while the camera stands on its outer side, its local `+Z` beyond
+/// its own box (U175), and the final render keeps every face for shadows and secondary bounces while
+/// declining them on camera rays alone (U211). The flag is document data and survives a reopen and
+/// an undo; the session's hidden flag stays view state and is never written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NodeCutawaySet {
     /// The panel, object or container that carries the flag; the root is refused.
     pub node: Id,
-    /// Whether the node is cut away when the active camera stands on its outer side.
+    /// Whether the node hides from the camera on its outer side while staying solid for light.
     pub cutaway: bool,
 }
 

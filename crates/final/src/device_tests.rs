@@ -197,6 +197,66 @@ fn a_checkpoint_shows_the_whole_frame_and_the_last_picture_is_the_written_file()
 }
 
 #[test]
+fn a_hidden_shell_passes_camera_rays_and_still_casts_its_shadow() {
+    // U211: a room shell marked hidden_from_camera keeps every face for light transport; a camera
+    // ray passes through it, while a shadow ray still meets it and a wall behind it stays shaded.
+    let (_base, camera) = fixture();
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to trace a hidden shell on");
+        return;
+    };
+    let request = Request::new(32, 24, 8).expect("a small render");
+    let settings = Settings::default_for(request).expect("a render setting");
+    let centre = pixel_of(camera, PANEL_CENTRE, request).expect("the panel's centre is in front of the camera");
+    let render = |name: &str, frame: &SceneFrame, revision: u64| -> [u8; 4] {
+        let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+        let progress = Progress::new(request.samples());
+        let pictures = run(
+            &mut tracer,
+            &device,
+            &queue,
+            Input { frame, camera, revision, light_ids: &crate::LightIds::default() },
+            &settings,
+            &progress,
+            &Snapshots::new(),
+        )
+        .expect("the fixture renders");
+        let image = pictures.finished(&settings).expect("the pair blends");
+        let path = scratch_png(name);
+        crate::image::save(&image, settings.exposure(), &path).expect("the image is saved");
+        let (width, _, pixels) = read_png(&path);
+        pixels[(centre.1 * width + centre.0) as usize]
+    };
+    // A red quad in front of the pale panel, with the key light straight from the camera side, so
+    // its shadow falls on the panel. Without it the panel is lit.
+    let mut front = Drawable::new(
+        id(3),
+        quad(1200.0),
+        DMat4::from_scale_rotation_translation(
+            DVec3::ONE,
+            DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2),
+            DVec3::new(-600.0, 1000.0, -600.0),
+        ),
+        [0.9, 0.0, 0.0, 1.0],
+    );
+    let mut shadowed = fixture().0;
+    shadowed.lighting.key_direction = DVec3::new(0.0, -1.0, 0.0);
+    let lit = render("hidden-shell-lit", &shadowed, 1);
+    assert!(lit[0] > 40 && lit[1] > 40, "the unoccluded panel is lit pale: {lit:?}");
+
+    let mut solid = shadowed.clone();
+    solid.push(front.clone());
+    let blocked = render("hidden-shell-solid", &solid, 2);
+    assert!(blocked[0] > 40 && blocked[1] < 30, "a visible red quad covers the panel: {blocked:?}");
+
+    front.hidden_from_camera = true;
+    let mut hidden = shadowed.clone();
+    hidden.push(front);
+    let through = render("hidden-shell-hidden", &hidden, 3);
+    assert!(through[0] < 40 && through[1] < 40, "the camera ray passes the hidden quad into its shadow: {through:?}");
+}
+
+#[test]
 fn a_render_twice_at_one_revision_builds_one_tree() {
     let (frame, _camera) = fixture();
     let Some((device, _queue)) = gpu_device() else {
