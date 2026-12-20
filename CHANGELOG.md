@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A class now names the contact surfaces an object or fitting may stand on, and the class registry gains the interior family with a pendant, faucet, vase, plant, fruit bowl and books: a chair or a pendant stays in its contact plane when the object move drags it, the insertion arm refuses a surface or host class the record's class does not admit with a sentence in both languages, and flattening a group or a component into its parent checks each child's host class (T22, ADR 0361).
+
 - A solid can now be lofted through two or more ordered closed planar sections: the Model tab's Loft cell (and the command palette) collects closed drawings in click order with a live preview and commits one body in one undo entry while consuming the drawings, the object card lists the sections with earlier/later/remove rows and both capped or collapsed ends, and `object.loft.*` edits one part at a time as one undo entry (`object.loft.create`, `object.loft.from_paths`, `object.loft.section.add`/`remove`/`reorder`/`set`, `object.loft.ends.set`) (F2, ADR 0360). A scene file written before schema 59 no longer opens directly.
 
 - A render can keep one channel per scene light with the opt-in `Light mix` switch (off by default, so the picture without it stays byte-identical): while a mixed picture is kept, the Scene lights card's rows switch, scale (0–400 %) and colour each light and recompose the shown and saved picture without tracing again, leaving the scene's lights and session visibility untouched; the mix refuses by name past 8 scene lights or 1.5 GiB and together with a photon map, a time budget or the learned denoiser (Y27, ADR 0356).

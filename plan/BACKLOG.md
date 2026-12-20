@@ -252,24 +252,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    moves the metric in the expected direction; the refresh procedure is documented; cargo xtask
    ci is green.
   `files: crates/final/src/device_tests.rs,crates/final/src/denoise.rs,crates/final/src/lib.rs`
-- `[ ]` **T22** A class names the contact surface an object or fitting stands on, and interior objects carry their furntype
-  Why: The owner wants interior items and fittings (chair, pendant, sink, handle) to obey
-   placement by a contact plane, but the class registry has no lighting or decor classes and
-   its mount/attach traits only know floor/wall and fitting surfaces. Existing
-   chair/stool/table/sink/extractor rows are reused and missing interior classes must earn
-   their code where a rule differs.
-  Shape: Extend the class registry with the interior object and fixture rows the reference
-   scene needs (pendant/lamp, faucet, vase, plant, fruit bowl, books, and any other row whose
-   placement rule differs), reusing existing chair 80.01, stool 80.02, table 30.01.01, sink
-   60.01 and extractor 60.04. Replace the hard-coded placement assumptions with traits consumed
-   by insertion, move and reparent: floor, ceiling/underside and allowed host classes; drive
-   axis restriction and attachment from the class row, keep the registry append-only and update
-   docs/domain/classes.md and its tests.
-  Done: Registry tests resolve every new row, refuse an unknown class and check each trait; a
-   chair class moves only in the floor plane, a pendant class mounts on the ceiling and on a
-   permitted panel underside, a sink class accepts only a worktop host and a handle class a
-   facade face; the classes table renders in both languages; cargo xtask ci is green.
-  `files: crates/model/src/class.rs,docs/domain/classes.md,crates/engine/src/class_rules.rs,crates/model/src/project/move_query.rs,crates/ui/src/editor/insert.rs`
 - `[ ]` **H3** An asset's contact plane sticks to any allowed host surface with the opposing normal and slides or jumps in that plane
   Why: The owner proposed a contact plane: a chandelier can stick to the ceiling or to the
    underside of a cabinet, a handle slides on a facade and a chair stays on the floor; the
@@ -421,6 +403,25 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: xtask/src/main.rs,plan/map.md,AGENTS.md,.pi/skills,docs/domain,plan/STATUS.md`
 
 ## Done
+
+- `[x]` **T22** A class names the contact surface an object or fitting stands on, and interior objects carry their furntype
+  Why: The owner wants interior items and fittings (chair, pendant, sink, handle) to obey
+   placement by a contact plane, but the class registry has no lighting or decor classes and
+   its mount/attach traits only know floor/wall and fitting surfaces. Existing
+   chair/stool/table/sink/extractor rows are reused and missing interior classes must earn
+   their code where a rule differs.
+  Shape: Extend the class registry with the interior object and fixture rows the reference
+   scene needs (pendant/lamp, faucet, vase, plant, fruit bowl, books, and any other row whose
+   placement rule differs), reusing existing chair 80.01, stool 80.02, table 30.01.01, sink
+   60.01 and extractor 60.04. Replace the hard-coded placement assumptions with traits consumed
+   by insertion, move and reparent: floor, ceiling/underside and allowed host classes; drive
+   axis restriction and attachment from the class row, keep the registry append-only and update
+   docs/domain/classes.md and its tests.
+  Done: Registry tests resolve every new row, refuse an unknown class and check each trait; a
+   chair class moves only in the floor plane, a pendant class mounts on the ceiling and on a
+   permitted panel underside, a sink class accepts only a worktop host and a handle class a
+   facade face; the classes table renders in both languages; cargo xtask ci is green.
+  `files: crates/model/src/class.rs,docs/domain/classes.md,crates/engine/src/class_rules.rs,crates/model/src/project/move_query.rs,crates/ui/src/editor/insert.rs` — `2d563e8`
 
 - `[x]` **F2** A solid is lofted through two or more ordered closed planar sections, with caps and editable section data
   Why: Observation: `model.create.loft` is a planned cell in the Create group and U102 kept the
