@@ -17,7 +17,9 @@
 
 use std::fmt;
 
-use model::{ClassCode, Extent, Id, Level, MachiningKind, Measure, Nesting, Operation, Project, TraitSet};
+use model::{
+    ClassCode, Contact, ContactSet, Extent, Id, Level, MachiningKind, Measure, Nesting, Operation, Project, TraitSet,
+};
 use text::{Lang, Message};
 
 /// One local dimension of a node: the pair the `extent` trait gates.
@@ -76,6 +78,8 @@ pub enum ClassRefusal {
         /// The class of the node that would receive it.
         host: ClassCode,
     },
+    /// The object's class may not stand on that contact surface.
+    Contact(Contact),
 }
 
 impl fmt::Display for ClassRefusal {
@@ -102,6 +106,9 @@ impl fmt::Display for ClassRefusal {
                 write!(formatter, "the class admits no {admitted}")
             }
             Self::Host { host } => write!(formatter, "the class may not sit in {host}"),
+            Self::Contact(contact) => {
+                write!(formatter, "the class may not stand on {}", contact.label().text(Lang::En))
+            }
         }
     }
 }
@@ -246,6 +253,33 @@ impl NodeRules {
             Some(traits) => Some(traits.measure()),
             None => None,
         }
+    }
+
+    /// Every contact surface the class admits, empty when it is placed freely.
+    pub fn contact(self) -> ContactSet {
+        self.traits.map(TraitSet::contact).unwrap_or(ContactSet::NONE)
+    }
+
+    /// Whether the class keeps the object in a horizontal plane and refuses vertical travel.
+    pub fn keeps_height(self) -> bool {
+        self.contact().keeps_height()
+    }
+
+    /// Whether the class lets the object stand on `contact`.
+    ///
+    /// An unclassified node has no rule and a free class claims no surface, so both admit
+    /// everything; a class naming surfaces admits only those it names.
+    pub fn may_stand_on(self, contact: Contact) -> bool {
+        if self.traits.is_none() {
+            return true;
+        }
+        let contacts = self.contact();
+        contacts.is_empty() || contacts.contains(contact)
+    }
+
+    /// `Ok` when the class lets the object stand on `contact`, or the refusal.
+    pub fn allow_stand_on(self, contact: Contact) -> Result<(), ClassRefusal> {
+        if self.may_stand_on(contact) { Ok(()) } else { Err(ClassRefusal::Contact(contact)) }
     }
 
     /// Whether the class lets the object sit in or on `host`.
@@ -401,5 +435,40 @@ mod tests {
             None,
             "a fitting on the panel is not a cut the panel's class admits"
         );
+    }
+    #[test]
+    fn the_contact_trait_names_where_an_interior_object_may_stand() {
+        use model::Contact;
+
+        // T22, ADR 0361: a chair stays on the floor, a pendant hangs from the ceiling or a permitted
+        // panel underside, a sink accepts only a worktop host and a handle clings to a facade face.
+        let chair = NodeRules::of_code(class("80.01"));
+        assert!(chair.keeps_height(), "a chair stays in its floor plane");
+        assert!(chair.may_stand_on(Contact::Floor));
+        assert!(!chair.may_stand_on(Contact::Ceiling));
+
+        let pendant = NodeRules::of_code(class("85.01"));
+        assert!(pendant.keeps_height(), "a ceiling or underside contact keeps the height");
+        assert!(pendant.may_stand_on(Contact::Ceiling));
+        assert!(pendant.may_stand_on(Contact::Underside));
+        assert!(!pendant.may_stand_on(Contact::Surface));
+        assert!(pendant.may_sit_in(class("10.11")), "a horizontal panel underside carries a pendant");
+        assert!(pendant.may_sit_in(class("10.01")), "and so does a cabinet underside");
+        assert!(!pendant.may_sit_in(class("20.01")), "a worktop does not");
+
+        let sink = NodeRules::of_code(class("60.01"));
+        assert!(sink.may_sit_in(class("20.01")), "a sink accepts a worktop host");
+        assert!(!sink.may_sit_in(class("20.02")), "and refuses a plinth");
+        assert!(!sink.may_sit_in(class("10.01.01")), "and a base cabinet");
+
+        let handle = NodeRules::of_code(class("50.04"));
+        assert!(handle.may_stand_on(Contact::Face), "a handle clings to a facade face");
+        assert!(!handle.may_stand_on(Contact::Edge));
+        assert!(handle.may_sit_in(class("10.20")), "a hinged door facade carries it");
+        assert!(!handle.may_sit_in(class("10.11")), "a horizontal panel does not");
+
+        let free = NodeRules::of_code(ClassCode::UNCLASSIFIED);
+        assert!(free.may_stand_on(Contact::Floor), "an unclassified object claims nothing");
+        assert!(!free.keeps_height(), "and stays free on every axis");
     }
 }

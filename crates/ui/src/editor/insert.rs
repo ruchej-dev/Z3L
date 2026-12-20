@@ -16,9 +16,9 @@
 //! underside, and a class naming none stays free. The arm holds the preview and the sentence that
 //! refuses a surface the class does not name.
 
-use engine::OnMissingModel;
+use engine::{NodeRules, OnMissingModel};
 use geom::DVec3;
-use model::{Attach, ItemId};
+use model::{Attach, ClassCode, Contact, ContactSet, ItemId};
 use text::{Lang, Message};
 
 use super::Editor;
@@ -34,6 +34,8 @@ pub struct InsertSurface {
     pub normal: DVec3,
     /// The two side walls a niche spans between, in world millimetres.
     pub walls: Option<(DVec3, DVec3)>,
+    /// The class of the node the surface belongs to, or unclassified for a free plane.
+    pub host: ClassCode,
 }
 
 /// What the next click would place, as the arm sees it.
@@ -57,9 +59,16 @@ pub enum InsertRefusal {
     /// The class attaches to one surface and the pointer named another.
     WrongSurface {
         /// The surface the class asks for.
-        required: Attach,
+        required: Contact,
         /// The surface the pointer named.
         found: Attach,
+    },
+    /// The class may not sit on the host class under the pointer.
+    WrongHost {
+        /// The class of the record in hand.
+        class: ClassCode,
+        /// The class of the host under the pointer.
+        host: ClassCode,
     },
     /// A niche fitting needs the two walls of an opening.
     NoNicheWalls,
@@ -71,6 +80,11 @@ impl InsertRefusal {
         match self {
             Self::WrongSurface { required, found } => Message::InsertWrongSurface
                 .with(lang, [required.label().text(lang), found.label().text(lang), required.label().text(lang)]),
+            Self::WrongHost { class, host } => {
+                let name = class.label().map_or_else(|| class.to_string(), |label| label.text(lang).to_owned());
+                let host = host.to_string();
+                Message::InsertWrongHost.with(lang, [name.as_str(), host.as_str()])
+            }
             Self::NoNicheWalls => Message::InsertNoNicheWalls.text(lang).to_owned(),
         }
     }
@@ -86,6 +100,9 @@ pub struct InsertArm {
     pub item: Option<ItemId>,
     /// Where the record's class attaches; a class naming none stays free.
     pub attach: Attach,
+    /// The class of the record in hand, when one is chosen; its contact and host rules decide the
+    /// accepted surface.
+    pub class: Option<ClassCode>,
     /// The live preview the surface under the pointer accepted, or `None`.
     preview: Option<InsertPreview>,
     /// Why the last surface was refused, cleared when a surface is accepted or the arm ends.
@@ -108,6 +125,44 @@ impl InsertArm {
             self.refusal = None;
             return false;
         };
+        if let Some(class) = self.class {
+            let rules = NodeRules::of_code(class);
+            if rules.allow_host(surface.host).is_err() {
+                self.preview = None;
+                self.refusal = Some(InsertRefusal::WrongHost { class, host: surface.host });
+                return false;
+            }
+            let contacts = rules.contact();
+            if contacts.is_empty() {
+                self.preview = Some(InsertPreview {
+                    item,
+                    anchor: surface.point,
+                    walls: None,
+                    normal: surface.normal,
+                    attach: Attach::Free,
+                });
+                self.refusal = None;
+                return true;
+            }
+            if !accepts(contacts, &surface) {
+                let required = required_contact(contacts);
+                self.preview = None;
+                self.refusal = Some(InsertRefusal::WrongSurface { required, found: surface.attach });
+                return false;
+            }
+            if surface.attach == Attach::Niche {
+                return self.accept_niche(item, &surface);
+            }
+            self.preview = Some(InsertPreview {
+                item,
+                anchor: surface.point,
+                walls: None,
+                normal: surface.normal,
+                attach: surface.attach,
+            });
+            self.refusal = None;
+            return true;
+        }
         if self.attach == Attach::Free {
             self.preview = Some(InsertPreview {
                 item,
@@ -120,25 +175,13 @@ impl InsertArm {
             return true;
         }
         if surface.attach != self.attach {
+            let required = contact_of_attach(self.attach);
             self.preview = None;
-            self.refusal = Some(InsertRefusal::WrongSurface { required: self.attach, found: surface.attach });
+            self.refusal = Some(InsertRefusal::WrongSurface { required, found: surface.attach });
             return false;
         }
         if self.attach == Attach::Niche {
-            let Some((left, right)) = surface.walls else {
-                self.preview = None;
-                self.refusal = Some(InsertRefusal::NoNicheWalls);
-                return false;
-            };
-            self.preview = Some(InsertPreview {
-                item,
-                anchor: (left + right) / 2.0,
-                walls: Some((left, right)),
-                normal: surface.normal,
-                attach: Attach::Niche,
-            });
-            self.refusal = None;
-            return true;
+            return self.accept_niche(item, &surface);
         }
         self.preview = Some(InsertPreview {
             item,
@@ -146,6 +189,24 @@ impl InsertArm {
             walls: None,
             normal: surface.normal,
             attach: self.attach,
+        });
+        self.refusal = None;
+        true
+    }
+
+    /// Accepts a niche surface when the opening carries its two walls.
+    fn accept_niche(&mut self, item: ItemId, surface: &InsertSurface) -> bool {
+        let Some((left, right)) = surface.walls else {
+            self.preview = None;
+            self.refusal = Some(InsertRefusal::NoNicheWalls);
+            return false;
+        };
+        self.preview = Some(InsertPreview {
+            item,
+            anchor: (left + right) / 2.0,
+            walls: Some((left, right)),
+            normal: surface.normal,
+            attach: Attach::Niche,
         });
         self.refusal = None;
         true
@@ -168,6 +229,42 @@ impl InsertArm {
     }
 }
 
+/// Whether the class's contact set accepts the surface under the pointer.
+fn accepts(contacts: ContactSet, surface: &InsertSurface) -> bool {
+    match surface.attach {
+        Attach::Face => {
+            let top = surface.normal.z > 0.5 && contacts.contains(Contact::Surface);
+            let bottom = surface.normal.z < -0.5 && contacts.contains(Contact::Underside);
+            top || bottom || contacts.contains(Contact::Face)
+        }
+        Attach::Edge => contacts.contains(Contact::Edge),
+        Attach::Niche => contacts.contains(Contact::Niche),
+        Attach::Underside => contacts.contains(Contact::Underside),
+        Attach::Free => {
+            contacts.contains(Contact::Floor)
+                || contacts.contains(Contact::Ceiling)
+                || contacts.contains(Contact::Surface)
+                || contacts.contains(Contact::Wall)
+        }
+    }
+}
+
+/// The first contact surface of the set, for a refusal's sentence.
+fn required_contact(contacts: ContactSet) -> Contact {
+    contacts.iter().next().unwrap_or(Contact::Face)
+}
+
+/// The contact a legacy attach expectation names.
+fn contact_of_attach(attach: Attach) -> Contact {
+    match attach {
+        Attach::Face => Contact::Face,
+        Attach::Edge => Contact::Edge,
+        Attach::Niche => Contact::Niche,
+        Attach::Underside => Contact::Underside,
+        Attach::Free => Contact::Surface,
+    }
+}
+
 impl Editor {
     /// Arms the insertion tool, keeping the record a second arm already holds.
     ///
@@ -175,12 +272,13 @@ impl Editor {
     /// filling or selecting. Arming again is the same tool in the same hand — the record chosen
     /// before survives, because a maker who reopens the menu is not undoing that choice.
     pub fn arm_insertion(&mut self) {
-        let (item, attach, missing_model, on_missing_model) =
-            self.insert.map_or((None, Attach::Free, false, OnMissingModel::Phantom), |arm| {
-                (arm.item, arm.attach, arm.missing_model, arm.on_missing_model)
+        let (item, attach, class, missing_model, on_missing_model) =
+            self.insert.map_or((None, Attach::Free, None, false, OnMissingModel::Phantom), |arm| {
+                (arm.item, arm.attach, arm.class, arm.missing_model, arm.on_missing_model)
             });
         self.leave_pointer_modes();
-        self.insert = Some(InsertArm { item, attach, preview: None, refusal: None, missing_model, on_missing_model });
+        self.insert =
+            Some(InsertArm { item, attach, class, preview: None, refusal: None, missing_model, on_missing_model });
     }
 
     /// The armed insertion, or `None` when the next click is not a placement.
@@ -204,11 +302,30 @@ impl Editor {
     }
 
     /// Sets where the record in hand attaches, read from its class row.
+    ///
+    /// This legacy setter carries one fitting surface without a class; the shell's insertion path
+    /// sets the whole record class through [`Editor::set_insert_class`] so the contact set and the
+    /// allowed host classes decide together.
     pub fn set_insert_attach(&mut self, attach: Attach) {
         if let Some(arm) = self.insert.as_mut()
-            && arm.attach != attach
+            && (arm.attach != attach || arm.class.is_some())
         {
             arm.attach = attach;
+            arm.class = None;
+            arm.preview = None;
+            arm.refusal = None;
+        }
+    }
+
+    /// Sets the class of the record in hand, which decides its contact surfaces and hosts.
+    pub fn set_insert_class(&mut self, class: Option<ClassCode>) {
+        if let Some(arm) = self.insert.as_mut()
+            && arm.class != class
+        {
+            arm.class = class;
+            arm.attach = class.map_or(Attach::Free, |class| {
+                if class.contact().contains(Contact::Niche) { Attach::Niche } else { Attach::Free }
+            });
             arm.preview = None;
             arm.refusal = None;
         }

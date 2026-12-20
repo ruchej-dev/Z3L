@@ -4491,10 +4491,10 @@ impl Document {
         let parent = self.editor.creation_target(self.session.project());
         let record = arm.item.and_then(|item| self.session.catalogue().item(item));
         let bounds = record.and_then(|record| record.part().and_then(|part| part.bounds()));
-        // The class names the surface a fitting clings to (O31); a record with no class stays free.
-        let attach =
-            record.and_then(|record| record.class()).map(|class| class.attach()).unwrap_or(model::Attach::Free);
-        self.editor.set_insert_attach(attach);
+        // The class names the contact surfaces and allowed hosts a record takes (T22, ADR 0361);
+        // a record with no class stays free.
+        let class = record.and_then(|record| record.class());
+        self.editor.set_insert_class(class);
         // A record whose library holds no model warns before the click (O33).
         self.editor
             .set_insert_missing_model(arm.item.is_some() && record.is_some_and(|record| record.part().is_none()));

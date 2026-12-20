@@ -639,13 +639,32 @@ fn node_ungroup_enabled(session: &Session, params: &Value) -> bool {
         return false;
     };
     let project = session.project();
-    params.node != project.root().id() && project.container(params.node).is_some_and(|c| !c.is_component())
+    params.node != project.root().id()
+        && project.container(params.node).is_some_and(|c| !c.is_component())
+        && reparent_allowed(project, params.node).is_ok()
 }
 
 fn node_ungroup_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = parse::<NodeUngroup>(params, NODE_UNGROUP_ID)?;
+    reparent_allowed(project, params.node).map_err(|refusal| CommandError::class(NODE_UNGROUP_ID, refusal))?;
     project.ungroup_group(params.node)?;
     Ok(CommandOutcome::changed())
+}
+
+/// Why flattening `container` into its parent would put a child somewhere its class may not sit
+/// (T22, ADR 0361): reparenting reads the same host rule the class assignment does.
+fn reparent_allowed(project: &Project, container: Id) -> Result<(), crate::ClassRefusal> {
+    let Some(parent) = project.parent_of(container) else {
+        return Ok(());
+    };
+    let host = project.class(parent).unwrap_or(ClassCode::UNCLASSIFIED);
+    let Some(container) = project.container(container) else {
+        return Ok(());
+    };
+    for child in container.children() {
+        NodeRules::of(project, child.id()).allow_host(host)?;
+    }
+    Ok(())
 }
 
 /// Stable id of the node placement command.
@@ -1453,7 +1472,9 @@ fn component_convert_to_group_enabled(session: &Session, params: &Value) -> bool
         return false;
     };
     let project = session.project();
-    params.node != project.root().id() && project.is_component(params.node)
+    params.node != project.root().id()
+        && project.is_component(params.node)
+        && reparent_allowed(project, params.node).is_ok()
 }
 
 fn component_convert_to_group_run(
@@ -1462,6 +1483,8 @@ fn component_convert_to_group_run(
     params: &Value,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<NodeComponentConvertToGroup>(params, NODE_COMPONENT_CONVERT_TO_GROUP_ID)?;
+    reparent_allowed(project, params.node)
+        .map_err(|refusal| CommandError::class(NODE_COMPONENT_CONVERT_TO_GROUP_ID, refusal))?;
     project.convert_to_group(params.node)?;
     Ok(CommandOutcome::changed())
 }

@@ -554,10 +554,13 @@ impl Project {
         (widest > 0.0).then_some(best)
     }
 
-    /// Whether `id` is a product whose class mounts on the floor, and so keeps its height.
+    /// Whether `id`'s class names a horizontal contact surface, and so keeps its height.
+    ///
+    /// The rule is the class's `contact` trait: a chair on the floor, a pendant hanging from the
+    /// ceiling or an object standing on a tabletop stays in its plane, while a wall-hung cabinet,
+    /// a fitting on a facade or a free class travels on all three axes (T22, ADR 0361).
     fn keeps_height(&self, id: Id) -> bool {
-        self.container(id).is_some_and(Container::is_product)
-            && self.class(id).and_then(|class| class.traits()).and_then(|traits| traits.mount()) == Some(Mount::Floor)
+        self.class(id).is_some_and(|class| class.contact().keeps_height())
     }
 
     /// Whether `id` is furniture: a product, or a node inside a product.
@@ -2565,6 +2568,30 @@ mod tests {
         assert_eq!(rule.limit(MoveAxis::Z, -40.0).contact, Some(Stop::Floor));
         assert_eq!(rule.limit(MoveAxis::Z, 200.0), moved(200.0), "and it is lifted out by hand");
         assert_eq!(rule.limit(MoveAxis::X, 120.0), moved(120.0), "a sideways drag is untouched");
+    }
+
+    #[test]
+    fn a_chair_moves_only_in_the_floor_plane_and_a_pendant_keeps_its_contact_plane() {
+        // T22, ADR 0361: the move tool reads the class's contact surface, so a chair slides on the
+        // floor and a pendant hanging from a ceiling or a panel underside keeps its height too.
+        let (chair, chair_id) = product_project("80.01");
+        let chair_rule = rule(&chair, &[chair_id]);
+        assert_eq!(chair_rule.axes(), [true, true, false], "a chair moves only in the floor plane");
+        assert_eq!(limit(&chair, &[chair_id], MoveAxis::Z, 120.0), moved(0.0), "and cannot be lifted");
+        assert_eq!(limit(&chair, &[chair_id], MoveAxis::X, 80.0), moved(80.0), "X slides along the floor");
+        assert_eq!(limit(&chair, &[chair_id], MoveAxis::Y, 50.0), moved(50.0), "and Y too");
+
+        let mut project = empty_project();
+        let root = project.root().id();
+        let pendant = solid_box(&mut project, root, "Pendant", (40, 40, 30), place((0.0, 0.0, 2400.0)));
+        project.set_property(pendant, SYSTEM_CLASS, PropertyValue::class(class("85.01"))).expect("class the pendant");
+        let pendant_rule = rule(&project, &[pendant]);
+        assert_eq!(
+            pendant_rule.axes(),
+            [true, true, false],
+            "a ceiling or underside contact keeps the pendant in its plane"
+        );
+        assert_eq!(limit(&project, &[pendant], MoveAxis::Z, -80.0), moved(0.0), "free Z is refused");
     }
 
     #[test]

@@ -3592,6 +3592,7 @@ fn a_support_previews_on_a_panel_face_slides_and_is_refused_on_an_edge() {
         point: DVec3::new(100.0, 50.0, 18.0),
         normal: DVec3::Z,
         walls: None,
+        host: model::ClassCode::UNCLASSIFIED,
     };
     assert!(editor.offer_insert_surface(face), "a support takes a panel face");
     let first = editor.insert_preview().expect("a preview");
@@ -3624,6 +3625,7 @@ fn an_inset_foot_previews_on_an_edge_a_rail_spans_a_niche_and_a_free_class_goes_
         point: DVec3::new(0.0, 40.0, 10.0),
         normal: DVec3::X,
         walls: None,
+        host: model::ClassCode::UNCLASSIFIED,
     };
     assert!(editor.offer_insert_surface(edge), "an inset foot takes an edge");
     assert_eq!(editor.insert_preview().map(|preview| preview.anchor), Some(DVec3::new(0.0, 40.0, 10.0)));
@@ -3639,6 +3641,7 @@ fn an_inset_foot_previews_on_an_edge_a_rail_spans_a_niche_and_a_free_class_goes_
         point: DVec3::new(400.0, 0.0, 500.0),
         normal: DVec3::Y,
         walls: Some((left, right)),
+        host: model::ClassCode::UNCLASSIFIED,
     };
     assert!(editor.offer_insert_surface(niche), "a rail clings to the two side walls");
     let preview = editor.insert_preview().expect("a rail preview");
@@ -3649,6 +3652,70 @@ fn an_inset_foot_previews_on_an_edge_a_rail_spans_a_niche_and_a_free_class_goes_
     let anywhere = crate::InsertSurface { attach: model::Attach::Edge, ..edge };
     assert!(editor.offer_insert_surface(anywhere), "a class naming no surface stays free");
     assert_eq!(editor.insert_preview().map(|preview| preview.attach), Some(model::Attach::Free));
+}
+
+#[test]
+fn the_insertion_arm_reads_the_class_contact_set_and_host_classes() {
+    // T22, ADR 0361: the record's class names both the contact surface and the hosts that may carry
+    // it, so a handle clings only to a facade face, a sink sits only on a worktop and a pendant hangs
+    // from the ceiling or a permitted panel underside.
+    let mut editor = Editor::new();
+    editor.arm_insertion();
+    editor.set_insert_item(model::ItemId::new(2, 7).expect("a record"));
+
+    editor.set_insert_class(Some("50.04".parse().expect("the handle class")));
+    let facade = model::ClassCode::from_code(100_200).expect("10.20");
+    let face = crate::InsertSurface {
+        attach: model::Attach::Face,
+        point: DVec3::new(100.0, 50.0, 18.0),
+        normal: DVec3::X,
+        walls: None,
+        host: facade,
+    };
+    assert!(editor.offer_insert_surface(face), "a handle clings to a facade face");
+    assert_eq!(editor.insert_refusal(crate::Lang::En), None);
+    let edge = crate::InsertSurface { attach: model::Attach::Edge, ..face };
+    assert!(!editor.offer_insert_surface(edge), "a handle does not cling to an edge");
+    assert!(
+        editor.insert_refusal(crate::Lang::En).is_some_and(|text| text.contains("face") && text.contains("edge")),
+        "the refusal names the required and found surfaces"
+    );
+    let wrong_host = crate::InsertSurface { host: "20.01".parse().expect("worktop"), ..face };
+    assert!(!editor.offer_insert_surface(wrong_host), "a handle is not hosted by a worktop");
+    let refusal = editor.insert_refusal(crate::Lang::En).expect("a host refusal");
+    assert!(refusal.contains("Handle") && refusal.contains("20.01"), "{refusal}");
+
+    editor.set_insert_class(Some("60.01".parse().expect("the sink class")));
+    let worktop = "20.01".parse().expect("worktop");
+    let top_face = crate::InsertSurface {
+        attach: model::Attach::Face,
+        point: DVec3::new(200.0, 100.0, 900.0),
+        normal: DVec3::Z,
+        walls: None,
+        host: worktop,
+    };
+    assert!(editor.offer_insert_surface(top_face), "a sink sits on a worktop top surface");
+    let cabinet = crate::InsertSurface { host: "10.01.01".parse().expect("base cabinet"), ..top_face };
+    assert!(!editor.offer_insert_surface(cabinet), "a sink refuses a cabinet host");
+
+    editor.set_insert_class(Some("85.01".parse().expect("the pendant class")));
+    let ceiling = crate::InsertSurface {
+        attach: model::Attach::Free,
+        point: DVec3::new(0.0, 0.0, 2500.0),
+        normal: DVec3::Z,
+        walls: None,
+        host: model::ClassCode::UNCLASSIFIED,
+    };
+    assert!(editor.offer_insert_surface(ceiling), "a pendant hangs from the ceiling");
+    let underside = crate::InsertSurface {
+        attach: model::Attach::Underside,
+        normal: -DVec3::Z,
+        host: "10.11".parse().expect("horizontal panel"),
+        ..ceiling
+    };
+    assert!(editor.offer_insert_surface(underside), "and under a permitted panel underside");
+    let wrong_panel = crate::InsertSurface { host: "20.01".parse().expect("worktop"), ..underside };
+    assert!(!editor.offer_insert_surface(wrong_panel), "a worktop underside is not permitted");
 }
 
 #[test]

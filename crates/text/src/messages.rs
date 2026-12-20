@@ -923,6 +923,7 @@ messages! {
 
     // ── Semantic classes (ADR 0094) ──────────────────────────────────────────
     ClassFamilySeating = ["Seating", "Места для сидения"],
+    ClassFamilyInterior = ["Interior", "Интерьер"],
     ClassFamilyLying = ["Lying", "Места для лежания"],
     ClassFamilyCase = ["Case", "Корпус"],
     ClassFamilySurfaces = ["Surfaces", "Поверхности"],
@@ -1000,6 +1001,12 @@ messages! {
     ClassHangingRail = ["Hanging rail", "Штанга"],
     ClassFiller = ["Filler strip", "Добор"],
     ClassGeneralProduct = ["General product", "Изделие общего назначения"],
+    ClassPendant = ["Pendant", "Подвес"],
+    ClassFaucet = ["Faucet", "Смеситель"],
+    ClassVase = ["Vase", "Ваза"],
+    ClassPlant = ["Plant", "Растение"],
+    ClassFruitBowl = ["Fruit bowl", "Фруктовница"],
+    ClassBooks = ["Books", "Книги"],
 
     // ── Properties card ─────────────────────────────────────────────────────
     PropertiesTitle = ["Properties", "Свойства"],
@@ -3040,6 +3047,10 @@ messages! {
     InsertStatus = ["Placing {}", "Ставится {}"],
     InsertNothingToPlace = ["Choose a record of the catalogue first", "Сначала выберите запись каталога"],
     AttachFace = ["face", "плоскости"],
+    ContactFloor = ["floor", "полу"],
+    ContactWall = ["wall", "стене"],
+    ContactCeiling = ["ceiling", "потолку"],
+    ContactSurface = ["top surface", "верхней поверхности"],
     AttachEdge = ["edge", "торцу"],
     AttachNiche = ["niche", "нише"],
     AttachUnderside = ["underside", "нижней грани"],
@@ -3047,6 +3058,10 @@ messages! {
     InsertWrongSurface = [
         "This fitting attaches to a {}, not to a {}; point at a {}",
         "Эта фурнитура крепится к {}, а не к {}; укажите {}"
+    ],
+    InsertWrongHost = [
+        "The class {} may not sit on {}.",
+        "Класс {} не может стоять на {}."
     ],
     ToolMissingModel = ["Model", "Модель"],
     InsertPlacePhantom = ["Place the phantom", "Поставить фантом"],
