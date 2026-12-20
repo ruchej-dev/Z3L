@@ -48,6 +48,30 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
+- `[ ]` **H5** A contact plane is authored, attached and carried from the interface, so a maker binds an asset without the API
+  Why: H3 gave a node a contact plane and a host binding and the insertion arm reads the plane,
+   but node.contact_plane.set, node.contact_plane.clear and node.contact.place sit in
+   Place::Api only: no control creates a plane, the translate tool does not constrain a bound
+   item to its host face or jump it to another valid host during the drag (only the write guard
+   refuses at commit), and deleting a host leaves a dangling binding whose item then refuses to
+   move with a non-finite error until detached.
+  Shape: A contact-plane section on the placement card creates the plane by an armed gesture: a
+   click on the object surface sets the origin and outward normal with a flip, a preview draws
+   the plane, and one undo writes node.contact_plane.set; a clear button writes
+   node.contact_plane.clear. An attach action picks an opposing allowed host face and writes
+   node.contact.place in one undo, and the translate tool keeps a bound item on its host face
+   and jumps it to another opposing allowed host face under the pointer, showing the face and
+   committing one undo on release while a lift is refused with a sentence. Deleting a host
+   detaches every item bound to it in the same revision, keeping each placement. The inventory
+   rows name the new places and the ui-design audit is recorded in the task note.
+  Done: A test arms the gesture on a picked face and asserts the plane origin and normal
+   round-trip and one undo restores the node without a plane; a bound item dragged along its
+   host slides and stays on the face, lifting is refused with the reason named, and a drag onto
+   a second opposing host writes one binding and one undo; removing a host detaches its bound
+   items keeping their placement; the inventory rows show the new places; cargo xtask ci is
+   green.
+  `files: crates/ui/src/placement_card.rs,crates/ui/src/inventory.rs,crates/ui/src/editor/insert.rs,crates/model/src/project/contact_cmds.rs,crates/model/src/project/node_cmds.rs,app/src/translate_gizmo.rs,app/src/gizmo_math.rs,app/src/document.rs`
+
 ## Bugs
 
 ## Next
