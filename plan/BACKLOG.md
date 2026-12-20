@@ -47,6 +47,27 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[ ]` **Y37** A shadow ray passes through glazing with its Fresnel and absorption, so a window lights the room
+  Why: The audit of 2026-12-20 named the first correctness gap: `occluded()` in the tracer is a
+   plain `trace()` over every face, so a pane lies in the BVH as an opaque wall and every
+   next-event-estimation shadow ray to a light behind glass returns blocked (`plan/debt.md`,
+   ADR 0247). The light then arrives only through rare BSDF paths, whose MIS weight still
+   divides by the area and portal densities that cannot produce the path, so a window is both
+   dimmer and noisier than it should be: Y26 measured about 3 percent of missing light and the
+   kitchen scene loses almost all of it.
+  Shape: A visibility function that carries transmittance instead of a boolean: at a
+   transmissive face it multiplies the running throughput by the Fresnel term for the ray angle
+   and by Beer-Lambert absorption over the path inside the panel, continues along the same
+   straight line and returns the product; an opaque face still stops it. The three strategies
+   in `area_light`/`portal_light` are re-weighted so a strategy that cannot realize a path
+   through the pane does not sit in the denominator, or the pane becomes a fourth sampling
+   strategy; the choice is measured on the kitchen scene. Reflected and refracted branches of a
+   specular path keep their own MIS.
+  Done: A test traces next-event estimation through a 16 mm pane at normal and grazing
+   incidence and its radiance matches the analytic Fresnel times Beer-Lambert value within
+   tolerance; the floor luminance under the kitchen window at 4096 samples matches the no-pane
+   render within a stated percentage; the glass-casts-a-black-shadow debt entry is removed.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/mod.rs,app/src/cli.rs`
 
 ## Bugs
 
@@ -236,6 +257,93 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    gate; lookup finds the room shell, contact-plane and primitive mechanisms with file and doc
    citations; the skill passes cargo xtask skills and AGENTS names it; cargo xtask ci is green.
   `files: xtask/src/main.rs,plan/map.md,AGENTS.md,.pi/skills,docs/domain,plan/STATUS.md`
+- `[ ]` **Y38** A secondary ray leaves a surface along its geometric normal and a scaled offset, so contacts do not leak
+  Why: The secondary ray starts `SURFACE_BIAS = 0.1` mm along `frame.normal`, which is the
+   shading normal after bump and normal maps; on a 16 mm panel, a tight gap or a textured board
+   the offset can point across the surface and either miss the face it left or leave the
+   geometric surface, which shows as light leaks at contacts and dots along a terminator. The
+   audit raised it as a correctness item, not a look item.
+  Shape: Offset along the geometric normal on the side the ray leaves, scaled by the hit
+   distance and clamped to a fraction of the smallest panel thickness, or a self-intersection
+   test that retries with a growing offset. The same rule serves the shadow ray, the BSDF ray
+   and the photon gather; the constant stays as the floor and the scale is one number with both
+   ends written first.
+  Done: A panel test at 16 mm with a bump map traces 4096 samples and shows no leak or dot in a
+   stated A/B against the no-bump render; the grazing-incidence test that reproduced the leak
+   passes; no ray offset is larger than a stated fraction of the shortest panel edge.
+  `files: crates/final/src/gpu/shader.wgsl`
+- `[ ]` **Y39** Sampling stops only when a pixel is converged, and a switch can turn the early stop off for an experiment
+  Why: A pixel retires when its own estimate of the relative error falls under 1 percent after
+   32 samples (`retires`, `shader.wgsl`, `RETIRE_RELATIVE_ERROR`), and nothing can turn that
+   off: not `Settings`, not the CLI, not the Render place. With a heavy tail, such as light
+   through an opening, 32 samples underestimate the variance, so the pixel stops with a wrong
+   mean and a higher requested sample count never touches it, which is one credible reading of
+   the report that more samples do not help. The audit asked for the experiment and the tracer
+   cannot run it.
+  Shape: A `--no-retire` flag on the render and render-batch lines carried through `Settings`
+   into the dispatch loop as one boolean, plus a revisit of the estimate: variance from the
+   accumulator is biased low on a heavy tail, so either the minimum sample count rises, or the
+   test uses a wider confidence bound or a running maximum. The switch is diagnostic first; the
+   policy change waits for the measurement.
+  Done: A render with `--no-retire` traces the full requested sample count and a test reads the
+   per-pixel counters to prove every pixel reached it; a test on a synthetic heavy-tail pixel
+   set shows the revised estimate retires it later than the current one and a smooth pixel no
+   earlier; the command help line names the flag.
+  `files: crates/final/src/gpu/shader.wgsl,app/src/cli.rs,crates/final/src/gpu/mod.rs`
+- `[ ]` **Y40** A render dumps its own guide, light and filter stages as linear pictures, so a defect is measured rather than guessed
+  Why: The audit of the blotches went in circles because raw Monte Carlo noise and a filter
+   smudge look alike: a run offers only the finished picture, with no way to see albedo,
+   normal, distance, variance, direct and indirect light apart, and no way to set how many
+   a-trous levels the filter runs. The split filter and its demodulation already exist but turn
+   on only with a time budget, so the ordinary run cannot show them. Every hypothesis then
+   costs a render and a guess, which is exactly how the reports disagreed.
+  Shape: A `--aov` option on `z3l render` writes one linear picture per named channel (raw,
+   direct, indirect, albedo, normal, distance, variance, visibility); `--denoise-levels 0..3`
+   sets the filter depth; and the note documents one fixed-seed matrix of samples, denoise,
+   levels and retire states. The pictures are diagnostic files with a stated scale, not a
+   document type and not an interface surface, so 16-bit linear output stays with Y35.
+  Done: Each AOV writes a picture whose channel a test reads back within rounding;
+   `--denoise-levels 0` returns the samples unchanged; the matrix runs from one documented
+   command and its pictures are attached to the note; the render help names both options.
+  `files: app/src/cli.rs,crates/final/src/denoise.rs,crates/final/src/image.rs,crates/final/src/gpu/layout.rs`
+- `[ ]` **Y41** Direct and indirect light are filtered apart and the guide carries geometry, material and visibility, so a shadow edge stays an edge
+  Why: In an ordinary run the a-trous filter sees direct and indirect light summed, so the
+   noisy indirect part decides how much a sharp direct shadow is blurred; the guide carries
+   albedo, shading normal and distance only, so on a uniform wall a light edge is not an edge;
+   the brightness stop `SIGMA_RADIANCE = 0.4` barely slows a 20 percent step; and the blend
+   `alpha = r2 / (r2 + t2)` with `t = 0.2` percent is about 1 at working sample counts, so the
+   filtered picture all but replaces the samples. The audit named the filter the first suspect
+   for the blotches, and the split with albedo demodulation is already written behind the time
+   budget (Y21).
+  Shape: Run the split demodulated filter always rather than only under a time budget, classify
+   by vertex rather than by the first bounce, and extend the guide with the geometric normal, a
+   material or object id, roughness and a visibility or shadow term so a shadow edge survives.
+   The radiance stop becomes a number with both ends written, and the level count is chosen by
+   measurement. Every step is compared on the Y36 bench or a fixed-seed matrix, never by taste.
+  Done: A test on a synthetic step edge shows the direct and indirect parts filtered apart and
+   the edge preserved within a stated tolerance; a test shows the blend gives the samples at
+   the target error and the filter below it; the kitchen crop at 32 samples with and without
+   the change is compared at 1:1 in the note; the gate is green.
+  `files: crates/final/src/denoise.rs,crates/final/src/gpu/layout.rs,crates/final/src/gpu/mod.rs`
+- `[ ]` **Y42** The opening is sampled as its own mesh, so a non-rectangular window lights the room without blotches
+  Why: The portal is one largest empty inscribed rectangle found by the heuristic in
+   `app/src/scene_build.rs`; a non-rectangular or mullioned opening is only approximated and
+   the rest of the aperture is reachable through area sampling alone, which is where the
+   remaining variance and blotchy penumbra come from: Y24 measured 0.144 to 0.0265 relative
+   RMSE at 32 samples with the rectangle, not to zero. The audit proposed triangulating the
+   actual opening with a CDF, which is the right development once the correctness fixes of Y37
+   and Y38 land.
+  Shape: Build the portal as a mesh from the aperture the wall leaves, triangulate it, build a
+   cumulative area table over its triangles, sample a point with a real pdf and feed the
+   existing three-strategy MIS with that pdf instead of the rectangle density; keep the
+   inscribed rectangle as the fallback when triangulation refuses. The three strategies stay
+   weighted by the power heuristic and the lights behind the opening keep the same ids Y24
+   persists.
+  Done: A test on an L-shaped and a mullioned aperture shows the sampled pdf integrates to one
+   and the strategy weights sum to one; the kitchen scene at 32 samples improves relative RMSE
+   against the no-portal run and does not regress against the rectangle, with both numbers in
+   the note; the rectangle fallback is exercised by a test.
+  `files: app/src/scene_build.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs`
 
 ## Done
 
