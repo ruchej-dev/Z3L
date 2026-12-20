@@ -694,6 +694,55 @@ fn constructive_mesh_with(
     data
 }
 
+/// A panel's own body surface for the contact port, in panel-local millimetres (H4, ADR 0363).
+///
+/// The shape is the body the panel's machining plan builds — its outline, its through and blind
+/// cutouts and its bevels — tessellated by the kernel the caller owns. The kernel is cleared before
+/// this returns, so no solid outlives the answer. `None` is the world-box reading.
+pub fn panel_shape(panel: &Panel, kernel: &mut dyn SolidKernel) -> Option<geom::Shape> {
+    let geometry = panel.geometry_with_fallbacks().ok()?;
+    let built = param::build_panel(kernel, panel, &geometry, param::NO_CUTTERS);
+    let data = built.ok().and_then(|body| tessellate_panel(&*kernel, body, &TessOptions::default()).ok());
+    kernel.clear();
+    shape_from_mesh(&data?)
+}
+
+/// A constructive body's own surface for the contact port, in its local millimetres (H4, ADR 0363).
+///
+/// A single extrusion without a hole is answered analytically, exactly as the viewport builds it; a
+/// history with a boolean step or a hole is built by the kernel and tessellated. The kernel is
+/// cleared before this returns. `None` is the world-box reading.
+pub fn constructive_shape(constructive: &Constructive, kernel: &mut dyn SolidKernel) -> Option<geom::Shape> {
+    if constructive.features().len() == 1 && constructive.holes().is_empty() {
+        let data = constructive_mesh(constructive).ok()?;
+        return shape_from_mesh(&data);
+    }
+    let built = param::evaluate_constructive_body(kernel, constructive);
+    let data = built.ok().and_then(|body| tessellate_panel(&*kernel, body, &TessOptions::default()).ok());
+    kernel.clear();
+    shape_from_mesh(&data?)
+}
+
+/// A tessellated body as the contact port's closed triangle surface.
+///
+/// The render mesh stores single-precision positions in millimetres; a workshop coordinate stays
+/// well inside the micrometre the document stores, so the surface is the body the kernel built.
+fn shape_from_mesh(data: &MeshData) -> Option<geom::Shape> {
+    if data.positions.is_empty() || data.indices.len() < 3 {
+        return None;
+    }
+    let vertices: Vec<DVec3> = data
+        .positions
+        .iter()
+        .map(|point| DVec3::new(f64::from(point[0]), f64::from(point[1]), f64::from(point[2])))
+        .collect();
+    let mut triangles: Vec<[u32; 3]> = Vec::with_capacity(data.indices.len() / 3);
+    for [a, b, c] in data.indices.as_chunks::<3>().0 {
+        triangles.push([*a, *b, *c]);
+    }
+    geom::Shape::mesh(vertices, triangles).ok()
+}
+
 /// One panel to evaluate: the node, its resolved geometry and the inputs its derivation reads.
 ///
 /// A panel's mesh needs its own features and the catalogue's band profiles; its holes need the

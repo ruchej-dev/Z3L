@@ -24,7 +24,7 @@ use engine::{
     PanelCornerBandingSet, PanelCornerClear, PanelCornerSet, PanelDiagnostic, PanelEdgeBandingClear,
     PanelEdgeBandingSet, PanelEdgeProfileClear, PanelEdgeProfileSet, PanelMachiningAdd, PanelMachiningUpdate,
     PanelMaterialSet, PanelOutlineToContour, PanelResize, PanelRingBandingClear, PanelRingBandingSet,
-    PanelThicknessSet, PanelTrimSet, Session,
+    PanelThicknessSet, PanelTrimSet, Session, operation_of,
 };
 use model::{
     ContourSegmentId, CornerBanding, CornerFeature, CornerFeatureKind, DecorDirection, EdgeBanding, EdgeId,
@@ -734,6 +734,11 @@ pub(crate) enum PanelAction {
     /// A joint is not a node, so the card cannot set the selection itself: it reports the record the
     /// click named and the editor puts it where a viewport click puts one (U159).
     SelectJoint(Id),
+    /// Arm the cutout-contour drawing tool for this panel (H4, ADR 0363).
+    StartCutoutDrawing {
+        /// The panel whose face takes the closed contour.
+        panel: Id,
+    },
 }
 
 /// Draws the shared *Edit contour* entry state and returns whether the button was pressed.
@@ -1031,6 +1036,19 @@ impl PanelCard {
                 self.show_bands(ui, session, panel_id, panel, rules, &mut actions);
             }
             PanelCategory::Machining => {
+                let cutout_admitted =
+                    operation_of(MachiningKind::Cutout).is_none_or(|operation| rules.admits(operation));
+                let cut_button =
+                    ui.add_enabled(cutout_admitted, egui::Button::new(Message::CutoutByContour.text(lang)));
+                let cut_button = if cutout_admitted {
+                    cut_button.on_hover_text(Message::CutoutByContourHint.text(lang))
+                } else {
+                    cut_button.on_disabled_hover_text(Message::CutoutNeedsOperation.text(lang))
+                };
+                if cut_button.clicked() {
+                    contour_request = PanelAction::StartCutoutDrawing { panel: panel_id };
+                }
+                ui.add_space(theme::STEP);
                 if let Some(machining) = self.machining.show(ui, &context, &mut machining_actions, Group::Cuts) {
                     contour_request = PanelAction::StartCutoutContour { panel: panel_id, machining };
                 }
@@ -4849,5 +4867,59 @@ mod tests {
         let texts = drawn_texts(&context, &mut session, panel);
         assert!(!texts.iter().any(|text| text == "Picture placement"), "{texts:?}");
         assert!(!texts.iter().any(|text| text == "Tile width"), "{texts:?}");
+    }
+
+    #[test]
+    fn the_machining_category_offers_cut_by_contour_and_asks_the_editor_to_arm_it() {
+        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let panel = Id::new(2).expect("panel id");
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let mut frame = |events: Vec<egui::Event>| {
+            let mut action = PanelAction::None;
+            let output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 520.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut card = PanelCard { category: PanelCategory::Machining, ..Default::default() };
+                    action = card.show(ui, &mut session, Some(panel), None, true, egui::Rect::NOTHING);
+                },
+            );
+            (action, output)
+        };
+        let (_, output) = frame(Vec::new());
+        let texts = painted(&output);
+        let at = role_center(&output, egui::accesskit::Role::Button, Message::CutoutByContour.text(crate::Lang::En));
+        output.drop_without_applying_deltas();
+        let at = at.unwrap_or_else(|| panic!("the Cut by contour button is drawn: {texts:?}"));
+        let mut asked = PanelAction::None;
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ] {
+            let (action, output) = frame(events);
+            output.drop_without_applying_deltas();
+            if action != PanelAction::None {
+                asked = action;
+            }
+        }
+        assert_eq!(asked, PanelAction::StartCutoutDrawing { panel });
+        assert_eq!(session.project().revision(), testkit::sample_project().revision(), "arming writes nothing");
     }
 }

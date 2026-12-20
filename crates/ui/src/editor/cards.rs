@@ -222,6 +222,7 @@ impl Editor {
                         PanelAction::StartCutoutContour { panel, machining } => {
                             self.start_contour_edit(session.project(), ContourTarget::Cutout { panel, machining });
                         }
+                        PanelAction::StartCutoutDrawing { panel } => self.start_cutout_drawing(panel),
                     }
                 }
             }

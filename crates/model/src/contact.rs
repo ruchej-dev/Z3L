@@ -77,6 +77,18 @@ pub enum ContactError {
     /// The item was asked to move off its host face plane.
     #[error("the item's contact point is off its host face plane")]
     OffPlane,
+    /// A contact cutline names a host that is not a panel, so there is no board to cut.
+    #[error("the contact cutline needs a panel host, and node {host} is not a panel")]
+    CutlineNotOnPanel {
+        /// The host that cannot take a cutline cutout.
+        host: Id,
+    },
+    /// A contact cutline lies on a panel face that is not one of its two large faces.
+    #[error("the contact cutline on panel {host} does not lie on its large face")]
+    CutlineNotOnFace {
+        /// The panel whose face cannot carry the cutline.
+        host: Id,
+    },
     /// The node has no contact host binding.
     #[error("node {node} is not attached to a host")]
     NotAttached {
@@ -191,6 +203,36 @@ impl TryFrom<ContactPlaneWire> for ContactPlane {
 impl From<ContactPlane> for ContactPlaneWire {
     fn from(plane: ContactPlane) -> Self {
         Self { origin: plane.origin, normal: plane.normal.to_array(), support: plane.support, cutline: plane.cutline }
+    }
+}
+
+/// The derived cutout a mounted contact cutline wrote on its host panel (H4, ADR 0363).
+///
+/// The property records only the link: the host panel and the machining record it owns. The record
+/// itself is an ordinary through cutout on that panel, so the body, the diagnostics and the order
+/// package read one cutout and not a second kind; the link is what lets a slide, a turn, a rehost
+/// or a detach update or remove exactly that record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DerivedCutout {
+    host: Id,
+    machining: crate::MachiningId,
+}
+
+impl DerivedCutout {
+    /// Builds a link from an item's derived cutout to its host panel's machining record.
+    pub const fn new(host: Id, machining: crate::MachiningId) -> Self {
+        Self { host, machining }
+    }
+
+    /// The host panel that owns the derived cutout.
+    pub const fn host(self) -> Id {
+        self.host
+    }
+
+    /// The machining record the host panel owns for this item.
+    pub const fn machining(self) -> crate::MachiningId {
+        self.machining
     }
 }
 

@@ -12,6 +12,7 @@
 use geom::DVec3;
 use units::Length;
 
+use super::contact_cutline::ContactCutoutPlan;
 use crate::contact::{
     ContactAttachment, ContactError, ContactHost, ContactPlane, align_normal, face_basis, opposes, unit,
 };
@@ -45,16 +46,23 @@ impl Project {
             return Err(ProjectError::NodeNotFound { id });
         }
         let next_revision = self.next_revision()?;
-        match plane {
+        let old_cutout = self.contact_cutout(id);
+        let mut plan = match (&plane, self.contact_host(id)) {
+            (Some(new_plane), Some(binding)) => self.plan_contact_cutout(new_plane, &binding, old_cutout)?,
+            _ => ContactCutoutPlan::removal(old_cutout),
+        };
+        let plane_value = match &plane {
             Some(plane) => {
-                let value = serde_json::to_value(&plane).map_err(|_| ContactError::NonFinite)?;
-                self.write_property_direct(id, SYSTEM_CONTACT_PLANE, Some(PropertyValue::structured(value)))?;
+                Some(PropertyValue::structured(serde_json::to_value(plane).map_err(|_| ContactError::NonFinite)?))
             }
-            None => {
-                self.write_property_direct(id, SYSTEM_CONTACT_PLANE, None)?;
-                self.write_property_direct(id, SYSTEM_CONTACT_HOST, None)?;
-            }
+            None => None,
+        };
+        self.reserve_contact_cutout_ids(std::slice::from_mut(&mut plan))?;
+        self.write_property_direct(id, SYSTEM_CONTACT_PLANE, plane_value)?;
+        if plane.is_none() {
+            self.write_property_direct(id, SYSTEM_CONTACT_HOST, None)?;
         }
+        self.apply_contact_cutout(id, &plan)?;
         self.revision = next_revision;
         Ok(next_revision)
     }
@@ -65,7 +73,9 @@ impl Project {
             return Err(ContactError::NotAttached { node: id }.into());
         }
         let next_revision = self.next_revision()?;
+        let plan = ContactCutoutPlan::removal(self.contact_cutout(id));
         self.write_property_direct(id, SYSTEM_CONTACT_HOST, None)?;
+        self.apply_contact_cutout(id, &plan)?;
         self.revision = next_revision;
         Ok(next_revision)
     }
@@ -139,8 +149,12 @@ impl Project {
         normal_world: DVec3,
     ) -> Result<Revision, ProjectError> {
         let attachment = self.contact_attachment(node, host, point_world, normal_world)?;
+        let plane = self.contact_plane(node).ok_or(ContactError::NoContactPlane { node })?;
+        let mut plan = self.plan_contact_cutout(&plane, attachment.host(), self.contact_cutout(node))?;
         let next_revision = self.next_revision()?;
+        self.reserve_contact_cutout_ids(std::slice::from_mut(&mut plan))?;
         let value = serde_json::to_value(attachment.host()).map_err(|_| ContactError::NonFinite)?;
+        self.apply_contact_cutout(node, &plan)?;
         let Some(target) = self.node_mut(node) else {
             return Err(ProjectError::NodeNotFound { id: node });
         };
@@ -253,7 +267,12 @@ impl Project {
     }
 
     /// Writes one property on any node, root included, without bumping the revision.
-    fn write_property_direct(&mut self, id: Id, key: &str, value: Option<PropertyValue>) -> Result<(), ProjectError> {
+    pub(crate) fn write_property_direct(
+        &mut self,
+        id: Id,
+        key: &str,
+        value: Option<PropertyValue>,
+    ) -> Result<(), ProjectError> {
         if id == self.root.id() {
             match value {
                 Some(value) => self.root.set_property(key, value)?,

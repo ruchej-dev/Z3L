@@ -298,6 +298,8 @@ pub fn tool_activity(armed: Armed) -> Option<ToolActivity> {
         (Some((_, DrawIntent::Product)), _, _, _) => Some(ToolActivity::ProductContour),
         // A primitive's placement is a draft like any other, so the pressed cell is the sphere's.
         (Some((_, DrawIntent::Primitive(kind))), _, _, _) => Some(ToolActivity::Primitive(kind)),
+        // A cutout contour has no ribbon cell of its own: the panel card arms the draft.
+        (Some((_, DrawIntent::Cutout(_))), _, _, _) => None,
         (None, true, _, _) => Some(ToolActivity::ProductFrame),
         (None, false, Some((class, mode)), _) => Some(ToolActivity::Fill { class, mode }),
         (None, false, None, true) => Some(ToolActivity::Measure),

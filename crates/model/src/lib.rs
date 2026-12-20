@@ -73,7 +73,7 @@ pub use connection::{
     check_joints,
 };
 pub use contact::{
-    CONTACT_PLANE_TOLERANCE_MM, ContactAttachment, ContactError, ContactHost, ContactPlane,
+    CONTACT_PLANE_TOLERANCE_MM, ContactAttachment, ContactError, ContactHost, ContactPlane, DerivedCutout,
     MAX_CONTACT_TILT_MILLIDEGREES, world_normal, world_point_mm,
 };
 pub use container::{Container, Envelope, EnvelopeError};
@@ -153,15 +153,16 @@ pub use project::{
     FLAT_FRAGMENT_MAX_SIDE_MM, FLAT_FRAGMENT_THICKNESS_MM, FillMode, FillMount, FillPlan, FillRefusal, FillRequest,
     FillRowAsk, FillRowPlan, FillRowRefusal, Leftover, MoveAxes, MoveAxis, MoveLimit, MoveRule, MoveSettings, Niche,
     NichePlane, NicheRefusal, NicheShape, NodeEntry, PanelBandingSet, Probe, ProbeFace, ProbeHit, Project,
-    ProjectError, Resting, RotateLimit, RotateRule, SMALL_MESH_MM, SMALL_MESH_VERTICES, SNAP_GRID_MM, SceneMark, Sight,
-    SnapAnswer, SnapAxis, SnapEnd, SnapKind, SnapKinds, SnapMode, SnapPlane, SnapRequest, SnapSettings, SnapSurface,
-    SnapTarget, Stop, SurfaceKind, fill_row, free_axis, round_free_coordinate, snap_axis, snap_grid,
+    ProjectError, Resting, RotateLimit, RotateRule, SMALL_MESH_MM, SMALL_MESH_VERTICES, SNAP_GRID_MM, SceneMark,
+    ShapeProvider, Sight, SnapAnswer, SnapAxis, SnapEnd, SnapKind, SnapKinds, SnapMode, SnapPlane, SnapRequest,
+    SnapSettings, SnapSurface, SnapTarget, Stop, SurfaceKind, fill_row, free_axis, round_free_coordinate, snap_axis,
+    snap_grid,
 };
 pub use properties::{
     K3_ELEMENTS, Properties, PropertyChange, PropertyError, PropertyValue, PrototypeKind, SOURCE_NAME, SYSTEM_CLASS,
-    SYSTEM_COMPARTMENT, SYSTEM_COMPONENT, SYSTEM_CONTACT_HOST, SYSTEM_CONTACT_PLANE, SYSTEM_CUTAWAY, SYSTEM_MANUAL,
-    SYSTEM_MATERIAL_NAME, SYSTEM_PROTOTYPE_ID, SYSTEM_PROTOTYPE_KIND, SYSTEM_PROTOTYPE_PARAMETERS,
-    SYSTEM_PROTOTYPE_VERSION,
+    SYSTEM_COMPARTMENT, SYSTEM_COMPONENT, SYSTEM_CONTACT_CUTOUT, SYSTEM_CONTACT_HOST, SYSTEM_CONTACT_PLANE,
+    SYSTEM_CUTAWAY, SYSTEM_MANUAL, SYSTEM_MATERIAL_NAME, SYSTEM_PROTOTYPE_ID, SYSTEM_PROTOTYPE_KIND,
+    SYSTEM_PROTOTYPE_PARAMETERS, SYSTEM_PROTOTYPE_VERSION,
 };
 pub use query::{NodeQuery, PropertyPredicate, StructuralKind};
 pub use side::Side;

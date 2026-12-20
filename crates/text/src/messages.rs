@@ -3220,6 +3220,18 @@ messages! {
     CmdSetEdgeProfile = ["Set end profile", "Задать профиль торца"],
     CmdClearEdgeProfile = ["Clear end profile", "Убрать профиль торца"],
     CmdAddMachining = ["Add machining", "Добавить обработку"],
+    CmdCutPanelByContour = ["Cut the panel by contour", "Вырезать панель по контуру"],
+    CutoutByContour = ["Cut by contour", "Вырезать по контуру"],
+    CutoutByContourHint = [
+        "Draw a closed contour on the panel face; Close or Enter cuts the panel",
+        "Нарисуйте замкнутый контур на пласти панели; «Замкнуть» или Enter создаст вырез"
+    ],
+    CutoutNeedsOperation = ["This panel's class admits no cutout", "Класс панели не допускает вырез"],
+    CutoutContourOpen = [
+        "The cutout contour is open; close it to cut the panel",
+        "Контур выреза не замкнут; замкните его, чтобы вырезать панель"
+    ],
+    CutoutNeedsPanelFace = ["Draw the cutout on the panel face", "Нарисуйте вырез на пласти панели"],
     CmdUpdateMachining = ["Update machining", "Изменить обработку"],
     CmdRemoveMachining = ["Remove machining", "Удалить обработку"],
     CmdMoveMachining = ["Move machining", "Переместить обработку"],

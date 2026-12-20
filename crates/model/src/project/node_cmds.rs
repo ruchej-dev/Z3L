@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use geom::DVec3;
 use units::Length;
 
+use super::contact_cutline::{ContactCutoutPlan, strip_contact_cutout_links};
 use crate::frame::children_center;
 use crate::tree::{assign_new_ids, count_nodes, node_height, remap_references};
 use crate::*;
@@ -349,11 +350,23 @@ impl Project {
         }
         let next_revision = self.next_revision()?;
         // A bound item may slide on its host face or turn about its normal, never lift off it; a
-        // host move carries every attached item in the same revision (H3, ADR 0362).
+        // host move carries every attached item in the same revision (H3, ADR 0362). A cutline on
+        // the plane rewrites its derived cutout in that same revision (H4, ADR 0363).
         let mut bindings: Vec<(Id, ContactHost)> = Vec::new();
+        let mut cutouts: Vec<(Id, ContactCutoutPlan)> = Vec::new();
         for (id, placement) in placements {
             if let Some(updated) = self.slide_contact_binding(*id, *placement, placements)? {
+                let plane = self.contact_plane(*id).ok_or(ContactError::NoContactPlane { node: *id })?;
+                let plan = self.plan_contact_cutout(&plane, &updated, self.contact_cutout(*id))?;
                 bindings.push((*id, updated));
+                cutouts.push((*id, plan));
+            }
+        }
+        if !cutouts.is_empty() {
+            let mut plans: Vec<ContactCutoutPlan> = cutouts.iter().map(|(_, plan)| plan.clone()).collect();
+            self.reserve_contact_cutout_ids(&mut plans)?;
+            for ((_, slot), reserved) in cutouts.iter_mut().zip(plans) {
+                *slot = reserved;
             }
         }
         for (id, placement) in placements {
@@ -368,6 +381,9 @@ impl Project {
                 return Err(ProjectError::NodeNotFound { id });
             };
             node.properties_mut().insert(SYSTEM_CONTACT_HOST, PropertyValue::structured(value))?;
+        }
+        for (id, plan) in &cutouts {
+            self.apply_contact_cutout(*id, plan)?;
         }
         self.revision = next_revision;
         let explicit: Vec<Id> = placements.iter().map(|(id, _)| *id).collect();
@@ -386,6 +402,7 @@ impl Project {
             return Err(ProjectError::NodeNotFound { id });
         }
         let next_revision = self.next_revision()?;
+        self.clean_removed_contact_cutouts(&[id]);
         if self.detach(id).is_none() {
             return Err(ProjectError::NodeNotFound { id });
         }
@@ -415,6 +432,7 @@ impl Project {
             return Err(ProjectError::NoNodes);
         }
         let next_revision = self.next_revision()?;
+        self.clean_removed_contact_cutouts(&targets);
         for id in &targets {
             if self.detach(*id).is_none() {
                 return Err(ProjectError::NodeNotFound { id: *id });
@@ -449,6 +467,7 @@ impl Project {
         let mut map = BTreeMap::new();
         let new_id = assign_new_ids(&mut copy, &mut ids.into_iter(), &mut map)?;
         remap_references(&mut copy, &map);
+        strip_contact_cutout_links(&mut copy);
         // A copied pair carries its joints and a copied board does not: the joint joins the copy only
         // when every panel it names was copied with it (K13, `docs/domain/fasteners.md` §5).
         let drafts = self.copy_connections(&map);

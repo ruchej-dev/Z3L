@@ -4125,3 +4125,42 @@ fn the_loft_mode_refuses_an_opposite_winding_and_stays_armed() {
     assert!(editor.commit_loft(&mut session, crate::Lang::En).is_err(), "a refused loft is not stored");
     assert!(editor.loft_arm().is_some(), "the arm stays live to fix the picks");
 }
+
+#[test]
+fn a_cutout_drawn_on_a_panel_face_cuts_one_cutout_in_one_undo_entry() {
+    let mut session = Session::with_directory(sample_project(), sample_catalog());
+    let mut editor = Editor::new();
+    let panel = Id::new(2).expect("sample panel");
+    editor.select_node(Some(panel));
+    let revision = session.project().revision();
+    editor.start_cutout_drawing(panel);
+    let points = [(100, 100), (300, 100), (300, 250), (100, 250)];
+    for (index, (x, y)) in points.into_iter().enumerate() {
+        editor.drawing_point([millimetres(x), millimetres(y)]).expect("cutout point");
+        if index == 3 {
+            let refusal = editor
+                .commit_drawing(&mut session, Placement::IDENTITY, crate::Lang::En)
+                .expect_err("an open contour is refused");
+            assert!(
+                refusal.contains(text::Message::CutoutContourOpen.text(crate::Lang::En)),
+                "the refusal names the open contour: {refusal}"
+            );
+            assert!(editor.drawing().is_some(), "the refusal keeps the draft editable");
+        }
+    }
+    let drawn = editor
+        .close_and_commit_drawing(&mut session, Placement::IDENTITY, crate::Lang::En)
+        .expect("the closed contour cuts the panel");
+    assert_eq!(drawn.intent, DrawIntent::Cutout(panel));
+    assert!(editor.drawing().is_none(), "the close ends the tool");
+    assert_eq!(session.project().revision(), revision.checked_next().expect("one revision"));
+    let machining = session.project().panel(panel).expect("panel").machining();
+    assert_eq!(machining.len(), 1, "one cutout");
+    let CutoutShape::Contour(ring) = machining[0].cutout().expect("cutout").shape() else {
+        panic!("a contour cutout");
+    };
+    assert_eq!(ring.bounds_micrometres(), ([100_000, 100_000], [300_000, 250_000]));
+    session.undo().expect("one undo removes the cutout");
+    assert!(session.project().panel(panel).expect("panel").machining().is_empty());
+    assert!(!session.can_undo(), "the cutout was one undo entry");
+}

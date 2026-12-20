@@ -829,6 +829,78 @@ impl Project {
         Ok(())
     }
 
+    /// Cuts a panel by a closed contour in one face-anchored cutout record and bumps the revision
+    /// once (H4, ADR 0363).
+    ///
+    /// The path is in nominal panel-local coordinates, the same frame a cutout stores. An open or
+    /// self-crossing chain is a named [`ProjectError::CutoutPath`], a cutout that reaches no material
+    /// or leaves the core a [`ProjectError::CutoutOutsidePanel`], and a cutout that overlaps an
+    /// existing one a [`ProjectError::CutoutOverlap`]; the same validation runs as `panel.machining.add`.
+    pub fn cut_panel_by_contour(
+        &mut self,
+        panel: Id,
+        anchor: MachiningAnchor,
+        depth: CutoutDepth,
+        contour: &Path,
+    ) -> Result<MachiningId, ProjectError> {
+        let ring = contour.to_contour()?;
+        self.add_machining(panel, anchor, MachiningParams::Cutout(Cutout::new(CutoutShape::Contour(ring), depth)))
+    }
+
+    /// Checks a cutout a mounted contact cutline would write on `panel` without changing the
+    /// document. `existing` is the derived record a slide or turn updates, excluded from the
+    /// overlap and core checks (H4, ADR 0363).
+    pub(crate) fn validate_derived_cutout(
+        &self,
+        panel: Id,
+        existing: Option<MachiningId>,
+        anchor: MachiningAnchor,
+        params: &MachiningParams,
+    ) -> Result<(), ProjectError> {
+        let panel_node = self.panel(panel).ok_or(ProjectError::PanelNotFound { id: panel })?;
+        match existing.filter(|id| panel_node.machining_by_id(*id).is_some()) {
+            Some(id) => self.validate_machining_update(panel, id, anchor, params),
+            None => self.validate_machining(panel, anchor, params),
+        }
+    }
+
+    /// Writes a validated derived cutout on a host panel without bumping the revision, so the
+    /// enclosing attach, slide, turn or detach spends one undo entry.
+    pub(crate) fn write_derived_cutout(
+        &mut self,
+        panel: Id,
+        existing: Option<MachiningId>,
+        id: Id,
+        anchor: MachiningAnchor,
+        params: MachiningParams,
+    ) -> Result<MachiningId, ProjectError> {
+        let has_existing =
+            existing.is_some_and(|id| self.panel(panel).is_some_and(|p| p.machining_by_id(id).is_some()));
+        let Some((_depth, panel_node)) = self.panel_mut(panel) else {
+            return Err(ProjectError::PanelNotFound { id: panel });
+        };
+        if let Some(existing) = existing.filter(|_| has_existing)
+            && let Some((index, _)) = panel_node.machining_at(existing)
+        {
+            panel_node.replace_machining_at(index, Machining::new(existing, anchor, params));
+            return Ok(existing);
+        }
+        let machining = MachiningId::from_id(id);
+        panel_node.push_machining(Machining::new(machining, anchor, params));
+        Ok(machining)
+    }
+
+    /// Removes a derived cutout record from its host panel without bumping the revision; a missing
+    /// panel or record is a no-op, because the enclosing command is already taking the link away.
+    pub(crate) fn remove_derived_cutout(&mut self, panel: Id, machining: MachiningId) {
+        let Some((_depth, panel_node)) = self.panel_mut(panel) else {
+            return;
+        };
+        if let Some((index, _)) = panel_node.machining_at(machining) {
+            panel_node.remove_machining_at(index);
+        }
+    }
+
     /// Adds a face-anchored cutout and bumps the revision once.
     ///
     /// This is the one-operation shorthand over [`Project::add_machining`]: it builds

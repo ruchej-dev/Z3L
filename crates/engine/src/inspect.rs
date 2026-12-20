@@ -238,6 +238,7 @@ pub fn inspect(
     directory: &Catalogue,
     profile: &WorkshopProfile,
     contact: &dyn Contact,
+    shapes: &dyn model::ShapeProvider,
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
     for product in project.products() {
@@ -252,7 +253,7 @@ pub fn inspect(
             continue;
         }
         envelope_out(project, product, &envelope, &parts, &mut findings);
-        body_overlap(project, &parts, contact, &mut findings);
+        body_overlap(project, &parts, contact, shapes, &mut findings);
         shelf_fit(project, product, &parts, profile, &mut findings);
         rail_place(project, product, &envelope, &parts, profile, &mut findings);
         edge_band(project, product, &parts, &mut findings);
@@ -1052,7 +1053,13 @@ fn footprint_distance(envelope: &Envelope, point: DVec2) -> f64 {
 }
 
 /// `body_overlap`: two parts of one product share volume, while a body in its own case stays legal.
-fn body_overlap(project: &Project, parts: &[Id], contact: &dyn Contact, out: &mut Vec<Finding>) {
+fn body_overlap(
+    project: &Project,
+    parts: &[Id],
+    contact: &dyn Contact,
+    shapes: &dyn model::ShapeProvider,
+    out: &mut Vec<Finding>,
+) {
     let measured: Vec<(Id, (DVec3, DVec3))> =
         parts.iter().filter_map(|id| project.world_box(*id).map(|box_| (*id, box_))).collect();
     for first in 0..measured.len() {
@@ -1066,7 +1073,7 @@ fn body_overlap(project: &Project, parts: &[Id], contact: &dyn Contact, out: &mu
             {
                 continue;
             }
-            if project.parts_overlap(*a, *b, Some(contact)) {
+            if project.parts_overlap_with(*a, *b, Some(contact), Some(shapes)) {
                 push(
                     out,
                     Code::BodyOverlap,

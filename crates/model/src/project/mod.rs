@@ -14,6 +14,7 @@ use crate::tree::{Parents, attach, detach, find_container_mut, find_node_mut, fo
 mod camera_light_cmds;
 mod connection_cmds;
 mod contact_cmds;
+mod contact_cutline;
 mod contact_shape;
 mod drilling_cmds;
 mod error;
@@ -35,6 +36,7 @@ mod snap;
 mod surface;
 mod wire;
 
+pub use contact_shape::ShapeProvider;
 pub use drilling_cmds::{AxisPanel, DrillingAt};
 pub use error::ProjectError;
 pub use fill::{

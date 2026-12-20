@@ -108,6 +108,8 @@ pub struct Deps<'a> {
     pub instances: Option<&'a crate::parts::Resolve>,
     /// The session's contact adapter.
     pub contact: &'a dyn Contact,
+    /// The session's shape provider: what measures a panel or constructive body by its real face.
+    pub shapes: &'a dyn model::ShapeProvider,
     /// The session's geometry kernel service: what a body no parameter describes is cut with.
     ///
     /// A baked mesh has no feature history to append a step to, so the operation is applied once and
@@ -347,6 +349,7 @@ static COMMANDS: &[CommandSpec] = &[
     panel_cmds::EDGE_PROFILE_SET,
     panel_cmds::EDGE_PROFILE_CLEAR,
     panel_cmds::MACHINING_ADD,
+    panel_cmds::PANEL_CUTOUT_CUT,
     panel_cmds::MACHINING_UPDATE,
     panel_cmds::MACHINING_REMOVE,
     panel_cmds::MACHINING_MOVE,
@@ -1101,7 +1104,11 @@ mod tests {
         assert_eq!(environment.label().text(Lang::En), "Set scene environment");
         let ies = registry.get("light.ies.set").expect("light.ies.set is registered");
         assert_eq!(ies.label().text(Lang::En), "Set light photometry");
-        assert_eq!(registry.specs().len(), 135);
+        // A manual cutout by a closed contour is its own command, reused by the card's drawn tool
+        // (H4, ADR 0363).
+        let cut = registry.get("panel.cutout.cut").expect("panel.cutout.cut is registered");
+        assert_eq!(cut.label().text(Lang::En), "Cut the panel by contour");
+        assert_eq!(registry.specs().len(), 136);
     }
 
     #[test]

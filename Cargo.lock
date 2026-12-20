@@ -1250,6 +1250,7 @@ dependencies = [
  "contact-parry",
  "export",
  "geom",
+ "kernel-truck",
  "materials",
  "mesh",
  "model",

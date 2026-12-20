@@ -541,6 +541,7 @@ pub fn demo_session() -> Result<Session, String> {
     project.validate().map_err(describe)?;
     Ok(Session::with_directory(project, default_catalog()?)
         .with_contact(contact_engine())
+        .with_shapes(crate::contact_shapes::contact_shapes_engine())
         .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine()))
 }
 
@@ -605,6 +606,7 @@ pub fn empty_session_with(directory: impl Into<std::sync::Arc<catalog::Catalogue
     let project = Project::new(root).map_err(describe)?;
     Ok(Session::with_directory(project, directory)
         .with_contact(contact_engine())
+        .with_shapes(crate::contact_shapes::contact_shapes_engine())
         .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine()))
 }
 
@@ -4846,6 +4848,7 @@ mod tests {
         let scene = project::SceneFile::read(std::path::Path::new(&path)).expect("the scene reads");
         let mut session = Session::with_directory(scene.into_document(), sample_catalog())
             .with_contact(contact_engine())
+            .with_shapes(crate::contact_shapes::contact_shapes_engine())
             .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine());
         let mut kernel = TruckKernel::new();
         let mut cache = EvaluationCache::new();
