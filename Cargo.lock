@@ -1255,6 +1255,7 @@ dependencies = [
  "mesh",
  "model",
  "param",
+ "project",
  "schemars",
  "serde",
  "serde_json",

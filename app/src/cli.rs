@@ -20,6 +20,7 @@
 //! read. [`run`] writes the report and returns the exit code. Nothing here panics: a closed pipe is
 //! a failed write like any other, and the only exit is the caller's `std::process::exit`.
 
+mod assets;
 mod commands;
 mod guide;
 mod inspect;
@@ -95,6 +96,9 @@ usage: z3l                 open the editor
        z3l query <scene.z3l> z3l://scene/tree|box|parts|diagnostics
        z3l scene info <scene.z3l> [--compact]
        z3l scene diff <a.z3l> <b.z3l> [--compact]
+       z3l assets list [--folder <slug>]
+       z3l assets promote <asset-id> [--item <item-id>] [--package <name> --kind <slug> --name <text> --slug <code>]
+       z3l assets save <scene.z3l> --node <id>[,<id>...] --name <text> --folder <slug>
        z3l materials [--library standard|workspace|external|scene] [--name <text>] [--id <n>] [--short]
        z3l materials --upgrade
        z3l materials set <id> [--roughness <f>] [--coat <f>] [--finish <f>] [--fibre-axis width|height]
@@ -488,6 +492,8 @@ pub enum Command {
     SceneDiff(SceneDiffArgs),
     /// List the workshop's render material library and exit (U178).
     Materials(MaterialsArgs),
+    /// Inspect or edit the workspace's interior asset library without a window (N45).
+    Assets(AssetsArgs),
     /// Edit one record of the workshop's own render-material library (U194).
     MaterialSet(MaterialSetArgs),
     /// Trace one render material record to a PNG, with no window (U194).
@@ -497,6 +503,49 @@ pub enum Command {
     MaterialOp(materials::MaterialRequest),
     /// Run the inspector's rules over a saved scene and print what they prove.
     Inspect(InspectArgs),
+}
+
+/// One `assets` request, already checked (N45).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssetsArgs {
+    /// The action the line names.
+    pub action: AssetsAction,
+}
+
+/// What one `z3l assets` line does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AssetsAction {
+    /// List the semantic folders and assets, optionally under one folder.
+    List {
+        /// The folder slug to filter by.
+        folder: Option<String>,
+    },
+    /// Promote an asset to a new nomenclature item or link it to an existing one.
+    Promote {
+        /// The asset to promote.
+        asset: model::ItemId,
+        /// An existing item to link to instead of creating one.
+        item: Option<model::ItemId>,
+        /// The workshop package folder a new item lands in.
+        package: Option<String>,
+        /// The kind slug of a new item.
+        kind: Option<String>,
+        /// The name of a new item.
+        name: Option<String>,
+        /// The slug of a new item.
+        slug: Option<String>,
+    },
+    /// Save nodes of a saved scene as one origin-zero asset.
+    Save {
+        /// The scene to read.
+        scene: PathBuf,
+        /// The node ids to save.
+        nodes: Vec<model::Id>,
+        /// The asset's name.
+        name: String,
+        /// The semantic folder slug.
+        folder: String,
+    },
 }
 
 /// One `run` request, already checked.
@@ -858,6 +907,8 @@ pub enum CliError {
     Report(String),
     /// A render material library or a material preview cannot be edited, read or traced (U194).
     Material(String),
+    /// The interior asset library refused a request (N45).
+    Asset(String),
 }
 
 impl std::fmt::Display for CliError {
@@ -876,6 +927,7 @@ impl std::fmt::Display for CliError {
             Self::Geometry(message) => formatter.write_str(message),
             Self::Report(message) => formatter.write_str(message),
             Self::Material(message) => formatter.write_str(message),
+            Self::Asset(message) => formatter.write_str(message),
         }
     }
 }
@@ -900,6 +952,7 @@ pub fn parse(args: &[String]) -> Result<Command, CliError> {
         Some("query") => query_args(&args[1..]),
         Some("scene") => scene_query_args(&args[1..]),
         Some("materials") => materials_args(&args[1..]),
+        Some("assets") => assets_args(&args[1..]),
         Some("validate" | "eval") => validate_args(&args[1..]),
         Some("inspect") => inspect_args(&args[1..]),
         Some("render") => render_args(&args[1..]),
@@ -917,6 +970,91 @@ pub fn parse(args: &[String]) -> Result<Command, CliError> {
 /// Whether a word names a scene file.
 fn is_scene_path(word: &str) -> bool {
     std::path::Path::new(word).extension().is_some_and(|extension| extension.eq_ignore_ascii_case("z3l"))
+}
+
+/// Reads the words after `assets`: list, promote or save (N45).
+fn assets_args(args: &[String]) -> Result<Command, CliError> {
+    let mut words = args.iter();
+    let Some(verb) = words.next() else {
+        return Err(CliError::Usage("assets needs an action: list, promote or save".to_owned()));
+    };
+    match verb.as_str() {
+        "-h" | "--help" => Ok(Command::Help(USAGE)),
+        "list" => {
+            let mut folder = None;
+            while let Some(word) = words.next() {
+                match word.as_str() {
+                    "--folder" => folder = Some(value(&mut words, "--folder")?.to_owned()),
+                    other => {
+                        return Err(CliError::Usage(format!("`{other}` is not an assets list option")));
+                    }
+                }
+            }
+            Ok(Command::Assets(AssetsArgs { action: AssetsAction::List { folder } }))
+        }
+        "promote" => {
+            let asset_text = value(&mut words, "<asset-id>")?;
+            let asset = asset_text
+                .parse::<model::ItemId>()
+                .map_err(|error| CliError::Usage(format!("`{asset_text}` is not an asset id: {error}")))?;
+            let mut item = None;
+            let mut package = None;
+            let mut kind = None;
+            let mut name = None;
+            let mut slug = None;
+            while let Some(word) = words.next() {
+                match word.as_str() {
+                    "--item" => {
+                        let text = value(&mut words, "--item")?;
+                        item = Some(
+                            text.parse::<model::ItemId>()
+                                .map_err(|error| CliError::Usage(format!("`{text}` is not an item id: {error}")))?,
+                        );
+                    }
+                    "--package" => package = Some(value(&mut words, "--package")?.to_owned()),
+                    "--kind" => kind = Some(value(&mut words, "--kind")?.to_owned()),
+                    "--name" => name = Some(value(&mut words, "--name")?.to_owned()),
+                    "--slug" => slug = Some(value(&mut words, "--slug")?.to_owned()),
+                    other => {
+                        return Err(CliError::Usage(format!("`{other}` is not an assets promote option")));
+                    }
+                }
+            }
+            Ok(Command::Assets(AssetsArgs { action: AssetsAction::Promote { asset, item, package, kind, name, slug } }))
+        }
+        "save" => {
+            let scene = PathBuf::from(value(&mut words, "<scene.z3l>")?);
+            let mut nodes = Vec::new();
+            let mut name = None;
+            let mut folder = None;
+            while let Some(word) = words.next() {
+                match word.as_str() {
+                    "--node" => {
+                        for part in value(&mut words, "--node")?.split(',').filter(|part| !part.is_empty()) {
+                            let id = part
+                                .parse::<u64>()
+                                .ok()
+                                .and_then(model::Id::new)
+                                .ok_or_else(|| CliError::Usage(format!("`{part}` is not a node id")))?;
+                            nodes.push(id);
+                        }
+                    }
+                    "--name" => name = Some(value(&mut words, "--name")?.to_owned()),
+                    "--folder" => folder = Some(value(&mut words, "--folder")?.to_owned()),
+                    other => {
+                        return Err(CliError::Usage(format!("`{other}` is not an assets save option")));
+                    }
+                }
+            }
+            let name = name.ok_or_else(|| CliError::Usage("assets save needs `--name <text>`".to_owned()))?;
+            let folder = folder.ok_or_else(|| CliError::Usage("assets save needs `--folder <slug>`".to_owned()))?;
+            if nodes.is_empty() {
+                return Err(CliError::Usage("assets save needs at least one `--node <id>`".to_owned()));
+            }
+            Ok(Command::Assets(AssetsArgs { action: AssetsAction::Save { scene, nodes, name, folder } }))
+        }
+        other => Err(CliError::Usage(format!("`{other}` is not an assets action; name list, promote or save"))),
+    }
 }
 
 /// Reads the words after `catalogue`: no folder, or exactly one.
@@ -2891,6 +3029,10 @@ pub fn run(command: &Command) -> Option<i32> {
             Err(error) => fail(&error, EXIT_FAILED),
         }),
         Command::Materials(args) => Some(match query::materials(args) {
+            Ok(report) => print_stdout(&(report + "\n")),
+            Err(error) => fail(&error, EXIT_FAILED),
+        }),
+        Command::Assets(args) => Some(match assets::perform(args) {
             Ok(report) => print_stdout(&(report + "\n")),
             Err(error) => fail(&error, EXIT_FAILED),
         }),

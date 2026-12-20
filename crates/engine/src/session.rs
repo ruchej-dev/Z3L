@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use catalog::Catalogue;
+use catalog::{Catalogue, InteriorLibrary};
 use geom::Contact;
 use materials::Catalog;
 use model::{
@@ -153,6 +153,10 @@ pub struct Session {
     dirty: bool,
     /// The workshop's catalogue, shared with every tab of the window: a reload swaps one `Arc`.
     catalogue: Arc<Catalogue>,
+    /// The workspace's interior asset library, shared like the catalogue (N45).
+    interior: Arc<InteriorLibrary>,
+    /// How often the shell installed a newer interior asset library.
+    interior_version: u64,
     /// How often the shell installed a newer catalogue. The catalogue is not the document, so a
     /// reload moves no document revision; the frame follows this counter instead
     /// (`docs/domain/nomenclature.md` §13).
@@ -259,6 +263,8 @@ impl Session {
             dirty: false,
             catalogue: catalogue.into(),
             directory_version: 0,
+            interior: Arc::new(InteriorLibrary::empty()),
+            interior_version: 0,
             materials: Arc::new(Catalog::default()),
             materials_version: 0,
             edit: None,
@@ -342,12 +348,48 @@ impl Session {
     /// instance's contents calls it too. The walk is cached, so an untouched scene costs one
     /// comparison and no read (`docs/domain/document.md` §4 step 13).
     pub fn resolve_instances(&mut self) -> &Resolve {
-        self.instances.resolve(&self.project, &self.catalogue, self.directory_version)
+        self.instances.resolve_with_interior(
+            &self.project,
+            &self.catalogue,
+            &self.interior,
+            self.directory_version,
+            self.interior_version,
+        )
     }
 
-    /// The contact plane a catalogue record's part document root carries, when its file is readable.
+    /// The contact plane a catalogue record's part document root carries, or the one an interior
+    /// asset's record states, when it is readable.
     pub fn part_contact_plane(&mut self, item: model::ItemId) -> Option<model::ContactPlane> {
-        self.instances.contact_plane_of(item, &self.catalogue)
+        self.instances.contact_plane_of(item, &self.catalogue, &self.interior)
+    }
+
+    /// The workspace's interior asset library, as the last reload left it.
+    pub fn interior(&self) -> &InteriorLibrary {
+        &self.interior
+    }
+
+    /// The interior asset library as the one value every tab shares.
+    pub fn interior_shared(&self) -> Arc<InteriorLibrary> {
+        Arc::clone(&self.interior)
+    }
+
+    /// How often a newer interior asset library was installed.
+    pub const fn interior_version(&self) -> u64 {
+        self.interior_version
+    }
+
+    /// The same session reading `interior` instead of the empty library.
+    pub fn with_interior(mut self, interior: impl Into<Arc<InteriorLibrary>>) -> Self {
+        self.interior = interior.into();
+        self
+    }
+
+    /// Installs a newer snapshot of the interior asset library: workspace data, never a document
+    /// write, so no revision, no undo entry and no saved marker moves.
+    pub fn set_interior(&mut self, interior: Arc<InteriorLibrary>) {
+        self.interior = interior;
+        self.interior_version = self.interior_version.wrapping_add(1);
+        self.preview.clear();
     }
 
     /// What the last resolve answered, without resolving anything.
@@ -821,9 +863,10 @@ impl Session {
         if reads_instances {
             self.resolve_instances();
         }
-        let Session { project, catalogue, instances, contact, shapes, mesh_boolean, profile, .. } = self;
+        let Session { project, catalogue, interior, instances, contact, shapes, mesh_boolean, profile, .. } = self;
         let deps = crate::commands::Deps {
             catalogue,
+            interior,
             instances: reads_instances.then(|| instances.answer()),
             contact: &**contact,
             shapes: &**shapes,
@@ -1008,6 +1051,8 @@ impl Session {
             dirty: self.dirty,
             catalogue: Arc::clone(&self.catalogue),
             directory_version: self.directory_version,
+            interior: Arc::clone(&self.interior),
+            interior_version: self.interior_version,
             materials: Arc::clone(&self.materials),
             materials_version: self.materials_version,
             edit: None,
@@ -1076,6 +1121,7 @@ impl Session {
         let mut working = self.project.clone();
         let deps = crate::commands::Deps {
             catalogue: &self.catalogue,
+            interior: &self.interior,
             instances: reads_instances.then(|| self.instances.answer()),
             contact: &*self.contact,
             shapes: &*self.shapes,

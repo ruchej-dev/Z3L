@@ -9,12 +9,12 @@
 //!
 //! [ADR 0036]: ../docs/decisions/0036-cameras-and-lights-are-scene-objects.md
 
-use geom::{DQuat, DVec3};
+use geom::{DMat3, DQuat, DVec3};
 use materials::{ROOM_CEILING, ROOM_FLOOR, ROOM_FRAME, ROOM_GLASS, ROOM_WALL};
 use model::{
-    Appearance, CameraLens, CameraProjection, CameraSize, Environment, Id, IesProfile, LightDraft, LightKind,
-    LightNode, LightSize, LightSpec, MaterialRef, Panel, PanelDraft, PanelNominalSize, PanelType, Placement, Project,
-    ProjectError,
+    Appearance, Boolean, BooleanOp, BooleanTool, CameraLens, CameraProjection, CameraSize, Constructive, Environment,
+    Extrude, Feature, Id, IesProfile, LightDraft, LightKind, LightNode, LightSize, LightSpec, MaterialRef, ObjectDraft,
+    Path as ModelPath, Placement, Project, ProjectError, ToolBody,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -858,12 +858,13 @@ pub struct RoomOpening {
 
 /// Parameters for `scene.room.create`.
 ///
-/// One command builds a room group: the floor, the ceiling and four walls of `wall_thickness`
-/// with each opening cut out of its wall by splitting it into boards, plus the openings' frame
-/// bars and glass. Every piece is a panel with no catalogue material (`material = None`) and a
-/// render material slot filled from the standard library's room records, so a scene with an empty
-/// catalogue still builds a painted room; the wall pieces, frame bars and glass on `cutaway`'s
-/// side carry the saved cutaway flag (U175). The whole shell is one revision and one undo entry.
+/// One command builds a room group: the floor, the ceiling and four walls of `wall_thickness` as
+/// constructive extrusion bodies, with each opening cut out of its wall by a boolean difference
+/// step against an opening box, plus the openings' frame bars and glass as bodies of their own.
+/// Every piece is an object with no catalogue material and a render material slot filled from the
+/// standard library's room records, so a scene with an empty catalogue still builds a painted
+/// room; the wall, frame bars and glass on `cutaway`'s side carry the saved cutaway flag (U175).
+/// The whole shell is one revision and one undo entry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SceneRoomCreate {
@@ -895,7 +896,7 @@ fn scene_room_create_enabled(session: &Session, params: &Value) -> bool {
     let Ok(params) = parse::<SceneRoomCreate>(params, SCENE_ROOM_CREATE_ID) else {
         return false;
     };
-    !params.name.trim().is_empty() && session.project().is_container(params.parent) && room_drafts(&params).is_ok()
+    !params.name.trim().is_empty() && session.project().is_container(params.parent) && room_objects(&params).is_ok()
 }
 
 fn scene_room_create_run(
@@ -913,10 +914,10 @@ fn scene_room_create_run(
     if !project.is_container(params.parent) {
         return Err(CommandError::Model(ProjectError::ContainerNotFound { id: params.parent }));
     }
-    let drafts = room_drafts(&params)
+    let drafts = room_objects(&params)
         .map_err(|message| CommandError::InvalidParams { command: SCENE_ROOM_CREATE_ID, message })?;
-    let (group, _panels) =
-        project.add_group_with_panels(params.parent, params.name.clone(), Placement::IDENTITY, &drafts)?;
+    let (group, _objects) =
+        project.add_group_with_objects(params.parent, params.name.clone(), Placement::IDENTITY, &drafts)?;
     Ok(CommandOutcome::created(group))
 }
 
@@ -945,116 +946,176 @@ fn base_appearance(id: materials::MaterialId) -> Option<Appearance> {
     MaterialRef::new(id.get()).map(Appearance::base_only)
 }
 
-/// One piece of a room as a panel nominal size, refused with a sentence when out of range.
-fn panel_size(length: i64, width: i64) -> Result<PanelNominalSize, String> {
-    PanelNominalSize::new(Length::from_micrometres(length), Length::from_micrometres(width))
-        .map_err(|error| format!("a room piece is not a valid panel size: {error}"))
+/// The largest wall thickness a room accepts: one metre, the document's own ceiling.
+const MAX_ROOM_THICKNESS: Length = Length::from_micrometres(1_000_000);
+
+/// A box frame in the room group's frame: the local origin and the world directions of local
+/// X, Y and Z. Every axis is one world axis with a sign, so local coordinates stay whole
+/// micrometres and the rotation is a signed permutation.
+#[derive(Clone, Copy, Debug)]
+struct RoomFrame {
+    origin: [i64; 3],
+    x: DVec3,
+    y: DVec3,
+    z: DVec3,
 }
 
-/// One rectangular board on a room wall: its placement, nominal size and panel type.
-///
-/// `across` and `vertical` are absolute room micrometres — horizontal along X for the back and
-/// front walls and along Y for the left and right walls, vertical along Z. `depth` is the band
-/// inside the wall thickness measured from the inner face toward the outer side, where the
-/// panel's local `+Z` points outward.
-fn wall_board(
-    side: RoomSide,
-    min: [i64; 3],
-    max: [i64; 3],
-    thickness: i64,
-    across: (i64, i64),
-    vertical: (i64, i64),
-    depth: (i64, i64),
-) -> Result<(Placement, PanelNominalSize, PanelType), String> {
-    let [min_x, min_y, _] = min;
-    let [max_x, max_y, _] = max;
-    let (u0, u1) = across;
-    let (z0, z1) = vertical;
-    let (d0, d1) = depth;
-    let width = u1.checked_sub(u0).filter(|value| *value > 0).ok_or("a room board has no horizontal extent")?;
-    let length = z1.checked_sub(z0).filter(|value| *value > 0).ok_or("a room board has no height")?;
-    d1.checked_sub(d0).filter(|value| *value > 0).ok_or("a room board has no thickness")?;
-    let turn = DQuat::from_rotation_z(std::f64::consts::PI);
-    let overflow = || "the room bounds overflow".to_owned();
-    let (x, y, z, rotation, kind) = match side {
-        RoomSide::Front => (
-            u0,
-            max_y.checked_sub(thickness).and_then(|base| base.checked_add(d0)).ok_or_else(overflow)?,
-            z0,
-            DQuat::IDENTITY,
-            PanelType::Wall,
-        ),
-        RoomSide::Back => (
-            u1,
-            min_y.checked_add(thickness).and_then(|base| base.checked_sub(d0)).ok_or_else(overflow)?,
-            z0,
-            turn,
-            PanelType::Wall,
-        ),
-        RoomSide::Right => (
-            max_x.checked_sub(thickness).and_then(|base| base.checked_add(d0)).ok_or_else(overflow)?,
-            u1,
-            z0,
-            turn,
-            PanelType::Post,
-        ),
-        RoomSide::Left => (
-            min_x.checked_add(thickness).and_then(|base| base.checked_sub(d0)).ok_or_else(overflow)?,
-            u0,
-            z0,
-            DQuat::IDENTITY,
-            PanelType::Post,
-        ),
-    };
-    let mm = |value: i64| Length::from_micrometres(value).millimetres_f64();
-    let placement = Placement::new(DVec3::new(mm(x), mm(y), mm(z)), rotation).map_err(|error| error.to_string())?;
-    Ok((placement, panel_size(length, width)?, kind))
-}
-
-/// The wall pieces around `openings` in one wall rectangle: horizontal span, vertical span, and
-/// each opening's rectangle in the same room coordinates.
-fn wall_pieces(span: (i64, i64), vertical: (i64, i64), openings: &[SideOpening]) -> Vec<(i64, i64, i64, i64)> {
-    let (u_start, u_end) = span;
-    let (z_start, z_end) = vertical;
-    let mut cuts = vec![u_start, u_end];
-    for opening in openings {
-        cuts.push(opening.u0);
-        cuts.push(opening.u1);
+impl RoomFrame {
+    fn rotation(self) -> DQuat {
+        DQuat::from_mat3(&DMat3::from_cols(self.x, self.y, self.z)).normalize()
     }
-    cuts.sort_unstable();
-    cuts.dedup();
-    let mut pieces = Vec::new();
-    for edge in cuts.windows(2) {
-        let (Some(&left), Some(&right)) = (edge.first(), edge.get(1)) else {
+
+    /// The placement of a sub-box at a local offset inside this frame, in the room group's frame.
+    fn sub_placement(self, local: [i64; 3]) -> Result<Placement, String> {
+        let mm = |value: i64| Length::from_micrometres(value).millimetres_f64();
+        let base = DVec3::new(mm(self.origin[0]), mm(self.origin[1]), mm(self.origin[2]));
+        let origin = base + self.x * mm(local[0]) + self.y * mm(local[1]) + self.z * mm(local[2]);
+        Placement::new(origin, self.rotation()).map_err(|error| error.to_string())
+    }
+}
+
+/// One constructive rectangular box: its local XY rectangle extruded along local +Z, with
+/// optional rectangular through cuts in the local XY face.
+fn room_box(size: [i64; 3], cuts: &[(i64, i64, i64, i64)], label: &str) -> Result<Constructive, String> {
+    let [dx, dy, dz] = size;
+    if dx <= 0 || dy <= 0 || dz <= 0 {
+        return Err(format!("a room piece `{label}` has no positive extent"));
+    }
+    let length = |value: i64| Length::from_micrometres(value);
+    let path = ModelPath::rectangle([Length::ZERO, Length::ZERO], [length(dx), length(dy)])
+        .map_err(|error| error.to_string())?;
+    let mut features = vec![Feature::Extrude(Extrude::new(length(dz)).map_err(|error| error.to_string())?)];
+    for (index, &(x0, x1, y0, y1)) in cuts.iter().enumerate() {
+        let (width, height) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+        if width <= 0 || height <= 0 {
             continue;
+        }
+        let cutter = Constructive::extrude(
+            ModelPath::rectangle([Length::ZERO, Length::ZERO], [length(width), length(height)])
+                .map_err(|error| error.to_string())?,
+            length(dz),
+        )
+        .map_err(|error| error.to_string())?;
+        let placement = Placement::new(
+            DVec3::new(length(x0).millimetres_f64(), length(y0).millimetres_f64(), 0.0),
+            DQuat::IDENTITY,
+        )
+        .map_err(|error| error.to_string())?;
+        let tool = BooleanTool::new(
+            format!("{label} opening {}", index.saturating_add(1)),
+            ToolBody::Constructive(cutter),
+            placement,
+        )
+        .map_err(|error| error.to_string())?;
+        features.push(Feature::Boolean(Boolean::new(BooleanOp::Difference, tool)));
+    }
+    Constructive::new(path, Vec::new(), features).map_err(|error| error.to_string())
+}
+
+/// One room wall's local frame: horizontal `u` along the wall, vertical `z` in room coordinates,
+/// and the wall thickness outward along local +Z so the saved cutaway reads the same outer side.
+#[derive(Clone, Copy, Debug)]
+struct WallFrame {
+    frame: RoomFrame,
+    u_start: i64,
+    u_len: i64,
+    z_bottom: i64,
+    z_top: i64,
+    height: i64,
+    down: bool,
+}
+
+impl WallFrame {
+    fn of(side: RoomSide, min: [i64; 3], max: [i64; 3], t: i64) -> Result<Self, String> {
+        let overflow = || "the room bounds overflow".to_owned();
+        let [min_x, min_y, min_z] = min;
+        let [max_x, max_y, max_z] = max;
+        let z_bottom = min_z.checked_add(t).ok_or_else(overflow)?;
+        let z_top = max_z.checked_sub(t).ok_or_else(overflow)?;
+        let (u_start, u_end, origin, x, y, z, down) = match side {
+            RoomSide::Front => (
+                min_x.checked_add(t).ok_or_else(overflow)?,
+                max_x.checked_sub(t).ok_or_else(overflow)?,
+                [min_x.checked_add(t).ok_or_else(overflow)?, max_y.checked_sub(t).ok_or_else(overflow)?, z_top],
+                DVec3::X,
+                -DVec3::Z,
+                DVec3::Y,
+                true,
+            ),
+            RoomSide::Back => (
+                min_x.checked_add(t).ok_or_else(overflow)?,
+                max_x.checked_sub(t).ok_or_else(overflow)?,
+                [min_x.checked_add(t).ok_or_else(overflow)?, min_y.checked_add(t).ok_or_else(overflow)?, z_bottom],
+                DVec3::X,
+                DVec3::Z,
+                -DVec3::Y,
+                false,
+            ),
+            RoomSide::Left => (
+                min_y,
+                max_y,
+                [min_x.checked_add(t).ok_or_else(overflow)?, min_y, z_top],
+                DVec3::Y,
+                -DVec3::Z,
+                -DVec3::X,
+                true,
+            ),
+            RoomSide::Right => (
+                min_y,
+                max_y,
+                [max_x.checked_sub(t).ok_or_else(overflow)?, min_y, z_bottom],
+                DVec3::Y,
+                DVec3::Z,
+                DVec3::X,
+                false,
+            ),
         };
-        if right <= left {
-            continue;
-        }
-        let mut holes: Vec<(i64, i64)> = openings
-            .iter()
-            .filter(|opening| opening.u0 <= left && right <= opening.u1)
-            .map(|opening| (opening.z0, opening.z1))
-            .collect();
-        holes.sort_unstable();
-        let mut cursor = z_start;
-        for (low, high) in holes {
-            if low > cursor {
-                pieces.push((left, right, cursor, low));
-            }
-            if high > cursor {
-                cursor = high;
-            }
-        }
-        if cursor < z_end {
-            pieces.push((left, right, cursor, z_end));
+        let u_len =
+            u_end.checked_sub(u_start).filter(|value| *value > 0).ok_or("a room wall has no horizontal extent")?;
+        let height = z_top.checked_sub(z_bottom).filter(|value| *value > 0).ok_or("a room wall has no height")?;
+        Ok(Self { frame: RoomFrame { origin, x, y, z }, u_start, u_len, z_bottom, z_top, height, down })
+    }
+
+    fn local_x(&self, u: i64) -> i64 {
+        u.saturating_sub(self.u_start)
+    }
+
+    fn local_y_range(&self, z0: i64, z1: i64) -> (i64, i64) {
+        if self.down {
+            (self.z_top.saturating_sub(z1), self.z_top.saturating_sub(z0))
+        } else {
+            (z0.saturating_sub(self.z_bottom), z1.saturating_sub(self.z_bottom))
         }
     }
-    pieces
 }
 
-/// The room's panels as drafts: validated bounds, openings and pieces, before the tree moves.
-fn room_drafts(params: &SceneRoomCreate) -> Result<Vec<PanelDraft>, String> {
+/// One box a room is built from, in the room group's frame.
+struct RoomPiece {
+    name: String,
+    frame: RoomFrame,
+    local_offset: [i64; 3],
+    size: [i64; 3],
+    cuts: Vec<(i64, i64, i64, i64)>,
+    render_material: Option<Appearance>,
+    cutaway: bool,
+}
+
+/// Builds one room piece's constructive body and placement.
+fn piece_draft(piece: RoomPiece) -> Result<ObjectDraft, String> {
+    let body = room_box(piece.size, &piece.cuts, &piece.name)?;
+    let placement = piece.frame.sub_placement(piece.local_offset)?;
+    Ok(ObjectDraft {
+        name: piece.name,
+        placement,
+        geometry: model::Geometry::Constructive(body),
+        render_material: piece.render_material,
+        cutaway: piece.cutaway,
+    })
+}
+
+/// The room's constructive pieces as drafts: validated bounds, openings and bodies, before the
+/// tree moves.
+fn room_objects(params: &SceneRoomCreate) -> Result<Vec<ObjectDraft>, String> {
     let name = params.name.trim();
     let min: [i64; 3] =
         std::array::from_fn(|axis| params.bounds.min.get(axis).map_or(0, |length| length.micrometres()));
@@ -1068,8 +1129,8 @@ fn room_drafts(params: &SceneRoomCreate) -> Result<Vec<PanelDraft>, String> {
     if t <= 0 {
         return Err("wall_thickness must be positive".to_owned());
     }
-    if t > Panel::MAX_THICKNESS.micrometres() {
-        return Err(format!("wall_thickness must be at most {} micrometres", Panel::MAX_THICKNESS.micrometres()));
+    if t > MAX_ROOM_THICKNESS.micrometres() {
+        return Err(format!("wall_thickness must be at most {} micrometres", MAX_ROOM_THICKNESS.micrometres()));
     }
     let axis_name = |axis: usize| ["x", "y", "z"].get(axis).copied().unwrap_or("x");
     let mut spans = [0_i64; 3];
@@ -1186,124 +1247,109 @@ fn room_drafts(params: &SceneRoomCreate) -> Result<Vec<PanelDraft>, String> {
     let ceiling_finish = base_appearance(ROOM_CEILING);
     let frame_finish = base_appearance(ROOM_FRAME);
     let glass_finish = base_appearance(ROOM_GLASS);
-    let thickness = params.wall_thickness;
-    let mm = |value: i64| Length::from_micrometres(value).millimetres_f64();
-    let placement_of = |x: i64, y: i64, z: i64| -> Result<Placement, String> {
-        Placement::new(DVec3::new(mm(x), mm(y), mm(z)), DQuat::IDENTITY).map_err(|error| error.to_string())
-    };
-    let mut drafts = Vec::new();
-    drafts.push(PanelDraft {
+    let mut pieces = Vec::new();
+    let floor_frame = RoomFrame { origin: [min_x, min_y, min_z], x: DVec3::X, y: DVec3::Y, z: DVec3::Z };
+    pieces.push(piece_draft(RoomPiece {
         name: format!("{name} floor"),
-        nominal_size: panel_size(span_x, span_y)?,
-        kind: PanelType::Shelf,
-        material: None,
-        thickness,
-        placement: placement_of(min_x, min_y, min_z)?,
+        frame: floor_frame,
+        local_offset: [0, 0, 0],
+        size: [span_x, span_y, t],
+        cuts: Vec::new(),
         render_material: floor_finish,
         cutaway: false,
-    });
-    drafts.push(PanelDraft {
+    })?);
+    let ceiling_frame = RoomFrame {
+        origin: [min_x, min_y, max_z.checked_sub(t).ok_or("the room's z bounds overflow")?],
+        x: DVec3::X,
+        y: DVec3::Y,
+        z: DVec3::Z,
+    };
+    pieces.push(piece_draft(RoomPiece {
         name: format!("{name} ceiling"),
-        nominal_size: panel_size(span_x, span_y)?,
-        kind: PanelType::Shelf,
-        material: None,
-        thickness,
-        placement: placement_of(min_x, min_y, max_z.checked_sub(t).ok_or("the room's z bounds overflow")?)?,
+        frame: ceiling_frame,
+        local_offset: [0, 0, 0],
+        size: [span_x, span_y, t],
+        cuts: Vec::new(),
         render_material: ceiling_finish,
         cutaway: false,
-    });
+    })?);
     for side in RoomSide::ALL {
         let cutaway = params.cutaway == Some(side);
-        let (u_start, u_end) = match side {
-            RoomSide::Left | RoomSide::Right => (min_y, max_y),
-            RoomSide::Back | RoomSide::Front => (
-                min_x.checked_add(t).ok_or("the room bounds overflow")?,
-                max_x.checked_sub(t).ok_or("the room bounds overflow")?,
-            ),
-        };
+        let wall = WallFrame::of(side, min, max, t)?;
         let list = sides.get(side_index(side)).map(Vec::as_slice).unwrap_or(&[]);
-        let pieces = wall_pieces((u_start, u_end), (wall_bottom, wall_top), list);
-        for (index, piece) in pieces.iter().enumerate() {
-            let (placement, size, kind) =
-                wall_board(side, min, max, t, (piece.0, piece.1), (piece.2, piece.3), (0, t))?;
-            let suffix = if pieces.len() > 1 { format!(" {}", index.saturating_add(1)) } else { String::new() };
-            drafts.push(PanelDraft {
-                name: format!("{name} {} wall{suffix}", side.word()),
-                nominal_size: size,
-                kind,
-                material: None,
-                thickness,
-                placement,
-                render_material: wall_paint,
-                cutaway,
-            });
-        }
+        let cuts: Vec<(i64, i64, i64, i64)> = list
+            .iter()
+            .map(|opening| {
+                let (y0, y1) = wall.local_y_range(opening.z0, opening.z1);
+                (wall.local_x(opening.u0), wall.local_x(opening.u1), y0, y1)
+            })
+            .collect();
+        pieces.push(piece_draft(RoomPiece {
+            name: format!("{name} {} wall", side.word()),
+            frame: wall.frame,
+            local_offset: [0, 0, 0],
+            size: [wall.u_len, wall.height, t],
+            cuts,
+            render_material: wall_paint,
+            cutaway,
+        })?);
         for (index, opening) in list.iter().enumerate() {
             let base = if list.len() > 1 {
                 format!("{name} {} window {}", side.word(), index.saturating_add(1))
             } else {
                 format!("{name} {} window", side.word())
             };
+            let lx0 = wall.local_x(opening.u0);
+            let lx1 = wall.local_x(opening.u1);
+            let (ly0, ly1) = wall.local_y_range(opening.z0, opening.z1);
             if let Some(bar) = opening.frame {
+                let (sill_y, head_y) = if wall.down {
+                    ((ly1.saturating_sub(bar), ly1), (ly0, ly0.saturating_add(bar)))
+                } else {
+                    ((ly0, ly0.saturating_add(bar)), (ly1.saturating_sub(bar), ly1))
+                };
                 let bars = [
-                    ("sill", opening.u0, opening.u1, opening.z0, opening.z0.saturating_add(bar)),
-                    ("head", opening.u0, opening.u1, opening.z1.saturating_sub(bar), opening.z1),
-                    (
-                        "jamb left",
-                        opening.u0,
-                        opening.u0.saturating_add(bar),
-                        opening.z0.saturating_add(bar),
-                        opening.z1.saturating_sub(bar),
-                    ),
-                    (
-                        "jamb right",
-                        opening.u1.saturating_sub(bar),
-                        opening.u1,
-                        opening.z0.saturating_add(bar),
-                        opening.z1.saturating_sub(bar),
-                    ),
+                    ("sill", lx0, lx1, sill_y.0, sill_y.1),
+                    ("head", lx0, lx1, head_y.0, head_y.1),
+                    ("jamb left", lx0, lx0.saturating_add(bar), ly0.saturating_add(bar), ly1.saturating_sub(bar)),
+                    ("jamb right", lx1.saturating_sub(bar), lx1, ly0.saturating_add(bar), ly1.saturating_sub(bar)),
                 ];
-                for (part, u0, u1, z0, z1) in bars {
-                    let (placement, size, kind) = wall_board(side, min, max, t, (u0, u1), (z0, z1), (0, t))?;
-                    drafts.push(PanelDraft {
+                for (part, x0, x1, y0, y1) in bars {
+                    pieces.push(piece_draft(RoomPiece {
                         name: format!("{base} {part}"),
-                        nominal_size: size,
-                        kind,
-                        material: None,
-                        thickness,
-                        placement,
+                        frame: wall.frame,
+                        local_offset: [x0, y0, 0],
+                        size: [x1.saturating_sub(x0), y1.saturating_sub(y0), t],
+                        cuts: Vec::new(),
                         render_material: frame_finish,
                         cutaway,
-                    });
+                    })?);
                 }
             }
             if let Some(pane) = opening.glass {
-                let (u0, u1, z0, z1) = match opening.frame {
+                let (x0, x1, y0, y1) = match opening.frame {
                     Some(bar) => (
-                        opening.u0.saturating_add(bar),
-                        opening.u1.saturating_sub(bar),
-                        opening.z0.saturating_add(bar),
-                        opening.z1.saturating_sub(bar),
+                        lx0.saturating_add(bar),
+                        lx1.saturating_sub(bar),
+                        ly0.saturating_add(bar),
+                        ly1.saturating_sub(bar),
                     ),
-                    None => (opening.u0, opening.u1, opening.z0, opening.z1),
+                    None => (lx0, lx1, ly0, ly1),
                 };
                 let margin = t.saturating_sub(pane) / 2;
-                let (placement, size, kind) =
-                    wall_board(side, min, max, t, (u0, u1), (z0, z1), (margin, margin.saturating_add(pane)))?;
-                drafts.push(PanelDraft {
+                pieces.push(piece_draft(RoomPiece {
                     name: format!("{base} glass"),
-                    nominal_size: size,
-                    kind,
-                    material: None,
-                    thickness: Length::from_micrometres(pane),
-                    placement,
+                    frame: wall.frame,
+                    local_offset: [x0, y0, margin],
+                    size: [x1.saturating_sub(x0), y1.saturating_sub(y0), pane],
+                    cuts: Vec::new(),
                     render_material: glass_finish,
                     cutaway,
-                });
+                })?);
             }
         }
     }
-    Ok(drafts)
+    Ok(pieces)
 }
 
 #[cfg(test)]
@@ -1679,7 +1725,7 @@ mod tests {
     }
 
     #[test]
-    fn a_room_shell_is_one_command_one_undo_with_a_framed_window_and_no_catalogue() {
+    fn a_room_shell_is_constructive_bodies_with_a_framed_window_and_no_panel_semantics() {
         let mut session = empty_session();
         assert!(session.catalogue().items().next().is_none(), "the fixture has no catalogue rows at all");
         let before = session.project().revision();
@@ -1690,44 +1736,78 @@ mod tests {
         assert_eq!(project.container(group).map(model::Container::name), Some("Room"), "the group names the room");
         let children: Vec<Id> =
             project.container(group).expect("the room group").children().iter().map(|child| child.id()).collect();
-        assert_eq!(children.len(), 14, "floor, ceiling, seven wall pieces, four frame bars and one glass pane");
+        assert_eq!(children.len(), 11, "floor, ceiling, four walls, four frame bars and one glass pane");
         assert_eq!(project.revision().get(), before.get() + 1, "one revision for the whole room");
         for id in &children {
-            let panel = project.panel(*id).expect("every room piece is a panel");
-            assert!(panel.material().is_none(), "no catalogue board is named: {}", panel.name());
-            assert!(
-                panel.render_appearance().is_some(),
-                "every surface carries a render-material slot: {}",
-                panel.name()
-            );
+            assert!(project.panel(*id).is_none(), "a room piece is no furniture panel: {id}");
+            let object = project.object(*id).unwrap_or_else(|| panic!("every room piece is an object: {id}"));
+            let model::Geometry::Constructive(body) = object.geometry() else {
+                panic!("a room piece is a constructive body: {}", object.name());
+            };
+            assert!(!body.features().is_empty(), "the body has its base extrusion");
+            assert!(object.render_appearance().is_some(), "every surface carries a render-material slot");
         }
 
         let find = |name: &str| {
             children
                 .iter()
                 .copied()
-                .find(|id| project.panel(*id).is_some_and(|panel| panel.name() == name))
+                .find(|id| project.object(*id).is_some_and(|object| object.name() == name))
                 .unwrap_or_else(|| panic!("the room holds {name}"))
         };
         let floor = find("Room floor");
         let ceiling = find("Room ceiling");
         let left_wall = find("Room left wall");
+        let right_wall = find("Room right wall");
+        let back_wall = find("Room back wall");
+        let front_wall = find("Room front wall");
         let frame_bar = find("Room front window sill");
         let glass = find("Room front window glass");
+        let bounds = |id: Id| {
+            let (min, max) = project.bounds_world(id).expect("the piece has bounds");
+            [min.x, min.y, min.z, max.x, max.y, max.z]
+        };
+        let assert_bounds = |id: Id, expected: [f64; 6]| {
+            let got = bounds(id);
+            for (axis, (a, b)) in got.iter().zip(expected.iter()).enumerate() {
+                assert!((a - b).abs() < 1.0e-3, "axis {axis}: expected {expected:?}, got {got:?}");
+            }
+        };
+        assert_bounds(floor, [0.0, 0.0, 0.0, 4000.0, 3000.0, 100.0]);
+        assert_bounds(ceiling, [0.0, 0.0, 2400.0, 4000.0, 3000.0, 2500.0]);
+        assert_bounds(left_wall, [0.0, 0.0, 100.0, 100.0, 3000.0, 2400.0]);
+        assert_bounds(right_wall, [3900.0, 0.0, 100.0, 4000.0, 3000.0, 2400.0]);
+        assert_bounds(back_wall, [100.0, 0.0, 100.0, 3900.0, 100.0, 2400.0]);
+        assert_bounds(front_wall, [100.0, 2900.0, 100.0, 3900.0, 3000.0, 2400.0]);
+        assert_bounds(frame_bar, [1500.0, 2900.0, 1000.0, 2500.0, 3000.0, 1060.0]);
+        assert_bounds(glass, [1560.0, 2946.0, 1060.0, 2440.0, 2954.0, 2040.0]);
+
+        // The front wall carries one opening cut: a difference step against an opening box.
+        let front_body =
+            project.object(front_wall).and_then(|object| object.geometry().as_constructive()).expect("a body");
+        assert_eq!(front_body.features().len(), 2, "the base extrusion plus one opening cut");
+        let model::Feature::Boolean(step) = &front_body.features()[1] else { panic!("the opening is a boolean step") };
+        assert_eq!(step.op(), model::BooleanOp::Difference);
+        let left_body =
+            project.object(left_wall).and_then(|object| object.geometry().as_constructive()).expect("a body");
+        assert_eq!(left_body.features().len(), 1, "a wall without an opening is one extrusion");
+        // The cut wall builds through the kernel with its hole: the same path the viewport renders.
+        let mut kernel = kernel_truck::TruckKernel::new();
+        assert!(mesh::constructive_shape(front_body, &mut kernel).is_some(), "the cut wall builds through the kernel");
+
         assert_eq!(project.node_render_material(floor), MaterialRef::new(materials::ROOM_FLOOR.get()));
         assert_eq!(project.node_render_material(ceiling), MaterialRef::new(materials::ROOM_CEILING.get()));
         assert_eq!(project.node_render_material(left_wall), MaterialRef::new(materials::ROOM_WALL.get()));
         assert_eq!(project.node_render_material(frame_bar), MaterialRef::new(materials::ROOM_FRAME.get()));
         assert_eq!(project.node_render_material(glass), MaterialRef::new(materials::ROOM_GLASS.get()));
 
-        // The front wall is split around the opening into four pieces, and every front piece —
-        // walls, frame bars and glass — carries the saved cutaway flag of the near side.
+        // The front wall, its frame bars and the glass carry the saved cutaway flag of the near side.
         let front_pieces: Vec<Id> = children.iter().copied().filter(|id| project.cutaway(*id)).collect();
-        assert_eq!(front_pieces.len(), 9, "four front wall pieces, four frame bars and the glass");
+        assert_eq!(front_pieces.len(), 6, "one front wall, four frame bars and the glass");
         assert!(
             front_pieces
                 .iter()
-                .all(|id| project.panel(*id).is_some_and(|panel| panel.name().starts_with("Room front "))),
+                .all(|id| project.object(*id).is_some_and(|object| object.name().starts_with("Room front "))),
             "no other side is cut away"
         );
         assert!(!project.cutaway(left_wall), "the far walls stay whole");
@@ -1739,6 +1819,29 @@ mod tests {
             "a fresh room shell is clean: {:?}",
             findings.iter().map(|finding| (finding.code.id(), finding.text(text::Lang::En))).collect::<Vec<_>>()
         );
+
+        // The room exports: its pieces are node rows and no furniture panel row is written.
+        let options = export::ExportOptions {
+            timestamp: None,
+            document: export::DocumentMeta { file: None, revision: project.revision().get(), hash: None },
+            order: None,
+            price_max_age_days: None,
+        };
+        let package =
+            export::OrderPackage::build(project, &catalog::Catalogue::default(), options).expect("the room exports");
+        let nodes = package.table("nodes").expect("the nodes table");
+        assert!(
+            nodes
+                .rows()
+                .iter()
+                .any(|row| matches!(row.first(), Some(export::Cell::Integer(id)) if *id == front_wall.get() as i64))
+        );
+        assert!(package.table("parts").expect("the parts table").rows().is_empty(), "no panel rows");
+
+        // The room round-trips through the scene file.
+        let bytes = project::SceneFile::new(project.clone()).to_bytes().expect("the room saves");
+        let reloaded = project::SceneFile::parse(&bytes).expect("the room reads").into_document();
+        assert_eq!(reloaded.root().children().len(), 1, "one room group survives the round trip");
 
         session.undo().expect("one undo removes the whole shell");
         assert!(session.project().container(group).is_none(), "the room group and all its pieces are gone");

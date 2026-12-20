@@ -102,7 +102,8 @@ fn insert_enabled(session: &Session, params: &Value) -> bool {
     let Ok(params) = parse::<CatalogueInsert>(params, CATALOGUE_INSERT_ID) else {
         return false;
     };
-    session.project().is_container(params.parent) && session.catalogue().item(params.item).is_some()
+    session.project().is_container(params.parent)
+        && (session.catalogue().item(params.item).is_some() || session.interior().asset(params.item).is_some())
 }
 
 /// Places one instance of the record as one change.
@@ -112,32 +113,56 @@ fn insert_enabled(session: &Session, params: &Value) -> bool {
 /// record leaves the box empty and the frame draws nothing until a resolve measures it.
 fn insert_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = parse::<CatalogueInsert>(params, CATALOGUE_INSERT_ID)?;
-    let record = deps.catalogue.item(params.item).ok_or(CommandError::UnknownRecord { item: params.item })?;
+    let asset = deps.interior.asset(params.item);
+    let record = if asset.is_none() {
+        Some(deps.catalogue.item(params.item).ok_or(CommandError::UnknownRecord { item: params.item })?)
+    } else {
+        None
+    };
+    // A promoted asset names the commodity it was linked to, so the order package sees a bought
+    // line; an asset linked to a record the directory no longer holds keeps its own id and geometry.
+    let target = match asset {
+        Some(asset) => asset.linked_item().filter(|item| deps.catalogue.item(*item).is_some()).unwrap_or(params.item),
+        None => params.item,
+    };
+    let linked_record = deps.catalogue.item(target);
     // The box the node falls back to while the record is unresolved: the one its own part document
     // was measured at, or — when the library holds no model — the one its dimensions describe.
-    let bounds = match record.part() {
-        Some(part) => part.bounds(),
-        None => match params.on_missing_model {
-            OnMissingModel::Phantom => deps.catalogue.footprint(record),
-            OnMissingModel::Refuse => {
-                return Err(CommandError::MissingModel { command: CATALOGUE_INSERT_ID, item: params.item });
+    let bounds = match asset {
+        Some(asset) => asset.part().bounds(),
+        None => match record.and_then(|record| record.part()) {
+            Some(part) => part.bounds(),
+            None => {
+                let record = record.ok_or(CommandError::UnknownRecord { item: params.item })?;
+                match params.on_missing_model {
+                    OnMissingModel::Phantom => deps.catalogue.footprint(record),
+                    OnMissingModel::Refuse => {
+                        return Err(CommandError::MissingModel { command: CATALOGUE_INSERT_ID, item: params.item });
+                    }
+                }
             }
         },
     };
-    let class = record.class();
-    let name = params.name.as_deref().unwrap_or(record.name());
-    let id = project.add_instance(params.parent, name, params.item, params.placement, bounds)?;
+    let class = asset.and_then(|asset| asset.class()).or_else(|| linked_record.and_then(|record| record.class()));
+    let name = params.name.clone().unwrap_or_else(|| {
+        asset
+            .map(|asset| asset.name().to_owned())
+            .or_else(|| linked_record.map(|record| record.name().to_owned()))
+            .unwrap_or_else(|| params.item.to_string())
+    });
+    let id = project.add_instance(params.parent, name, target, params.placement, bounds)?;
     // The record's class becomes the node's, so the tree, an inspector finding and the order package
     // read the same meaning a catalogue card shows; a record the package classes not at all leaves the
     // node unclassified (ADR 0267).
     if let Some(class) = class {
         project.set_property(id, SYSTEM_CLASS, PropertyValue::class(class))?;
     }
-    if let Some(plane) = params.contact_plane.clone() {
+    let plane = params.contact_plane.clone().or_else(|| asset.and_then(|asset| asset.contact_plane().cloned()));
+    if let Some(plane) = plane.clone() {
         project.set_contact_plane(id, Some(plane))?;
     }
     if let Some(contact) = &params.contact_host {
-        if params.contact_plane.is_none() {
+        if plane.is_none() {
             return Err(CommandError::InvalidParams {
                 command: CATALOGUE_INSERT_ID,
                 message: "a contact host needs the record's contact plane".to_owned(),
@@ -244,6 +269,50 @@ fn instance_drill_set_run(
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<InstanceDrillSet>(params, INSTANCE_DRILL_SET_ID)?;
     project.set_instance_drill(params.node, params.drill)?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the command that points the scene's instances at a promoted commodity (N45).
+pub const CATALOGUE_RELINK_ID: &str = "catalogue.relink";
+
+/// User-facing label of the relink command.
+pub const CATALOGUE_RELINK_LABEL: Message = Message::CmdRelinkAsset;
+
+/// Parameters for `catalogue.relink`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogueRelink {
+    /// The interior asset id the instances currently name.
+    pub from: ItemId,
+    /// The catalogue item id they should name.
+    pub to: ItemId,
+}
+
+/// The registry entry for `catalogue.relink`.
+pub(crate) const RELINK: CommandSpec =
+    CommandSpec::new::<CatalogueRelink>(CATALOGUE_RELINK_ID, CATALOGUE_RELINK_LABEL, relink_enabled, relink_run);
+
+/// Whether the asset is one of the interior library and the target is a catalogue record.
+fn relink_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<CatalogueRelink>(params, CATALOGUE_RELINK_ID) else {
+        return false;
+    };
+    params.from != params.to
+        && params.from.is_interior_asset()
+        && session.interior().asset(params.from).is_some()
+        && session.catalogue().item(params.to).is_some()
+}
+
+/// Points every instance of the asset at the commodity item in one revision.
+fn relink_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<CatalogueRelink>(params, CATALOGUE_RELINK_ID)?;
+    if params.to.is_built_in() || deps.catalogue.item(params.to).is_none() {
+        return Err(CommandError::InvalidParams {
+            command: CATALOGUE_RELINK_ID,
+            message: format!("{} is not a nomenclature item of the directory", params.to),
+        });
+    }
+    project.relink_instances(params.from, params.to)?;
     Ok(CommandOutcome::changed())
 }
 

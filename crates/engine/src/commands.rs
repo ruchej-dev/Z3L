@@ -1,6 +1,6 @@
 //! Command metadata, the static registry and dispatch errors.
 
-use catalog::Catalogue;
+use catalog::{Catalogue, InteriorLibrary};
 use geom::Contact;
 use model::{FillRefusal, Id, ItemId, Level, MachiningId, Project, ProjectError, Resting};
 use schemars::JsonSchema;
@@ -99,6 +99,8 @@ type ParamsSchema = fn() -> Value;
 pub struct Deps<'a> {
     /// The catalogue snapshot the session holds.
     pub catalogue: &'a Catalogue,
+    /// The workspace's interior asset library the session holds (N45).
+    pub interior: &'a InteriorLibrary,
     /// What the session resolved its instances to, and `None` for a command that declares nothing.
     ///
     /// The resolve walks the whole document, so the session runs it for the commands that read the
@@ -447,6 +449,7 @@ static COMMANDS: &[CommandSpec] = &[
     connection_cmds::CONNECTION_REMOVE,
     catalogue_cmds::INSERT,
     catalogue_cmds::DETACH,
+    catalogue_cmds::RELINK,
     catalogue_cmds::INSTANCE_DRILL_SET,
 ];
 
@@ -1108,7 +1111,10 @@ mod tests {
         // (H4, ADR 0365).
         let cut = registry.get("panel.cutout.cut").expect("panel.cutout.cut is registered");
         assert_eq!(cut.label().text(Lang::En), "Cut the panel by contour");
-        assert_eq!(registry.specs().len(), 136);
+        // Relinking a promoted interior asset moves the scene's instances to the commodity (N45).
+        let relink = registry.get("catalogue.relink").expect("catalogue.relink is registered");
+        assert_eq!(relink.label().text(Lang::En), "Use the catalogue item");
+        assert_eq!(registry.specs().len(), 137);
     }
 
     #[test]

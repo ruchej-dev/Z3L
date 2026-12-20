@@ -51,6 +51,7 @@ mod gizmo_math;
 mod hardware_set;
 mod header;
 mod insert_gizmo;
+mod interior_assets;
 mod logging;
 mod material_preview;
 mod materials_watch;
@@ -330,6 +331,9 @@ struct App {
     /// The frame only takes what a worker finished: polling a folder's revision and validating its
     /// packages or materials both happen off the frame path (`docs/domain/nomenclature.md` §13).
     watching: Watching,
+    /// The connected nomenclature package folders, read when the directory loads, for the interior
+    /// asset promotion form (N45).
+    asset_packages: Vec<String>,
     /// The section the Settings window was last left on.
     settings_section: SettingsSection,
     /// The model list the *Assistant* page asked its endpoint for, and the last answer (ADR 0234).
@@ -471,7 +475,15 @@ impl App {
         let store = settings_store.materials();
         let materials = materials_watch::open(store.as_ref());
         let materials_watch = materials_watch::Watch::start(store, materials.revision);
+        let (interior, interior_refusal) = match settings_store.interior() {
+            Some(store) => match store.read() {
+                Ok(library) => (Arc::new(library), None),
+                Err(error) => (Arc::new(catalog::InteriorLibrary::empty()), Some(error.to_string())),
+            },
+            None => (Arc::new(catalog::InteriorLibrary::empty()), None),
+        };
         let session = empty_session_with(start.catalogue)?
+            .with_interior(interior)
             .with_materials(materials.library)
             .with_profile(standards.standards.profile.clone());
         let watching = Watching { catalogue: catalogue_watch, materials: materials_watch };
@@ -483,6 +495,10 @@ impl App {
         }
         if let Some(refusal) = materials.refusal {
             app.apply_library_refusal(Some(refusal));
+        }
+        if let Some(refusal) = interior_refusal {
+            log::warn!("the interior asset library could not be read; it opens empty: {refusal}");
+            app.failed(refusal);
         }
         Ok(app)
     }
@@ -553,6 +569,11 @@ impl App {
         let standards_store = StandardsStore::beside(&settings_store);
         let standards = standards_store.load();
         let session = session.with_profile(standards.standards.profile.clone());
+        let interior = match settings_store.interior() {
+            Some(store) => store.read().map(Arc::new).unwrap_or_else(|_| Arc::new(catalog::InteriorLibrary::empty())),
+            None => Arc::new(catalog::InteriorLibrary::empty()),
+        };
+        let session = if session.interior().is_empty() { session.with_interior(interior) } else { session };
         // A test drives the same worker the window drives, over the folder beside its own settings
         // file. The stamp is taken now, so the folder the test wrote before it built the shell is
         // the state the shell starts from and only a later write is a reload (O5).
@@ -608,6 +629,10 @@ impl App {
             PreservedSections::new(),
             settings_store.parts(),
         )?;
+        let asset_packages = settings_store
+            .catalogue_root()
+            .map(|root| catalog::FolderSource::at(root).packages().unwrap_or_default())
+            .unwrap_or_default();
         Ok(Self {
             tabs: Tabs::new(document),
             render_state,
@@ -615,6 +640,7 @@ impl App {
             settings,
             settings_store,
             watching,
+            asset_packages,
             settings_section: SettingsSection::default(),
             assistant_models: model_list::Models::default(),
             settings_open: false,
@@ -1595,6 +1621,11 @@ impl App {
                     for (_, document) in self.tabs.iter_mut() {
                         document.set_catalogue(Arc::clone(&directory));
                     }
+                    self.asset_packages = self
+                        .settings_store
+                        .catalogue_root()
+                        .map(|root| catalog::FolderSource::at(root).packages().unwrap_or_default())
+                        .unwrap_or_default();
                 }
                 catalogue_watch::Reload::Refused(refusal) => {
                     log::warn!("the workshop directory could not be read; the rows in use stay: {refusal}");
@@ -1866,6 +1897,7 @@ impl App {
         self.cancel_opening();
         let workspace = crate::document::Workspace {
             directory: self.tabs.active().session.catalogue_shared(),
+            interior: self.tabs.active().session.interior_shared(),
             library: self.tabs.active().session.materials_shared(),
             parts: self.settings_store.parts(),
         };
@@ -2524,18 +2556,95 @@ impl App {
     /// the body is only the tree. Grouping survives in the row context menu. The body scrolls through
     /// the same [`crate::side_panels::scroll_body`] the inspector uses, so both panels keep one inset and one route (X39).
     fn scene_tree(&mut self, ctx: &egui::Context, rect: egui::Rect) {
-        let Self { shell, tabs, settings, .. } = self;
-        let head = PanelHead { title: text::Message::PanelScene, icon: icons::scene::ASSEMBLY };
-        let slot = PanelSlot { side: PanelSide::Left, id: "scene_tree", rect, state: shell.panels.scene, head };
-        // The list scrolls sideways, so it names the list it scrolls: another root, another tab or
-        // another unfolding is another offset, and the tree opens at its leftmost level (U157).
-        let list = (tabs.active_id(), tabs.active().session.project().root().id(), shell.panels.tree_openings());
-        match show_panel(ctx, slot, settings.appearance.panel_opacity, |ui| {
-            scroll_wide_body(ui, list, |ui| tabs.active_mut().show_scene_tree(ui, shell.orientation));
-        }) {
-            PanelEvent::Fold => shell.panels.fold_scene(),
-            PanelEvent::Restore => shell.panels.unfold_scene(),
-            PanelEvent::None => {}
+        let request = {
+            let Self { shell, tabs, settings, asset_packages, .. } = self;
+            let head = PanelHead { title: text::Message::PanelScene, icon: icons::scene::ASSEMBLY };
+            let slot = PanelSlot { side: PanelSide::Left, id: "scene_tree", rect, state: shell.panels.scene, head };
+            // The list scrolls sideways, so it names the list it scrolls: another root, another tab or
+            // another unfolding is another offset, and the tree opens at its leftmost level (U157).
+            let list = (tabs.active_id(), tabs.active().session.project().root().id(), shell.panels.tree_openings());
+            match show_panel(ctx, slot, settings.appearance.panel_opacity, |ui| {
+                scroll_wide_body(ui, list, |ui| {
+                    tabs.active_mut().show_scene_tree(ui, shell.orientation, asset_packages);
+                });
+            }) {
+                PanelEvent::Fold => shell.panels.fold_scene(),
+                PanelEvent::Restore => shell.panels.unfold_scene(),
+                PanelEvent::None => {}
+            }
+            tabs.active_mut().take_asset_request()
+        };
+        if let Some(action) = request {
+            self.apply_asset_request(ctx, action);
+        }
+    }
+
+    /// Performs the interior asset section's request: saving a selection or promoting an asset to a
+    /// nomenclature item, then swapping the new snapshots into every tab (N45).
+    fn apply_asset_request(&mut self, ctx: &egui::Context, action: ui::AssetAction) {
+        let lang = self.settings.appearance.language.lang();
+        match action {
+            ui::AssetAction::Insert { .. } => {}
+            ui::AssetAction::Save { name, folder } => {
+                let Some(store) = self.settings_store.interior() else {
+                    let sentence =
+                        text::Message::AssetSaveFailed.with(lang, [text::Message::NoticeNoSettingsLocation.text(lang)]);
+                    self.failed(sentence);
+                    return;
+                };
+                match self.tabs.active_mut().save_selection_as_asset(&name, &folder, &store) {
+                    Ok(_) => {
+                        let library = self.tabs.active().interior_shared();
+                        for (_, document) in self.tabs.iter_mut() {
+                            document.set_interior(Arc::clone(&library));
+                        }
+                        self.tabs.active_mut().last_error = None;
+                    }
+                    Err(error) => {
+                        let sentence = text::Message::AssetSaveFailed.with(lang, [error]);
+                        self.failed(sentence);
+                    }
+                }
+            }
+            ui::AssetAction::Promote { asset, package, kind, name, slug } => {
+                let Some(store) = self.settings_store.interior() else {
+                    let sentence = text::Message::AssetPromoteFailed
+                        .with(lang, [text::Message::NoticeNoSettingsLocation.text(lang)]);
+                    self.failed(sentence);
+                    return;
+                };
+                let Some(root) = self.settings_store.catalogue_root() else {
+                    let sentence = text::Message::AssetPromoteFailed
+                        .with(lang, [text::Message::NoticeNoSettingsLocation.text(lang)]);
+                    self.failed(sentence);
+                    return;
+                };
+                let request = catalog::PromoteRequest {
+                    asset,
+                    item: None,
+                    package: Some(package),
+                    kind: Some(kind),
+                    name: Some(name),
+                    slug: Some(slug),
+                    props: Default::default(),
+                };
+                match self.tabs.active_mut().promote_asset(request, &store, &root) {
+                    Ok(promoted) => {
+                        let library = self.tabs.active().interior_shared();
+                        let catalogue = self.tabs.active().catalogue_shared();
+                        for (_, document) in self.tabs.iter_mut() {
+                            document.set_interior(Arc::clone(&library));
+                            document.set_catalogue(Arc::clone(&catalogue));
+                        }
+                        let _ = (promoted, ctx);
+                        self.tabs.active_mut().last_error = None;
+                    }
+                    Err(error) => {
+                        let sentence = text::Message::AssetPromoteFailed.with(lang, [error]);
+                        self.failed(sentence);
+                    }
+                }
+            }
         }
     }
 

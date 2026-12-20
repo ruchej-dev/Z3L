@@ -287,6 +287,44 @@ fn a_support_and_a_rail_are_counted_against_their_records_and_priced_from_them()
 }
 
 #[test]
+fn an_interior_only_asset_is_no_order_line_and_a_linked_commodity_is_one() {
+    // N45: a prop placed from the interior asset library names an asset id the catalogue does not
+    // hold, so no bought line is written; the same asset promoted to a nomenclature item names a
+    // catalogue record whose class buys by the piece, and the fittings table counts it.
+    use catalog::{Catalogue, Kind, KindCode, KindRegistry, NomenclatureItem, Registries, Slug};
+    let kind = Kind::new(KindCode::new(1).expect("a kind"), Slug::new("sink").expect("a slug"), "Sink", [], [], [])
+        .expect("a kind");
+    let kinds = KindRegistry::new([kind]).expect("one kind");
+    let item = ItemId::new(1, 1).expect("an item");
+    let record = NomenclatureItem::new(
+        item,
+        KindCode::new(1).expect("a kind"),
+        "Sink 600",
+        Slug::new("sink-600").expect("a slug"),
+        Default::default(),
+    )
+    .expect("a record")
+    .classed_as("60.01".parse().expect("a sink class"));
+    let catalog = Catalogue::new([record], Registries { kinds, ..Registries::default() }).expect("a directory");
+    let (mut project, product) = testkit::sample_product_project();
+    let asset = ItemId::new(ItemId::INTERIOR_PACKAGE, 1).expect("an asset id");
+    let bounds = Bounds::of_micrometres([0, 0, 0], [600_000, 450_000, 200_000]).expect("a box");
+    let prop = project.add_instance(product, "Sink prop", asset, Placement::IDENTITY, Some(bounds)).expect("a prop");
+    project.set_property(prop, SYSTEM_CLASS, PropertyValue::class("60.01".parse().expect("a class"))).expect("classed");
+    let commodity = project.add_instance(product, "Sink", item, Placement::IDENTITY, Some(bounds)).expect("a sink");
+    project
+        .set_property(commodity, SYSTEM_CLASS, PropertyValue::class("60.01".parse().expect("a class")))
+        .expect("classed");
+    let package = OrderPackage::build(&project, &catalog, golden_options(&project)).expect("the package");
+    let fittings = package.table("fittings").expect("the fittings table");
+    let has = |id: Id| {
+        fittings.rows().iter().any(|row| matches!(row.first(), Some(Cell::Integer(v)) if *v == id.get() as i64))
+    };
+    assert!(!has(prop), "an interior-only asset is no order line");
+    assert!(has(commodity), "the linked commodity is one bought line");
+}
+
+#[test]
 fn a_profile_member_is_a_linear_part_row_with_its_developed_length_and_record() {
     // A profile member is bought by the metre like a rail: its row carries the developed guide
     // length, the narrowest section side and the catalogue record it came from (N42, ADR 0349).

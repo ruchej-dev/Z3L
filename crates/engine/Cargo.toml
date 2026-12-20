@@ -33,4 +33,6 @@ thiserror = { workspace = true }
 contact-parry = { workspace = true }
 # The real kernel in a test shape provider: a panel with a cutout is measured by its own face (H4).
 kernel-truck = { workspace = true }
+# The scene file envelope, so the room shell's round trip is proved in the command's own test (N46).
+project = { workspace = true }
 testkit = { workspace = true }

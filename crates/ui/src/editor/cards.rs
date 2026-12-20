@@ -74,7 +74,13 @@ impl Editor {
     }
 
     /// Draws the scene tree and dispatches the tree actions.
-    pub fn show_scene_tree(&mut self, ui: &mut Ui, session: &mut Session, orientation: Orientation) {
+    pub fn show_scene_tree(
+        &mut self,
+        ui: &mut Ui,
+        session: &mut Session,
+        orientation: Orientation,
+        packages: &[String],
+    ) {
         self.selection.retain_existing(session.project());
         self.retain_open(session.project());
         self.retain_flags(session.project());
@@ -92,12 +98,29 @@ impl Editor {
             orientation,
             reveal: self.tree_reveal.take(),
         };
-        let actions = scene_tree::show(ui, session, &mut self.selection, &mut self.flags, &mut self.tree_filter, view);
-        if actions.is_empty() {
+        let outcome = scene_tree::show(
+            ui,
+            session,
+            &mut self.selection,
+            &mut self.flags,
+            &mut self.tree_filter,
+            view,
+            scene_tree::TreeExtras { assets: &mut self.asset_panel, packages },
+        );
+        for action in outcome.assets {
+            match action {
+                scene_tree::AssetAction::Insert { item } => {
+                    self.arm_insertion();
+                    self.set_insert_item(item);
+                }
+                other => self.asset_request = Some(other),
+            }
+        }
+        if outcome.actions.is_empty() {
             return;
         }
         self.error = None;
-        for action in actions {
+        for action in outcome.actions {
             if let Err(error) = self.apply_node_action(session, action, crate::language(ui.ctx())) {
                 self.error = Some(error);
                 break;

@@ -100,7 +100,7 @@ pub use palette::{Palette, PaletteContext, PaletteKey};
 pub use panel_card::{CATEGORY_STRIP_WIDTH, PanelCategory};
 pub use panel_points::{PanelPoints, PointsDraft, PointsDraftError, PointsFigure};
 pub use point_fields::{CURSOR_CLEARANCE, FieldAction, FieldEdit, FieldLabel, FieldParam, FieldRow, FieldSet};
-pub use scene_tree::Pick;
+pub use scene_tree::{AssetAction, AssetPanel, Pick};
 pub use text::{Counted, Lang, Message};
 pub use tool_card::{
     ToolAction, ToolChoice, ToolCommit, ToolEdit, ToolOutcome, ToolParam, ToolPick, ToolRecordRow, ToolRow, ToolToggle,

@@ -839,6 +839,16 @@ impl Project {
         }
     }
 
+    /// The render appearance a node wears: a base and an optional finish, when it is a panel or an
+    /// object that names one (N45).
+    pub fn node_render_appearance(&self, id: Id) -> Option<crate::Appearance> {
+        match self.node(id)? {
+            Node::Panel(panel) => panel.render_appearance(),
+            Node::Object(object) => object.render_appearance(),
+            Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) | Node::Container(_) => None,
+        }
+    }
+
     /// Whether the node is one that wears a render material: a panel or an object.
     pub fn takes_render_material(&self, id: Id) -> bool {
         matches!(self.node(id), Some(Node::Panel(_) | Node::Object(_)))

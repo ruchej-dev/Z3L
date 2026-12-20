@@ -111,17 +111,17 @@ pub use node::Node;
 pub use object::{
     AreaError, Boolean, BooleanError, BooleanOp, BooleanTool, Constructive, ConstructiveError, Contours, ContoursError,
     Extrude, Feature, Geometry, GeometryKind, MAX_BOOLEAN_DEPTH, MAX_CONTOURS, MAX_OBJECT_FEATURES, MAX_TOOL_NAME,
-    Object, ToolBody,
+    Object, ObjectDraft, ToolBody,
 };
 pub use panel::{
     BakedOutline, BandingSpec, BendError, BendShape, ContourPath, CoreViolation, CornerBanding, Cutout, CutoutDepth,
     CutoutShape, DerivedHoles, Drilling, EdgeBanding, EdgeRef, EntryFace, FaceSide, FastenEnd, FastenSpan, Fastening,
     Groove, GrooveSpan, Hole, HoleDiagnostic, HoleError, MACHINING_DESCRIPTORS, MAX_BEND_MILLIDEGREES, Machining,
     MachiningAnchor, MachiningCapabilities, MachiningCategory, MachiningDescriptor, MachiningKind, MachiningParams,
-    MachiningStage, Milling, Panel, PanelBend, PanelContourError, PanelDimensionError, PanelDraft, PanelError,
-    PanelGeometry, PanelGeometryError, PanelNominalSize, PanelOutline, PanelRect, PanelRectError, PointsBoard,
-    PointsError, PointsPlane, PointsRing, RING_TOLERANCE_MM, RectCorner, RectEdge, RingBanding, SegmentSource,
-    board_from_three, classify_outline, derive_holes, ring_from_points, role_of_plane,
+    MachiningStage, Milling, Panel, PanelBend, PanelContourError, PanelDimensionError, PanelError, PanelGeometry,
+    PanelGeometryError, PanelNominalSize, PanelOutline, PanelRect, PanelRectError, PointsBoard, PointsError,
+    PointsPlane, PointsRing, RING_TOLERANCE_MM, RectCorner, RectEdge, RingBanding, SegmentSource, board_from_three,
+    classify_outline, derive_holes, ring_from_points, role_of_plane,
 };
 pub use panel_features::{
     BevelError, CornerFeature, CornerFeatureKind, EdgeBevel, EdgeBow, EdgeProfile, EdgeProfileKind, FinishSection,

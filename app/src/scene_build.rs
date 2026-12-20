@@ -5046,4 +5046,51 @@ mod tests {
         );
         assert!((max.x - 20.0).abs() < 0.01, "and reaches the base width: {max:?}");
     }
+
+    #[test]
+    fn a_room_shell_of_constructive_bodies_renders_with_a_cut_wall_and_frame() {
+        let root = Container::new(id(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let project = Project::new(root).expect("a project");
+        let mut session = Session::new(project);
+        let params = serde_json::json!({
+            "parent": 1,
+            "name": "Room",
+            "bounds": { "min": [0, 0, 0], "max": [4000, 3000, 2500] },
+            "wall_thickness": 100,
+            "cutaway": "front",
+            "openings": [{
+                "side": "front", "across": 1500, "width": 1000, "sill": 900, "height": 1100,
+                "frame": 60, "glass": 8
+            }]
+        });
+        let group = session
+            .dispatch(engine::SCENE_ROOM_CREATE_ID, &params)
+            .expect("the room builds")
+            .created_id()
+            .expect("the room group");
+        let project = session.project();
+        let children: Vec<Id> =
+            project.container(group).expect("the room group").children().iter().map(|child| child.id()).collect();
+        let front = children
+            .iter()
+            .copied()
+            .find(|id| project.object(*id).is_some_and(|object| object.name() == "Room front wall"))
+            .expect("the front wall");
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        let scene = evaluate(&mut cache, &mut kernel, &session, &ViewFlags::default(), None).expect("a frame");
+        assert!(scene.failures.is_empty(), "the room evaluates: {:?}", scene.failures);
+        for id in &children {
+            let drawn = scene.frame.drawables().iter().any(|drawable| drawable.id == *id);
+            assert!(drawn, "every room piece draws: {id}");
+        }
+        // The front wall is one body with a hole: its mesh spans the whole wall and has more faces
+        // than a plain box because the opening added the jambs, sill and head.
+        let wall = scene.frame.drawables().iter().find(|drawable| drawable.id == front).expect("the front wall draws");
+        assert!(
+            wall.mesh.indices.len() > 36,
+            "the cut wall has more triangles than the twelve-triangle box it started as: {}",
+            wall.mesh.indices.len()
+        );
+    }
 }

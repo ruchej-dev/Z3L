@@ -1139,6 +1139,24 @@ impl Geometry {
     }
 }
 
+/// One object a group is born with, in the parent group's frame (N46).
+///
+/// The room shell and any later batch builder hand a list of these to
+/// [`Project::add_group_with_objects`], which writes the group and every object in one revision.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObjectDraft {
+    /// User-visible name of the object.
+    pub name: String,
+    /// Placement relative to the group container.
+    pub placement: Placement,
+    /// The geometry payload, already validated by its own constructor.
+    pub geometry: Geometry,
+    /// The render material slot the new object carries, or `None` for the placeholder.
+    pub render_material: Option<Appearance>,
+    /// Whether the new object carries the saved cutaway flag.
+    pub cutaway: bool,
+}
+
 /// A free-form geometry object: a named, placed leaf with a geometry payload.
 ///
 /// A panel is not an object: panel rules are manufacturing rules. An object is a leaf in v1, so
