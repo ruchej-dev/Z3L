@@ -4848,7 +4848,7 @@ mod tests {
         let scene = project::SceneFile::read(std::path::Path::new(&path)).expect("the scene reads");
         let mut session = Session::with_directory(scene.into_document(), sample_catalog())
             .with_contact(contact_engine())
-        .with_shapes(crate::contact_shapes::contact_shapes_engine())
+            .with_shapes(crate::contact_shapes::contact_shapes_engine())
             .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine());
         let mut kernel = TruckKernel::new();
         let mut cache = EvaluationCache::new();

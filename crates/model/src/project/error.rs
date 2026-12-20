@@ -657,6 +657,9 @@ pub enum ProjectError {
         /// The panel that owns the cutouts.
         panel: Id,
     },
+    /// A cut-by-contour request carries a chain that is not a closed valid contour.
+    #[error("the cutout contour is not a closed valid contour: {0}")]
+    CutoutPath(#[from] crate::PathError),
     /// A panel has no machining record with this id.
     #[error("panel {panel} has no machining {machining}")]
     MachiningNotFound {

@@ -959,7 +959,7 @@ impl Document {
         let session = Session::with_directory(project, workspace.directory)
             .with_materials(workspace.library)
             .with_contact(crate::scene_build::contact_engine())
-        .with_shapes(crate::contact_shapes::contact_shapes_engine())
+            .with_shapes(crate::contact_shapes::contact_shapes_engine())
             .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine());
         let mut prepared = Self::prepare(session, extra, workspace.parts)?;
         prepared.scene_settings = scene_settings;

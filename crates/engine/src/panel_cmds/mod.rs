@@ -32,12 +32,14 @@ pub use banding::{
 pub(crate) use fill::FILL;
 pub use fill::{FILL_ID, FILL_LABEL, PanelFill};
 
-pub(crate) use machining::{MACHINING_ADD, MACHINING_MOVE, MACHINING_REMOVE, MACHINING_UPDATE};
+pub(crate) use machining::{MACHINING_ADD, MACHINING_MOVE, MACHINING_REMOVE, MACHINING_UPDATE, PANEL_CUTOUT_CUT};
 pub use machining::{
     MACHINING_ADD_ID, MACHINING_ADD_LABEL, MACHINING_MOVE_ID, MACHINING_MOVE_LABEL, MACHINING_REMOVE_ID,
-    MACHINING_REMOVE_LABEL, MACHINING_UPDATE_ID, MACHINING_UPDATE_LABEL,
+    MACHINING_REMOVE_LABEL, MACHINING_UPDATE_ID, MACHINING_UPDATE_LABEL, PANEL_CUTOUT_CUT_ID, PANEL_CUTOUT_CUT_LABEL,
 };
-pub use machining::{PanelMachiningAdd, PanelMachiningMove, PanelMachiningRemove, PanelMachiningUpdate};
+pub use machining::{
+    PanelCutoutCut, PanelMachiningAdd, PanelMachiningMove, PanelMachiningRemove, PanelMachiningUpdate,
+};
 
 pub(crate) use panel::{
     BEND_CLEAR, BEND_SET, BEVEL_CLEAR, BEVEL_SET, BUILD_SET, CONTOUR_CREATE, CREATE, CREATE_STANDARD,

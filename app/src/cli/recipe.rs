@@ -191,7 +191,8 @@ pub(super) fn session_of(document: model::Project) -> Result<Session, CliError> 
 /// than failing the run).
 pub(super) fn bare_session_of(document: model::Project) -> Result<Session, CliError> {
     let catalog = crate::scene_build::default_catalog().map_err(CliError::Catalog)?;
-    Ok(Session::with_directory(document, catalog).with_contact(crate::scene_build::contact_engine())
+    Ok(Session::with_directory(document, catalog)
+        .with_contact(crate::scene_build::contact_engine())
         .with_shapes(crate::contact_shapes::contact_shapes_engine()))
 }
 

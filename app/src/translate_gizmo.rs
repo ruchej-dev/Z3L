@@ -945,8 +945,13 @@ impl TranslateGizmo {
         // not to the hand that does not ask for it (X85, ADR 0180). The rule it does get is the
         // pointer's own distance on the axes it offers.
         let (rule, measured) = match target.move_kind {
-            MoveKind::Free => (target.project.move_rule_with(&moving, target.moves.free(), Some(target.contact), Some(target.shapes)), false),
-            MoveKind::Object => (target.project.move_rule_with(&moving, target.moves, Some(target.contact), Some(target.shapes)), true),
+            MoveKind::Free => (
+                target.project.move_rule_with(&moving, target.moves.free(), Some(target.contact), Some(target.shapes)),
+                false,
+            ),
+            MoveKind::Object => {
+                (target.project.move_rule_with(&moving, target.moves, Some(target.contact), Some(target.shapes)), true)
+            }
         };
         self.drag = Some(Drag {
             node: anchor.node,

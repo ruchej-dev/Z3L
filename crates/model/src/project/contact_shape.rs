@@ -455,7 +455,8 @@ mod tests {
         let root = project.root().id();
         let cube = Mesh::cuboid([Length::ZERO; 3], [millimetres(100); 3]).expect("a cube");
         let block = project.add_object(root, "Block", Placement::IDENTITY, Geometry::mesh(cube)).expect("a block");
-        let shape = super::node_shape(&project, block, DVec3::ZERO, DVec3::splat(100.0), None).expect("a mesh is measured");
+        let shape =
+            super::node_shape(&project, block, DVec3::ZERO, DVec3::splat(100.0), None).expect("a mesh is measured");
         assert!(matches!(shape, geom::Shape::Convex(_)), "a box is a hull, so a body inside it is no hidden hole");
         assert_eq!(bounds(&shape), (DVec3::ZERO, DVec3::splat(100.0)));
 
@@ -463,7 +464,8 @@ mod tests {
         // that would fill the dent in.
         let dented = extruded(&[(0.0, 0.0), (100.0, 0.0), (100.0, 40.0), (40.0, 40.0), (40.0, 100.0), (0.0, 100.0)]);
         let outline = project.add_object(root, "L", Placement::IDENTITY, Geometry::mesh(dented)).expect("an L");
-        let shape = super::node_shape(&project, outline, DVec3::ZERO, DVec3::splat(100.0), None).expect("a mesh is measured");
+        let shape =
+            super::node_shape(&project, outline, DVec3::ZERO, DVec3::splat(100.0), None).expect("a mesh is measured");
         assert!(matches!(shape, geom::Shape::Mesh { .. }), "a dented body is a surface");
     }
 

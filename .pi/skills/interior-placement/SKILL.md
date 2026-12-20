@@ -95,6 +95,24 @@ face or a forbidden host is refused by name and writes nothing.
 - **Detach:** `node.contact.detach` clears `contact.host` and keeps the item where it stands; the
   placement card shows the host name and the one Detach button when a node is bound.
 
+## 4.1 A cutline derives a cutout on the host panel
+
+A `ContactPlane` may carry a closed `cutline` `Path` in its 2D contact-plane coordinates: `origin` is
+the plane's origin, the axes come from `face_basis(normal)` (the same deterministic tangent basis the
+host binding uses). While the item is mounted on a panel's large face (a worktop for a sink), the
+cutline becomes an ordinary through cutout on that panel and the item stores a `contact.cutout`
+(`DerivedCutout { host, machining }`) link. The cutout recomputes when the item slides or turns on the
+face, moves to the new host on `node.contact.place`, and disappears on `node.contact.detach` or when
+the plane is cleared, each in the same undo entry. A cutline on a non-panel host, on a panel edge, or
+outside the host's core or overlapping another cutout is a named refusal and writes nothing.
+
+The manual counterpart is `panel.cutout.cut` (`PanelCutoutCut { panel, contour, depth, face }`), which
+takes a closed `Path` in nominal panel-local coordinates and writes one cutout. On the panel card's
+Machining section the *Cut by contour* button arms the polyline tool on the panel's face; closing the
+ring maps it to panel-local coordinates and dispatches the same command (a ring drawn on a plane not
+parallel to the panel face is refused). A derived cutout is an ordinary machining record, so the
+existing cutout row edits its depth, face and contour, and the diagnostics and order package see it.
+
 ## 5. Host motion carries the item
 
 When a host moves or turns (`node.placement.set`, `node.placement.set_many`, a gizmo release, or any
@@ -121,9 +139,13 @@ Run the model, engine and UI tests that hold the rules:
 
 ```sh
 cargo test -p model --lib contact_cmds
+cargo test -p model --lib contact_cutline
 cargo test -p engine --lib contact_tests
+cargo test -p engine --test contact_shapes
+cargo test -p engine --test contact_cutout
 cargo test -p ui --lib placement_card
 cargo test -p ui --lib the_insertion_arm_reads_a_contact_plane
+cargo test -p ui --lib a_cutout_drawn_on_a_panel_face
 ```
 
 Then run `cargo xtask ci`: it runs the workspace tests, `cargo xtask ui-rules` (the card button and

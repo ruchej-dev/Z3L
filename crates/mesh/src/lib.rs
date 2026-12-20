@@ -694,7 +694,6 @@ fn constructive_mesh_with(
     data
 }
 
-
 /// A panel's own body surface for the contact port, in panel-local millimetres (H4, ADR 0363).
 ///
 /// The shape is the body the panel's machining plan builds — its outline, its through and blind

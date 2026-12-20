@@ -688,6 +688,13 @@ pub const ROWS: &[Row] = &[
         icon: None,
     },
     Row {
+        id: "panel.cutout.cut",
+        label: Message::CmdCutPanelByContour,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Panel),
+        icon: None,
+    },
+    Row {
         id: "panel.machining.update",
         label: Message::CmdUpdateMachining,
         // The ring of a contour cutout is edited in the viewport and committed by the tool card's

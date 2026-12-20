@@ -73,7 +73,11 @@ fn sink(project: &mut Project, at_z: i64) -> Id {
     let placement = Placement::IDENTITY.with_translation(mm(350), mm(250), mm(at_z)).expect("place");
     let id = project.add_object(root, "Sink", placement, Geometry::mesh(mesh)).expect("sink");
     project
-        .set_property(id, model::SYSTEM_CLASS, model::PropertyValue::class("60.01".parse::<ClassCode>().expect("sink class")))
+        .set_property(
+            id,
+            model::SYSTEM_CLASS,
+            model::PropertyValue::class("60.01".parse::<ClassCode>().expect("sink class")),
+        )
         .expect("class");
     id
 }
@@ -97,9 +101,7 @@ fn a_panel_cutout_lets_a_ball_through_and_stops_it_on_the_rim() {
         .expect("ball");
     let shapes = TestShapes::new();
     let settings = MoveSettings { axes: MoveAxes::Every, snaps: None, floor: false, measured: true };
-    let rule = project
-        .move_rule_with(&[ball], settings, Some(&contact_parry::Parry), Some(&shapes))
-        .expect("a rule");
+    let rule = project.move_rule_with(&[ball], settings, Some(&contact_parry::Parry), Some(&shapes)).expect("a rule");
     // A destination inside the slab: the ball drops through the 200 mm opening and meets no face.
     let through = rule.limit(MoveAxis::Z, -80.0);
     assert_eq!(through.contact.map(|stop| stop.node()), None, "the ball drops through the cutout");
@@ -109,16 +111,10 @@ fn a_panel_cutout_lets_a_ball_through_and_stops_it_on_the_rim() {
     // board at contact, so from z = 100 it travels 57 mm down.
     let over_rim = Placement::IDENTITY.with_translation(mm(265), mm(250), mm(100)).expect("place");
     project.set_node_placement(ball, over_rim).expect("move beside the opening");
-    let rule = project
-        .move_rule_with(&[ball], settings, Some(&contact_parry::Parry), Some(&shapes))
-        .expect("a rule");
+    let rule = project.move_rule_with(&[ball], settings, Some(&contact_parry::Parry), Some(&shapes)).expect("a rule");
     let blocked = rule.limit(MoveAxis::Z, -80.0);
     assert!(blocked.contact.and_then(model::Stop::node).is_some(), "the rim stops the ball");
-    assert!(
-        blocked.distance_mm > -65.0 && blocked.distance_mm < -60.0,
-        "it stops on the rim: {}",
-        blocked.distance_mm
-    );
+    assert!(blocked.distance_mm > -65.0 && blocked.distance_mm < -60.0, "it stops on the rim: {}", blocked.distance_mm);
 }
 
 #[test]
@@ -128,12 +124,7 @@ fn a_sink_seated_in_a_cutout_worktop_is_legal_and_a_solid_worktop_refuses_it() {
     let _cut_panel = worktop(&mut cut, true);
     let cut_sink = sink(&mut cut, 100);
     assert!(
-        cut.resting_conflict_with(
-            &[(cut_sink, sink_landed())],
-            Some(&contact_parry::Parry),
-            Some(&shapes)
-        )
-        .is_none(),
+        cut.resting_conflict_with(&[(cut_sink, sink_landed())], Some(&contact_parry::Parry), Some(&shapes)).is_none(),
         "a sink in a cutout worktop is legal"
     );
 
