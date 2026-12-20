@@ -209,6 +209,18 @@ pub struct MaterialEdit {
     /// The base's bump strength, `0..=1`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bump: Option<f32>,
+    /// The base's subsurface scattering weight, `0..=1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subsurface: Option<f32>,
+    /// The base's subsurface mean penetration depth in micrometres (a wire Length).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subsurface_radius: Option<Length>,
+    /// The base's GGX metal anisotropy, `0..=1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anisotropy: Option<f32>,
+    /// The base's glass per-channel index offset, `0..=0.5`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispersion: Option<f32>,
     /// Which axis of the decor picture the board's fibre runs along.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fibre_axis: Option<FibreAxis>,
@@ -242,6 +254,9 @@ pub struct MaterialEdit {
     /// The coat's linear RGB tint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coat_tint: Option<[f32; 3]>,
+    /// The coat's GGX anisotropy, `0..=1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coat_anisotropy: Option<f32>,
     /// Remove the coat.
     #[serde(default, skip_serializing_if = "is_false")]
     pub clear_coat: bool,
@@ -428,6 +443,10 @@ impl MaterialEdit {
             && self.sheen_roughness.is_none()
             && self.sheen_tint.is_none()
             && self.bump.is_none()
+            && self.subsurface.is_none()
+            && self.subsurface_radius.is_none()
+            && self.anisotropy.is_none()
+            && self.dispersion.is_none()
             && self.fibre_axis.is_none()
             && self.decor.as_ref().is_none_or(|decor| !decor.changed())
             && !self.clear_decor
@@ -439,6 +458,7 @@ impl MaterialEdit {
             && self.coat_gloss.is_none()
             && self.coat_ior.is_none()
             && self.coat_tint.is_none()
+            && self.coat_anisotropy.is_none()
             && !self.clear_coat
             && self.emboss.as_ref().is_none_or(|emboss| !emboss.changed())
             && !self.clear_emboss
@@ -460,6 +480,10 @@ impl MaterialEdit {
             || self.sheen_roughness.is_some()
             || self.sheen_tint.is_some()
             || self.bump.is_some()
+            || self.subsurface.is_some()
+            || self.subsurface_radius.is_some()
+            || self.anisotropy.is_some()
+            || self.dispersion.is_some()
             || self.fibre_axis.is_some()
             || self.decor.as_ref().is_some_and(DecorEdit::changed)
             || self.clear_decor
@@ -475,6 +499,7 @@ impl MaterialEdit {
             || self.coat_gloss.is_some()
             || self.coat_ior.is_some()
             || self.coat_tint.is_some()
+            || self.coat_anisotropy.is_some()
             || self.clear_coat
     }
 
@@ -506,6 +531,14 @@ impl MaterialEdit {
             "base sheen tint"
         } else if self.bump.is_some() {
             "base bump"
+        } else if self.subsurface.is_some() {
+            "base subsurface"
+        } else if self.subsurface_radius.is_some() {
+            "base subsurface radius"
+        } else if self.anisotropy.is_some() {
+            "base anisotropy"
+        } else if self.dispersion.is_some() {
+            "base dispersion"
         } else if self.decor.as_ref().is_some_and(DecorEdit::changed) || self.clear_decor {
             "decor"
         } else if self.normal.as_ref().is_some_and(NormalEdit::changed) || self.clear_normal {
@@ -544,6 +577,10 @@ impl MaterialEdit {
         push(self.sheen_roughness.is_some(), "base.sheen_roughness");
         push(self.sheen_tint.is_some(), "base.sheen_tint");
         push(self.bump.is_some(), "base.bump");
+        push(self.subsurface.is_some(), "base.subsurface");
+        push(self.subsurface_radius.is_some(), "base.subsurface_radius");
+        push(self.anisotropy.is_some(), "base.anisotropy");
+        push(self.dispersion.is_some(), "base.dispersion");
         push(self.decor.as_ref().is_some_and(DecorEdit::changed) || self.clear_decor, "decor");
         push(self.fibre_axis.is_some(), "decor.fibre");
         push(self.normal.as_ref().is_some_and(NormalEdit::changed) || self.clear_normal, "normal_map");
@@ -555,6 +592,7 @@ impl MaterialEdit {
         push(self.coat_gloss.is_some(), "coat.gloss");
         push(self.coat_ior.is_some(), "coat.ior");
         push(self.coat_tint.is_some(), "coat.tint");
+        push(self.coat_anisotropy.is_some(), "coat.anisotropy");
         push(self.clear_coat, "coat.clear");
         push(self.emboss.as_ref().is_some_and(EmbossEdit::changed) || self.clear_emboss, "emboss");
         push(
@@ -597,6 +635,7 @@ impl MaterialEdit {
                 || self.coat_gloss.is_some()
                 || self.coat_ior.is_some()
                 || self.coat_tint.is_some()
+                || self.coat_anisotropy.is_some()
             {
                 return Err(EditError::ClearConflict { id, name: record.name().to_owned(), field: "coat" });
             }
@@ -617,6 +656,9 @@ impl MaterialEdit {
             }
             if let Some(tint) = self.coat_tint {
                 coat = coat.with_tint(tint)?;
+            }
+            if let Some(anisotropy) = self.coat_anisotropy {
+                coat = coat.with_anisotropy(anisotropy)?;
             }
             Some(coat)
         } else {
@@ -743,6 +785,18 @@ impl MaterialEdit {
         }
         if let Some(bump) = self.bump {
             base = base.with_bump(bump)?;
+        }
+        if let Some(subsurface) = self.subsurface {
+            base = base.with_subsurface(subsurface)?;
+        }
+        if let Some(radius) = self.subsurface_radius {
+            base = base.with_subsurface_radius(radius)?;
+        }
+        if let Some(anisotropy) = self.anisotropy {
+            base = base.with_anisotropy(anisotropy)?;
+        }
+        if let Some(dispersion) = self.dispersion {
+            base = base.with_dispersion(dispersion)?;
         }
         if self.clear_decor {
             if self.decor.as_ref().is_some_and(DecorEdit::changed) {

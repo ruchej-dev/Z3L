@@ -4070,3 +4070,184 @@ fn a_reservoir_that_is_off_is_the_same_picture_and_its_light_count_is_refused_by
     assert!(matches!(error, FinalError::ReservoirIncompatible { .. }), "{error:?}");
     assert!(error.to_string().contains("light mix"), "{error}");
 }
+
+// ---------------------------------------------------------------------------------------------------
+// The finish channels of Y34: bounded-diffusion subsurface, anisotropic GGX and glass dispersion.
+// ---------------------------------------------------------------------------------------------------
+
+#[test]
+fn subsurface_scattering_matches_the_bounded_diffusion_furnace() {
+    // A white non-absorbing diffusion is a white furnace whatever its radius; a coloured or
+    // absorbing one returns the same Kubelka–Munk reflectance the CPU model defines, per channel.
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to hold a subsurface sphere in a white room");
+        return;
+    };
+    let camera = Camera::new(DVec3::ZERO, 2000.0).expect("a camera");
+    let request = Request::new(32, 32, 16).expect("a small render");
+    let cases =
+        [("white", [1.0f32; 3], [0.0f32; 3], 3.0f32), ("coloured absorbing", [0.8, 0.6, 0.4], [0.2, 0.4, 0.6], 2.0f32)];
+    for (name, colour, absorption, radius) in cases {
+        let surface =
+            scene::Surface { subsurface: 1.0, subsurface_radius_mm: radius, absorption, ..scene::Surface::MATTE };
+        let mut frame = SceneFrame::default();
+        frame.push(
+            Drawable::new(id(1), sphere(400.0, 24), DMat4::IDENTITY, [colour[0], colour[1], colour[2], 1.0])
+                .with_surface(surface),
+        );
+        frame.lighting.key_color = [0.0; 3];
+        frame.lighting.points.clear();
+        frame.lighting.environment = [1.0, 1.0, 1.0];
+        let linear = linear_of(&trace_linear(&device, &queue, &frame, camera, request));
+        let centre = linear.get(16 * 32 + 16).copied().expect("the centre pixel");
+        let expected = crate::bsdf::subsurface_reflectance(
+            DVec3::new(f64::from(colour[0]), f64::from(colour[1]), f64::from(colour[2])),
+            DVec3::new(f64::from(absorption[0]), f64::from(absorption[1]), f64::from(absorption[2])),
+            f64::from(radius),
+        );
+        for channel in 0..3 {
+            let want = expected[channel] as f32;
+            assert!(
+                (centre[channel] - want).abs() < 0.02 * want.max(0.1),
+                "{name} channel {channel}: the furnace reads {}, the diffusion names {want}",
+                centre[channel]
+            );
+            assert!(centre[channel] <= want + 0.02, "{name} channel {channel}: energy grew: {centre:?}");
+        }
+        println!("{name}: furnace {centre:?} against diffusion {:?}", expected.to_array());
+    }
+}
+
+/// A white plate lit by one lamp straight above, seen orthographically from above: the highlight is
+/// the specular spot around the image centre.
+fn highlight_frame(anisotropy: f32, direction: Option<scene::DecorDirection>) -> SceneFrame {
+    let mut frame = SceneFrame::default();
+    let surface = scene::Surface { roughness: 0.6, metallic: 1.0, ior: 1.5, anisotropy, ..scene::Surface::MATTE };
+    let mut drawable = Drawable::new(id(1), plate(-1000.0, -1000.0, 1000.0, 1000.0, 0.0), DMat4::IDENTITY, [1.0; 4])
+        .with_surface(surface);
+    if let Some(direction) = direction {
+        let texels = vec![[255, 255, 255, 255]];
+        let image = Arc::new(DecorImage::new(1, 1, texels).expect("a white texel"));
+        let decor = Decor::new(
+            DecorId::new(1).expect("one picture"),
+            image,
+            Length::from_millimetres(1000).expect("a tile"),
+            Turns::ALONG,
+        )
+        .expect("a decor");
+        drawable = drawable.with_decor(decor).with_decor_direction(direction);
+    }
+    frame.push(drawable);
+    frame.lighting.key_color = [0.0; 3];
+    frame.lighting.environment = [0.0; 3];
+    frame.lighting.points.push(scene::PointLight {
+        position: DVec3::new(0.0, 0.0, 900.0),
+        color: [1.0, 1.0, 1.0],
+        power: 2.0e4,
+        proxy: false,
+    });
+    frame
+}
+
+/// The second moments of a highlight around the image centre, along X and Y.
+fn highlight_moments(linear: &[[f32; 3]], width: u32, height: u32) -> (f64, f64) {
+    let (cx, cy) = (f64::from(width) / 2.0, f64::from(height) / 2.0);
+    let mut sum = 0.0;
+    let mut sx = 0.0;
+    let mut sy = 0.0;
+    let mut sxx = 0.0;
+    let mut syy = 0.0;
+    for y in 0..height {
+        for x in 0..width {
+            let pixel = linear.get((y * width + x) as usize).copied().unwrap_or([0.0; 3]);
+            let weight = f64::from(pixel[0]) * 0.2126 + f64::from(pixel[1]) * 0.7152 + f64::from(pixel[2]) * 0.0722;
+            if weight.is_nan() || weight <= 1.0e-7 {
+                continue;
+            }
+            let dx = f64::from(x) + 0.5 - cx;
+            let dy = f64::from(y) + 0.5 - cy;
+            sum += weight;
+            sx += weight * dx;
+            sy += weight * dy;
+            sxx += weight * dx * dx;
+            syy += weight * dy * dy;
+        }
+    }
+    if sum.is_nan() || sum <= 0.0 {
+        return (0.0, 0.0);
+    }
+    ((sxx / sum - (sx / sum).powi(2)).max(0.0), (syy / sum - (sy / sum).powi(2)).max(0.0))
+}
+
+#[test]
+fn an_anisotropic_metal_stretches_its_highlight_along_the_decor_direction() {
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to stretch a metal highlight on");
+        return;
+    };
+    let camera = Camera::default()
+        .looked_from(DVec3::new(0.0, 0.0, 2000.0), DVec3::X, DVec3::Y, -DVec3::Z)
+        .with_projection(scene::Projection::Orthographic { height: 900.0 });
+    let request = Request::new(64, 64, 64).expect("a small render");
+    let measure = |frame: &SceneFrame| {
+        let linear = linear_of(&trace_linear(&device, &queue, frame, camera, request));
+        highlight_moments(&linear, request.width(), request.height())
+    };
+    let (round_x, round_y) = measure(&highlight_frame(0.0, None));
+    assert!(round_x > 0.0 && round_y > 0.0, "the round highlight is visible: {round_x}, {round_y}");
+    assert!((round_x / round_y - 1.0).abs() < 0.2, "an isotropic highlight is round: x {round_x}, y {round_y}");
+    let (along_y_x, along_y_y) = measure(&highlight_frame(0.9, Some(scene::DecorDirection::AlongWidth)));
+    let (along_x_x, along_x_y) = measure(&highlight_frame(0.9, Some(scene::DecorDirection::AlongLength)));
+    println!(
+        "round {round_x:.3}/{round_y:.3}, along Y {along_y_x:.3}/{along_y_y:.3}, along X {along_x_x:.3}/{along_x_y:.3}"
+    );
+    assert!(along_y_y > along_y_x * 1.2, "the along-width direction stretches Y: {along_y_x:.3} {along_y_y:.3}");
+    assert!(along_x_x > along_x_y * 1.2, "the along-length direction stretches X: {along_x_x:.3} {along_x_y:.3}");
+}
+
+/// The first column of the middle rows where one channel crosses half the white plate it ends in.
+fn channel_edge_column(linear: &[[f32; 3]], width: u32, height: u32, channel: usize) -> Option<u32> {
+    let mean_of = |column: u32| -> f32 {
+        let mut total = 0.0;
+        let mut count = 0.0;
+        for row in (height / 2 - 4)..(height / 2 + 4) {
+            total += linear.get((row * width + column) as usize).map(|pixel| pixel[channel]).unwrap_or(0.0);
+            count += 1.0;
+        }
+        total / count
+    };
+    let brightest = (0..width).map(mean_of).fold(0.0f32, f32::max);
+    if brightest <= 0.0 {
+        return None;
+    }
+    (0..width).find(|column| mean_of(*column) > 0.5 * brightest)
+}
+
+#[test]
+fn dispersion_spreads_a_bright_edge_into_an_ordered_spectrum() {
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to look through a dispersive pane with");
+        return;
+    };
+    let (camera, _incidence) = pane_camera();
+    let request = Request::new(64, 48, 128).expect("a small render");
+    let mut frame = two_tone_floor();
+    let surface = scene::Surface {
+        roughness: 0.0,
+        ior: 1.6,
+        transmission: 1.0,
+        dispersion: 0.2,
+        absorption: [0.0; 3],
+        ..scene::Surface::MATTE
+    };
+    for drawable in slab(100.0, 400.0, surface) {
+        frame.push(drawable);
+    }
+    let linear = linear_of(&trace_linear(&device, &queue, &frame, camera, request));
+    let (width, height) = (request.width(), request.height());
+    let red = channel_edge_column(&linear, width, height, 0).expect("the red edge");
+    let green = channel_edge_column(&linear, width, height, 1).expect("the green edge");
+    let blue = channel_edge_column(&linear, width, height, 2).expect("the blue edge");
+    assert!(red < green && green < blue, "the channels are ordered red {red} < green {green} < blue {blue}");
+    assert!(blue - red >= 2, "the spectrum is at least two columns wide: {red}..{blue}");
+}

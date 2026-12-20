@@ -344,7 +344,9 @@ fn environment_level(environment: ui::material_window::PreviewEnvironment) -> f3
 fn scene_of(material: &Material, catalog: Option<&Catalog>, spec: &PreviewSpec) -> Result<SceneFrame, String> {
     let base = material.base();
     let coat = material.coat().map_or(scene::Coat::NONE, |coat| {
-        scene::Coat::glossed(coat.weight(), coat.gloss(), coat.ior()).tinted(coat.tint())
+        scene::Coat::glossed(coat.weight(), coat.gloss(), coat.ior())
+            .tinted(coat.tint())
+            .with_anisotropy(coat.anisotropy())
     });
     // A Light asset is emission-only and reaches the preview through the one mapping the scene
     // builder uses, so the swatch and the render agree about it (Y18, ADR 0319).
@@ -369,6 +371,10 @@ fn scene_of(material: &Material, catalog: Option<&Catalog>, spec: &PreviewSpec) 
                     sheen_roughness: base.sheen_roughness(),
                     sheen_tint: base.sheen_tint(),
                     bump: base.bump(),
+                    subsurface: base.subsurface(),
+                    subsurface_radius_mm: base.subsurface_radius().millimetres_f64() as f32,
+                    anisotropy: base.anisotropy(),
+                    dispersion: base.dispersion(),
                     roughness_noise: base.roughness_noise().map(|noise| scene::RoughnessNoise {
                         pattern: match noise.pattern() {
                             materials::RoughnessPattern::Fine => scene::RoughnessPattern::Fine,

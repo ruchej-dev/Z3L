@@ -634,4 +634,39 @@ mod tests {
         assert!(preview.failed(), "a server with no device refuses the preview with a sentence");
         assert!(preview.body()["error"].as_str().is_some_and(|sentence| sentence.contains("no device")));
     }
+
+    #[test]
+    fn the_finish_channel_flags_parse_and_validate_by_name() {
+        let parse =
+            |line: &[&str]| super::super::parse(&line.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>());
+        let command = parse(&[
+            "materials",
+            "edit",
+            "7",
+            "--subsurface",
+            "0.4",
+            "--subsurface-radius-mm",
+            "3.5",
+            "--anisotropy",
+            "0.6",
+            "--dispersion",
+            "0.05",
+            "--coat-anisotropy",
+            "0.3",
+        ])
+        .expect("the finish flags parse");
+        let super::super::Command::MaterialSet(args) = command else { panic!("edit parses as a set") };
+        assert_eq!(args.edit.subsurface, Some(0.4));
+        assert_eq!(args.edit.subsurface_radius.map(|length| length.micrometres()), Some(3_500));
+        assert_eq!(args.edit.anisotropy, Some(0.6));
+        assert_eq!(args.edit.dispersion, Some(0.05));
+        assert_eq!(args.edit.coat_anisotropy, Some(0.3));
+        let error = parse(&["materials", "edit", "7", "--subsurface-radius-mm", "dark"]).expect_err("not a length");
+        assert!(error.to_string().contains("--subsurface-radius-mm"), "{error}");
+        let base = materials::Base::matte([0.5; 3]).expect("a board");
+        let bad = materials::MaterialEdit { dispersion: Some(0.75), ..materials::MaterialEdit::default() };
+        let refusal =
+            bad.apply(&materials::Material::of_base(id(1), "Oak", base).expect("a record")).expect_err("too high");
+        assert!(refusal.to_string().contains("base dispersion") && refusal.to_string().contains("0.5"), "{refusal}");
+    }
 }

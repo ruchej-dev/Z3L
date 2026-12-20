@@ -127,7 +127,9 @@ impl<'a> FrameMaterials<'a> {
         let [red, green, blue] = base.colour();
         // The gloss a finish stores becomes the width the tracer reads here, once (ADR 0243).
         let coat = composition.coat().map_or(scene::Coat::NONE, |coat| {
-            scene::Coat::glossed(coat.weight(), coat.gloss(), coat.ior()).tinted(coat.tint())
+            scene::Coat::glossed(coat.weight(), coat.gloss(), coat.ior())
+                .tinted(coat.tint())
+                .with_anisotropy(coat.anisotropy())
         });
         Ok(Some(Paint {
             color: [red, green, blue, 1.0],
@@ -144,6 +146,10 @@ impl<'a> FrameMaterials<'a> {
                 sheen_roughness: base.sheen_roughness(),
                 sheen_tint: base.sheen_tint(),
                 bump: base.bump(),
+                subsurface: base.subsurface(),
+                subsurface_radius_mm: base.subsurface_radius().millimetres_f64() as f32,
+                anisotropy: base.anisotropy(),
+                dispersion: base.dispersion(),
                 roughness_noise: base.roughness_noise().map(|noise| scene::RoughnessNoise {
                     pattern: match noise.pattern() {
                         materials::RoughnessPattern::Fine => scene::RoughnessPattern::Fine,
