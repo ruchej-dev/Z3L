@@ -200,6 +200,8 @@ pub(crate) struct Target<'a> {
     /// The contact adapter the document's rule measures a body with, exactly as the write's guard
     /// asks it: one adapter, so a preview cannot show a place the release refuses (ADR 0179).
     pub(crate) contact: &'a dyn geom::Contact,
+    /// The provider that measures a panel or constructive body by its real face (H4, ADR 0363).
+    pub(crate) shapes: &'a dyn model::ShapeProvider,
     /// The selected nodes, oldest first; the last movable one anchors the gizmo.
     pub(crate) selection: &'a [Id],
     /// The movable nodes the selection grooms to, read once for the whole frame.
@@ -315,7 +317,10 @@ impl<'a> Target<'a> {
     /// It is read once, when the drag starts, exactly as the move rule is: the document does not
     /// change while the ring is held, so the preview and the release read one measurement (X88).
     pub(crate) fn rotate_rule(&self) -> Option<model::RotateRule> {
-        self.rotate_kind.measured().then(|| self.project.rotate_rule(self.selection, Some(self.contact))).flatten()
+        self.rotate_kind
+            .measured()
+            .then(|| self.project.rotate_rule_with(self.selection, Some(self.contact), Some(self.shapes)))
+            .flatten()
     }
 
     /// The frame a move handle of this kind draws in, and drags along.
@@ -1549,6 +1554,7 @@ mod tests {
             camera: Camera::default(),
             project,
             contact: &engine::NoContact,
+            shapes: &engine::NoShapes,
             selection,
             targets: groomed,
             moves: MoveSettings::default(),

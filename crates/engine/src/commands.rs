@@ -108,6 +108,8 @@ pub struct Deps<'a> {
     pub instances: Option<&'a crate::parts::Resolve>,
     /// The session's contact adapter.
     pub contact: &'a dyn Contact,
+    /// The session's shape provider: what measures a panel or constructive body by its real face.
+    pub shapes: &'a dyn model::ShapeProvider,
     /// The session's geometry kernel service: what a body no parameter describes is cut with.
     ///
     /// A baked mesh has no feature history to append a step to, so the operation is applied once and

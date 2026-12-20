@@ -12310,6 +12310,7 @@ fn a_frame_of_a_selected_kitchen_costs_the_selection_and_not_the_document() {
     let scene = project::SceneFile::read(std::path::Path::new(&path)).expect("the owner's scene reads");
     let session = engine::Session::with_directory(scene.into_document(), testkit::sample_catalog())
         .with_contact(crate::scene_build::contact_engine())
+        .with_shapes(crate::contact_shapes::contact_shapes_engine())
         .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine());
     let mut harness = Harness::in_folder("frame-selected-kitchen", session, |_| {});
     harness.settle();
@@ -12924,6 +12925,7 @@ fn a_drag_of_one_part_in_the_imported_kitchen_holds_the_frame_budget() {
     let scene = project::SceneFile::read(std::path::Path::new(&path)).expect("the owner's scene reads");
     let session = engine::Session::with_directory(scene.into_document(), testkit::sample_catalog())
         .with_contact(crate::scene_build::contact_engine())
+        .with_shapes(crate::contact_shapes::contact_shapes_engine())
         .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine());
     let mut harness = Harness::in_folder("frame-drag-kitchen", session, |_| {});
     harness.settle();
@@ -13282,6 +13284,7 @@ fn the_kitchen_camera_probe_selects_the_countertop_on_the_first_click() {
     let scene = project::SceneFile::read(std::path::Path::new(&path)).expect("the owner's scene reads");
     let session = engine::Session::with_directory(scene.into_document(), testkit::sample_catalog())
         .with_contact(crate::scene_build::contact_engine())
+        .with_shapes(crate::contact_shapes::contact_shapes_engine())
         .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine());
     let mut kernel = kernel_truck::TruckKernel::new();
     let mut cache = mesh::EvaluationCache::new();
@@ -13326,6 +13329,7 @@ fn a_kitchen_parameter_scrub_evaluates_once_on_release_and_not_per_frame() {
     let scene = project::SceneFile::read(std::path::Path::new(&path)).expect("the owner's scene reads");
     let session = engine::Session::with_directory(scene.into_document(), testkit::sample_catalog())
         .with_contact(crate::scene_build::contact_engine())
+        .with_shapes(crate::contact_shapes::contact_shapes_engine())
         .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine());
     let mut harness = Harness::in_folder("frame-kitchen-scrub", session, |_| {});
     harness.settle();

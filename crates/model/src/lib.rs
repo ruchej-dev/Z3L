@@ -155,7 +155,7 @@ pub use project::{
     NichePlane, NicheRefusal, NicheShape, NodeEntry, PanelBandingSet, Probe, ProbeFace, ProbeHit, Project,
     ProjectError, Resting, RotateLimit, RotateRule, SMALL_MESH_MM, SMALL_MESH_VERTICES, SNAP_GRID_MM, SceneMark, Sight,
     SnapAnswer, SnapAxis, SnapEnd, SnapKind, SnapKinds, SnapMode, SnapPlane, SnapRequest, SnapSettings, SnapSurface,
-    SnapTarget, Stop, SurfaceKind, fill_row, free_axis, round_free_coordinate, snap_axis, snap_grid,
+    ShapeProvider, SnapTarget, Stop, SurfaceKind, fill_row, free_axis, round_free_coordinate, snap_axis, snap_grid,
 };
 pub use properties::{
     K3_ELEMENTS, Properties, PropertyChange, PropertyError, PropertyValue, PrototypeKind, SOURCE_NAME, SYSTEM_CLASS,

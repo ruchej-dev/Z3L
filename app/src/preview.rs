@@ -491,6 +491,7 @@ mod tests {
         project.set_camera_size(camera, size).expect("the camera keeps its frame");
         let session = Session::with_directory(project, testkit::sample_catalog())
             .with_contact(crate::scene_build::contact_engine())
+        .with_shapes(crate::contact_shapes::contact_shapes_engine())
             .with_materials(materials::Catalog::open(None).unwrap_or_default());
         (session, size)
     }

@@ -29,6 +29,7 @@ pub mod inspect;
 mod loft_cmds;
 pub mod mesh_cmds;
 mod no_contact;
+mod no_shapes;
 pub mod node_cmds;
 pub mod object_cmds;
 pub mod panel_cmds;
@@ -89,6 +90,7 @@ pub use loft_cmds::{
 };
 pub use mesh_cmds::{MESH_VERTICES_MOVE_ID, MESH_VERTICES_MOVE_LABEL, MeshVertexMove, MeshVerticesMove};
 pub use no_contact::NoContact;
+pub use no_shapes::NoShapes;
 pub use node_cmds::{
     AssemblyCreate, NODE_CONTACT_DETACH_ID, NODE_CONTACT_DETACH_LABEL, NODE_CONTACT_PLACE_ID, NODE_CONTACT_PLACE_LABEL,
     NODE_CONTACT_PLANE_CLEAR_ID, NODE_CONTACT_PLANE_CLEAR_LABEL, NODE_CONTACT_PLANE_SET_ID,

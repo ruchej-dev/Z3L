@@ -20,6 +20,7 @@ use crate::batch::{self, BatchEffect, BatchOptions, BatchReport, BatchStep};
 use crate::commands::{CommandError, CommandOutcome, CommandRegistry};
 use crate::diagnostics::{PanelDiagnostic, RecordMaterialGap, diagnose_panel, record_material_gaps};
 use crate::no_contact::NoContact;
+use crate::no_shapes::NoShapes;
 use crate::panel_cmds::{CREATE_ID as PANEL_CREATE_ID, PanelCreate};
 use crate::parts::{InstanceResolve, PartSource, Resolve};
 use crate::preview::Preview;
@@ -179,6 +180,8 @@ pub struct Session {
     /// installed keeps the world-box reading, which is what the document did before the port existed
     /// (ADR 0179).
     contact: Arc<dyn Contact>,
+    /// The provider that builds the real surface of a panel or constructive body (H4, ADR 0363).
+    shapes: Arc<dyn model::ShapeProvider>,
     /// The geometry kernel service, installed by the shell like the contact adapter.
     ///
     /// A baked mesh is cut through it, because applying a step to one is a kernel operation and no
@@ -263,6 +266,7 @@ impl Session {
             preview: Preview::new(),
             instances: InstanceResolve::default(),
             contact: Arc::new(NoContact),
+            shapes: Arc::new(NoShapes),
             mesh_boolean: Arc::new(param::NoMeshBoolean),
             profile: WorkshopProfile::default(),
             active_product: None,
@@ -282,6 +286,17 @@ impl Session {
     /// The contact adapter this session measures a body with.
     pub fn contact(&self) -> &dyn Contact {
         &*self.contact
+    }
+
+    /// The same session, measuring panel and constructive bodies by their real surface.
+    pub fn with_shapes(mut self, shapes: Arc<dyn model::ShapeProvider>) -> Self {
+        self.shapes = shapes;
+        self
+    }
+
+    /// The shape provider this session measures a panel or constructive body with.
+    pub fn shapes(&self) -> &dyn model::ShapeProvider {
+        &*self.shapes
     }
 
     /// The same session, cutting baked bodies with the service the shell built.
@@ -363,7 +378,7 @@ impl Session {
     /// (ADR 0191). It is a derivation like [`Session::panel_diagnostics`]: no revision moves and the
     /// history never sees it.
     pub fn inspect(&self) -> Vec<crate::inspect::Finding> {
-        crate::inspect::inspect(&self.project, &self.catalogue, &self.profile, &*self.contact)
+        crate::inspect::inspect(&self.project, &self.catalogue, &self.profile, &*self.contact, &*self.shapes)
     }
 
     /// The one open product, or `None` when every product is closed (ADR 0098).
@@ -806,11 +821,12 @@ impl Session {
         if reads_instances {
             self.resolve_instances();
         }
-        let Session { project, catalogue, instances, contact, mesh_boolean, profile, .. } = self;
+        let Session { project, catalogue, instances, contact, shapes, mesh_boolean, profile, .. } = self;
         let deps = crate::commands::Deps {
             catalogue,
             instances: reads_instances.then(|| instances.answer()),
             contact: &**contact,
+            shapes: &**shapes,
             mesh_boolean: &**mesh_boolean,
             profile,
         };
@@ -1000,6 +1016,7 @@ impl Session {
             preview: Preview::new(),
             instances: InstanceResolve::with_source(self.instances.source_shared()),
             contact: Arc::clone(&self.contact),
+            shapes: Arc::clone(&self.shapes),
             mesh_boolean: Arc::clone(&self.mesh_boolean),
             active_product: self.active_product,
             agent: self.agent,
@@ -1061,6 +1078,7 @@ impl Session {
             catalogue: &self.catalogue,
             instances: reads_instances.then(|| self.instances.answer()),
             contact: &*self.contact,
+            shapes: &*self.shapes,
             mesh_boolean: &*self.mesh_boolean,
             profile: &self.profile,
         };
