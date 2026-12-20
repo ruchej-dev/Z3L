@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- The opt-in photon map now gathers indirect light in a compact normal-aware hash grid and also emits photons from emitting faces and an HDR environment, so glass caustics, metal, diffuse indirect light and partly occluded windows clean up at 32 samples while switching it off keeps the old picture byte-identical; the photon count and resolution caps are checked by name before a table past 16 MiB is allocated (Y33, ADR 0366).
+
 - A panel or constructive body now blocks by its real surface, so a ball passes through a panel cutout and stops on its rim and a sink seated in a cutout worktop is accepted while a solid worktop refuses it; a mounted item's contact cutline derives an ordinary through cutout on its host panel that follows its slide and turn and disappears on detach in the same undo entry, and the panel card's Machining section gains Cut by contour (the same `panel.cutout.cut` command) to draw a closed contour on a face and cut it in one undo entry (H4, ADR 0365).
 
 - Procedural decor pictures can now be generated in the material library: the Textures tab's Create asset menu gains `Generate texture…` for wood, parquet, laminate, marble, ceramic and fruit sheets with name, texel size, sheet size, repeat, seed, palette and optional Surface decor attachment, and the same operation is available through `z3l materials texture generate` and the MCP `materials` tool (Y30, ADR 0364).

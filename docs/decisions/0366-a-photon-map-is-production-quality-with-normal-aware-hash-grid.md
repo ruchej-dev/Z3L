@@ -1,4 +1,4 @@
-# 0360 — A photon map is production quality with a normal-aware compact hash grid
+# 0366 — A photon map is production quality with a normal-aware compact hash grid
 
 Date: 2026-12-20
 Status: Accepted; supersedes the prototype limits of [0348](0348-a-photon-map-gathers-diffuse-indirect-light.md)
