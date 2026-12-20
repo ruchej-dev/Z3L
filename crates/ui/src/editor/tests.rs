@@ -4164,3 +4164,145 @@ fn a_cutout_drawn_on_a_panel_face_cuts_one_cutout_in_one_undo_entry() {
     assert!(session.project().panel(panel).expect("panel").machining().is_empty());
     assert!(!session.can_undo(), "the cutout was one undo entry");
 }
+
+#[test]
+fn the_interior_asset_section_saves_and_inserts_without_touching_the_document() {
+    use catalog::{ContentHash, InteriorAsset, InteriorLibrary, PartPath, PartRef, Slug, default_folders};
+    let project = sample_project();
+    let panel = Id::new(2).expect("the sample panel");
+    let hash = ContentHash::of_bytes(b"chair part");
+    let part = PartRef::new(PartPath::new("parts/chair.z3l").expect("a path"), hash, None);
+    let asset_id = model::ItemId::new(model::ItemId::INTERIOR_PACKAGE, 1).expect("an asset id");
+    let asset = InteriorAsset::new(
+        asset_id,
+        "Chair",
+        Slug::new("seating").expect("a folder"),
+        Some("80.01".parse().expect("a class")),
+        None,
+        None,
+        None,
+        part,
+        None,
+    )
+    .expect("an asset record");
+    let library = InteriorLibrary::new(default_folders().expect("folders"), vec![asset], 2).expect("a library");
+    let mut session = Session::with_directory(project, sample_catalog()).with_interior(library);
+    let mut editor = Editor::new();
+    editor.select_node(Some(panel));
+    editor.asset_panel_mut().name = "Chair".to_owned();
+    editor.asset_panel_mut().folder = Some("seating".to_owned());
+    let revision = session.project().revision();
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 720.0));
+    let frame = |ctx: &egui::Context,
+                 editor: &mut Editor,
+                 session: &mut Session,
+                 events: Vec<egui::Event>|
+     -> egui::FullOutput {
+        let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+        ctx.run_ui(input, |ui| {
+            editor.show_scene_tree(ui, session, crate::transform::Orientation::Global, &[]);
+        })
+    };
+    let at = |output: &egui::FullOutput, label: &str| -> Option<egui::Pos2> { node_center(output, label) };
+    let save = text::Message::AssetSaveSelection.text(text::Lang::En);
+    let insert = text::Message::AssetInsert.text(text::Lang::En);
+    let first = frame(&ctx, &mut editor, &mut session, Vec::new());
+    let save_at = at(&first, save).expect("the save button is published");
+    let insert_at = at(&first, insert).expect("the insert button is published");
+    first.drop_without_applying_deltas();
+    let click = |ctx: &egui::Context, editor: &mut Editor, session: &mut Session, pos: egui::Pos2| {
+        let press = |pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for events in [vec![egui::Event::PointerMoved(pos)], vec![press(true)], vec![press(false)]] {
+            frame(ctx, editor, session, events).drop_without_applying_deltas();
+        }
+    };
+    click(&ctx, &mut editor, &mut session, save_at);
+    assert_eq!(
+        editor.take_asset_request(),
+        Some(crate::AssetAction::Save { name: "Chair".to_owned(), folder: "seating".to_owned() }),
+        "the save button asks the shell for the selection"
+    );
+    click(&ctx, &mut editor, &mut session, insert_at);
+    assert_eq!(
+        editor.insert_arm().and_then(|arm| arm.item),
+        Some(asset_id),
+        "the insert button arms the insertion tool with the asset"
+    );
+    assert_eq!(session.project().revision(), revision, "the asset section writes no document");
+}
+
+#[test]
+fn the_interior_asset_section_promotes_an_asset_with_the_chosen_package_and_kind() {
+    use catalog::{ContentHash, InteriorAsset, InteriorLibrary, PartPath, PartRef, Slug, default_folders};
+    let project = sample_project();
+    let hash = ContentHash::of_bytes(b"sink part");
+    let part = PartRef::new(PartPath::new("parts/sink.z3l").expect("a path"), hash, None);
+    let asset_id = model::ItemId::new(model::ItemId::INTERIOR_PACKAGE, 1).expect("an asset id");
+    let asset = InteriorAsset::new(
+        asset_id,
+        "Sink",
+        Slug::new("fixtures").expect("a folder"),
+        Some("60.01".parse().expect("a class")),
+        None,
+        None,
+        None,
+        part,
+        None,
+    )
+    .expect("an asset record");
+    let library = InteriorLibrary::new(default_folders().expect("folders"), vec![asset], 2).expect("a library");
+    let catalogue = sample_catalog();
+    let kind = catalogue.kinds().iter().next().expect("a kind").code();
+    let mut session = Session::with_directory(project, catalogue).with_interior(library);
+    let mut editor = Editor::new();
+    editor.asset_panel_mut().promote_open = Some(asset_id);
+    editor.asset_panel_mut().promote_package = Some("shop".to_owned());
+    editor.asset_panel_mut().promote_kind = Some(kind.get());
+    editor.asset_panel_mut().promote_name = "Sink".to_owned();
+    editor.asset_panel_mut().promote_slug = "sink".to_owned();
+    let revision = session.project().revision();
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 720.0));
+    let label = text::Message::AssetPromoteConfirm.text(text::Lang::En);
+    let frame = |ctx: &egui::Context,
+                 editor: &mut Editor,
+                 session: &mut Session,
+                 events: Vec<egui::Event>|
+     -> egui::FullOutput {
+        let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+        ctx.run_ui(input, |ui| {
+            editor.show_scene_tree(ui, session, crate::transform::Orientation::Global, &["shop".to_owned()]);
+        })
+    };
+    let first = frame(&ctx, &mut editor, &mut session, Vec::new());
+    let at = node_center(&first, label).expect("the promote confirm button is published");
+    first.drop_without_applying_deltas();
+    let press = |pressed: bool| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for events in [vec![egui::Event::PointerMoved(at)], vec![press(true)], vec![press(false)]] {
+        frame(&ctx, &mut editor, &mut session, events).drop_without_applying_deltas();
+    }
+    assert_eq!(
+        editor.take_asset_request(),
+        Some(crate::AssetAction::Promote {
+            asset: asset_id,
+            package: "shop".to_owned(),
+            kind,
+            name: "Sink".to_owned(),
+            slug: "sink".to_owned(),
+        })
+    );
+    assert_eq!(session.project().revision(), revision, "the promotion form writes no document");
+}

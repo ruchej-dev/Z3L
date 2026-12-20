@@ -169,7 +169,11 @@ fn walk(
         context.nodes.insert(id.get(), node_row(id, parent.get(), child.name(), frame, class, &path));
         note_class(context, class);
         note_properties(context, project.properties(id), id);
-        if let Some(instance) = project.instance(id)
+        let instance = project.instance(id);
+        // An instance of an interior asset names no catalogue record, so it is a placed prop and
+        // never an order line; a catalogue instance whose class buys by the piece is one (N45).
+        let catalogue_instance = instance.is_some_and(|instance| catalog.item(instance.item()).is_some());
+        if let Some(instance) = instance
             && let Some(table) = catalog.mechanism_table(instance.item())
         {
             // A mechanism is a class whose parts a hardware rule names (O32): one fitting row per
@@ -180,7 +184,9 @@ fn walk(
                 let ordinal = u64::try_from(index).unwrap_or(0).saturating_add(1);
                 context.fittings.insert((id.get(), ordinal), mechanism_part_row(project, catalog, id, ordinal, part));
             }
-        } else if level_of(class) == Some(Level::Fitting) {
+        } else if (level_of(class) == Some(Level::Fitting) && (instance.is_none() || catalogue_instance))
+            || (catalogue_instance && supply_of(class) == Some(Supply::BuyPiece))
+        {
             context.fittings.insert((id.get(), 0), fitting_row(project, catalog, id, class));
         }
         // A bought bar is cut to length, so it is a row of the cut list even though it is no panel:

@@ -91,9 +91,11 @@ use crate::{Shell, Transform, theme};
 pub(crate) struct Workspace {
     /// The directory snapshot every tab shares.
     pub(crate) directory: Arc<catalog::Catalogue>,
+    /// The workspace's interior asset library every tab shares (N45).
+    pub(crate) interior: Arc<catalog::InteriorLibrary>,
     /// The render's material libraries every tab shares.
     pub(crate) library: Arc<materials::Catalog>,
-    /// The reader for the part documents the directory's records carry (O13).
+    /// The reader for the part documents the directory's records and interior assets carry (O13).
     pub(crate) parts: Option<Arc<dyn engine::PartSource>>,
 }
 
@@ -678,6 +680,8 @@ pub(crate) struct Document {
     /// rebuild watches the session's own counter, and a picture a shop replaced reaches the frame
     /// without a restart (Y8).
     scene_materials: u64,
+    /// The session's interior asset library version the frame was built from (N45).
+    scene_interior: u64,
     /// The nodes carrying the saved cutaway flag, in tree order, refreshed with the frame (U184).
     cutaway_nodes: Vec<Id>,
     /// The cutaway nodes the current frame omits for the active view's eye (U184).
@@ -957,6 +961,7 @@ impl Document {
         let scene_settings = scene.settings();
         let project = scene.into_document();
         let session = Session::with_directory(project, workspace.directory)
+            .with_interior(workspace.interior)
             .with_materials(workspace.library)
             .with_contact(crate::scene_build::contact_engine())
             .with_shapes(crate::contact_shapes::contact_shapes_engine())
@@ -1067,6 +1072,7 @@ impl Document {
             scene_product: session.active_product(),
             scene_directory: session.directory_version(),
             scene_materials: session.materials_version(),
+            scene_interior: session.interior_version(),
             cutaway_nodes: cutaway_nodes(session.project()),
             scene_cutaway_omitted: render_eye(session.project())
                 .map(|eye| cutaway_omitted(session.project(), &cutaway_nodes(session.project()), eye))
@@ -2384,8 +2390,8 @@ impl Document {
     /// The tree writes the session's hidden and locked flags directly, so the frame it just changed
     /// is rebuilt here instead of waiting a frame: `refresh` returns at once when neither the
     /// document nor the visible set moved.
-    pub(crate) fn show_scene_tree(&mut self, ui: &mut egui::Ui, orientation: Orientation) {
-        self.editor.show_scene_tree(ui, &mut self.session, orientation);
+    pub(crate) fn show_scene_tree(&mut self, ui: &mut egui::Ui, orientation: Orientation, packages: &[String]) {
+        self.editor.show_scene_tree(ui, &mut self.session, orientation, packages);
         if let Err(error) = self.refresh() {
             self.last_error = Some(error);
         }
@@ -2946,6 +2952,7 @@ impl Document {
             || self.session.active_product() != self.scene_product
             || self.session.directory_version() != self.scene_directory
             || self.session.materials_version() != self.scene_materials
+            || self.session.interior_version() != self.scene_interior
             || self.cutaway_omitted_now() != self.scene_cutaway_omitted
     }
 
@@ -2958,6 +2965,66 @@ impl Document {
     /// touches (ADR 0148, `docs/domain/nomenclature.md` §13).
     pub(crate) fn set_catalogue(&mut self, directory: Arc<catalog::Catalogue>) {
         self.session.set_catalogue(directory);
+    }
+
+    /// Installs a newer snapshot of the workspace's interior asset library in this tab's session.
+    pub(crate) fn set_interior(&mut self, library: Arc<catalog::InteriorLibrary>) {
+        self.session.set_interior(library);
+    }
+
+    /// The workshop's directory snapshot this tab shares.
+    pub(crate) fn catalogue_shared(&self) -> Arc<catalog::Catalogue> {
+        self.session.catalogue_shared()
+    }
+
+    /// The workspace's interior asset library snapshot this tab shares.
+    pub(crate) fn interior_shared(&self) -> Arc<catalog::InteriorLibrary> {
+        self.session.interior_shared()
+    }
+
+    /// Takes the interior asset request the scene tree asked for, leaving none behind (N45).
+    pub(crate) fn take_asset_request(&mut self) -> Option<ui::AssetAction> {
+        self.editor.take_asset_request()
+    }
+
+    /// Saves the current selection as one origin-zero asset in the workspace library (N45).
+    pub(crate) fn save_selection_as_asset(
+        &mut self,
+        name: &str,
+        folder: &str,
+        store: &catalog::InteriorStore,
+    ) -> Result<model::ItemId, String> {
+        let ids = self.editor.selected_nodes().to_vec();
+        let (library, id) = crate::interior_assets::save_selection(self.session.project(), &ids, name, folder, store)?;
+        self.session.set_interior(Arc::new(library));
+        Ok(id)
+    }
+
+    /// Promotes an asset to a nomenclature item, reloads the catalogue snapshot and relinks the
+    /// scene's instances of the asset in one undo entry (N45).
+    pub(crate) fn promote_asset(
+        &mut self,
+        request: catalog::PromoteRequest,
+        store: &catalog::InteriorStore,
+        catalogue_root: &Path,
+    ) -> Result<catalog::Promoted, String> {
+        let promoted =
+            crate::interior_assets::promote(store, catalogue_root, self.session.interior(), request.clone())?;
+        let catalogue = crate::interior_assets::reload_catalogue(catalogue_root)?;
+        self.set_catalogue(catalogue);
+        self.session.set_interior(Arc::new(promoted.library.clone()));
+        let placed = self
+            .session
+            .project()
+            .node_entries()
+            .iter()
+            .any(|entry| self.session.project().instance(entry.id).is_some_and(|i| i.item() == request.asset));
+        if placed {
+            let params = engine::CatalogueRelink { from: request.asset, to: promoted.item };
+            let value = serde_json::to_value(&params).map_err(|error| error.to_string())?;
+            self.session.dispatch(engine::CATALOGUE_RELINK_ID, &value).map_err(|error| error.to_string())?;
+        }
+        Ok(promoted)
     }
 
     /// Installs a newer snapshot of the workshop's render material library in this tab's session.
@@ -3100,12 +3167,14 @@ impl Document {
         let product = self.session.active_product();
         let directory = self.session.directory_version();
         let materials = self.session.materials_version();
+        let interior = self.session.interior_version();
         if revision == self.scene_revision
             && visibility == self.scene_visibility
             && preview == self.scene_preview
             && product == self.scene_product
             && directory == self.scene_directory
             && materials == self.scene_materials
+            && interior == self.scene_interior
             && self.cutaway_omitted_now() == self.scene_cutaway_omitted
         {
             return Ok(());
@@ -3159,6 +3228,7 @@ impl Document {
         self.scene_product = product;
         self.scene_directory = directory;
         self.scene_materials = materials;
+        self.scene_interior = interior;
         let uploaded = self.upload_scene();
         let elapsed = started.elapsed();
         self.rebuild.record(elapsed);
@@ -4491,11 +4561,15 @@ impl Document {
         };
         let parent = self.editor.creation_target(self.session.project());
         let record = arm.item.and_then(|item| self.session.catalogue().item(item));
-        let bounds = record.and_then(|record| record.part().and_then(|part| part.bounds()));
+        let asset = arm.item.and_then(|item| self.session.interior().asset(item));
+        let bounds = asset
+            .and_then(|asset| asset.part().bounds())
+            .or_else(|| record.and_then(|record| record.part().and_then(|part| part.bounds())));
         // The class names the contact surfaces and allowed hosts a record takes (T22, ADR 0361);
         // a record with no class stays free.
-        let class = record.and_then(|record| record.class());
-        let missing_model = arm.item.is_some() && record.is_some_and(|record| record.part().is_none());
+        let class = asset.and_then(|asset| asset.class()).or_else(|| record.and_then(|record| record.class()));
+        let missing_model =
+            arm.item.is_some() && asset.is_none() && record.is_some_and(|record| record.part().is_none());
         // The part document's contact plane, when it carries one, decides the opposing face (H3).
         let plane = arm.item.and_then(|item| self.session.part_contact_plane(item));
         self.editor.set_insert_class(class);
@@ -5153,8 +5227,9 @@ impl Document {
             // The insertion's card is the record it places: chosen once, the click places it, and the
             // arm keeps it for the next one (O14). A record whose box the directory never measured is
             // still a record, so the row draws and the ghost is the point alone.
-            let options: Vec<(model::ItemId, String)> =
+            let mut options: Vec<(model::ItemId, String)> =
                 self.session.catalogue().items().map(|item| (item.id(), item.name().to_owned())).collect();
+            options.extend(self.session.interior().assets().map(|asset| (asset.id(), asset.name().to_owned())));
             return Some(self.insert_view(arm, options, lang));
         }
         if let Some(draft) = self.editor.drawing() {
@@ -5290,8 +5365,9 @@ impl Document {
         if let Some(arm) = self.editor.insert_arm() {
             // The record in hand is the card's own question: the catalogue is the list, and the
             // chosen one is what the click places (O14). No number: a record knows its own size.
-            let options: Vec<(model::ItemId, String)> =
+            let mut options: Vec<(model::ItemId, String)> =
                 self.session.catalogue().items().map(|item| (item.id(), item.name().to_owned())).collect();
+            options.extend(self.session.interior().assets().map(|asset| (asset.id(), asset.name().to_owned())));
             return Some(self.insert_view(arm, options, lang));
         }
         if self.editor.fill_arm().is_some() {

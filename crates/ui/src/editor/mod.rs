@@ -135,6 +135,10 @@ pub struct Editor {
     toolbars: toolbars::Toolbars,
     /// What the scene tree's search field and filters keep (U182); view state like the flags.
     tree_filter: crate::scene_tree::Filter,
+    /// The interior asset section's draft fields and open promotion form (N45); view state.
+    asset_panel: crate::scene_tree::AssetPanel,
+    /// The asset section's request the shell performs, drained once per frame (N45).
+    asset_request: Option<crate::scene_tree::AssetAction>,
     /// The node the tree must reveal on its next draw: its ancestors open and its row scrolls into
     /// view (U187). View state only, cleared once the tree has drawn it.
     tree_reveal: Option<Id>,
@@ -205,5 +209,20 @@ impl Editor {
     /// Takes the view-camera change the camera card asked for, leaving none behind (U184).
     pub fn take_view_camera_request(&mut self) -> Option<ViewCameraRequest> {
         self.view_camera_request.take()
+    }
+
+    /// Takes the interior asset request the scene tree asked for, leaving none behind (N45).
+    pub fn take_asset_request(&mut self) -> Option<crate::scene_tree::AssetAction> {
+        self.asset_request.take()
+    }
+
+    /// The interior asset section's view state, for a headless test that types or reads it (N45).
+    pub fn asset_panel(&self) -> &crate::scene_tree::AssetPanel {
+        &self.asset_panel
+    }
+
+    /// The same state for a test that types into the name or folder field (N45).
+    pub fn asset_panel_mut(&mut self) -> &mut crate::scene_tree::AssetPanel {
+        &mut self.asset_panel
     }
 }

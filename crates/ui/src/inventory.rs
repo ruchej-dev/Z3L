@@ -1503,6 +1503,16 @@ pub const ROWS: &[Row] = &[
         applies: Applies::Context(ActsOn::Node),
         icon: None,
     },
+    // Promoting an interior asset to a commodity relinks the scene's instances from the asset id to
+    // the catalogue item (N45): a shell promotion writes the package and then dispatches this one
+    // command, so the scene moves in one undo entry.
+    Row {
+        id: "catalogue.relink",
+        label: Message::CmdRelinkAsset,
+        places: &[Place::Api],
+        applies: Applies::Context(ActsOn::Instance),
+        icon: None,
+    },
     // Find in tree is view state: it clears the tree filter, opens the ancestors and scrolls to the
     // selected row without writing a revision. The row is an atom because no command answers for it.
     Row {

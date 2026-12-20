@@ -456,6 +456,21 @@ a reader sees one revision, and a package installed beside a shop package takes 
 shop's registry does not already claim (`SetBatch::plan_with`). A `.config` descriptor's numbers
 still stay in the file's table until a hardware rule table has fields that can hold them.
 
+### 8.1 Interior assets and promotion
+
+A prop or fixture a scene *places* rather than buys lives in the workspace's own interior asset
+library (`interior/`, beside the nomenclature directory), not in a package (N45, ADR 0366). Its
+geometry is one origin-zero part document under the same contract; its record carries a semantic
+folder, class, optional contact plane with its cutline, render appearance, optional thumbnail and
+the part reference. A scene places it as an ordinary instance whose id is an `ItemId` in the
+reserved interior package, so every instance shares one resolved part document.
+
+Any asset may be promoted to a nomenclature item or linked to an existing one. The item shares the
+same part document (the bytes are copied into the package's `parts/` and reused by content hash when
+identical), the asset records the item id, and `catalogue.relink` points the scene's instances at
+the commodity in one undo entry. A pure interior asset is a node row and adds no order line; a
+promoted commodity whose class buys by the piece is counted in the `fittings` table.
+
 ## 9. Instances in the scene
 
 ### 9.1. The node

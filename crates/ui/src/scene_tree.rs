@@ -21,7 +21,7 @@ use std::collections::HashSet;
 use egui::collapsing_header::CollapsingState;
 use egui::{Align, Align2, Color32, CornerRadius, FontId, RichText, Sense, Ui, Vec2};
 use engine::Session;
-use model::{Container, GeometryKind, Id, Mount, Node, Panel, Project, StructuralKind, Supply};
+use model::{Container, GeometryKind, Id, ItemId, Mount, Node, Panel, Project, StructuralKind, Supply};
 use text::{Lang, Message};
 
 use crate::icons;
@@ -347,6 +347,63 @@ fn group_of(project: &Project, node: &Node) -> Group {
 /// The tree owns no toolbar and no heading: the surface it sits on draws its own header, and every
 /// node action is reached from the row's context menu. The one multi-node action, grouping, is
 /// offered there while two or more nodes are selected.
+/// The interior asset section's view state: the name being typed, the open semantic folder and the
+/// inline promotion form (N45). It is view state, never document data.
+#[derive(Clone, Debug, Default)]
+pub struct AssetPanel {
+    /// The name the next saved asset takes.
+    pub name: String,
+    /// The semantic folder the list shows and the next save files under; `None` is every folder.
+    pub folder: Option<String>,
+    /// The asset whose inline promotion form is open.
+    pub promote_open: Option<ItemId>,
+    /// The package the promotion writes into.
+    pub promote_package: Option<String>,
+    /// The kind code of the new record.
+    pub promote_kind: Option<u16>,
+    /// The name of the new record.
+    pub promote_name: String,
+    /// The slug of the new record.
+    pub promote_slug: String,
+}
+
+/// What the asset section asks the editor or the shell to do (N45).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AssetAction {
+    /// Save the current selection as one origin-zero asset under this name and folder.
+    Save {
+        /// The asset's name.
+        name: String,
+        /// The semantic folder slug.
+        folder: String,
+    },
+    /// Arm the insertion tool with this asset.
+    Insert {
+        /// The asset's id.
+        item: ItemId,
+    },
+    /// Promote this asset to a nomenclature item in the named package and kind.
+    Promote {
+        /// The asset to promote.
+        asset: ItemId,
+        /// The workshop package folder the new item lands in.
+        package: String,
+        /// The kind of the new record.
+        kind: catalog::KindCode,
+        /// The name of the new record.
+        name: String,
+        /// The slug of the new record.
+        slug: String,
+    },
+}
+
+/// What one tree frame returned: the node actions and the asset section's requests.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TreeOutcome {
+    pub(crate) actions: Vec<NodeAction>,
+    pub(crate) assets: Vec<AssetAction>,
+}
+
 /// The view state one tree frame draws with: the armed boolean's base, the axes frame and the
 /// optional reveal request (U187).
 #[derive(Clone, Copy, Debug, Default)]
@@ -359,6 +416,12 @@ pub(crate) struct TreeView {
     pub(crate) reveal: Option<Id>,
 }
 
+/// The interior asset section's state and the package choices its promotion form offers (N45).
+pub(crate) struct TreeExtras<'a> {
+    pub(crate) assets: &'a mut AssetPanel,
+    pub(crate) packages: &'a [String],
+}
+
 pub(crate) fn show(
     ui: &mut Ui,
     session: &Session,
@@ -366,7 +429,8 @@ pub(crate) fn show(
     flags: &mut ViewFlags,
     filter: &mut Filter,
     view: TreeView,
-) -> Vec<NodeAction> {
+    extras: TreeExtras<'_>,
+) -> TreeOutcome {
     let project = session.project();
     if !filter.is_empty() && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         *filter = Filter::default();
@@ -434,7 +498,196 @@ pub(crate) fn show(
             }
         }
     }
-    actions
+    let mut asset_actions = Vec::new();
+    show_assets(ui, session, selection, extras.assets, extras.packages, &mut asset_actions);
+    TreeOutcome { actions, assets: asset_actions }
+}
+
+/// Draws the interior asset section: saving the selection, browsing semantic folders and promoting
+/// one asset to a nomenclature item (N45).
+fn show_assets(
+    ui: &mut Ui,
+    session: &Session,
+    selection: &Selection,
+    assets: &mut AssetPanel,
+    packages: &[String],
+    out: &mut Vec<AssetAction>,
+) {
+    let lang = crate::language(ui.ctx());
+    let library = session.interior();
+    ui.separator();
+    egui::CollapsingHeader::new(Message::AssetLibraryTitle.text(lang)).default_open(true).show(ui, |ui| {
+        if library.is_empty() {
+            ui.weak(Message::AssetEmpty.text(lang));
+        }
+        // The save row: the name, the semantic folder and one press that writes the selection.
+        ui.add(
+            egui::TextEdit::singleline(&mut assets.name)
+                .hint_text(Message::AssetNameHint.text(lang))
+                .desired_width(ui.available_width()),
+        );
+        ui.horizontal(|ui| {
+            let current = assets.folder.as_deref().unwrap_or("");
+            let label = library
+                .folders()
+                .iter()
+                .find(|folder| folder.slug().as_str() == current)
+                .map_or_else(|| Message::AssetFolderAll.text(lang), |folder| folder.label());
+            egui::ComboBox::from_id_salt("asset.folder").selected_text(label).show_ui(ui, |ui| {
+                if ui.selectable_label(assets.folder.is_none(), Message::AssetFolderAll.text(lang)).clicked() {
+                    assets.folder = None;
+                }
+                for folder in library.folders() {
+                    let selected = assets.folder.as_deref() == Some(folder.slug().as_str());
+                    if ui.selectable_label(selected, folder.label()).clicked() {
+                        assets.folder = Some(folder.slug().to_string());
+                    }
+                }
+            });
+            let can_save = selection
+                .primary()
+                .is_some_and(|id| id != session.project().root().id() && session.project().contains_node(id))
+                && !assets.name.trim().is_empty();
+            let button = ui.add_enabled(can_save, egui::Button::new(Message::AssetSaveSelection.text(lang)));
+            let button = if can_save {
+                button.on_hover_text(Message::AssetSaveHint.text(lang))
+            } else {
+                button.on_disabled_hover_text(Message::AssetSelectFirst.text(lang))
+            };
+            if button.clicked() {
+                let folder =
+                    assets.folder.clone().or_else(|| library.folders().first().map(|folder| folder.slug().to_string()));
+                if let Some(folder) = folder {
+                    out.push(AssetAction::Save { name: assets.name.trim().to_owned(), folder });
+                }
+            }
+        });
+        ui.separator();
+        // The browse list: the assets filed under the open folder.
+        let shown: Vec<&catalog::InteriorAsset> = library
+            .assets()
+            .filter(|asset| assets.folder.as_deref().is_none_or(|folder| asset.folder().as_str() == folder))
+            .collect();
+        if shown.is_empty() {
+            ui.weak(Message::AssetEmpty.text(lang));
+        }
+        for asset in shown {
+            let id = asset.id();
+            ui.horizontal(|ui| {
+                ui.label(asset.name());
+                if ui
+                    .button(Message::AssetInsert.text(lang))
+                    .on_hover_text(Message::AssetInsertHint.text(lang))
+                    .clicked()
+                {
+                    out.push(AssetAction::Insert { item: id });
+                }
+                match asset.linked_item() {
+                    Some(item) => {
+                        ui.weak(Message::AssetLinked.with(lang, [item.to_string()]));
+                    }
+                    None => {
+                        if ui
+                            .button(Message::AssetPromote.text(lang))
+                            .on_hover_text(Message::AssetPromoteHint.text(lang))
+                            .clicked()
+                        {
+                            assets.promote_open = Some(id);
+                            assets.promote_name = asset.name().to_owned();
+                            assets.promote_slug = slug_of(asset.name());
+                            assets.promote_package = packages.first().cloned();
+                            assets.promote_kind =
+                                session.catalogue().kinds().iter().next().map(|kind| kind.code().get());
+                        }
+                    }
+                }
+            });
+            if assets.promote_open == Some(id) {
+                ui.group(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(Message::AssetPromotePackage.text(lang));
+                        let label = assets.promote_package.clone().unwrap_or_default();
+                        egui::ComboBox::from_id_salt("asset.promote.package").selected_text(label).show_ui(ui, |ui| {
+                            for package in packages {
+                                if ui
+                                    .selectable_label(
+                                        assets.promote_package.as_deref() == Some(package.as_str()),
+                                        package,
+                                    )
+                                    .clicked()
+                                {
+                                    assets.promote_package = Some(package.clone());
+                                }
+                            }
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(Message::AssetPromoteKind.text(lang));
+                        let selected = assets
+                            .promote_kind
+                            .and_then(catalog::KindCode::new)
+                            .and_then(|code| session.catalogue().kinds().get(code))
+                            .map_or_else(String::new, |kind| kind.label().to_owned());
+                        egui::ComboBox::from_id_salt("asset.promote.kind").selected_text(selected).show_ui(ui, |ui| {
+                            for kind in session.catalogue().kinds().iter() {
+                                let selected = assets.promote_kind == Some(kind.code().get());
+                                if ui.selectable_label(selected, kind.label()).clicked() {
+                                    assets.promote_kind = Some(kind.code().get());
+                                }
+                            }
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(Message::AssetPromoteName.text(lang));
+                        ui.add(egui::TextEdit::singleline(&mut assets.promote_name).desired_width(120.0));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(Message::AssetPromoteSlug.text(lang));
+                        ui.add(egui::TextEdit::singleline(&mut assets.promote_slug).desired_width(120.0));
+                    });
+                    ui.horizontal(|ui| {
+                        let kind = assets.promote_kind.and_then(catalog::KindCode::new);
+                        let ready = assets.promote_package.is_some()
+                            && kind.is_some()
+                            && !assets.promote_name.trim().is_empty()
+                            && !assets.promote_slug.trim().is_empty();
+                        if ui.add_enabled(ready, egui::Button::new(Message::AssetPromoteConfirm.text(lang))).clicked()
+                            && let (Some(package), Some(kind)) = (assets.promote_package.clone(), kind)
+                        {
+                            out.push(AssetAction::Promote {
+                                asset: id,
+                                package,
+                                kind,
+                                name: assets.promote_name.trim().to_owned(),
+                                slug: assets.promote_slug.trim().to_owned(),
+                            });
+                            assets.promote_open = None;
+                        }
+                        if ui.button(Message::AssetPromoteCancel.text(lang)).clicked() {
+                            assets.promote_open = None;
+                        }
+                    });
+                });
+            }
+        }
+    });
+}
+
+/// A stable ASCII slug from an asset's name, so the promotion form starts with a usable code.
+fn slug_of(name: &str) -> String {
+    let mut slug = String::new();
+    let mut last_dash = false;
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash && !slug.is_empty() {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+    let slug = slug.trim_matches('-').to_owned();
+    if slug.is_empty() { "asset".to_owned() } else { slug }
 }
 
 /// The stable memory key under which one container keeps its open state.
@@ -1128,7 +1381,15 @@ mod tests {
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);
         let output = ctx.run_ui(Default::default(), |ui| {
-            show(ui, session, selection, flags, filter, TreeView { base, ..TreeView::default() });
+            let _ = show(
+                ui,
+                session,
+                selection,
+                flags,
+                filter,
+                TreeView { base, ..TreeView::default() },
+                TreeExtras { assets: &mut AssetPanel::default(), packages: &[] },
+            );
         });
         let texts = drawn_text(&output.shapes);
         let images = drawn_images(&output.shapes);
@@ -1341,7 +1602,15 @@ mod tests {
         let mut content = 0.0;
         let output = ctx.run_ui(Default::default(), |ui| {
             ui.set_max_width(PANEL);
-            show(ui, &session, &mut selection, &mut flags, &mut Filter::default(), TreeView::default());
+            let _ = show(
+                ui,
+                &session,
+                &mut selection,
+                &mut flags,
+                &mut Filter::default(),
+                TreeView::default(),
+                TreeExtras { assets: &mut AssetPanel::default(), packages: &[] },
+            );
             content = ui.min_rect().width();
         });
         let texts = drawn_text(&output.shapes);
@@ -1572,6 +1841,7 @@ mod tests {
                         &mut flags,
                         &mut filter,
                         TreeView { reveal, ..TreeView::default() },
+                        TreeExtras { assets: &mut AssetPanel::default(), packages: &[] },
                     );
                 });
                 viewport = scrolled.inner_rect;
@@ -1628,7 +1898,16 @@ mod tests {
          -> (Vec<NodeAction>, egui::FullOutput) {
             let mut actions = Vec::new();
             let output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
-                actions = show(ui, &session, selection, flags, filter, TreeView::default());
+                actions = show(
+                    ui,
+                    &session,
+                    selection,
+                    flags,
+                    filter,
+                    TreeView::default(),
+                    TreeExtras { assets: &mut AssetPanel::default(), packages: &[] },
+                )
+                .actions;
             });
             (actions, output)
         };
@@ -1739,7 +2018,15 @@ mod tests {
             context.run_pass(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ctx| {
                 ctx.root_ui(|ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
-                        show(ui, session, selection, flags, filter, TreeView::default());
+                        let _ = show(
+                            ui,
+                            session,
+                            selection,
+                            flags,
+                            filter,
+                            TreeView::default(),
+                            TreeExtras { assets: &mut AssetPanel::default(), packages: &[] },
+                        );
                     });
                 });
             });

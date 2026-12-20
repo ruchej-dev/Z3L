@@ -31,6 +31,9 @@ const FILE_NAME: &str = "settings.json";
 /// The name of the workshop standards file, beside the settings file (O2).
 const STANDARDS_FILE: &str = "standards.json";
 
+/// The folder beside the settings file that holds the interior asset library (N45).
+pub(crate) const INTERIOR_DIR: &str = "interior";
+
 /// A settings location, resolved once when the application starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SettingsStore {
@@ -122,16 +125,30 @@ impl SettingsStore {
         self.path().and_then(Path::parent).map(|folder| folder.join(crate::catalogue_watch::CATALOGUE_DIR))
     }
 
-    /// The reader that opens the part documents the directory's records carry (O13).
+    /// The folder the workspace's interior asset library lives in, beside the catalogue (N45).
+    pub(crate) fn interior_root(&self) -> Option<PathBuf> {
+        self.folder().map(|folder| folder.join(INTERIOR_DIR))
+    }
+
+    /// The workspace's interior asset library store.
+    pub(crate) fn interior(&self) -> Option<catalog::InteriorStore> {
+        self.interior_root().map(catalog::InteriorStore::at)
+    }
+
+    /// The reader that opens the part documents the directory's records and the workspace's
+    /// interior assets carry (O13, N45).
     ///
-    /// `engine` resolves an instance through a port and never opens a file; this hands it the folder
-    /// the catalogue is read from, and a workspace with no folder behind it keeps answering that
-    /// every part document is missing.
+    /// `engine` resolves an instance through a port and never opens a file; this hands it the folders
+    /// the files live in, and a workspace with no folder behind it keeps answering that every part
+    /// document is missing.
     pub(crate) fn parts(&self) -> Option<Arc<dyn engine::PartSource>> {
-        self.catalogue_root().map(|root| {
-            let source: Arc<dyn engine::PartSource> = Arc::new(crate::part_source::PackageParts::at(root));
-            source
-        })
+        let root = self.catalogue_root()?;
+        let mut source = crate::part_source::PackageParts::at(root);
+        if let Some(interior) = self.interior_root() {
+            source = source.with_interior(interior);
+        }
+        let source: Arc<dyn engine::PartSource> = Arc::new(source);
+        Some(source)
     }
 
     /// Reads the settings, or returns defaults with the reason they were used.
