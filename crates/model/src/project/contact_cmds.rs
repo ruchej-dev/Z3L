@@ -266,6 +266,35 @@ impl Project {
         ContactHost::new(binding.host(), binding.face(), binding.offset(), u, v, local_rotation).map(Some)
     }
 
+    /// Detaches every surviving item bound to a node that is about to leave the tree, keeping its
+    /// placement (H5).
+    ///
+    /// The removal commands call this before detaching the targets so one revision carries both the
+    /// removal and the cleared bindings; a bound item whose host disappeared otherwise keeps a
+    /// dangling binding and refuses the next move with a non-finite host error. A derived cutout
+    /// link on such an item goes with the binding, because its record lived on the removed host.
+    pub(crate) fn detach_hosts_leaving(&mut self, removed: &[Id]) {
+        if removed.is_empty() {
+            return;
+        }
+        let mut items: Vec<Id> = Vec::new();
+        for entry in self.node_entries() {
+            let leaves = removed.contains(&entry.id)
+                || removed.iter().any(|root| entry.id != *root && self.is_in_subtree(entry.id, *root));
+            if leaves {
+                continue;
+            }
+            let Some(binding) = self.contact_host(entry.id) else { continue };
+            if removed.iter().any(|root| self.is_in_subtree(binding.host(), *root)) {
+                items.push(entry.id);
+            }
+        }
+        for item in items {
+            let _ = self.write_property_direct(item, SYSTEM_CONTACT_HOST, None);
+            let _ = self.write_property_direct(item, crate::properties::SYSTEM_CONTACT_CUTOUT, None);
+        }
+    }
+
     /// Writes one property on any node, root included, without bumping the revision.
     pub(crate) fn write_property_direct(
         &mut self,
@@ -544,6 +573,27 @@ mod tests {
             project.attach_contact(handle, shelf, DVec3::new(0.0, 50.0, 100.0), DVec3::Y),
             Err(ProjectError::Contact(ContactError::HostNotAllowed { .. }))
         ));
+    }
+
+    #[test]
+    fn removing_a_host_detaches_its_bound_items_and_keeps_their_placement() {
+        // H5: a dangling binding used to make the item refuse every later move with a non-finite
+        // host error. Removing the host drops the binding in the same revision and keeps the place.
+        let mut project = empty_project();
+        let host = box_node(&mut project, "Panel", Some("10.11"));
+        let pendant = box_node(&mut project, "Pendant", Some("85.01"));
+        project.set_contact_plane(pendant, Some(plane([Length::ZERO; 3], DVec3::Z))).expect("pendant plane");
+        project.attach_contact(pendant, host, DVec3::new(50.0, 60.0, 100.0), -DVec3::Z).expect("attach");
+        let before = project.world_placement(pendant).expect("bound placement");
+        let revision = project.revision();
+        let next = project.remove_node(host).expect("remove the host");
+        assert_eq!(next, revision.checked_next().expect("one revision"));
+        assert!(project.contact_host(pendant).is_none(), "the dangling binding is gone");
+        assert!(project.contact_plane(pendant).is_some(), "the plane stays on the item");
+        assert_eq!(project.world_placement(pendant), Some(before), "the placement is kept");
+        // The item is free again instead of refusing to move against a missing host.
+        let moved = before.with_translation(mm(90), mm(60), mm(140)).expect("free move after detach");
+        project.set_node_placement(pendant, moved).expect("the item moves once its host is gone");
     }
 
     #[test]

@@ -403,6 +403,7 @@ impl Project {
         }
         let next_revision = self.next_revision()?;
         self.clean_removed_contact_cutouts(&[id]);
+        self.detach_hosts_leaving(&[id]);
         if self.detach(id).is_none() {
             return Err(ProjectError::NodeNotFound { id });
         }
@@ -433,6 +434,7 @@ impl Project {
         }
         let next_revision = self.next_revision()?;
         self.clean_removed_contact_cutouts(&targets);
+        self.detach_hosts_leaving(&targets);
         for id in &targets {
             if self.detach(*id).is_none() {
                 return Err(ProjectError::NodeNotFound { id: *id });

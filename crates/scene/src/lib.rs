@@ -1796,6 +1796,36 @@ impl SceneFrame {
         }
     }
 
+    /// Applies a rigid world-space placement change to the listed drawables: the transform from
+    /// `from` to `to` as one left-composed matrix.
+    ///
+    /// This is a drag preview for a contact rehost, where the item moves and turns onto another
+    /// host face in one gesture without touching the document. The placements are the node's world
+    /// frame before and after; a non-finite or non-invertible placement leaves the frame unchanged.
+    pub fn apply_world_placement(&mut self, ids: &[Id], from: model::Placement, to: model::Placement) {
+        if ids.is_empty() {
+            return;
+        }
+        let Ok(inverse) = from.inverse() else { return };
+        let Ok(relative) = model::Placement::compose(to, inverse) else { return };
+        let transform = DMat4::from_rotation_translation(relative.rotation(), relative.translation());
+        for drawable in &mut self.drawables {
+            if ids.contains(&drawable.id) {
+                drawable.world_transform = transform * drawable.world_transform;
+            }
+        }
+        for polyline in &mut self.polylines {
+            if ids.contains(&polyline.id) {
+                polyline.world_transform = transform * polyline.world_transform;
+            }
+        }
+        for envelope in &mut self.product_envelopes {
+            if ids.contains(&envelope.id) {
+                envelope.world_transform = transform * envelope.world_transform;
+            }
+        }
+    }
+
     /// A copy of the frame with one drawable's local mesh replaced.
     ///
     /// This is a drag preview for sub-object editing: the shell builds a mesh with the moved

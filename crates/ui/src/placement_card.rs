@@ -21,12 +21,13 @@
 use std::ops::RangeInclusive;
 
 use egui::{RichText, Ui};
-use engine::node_cmds::{NODE_CONTACT_DETACH_ID, NODE_PLACEMENT_SET_ID};
-use engine::{EditScope, NodeContactDetach, NodePlacementSet, Session};
+use engine::node_cmds::{NODE_CONTACT_DETACH_ID, NODE_CONTACT_PLANE_CLEAR_ID, NODE_PLACEMENT_SET_ID};
+use engine::{EditScope, NodeContactDetach, NodeContactPlaneClear, NodePlacementSet, Session};
 use model::{Id, Placement};
 use text::{Lang, Message};
 
 use crate::command::{dispatch, json};
+use crate::editor::{ContactArm, ContactTarget};
 use crate::form::labeled_against;
 use crate::scrub::{self, CommitPolicy, Parse, Scrub};
 use crate::section::section;
@@ -37,6 +38,22 @@ use crate::theme;
 pub(crate) struct PlacementCard {
     draft: Option<Draft>,
     error: Option<String>,
+}
+
+/// What the contact section asked the editor to do with the armed gesture (H5).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PlacementAction {
+    /// No contact gesture changed this frame.
+    #[default]
+    None,
+    /// Arm the contact-plane pick on this node.
+    ArmPlane,
+    /// Arm the host-face pick on this node.
+    ArmHost,
+    /// Flip the armed plane normal.
+    FlipNormal,
+    /// Drop the armed contact gesture, because the plane was cleared or the item detached.
+    CancelContact,
 }
 
 /// The placement as the fields show it, and the document placement it was read from.
@@ -174,13 +191,20 @@ impl PlacementCard {
     /// on screen is the number the field edits whatever moved the piece (U137).
     ///
     /// The root container defines the world frame and has no placement, so it never reaches here.
-    pub(crate) fn show(&mut self, ui: &mut Ui, session: &mut Session, node: Id, live: Option<Placement>) {
+    pub(crate) fn show(
+        &mut self,
+        ui: &mut Ui,
+        session: &mut Session,
+        node: Id,
+        live: Option<Placement>,
+        contact: Option<ContactArm>,
+    ) -> PlacementAction {
         // One token per frame for the six fields: the edit that takes it owns one undo entry.
         let fresh = session.edit_scope();
         let Some(current) = live.or_else(|| session.project().node(node).map(|node| node.placement())) else {
             self.draft = None;
             self.error = None;
-            return;
+            return PlacementAction::None;
         };
         if self.draft.as_ref().is_none_or(|draft| draft.node != node || draft.base != current) {
             self.error = None;
@@ -191,13 +215,23 @@ impl PlacementCard {
 
         let Some(draft) = self.draft.as_mut() else {
             ui.colored_label(theme::danger(ui), Message::OriginOutOfRange.text(crate::language(ui.ctx())));
-            return;
+            return PlacementAction::None;
         };
+
+        let plane = session.project().contact_plane(node);
+        let binding = session.project().contact_host(node);
+        let host_name = binding
+            .as_ref()
+            .and_then(|binding| session.project().node(binding.host()).map(|host| host.name().to_owned()));
+        let armed_plane = contact.is_some_and(|arm| arm.node == node && arm.target == ContactTarget::Plane);
+        let armed_host = contact.is_some_and(|arm| arm.node == node && arm.target == ContactTarget::Host);
 
         let mut edits: Vec<(Axis, f64, EditScope)> = Vec::new();
         let mut cancelled: Vec<EditScope> = Vec::new();
         let mut refused: Option<Message> = None;
         let mut detach = false;
+        let mut clear_plane = false;
+        let mut action = PlacementAction::None;
 
         // The transform folds like Blender's, and is open by default because it is the live
         // readout of a carried piece (U137). Its two captions and their rows sit in the one column
@@ -231,19 +265,68 @@ impl PlacementCard {
                 });
             }
         });
-        if let Some(binding) = session.project().contact_host(node) {
-            let host_name = session.project().node(binding.host()).map(|host| host.name().to_owned());
-            section(ui, "placement.contact", Message::ContactPlane.text(lang), true, |ui| {
-                let sentence = match host_name {
+        section(ui, "placement.contact", Message::ContactPlane.text(lang), true, |ui| {
+            match &plane {
+                Some(plane) => {
+                    let origin = plane.origin().map(|value| value.to_string());
+                    ui.label(
+                        Message::ContactPlaneOrigin
+                            .with(lang, [origin[0].as_str(), origin[1].as_str(), origin[2].as_str()]),
+                    );
+                    let normal = plane.normal();
+                    let [nx, ny, nz] = [trim_float(normal.x), trim_float(normal.y), trim_float(normal.z)];
+                    ui.label(Message::ContactPlaneNormal.with(lang, [nx.as_str(), ny.as_str(), nz.as_str()]));
+                }
+                None => {
+                    ui.label(Message::ContactNoPlane.text(lang));
+                }
+            }
+            if armed_plane {
+                ui.label(Message::ContactPlaneArmed.text(lang));
+            }
+            if armed_host {
+                ui.label(Message::ContactHostArmed.text(lang));
+            }
+            if ui.button(Message::CmdSetContactPlane.text(lang)).clicked() {
+                action = PlacementAction::ArmPlane;
+            }
+            let mut flipped = contact.is_some_and(|arm| arm.node == node && arm.flip);
+            let flip =
+                ui.add_enabled(armed_plane, egui::Checkbox::new(&mut flipped, Message::ContactPlaneFlip.text(lang)));
+            let flip = if armed_plane {
+                flip
+            } else {
+                flip.on_disabled_hover_text(Message::ContactPlaneFlipNeedsArm.text(lang))
+            };
+            if flip.changed() && armed_plane {
+                action = PlacementAction::FlipNormal;
+            }
+            let placed = ui.add_enabled(plane.is_some(), egui::Button::new(Message::CmdPlaceOnContact.text(lang)));
+            let placed = if plane.is_some() {
+                placed
+            } else {
+                placed.on_disabled_hover_text(Message::ContactAttachNeedsPlane.text(lang))
+            };
+            if placed.clicked() {
+                action = PlacementAction::ArmHost;
+            }
+            let cleared = ui.add_enabled(plane.is_some(), egui::Button::new(Message::CmdClearContactPlane.text(lang)));
+            if cleared.clicked() {
+                clear_plane = true;
+                action = PlacementAction::CancelContact;
+            }
+            if let Some(binding) = &binding {
+                let sentence = match &host_name {
                     Some(name) => Message::ContactAttached.with(lang, [name.as_str()]),
                     None => Message::ContactHostMissing.with(lang, [&binding.host().to_string()]),
                 };
                 ui.label(sentence);
                 if ui.button(Message::CmdDetachContact.text(lang)).clicked() {
                     detach = true;
+                    action = PlacementAction::CancelContact;
                 }
-            });
-        }
+            }
+        });
         if let Some(message) = refused {
             ui.colored_label(theme::danger(ui), message.text(lang));
         }
@@ -255,6 +338,18 @@ impl PlacementCard {
         if let Some(error) = &self.error {
             ui.colored_label(theme::danger(ui), error);
         }
+        if clear_plane {
+            let params = NodeContactPlaneClear { node };
+            if let Ok(params) = json(&params) {
+                match dispatch(session, NODE_CONTACT_PLANE_CLEAR_ID, &params) {
+                    Ok(_) => self.error = None,
+                    Err(error) => self.error = Some(error),
+                }
+            }
+            self.draft = None;
+            ui.ctx().request_repaint();
+            return action;
+        }
         if detach {
             if let Ok(params) = json(&NodeContactDetach { node }) {
                 match dispatch(session, NODE_CONTACT_DETACH_ID, &params) {
@@ -264,10 +359,10 @@ impl PlacementCard {
             }
             self.draft = None;
             ui.ctx().request_repaint();
-            return;
+            return action;
         }
         if edits.is_empty() {
-            return;
+            return action;
         }
         for (axis, value, scope) in edits {
             match apply_axis(session, node, current, axis, value, scope, lang) {
@@ -277,7 +372,15 @@ impl PlacementCard {
         }
         self.draft = None;
         ui.ctx().request_repaint();
+        action
     }
+}
+
+/// A direction component as the card shows it: up to three decimals with trailing zeros trimmed.
+fn trim_float(value: f64) -> String {
+    let text = format!("{value:.3}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text.is_empty() || text == "-0" { "0".to_owned() } else { text.to_owned() }
 }
 
 /// Draws one axis field and hands back what it reported.
@@ -408,11 +511,14 @@ mod tests {
         let panel = Id::new(2).expect("panel id");
         let (texts, boxes) = drawn(&context, |ui| {
             spacing = ui.spacing().item_spacing.x;
-            PlacementCard::default().show(ui, &mut session, panel, None);
+            let _ = PlacementCard::default().show(ui, &mut session, panel, None, None);
         });
         // A field paints its fill and its outline, so the same box arrives twice; one box is one row.
         let mut fields: Vec<egui::Rect> = Vec::new();
-        for rect in boxes.into_iter().filter(|rect| (rect.height() - crate::scrub::FIELD_HEIGHT).abs() < 0.5) {
+        for rect in boxes.into_iter().filter(|rect| {
+            (rect.height() - crate::scrub::FIELD_HEIGHT).abs() < 0.5
+                && (rect.width() - crate::scrub::FIELD_WIDTH).abs() < 0.5
+        }) {
             let seen =
                 fields.iter().any(|kept| (kept.min - rect.min).length() < 0.5 && (kept.max - rect.max).length() < 0.5);
             if !seen {
@@ -675,7 +781,7 @@ mod tests {
         crate::theme::install(&context);
         crate::set_language(&context, crate::Lang::En);
         let (texts, _) = drawn(&context, |ui| {
-            PlacementCard::default().show(ui, &mut session, item, None);
+            let _ = PlacementCard::default().show(ui, &mut session, item, None, None);
         });
         assert!(texts.iter().any(|(text, _)| text.contains("Attached to Front")), "the card names the host: {texts:?}");
         assert!(
