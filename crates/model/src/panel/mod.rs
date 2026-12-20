@@ -54,31 +54,6 @@ use crate::{
     PropertyValue, VertexId,
 };
 
-/// One panel a bulk create adds in a single revision (U176).
-///
-/// The draft a command lays out before the tree moves: name, nominal size, kind, catalogue material
-/// (or `None` for a board with no catalogue record, as a room shell's pieces are), fallback
-/// thickness, placement, the render material slot and the saved cutaway flag.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PanelDraft {
-    /// User-visible name of the panel.
-    pub name: String,
-    /// Panel nominal length and width.
-    pub nominal_size: PanelNominalSize,
-    /// The standard type the panel is born with.
-    pub kind: PanelType,
-    /// The catalogue record the panel names, when it names one.
-    pub material: Option<ItemId>,
-    /// The fallback thickness in micrometres.
-    pub thickness: Length,
-    /// Placement relative to the parent container.
-    pub placement: Placement,
-    /// The render material slot the new panel carries, or `None` for the placeholder.
-    pub render_material: Option<Appearance>,
-    /// Whether the new panel carries the saved cutaway flag.
-    pub cutaway: bool,
-}
-
 /// Where a panel's outline comes from: one source for the whole panel.
 ///
 /// A panel is created either as the nominal rectangle or from a contour selected in the scene; the

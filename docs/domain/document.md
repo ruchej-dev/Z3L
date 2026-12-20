@@ -145,7 +145,12 @@ Beside containers and panels the tree holds **geometry objects** and **camera** 
 objects. A geometry object carries one payload — a baked mesh, a parametric primitive, a flat path or
 an ordered feature history; they are never mixed, and only a mesh object accepts mesh editing
 ([Geometry objects](geometry.md),
-[ADR 0037](../decisions/0037-a-geometry-object-is-a-mesh-or-a-feature-history.md)).
+[ADR 0037](../decisions/0037-a-geometry-object-is-a-mesh-or-a-feature-history.md)). A room shell
+(`scene.room.create`) is built from these bodies and not from furniture panels: the floor, ceiling
+and four walls are constructive rectangular extrusions, each wall opening is a boolean difference
+step against an opening box, the window frame bars are bodies and the glass is a thin body; every
+piece carries a standard room render material and the cutaway flag on its chosen side, and none
+carries a panel kind, catalogue board or banding (N46).
 
 A camera or a light is an ordinary node with a name, a placement, properties, selection and undo; the
 document also stores which camera is active. The built-in camera and the built-in key light are
