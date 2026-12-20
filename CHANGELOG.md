@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- An asset can now carry a contact plane and stick to an opposing host face: a pendant hangs from a ceiling or a permitted panel underside, a handle slides along a facade face, and moving the host carries the attached item in the same undo entry, while lifting or tilting a bound item is refused with a sentence; a part document's root carries its plane, the placement card names the host and offers Detach from host, and insertion accepts only a host face whose normal opposes the plane within 15° (H3, ADR 0362).
+
 - A class now names the contact surfaces an object or fitting may stand on, and the class registry gains the interior family with a pendant, faucet, vase, plant, fruit bowl and books: a chair or a pendant stays in its contact plane when the object move drags it, the insertion arm refuses a surface or host class the record's class does not admit with a sentence in both languages, and flattening a group or a component into its parent checks each child's host class (T22, ADR 0361).
 
 - A solid can now be lofted through two or more ordered closed planar sections: the Model tab's Loft cell (and the command palette) collects closed drawings in click order with a live preview and commits one body in one undo entry while consuming the drawings, the object card lists the sections with earlier/later/remove rows and both capped or collapsed ends, and `object.loft.*` edits one part at a time as one undo entry (`object.loft.create`, `object.loft.from_paths`, `object.loft.section.add`/`remove`/`reorder`/`set`, `object.loft.ends.set`) (F2, ADR 0360). A scene file written before schema 59 no longer opens directly.

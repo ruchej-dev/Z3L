@@ -252,26 +252,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    moves the metric in the expected direction; the refresh procedure is documented; cargo xtask
    ci is green.
   `files: crates/final/src/device_tests.rs,crates/final/src/denoise.rs,crates/final/src/lib.rs`
-- `[ ]` **H3** An asset's contact plane sticks to any allowed host surface with the opposing normal and slides or jumps in that plane
-  Why: The owner proposed a contact plane: a chandelier can stick to the ceiling or to the
-   underside of a cabinet, a handle slides on a facade and a chair stays on the floor; the
-   existing attach/mount fields have no local geometry, normal matching or host binding, and
-   cannot stop free vertical flight.
-  Shape: Add a named ContactPlane record to the asset/part document and its commands (local
-   origin, outward normal, optional support outline, optional cutline reference). Insertion and
-   move pick a host face whose outward normal opposes the plane normal within a tolerance,
-   align point and normal while keeping yaw around the normal, restrict motion to the host
-   plane, jump between valid host surfaces under the pointer and never float through free Z;
-   persist the host node, face and local 2D contact coordinates so host motion carries the
-   item. Reuse the class host rule, projection and placement guard; keep free placement for
-   assets without a plane and an ADR records the normal and host rules.
-  Done: Tests place a pendant on a ceiling and under a panel underside by opposing normals,
-   slide a handle along a face, keep a chair on the floor and a sink on a worktop; lifting or
-   attaching to a non-opposing/forbidden surface is refused; moving the host carries the item;
-   moving the item between two valid hosts is one preview and one undo entry; the
-   `interior-placement` skill describes the contact-plane gesture and host binding and passes
-   cargo xtask skills; cargo xtask ci is green.
-  `files: crates/model/src/class.rs,crates/model/src/project/move_query.rs,crates/model/src/project/node_cmds.rs,crates/project/src/part.rs,crates/engine/src/node_cmds.rs,crates/ui/src/editor/insert.rs,crates/ui/src/placement_card.rs,app/src/document.rs`
 - `[ ]` **H4** A panel or constructive body blocks by its real cutouts, and an item's cutline contour derives a cutout on its host panel
   Why: Exact contact shapes exist only for Mesh and Primitive; Panel falls back to its box and
    Constructive to nothing, so a sink inside a worktop cutout is refused as inside the panel.
@@ -403,6 +383,27 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: xtask/src/main.rs,plan/map.md,AGENTS.md,.pi/skills,docs/domain,plan/STATUS.md`
 
 ## Done
+
+- `[x]` **H3** An asset's contact plane sticks to any allowed host surface with the opposing normal and slides or jumps in that plane
+  Why: The owner proposed a contact plane: a chandelier can stick to the ceiling or to the
+   underside of a cabinet, a handle slides on a facade and a chair stays on the floor; the
+   existing attach/mount fields have no local geometry, normal matching or host binding, and
+   cannot stop free vertical flight.
+  Shape: Add a named ContactPlane record to the asset/part document and its commands (local
+   origin, outward normal, optional support outline, optional cutline reference). Insertion and
+   move pick a host face whose outward normal opposes the plane normal within a tolerance,
+   align point and normal while keeping yaw around the normal, restrict motion to the host
+   plane, jump between valid host surfaces under the pointer and never float through free Z;
+   persist the host node, face and local 2D contact coordinates so host motion carries the
+   item. Reuse the class host rule, projection and placement guard; keep free placement for
+   assets without a plane and an ADR records the normal and host rules.
+  Done: Tests place a pendant on a ceiling and under a panel underside by opposing normals,
+   slide a handle along a face, keep a chair on the floor and a sink on a worktop; lifting or
+   attaching to a non-opposing/forbidden surface is refused; moving the host carries the item;
+   moving the item between two valid hosts is one preview and one undo entry; the
+   `interior-placement` skill describes the contact-plane gesture and host binding and passes
+   cargo xtask skills; cargo xtask ci is green.
+  `files: crates/model/src/class.rs,crates/model/src/project/move_query.rs,crates/model/src/project/node_cmds.rs,crates/project/src/part.rs,crates/engine/src/node_cmds.rs,crates/ui/src/editor/insert.rs,crates/ui/src/placement_card.rs,app/src/document.rs` — `2c363f5`
 
 - `[x]` **T22** A class names the contact surface an object or fitting stands on, and interior objects carry their furntype
   Why: The owner wants interior items and fittings (chair, pendant, sink, handle) to obey
