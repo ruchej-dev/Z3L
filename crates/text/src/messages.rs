@@ -3186,6 +3186,57 @@ messages! {
     ShortcutsNoMatch = ["No shortcut matches.", "Подходящих клавиш нет."],
     ShortcutsCount = ["{} shortcuts", "{} клавиш"],
     ShortcutsSearch = ["Search shortcuts", "Поиск клавиш"],
+    MaterialsGenerateTexture = ["Generate texture…", "Создать текстуру…"],
+    MaterialsGenerateTextureHint = [
+        "Draw a tileable procedural decor picture into the workspace texture library",
+        "Нарисовать бесшовную процедурную картинку декора в библиотеку текстур"
+    ],
+    MaterialsGenerateHeading = ["Generate texture", "Создать текстуру"],
+    MaterialsGenerateFamily = ["Family", "Семейство"],
+    MaterialsGenerateFamilyWood = ["Wood", "Дерево"],
+    MaterialsGenerateFamilyParquet = ["Parquet", "Паркет"],
+    MaterialsGenerateFamilyLaminate = ["Laminate", "Ламинат"],
+    MaterialsGenerateFamilyMarble = ["Marble", "Мрамор"],
+    MaterialsGenerateFamilyCeramic = ["Ceramic", "Керамика"],
+    MaterialsGenerateFamilyFruit = ["Fruit", "Фрукт"],
+    MaterialsGenerateName = ["Name", "Имя"],
+    MaterialsGenerateNameHint = ["name.png or folder/name.png under textures/", "имя.png или папка/имя.png в textures/"],
+    MaterialsGenerateWidth = ["Width", "Ширина"],
+    MaterialsGenerateHeight = ["Height", "Высота"],
+    MaterialsGenerateTileWidth = ["Tile width", "Ширина листа"],
+    MaterialsGenerateTileHeight = ["Tile height", "Высота листа"],
+    MaterialsGenerateRepeat = ["Repeat", "Повтор"],
+    MaterialsGenerateSeed = ["Seed", "Зерно"],
+    MaterialsGenerateSeedHint = ["A whole number the generator starts from", "Целое число, с которого начинается узор"],
+    MaterialsGenerateSeedInvalid = ["Seed must be a whole non-negative number.", "Зерно должно быть целым неотрицательным числом."],
+    MaterialsGenerateColour = ["Colour", "Цвет"],
+    MaterialsGenerateAccent = ["Accent", "Акцент"],
+    MaterialsGenerateKnots = ["Knots", "Сучки"],
+    MaterialsGenerateKnotScatter = ["Knot scatter", "Разброс сучков"],
+    MaterialsGenerateKnotSize = ["Knot size", "Размер сучка"],
+    MaterialsGeneratePlankAngle = ["Plank angle", "Угол доски"],
+    MaterialsGeneratePlankWidth = ["Plank width", "Ширина доски"],
+    MaterialsGeneratePlankLength = ["Plank length", "Длина доски"],
+    MaterialsGenerateGrout = ["Grout", "Шов"],
+    MaterialsGenerateAttach = ["Attach as decor", "Назначить декором"],
+    MaterialsGenerateAttachHint = [
+        "Write the generated picture into the editing Surface record's decor",
+        "Записать созданную картинку в декор выбранного материала Surface"
+    ],
+    MaterialsGenerateAttachReason = [
+        "Select a Surface material to attach a decor",
+        "Выберите материал Surface, чтобы назначить декор"
+    ],
+    MaterialsGenerateWoodOnly = ["Wood family only", "Только для семейства «Дерево»"],
+    MaterialsGenerateBoardsOnly = ["Parquet or laminate only", "Только для паркета или ламината"],
+    MaterialsGenerateCeramicOnly = ["Ceramic only", "Только для керамики"],
+    MaterialsGenerateDirection = ["Grain direction", "Направление волокна"],
+    MaterialsGenerateConfirm = ["Generate", "Создать"],
+    MaterialsGenerateNameReason = ["Name the generated file first", "Сначала укажите имя файла"],
+    MaterialsGenerateNoWorkshop = [
+        "This build has no workshop folder to write the texture into",
+        "В этой сборке нет папки мастерской, куда записать текстуру"
+    ],
     RefusalJointPatch = [
         "Only a straight run shares a contact patch.",
         "Пятно контакта есть только у прямого участка."

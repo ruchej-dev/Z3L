@@ -119,6 +119,11 @@ usage: z3l                 open the editor
        z3l materials texture rename <path> <new-name|folder/name.png> [--dry-run]
        z3l materials texture duplicate <path> [--dry-run]
        z3l materials texture delete <path> [--dry-run]
+       z3l materials texture generate --family <family> [--as <path>] [--width <px>] [--height <px>]
+                    [--tile-width-mm <f>] [--tile-height-mm <f>] [--repeat <n>] [--seed <n>]
+                    [--palette <c;c>] [--knot-frequency <n>] [--knot-scatter <f>] [--knot-size-mm <f>]
+                    [--plank-angle <deg>] [--plank-width-mm <f>] [--plank-length-mm <f>] [--grout-mm <f>]
+                    [--material <id>] [--direction <deg>] [--replace] [--dry-run]
        z3l materials library connect <folder> [--name <text>] [--dry-run]
        z3l materials library disconnect <path|name> [--dry-run]
        z3l materials library rename <path|name> <name> [--dry-run]
@@ -411,7 +416,9 @@ takes a Length as an integer count of micrometres (`scale: 400` is 0.4 mm):
 A standard record is edited by saving a workspace override under its id; `materials override`
 copies a standard record into the workspace explicitly and `materials reset` removes that override.
 An external library is read-only. `materials texture` operates on the workspace `textures/` folder
-(import, replace, rename, duplicate, delete, list); `materials library` manages external
+(import, replace, rename, duplicate, delete, list, generate); `materials texture generate` draws a
+tileable procedural decor (wood, parquet, laminate, marble, ceramic or fruit) from physical numbers
+and a seed, writes it as a PNG and can attach it to a Surface record as its decor; `materials library` manages external
 connections; `materials package` saves a folder package, exports an archive, imports/connects one;
 `materials upgrade` rewrites an older workshop library schema keeping the old bytes as a backup.
 ";
@@ -1743,6 +1750,28 @@ fn set_colour(words: &mut Words<'_>, flag: &str) -> Result<[f32; 3], CliError> {
     Ok([numbers[0], numbers[1], numbers[2]])
 }
 
+/// A semicolon-separated list of linear RGB colours (`r,g,b;r,g,b`) for a generated palette.
+fn parse_palette(text: &str) -> Result<Vec<[f32; 3]>, CliError> {
+    let mut palette = Vec::new();
+    for part in text.split(';') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            return Err(CliError::Usage(format!(
+                "`--palette` takes colours `r,g,b` separated by `;`, and `{text}` has an empty colour"
+            )));
+        }
+        let channels: Vec<&str> = trimmed.split(',').map(str::trim).collect();
+        let numbers: Vec<f32> = channels.iter().filter_map(|channel| channel.parse::<f32>().ok()).collect();
+        if channels.len() != 3 || numbers.len() != 3 {
+            return Err(CliError::Usage(format!(
+                "`--palette` takes colours `r,g,b`, and `{trimmed}` is not three numbers"
+            )));
+        }
+        palette.push([numbers[0], numbers[1], numbers[2]]);
+    }
+    Ok(palette)
+}
+
 /// Reads the words after `materials set`: one id and the channels to change (U194).
 fn materials_set_args(args: &[String]) -> Result<Command, CliError> {
     let mut words = Words::new(args);
@@ -2028,8 +2057,127 @@ fn materials_texture_args(args: &[String]) -> Result<Command, CliError> {
             Ok(Command::MaterialOp(materials::MaterialRequest::TextureDelete { path, dry_run }))
         }
         "list" => materials_textures_args(rest),
+        "generate" => {
+            let mut family = None;
+            let mut settings = materials::TextureSettings::default();
+            let mut target = None;
+            let mut material = None;
+            let mut direction = None;
+            let mut replace = false;
+            let mut dry_run = false;
+            while let Some(word) = words.next() {
+                match word {
+                    "--family" => {
+                        let text = words.value("--family")?;
+                        family = Some(materials::TextureFamily::from_word(text).ok_or_else(|| {
+                            CliError::Usage(format!(
+                                "`{text}` is not a texture family; name wood, parquet, laminate, marble, ceramic or fruit"
+                            ))
+                        })?);
+                    }
+                    "--as" | "--target" => target = Some(words.value(word)?.to_owned()),
+                    "--width" => {
+                        let text = words.value("--width")?;
+                        settings.width = text.parse::<u32>().map_err(|_| {
+                            CliError::Usage(format!(
+                                "`--width` takes a whole number of pixels, and `{text}` is not one"
+                            ))
+                        })?;
+                    }
+                    "--height" => {
+                        let text = words.value("--height")?;
+                        settings.height = text.parse::<u32>().map_err(|_| {
+                            CliError::Usage(format!(
+                                "`--height` takes a whole number of pixels, and `{text}` is not one"
+                            ))
+                        })?;
+                    }
+                    "--tile-width-mm" => {
+                        settings.tile_width = parse_millimetres(words.value("--tile-width-mm")?, "--tile-width-mm")?;
+                    }
+                    "--tile-height-mm" => {
+                        settings.tile_height = parse_millimetres(words.value("--tile-height-mm")?, "--tile-height-mm")?;
+                    }
+                    "--repeat" => {
+                        let text = words.value("--repeat")?;
+                        settings.repeat = text.parse::<u32>().map_err(|_| {
+                            CliError::Usage(format!("`--repeat` takes a whole number, and `{text}` is not one"))
+                        })?;
+                    }
+                    "--seed" => {
+                        let text = words.value("--seed")?;
+                        settings.seed = text.parse::<u64>().map_err(|_| {
+                            CliError::Usage(format!("`--seed` takes a whole number, and `{text}` is not one"))
+                        })?;
+                    }
+                    "--palette" => settings.palette = Some(parse_palette(words.value("--palette")?)?),
+                    "--knot-frequency" | "--knots" => {
+                        let text = words.value(word)?;
+                        settings.knot_frequency = text.parse::<u32>().map_err(|_| {
+                            CliError::Usage(format!("`{word}` takes a whole number of knots, and `{text}` is not one"))
+                        })?;
+                    }
+                    "--knot-scatter" => {
+                        let text = words.value("--knot-scatter")?;
+                        settings.knot_scatter = text.parse::<f32>().map_err(|_| {
+                            CliError::Usage(format!(
+                                "`--knot-scatter` takes a number between 0 and 1, and `{text}` is not one"
+                            ))
+                        })?;
+                    }
+                    "--knot-size-mm" => {
+                        settings.knot_size = parse_millimetres(words.value("--knot-size-mm")?, "--knot-size-mm")?;
+                    }
+                    "--plank-angle" => {
+                        settings.plank_angle = parse_degrees(words.value("--plank-angle")?, "--plank-angle")?;
+                    }
+                    "--plank-width-mm" => {
+                        settings.plank_width = parse_millimetres(words.value("--plank-width-mm")?, "--plank-width-mm")?;
+                    }
+                    "--plank-length-mm" => {
+                        settings.plank_length =
+                            parse_millimetres(words.value("--plank-length-mm")?, "--plank-length-mm")?;
+                    }
+                    "--grout-mm" => {
+                        settings.grout = parse_millimetres(words.value("--grout-mm")?, "--grout-mm")?;
+                    }
+                    "--material" => {
+                        let text = words.value("--material")?;
+                        material = Some(text.parse::<u32>().map_err(|_| {
+                            CliError::Usage(format!("`--material` takes a material id, and `{text}` is not one"))
+                        })?);
+                    }
+                    "--direction" => {
+                        direction = Some(parse_degrees(words.value("--direction")?, "--direction")?);
+                    }
+                    "--replace" => replace = true,
+                    "--dry-run" => dry_run = true,
+                    "-h" | "--help" => return Ok(Command::Help(USAGE)),
+                    other => {
+                        return Err(CliError::Usage(format!(
+                            "`{other}` is not an option of `materials texture generate`; run `z3l --help`"
+                        )));
+                    }
+                }
+            }
+            let family = family.ok_or_else(|| {
+                CliError::Usage(
+                    "`materials texture generate` needs `--family wood|parquet|laminate|marble|ceramic|fruit`"
+                        .to_owned(),
+                )
+            })?;
+            settings.family = family;
+            Ok(Command::MaterialOp(materials::MaterialRequest::TextureGenerate {
+                target,
+                settings,
+                material,
+                direction,
+                replace,
+                dry_run,
+            }))
+        }
         other => Err(CliError::Usage(format!(
-            "`materials texture {other}` is not a texture command; name import, replace, rename, duplicate, delete or list"
+            "`materials texture {other}` is not a texture command; name import, replace, rename, duplicate, delete, list or generate"
         ))),
     }
 }

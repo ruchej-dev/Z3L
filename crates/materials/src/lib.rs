@@ -44,6 +44,7 @@
 mod catalog;
 mod edit;
 mod emboss;
+mod generator;
 mod id;
 mod library;
 mod light;
@@ -65,6 +66,13 @@ pub use edit::{DecorEdit, EditError, EmbossEdit, LightEdit, MaterialEdit, Normal
 pub use emboss::{
     DEFAULT_BOARD_LENGTH, DEFAULT_BOARD_WIDTH, Emboss, EmbossKind, EmbossKnot, EmbossMaps, EmbossPreset,
     EmbossSettings, MAX_BOARD, MAX_DEPTH, MAX_KNOTS, MAX_MAP_SIDE, MAX_MAP_TEXELS, MIN_BOARD, REFERENCE_TILE_MM,
+};
+pub use generator::{
+    BoardInfo, DEFAULT_GROUT, DEFAULT_KNOT_FREQUENCY, DEFAULT_KNOT_SIZE, DEFAULT_PLANK_LENGTH, DEFAULT_PLANK_WIDTH,
+    DEFAULT_REPEAT, DEFAULT_TEXTURE_SIDE, DEFAULT_TILE, GeneratedTexture, KnotInfo, MAX_GROUT, MAX_KNOT_FREQUENCY,
+    MAX_KNOT_SIZE, MAX_PALETTE_STOPS, MAX_PLANK_LENGTH, MAX_PLANK_WIDTH, MAX_REPEAT, MAX_TEXTURE_SIDE, MAX_TILE,
+    MIN_GROUT, MIN_KNOT_SIZE, MIN_PALETTE_STOPS, MIN_PLANK_LENGTH, MIN_PLANK_WIDTH, MIN_REPEAT, MIN_TEXTURE_SIDE,
+    MIN_TILE, TextureError, TextureFamily, TextureSettings, generate, validate,
 };
 pub use id::MaterialId;
 pub use library::{Composition, Library, ProceduralMap};
