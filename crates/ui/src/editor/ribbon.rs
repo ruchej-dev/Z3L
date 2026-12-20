@@ -72,6 +72,7 @@ impl Editor {
             points: self.points.as_ref().map(crate::panel_points::PointsDraft::method),
             drilling: self.drilling.is_some(),
             sweep: self.sweep_arm().is_some(),
+            loft: self.loft_arm().is_some(),
         });
         let draft = self.drawing.as_ref().map(|draft| (draft.tool(), draft.len(), draft.is_closed()));
         let context = toolbars::RibbonContext {
@@ -208,6 +209,7 @@ impl Editor {
                 ToolAction::CreateLight => self.create_light(session, target)?,
                 ToolAction::CreateProfile => self.create_profile(session, target, lang)?,
                 ToolAction::Sweep => self.start_sweep(session.project()),
+                ToolAction::Loft => self.start_loft(session.project()),
                 ToolAction::CreatePlinth => self.create_plinth(session, target, lang)?,
                 ToolAction::AreaPull { object } => self.arm_area_pull(object),
                 ToolAction::Extrude { object, height } => {

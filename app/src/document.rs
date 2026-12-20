@@ -3048,6 +3048,7 @@ impl Document {
             || editor.contour_edit().is_some()
             || editor.box_draft().is_some()
             || editor.sweep_arm().is_some()
+            || editor.loft_arm().is_some()
             || editor.fill_arm().is_some()
             || editor.measure().is_some()
             || editor.void_armed()
@@ -3191,6 +3192,11 @@ impl Document {
             && let Some(failure) = failures.iter().find(|failure| failure.id == profile)
         {
             self.editor.refuse_sweep(failure.message.clone());
+        }
+        if let Some(node) = self.editor.loft_arm().and_then(ui::LoftArm::preview_node)
+            && let Some(failure) = failures.iter().find(|failure| failure.id == node)
+        {
+            self.editor.refuse_loft(failure.message.clone());
         }
         self.scene_failures = failures;
     }
@@ -3831,6 +3837,16 @@ impl Document {
     /// Drops the sweep arm and the preview it drew; nothing was written, so no undo entry is spent.
     pub(crate) fn cancel_sweep(&mut self) {
         self.editor.cancel_sweep(&mut self.session);
+    }
+
+    /// Commits the loft the preview shows and selects the created body (F2, ADR 0360).
+    pub(crate) fn finish_loft(&mut self, lang: text::Lang) -> Result<(), String> {
+        self.editor.commit_loft(&mut self.session, lang).map(|_| ())
+    }
+
+    /// Drops the loft arm and the preview it drew; nothing was written, so no undo entry is spent.
+    pub(crate) fn cancel_loft(&mut self) {
+        self.editor.cancel_loft(&mut self.session);
     }
 
     /// Reads one frame of the box grips and writes the sides they reach.
@@ -4688,6 +4704,17 @@ impl Document {
         }
     }
 
+    /// Rebuilds the loft's preview from the ordered picks and the document (F2, ADR 0360).
+    fn sync_loft(&mut self, ctx: &egui::Context) {
+        if self.editor.loft_arm().is_none() {
+            return;
+        }
+        if self.editor.update_loft(&mut self.session) {
+            self.last_error = self.editor.loft_arm().and_then(|arm| arm.refusal().map(str::to_owned));
+            ctx.request_repaint();
+        }
+    }
+
     /// Feeds the pointer to the armed niche and keeps the reading in the editor's one atom.
     ///
     /// A pointer outside the open product, or a pointer on a widget, leaves the value as it stands:
@@ -5060,6 +5087,27 @@ impl Document {
         if let Some(view) = self.height_view() {
             return Some(view);
         }
+        if let Some(arm) = self.editor.loft_arm() {
+            // The loft card lists the sections in order and the two end closures, and draws only
+            // once a body is on screen (a check that would store nothing is worse than no check,
+            // ADR 0077).
+            if !arm.is_ready() {
+                return None;
+            }
+            let ends = arm.ends();
+            let choices = vec![
+                Self::loft_end_choice(Message::ProfileStart, ends.start),
+                Self::loft_end_choice(Message::ProfileEnd, ends.end),
+            ];
+            return Some(
+                ToolView::actions(
+                    Some(Message::ToolLoft),
+                    ui::ToolCommit::Pair { apply: Message::ApplyEnter, cancel: Message::CancelEsc },
+                )
+                .with_choices(choices)
+                .with_note(arm.note(self.session.project(), lang)),
+            );
+        }
         if let Some(arm) = self.editor.sweep_arm() {
             // A sweep asks for no number before its commit: its card is the tool's word, the two
             // drawings it will consume, and the ✓/✕ pair, and it draws only once a body is on screen
@@ -5175,6 +5223,15 @@ impl Document {
             locked: false,
             disabled: false,
             centre: false,
+        }
+    }
+
+    /// One end-closure row of the loft card: capped (the default) or collapsed to the centroid.
+    fn loft_end_choice(caption: Message, end: model::SweepEnd) -> ui::ToolChoice {
+        ui::ToolChoice {
+            label: Some(caption),
+            options: vec![Message::SweepEndCap, Message::SweepEndCollapse],
+            chosen: if end == model::SweepEnd::Collapse { 1 } else { 0 },
         }
     }
 
@@ -5301,6 +5358,22 @@ impl Document {
             let missing = self.session.catalogue().item(item).is_some_and(|record| record.part().is_none());
             self.editor.set_insert_missing_model(missing);
             ctx.request_repaint();
+        }
+        if let Some(pick) = reported.pick
+            && let Some(arm) = self.editor.loft_arm()
+        {
+            let current = arm.ends();
+            let mut ends = current;
+            let end = if pick.option == 1 { model::SweepEnd::Collapse } else { model::SweepEnd::Cap };
+            match pick.row {
+                0 => ends.start = end,
+                1 => ends.end = end,
+                _ => {}
+            }
+            if ends != current {
+                self.editor.set_loft_ends(ends);
+                ctx.request_repaint();
+            }
         }
         if let Some(pick) = reported.pick
             && pick.row == 0
@@ -5453,7 +5526,13 @@ impl Document {
         }
         match reported.action {
             Some(ToolAction::Apply) => {
-                if self.editor.sweep_arm().is_some() {
+                if self.editor.loft_arm().is_some() {
+                    // The loft card's ✓ is its one command: the body the preview showed lands in
+                    // the document and its section drawings are consumed, in one undo entry (F2).
+                    if let Err(error) = self.finish_loft(ui::language(ctx)) {
+                        self.last_error = Some(error);
+                    }
+                } else if self.editor.sweep_arm().is_some() {
                     // The sweep card's ✓ is its one command: the body the preview showed lands in
                     // the document and both source drawings are consumed, in one undo entry (F3).
                     if let Err(error) = self.finish_sweep(ui::language(ctx)) {
@@ -5495,7 +5574,10 @@ impl Document {
                 }
             }
             Some(ToolAction::Cancel) => {
-                if self.editor.sweep_arm().is_some() {
+                if self.editor.loft_arm().is_some() {
+                    // The loft card's ✕ drops the arm and its preview; nothing reached the document.
+                    self.cancel_loft();
+                } else if self.editor.sweep_arm().is_some() {
                     // The sweep card's ✕ drops the arm and its preview; nothing reached the document.
                     self.cancel_sweep();
                 } else if self.editor.boolean_arm().is_some() {
@@ -6155,6 +6237,9 @@ impl Document {
         // An armed sweep shows the body its two picked drawings build, in place of the profile
         // drawing; the picks are the selection and the bar reads the step from the arm (F3).
         self.sync_sweep(ui.ctx());
+        // An armed loft shows the body its ordered sections build, in place of the first section
+        // drawing; the picks are the selection and the bar reads the step from the arm (F2).
+        self.sync_loft(ui.ctx());
 
         if pulling {
             // The pull reads the pointer itself: a press on the arrow starts a drag, the release
@@ -7418,6 +7503,7 @@ impl Document {
         let was_void = self.editor.void_armed();
         let was_boolean = self.editor.boolean_arm().is_some();
         let was_sweep = self.editor.sweep_arm().is_some();
+        let was_loft = self.editor.loft_arm().is_some();
         // The ribbon is its own chrome surface — one step above the window's surface and distinct
         // from the panel fill the side panels use behind their content. The Appearance slider scales
         // that fill's alpha, letting the scene it covers show through without changing any other
@@ -7495,6 +7581,19 @@ impl Document {
             } else if was_sweep && self.editor.sweep_arm().is_none() {
                 // Another cell replaced it; the preview it drew goes with the mode.
                 self.cancel_sweep();
+            }
+            if self.editor.loft_arm().is_some() && !was_loft {
+                // The Loft cell armed the mode: leave the shell state of the tool it replaced and
+                // the navigation mode that would take the next press for an orbit (F2).
+                self.draw_gizmo.reset();
+                self.cancel_extrude();
+                self.reset_fill(ui.ctx());
+                self.measure_gizmo.reset();
+                self.void_gizmo.reset();
+                shell.cluster.navigation = None;
+            } else if was_loft && self.editor.loft_arm().is_none() {
+                // Another cell replaced it; the preview it drew goes with the mode.
+                self.cancel_loft();
             }
             if let Some((object, height)) = outcome.extruded {
                 // The body exists at the height the field named; the arrow lets the user pull it
@@ -7675,6 +7774,16 @@ impl Document {
             } else if enter
                 && !ui.ctx().text_edit_focused()
                 && let Err(error) = self.finish_sweep(ui::language(ui.ctx()))
+            {
+                self.last_error = Some(error);
+            }
+        } else if self.editor.loft_arm().is_some() {
+            // Escape drops the loft arm and its preview; Enter stores the body it shows (F2, ADR 0360).
+            if escape {
+                self.cancel_loft();
+            } else if enter
+                && !ui.ctx().text_edit_focused()
+                && let Err(error) = self.finish_loft(ui::language(ui.ctx()))
             {
                 self.last_error = Some(error);
             }

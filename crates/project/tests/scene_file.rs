@@ -220,6 +220,14 @@ fn the_golden_file_carries_every_node_kind() {
     assert_eq!(sweep.orientation(), Degrees::from_millidegrees(10_000), "the tangent angle survives the file");
     assert_eq!(sweep.ends().end, model::SweepEnd::Collapse, "the collapsed end survives the file");
 
+    let lofted = document.object(id(20)).expect("the lofted body loads");
+    let loft_body = lofted.geometry().as_constructive().expect("a constructive payload");
+    let loft = loft_body.loft_feature().expect("a loft base feature");
+    assert_eq!(loft.sections().len(), 2, "both sections survive the file");
+    assert_eq!(loft.sections()[1].placement().translation().z, 100.0, "the section frame survives the file");
+    assert_eq!(loft.sections()[1].path().segments().len(), 4, "the section contour keeps its segments");
+    assert_eq!(loft.ends().end, model::SweepEnd::Collapse, "the collapsed loft end survives the file");
+
     // A baked mesh is one asset, and the golden carries two nodes that draw the same one (K7).
     let beam = document.object(id(16)).expect("the beam loads");
     let mirror = document.object(id(17)).expect("the mirrored beam loads");

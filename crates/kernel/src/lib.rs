@@ -433,6 +433,75 @@ pub fn sweep_mesh(profile: &Profile, sweep: &Sweep) -> Result<MeshBody> {
     MeshBody::new(positions, triangles)
 }
 
+/// A lofted body: two or more aligned closed section rings carried into one closed shell.
+///
+/// The rings are the placed, resampled section loops of `geom::loft::loft_rings`; the end closure
+/// says whether each end takes the ring's own face (`Cap`) or closes to its centroid (`Collapse`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Loft {
+    rings: Vec<Vec<DVec3>>,
+    ends: SweepEnds,
+}
+
+impl Loft {
+    /// Validates the aligned rings and stores them with the end treatments.
+    pub fn new(rings: Vec<Vec<DVec3>>, ends: SweepEnds) -> Result<Self> {
+        if rings.len() < geom::loft::MIN_SECTIONS {
+            return Err(KernelError::InvalidInput(format!(
+                "a loft needs at least {} section rings",
+                geom::loft::MIN_SECTIONS
+            )));
+        }
+        if rings.len() > geom::loft::MAX_SECTIONS {
+            return Err(KernelError::InvalidInput(format!(
+                "a loft holds at most {} section rings",
+                geom::loft::MAX_SECTIONS
+            )));
+        }
+        let count = rings.first().map_or(0, Vec::len);
+        if count < 3 {
+            return Err(KernelError::InvalidInput("a loft section ring needs at least three points".into()));
+        }
+        for (index, ring) in rings.iter().enumerate() {
+            if ring.len() != count {
+                return Err(KernelError::InvalidInput(format!(
+                    "loft section {index} has {} points where the first has {count}",
+                    ring.len()
+                )));
+            }
+            for point in ring {
+                if !point.is_finite() || point.abs().max_element() > MAX_MESH_COORDINATE {
+                    return Err(KernelError::InvalidInput(format!(
+                        "loft section {index} is not a finite placement inside the supported range"
+                    )));
+                }
+            }
+        }
+        Ok(Self { rings, ends })
+    }
+
+    /// The aligned section rings, in order.
+    pub fn rings(&self) -> &[Vec<DVec3>] {
+        &self.rings
+    }
+
+    /// How each end closes.
+    pub const fn ends(&self) -> SweepEnds {
+        self.ends
+    }
+}
+
+/// The closed triangle shell of a loft: the one definition the viewport mesh and the solid share.
+///
+/// The rings are the aligned sections of `geom::loft::loft_rings`; `geom::loft::loft_shell` builds
+/// the side quads, the apex fans of a collapsed end and the triangulated caps, flips the surface
+/// whole when the frames wind inward and validates that the result encloses a volume.
+pub fn loft_mesh(loft: &Loft) -> Result<MeshBody> {
+    let shell = geom::loft::loft_shell(&loft.rings, loft.ends)
+        .map_err(|error| KernelError::InvalidInput(format!("a loft cannot be built: {error}")))?;
+    MeshBody::new(shell.positions, shell.triangles)
+}
+
 /// Tessellation quality.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TessOptions {
@@ -478,6 +547,12 @@ pub trait SolidKernel {
     /// the adapter builds its solid from that closed shell, so the body a boolean cuts is the
     /// shape the viewport draws.
     fn sweep(&mut self, profile: &Profile, sweep: &Sweep) -> Result<BodyId>;
+
+    /// Builds a body from `loft`'s aligned section rings.
+    ///
+    /// The shell is [`loft_mesh`]: the adapter builds its solid from that closed shell, so the
+    /// body a boolean cuts is the shape the viewport draws.
+    fn loft(&mut self, loft: &Loft) -> Result<BodyId>;
 
     /// Builds a body from a closed triangle mesh.
     ///

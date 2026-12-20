@@ -389,6 +389,7 @@ icons!(Primitives, "primitives", Model, primitives {
 
 icons!(Bodies, "bodies", Model, bodies {
     EXTRUDE => "extrude",
+    LOFT => "loft",
     PROFILE => "profile",
     PULL_AREA => "pull-area",
     REVOLVE => "revolve",
@@ -1358,7 +1359,7 @@ mod tests {
                 assert!(seen.insert(icon.uri()), "duplicate icon uri {}", icon.uri());
             }
         }
-        assert_eq!(seen.len(), 155);
+        assert_eq!(seen.len(), 156);
     }
 
     #[test]

@@ -3886,3 +3886,141 @@ fn the_sweep_mode_refuses_a_crossing_trajectory_and_stays_armed() {
     assert!(editor.sweep_arm().and_then(SweepArm::refusal).is_none());
     assert!(editor.commit_sweep(&mut session, crate::Lang::En).is_ok());
 }
+
+/// Three closed section drawings at z = 0, 50 and 100 mm, the shapes of a tapered loft (F2).
+fn loft_sections_project() -> (Project, Id, Id, Id) {
+    let mut project = sample_project();
+    let root = project.root().id();
+    let square = |size: i64| {
+        Path::rectangle([Length::ZERO, Length::ZERO], [millimetres(size), millimetres(size)]).expect("a square")
+    };
+    let placed = |z: i64| Placement::new(DVec3::new(0.0, 0.0, z as f64), DQuat::IDENTITY).expect("a placement");
+    let base = project.add_object(root, "Base", Placement::IDENTITY, Geometry::Path(square(20))).expect("base node");
+    let waist = project.add_object(root, "Waist", placed(50), Geometry::Path(square(14))).expect("waist node");
+    let tip = project.add_object(root, "Tip", placed(100), Geometry::Path(square(8))).expect("tip node");
+    (project, base, waist, tip)
+}
+
+#[test]
+fn the_loft_mode_collects_closed_sections_in_order_and_previews_the_body() {
+    let (project, base, waist, tip) = loft_sections_project();
+    let mut session = Session::with_directory(project, sample_catalog());
+    let mut editor = Editor::new();
+    let revision = session.project().revision();
+
+    editor.start_loft(session.project());
+    assert_eq!(editor.loft_arm().map(LoftArm::hint), Some(crate::Message::LoftStepSections));
+    assert!(!editor.loft_arm().is_some_and(LoftArm::is_ready));
+    assert_eq!(session.project().revision(), revision, "arming writes nothing");
+
+    // Clicking a section drawing appends it in click order; one section is not a loft yet.
+    editor.select_node(Some(waist));
+    assert!(editor.update_loft(&mut session));
+    assert_eq!(editor.loft_arm().map(LoftArm::sections), Some(&[waist][..]));
+    assert_eq!(editor.loft_arm().map(LoftArm::hint), Some(crate::Message::LoftStepSections));
+    assert!(!editor.loft_arm().is_some_and(LoftArm::is_ready), "one section builds nothing");
+    assert!(session.preview().is_empty());
+
+    // The second pick keeps the first and appends to the ordered list.
+    editor.select_node(Some(base));
+    assert!(editor.update_loft(&mut session));
+    assert_eq!(editor.loft_arm().map(LoftArm::sections), Some(&[waist, base][..]));
+    assert_eq!(editor.loft_arm().map(LoftArm::hint), Some(crate::Message::LoftStepReady));
+    assert!(editor.loft_arm().is_some_and(LoftArm::is_ready));
+    assert!(session.preview().geometry(waist).is_some(), "the preview replaces the first section");
+    assert_eq!(session.project().revision(), revision, "a preview is not an edit");
+    let note = editor.loft_arm().and_then(|arm| arm.note(session.project(), crate::Lang::En)).expect("a note");
+    assert!(note.contains("1 Waist") && note.contains("2 Base"), "the card lists the order: {note}");
+    assert!(!editor.update_loft(&mut session), "the same picks at the same revision rebuild nothing");
+
+    // Toggling an end closure rebuilds the preview once and keeps the order.
+    editor.set_loft_ends(model::SweepEnds { start: model::SweepEnd::Cap, end: model::SweepEnd::Collapse });
+    assert!(editor.update_loft(&mut session), "a changed end closure rebuilds the preview");
+    assert_eq!(
+        editor.loft_arm().map(LoftArm::ends),
+        Some(model::SweepEnds { start: model::SweepEnd::Cap, end: model::SweepEnd::Collapse })
+    );
+    assert!(editor.loft_arm().is_some_and(LoftArm::is_ready));
+    let _ = tip;
+}
+
+#[test]
+fn the_loft_mode_prefills_the_selection_order_commits_one_body_and_cancel_writes_nothing() {
+    let (project, base, waist, tip) = loft_sections_project();
+    let mut session = Session::with_directory(project, sample_catalog());
+    let mut editor = Editor::new();
+    editor.select_nodes(vec![base, waist, tip]);
+    editor.start_loft(session.project());
+    assert_eq!(editor.loft_arm().map(LoftArm::sections), Some(&[base, waist, tip][..]));
+    assert!(editor.update_loft(&mut session));
+    editor.set_loft_ends(model::SweepEnds { start: model::SweepEnd::Cap, end: model::SweepEnd::Collapse });
+    assert!(editor.update_loft(&mut session));
+
+    let created = editor.commit_loft(&mut session, crate::Lang::En).expect("the loft is stored");
+    assert!(editor.loft_arm().is_none(), "the mode leaves with its command");
+    assert!(session.preview().is_empty(), "the overlay goes with the mode");
+    assert_eq!(editor.selected_nodes(), &[created]);
+    let project = session.project();
+    assert!(project.object(base).is_none() && project.object(waist).is_none() && project.object(tip).is_none());
+    let loft = project.object_loft(created).expect("a loft body");
+    assert_eq!(loft.sections().len(), 3);
+    assert_eq!(loft.sections()[1].placement().translation().z, 50.0);
+    assert_eq!(loft.sections()[2].placement().translation().z, 100.0);
+    assert_eq!(loft.ends().end, model::SweepEnd::Collapse);
+    session.undo().expect("one undo entry");
+    assert!(session.project().object(created).is_none());
+    assert!(session.project().object(base).is_some());
+    assert!(session.project().object(waist).is_some());
+    assert!(session.project().object(tip).is_some());
+    assert!(!session.can_undo(), "the operation was one entry");
+    session.redo().expect("redo brings the loft back");
+
+    // Re-arming from the restored drawings and cancelling leaves the document untouched.
+    let (project2, base2, waist2, tip2) = loft_sections_project();
+    let mut session2 = Session::with_directory(project2, sample_catalog());
+    let mut editor2 = Editor::new();
+    editor2.select_nodes(vec![base2, waist2, tip2]);
+    editor2.start_loft(session2.project());
+    assert!(editor2.update_loft(&mut session2));
+    let revision = session2.project().revision();
+    editor2.cancel_loft(&mut session2);
+    assert!(editor2.loft_arm().is_none());
+    assert!(session2.preview().is_empty());
+    assert_eq!(session2.project().revision(), revision, "cancel writes nothing");
+    assert!(session2.project().object(base2).is_some() && session2.project().object(tip2).is_some());
+    assert!(!session2.can_undo());
+}
+
+#[test]
+fn the_loft_mode_refuses_an_opposite_winding_and_stays_armed() {
+    let mut project = sample_project();
+    let root = project.root().id();
+    let counter = Path::rectangle([Length::ZERO, Length::ZERO], [millimetres(10), millimetres(10)]).expect("square");
+    let clockwise = Path::polyline(
+        vec![
+            [Length::ZERO, Length::ZERO],
+            [Length::ZERO, millimetres(10)],
+            [millimetres(10), millimetres(10)],
+            [millimetres(10), Length::ZERO],
+        ],
+        true,
+    )
+    .expect("clockwise square");
+    let first = project.add_object(root, "Counter", Placement::IDENTITY, Geometry::Path(counter)).expect("first node");
+    let placed = Placement::new(DVec3::new(0.0, 0.0, 80.0), DQuat::IDENTITY).expect("a placement");
+    let second = project.add_object(root, "Clockwise", placed, Geometry::Path(clockwise)).expect("second node");
+    let mut session = Session::with_directory(project, sample_catalog());
+    let mut editor = Editor::new();
+    editor.select_nodes(vec![first, second]);
+    editor.start_loft(session.project());
+    assert!(editor.update_loft(&mut session));
+    assert!(!editor.loft_arm().is_some_and(LoftArm::is_ready), "opposite windings build nothing");
+    assert!(
+        editor.loft_arm().and_then(LoftArm::refusal).is_some_and(|reason| reason.contains("winds opposite")),
+        "the refusal names the winding: {:?}",
+        editor.loft_arm().and_then(LoftArm::refusal)
+    );
+    assert!(session.preview().is_empty(), "a refused preview leaves no stale body");
+    assert!(editor.commit_loft(&mut session, crate::Lang::En).is_err(), "a refused loft is not stored");
+    assert!(editor.loft_arm().is_some(), "the arm stays live to fix the picks");
+}

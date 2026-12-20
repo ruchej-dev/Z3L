@@ -38,6 +38,7 @@ use units::Length;
 
 mod bend;
 mod constructive;
+mod loft;
 mod machining;
 mod primitive;
 mod profile;
@@ -48,6 +49,7 @@ mod sweep;
 
 pub use bend::deform_bent_mesh;
 pub use constructive::{build_constructive_mesh, constructive_plan, evaluate_constructive_body};
+pub use loft::build_loft_mesh;
 pub use machining::{CompileMachining, CompiledMachining, OpEffect, PanelPlan};
 pub use primitive::{build_primitive_mesh, evaluate_primitive_body, primitive_plan};
 pub use profile_member::build_profile_member_mesh;
@@ -87,6 +89,12 @@ pub enum ParamError {
     /// The mesh of a sweep body cannot be built.
     #[error("invalid swept body mesh: {0}")]
     SweepMesh(String),
+    /// A loft body's sections cannot be lofted.
+    #[error(transparent)]
+    Loft(#[from] model::LoftError),
+    /// The mesh of a loft body cannot be built.
+    #[error("invalid lofted body mesh: {0}")]
+    LoftMesh(String),
     /// The mesh of a profile member cannot be built.
     #[error("invalid profile member mesh: {0}")]
     ProfileMesh(String),
@@ -1580,6 +1588,10 @@ mod tests {
 
         fn sweep(&mut self, _profile: &Profile, _sweep: &kernel::Sweep) -> kernel::Result<BodyId> {
             Err(KernelError::Unsupported("recording kernel does not build swept bodies"))
+        }
+
+        fn loft(&mut self, _loft: &kernel::Loft) -> kernel::Result<BodyId> {
+            Err(KernelError::Unsupported("recording kernel does not build lofted bodies"))
         }
 
         fn mesh(&mut self, _body: &kernel::MeshBody) -> kernel::Result<BodyId> {

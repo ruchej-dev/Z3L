@@ -450,6 +450,74 @@ impl Project {
         Ok(next_revision)
     }
 
+    /// The loft feature an object carries, when its body is built on a loft.
+    ///
+    /// A missing node and an object of another payload are errors the user can read.
+    pub fn object_loft(&self, id: Id) -> Result<&Loft, ProjectError> {
+        let object = self.object(id).ok_or(ProjectError::NodeNotFound { id })?;
+        let constructive = object.geometry().as_constructive().ok_or(ProjectError::NotALoftObject { id })?;
+        constructive.loft_feature().ok_or(ProjectError::NotALoftObject { id })
+    }
+
+    /// Inserts one placed section of a loft body and bumps the revision once.
+    pub fn add_object_loft_section(
+        &mut self,
+        id: Id,
+        index: usize,
+        section: LoftSection,
+    ) -> Result<Revision, ProjectError> {
+        self.change_loft(id, |constructive| constructive.add_loft_section(index, section))
+    }
+
+    /// Removes one section of a loft body and bumps the revision once.
+    pub fn remove_object_loft_section(&mut self, id: Id, index: usize) -> Result<Revision, ProjectError> {
+        self.change_loft(id, |constructive| constructive.remove_loft_section(index))
+    }
+
+    /// Reorders a loft body's sections by a full permutation and bumps the revision once.
+    pub fn reorder_object_loft_sections(&mut self, id: Id, order: &[usize]) -> Result<Revision, ProjectError> {
+        self.change_loft(id, |constructive| constructive.reorder_loft_sections(order))
+    }
+
+    /// Replaces one section of a loft body and bumps the revision once.
+    pub fn set_object_loft_section(
+        &mut self,
+        id: Id,
+        index: usize,
+        section: LoftSection,
+    ) -> Result<Revision, ProjectError> {
+        self.change_loft(id, |constructive| constructive.set_loft_section(index, section))
+    }
+
+    /// Replaces the end treatments of a loft body and bumps the revision once.
+    pub fn set_object_loft_ends(&mut self, id: Id, ends: SweepEnds) -> Result<Revision, ProjectError> {
+        self.change_loft(id, |constructive| constructive.set_loft_ends(ends))
+    }
+
+    /// Applies one validated change to a loft body and bumps the revision once.
+    fn change_loft(
+        &mut self,
+        id: Id,
+        change: impl FnOnce(&mut Constructive) -> Result<(), ConstructiveError>,
+    ) -> Result<Revision, ProjectError> {
+        let next_revision = self.next_revision()?;
+        let Some(node) = self.node_mut(id) else {
+            return Err(ProjectError::NodeNotFound { id });
+        };
+        let Some(object) = node.as_object_mut() else {
+            return Err(ProjectError::NotALoftObject { id });
+        };
+        let Some(constructive) = object.geometry_mut().as_constructive_mut() else {
+            return Err(ProjectError::NotALoftObject { id });
+        };
+        if constructive.loft_feature().is_none() {
+            return Err(ProjectError::NotALoftObject { id });
+        }
+        change(constructive)?;
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
     /// Replaces a profile member's guide and bumps the revision once.
     pub fn set_object_profile_guide(&mut self, id: Id, guide: ProfileGuide) -> Result<Revision, ProjectError> {
         self.change_profile_member(id, |member| member.set_guide(guide))

@@ -351,6 +351,12 @@ pub enum ProjectError {
         /// The node that was asked.
         id: Id,
     },
+    /// The node is not a lofted body, so it has no loft parameters.
+    #[error("node {id} is not a loft body")]
+    NotALoftObject {
+        /// The node that was asked.
+        id: Id,
+    },
     /// The node has no derived payload, so there is nothing to collapse to a mesh.
     #[error("node {id} has no derived geometry to collapse")]
     NotDerivedObject {

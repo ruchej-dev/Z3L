@@ -20,7 +20,10 @@ use engine::{
     NodeComponentConvertToGroup, NodeDelete, NodeDeleteMany, NodeDuplicate, NodeGroup, NodeNameAuto, NodePivotCenter,
     NodeUngroup, PanelCreate, SceneActiveCameraSet, Session,
 };
-use engine::{OBJECT_SWEEP_FROM_PATHS_ID, ObjectSweepFromPaths, is_sweep_profile, is_sweep_trajectory};
+use engine::{
+    OBJECT_LOFT_FROM_PATHS_ID, OBJECT_SWEEP_FROM_PATHS_ID, ObjectLoftFromPaths, ObjectSweepFromPaths, is_loft_section,
+    is_sweep_profile, is_sweep_trajectory,
+};
 use model::{CameraProjection, Id as NodeId, LightKind, LightSize, Placement};
 use serde_json::Value;
 use text::{Counted, Lang, Message};
@@ -556,6 +559,20 @@ fn params_for(id: &str, session: &Session, context: &PaletteContext, lang: Lang)
                 material,
             )
             .and_then(|params| json(&params))
+        }
+        OBJECT_LOFT_FROM_PATHS_ID => {
+            let project = session.project();
+            let sections: Vec<_> =
+                context.selection.iter().copied().filter(|id| is_loft_section(project, *id)).collect();
+            if sections.len() < model::MIN_LOFT_SECTIONS {
+                Err(Message::LoftNeedsSections.text(lang).to_owned())
+            } else {
+                json(&ObjectLoftFromPaths {
+                    sections,
+                    name: Message::ToolLoft.text(lang).to_owned(),
+                    ends: model::SweepEnds::NONE,
+                })
+            }
         }
         OBJECT_SWEEP_FROM_PATHS_ID => {
             let project = session.project();

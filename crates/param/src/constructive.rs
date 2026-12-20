@@ -111,6 +111,12 @@ fn compile_cutter(
             // along, so its steps keep the frame it was asked to stand in.
             (PlanBuilder::new().sweep(solid::Sweep::new(profile, body))?, frame)
         }
+        Some(model::Feature::Loft(loft)) => {
+            let body = crate::loft::kernel_loft(loft)?;
+            // A loft carries its own placed sections, so a cutter keeps its own ends and its steps
+            // keep the frame it was asked to stand in.
+            (PlanBuilder::new().loft(solid::Loft::new(body))?, frame)
+        }
         Some(model::Feature::Boolean(_)) | None => return Err(ParamError::UnsupportedConstructive),
     };
     for boolean in constructive.booleans() {
@@ -176,6 +182,11 @@ impl PlanBackend for MeshBackend {
 
     fn sweep(&mut self, sweep: &solid::Sweep) -> Result<Mesh, KernelError> {
         let shell = kernel::sweep_mesh(sweep.profile(), sweep.body())?;
+        crate::sweep::mesh_from_shell(&shell).map_err(crate::sweep::shell_error)
+    }
+
+    fn loft(&mut self, loft: &solid::Loft) -> Result<Mesh, KernelError> {
+        let shell = kernel::loft_mesh(loft.body())?;
         crate::sweep::mesh_from_shell(&shell).map_err(crate::sweep::shell_error)
     }
 

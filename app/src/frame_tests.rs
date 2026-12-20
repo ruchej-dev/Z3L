@@ -38,6 +38,146 @@ fn ctrl_shift() -> egui::Modifiers {
     egui::Modifiers { shift: true, ..egui::Modifiers::CTRL }
 }
 
+#[test]
+fn the_loft_tool_collects_sections_shows_order_and_caps_and_commits_one_undo_entry() {
+    // F2, ADR 0360: press Loft, pick closed section drawings in click order; the bar names every
+    // step, the preview replaces the first section, the card lists the order and closures, and
+    // Enter stores one body in one undo entry while Escape spends nothing.
+    let mut session = crate::scene_build::empty_session().expect("an empty scene");
+    let root = session.project().root().id();
+    let square = |size: i64| {
+        model::Path::rectangle(
+            [units::Length::ZERO, units::Length::ZERO],
+            [testkit::millimetres(size), testkit::millimetres(size)],
+        )
+        .expect("a closed square")
+    };
+    let base = session
+        .dispatch(
+            "object.path.create",
+            &serde_json::json!({
+                "parent": root,
+                "name": "Base",
+                "placement": model::Placement::IDENTITY,
+                "path": square(20),
+            }),
+        )
+        .expect("base drawing")
+        .created_id()
+        .expect("base id");
+    let placed =
+        model::Placement::new(geom::DVec3::new(0.0, 0.0, 100.0), geom::DQuat::IDENTITY).expect("a placed section");
+    let top = session
+        .dispatch(
+            "object.path.create",
+            &serde_json::json!({
+                "parent": root,
+                "name": "Top",
+                "placement": placed,
+                "path": square(10),
+            }),
+        )
+        .expect("top drawing")
+        .created_id()
+        .expect("top id");
+
+    let mut harness = Harness::with_session("loft-tool", session);
+    if let Some(tab) = ui::toolbars::spec::tab("model") {
+        harness.app.tabs.active_mut().editor.set_ribbon_tab(tab);
+    }
+    harness.settle();
+    let before = harness.revision();
+    assert!(!harness.drew(Message::LoftStepSections.text(Lang::En)), "an idle bar asks nothing: {:?}", harness.drawn);
+
+    let cell = harness.face(Message::ToolLoft.text(Lang::En)).expect("the Loft cell is on the Model strip");
+    harness.click(cell, egui::PointerButton::Primary);
+    assert!(harness.app.tabs.active().editor.loft_arm().is_some(), "the cell arms the loft mode");
+    assert_eq!(harness.revision(), before, "arming writes nothing");
+    assert!(
+        harness.drew(Message::LoftStepSections.text(Lang::En)),
+        "step 1 asks for closed sections: {:?}",
+        harness.drawn
+    );
+
+    // The selection order is the section order.
+    harness.app.tabs.active_mut().editor.select_nodes(vec![base, top]);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    let arm = document.editor.loft_arm().expect("still armed").clone();
+    assert_eq!(arm.sections(), &[base, top], "the click order is the section order");
+    assert!(arm.is_ready(), "two sections build the loft");
+    assert!(document.session.preview().geometry(base).is_some(), "the preview replaces the first section");
+    assert_eq!(harness.revision(), before, "a preview is not an edit");
+    assert!(harness.drew(Message::LoftStepReady.text(Lang::En)), "the bar asks for the check: {:?}", harness.drawn);
+
+    let view = document.card_view(Lang::En).expect("the loft card shows once a body is ready");
+    assert_eq!(view.title, Some(Message::ToolLoft));
+    assert_eq!(view.choices.len(), 2, "the card shows both end closures");
+    assert_eq!(view.choices[0].label, Some(Message::ProfileStart));
+    assert_eq!(view.choices[1].label, Some(Message::ProfileEnd));
+    assert_eq!(view.choices[0].options, vec![Message::SweepEndCap, Message::SweepEndCollapse]);
+    let note = view.note.as_deref().expect("the card lists the sections in order");
+    assert!(note.contains("1 Base") && note.contains("2 Top"), "the card note lists the order: {note}");
+    let body = document.session.drawn_geometry(base).expect("the preview geometry");
+    let body = body.as_constructive().expect("a constructive body");
+    let mesh = param::build_loft_mesh(body).expect("the preview mesh");
+    let (min, max) = mesh.bounds_micrometres();
+    assert_eq!(max[2] - min[2], 100_000, "the preview spans both section frames");
+
+    // Choosing a collapsed end updates the card and the arm.
+    harness
+        .app
+        .tabs
+        .active_mut()
+        .editor
+        .set_loft_ends(model::SweepEnds { start: model::SweepEnd::Cap, end: model::SweepEnd::Collapse });
+    harness.settle();
+    let document = harness.app.tabs.active();
+    let view = document.card_view(Lang::En).expect("the card reflects the ends");
+    assert_eq!(view.choices[1].chosen, 1, "the collapsed option is the chosen one");
+
+    // Escape drops the arm and the preview for free.
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    let document = harness.app.tabs.active();
+    assert!(document.editor.loft_arm().is_none(), "Escape drops the arm");
+    assert!(document.session.preview().is_empty(), "Escape drops the preview");
+    assert_eq!(harness.revision(), before, "and writes nothing");
+    assert!(document.session.project().object(base).is_some() && document.session.project().object(top).is_some());
+
+    // Re-arm, collapse the far end and commit with Enter: one body, one undo entry, sources spent.
+    harness.app.tabs.active_mut().editor.select_nodes(vec![base, top]);
+    {
+        let document = harness.app.tabs.active_mut();
+        document.editor.start_loft(document.session.project());
+    }
+    harness.settle();
+    harness
+        .app
+        .tabs
+        .active_mut()
+        .editor
+        .set_loft_ends(model::SweepEnds { start: model::SweepEnd::Cap, end: model::SweepEnd::Collapse });
+    harness.settle();
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    let document = harness.app.tabs.active();
+    assert!(document.editor.loft_arm().is_none(), "the tool ended with its command");
+    assert!(document.session.preview().is_empty(), "the overlay goes with the mode");
+    let selected = document.editor.selected_nodes().to_vec();
+    let [object] = selected.as_slice() else {
+        panic!("the committed loft is the selection: {selected:?}");
+    };
+    let project = document.session.project();
+    assert!(project.object(base).is_none() && project.object(top).is_none(), "both sections are consumed");
+    let loft = project.object_loft(*object).expect("a loft body");
+    assert_eq!(loft.sections().len(), 2);
+    assert_eq!(loft.ends().end, model::SweepEnd::Collapse);
+    assert!(harness.revision() != before, "the command moved the revision");
+    harness.app.tabs.active_mut().session.undo().expect("one undo entry");
+    let project = harness.app.tabs.active().session.project();
+    assert!(project.object(*object).is_none(), "undo removes the body");
+    assert!(project.object(base).is_some() && project.object(top).is_some(), "undo restores both drawings");
+}
+
 /// A headless application, the context that stands in for its window, and the workspace file it
 /// would write to.
 ///
