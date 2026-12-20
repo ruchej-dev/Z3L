@@ -1,7 +1,7 @@
 //! The shape provider of a session that never had one installed.
 //!
 //! It builds no panel or constructive surface, so the model falls back to the world box it has always
-//! measured (H4, ADR 0363). The shell replaces it once, exactly as it installs the contact adapter and
+//! measured (H4, ADR 0365). The shell replaces it once, exactly as it installs the contact adapter and
 //! the kernel service.
 use std::sync::Arc;
 

@@ -1105,7 +1105,7 @@ mod tests {
         let ies = registry.get("light.ies.set").expect("light.ies.set is registered");
         assert_eq!(ies.label().text(Lang::En), "Set light photometry");
         // A manual cutout by a closed contour is its own command, reused by the card's drawn tool
-        // (H4, ADR 0363).
+        // (H4, ADR 0365).
         let cut = registry.get("panel.cutout.cut").expect("panel.cutout.cut is registered");
         assert_eq!(cut.label().text(Lang::En), "Cut the panel by contour");
         assert_eq!(registry.specs().len(), 136);

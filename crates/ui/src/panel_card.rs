@@ -734,7 +734,7 @@ pub(crate) enum PanelAction {
     /// A joint is not a node, so the card cannot set the selection itself: it reports the record the
     /// click named and the editor puts it where a viewport click puts one (U159).
     SelectJoint(Id),
-    /// Arm the cutout-contour drawing tool for this panel (H4, ADR 0363).
+    /// Arm the cutout-contour drawing tool for this panel (H4, ADR 0365).
     StartCutoutDrawing {
         /// The panel whose face takes the closed contour.
         panel: Id,

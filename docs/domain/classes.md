@@ -619,7 +619,7 @@ A contact plane's `cutline` is a closed contour in the plane's 2D `(u, v)` coord
 `origin`, axes from the plane normal). While the item is mounted on a panel's large face, the cutline
 derives an ordinary through cutout on that host panel and the item stores the `contact.cutout` link
 (`DerivedCutout { host, machining }`); the cutout follows a slide or turn, moves on a rehost and is
-removed by detach, each in the same undo entry (H4, ADR 0363). A cutline on a non-panel host or a
+removed by detach, each in the same undo entry (H4, ADR 0365). A cutline on a non-panel host or a
 non-large face is refused by name. The panel's Machining section also exposes the manual *Cut by
 contour* tool and `panel.cutout.cut` command for a closed contour drawn on a panel face, which
 writes one ordinary cutout record.

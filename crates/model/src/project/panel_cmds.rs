@@ -830,7 +830,7 @@ impl Project {
     }
 
     /// Cuts a panel by a closed contour in one face-anchored cutout record and bumps the revision
-    /// once (H4, ADR 0363).
+    /// once (H4, ADR 0365).
     ///
     /// The path is in nominal panel-local coordinates, the same frame a cutout stores. An open or
     /// self-crossing chain is a named [`ProjectError::CutoutPath`], a cutout that reaches no material
@@ -849,7 +849,7 @@ impl Project {
 
     /// Checks a cutout a mounted contact cutline would write on `panel` without changing the
     /// document. `existing` is the derived record a slide or turn updates, excluded from the
-    /// overlap and core checks (H4, ADR 0363).
+    /// overlap and core checks (H4, ADR 0365).
     pub(crate) fn validate_derived_cutout(
         &self,
         panel: Id,

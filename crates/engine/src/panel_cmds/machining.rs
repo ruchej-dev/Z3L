@@ -32,7 +32,7 @@ pub const PANEL_CUTOUT_CUT_ID: &str = "panel.cutout.cut";
 /// User-facing label of the manual cut-by-contour command.
 pub const PANEL_CUTOUT_CUT_LABEL: Message = Message::CmdCutPanelByContour;
 
-/// Parameters for `panel.cutout.cut`: one closed contour cut into a panel face (H4, ADR 0363).
+/// Parameters for `panel.cutout.cut`: one closed contour cut into a panel face (H4, ADR 0365).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PanelCutoutCut {

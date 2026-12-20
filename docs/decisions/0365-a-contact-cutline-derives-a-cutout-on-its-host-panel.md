@@ -1,4 +1,4 @@
-# 0363. A contact cutline derives a cutout on its host panel
+# 0365. A contact cutline derives a cutout on its host panel
 
 - Status: Accepted
 - Date: 2026-12-20

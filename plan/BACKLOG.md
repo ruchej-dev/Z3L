@@ -208,24 +208,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    moves the metric in the expected direction; the refresh procedure is documented; cargo xtask
    ci is green.
   `files: crates/final/src/device_tests.rs,crates/final/src/denoise.rs,crates/final/src/lib.rs`
-- `[ ]` **H4** A panel or constructive body blocks by its real cutouts, and an item's cutline contour derives a cutout on its host panel
-  Why: Exact contact shapes exist only for Mesh and Primitive; Panel falls back to its box and
-   Constructive to nothing, so a sink inside a worktop cutout is refused as inside the panel.
-   K3's CutLine auto-cut is wanted in a better form: no hidden scene contour, with a derived
-   cutout that follows the item and a manual cut-by-contour tool for free cases.
-  Shape: Extend the contact port so a Panel with through cutouts and a Constructive body are
-   measured by their real surface (evaluation through the mesh/kernel cache or an injected
-   shape provider), letting a body pass through an opening and stop on its rim. A contact-plane
-   cutline derives a host panel cutout while mounted, follows the item on slide/rotate and
-   disappears on detach; expose a manual command and tool that cuts a panel by a closed
-   contour. Refuse outside, overlapping or invalid cutouts by name; record the owner decision
-   in an ADR.
-  Done: A sink seated in a cutout worktop is legal and a solid worktop refuses it; a ball
-   passes through a panel cutout and stops on the rim; moving and rotating a mounted sink moves
-   its derived cutout and detaching removes it in one undo entry; the manual cut-by-contour
-   command creates one cutout; invalid/overlapping/outside contours are named refusals; cargo
-   xtask ci is green.
-  `files: crates/model/src/project/contact_shape.rs,crates/model/src/project/move_query.rs,crates/model/src/project/panel_cmds.rs,crates/engine/src/panel_cmds/panel.rs,crates/engine/src/panel_cmds/machining.rs,crates/engine/src/session.rs,crates/mesh/src/lib.rs,crates/ui/src/panel_card.rs,app/src/document.rs`
 - `[ ]` **N45** An interior asset library holds one origin-zero asset per item and can promote an asset to a nomenclature item
   Why: The reference props are raw mesh objects in the scene with duplicate copies and grid
    coordinates; the owner wants a separate interior asset library with folder tree by meaning,
@@ -339,6 +321,25 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: xtask/src/main.rs,plan/map.md,AGENTS.md,.pi/skills,docs/domain,plan/STATUS.md`
 
 ## Done
+
+- `[x]` **H4** A panel or constructive body blocks by its real cutouts, and an item's cutline contour derives a cutout on its host panel
+  Why: Exact contact shapes exist only for Mesh and Primitive; Panel falls back to its box and
+   Constructive to nothing, so a sink inside a worktop cutout is refused as inside the panel.
+   K3's CutLine auto-cut is wanted in a better form: no hidden scene contour, with a derived
+   cutout that follows the item and a manual cut-by-contour tool for free cases.
+  Shape: Extend the contact port so a Panel with through cutouts and a Constructive body are
+   measured by their real surface (evaluation through the mesh/kernel cache or an injected
+   shape provider), letting a body pass through an opening and stop on its rim. A contact-plane
+   cutline derives a host panel cutout while mounted, follows the item on slide/rotate and
+   disappears on detach; expose a manual command and tool that cuts a panel by a closed
+   contour. Refuse outside, overlapping or invalid cutouts by name; record the owner decision
+   in an ADR.
+  Done: A sink seated in a cutout worktop is legal and a solid worktop refuses it; a ball
+   passes through a panel cutout and stops on the rim; moving and rotating a mounted sink moves
+   its derived cutout and detaching removes it in one undo entry; the manual cut-by-contour
+   command creates one cutout; invalid/overlapping/outside contours are named refusals; cargo
+   xtask ci is green.
+  `files: crates/model/src/project/contact_shape.rs,crates/model/src/project/move_query.rs,crates/model/src/project/panel_cmds.rs,crates/engine/src/panel_cmds/panel.rs,crates/engine/src/panel_cmds/machining.rs,crates/engine/src/session.rs,crates/mesh/src/lib.rs,crates/ui/src/panel_card.rs,app/src/document.rs` — `fb668a2`
 
 - `[x]` **Y30** A procedural texture operation generates tileable decor pictures for the workshop material library
   Why: Observation: the 2026-12-19 kitchen session needed light veined marble, 600 mm porcelain

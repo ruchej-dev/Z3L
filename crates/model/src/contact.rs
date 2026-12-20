@@ -206,7 +206,7 @@ impl From<ContactPlane> for ContactPlaneWire {
     }
 }
 
-/// The derived cutout a mounted contact cutline wrote on its host panel (H4, ADR 0363).
+/// The derived cutout a mounted contact cutline wrote on its host panel (H4, ADR 0365).
 ///
 /// The property records only the link: the host panel and the machining record it owns. The record
 /// itself is an ordinary through cutout on that panel, so the body, the diagnostics and the order

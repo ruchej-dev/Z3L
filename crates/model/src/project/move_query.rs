@@ -330,7 +330,7 @@ impl Project {
     }
 
     /// [`Project::move_rule`] with the shape provider that measures panel and constructive bodies
-    /// by their real surface (H4, ADR 0363).
+    /// by their real surface (H4, ADR 0365).
     pub fn move_rule_with(
         &self,
         moving: &[Id],
@@ -359,7 +359,7 @@ impl Project {
     }
 
     /// [`Project::rotate_rule`] with the shape provider that measures panel and constructive bodies
-    /// by their real surface (H4, ADR 0363).
+    /// by their real surface (H4, ADR 0365).
     pub fn rotate_rule_with(
         &self,
         moving: &[Id],
@@ -439,7 +439,7 @@ impl Project {
     }
 
     /// [`Project::resting_conflict`] with the shape provider that measures panel and constructive
-    /// bodies by their real surface (H4, ADR 0363).
+    /// bodies by their real surface (H4, ADR 0365).
     pub fn resting_conflict_with(
         &self,
         placements: &[(Id, Placement)],
@@ -489,7 +489,7 @@ impl Project {
     }
 
     /// [`Project::parts_overlap`] with the shape provider that measures panel and constructive
-    /// bodies by their real surface (H4, ADR 0363).
+    /// bodies by their real surface (H4, ADR 0365).
     pub fn parts_overlap_with(
         &self,
         first: Id,
@@ -969,7 +969,7 @@ pub struct MoveRule {
     /// The adapter that measures a body by its own faces, kept because the obstacles are prepared on
     /// demand and a drag asks the same rule every frame (X90, ADR 0181).
     contact: Option<Arc<dyn Contact>>,
-    /// The provider that measures panel and constructive bodies by their real surface (H4, ADR 0363).
+    /// The provider that measures panel and constructive bodies by their real surface (H4, ADR 0365).
     shapes: Option<Arc<dyn ShapeProvider>>,
 }
 
@@ -1357,7 +1357,7 @@ pub struct RotateRule {
     obstacles: Vec<Obstacle>,
     /// The adapter the shapes are built by, kept for the pairs a frame actually reaches (X90).
     contact: Option<Arc<dyn Contact>>,
-    /// The provider that measures panel and constructive bodies by their real surface (H4, ADR 0363).
+    /// The provider that measures panel and constructive bodies by their real surface (H4, ADR 0365).
     shapes: Option<Arc<dyn ShapeProvider>>,
 }
 

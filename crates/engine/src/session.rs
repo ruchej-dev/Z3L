@@ -180,7 +180,7 @@ pub struct Session {
     /// installed keeps the world-box reading, which is what the document did before the port existed
     /// (ADR 0179).
     contact: Arc<dyn Contact>,
-    /// The provider that builds the real surface of a panel or constructive body (H4, ADR 0363).
+    /// The provider that builds the real surface of a panel or constructive body (H4, ADR 0365).
     shapes: Arc<dyn model::ShapeProvider>,
     /// The geometry kernel service, installed by the shell like the contact adapter.
     ///

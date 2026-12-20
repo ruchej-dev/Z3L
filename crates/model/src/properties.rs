@@ -70,7 +70,7 @@ pub const SYSTEM_CONTACT_PLANE: &str = "contact.plane";
 ///
 /// Stored as a structured [`PropertyValue`] validated as a [`ContactHost`]; absent on a free node.
 pub const SYSTEM_CONTACT_HOST: &str = "contact.host";
-/// The derived cutout a mounted contact cutline wrote on its host panel (H4, ADR 0363).
+/// The derived cutout a mounted contact cutline wrote on its host panel (H4, ADR 0365).
 ///
 /// Stored as a structured [`PropertyValue`] validated as a [`DerivedCutout`]; absent on an item
 /// without a derived cutout.

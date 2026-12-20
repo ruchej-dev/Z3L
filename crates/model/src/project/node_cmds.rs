@@ -351,7 +351,7 @@ impl Project {
         let next_revision = self.next_revision()?;
         // A bound item may slide on its host face or turn about its normal, never lift off it; a
         // host move carries every attached item in the same revision (H3, ADR 0362). A cutline on
-        // the plane rewrites its derived cutout in that same revision (H4, ADR 0363).
+        // the plane rewrites its derived cutout in that same revision (H4, ADR 0365).
         let mut bindings: Vec<(Id, ContactHost)> = Vec::new();
         let mut cutouts: Vec<(Id, ContactCutoutPlan)> = Vec::new();
         for (id, placement) in placements {

@@ -83,7 +83,7 @@ pub enum DrawIntent {
     /// before the pull's one `product.create`.
     ProductBox,
     /// One cutout cut into the panel with this id: the closed ring drawn on its face becomes one
-    /// `panel.cutout.cut` record (H4, ADR 0363). The drawing is view state until that commit.
+    /// `panel.cutout.cut` record (H4, ADR 0365). The drawing is view state until that commit.
     Cutout(Id),
 }
 

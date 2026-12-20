@@ -33,7 +33,7 @@ use crate::{Constructive, Geometry, Id, Mesh, Panel, Primitive, PrimitiveShape, 
 ///
 /// The composition root installs one on the session, exactly as it installs the contact adapter: a
 /// shape is asked here only for a node [`node_shape`] cannot describe, and a session that installed
-/// none keeps the world-box reading it always had (H4, ADR 0363).
+/// none keeps the world-box reading it always had (H4, ADR 0365).
 pub trait ShapeProvider: Debug + Send + Sync {
     /// A handle to this provider, kept by a rule across frames.
     fn handle(&self) -> Arc<dyn ShapeProvider>;

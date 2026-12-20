@@ -1,4 +1,4 @@
-//! The cutout a contact plane's cutline derives on its host panel (H4, ADR 0363).
+//! The cutout a contact plane's cutline derives on its host panel (H4, ADR 0365).
 //!
 //! A mounted item whose [`ContactPlane`] carries a closed cutline cuts its host panel while it is
 //! mounted: the cutline is mapped from the item's local contact plane onto the host panel's large

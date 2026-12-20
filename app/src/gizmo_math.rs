@@ -200,7 +200,7 @@ pub(crate) struct Target<'a> {
     /// The contact adapter the document's rule measures a body with, exactly as the write's guard
     /// asks it: one adapter, so a preview cannot show a place the release refuses (ADR 0179).
     pub(crate) contact: &'a dyn geom::Contact,
-    /// The provider that measures a panel or constructive body by its real face (H4, ADR 0363).
+    /// The provider that measures a panel or constructive body by its real face (H4, ADR 0365).
     pub(crate) shapes: &'a dyn model::ShapeProvider,
     /// The selected nodes, oldest first; the last movable one anchors the gizmo.
     pub(crate) selection: &'a [Id],

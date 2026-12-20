@@ -694,7 +694,7 @@ fn constructive_mesh_with(
     data
 }
 
-/// A panel's own body surface for the contact port, in panel-local millimetres (H4, ADR 0363).
+/// A panel's own body surface for the contact port, in panel-local millimetres (H4, ADR 0365).
 ///
 /// The shape is the body the panel's machining plan builds — its outline, its through and blind
 /// cutouts and its bevels — tessellated by the kernel the caller owns. The kernel is cleared before
@@ -707,7 +707,7 @@ pub fn panel_shape(panel: &Panel, kernel: &mut dyn SolidKernel) -> Option<geom::
     shape_from_mesh(&data?)
 }
 
-/// A constructive body's own surface for the contact port, in its local millimetres (H4, ADR 0363).
+/// A constructive body's own surface for the contact port, in its local millimetres (H4, ADR 0365).
 ///
 /// A single extrusion without a hole is answered analytically, exactly as the viewport builds it; a
 /// history with a boolean step or a hole is built by the kernel and tessellated. The kernel is

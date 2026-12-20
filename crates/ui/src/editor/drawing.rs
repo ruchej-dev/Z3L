@@ -112,7 +112,7 @@ impl Editor {
     }
 
     /// Arms a cutout contour on the selected panel: a closed ring drawn on its face becomes one
-    /// `panel.cutout.cut` record (H4, ADR 0363).
+    /// `panel.cutout.cut` record (H4, ADR 0365).
     pub fn start_cutout_drawing(&mut self, panel: Id) {
         self.start_drawing_with(DrawTool::Polyline, DEFAULT_POLYGON_SIDES);
         self.drawing_intent = DrawIntent::Cutout(panel);
@@ -326,7 +326,7 @@ impl Editor {
         Ok(DrawnNode { object, tool, intent, scope })
     }
 
-    /// Cuts the armed panel by the closed ring the user drew on its face (H4, ADR 0363).
+    /// Cuts the armed panel by the closed ring the user drew on its face (H4, ADR 0365).
     ///
     /// The ring is mapped from the work plane onto the panel's local XY; both planes must be parallel,
     /// so a contour drawn on the face stays exact lines and arcs, and a contour drawn on another plane

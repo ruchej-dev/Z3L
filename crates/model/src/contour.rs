@@ -3093,7 +3093,7 @@ impl Path {
     /// The two planes must be parallel (within a thousandth of a radian); the map is then rigid or
     /// mirrored, so lines stay lines and arcs keep their radius. A mirrored face reverses a sweep and
     /// turns the ring around, and a ring that comes back clockwise is stored counter-clockwise as a
-    /// closed path is. Used by a contour cutout drawn on a panel face (H4, ADR 0363).
+    /// closed path is. Used by a contour cutout drawn on a panel face (H4, ADR 0365).
     pub fn mapped_between(&self, from: Placement, to: Placement) -> Result<Self, PathError> {
         let from_normal = from.transform_vector(DVec3::Z);
         let to_normal = to.transform_vector(DVec3::Z);

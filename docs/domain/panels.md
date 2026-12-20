@@ -505,7 +505,7 @@ cutout removes a volume from the panel body:
   cutouts may overlap and merge; any other pair may not share area.
 - A **cut by contour** command (`panel.cutout.cut`) takes a closed `Path` in nominal panel-local
   coordinates and writes one ordinary cutout through the same validation; the panel card's *Cut by
-  contour* button draws that closed ring on the panel face (H4, ADR 0363). A mounted contact plane's
+  contour* button draws that closed ring on the panel face (H4, ADR 0365). A mounted contact plane's
   cutline derives the same kind of cutout on its host panel and keeps a `contact.cutout` link on the
   item, so the body, the card and the order package read one record.
 - The core is traced exactly: the union of every through cutout, rectangle or ring, is subtracted from
