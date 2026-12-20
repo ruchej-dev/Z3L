@@ -59,11 +59,11 @@ pub(crate) fn reservoir_base(rows: u32, width: u32, mix_channels: u32) -> u32 {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct GpuFace {
-    /// The first vertex and the padding.
+    /// The first vertex; `w` carries the grain axis's X component (Y34).
     pub(crate) a: [f32; 4],
-    /// The second vertex and the padding.
+    /// The second vertex; `w` carries the grain axis's Y component.
     pub(crate) b: [f32; 4],
-    /// The third vertex and the padding.
+    /// The third vertex; `w` carries the grain axis's Z component.
     pub(crate) c: [f32; 4],
     /// The shading normal at the first vertex, and the padding.
     pub(crate) normal_a: [f32; 4],
@@ -101,8 +101,12 @@ pub(crate) struct GpuFace {
     /// The generated emboss map's coordinate at the first two corners: `xy` the first, `zw` the
     /// second (Y19).
     pub(crate) emboss_uv_a: [f32; 4],
-    /// The third corner's emboss coordinate in `xy`; `z` and `w` unused.
+    /// The third corner's emboss coordinate in `xy`; `z` is the third normal-map V and `w` carries
+    /// the coat's anisotropy (Y34).
     pub(crate) emboss_uv_b: [f32; 4],
+    /// `x` subsurface weight, `y` subsurface radius in millimetres, `z` base GGX anisotropy,
+    /// `w` glass dispersion (Y34).
+    pub(crate) optics: [f32; 4],
 }
 
 /// One picture as the shader reads it: where its texels start, and how many there are.
@@ -637,16 +641,19 @@ pub(crate) fn faces(bvh: &Bvh, emitter_slots: &[u32]) -> Result<Vec<GpuFace>, Fi
         for (slot, vertex) in slots.iter_mut().zip(face.triangle.vertices()) {
             *slot = [vertex.x as f32, vertex.y as f32, vertex.z as f32, 0.0];
         }
-        let [a, b, c] = slots;
+        let [mut a, mut b, mut c] = slots;
         let surface = face.surface;
         let uv = face.uv;
+        a[3] = face.grain_axis[0];
+        b[3] = face.grain_axis[1];
+        c[3] = face.grain_axis[2];
         faces.push(GpuFace {
             a,
             b,
             c,
             // The normals' spare `w` channels carry the U of the three corners of the normal
             // map's own coordinate; its V values ride in `emitter.zw` and `emboss_uv_b.z`, so the
-            // face keeps its 320 bytes (U205).
+            // face keeps its layout with the grain axis and finish channels (U205, Y34).
             normal_a: [face.normals[0][0], face.normals[0][1], face.normals[0][2], face.normal_uv[0][0]],
             normal_b: [face.normals[1][0], face.normals[1][1], face.normals[1][2], face.normal_uv[1][0]],
             normal_c: [face.normals[2][0], face.normals[2][1], face.normals[2][2], face.normal_uv[2][0]],
@@ -693,7 +700,18 @@ pub(crate) fn faces(bvh: &Bvh, emitter_slots: &[u32]) -> Result<Vec<GpuFace>, Fi
                 face.normal_uv[1][1].to_bits(),
             ],
             emboss_uv_a: [face.emboss_uv[0][0], face.emboss_uv[0][1], face.emboss_uv[1][0], face.emboss_uv[1][1]],
-            emboss_uv_b: [face.emboss_uv[2][0], face.emboss_uv[2][1], face.normal_uv[2][1], 0.0],
+            emboss_uv_b: [
+                face.emboss_uv[2][0],
+                face.emboss_uv[2][1],
+                face.normal_uv[2][1],
+                if surface.coat.anisotropy.is_finite() { surface.coat.anisotropy.clamp(0.0, 1.0) } else { 0.0 },
+            ],
+            optics: [
+                if surface.subsurface.is_finite() { surface.subsurface.clamp(0.0, 1.0) } else { 0.0 },
+                if surface.subsurface_radius_mm.is_finite() { surface.subsurface_radius_mm.max(0.0) } else { 0.0 },
+                if surface.anisotropy.is_finite() { surface.anisotropy.clamp(0.0, 1.0) } else { 0.0 },
+                if surface.dispersion.is_finite() { surface.dispersion.clamp(0.0, 1.0) } else { 0.0 },
+            ],
         });
     }
     Ok(faces)
@@ -1624,10 +1642,12 @@ pub(crate) fn sobol_directions() -> Vec<u32> {
 pub(crate) fn energy_values() -> Vec<f32> {
     let table = bsdf::EnergyTable::get();
     let mut values = Vec::with_capacity(ENERGY_VALUES);
-    for row in table.values().iter() {
-        values.extend_from_slice(row);
+    for layer in 0..bsdf::ENERGY_ANISOTROPY_STEPS {
+        for row in table.layer_values(layer).iter() {
+            values.extend_from_slice(row);
+        }
+        values.extend_from_slice(table.layer_averages(layer));
     }
-    values.extend_from_slice(table.averages());
     values.resize(ENERGY_VALUES, 0.0);
     values
 }
@@ -1649,8 +1669,9 @@ pub(crate) fn tables() -> Vec<u32> {
 /// How many words the Sobol direction numbers occupy: eight dimensions of thirty-two words.
 pub(crate) const DIMENSIONS_WORDS: usize = 8 * 32;
 
-/// How many `f32`s the energy table occupies, padded to a whole `vec4`.
-pub(crate) const ENERGY_VALUES: usize = 288;
+/// How many `f32`s the energy table occupies: four anisotropy layers of sixteen rows, sixteen
+/// cells and sixteen averages (`4 × 272 = 1088`, a whole multiple of `vec4`).
+pub(crate) const ENERGY_VALUES: usize = bsdf::ENERGY_ANISOTROPY_STEPS * bsdf::ENERGY_LAYER_FLOATS;
 
 /// A refusal the device's input cannot be built from.
 fn refuse(reason: &str) -> FinalError {
@@ -1687,9 +1708,10 @@ mod tests {
             bvh(vec![face(DVec3::ZERO, DVec3::new(10.0, 0.0, 0.0), DVec3::new(0.0, 10.0, 0.0), [0.25, 0.5, 0.75])]);
         let faces = faces(&tree, &emitters(&tree).expect("emitter slots").slots).expect("a flat face list");
         assert_eq!(faces.len(), 1);
-        assert_eq!(faces[0].a, [0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(faces[0].a, [0.0, 0.0, 0.0, 1.0], "the tile's grain axis rides in the sparse `w`");
         assert_eq!(faces[0].b, [10.0, 0.0, 0.0, 0.0]);
         assert_eq!(faces[0].c, [0.0, 10.0, 0.0, 0.0]);
+        assert_eq!(faces[0].optics, [0.0, 1.0, 0.0, 0.0], "a plain finish has the neutral radius and no weights");
         assert_eq!(faces[0].colour, [0.25, 0.5, 0.75, 0.0], "no coat, so the spare channel is zero");
         assert_eq!(faces[0].finish, [1.0, 0.0, 1.5, 0.0], "a face that names no finish is matte paint");
         assert_eq!(
@@ -1718,8 +1740,8 @@ mod tests {
         // emission controls and the relief coordinate.
         assert_eq!(
             std::mem::size_of::<GpuFace>(),
-            320,
-            "the face layout is twelve vec4s, the emission, the emboss coordinate and its slots"
+            336,
+            "the face layout grew one vec4 for the finishing channels (Y34)"
         );
         // No coat at all is a zero in the two weights, so the shader reads a surface it always had.
         assert_eq!(surface.coat.weight, 1.0);
@@ -1740,7 +1762,11 @@ mod tests {
         assert_eq!(flat[0].decor[2], 3, "grain is the third pattern the shader knows");
         assert_eq!(flat[0].coat_tint[3], 0.3, "the strength in the tint's spare channel");
         assert_eq!(flat[0].sheen_tint[3], 7.0, "the cell size in the sheen tint's");
-        assert_eq!(std::mem::size_of::<GpuFace>(), 320, "the face layout is the same size with the relief coordinate");
+        assert_eq!(
+            std::mem::size_of::<GpuFace>(),
+            336,
+            "the face layout keeps its one-field growth with the relief coordinate"
+        );
         let plain_tree = bvh(vec![face(DVec3::ZERO, DVec3::X, DVec3::Y, [0.5; 3])]);
         let plain = faces(&plain_tree, &emitters(&plain_tree).expect("slots").slots).expect("plain face");
         assert_eq!(plain[0].decor[2], 0, "no noise is code zero and zero strength");
@@ -2062,12 +2088,12 @@ mod tests {
         assert!(camera.right().is_finite() && camera.forward().is_finite(), "the camera keeps a usable basis");
     }
     #[test]
-    fn a_normal_map_coordinate_rides_in_the_spare_channels_of_the_320_byte_face() {
+    fn a_normal_map_coordinate_rides_in_the_spare_channels_of_the_336_byte_face() {
         let mut faced = face(DVec3::ZERO, DVec3::new(10.0, 0.0, 0.0), DVec3::new(0.0, 10.0, 0.0), [0.5; 3]);
         faced.normal_uv = [[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]];
         let tree = bvh(vec![faced]);
         let flat = faces(&tree, &emitters(&tree).expect("slots").slots).expect("a flat face list");
-        assert_eq!(std::mem::size_of::<GpuFace>(), 320, "the face stays 320 bytes");
+        assert_eq!(std::mem::size_of::<GpuFace>(), 336, "the face stays 336 bytes");
         assert_eq!(flat[0].normal_a[3], 0.1, "first corner U in the normal's spare channel");
         assert_eq!(flat[0].normal_b[3], 0.3);
         assert_eq!(flat[0].normal_c[3], 0.5);

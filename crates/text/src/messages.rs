@@ -1920,6 +1920,32 @@ messages! {
     MaterialSheen = ["Sheen", "Ворс"],
     MaterialSheenRoughness = ["Sheen roughness", "Шероховатость ворса"],
     MaterialSheenTint = ["Sheen tint", "Оттенок ворса"],
+    MaterialSubsurface = ["Subsurface", "Подповерхностное рассеяние"],
+    MaterialSubsurfaceHint = [
+        "Share of the base whose diffuse light scatters under the surface instead of at it",
+        "Доля основы, диффузный свет которой рассеивается под поверхностью, а не на ней"
+    ],
+    MaterialSubsurfaceRadius = ["Subsurface radius", "Глубина рассеяния"],
+    MaterialSubsurfaceRadiusHint = [
+        "Mean depth light travels inside the base; raise Subsurface above zero to edit it",
+        "Средняя глубина хода света внутри основы; увеличьте «Подповерхностное рассеяние» выше нуля, чтобы изменить её"
+    ],
+    MaterialAnisotropy = ["Anisotropy", "Анизотропия"],
+    MaterialAnisotropyHint = [
+        "Stretches the GGX metal highlight along the board's grain direction, 0 to 1",
+        "Растягивает блик GGX-металла вдоль направления волокон доски, от 0 до 1"
+    ],
+    MaterialDispersion = ["Dispersion", "Дисперсия"],
+    MaterialDispersionHint = [
+        "Per-channel index offset of a glass base; raise Transmission above zero to edit it",
+        "Разброс показателя преломления стекла по каналам; увеличьте «Пропускание» выше нуля, чтобы изменить его"
+    ],
+    MaterialDispersionUnit = ["n", "n"],
+    MaterialCoatAnisotropy = ["Coat anisotropy", "Анизотропия покрытия"],
+    MaterialCoatAnisotropyHint = [
+        "Stretches the coat's GGX highlight along the board's grain direction, 0 to 1",
+        "Растягивает блик GGX-покрытия вдоль направления волокон доски, от 0 до 1"
+    ],
     MaterialBump = ["Bump", "Рельеф"],
     MaterialBumpHint = [
         "Height relief read from the decor picture's brightness",

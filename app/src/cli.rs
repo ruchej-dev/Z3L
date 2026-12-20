@@ -99,7 +99,9 @@ usage: z3l                 open the editor
        z3l materials --upgrade
        z3l materials set <id> [--roughness <f>] [--coat <f>] [--finish <f>] [--fibre-axis width|height]
                     [--colour r,g,b] [--metallic <f>] [--ior <f>] [--specular <f>] [--bump <f>]
-                    [--coat-ior <f>] [--coat-tint r,g,b] [--name <text>] [--dry-run]
+                    [--subsurface <f>] [--subsurface-radius-mm <f>] [--anisotropy <f>]
+                    [--dispersion <f>] [--coat-ior <f>] [--coat-tint r,g,b] [--coat-anisotropy <f>]
+                    [--name <text>] [--dry-run]
        z3l materials preview <id> --out <path> [--size <w>x<h>] [--samples <n>]
        z3l materials list [--library <origin>] [--name <text>] [--group <text>] [--id <n>]
        z3l materials libraries
@@ -338,6 +340,11 @@ materials set edits one record of the workshop's own library and prints the reco
   --ior <f>          the base's index of refraction, 1 to 4
   --specular <f>     the base's dielectric specular level, 0 to 1
   --bump <f>         the base's bump strength, 0 to 1
+  --subsurface <f>   the base's subsurface scattering weight, 0 to 1
+  --subsurface-radius-mm <f>  the base's subsurface mean penetration depth, 0 to 100 mm
+  --anisotropy <f>   the base's GGX metal anisotropy along the grain, 0 to 1
+  --dispersion <f>   the base's glass per-channel index offset, 0 to 0.5
+  --coat-anisotropy <f>  the coat's GGX anisotropy along the grain, 0 to 1
   --coat <f>         the coat's weight, 0 to 1; a record without a coat gains one at full weight
   --finish <f>       the coat's gloss in percent, 0 to 100; a record without a coat gains one
   --coat-ior <f>     the coat's own index of refraction, 1 to 4
@@ -382,10 +389,15 @@ takes a Length as an integer count of micrometres (`scale: 400` is 0.4 mm):
   --sheen-roughness <f> the base's sheen roughness, 0 to 1
   --sheen-tint r,g,b the base's sheen tint, linear RGB
   --bump <f>         the base's bump strength, 0 to 1
+  --subsurface <f>   the base's subsurface scattering weight, 0 to 1
+  --subsurface-radius-mm <f>  the base's subsurface mean penetration depth, 0 to 100 mm
+  --anisotropy <f>   the base's GGX metal anisotropy along the grain, 0 to 1
+  --dispersion <f>   the base's glass per-channel index offset, 0 to 0.5
   --coat <f>         the coat's weight, 0 to 1; a record without a coat gains one
   --finish <f>       the coat's gloss percent, 0 to 100; a record without a coat gains one
   --coat-ior <f>     the coat's own index of refraction, 1 to 4
   --coat-tint r,g,b  the coat's linear RGB tint
+  --coat-anisotropy <f>  the coat's GGX anisotropy along the grain, 0 to 1
   --clear-coat       remove the coat
   --fibre-axis width|height  (alias --decor-fibre) which axis of the decor picture the grain runs along
   --decor-picture <path>  set the decor picture (`textures/...`)
@@ -1520,6 +1532,14 @@ fn edit_flag(word: &str, words: &mut Words<'_>, edit: &mut materials::MaterialEd
         "--sheen-roughness" => edit.sheen_roughness = Some(set_number(words, "--sheen-roughness")?),
         "--sheen-tint" => edit.sheen_tint = Some(set_colour(words, "--sheen-tint")?),
         "--bump" => edit.bump = Some(set_number(words, "--bump")?),
+        "--subsurface" => edit.subsurface = Some(set_number(words, "--subsurface")?),
+        "--subsurface-radius-mm" => {
+            edit.subsurface_radius =
+                Some(parse_millimetres(words.value("--subsurface-radius-mm")?, "--subsurface-radius-mm")?);
+        }
+        "--anisotropy" => edit.anisotropy = Some(set_number(words, "--anisotropy")?),
+        "--dispersion" => edit.dispersion = Some(set_number(words, "--dispersion")?),
+        "--coat-anisotropy" => edit.coat_anisotropy = Some(set_number(words, "--coat-anisotropy")?),
         "--coat" => edit.coat_weight = Some(set_number(words, "--coat")?),
         "--finish" => edit.coat_gloss = Some(set_number(words, "--finish")?),
         "--coat-ior" => edit.coat_ior = Some(set_number(words, "--coat-ior")?),

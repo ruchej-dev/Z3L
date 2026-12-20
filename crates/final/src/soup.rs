@@ -66,6 +66,11 @@ pub struct Face {
     /// makes its shading smooth; a flat mesh carries the face's own. Zero means "the mesh had no
     /// normal" and the tracer falls back to the geometric one (U165).
     pub normals: [[f32; 3]; 3],
+    /// The unit world-space direction of the surface's grain in the face's tangent plane (Y34).
+    ///
+    /// It is the tangent anisotropy stretches along: the drawable's decor direction/fibre axis or
+    /// normal-map direction, or its local `+X` when it names neither, projected onto the face.
+    pub grain_axis: [f32; 3],
 }
 
 impl Face {
@@ -84,6 +89,7 @@ impl Face {
             normal_uv: [[0.0; 2]; 3],
             normal_strength: 0.0,
             normals: [[0.0; 3]; 3],
+            grain_axis: [1.0, 0.0, 0.0],
         }
     }
 }
@@ -179,6 +185,12 @@ fn flatten(frame: &SceneFrame, max: usize) -> Result<Soup, FinalError> {
                 }
             }
             let fallback = (locals[1] - locals[0]).cross(locals[2] - locals[0]).try_normalize().unwrap_or(DVec3::Z);
+            let local_grain = drawable.grain_axis(fallback);
+            let world_grain = transform.transform_vector3(local_grain);
+            let world_normal = transform.transform_vector3(fallback);
+            let tangent_grain =
+                (world_grain - world_normal * world_grain.dot(world_normal)).try_normalize().unwrap_or(DVec3::X);
+            let grain_axis = [tangent_grain.x as f32, tangent_grain.y as f32, tangent_grain.z as f32];
             for (offset, slot) in uv.iter_mut().enumerate() {
                 let local_normal = local_normals[offset].try_normalize().unwrap_or(fallback);
                 // The coordinate is the panel's own: the same two numbers the viewport bakes into
@@ -218,6 +230,7 @@ fn flatten(frame: &SceneFrame, max: usize) -> Result<Soup, FinalError> {
                 normal_uv,
                 normal_strength,
                 normals,
+                grain_axis,
             });
         }
     }

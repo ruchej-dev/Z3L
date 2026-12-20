@@ -27,9 +27,9 @@ use egui::{
 };
 use materials::{
     Base, Catalog, Coat, Decor, DecorDirection, DecorProjection, Emboss, EmbossKind, EmbossPreset, FibreAxis,
-    LibraryKind, MAX_ABSORPTION, MAX_EMISSION_STRENGTH, MAX_IOR, MAX_NEAR_FADE, MAX_NORMAL_STRENGTH, MAX_TEMPERATURE,
-    MIN_TEMPERATURE, Material, MaterialError, MaterialId, MaterialKind, NormalMap, RoughnessPattern, TextureAsset,
-    TextureFamily, TextureSettings, TextureSlot,
+    LibraryKind, MAX_ABSORPTION, MAX_DISPERSION, MAX_EMISSION_STRENGTH, MAX_IOR, MAX_NEAR_FADE, MAX_NORMAL_STRENGTH,
+    MAX_SUBSURFACE_RADIUS, MAX_TEMPERATURE, MIN_TEMPERATURE, Material, MaterialError, MaterialId, MaterialKind,
+    NormalMap, RoughnessPattern, TextureAsset, TextureFamily, TextureSettings, TextureSlot,
 };
 use text::{Lang, Message};
 use units::{Degrees, Length};
@@ -4354,6 +4354,26 @@ fn surface_base_card(ui: &mut Ui, flags: &mut Flags, lang: Lang, editing: &mut E
                     );
                 });
                 ui.end_row();
+                let can_disperse = enabled && editing.transmission > 0.0;
+                if can_disperse {
+                    row_label(ui, lang, Message::MaterialDispersion);
+                } else {
+                    row_label_hint(ui, lang, Message::MaterialDispersion, Message::MaterialDispersionHint);
+                }
+                ui.horizontal(|ui| {
+                    let response = number_enabled(
+                        ui,
+                        &mut editing.dispersion,
+                        0.0..=MAX_DISPERSION,
+                        Message::MaterialDispersionUnit.text(lang),
+                        can_disperse,
+                    );
+                    if response.changed() {
+                        flags.typed(ui);
+                    }
+                });
+                ui.end_row();
+                field_row(ui, flags, lang, Message::MaterialAnisotropy, &mut editing.anisotropy, 0.0..=1.0, "");
                 field_row(ui, flags, lang, Message::MaterialSpecular, &mut editing.specular, 0.0..=1.0, "");
                 field_row(ui, flags, lang, Message::MaterialBump, &mut editing.bump, 0.0..=1.0, "");
                 field_row(ui, flags, lang, Message::MaterialSheen, &mut editing.sheen, 0.0..=1.0, "");
@@ -4368,6 +4388,26 @@ fn surface_base_card(ui: &mut Ui, flags: &mut Flags, lang: Lang, editing: &mut E
                 );
                 row_label(ui, lang, Message::MaterialSheenTint);
                 ui.horizontal(|ui| colour_row(ui, flags, lang, &mut editing.sheen_tint, 0.0..=1.0, enabled));
+                ui.end_row();
+                let can_scatter = enabled && editing.subsurface > 0.0;
+                field_row(ui, flags, lang, Message::MaterialSubsurface, &mut editing.subsurface, 0.0..=1.0, "");
+                if can_scatter {
+                    row_label(ui, lang, Message::MaterialSubsurfaceRadius);
+                } else {
+                    row_label_hint(ui, lang, Message::MaterialSubsurfaceRadius, Message::MaterialSubsurfaceRadiusHint);
+                }
+                ui.horizontal(|ui| {
+                    let field = Scrub::new(&mut editing.subsurface_radius_mm)
+                        .decimals(1)
+                        .speed(1.0)
+                        .range(0.0..=MAX_SUBSURFACE_RADIUS.millimetres_f64())
+                        .width(FIELD_WIDTH)
+                        .unit("mm");
+                    let response = ui.add_enabled(can_scatter, field);
+                    if response.changed() {
+                        flags.typed(ui);
+                    }
+                });
                 ui.end_row();
             });
         });
@@ -4446,6 +4486,14 @@ fn surface_coat_card(ui: &mut Ui, flags: &mut Flags, lang: Lang, editing: &mut E
                 field_row(ui, flags, lang, Message::MaterialCoatIor, &mut editing.coat_ior, 1.0..=MAX_IOR, "");
                 row_label(ui, lang, Message::MaterialCoatTint);
                 ui.horizontal(|ui| colour_row(ui, flags, lang, &mut editing.coat_tint, 0.0..=1.0, enabled));
+                ui.end_row();
+                row_label_hint(ui, lang, Message::MaterialCoatAnisotropy, Message::MaterialCoatAnisotropyHint);
+                ui.horizontal(|ui| {
+                    let response = number_enabled(ui, &mut editing.coat_anisotropy, 0.0..=1.0, "", enabled);
+                    if response.changed() {
+                        flags.typed(ui);
+                    }
+                });
                 ui.end_row();
             });
         });
@@ -6199,6 +6247,10 @@ struct Editing {
     sheen_roughness: f32,
     sheen_tint: [f32; 3],
     bump: f32,
+    subsurface: f32,
+    subsurface_radius_mm: f64,
+    anisotropy: f32,
+    dispersion: f32,
     decor: bool,
     picture: String,
     tile_width_mm: f64,
@@ -6222,6 +6274,7 @@ struct Editing {
     gloss: f32,
     coat_ior: f32,
     coat_tint: [f32; 3],
+    coat_anisotropy: f32,
 }
 
 impl Editing {
@@ -6265,6 +6318,10 @@ impl Editing {
             sheen_roughness: 0.5,
             sheen_tint: [1.0; 3],
             bump: 0.0,
+            subsurface: 0.0,
+            subsurface_radius_mm: 1.0,
+            anisotropy: 0.0,
+            dispersion: 0.0,
             decor: false,
             picture: String::new(),
             tile_width_mm: f64::from(DEFAULT_COVERS_MM),
@@ -6287,6 +6344,7 @@ impl Editing {
             gloss: 70.0,
             coat_ior: Coat::IOR,
             coat_tint: [1.0; 3],
+            coat_anisotropy: 0.0,
         }
     }
 
@@ -6332,6 +6390,12 @@ impl Editing {
             sheen_roughness: base.map_or(0.5, Base::sheen_roughness),
             sheen_tint: base.map_or([1.0; 3], Base::sheen_tint),
             bump: base.map_or(0.0, Base::bump),
+            subsurface: base.map_or(0.0, Base::subsurface),
+            subsurface_radius_mm: base
+                .map_or(materials::DEFAULT_SUBSURFACE_RADIUS, Base::subsurface_radius)
+                .millimetres_f64(),
+            anisotropy: base.map_or(0.0, Base::anisotropy),
+            dispersion: base.map_or(0.0, Base::dispersion),
             decor: decor.is_some(),
             picture: decor.map_or_else(String::new, |decor| decor.picture().to_owned()),
             tile_width_mm: decor.map_or(f64::from(DEFAULT_COVERS_MM), |decor| mm(decor.width())),
@@ -6360,6 +6424,7 @@ impl Editing {
             gloss: coat.map_or(70.0, Coat::gloss),
             coat_ior: coat.map_or(Coat::IOR, Coat::ior),
             coat_tint: coat.map_or([1.0; 3], Coat::tint),
+            coat_anisotropy: coat.map_or(0.0, Coat::anisotropy),
         }
     }
 
@@ -6395,7 +6460,17 @@ impl Editing {
             .with_specular(self.specular)?
             .with_emission(self.emission, self.emission_strength)?
             .with_sheen(self.sheen, self.sheen_roughness, self.sheen_tint)?
-            .with_bump(self.bump)?;
+            .with_bump(self.bump)?
+            .with_subsurface(self.subsurface)?
+            .with_anisotropy(self.anisotropy)?
+            .with_dispersion(self.dispersion)?;
+            let radius = length_of_millimetres(self.subsurface_radius_mm).ok_or(MaterialError::LengthField {
+                field: "base subsurface radius",
+                value: (self.subsurface_radius_mm * 1_000.0).round().clamp(0.0, f64::from(i32::MAX)) as i64,
+                min: 0,
+                max: MAX_SUBSURFACE_RADIUS.micrometres(),
+            })?;
+            built = built.with_subsurface_radius(radius)?;
             if self.roughness_noise {
                 let scale = length_of_millimetres(self.roughness_scale_mm)
                     .ok_or(MaterialError::Covers { covers: Length::ZERO })?;
@@ -6428,7 +6503,11 @@ impl Editing {
             None
         };
         let coat = if self.coat {
-            Some(Coat::new(self.weight, self.gloss, self.coat_ior)?.with_tint(self.coat_tint)?)
+            Some(
+                Coat::new(self.weight, self.gloss, self.coat_ior)?
+                    .with_tint(self.coat_tint)?
+                    .with_anisotropy(self.coat_anisotropy)?,
+            )
         } else {
             None
         };
@@ -6810,6 +6889,59 @@ mod tests {
         assert_eq!(fields.fibre, FibreAxis::Height);
         let rebuilt = fields.record().expect("the fields describe the record they came from");
         assert_eq!(rebuilt, record, "a record the window opened and wrote back is the same record");
+    }
+
+    #[test]
+    fn the_finish_channels_round_trip_and_draw_in_the_surface_and_coat_cards() {
+        let mut fields = editing();
+        fields.subsurface = 0.4;
+        fields.subsurface_radius_mm = 3.5;
+        fields.anisotropy = 0.6;
+        fields.transmission = 0.8;
+        fields.dispersion = 0.05;
+        fields.coat = true;
+        fields.coat_anisotropy = 0.3;
+        let record = fields.record().expect("the finish channels make a valid record");
+        let base = record.base().expect("a base");
+        assert_eq!(base.subsurface(), 0.4);
+        assert_eq!(base.subsurface_radius().micrometres(), 3_500);
+        assert_eq!(base.anisotropy(), 0.6);
+        assert_eq!(base.dispersion(), 0.05);
+        assert_eq!(record.coat().map(Coat::anisotropy), Some(0.3));
+        let rebuilt = Editing::of(&record, true);
+        assert_eq!(rebuilt.subsurface, 0.4);
+        assert!((rebuilt.subsurface_radius_mm - 3.5).abs() < 1.0e-9);
+        assert_eq!(rebuilt.anisotropy, 0.6);
+        assert_eq!(rebuilt.dispersion, 0.05);
+        assert_eq!(rebuilt.coat_anisotropy, 0.3);
+        assert_eq!(rebuilt.record().expect("the rebuilt fields save the same record"), record);
+
+        let mut fields = rebuilt;
+        fields.transmission = 0.0;
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(700.0, 700.0));
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let output = context.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let mut flags = Flags::default();
+                    surface_base_card(ui, &mut flags, Lang::En, &mut fields);
+                    surface_coat_card(ui, &mut flags, Lang::En, &mut fields);
+                });
+            });
+            texts = drawn_texts(&output.shapes);
+            output.drop_without_applying_deltas();
+        }
+        for label in [
+            Message::MaterialSubsurface.text(Lang::En),
+            Message::MaterialSubsurfaceRadius.text(Lang::En),
+            Message::MaterialAnisotropy.text(Lang::En),
+            Message::MaterialDispersion.text(Lang::En),
+            Message::MaterialCoatAnisotropy.text(Lang::En),
+        ] {
+            assert!(texts.iter().any(|text| text == label), "`{label}` is drawn: {texts:?}");
+        }
     }
 
     #[test]

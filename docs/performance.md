@@ -364,16 +364,16 @@ Measured with `size_of` on the shipped crates, 2026-11-24:
 | `model::Container` | 280 | 8 | ≤ 7 |
 | `model::CameraNode` | 152 | 8 | — |
 | `model::Project` | 360 | 8 | — |
-| `scene::Drawable` | 312 | 8 | 0 |
-| `scene::SceneFrame` | 584 | 8 | — |
+| `scene::Drawable` | 664 | 8 | 0 |
+| `scene::SceneFrame` | 720 | 8 | — |
 | `geom::Aabb` | 48 | 8 | 0 |
 | `geom::MeshData` (three `Vec`s) | 72 | 8 | 0 |
 | `final::ray::Triangle` / `Hit` | 72 / 48 | 8 | 0 |
-| `final::soup::Face` | 144 | 8 | 0 |
+| `final::soup::Face` | 384 | 8 | 0 |
 | `final::bvh::Node` | 72 | 8 | **7** |
 | `render::MeshVertex` / `FaceVertex` | 40 / 48 | 4 | 0 |
 | `final::gpu::layout::GpuNode` | 48 | 4 | 0 |
-| `final::gpu::layout::GpuFace` | 320 | 4 | 0 |
+| `final::gpu::layout::GpuFace` | 336 | 4 | 0 |
 
 ### 2.3 Verdicts
 

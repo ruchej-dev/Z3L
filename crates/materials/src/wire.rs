@@ -36,8 +36,9 @@ use crate::store::LoadError;
 /// of raw generator settings, Y19, ADR 0320). Schema 11 gives the normal map its own tile size,
 /// offset, direction and projection (U205) and stores named workspace procedural maps beside the
 /// material records. Schema 12 replaces the emboss's square tile with the board length and width
-/// the map covers (U209).
-pub const LIBRARY_VERSION: u32 = 12;
+/// the map covers (U209). Schema 13 adds the finish channels of Y34: subsurface scattering weight
+/// and radius, GGX anisotropy on the base and the coat, and glass dispersion.
+pub const LIBRARY_VERSION: u32 = 13;
 
 /// The roughness a record that names none is: the tracer's matte, not a number invented here.
 const MATTE_ROUGHNESS: f32 = 1.0;
@@ -325,6 +326,18 @@ pub(crate) struct BaseWire {
     /// The procedural variation of the roughness, when the base names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) roughness_noise: Option<RoughnessNoiseWire>,
+    /// The subsurface scattering weight, `0..=1` (schema 13, Y34).
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub(crate) subsurface: f32,
+    /// The subsurface mean penetration depth in micrometres (schema 13, Y34).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) subsurface_radius_um: Option<i64>,
+    /// The GGX metal anisotropy, `0..=1` (schema 13, Y34).
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub(crate) anisotropy: f32,
+    /// The glass per-channel index offset, `0..=0.5` (schema 13, Y34).
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub(crate) dispersion: f32,
 }
 
 /// A procedural roughness variation, as the file holds it.
@@ -450,6 +463,9 @@ pub(crate) struct CoatWire {
     /// The coat's linear RGB tint.
     #[serde(default = "white")]
     pub(crate) tint: [f32; 3],
+    /// The coat's GGX anisotropy, `0..=1` (schema 13, Y34).
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub(crate) anisotropy: f32,
 }
 
 /// How a decor is projected onto a surface, as the file spells it.
@@ -495,6 +511,10 @@ fn sheen_roughness() -> f32 {
 
 fn white() -> [f32; 3] {
     [1.0; 3]
+}
+
+fn is_zero_f32(value: &f32) -> bool {
+    *value == 0.0
 }
 
 fn unit_strength() -> f32 {
@@ -589,10 +609,11 @@ pub(crate) fn parse_library_text(text: &str, path: &Path) -> Result<Library, Loa
 /// the Light asset's own emission controls and moves a Light record's emission out of its base
 /// (Y18). Schema 10 adds the Surface record's optional emboss (Y19). Schema 11 adds the normal
 /// map's own placement and the named workspace procedural maps (U205). Schema 12 gives the emboss
-/// a board length and width instead of a square tile (U209).
+/// a board length and width instead of a square tile (U209). Schema 13 adds the optional finish
+/// channels of Y34 (subsurface, anisotropy, dispersion), each defaulting when absent.
 /// Schema 1 renamed `covers_um` to `width_um` and is not readable by this build, so it is refused
 /// rather than guessed.
-pub(crate) const UPGRADABLE: &[u32] = &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+pub(crate) const UPGRADABLE: &[u32] = &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 
 /// Whether `version` is an older schema this build can convert into the one it reads.
 pub(crate) fn upgradable(version: u32) -> bool {
@@ -939,14 +960,21 @@ impl BaseWire {
             }
             None => base,
         };
-        match self.roughness_noise {
+        let base = match self.roughness_noise {
             Some(noise) => base.with_roughness_noise(
                 noise.pattern.into(),
                 noise.strength,
                 Length::from_micrometres(noise.scale_um),
-            ),
-            None => Ok(base),
-        }
+            )?,
+            None => base,
+        };
+        base.with_subsurface(self.subsurface)?
+            .with_subsurface_radius(match self.subsurface_radius_um {
+                Some(um) => Length::from_micrometres(um),
+                None => crate::material::DEFAULT_SUBSURFACE_RADIUS,
+            })?
+            .with_anisotropy(self.anisotropy)?
+            .with_dispersion(self.dispersion)
     }
 
     fn of(base: &Base) -> Self {
@@ -979,6 +1007,11 @@ impl BaseWire {
                 strength: noise.strength(),
                 scale_um: noise.scale().micrometres(),
             }),
+            subsurface: base.subsurface(),
+            subsurface_radius_um: (base.subsurface_radius() != crate::material::DEFAULT_SUBSURFACE_RADIUS)
+                .then(|| base.subsurface_radius().micrometres()),
+            anisotropy: base.anisotropy(),
+            dispersion: base.dispersion(),
         }
     }
 }
@@ -1021,11 +1054,17 @@ impl DecorWire {
 
 impl CoatWire {
     fn into_coat(self) -> Result<Coat, MaterialError> {
-        Coat::new(self.weight, self.gloss, self.ior)?.with_tint(self.tint)
+        Coat::new(self.weight, self.gloss, self.ior)?.with_tint(self.tint)?.with_anisotropy(self.anisotropy)
     }
 
     fn of(coat: &Coat) -> Self {
-        Self { weight: coat.weight(), gloss: coat.gloss(), ior: coat.ior(), tint: coat.tint() }
+        Self {
+            weight: coat.weight(),
+            gloss: coat.gloss(),
+            ior: coat.ior(),
+            tint: coat.tint(),
+            anisotropy: coat.anisotropy(),
+        }
     }
 }
 
@@ -1059,8 +1098,21 @@ mod tests {
             .with_normal_map("textures/oak-normal.png", 0.8)
             .expect("a normal map")
             .with_roughness_noise(crate::RoughnessPattern::Brushed, 0.15, Length::from_millimetres(8).expect("a scale"))
-            .expect("a roughness noise");
-        let coat = Coat::new(0.75, 70.0, 1.62).expect("a coat").with_tint([0.9, 0.8, 0.7]).expect("a tint");
+            .expect("a roughness noise")
+            .with_subsurface(0.4)
+            .expect("a subsurface weight")
+            .with_subsurface_radius(Length::from_millimetres(3).expect("a radius"))
+            .expect("a subsurface radius")
+            .with_anisotropy(0.6)
+            .expect("an anisotropy")
+            .with_dispersion(0.05)
+            .expect("a dispersion");
+        let coat = Coat::new(0.75, 70.0, 1.62)
+            .expect("a coat")
+            .with_tint([0.9, 0.8, 0.7])
+            .expect("a tint")
+            .with_anisotropy(0.5)
+            .expect("a coat anisotropy");
         Material::new(id(3), "Oak, 70 % lacquer", Some(base), Some(coat))
             .expect("a record")
             .with_group("Wood")
@@ -1082,6 +1134,10 @@ mod tests {
         assert!(text.contains("\"fibre\":\"height\""), "{text}");
         assert!(text.contains("\"pattern\":\"brushed\""), "{text}");
         assert!(text.contains("\"scale_um\":8000"), "{text}");
+        assert!(text.contains("\"subsurface\":0.4"), "{text}");
+        assert!(text.contains("\"subsurface_radius_um\":3000"), "{text}");
+        assert!(text.contains("\"anisotropy\":0.6"), "{text}");
+        assert!(text.contains("\"dispersion\":0.05"), "{text}");
         assert!(text.contains("\"group\":\"Wood\""), "{text}");
     }
 
@@ -1109,6 +1165,10 @@ mod tests {
                 bump: 0.0,
                 normal: None,
                 roughness_noise: None,
+                subsurface: 0.0,
+                subsurface_radius_um: None,
+                anisotropy: 0.0,
+                dispersion: 0.0,
             }),
             coat: None,
             light: None,
@@ -1367,7 +1427,7 @@ mod tests {
         assert_eq!(normal.direction(), DecorDirection::Angle(Degrees::from_millidegrees(45_000)));
         assert_eq!(normal.projection(), DecorProjection::Box);
         let text = serde_json::to_string(&upgraded.to_wire()).expect("serialise");
-        assert!(text.contains("\"version\":12"), "written in the current schema: {text}");
+        assert!(text.contains("\"version\":13"), "written in the current schema: {text}");
         assert!(text.contains("\"width_um\":300000"), "the normal map now carries its own mapping: {text}");
         let read = parse_library_text(&text, Path::new("library.json")).expect("the current schema reads");
         assert_eq!(
@@ -1395,6 +1455,47 @@ mod tests {
         let missing = r#"{ "id": 2, "name": "Bad", "base": { "colour": [0.5, 0.4, 0.3] }, "emboss": { "kind": "st10", "depth_um": 100, "roughness": 0.5 } }"#;
         let refusal = record_from_value(serde_json::from_str(missing).expect("a value")).expect_err("no board");
         assert!(refusal.to_string().contains("emboss board"), "{refusal}");
+    }
+
+    #[test]
+    fn schema_twelve_upgrades_with_the_neutral_finish_channels() {
+        let old = r#"{ "version": 12, "materials": [ { "id": 1, "name": "Old board",
+            "base": { "colour": [0.5, 0.4, 0.3], "roughness": 0.6 },
+            "coat": { "weight": 0.5, "gloss": 50.0 } } ] }"#;
+        let upgraded = parse_library_for_upgrade(old, Path::new("library.json")).expect("schema 12 upgrades");
+        let record = upgraded.get(MaterialId::new(1).expect("an id")).expect("the record");
+        let base = record.base().expect("the base");
+        assert_eq!(base.subsurface(), 0.0);
+        assert_eq!(base.subsurface_radius(), crate::DEFAULT_SUBSURFACE_RADIUS);
+        assert_eq!(base.anisotropy(), 0.0);
+        assert_eq!(base.dispersion(), 0.0);
+        assert_eq!(record.coat().map(Coat::anisotropy), Some(0.0));
+        let text = serde_json::to_string(&upgraded.to_wire()).expect("serialise");
+        assert!(text.contains("\"version\":13"), "{text}");
+        assert!(!text.contains("\"subsurface\":"), "the neutral defaults stay out of the written form: {text}");
+        assert!(!text.contains("\"anisotropy\":"), "{text}");
+        assert!(!text.contains("\"dispersion\":"), "{text}");
+        assert!(!text.contains("\"subsurface_radius_um\":"), "{text}");
+        let read = parse_library_text(&text, Path::new("library.json")).expect("the current schema reads");
+        assert_eq!(read.get(MaterialId::new(1).expect("an id")), Some(record));
+    }
+
+    #[test]
+    fn new_finish_channels_refuse_hostile_values_by_name() {
+        let board = Base::matte([0.5; 3]).expect("a board");
+        let weight = board.clone().with_subsurface(1.5).expect_err("past one");
+        assert!(matches!(weight, MaterialError::Field { field: "base subsurface", .. }), "{weight:?}");
+        let radius = board
+            .clone()
+            .with_subsurface_radius(Length::from_millimetres(101).expect("a length"))
+            .expect_err("past the radius cap");
+        assert!(matches!(radius, MaterialError::LengthField { field: "base subsurface radius", .. }), "{radius:?}");
+        let aniso = board.clone().with_anisotropy(-0.1).expect_err("negative");
+        assert!(matches!(aniso, MaterialError::Field { field: "base anisotropy", .. }), "{aniso:?}");
+        let glass = board.clone().with_dispersion(0.75).expect_err("past the dispersion cap");
+        assert!(matches!(glass, MaterialError::Field { field: "base dispersion", .. }), "{glass:?}");
+        let coat = Coat::new(1.0, 50.0, 1.5).expect("a coat").with_anisotropy(2.0).expect_err("past one");
+        assert!(matches!(coat, MaterialError::Field { field: "coat anisotropy", .. }), "{coat:?}");
     }
 
     #[test]

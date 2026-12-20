@@ -56,7 +56,12 @@ const DIMENSIONS: u32 = 8u;
 const ENERGY_STEPS: u32 = 16u;
 // The static tables buffer (Y27): the energy table's words first, then the Sobol directions.
 const ENERGY_BASE: u32 = 0u;
-const SOBOL_BASE: u32 = 288u;
+const SOBOL_BASE: u32 = 1088u;
+// One anisotropy layer of the energy table: sixteen rows of sixteen cells and sixteen averages.
+const ENERGY_LAYER_STRIDE: u32 = 272u;
+const ENERGY_ANISOTROPY_LAST: u32 = 3u;
+// The largest per-channel index offset glass dispersion carries (Y34).
+const MAX_DISPERSION: f32 = 0.5;
 // The most light-mix channels one sample carries: the world plus eight scene lights (Y27).
 const MIX_CHANNELS: u32 = 9u;
 // The smallest roughness the lobes are evaluated at, which is `bsdf::MIN_ROUGHNESS`.
@@ -70,6 +75,7 @@ const NO_LIGHT: u32 = 4294967295u;
 const LIGHT_EXPOSURE: f32 = 0.006;
 
 struct Face {
+    // The vertex positions; each `w` carries one component of the world grain axis (Y34).
     a: vec4<f32>,
     b: vec4<f32>,
     c: vec4<f32>,
@@ -109,8 +115,12 @@ struct Face {
     emitter: vec4<u32>,
     // The generated emboss map's coordinate at the first two corners: xy the first, zw the second.
     emboss_uv_a: vec4<f32>,
-    // The third corner's emboss coordinate in xy; z: the third corner's normal-map V (U205).
+    // The third corner's emboss coordinate in xy; z: the third corner's normal-map V (U205);
+    // w: the coat's GGX anisotropy (Y34).
     emboss_uv_b: vec4<f32>,
+    // x: subsurface weight, y: subsurface radius in millimetres, z: base GGX anisotropy,
+    // w: glass dispersion (Y34).
+    optics: vec4<f32>,
 };
 
 // One picture: where its texels start in `decor_texels`, and how many wide and high it is.
@@ -330,11 +340,23 @@ struct Material {
     coat_alpha: f32,
     coat_ior: f32,
     coat_tint: vec3<f32>,
+    // The finish channels of Y34: bounded-diffusion subsurface scattering, GGX anisotropy along
+    // the grain axis and per-channel glass dispersion.
+    subsurface: f32,
+    subsurface_radius: f32,
+    anisotropy: f32,
+    dispersion: f32,
+    coat_anisotropy: f32,
+    // The anisotropy axis in the shading frame's XY plane, local +X by default.
+    axis: vec2<f32>,
+    // The dispersion channel this path carries (0..=2), or 3 when none was chosen yet (Y34).
+    channel: u32,
 };
 
 // The probability each lobe of one scattering event is drawn with, which adds up to one.
 struct Probabilities {
     diffuse: f32,
+    subsurface: f32,
     specular: f32,
     completion: f32,
     dielectric: f32,
@@ -351,6 +373,8 @@ struct Scatter {
     weight: vec3<f32>,
     pdf: f32,
     transmitted: bool,
+    // The dispersion channel this path carries (0..=2), or 3 when none was chosen (Y34).
+    channel: u32,
 };
 
 // The shading frame of one hit: the normal and two tangents, so a local direction becomes a world one.
@@ -605,6 +629,18 @@ fn to_local(frame: Frame, world: vec3<f32>) -> vec3<f32> {
 
 fn to_world(frame: Frame, local: vec3<f32>) -> vec3<f32> {
     return frame.tangent * local.x + frame.bitangent * local.y + frame.normal * local.z;
+}
+
+// The world grain axis projected into a hit's shading frame as a unit XY tangent (Y34). A zero
+// axis (a face with no grain direction) falls back to the frame's local X.
+fn axis_in_frame(world_axis: vec3<f32>, frame: Frame) -> vec2<f32> {
+    let along = dot(world_axis, frame.tangent);
+    let across = dot(world_axis, frame.bitangent);
+    let length = sqrt(along * along + across * across);
+    if (!(length > 1.0e-6)) {
+        return vec2<f32>(1.0, 0.0);
+    }
+    return vec2<f32>(along / length, across / length);
 }
 
 // One eight-bit sRGB channel as linear light, the curve the viewport's sampler applies for it.
@@ -941,6 +977,13 @@ fn material_of(face: Face, point: vec3<f32>) -> Material {
     material.roughness_pattern = face.decor.z;
     material.roughness_strength = clamp(face.coat_tint.w, 0.0, 1.0);
     material.roughness_scale = max(face.sheen_tint.w, 0.001);
+    material.subsurface = clamp(face.optics.x, 0.0, 1.0);
+    material.subsurface_radius = max(face.optics.y, 0.0);
+    material.anisotropy = clamp(face.optics.z, 0.0, 1.0);
+    material.dispersion = clamp(face.optics.w, 0.0, MAX_DISPERSION);
+    material.coat_anisotropy = clamp(face.emboss_uv_b.w, 0.0, 1.0);
+    material.axis = vec2<f32>(1.0, 0.0);
+    material.channel = 3u;
     return material;
 }
 
@@ -1185,6 +1228,230 @@ fn ggx_eval_dielectric(wo: vec3<f32>, wi: vec3<f32>, alpha: f32, eta: f32) -> ve
     return vec3<f32>(f * (d * g / (4.0 * wo.z * wi.z)));
 }
 
+fn ggx_eval_dielectric_rgb(wo: vec3<f32>, wi: vec3<f32>, alpha: f32, material: Material, inside: bool) -> vec3<f32> {
+    if (wo.z <= 0.0 || wi.z <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let h = safe_normalize(wo + wi);
+    if (h.z <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let d = distribution(h.z, alpha);
+    if (d <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let g = masking(wo.z, wi.z, alpha);
+    let f = fresnel_dielectric_rgb(clamp(dot(wo, h), 0.0, 1.0), material, inside);
+    return f * (d * g / (4.0 * wo.z * wi.z));
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The finish channels of Y34: anisotropic GGX, bounded-diffusion subsurface and dispersion.
+// ---------------------------------------------------------------------------------------------------
+
+fn anisotropic_alphas(alpha: f32, anisotropy: f32) -> vec2<f32> {
+    if (!(anisotropy > 0.0)) {
+        return vec2<f32>(alpha, alpha);
+    }
+    let a = clamp(anisotropy, 0.0, 1.0);
+    let aspect = sqrt(max(1.0 - 0.9 * a, 0.0));
+    if (aspect <= 0.0) {
+        return vec2<f32>(alpha, alpha);
+    }
+    return vec2<f32>(max(alpha / aspect, MIN_ROUGHNESS), max(alpha * aspect, MIN_ROUGHNESS));
+}
+
+fn axis_of(axis: vec2<f32>) -> vec2<f32> {
+    let length = max(length(axis), 1.0e-9);
+    return select(vec2<f32>(1.0, 0.0), axis / length, length > 1.0e-6 && axis.x == axis.x && axis.y == axis.y);
+}
+
+fn along_axis(v: vec3<f32>, axis: vec2<f32>) -> vec3<f32> {
+    let t = axis_of(axis);
+    return vec3<f32>(v.x * t.x + v.y * t.y, -v.x * t.y + v.y * t.x, v.z);
+}
+
+fn from_axis(v: vec3<f32>, axis: vec2<f32>) -> vec3<f32> {
+    let t = axis_of(axis);
+    return vec3<f32>(v.x * t.x - v.y * t.y, v.x * t.y + v.y * t.x, v.z);
+}
+
+fn distribution_anisotropic(h: vec3<f32>, alpha_t: f32, alpha_b: f32) -> f32 {
+    let a2 = alpha_t * alpha_t;
+    let b2 = alpha_b * alpha_b;
+    let d = (h.x * h.x) / a2 + (h.y * h.y) / b2 + h.z * h.z;
+    if (!(d > 0.0) || !(d < 3.0e38)) {
+        return 0.0;
+    }
+    let value = 1.0 / (PI * alpha_t * alpha_b * d * d);
+    return select(0.0, max(value, 0.0), value == value && value < 3.0e38);
+}
+
+fn lambda_anisotropic(v: vec3<f32>, alpha_t: f32, alpha_b: f32) -> f32 {
+    let z = clamp(abs(v.z), 1.0e-6, 1.0);
+    let ratio2 = (alpha_t * alpha_t * v.x * v.x + alpha_b * alpha_b * v.y * v.y) / (z * z);
+    let root = 1.0 + ratio2;
+    if (!(root < 3.0e38)) {
+        return 0.0;
+    }
+    return 0.5 * (sqrt(root) - 1.0);
+}
+
+fn masking_anisotropic(wo: vec3<f32>, wi: vec3<f32>, alpha_t: f32, alpha_b: f32) -> f32 {
+    let denominator = 1.0 + lambda_anisotropic(wo, alpha_t, alpha_b) + lambda_anisotropic(wi, alpha_t, alpha_b);
+    if (!(denominator > 0.0) || !(denominator < 3.0e38)) {
+        return 0.0;
+    }
+    return 1.0 / denominator;
+}
+
+fn ggx_aniso_shape(wo: vec3<f32>, wi: vec3<f32>, axis: vec2<f32>, alpha_t: f32, alpha_b: f32) -> f32 {
+    if (wo.z <= 0.0 || wi.z <= 0.0) {
+        return 0.0;
+    }
+    let wo_a = along_axis(wo, axis);
+    let wi_a = along_axis(wi, axis);
+    let h = safe_normalize(wo_a + wi_a);
+    if (h.z <= 0.0) {
+        return 0.0;
+    }
+    let d = distribution_anisotropic(h, alpha_t, alpha_b);
+    if (d <= 0.0) {
+        return 0.0;
+    }
+    let g = masking_anisotropic(wo_a, wi_a, alpha_t, alpha_b);
+    return d * g / (4.0 * wo.z * wi.z);
+}
+
+fn ggx_eval_anisotropic_metal(
+    wo: vec3<f32>,
+    wi: vec3<f32>,
+    axis: vec2<f32>,
+    alpha_t: f32,
+    alpha_b: f32,
+    f0: vec3<f32>,
+) -> vec3<f32> {
+    let shape = ggx_aniso_shape(wo, wi, axis, alpha_t, alpha_b);
+    if (shape <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let h = safe_normalize(wo + wi);
+    let f = fresnel_schlick(clamp(dot(wo, h), 0.0, 1.0), f0);
+    return f * shape;
+}
+
+fn ggx_eval_anisotropic_constant(
+    wo: vec3<f32>,
+    wi: vec3<f32>,
+    axis: vec2<f32>,
+    alpha_t: f32,
+    alpha_b: f32,
+    reflectance: vec3<f32>,
+) -> vec3<f32> {
+    let shape = ggx_aniso_shape(wo, wi, axis, alpha_t, alpha_b);
+    if (shape <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    return reflectance * shape;
+}
+
+fn ggx_pdf_anisotropic(wo: vec3<f32>, wi: vec3<f32>, axis: vec2<f32>, alpha_t: f32, alpha_b: f32) -> f32 {
+    let wo_a = along_axis(wo, axis);
+    let wi_a = along_axis(wi, axis);
+    let h = safe_normalize(wo_a + wi_a);
+    if (wo.z <= 0.0 || wi.z <= 0.0 || h.z <= 0.0) {
+        return 0.0;
+    }
+    let g1 = 1.0 / (1.0 + lambda_anisotropic(wo_a, alpha_t, alpha_b));
+    let density = distribution_anisotropic(h, alpha_t, alpha_b) * g1 * max(dot(wo_a, h), 0.0) / wo.z;
+    if (!(density > 0.0) || !(density < 3.0e38)) {
+        return 0.0;
+    }
+    return density / (4.0 * max(abs(dot(wo_a, h)), 1.0e-9));
+}
+
+fn anisotropic_keep(wo: vec3<f32>, wi: vec3<f32>, axis: vec2<f32>, alpha_t: f32, alpha_b: f32) -> f32 {
+    let wo_a = along_axis(wo, axis);
+    let wi_a = along_axis(wi, axis);
+    return masking_anisotropic(wo_a, wi_a, alpha_t, alpha_b) * (1.0 + lambda_anisotropic(wo_a, alpha_t, alpha_b));
+}
+
+fn sample_visible_normal_anisotropic(
+    wo: vec3<f32>,
+    axis: vec2<f32>,
+    alpha_t: f32,
+    alpha_b: f32,
+    u: vec2<f32>,
+) -> vec3<f32> {
+    let wo_a = along_axis(wo, axis);
+    let scaled = vec3<f32>(alpha_t * wo_a.x, alpha_b * wo_a.y, wo_a.z);
+    let length_scaled = length(scaled);
+    if (!(length_scaled > 0.0) || !(length_scaled < 3.0e38)) {
+        return vec3<f32>(0.0);
+    }
+    let vh = scaled / length_scaled;
+    let lensq = vh.x * vh.x + vh.y * vh.y;
+    var t1 = vec3<f32>(1.0, 0.0, 0.0);
+    if (lensq > 1.0e-12) {
+        t1 = vec3<f32>(-vh.y, vh.x, 0.0) / sqrt(lensq);
+    }
+    let t2 = cross(vh, t1);
+    let r = sqrt(u.x);
+    let phi = 2.0 * PI * u.y;
+    let first = r * cos(phi);
+    let s = 0.5 * (1.0 + vh.z);
+    let second = (1.0 - s) * sqrt(max(1.0 - first * first, 0.0)) + s * (r * sin(phi));
+    let last = sqrt(max(0.0, 1.0 - first * first - second * second));
+    let p = t1 * first + t2 * second + vh * last;
+    let h_a = safe_normalize(vec3<f32>(alpha_t * p.x, alpha_b * p.y, max(p.z, 1.0e-9)));
+    return safe_normalize(from_axis(h_a, axis));
+}
+
+fn kubelka_munk(a: f32) -> f32 {
+    if (!(a > 0.0)) {
+        return 0.0;
+    }
+    if (a >= 1.0) {
+        return 1.0;
+    }
+    let k = (1.0 - a) / a;
+    let value = 1.0 / (1.0 + k + sqrt(max(k * k + 2.0 * k, 0.0)));
+    return select(0.0, clamp(value, 0.0, 1.0), value == value && value < 3.0e38);
+}
+
+fn subsurface_reflectance(albedo: vec3<f32>, absorption: vec3<f32>, radius: f32) -> vec3<f32> {
+    let safe_radius = select(0.0, max(radius, 0.0), radius == radius && radius < 3.0e38);
+    let a = clamp(albedo, vec3<f32>(0.0), vec3<f32>(1.0)) * exp(-max(absorption, vec3<f32>(0.0)) * safe_radius);
+    return vec3<f32>(kubelka_munk(a.x), kubelka_munk(a.y), kubelka_munk(a.z));
+}
+
+fn fresnel_dielectric_rgb(cos: f32, material: Material, inside: bool) -> vec3<f32> {
+    let ior = max(material.ior, 1.0);
+    let dispersion = clamp(material.dispersion, 0.0, MAX_DISPERSION);
+    let red = max(ior - dispersion, 1.0);
+    let blue = max(ior + dispersion, 1.0);
+    let ratio_red = select(red, 1.0 / red, inside);
+    let ratio_green = select(ior, 1.0 / ior, inside);
+    let ratio_blue = select(blue, 1.0 / blue, inside);
+    return vec3<f32>(
+        fresnel_dielectric(cos, ratio_red),
+        fresnel_dielectric(cos, ratio_green),
+        fresnel_dielectric(cos, ratio_blue),
+    );
+}
+
+fn interface_ratio_channel(material: Material, inside: bool, channel: u32) -> f32 {
+    let ior = max(material.ior, 1.0);
+    let dispersion = clamp(material.dispersion, 0.0, MAX_DISPERSION);
+    var n = ior;
+    if (channel == 0u) {
+        n = max(ior - dispersion, 1.0);
+    } else if (channel == 2u) {
+        n = max(ior + dispersion, 1.0);
+    }
+    return select(n, 1.0 / n, inside);
+}
+
 // The energy table's two indices around a value in `0..=1` and the weight between them.
 struct Steps {
     low: u32,
@@ -1204,28 +1471,66 @@ fn steps_of(value: f32) -> Steps {
 }
 
 fn energy_at(index: u32) -> f32 {
-    return bitcast<f32>(tables[ENERGY_BASE + min(index, 287u)]);
+    return bitcast<f32>(tables[ENERGY_BASE + min(index, 1087u)]);
 }
 
-fn energy_cell(row: u32, column: u32) -> f32 {
-    let index = min(row, ENERGY_STEPS - 1u) * ENERGY_STEPS + min(column, ENERGY_STEPS - 1u);
+fn energy_cell(layer: u32, row: u32, column: u32) -> f32 {
+    let base = min(layer, ENERGY_ANISOTROPY_LAST) * ENERGY_LAYER_STRIDE;
+    let index = base + min(row, ENERGY_STEPS - 1u) * ENERGY_STEPS + min(column, ENERGY_STEPS - 1u);
     return max(energy_at(index), 0.0);
 }
 
-fn energy_directional(cos: f32, roughness: f32) -> f32 {
+fn energy_directional_layer(layer: u32, cos: f32, roughness: f32) -> f32 {
     let rows = steps_of(roughness);
     let columns = steps_of(cos);
-    let near = mix(energy_cell(rows.low, columns.low), energy_cell(rows.low, columns.high), columns.between);
-    let far = mix(energy_cell(rows.high, columns.low), energy_cell(rows.high, columns.high), columns.between);
+    let near = mix(energy_cell(layer, rows.low, columns.low), energy_cell(layer, rows.low, columns.high), columns.between);
+    let far = mix(energy_cell(layer, rows.high, columns.low), energy_cell(layer, rows.high, columns.high), columns.between);
     return clamp(mix(near, far, rows.between), 0.0, 1.0);
 }
 
-fn energy_average(roughness: f32) -> f32 {
+fn energy_average_layer(layer: u32, roughness: f32) -> f32 {
     let rows = steps_of(roughness);
-    let base = ENERGY_STEPS * ENERGY_STEPS;
-    let near = max(energy_at(min(base + rows.low, base + ENERGY_STEPS - 1u)), 0.0);
-    let far = max(energy_at(min(base + rows.high, base + ENERGY_STEPS - 1u)), 0.0);
+    let base = min(layer, ENERGY_ANISOTROPY_LAST) * ENERGY_LAYER_STRIDE + ENERGY_STEPS * ENERGY_STEPS;
+    let near = max(energy_at(base + min(rows.low, ENERGY_STEPS - 1u)), 0.0);
+    let far = max(energy_at(base + min(rows.high, ENERGY_STEPS - 1u)), 0.0);
     return clamp(mix(near, far, rows.between), 0.0, 1.0);
+}
+
+fn anisotropy_steps_of(anisotropy: f32) -> Steps {
+    let last = ENERGY_ANISOTROPY_LAST;
+    let scaled = clamp(anisotropy, 0.0, 1.0) * f32(last);
+    let index = u32(clamp(floor(scaled), 0.0, f32(last)));
+    var result: Steps;
+    result.low = index;
+    result.high = min(index + 1u, last);
+    result.between = scaled - floor(scaled);
+    return result;
+}
+
+fn energy_directional(cos: f32, roughness: f32, anisotropy: f32) -> f32 {
+    if (anisotropy <= 0.0) {
+        return energy_directional_layer(0u, cos, roughness);
+    }
+    let layers = anisotropy_steps_of(anisotropy);
+    let near = energy_directional_layer(layers.low, cos, roughness);
+    if (layers.low == layers.high) {
+        return near;
+    }
+    let far = energy_directional_layer(layers.high, cos, roughness);
+    return clamp(mix(near, far, layers.between), 0.0, 1.0);
+}
+
+fn energy_average(roughness: f32, anisotropy: f32) -> f32 {
+    if (anisotropy <= 0.0) {
+        return energy_average_layer(0u, roughness);
+    }
+    let layers = anisotropy_steps_of(anisotropy);
+    let near = energy_average_layer(layers.low, roughness);
+    if (layers.low == layers.high) {
+        return near;
+    }
+    let far = energy_average_layer(layers.high, roughness);
+    return clamp(mix(near, far, layers.between), 0.0, 1.0);
 }
 
 fn luminance(colour: vec3<f32>) -> f32 {
@@ -1245,8 +1550,8 @@ fn multiple_scatter_colour(f0: vec3<f32>, average_albedo: f32) -> vec3<f32> {
     return colour;
 }
 
-fn multiple_scatter_probability(f0: vec3<f32>, roughness: f32) -> f32 {
-    let average = energy_average(roughness);
+fn multiple_scatter_probability(f0: vec3<f32>, roughness: f32, anisotropy: f32) -> f32 {
+    let average = energy_average(roughness, anisotropy);
     let colour = multiple_scatter_colour(f0, average);
     let lost = luminance(colour) * max(1.0 - average, 0.0);
     let kept = luminance(f0) * average;
@@ -1257,12 +1562,13 @@ fn multiple_scatter_probability(f0: vec3<f32>, roughness: f32) -> f32 {
     return clamp(lost / total, 0.0, 0.999);
 }
 
-fn multiple_scatter_eval(f0: vec3<f32>, cos_o: f32, cos_i: f32, roughness: f32) -> vec3<f32> {
-    let average = energy_average(roughness);
+fn multiple_scatter_eval(f0: vec3<f32>, cos_o: f32, cos_i: f32, roughness: f32, anisotropy: f32) -> vec3<f32> {
+    let average = energy_average(roughness, anisotropy);
     if (average >= 1.0 - 1.0e-6) {
         return vec3<f32>(0.0);
     }
-    let lost = (1.0 - energy_directional(cos_o, roughness)) * (1.0 - energy_directional(cos_i, roughness));
+    let lost = (1.0 - energy_directional(cos_o, roughness, anisotropy))
+        * (1.0 - energy_directional(cos_i, roughness, anisotropy));
     if (lost <= 0.0) {
         return vec3<f32>(0.0);
     }
@@ -1276,6 +1582,7 @@ fn interface_ratio(material: Material, inside: bool) -> f32 {
 fn probabilities_of(material: Material, wo: vec3<f32>, inside: bool) -> Probabilities {
     var probabilities: Probabilities;
     probabilities.diffuse = 0.0;
+    probabilities.subsurface = 0.0;
     probabilities.specular = 0.0;
     probabilities.completion = 0.0;
     probabilities.dielectric = 0.0;
@@ -1293,7 +1600,7 @@ fn probabilities_of(material: Material, wo: vec3<f32>, inside: bool) -> Probabil
     let metal = material.metallic;
     var multiple = 0.0;
     if (metal > 0.0) {
-        multiple = multiple_scatter_probability(material.albedo, material.roughness);
+        multiple = multiple_scatter_probability(material.albedo, material.roughness, material.anisotropy);
     }
     // The coat takes the share of the draws its own reflectance names and leaves the base the rest.
     let coat = coat_reflectance(material, wo.z);
@@ -1302,7 +1609,10 @@ fn probabilities_of(material: Material, wo: vec3<f32>, inside: bool) -> Probabil
     let spec_share = dielectric_specular(material);
     let after_spec = 1.0 - spec_share;
     let sheen = clamp(sheen_share(material), 0.0, 1.0);
-    probabilities.diffuse = nonmetal * after_spec * (1.0 - sheen);
+    let diffuse_share = nonmetal * after_spec * (1.0 - sheen);
+    let subsurface = diffuse_share * clamp(material.subsurface, 0.0, 1.0);
+    probabilities.diffuse = diffuse_share - subsurface;
+    probabilities.subsurface = subsurface;
     probabilities.specular = metal * (1.0 - multiple) * base;
     probabilities.completion = metal * multiple * base;
     probabilities.dielectric = nonmetal * spec_share;
@@ -1317,6 +1627,9 @@ fn bsdf_eval(material: Material, wo: vec3<f32>, wi: vec3<f32>, inside: bool) -> 
     }
     let alpha = alpha_of(material);
     if (is_pane(material)) {
+        if (material.dispersion > 0.0) {
+            return ggx_eval_dielectric_rgb(wo, wi, alpha, material, inside);
+        }
         return ggx_eval_dielectric(wo, wi, alpha, interface_ratio(material, inside));
     }
     let metal = material.metallic;
@@ -1328,11 +1641,26 @@ fn bsdf_eval(material: Material, wo: vec3<f32>, wi: vec3<f32>, inside: bool) -> 
     let sheen = clamp(sheen_share(material), 0.0, 1.0);
     var total = vec3<f32>(0.0);
     if (metal > 0.0) {
-        total = total + ggx_eval(wo, wi, alpha, material.albedo) * (metal * transmittance);
-        total = total + multiple_scatter_eval(material.albedo, wo.z, wi.z, material.roughness) * (metal * transmittance);
+        if (material.anisotropy > 0.0) {
+            let alphas = anisotropic_alphas(alpha, material.anisotropy);
+            total = total + ggx_eval_anisotropic_metal(wo, wi, material.axis, alphas.x, alphas.y, material.albedo)
+                * (metal * transmittance);
+        } else {
+            total = total + ggx_eval(wo, wi, alpha, material.albedo) * (metal * transmittance);
+        }
+        total = total + multiple_scatter_eval(material.albedo, wo.z, wi.z, material.roughness, material.anisotropy)
+            * (metal * transmittance);
     }
     if (metal < 1.0) {
-        total = total + material.albedo * (nonmetal * after_spec * (1.0 - sheen) / PI);
+        let diffuse_share = nonmetal * after_spec * (1.0 - sheen);
+        let scatter_share = clamp(material.subsurface, 0.0, 1.0);
+        if (scatter_share <= 0.0) {
+            total = total + material.albedo * (diffuse_share / PI);
+        } else {
+            total = total + material.albedo * (diffuse_share * (1.0 - scatter_share) / PI);
+            let subsurface = subsurface_reflectance(material.albedo, material.absorption, material.subsurface_radius);
+            total = total + subsurface * (diffuse_share * scatter_share / PI);
+        }
         if (spec_share > 0.0) {
             total = total + ggx_eval_dielectric(wo, wi, alpha, material.ior) * material.specular * nonmetal;
         }
@@ -1344,7 +1672,14 @@ fn bsdf_eval(material: Material, wo: vec3<f32>, wi: vec3<f32>, inside: bool) -> 
     // The coat's own reflection, at its own width and with one Fresnel for the whole event.
     if (material.coat_weight > 0.0) {
         let reflectance = coat_reflectance_rgb(material, wo.z);
-        total = total + ggx_eval_constant(wo, wi, coat_alpha_of(material), reflectance);
+        if (material.coat_anisotropy > 0.0) {
+            let alphas = anisotropic_alphas(coat_alpha_of(material), material.coat_anisotropy);
+            total = total + ggx_eval_anisotropic_constant(
+                wo, wi, material.axis, alphas.x, alphas.y, reflectance,
+            );
+        } else {
+            total = total + ggx_eval_constant(wo, wi, coat_alpha_of(material), reflectance);
+        }
     }
     return total;
 }
@@ -1361,11 +1696,20 @@ fn bsdf_pdf(material: Material, wo: vec3<f32>, wi: vec3<f32>, inside: bool) -> f
     }
     let alpha = alpha_of(material);
     let probabilities = probabilities_of(material, wo, inside);
-    let cosine = (probabilities.diffuse + probabilities.completion + probabilities.sheen) * wi.z / PI;
-    // The dielectric lobe shares the base's roughness; the coat has its own width.
-    let density = (probabilities.specular + probabilities.dielectric) * ggx_pdf(wo, wi, alpha)
-        + probabilities.coat * ggx_pdf(wo, wi, coat_alpha_of(material))
-        + cosine;
+    let cosine = (probabilities.diffuse + probabilities.subsurface + probabilities.completion + probabilities.sheen)
+        * wi.z / PI;
+    var metal_pdf = (probabilities.specular + probabilities.dielectric) * ggx_pdf(wo, wi, alpha);
+    if (material.metallic > 0.0 && material.anisotropy > 0.0) {
+        let alphas = anisotropic_alphas(alpha, material.anisotropy);
+        metal_pdf = probabilities.specular * ggx_pdf_anisotropic(wo, wi, material.axis, alphas.x, alphas.y)
+            + probabilities.dielectric * ggx_pdf(wo, wi, alpha);
+    }
+    var coat_pdf = probabilities.coat * ggx_pdf(wo, wi, coat_alpha_of(material));
+    if (material.coat_anisotropy > 0.0) {
+        let alphas = anisotropic_alphas(coat_alpha_of(material), material.coat_anisotropy);
+        coat_pdf = probabilities.coat * ggx_pdf_anisotropic(wo, wi, material.axis, alphas.x, alphas.y);
+    }
+    let density = metal_pdf + coat_pdf + cosine;
     if (!(density > 0.0)) {
         return 0.0;
     }
@@ -1378,6 +1722,111 @@ fn sample_cosine(u: vec2<f32>) -> vec3<f32> {
     return safe_normalize(vec3<f32>(radius * cos(phi), radius * sin(phi), sqrt(max(0.0, 1.0 - u.x))));
 }
 
+fn sample_pane_dispersed(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, inside: bool) -> Scatter {
+    var scatter: Scatter;
+    scatter.valid = false;
+    scatter.direction = vec3<f32>(0.0);
+    scatter.weight = vec3<f32>(0.0);
+    scatter.pdf = 0.0;
+    scatter.transmitted = false;
+    scatter.channel = material.channel;
+    let alpha = alpha_of(material);
+    let probabilities = probabilities_of(material, wo, inside);
+    let reflected = pick < probabilities.specular;
+    var channel = material.channel;
+    var factor = 1.0;
+    if (channel >= 3u) {
+        var relative = 0.0;
+        if (reflected) {
+            relative = pick / max(probabilities.specular, 1.0e-9);
+        } else {
+            relative = (pick - probabilities.specular) / max(probabilities.transmitted, 1.0e-9);
+        }
+        channel = u32(clamp(floor(relative * 3.0), 0.0, 2.0));
+        factor = 3.0;
+    }
+    scatter.channel = channel;
+    let ratio = interface_ratio_channel(material, inside, channel);
+    if (reflected) {
+        let h = sample_visible_normal(wo, alpha, u);
+        let dot_oh = dot(wo, h);
+        if (dot_oh <= 0.0) {
+            return scatter;
+        }
+        let wi = h * (2.0 * dot_oh) - wo;
+        if (wi.z <= 0.0) {
+            return scatter;
+        }
+        let reflectance = fresnel_dielectric(clamp(dot_oh, 0.0, 1.0), ratio);
+        let keep = masking(wo.z, wi.z, alpha) * (1.0 + lambda_(wo.z, alpha));
+        let value = factor * reflectance * keep / max(probabilities.specular, 1.0e-9);
+        var weight = vec3<f32>(0.0);
+        if (channel == 0u) {
+            weight.x = value;
+        } else if (channel == 1u) {
+            weight.y = value;
+        } else {
+            weight.z = value;
+        }
+        scatter.valid = true;
+        scatter.direction = wi;
+        scatter.weight = weight;
+        scatter.pdf = probabilities.specular * ggx_pdf(wo, wi, alpha);
+        return scatter;
+    }
+    if (!(probabilities.transmitted > 0.0)) {
+        return scatter;
+    }
+    let transmission = material.transmission;
+    if (material.roughness <= 0.0) {
+        let wi = refract(wo, ratio);
+        let value = factor * transmission * ratio * ratio;
+        var weight = vec3<f32>(0.0);
+        if (channel == 0u) {
+            weight.x = value;
+        } else if (channel == 1u) {
+            weight.y = value;
+        } else {
+            weight.z = value;
+        }
+        scatter.valid = true;
+        scatter.direction = wi;
+        scatter.weight = weight;
+        scatter.pdf = max(probabilities.transmitted, 1.0e-9);
+        scatter.transmitted = true;
+        return scatter;
+    }
+    let h = sample_visible_normal(wo, alpha, u);
+    let cos_h = dot(wo, h);
+    if (cos_h <= 0.0) {
+        return scatter;
+    }
+    let wi = refract_about(wo, h, ratio);
+    if (dot(wi, wi) <= 0.0 || wi.z >= 0.0) {
+        return scatter;
+    }
+    let crossing = 1.0 - fresnel_dielectric(clamp(cos_h, 0.0, 1.0), ratio);
+    if (!(crossing > 0.0)) {
+        return scatter;
+    }
+    let keep = masking(wo.z, wi.z, alpha) * (1.0 + lambda_(wo.z, alpha));
+    let value = factor * transmission * crossing * ratio * ratio * keep / max(probabilities.transmitted, 1.0e-9);
+    var weight = vec3<f32>(0.0);
+    if (channel == 0u) {
+        weight.x = value;
+    } else if (channel == 1u) {
+        weight.y = value;
+    } else {
+        weight.z = value;
+    }
+    scatter.valid = true;
+    scatter.direction = wi;
+    scatter.weight = weight;
+    scatter.pdf = probabilities.transmitted * transmission_pdf(wo, wi, alpha, ratio);
+    scatter.transmitted = true;
+    return scatter;
+}
+
 fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, inside: bool) -> Scatter {
     var scatter: Scatter;
     scatter.valid = false;
@@ -1385,12 +1834,16 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
     scatter.weight = vec3<f32>(0.0);
     scatter.pdf = 0.0;
     scatter.transmitted = false;
+    scatter.channel = material.channel;
     if (wo.z <= 0.0 || pick < 0.0 || pick >= 1.0) {
         return scatter;
     }
     let alpha = alpha_of(material);
     let probabilities = probabilities_of(material, wo, inside);
     if (is_pane(material)) {
+        if (material.dispersion > 0.0) {
+            return sample_pane_dispersed(material, wo, u, pick, inside);
+        }
         let ratio = interface_ratio(material, inside);
         if (pick < probabilities.specular) {
             let h = sample_visible_normal(wo, alpha, u);
@@ -1455,7 +1908,7 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
     // and only decides how often the lobe is drawn.
     var multiple = 0.0;
     if (metal > 0.0) {
-        multiple = multiple_scatter_probability(material.albedo, material.roughness);
+        multiple = multiple_scatter_probability(material.albedo, material.roughness, material.anisotropy);
     }
     let after_spec = max(1.0 - dielectric_specular(material), 1.0e-9);
     if (pick < probabilities.diffuse) {
@@ -1466,9 +1919,18 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
         scatter.pdf = probabilities.diffuse * wi.z / PI;
         return scatter;
     }
-    if (pick < probabilities.diffuse + probabilities.completion) {
+    let after_diffuse = probabilities.diffuse + probabilities.subsurface;
+    if (probabilities.subsurface > 0.0 && pick < after_diffuse) {
         let wi = sample_cosine(u);
-        let value = multiple_scatter_eval(material.albedo, wo.z, wi.z, material.roughness);
+        scatter.valid = true;
+        scatter.direction = wi;
+        scatter.weight = subsurface_reflectance(material.albedo, material.absorption, material.subsurface_radius);
+        scatter.pdf = probabilities.subsurface * wi.z / PI;
+        return scatter;
+    }
+    if (pick < after_diffuse + probabilities.completion) {
+        let wi = sample_cosine(u);
+        let value = multiple_scatter_eval(material.albedo, wo.z, wi.z, material.roughness, material.anisotropy);
         let share = metal * multiple;
         scatter.valid = true;
         scatter.direction = wi;
@@ -1476,7 +1938,7 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
         scatter.pdf = probabilities.completion * wi.z / PI;
         return scatter;
     }
-    if (pick < probabilities.diffuse + probabilities.completion + probabilities.sheen) {
+    if (pick < after_diffuse + probabilities.completion + probabilities.sheen) {
         let wi = sample_cosine(u);
         let weight = sheen_weight(material, wo.z) * sheen_weight(material, wi.z);
         scatter.valid = true;
@@ -1485,7 +1947,7 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
         scatter.pdf = probabilities.sheen * wi.z / PI;
         return scatter;
     }
-    if (pick < probabilities.diffuse + probabilities.completion + probabilities.sheen + probabilities.dielectric) {
+    if (pick < after_diffuse + probabilities.completion + probabilities.sheen + probabilities.dielectric) {
         let h = sample_visible_normal(wo, alpha, u);
         let dot_oh = dot(wo, h);
         if (dot_oh <= 0.0) {
@@ -1504,7 +1966,7 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
         scatter.pdf = probabilities.dielectric * ggx_pdf(wo, wi, alpha);
         return scatter;
     }
-    let coat_turn = probabilities.diffuse
+    let coat_turn = after_diffuse
         + probabilities.completion
         + probabilities.sheen
         + probabilities.dielectric
@@ -1513,7 +1975,11 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
         // The layer's own reflection, at its own width: the same visible-normal draw and the same
         // masking the conductor uses, weighted by the layer's Fresnel and the share it covers.
         let coat_alpha = coat_alpha_of(material);
-        let h = sample_visible_normal(wo, coat_alpha, u);
+        var h = sample_visible_normal(wo, coat_alpha, u);
+        if (material.coat_anisotropy > 0.0) {
+            let alphas = anisotropic_alphas(coat_alpha, material.coat_anisotropy);
+            h = sample_visible_normal_anisotropic(wo, material.axis, alphas.x, alphas.y, u);
+        }
         let dot_oh = dot(wo, h);
         if (dot_oh <= 0.0) {
             return scatter;
@@ -1522,12 +1988,38 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
         if (wi.z <= 0.0) {
             return scatter;
         }
-        let keep = masking(wo.z, wi.z, coat_alpha) * (1.0 + lambda_(wo.z, coat_alpha));
+        var keep = masking(wo.z, wi.z, coat_alpha) * (1.0 + lambda_(wo.z, coat_alpha));
+        var pdf = probabilities.coat * ggx_pdf(wo, wi, coat_alpha);
+        if (material.coat_anisotropy > 0.0) {
+            let alphas = anisotropic_alphas(coat_alpha, material.coat_anisotropy);
+            keep = anisotropic_keep(wo, wi, material.axis, alphas.x, alphas.y);
+            pdf = probabilities.coat * ggx_pdf_anisotropic(wo, wi, material.axis, alphas.x, alphas.y);
+        }
         let reflectance = coat_reflectance_rgb(material, wo.z);
         scatter.valid = true;
         scatter.direction = wi;
         scatter.weight = reflectance * (keep / max(probabilities.coat, 1.0e-9));
-        scatter.pdf = probabilities.coat * ggx_pdf(wo, wi, coat_alpha);
+        scatter.pdf = pdf;
+        return scatter;
+    }
+    if (material.anisotropy > 0.0) {
+        let alphas = anisotropic_alphas(alpha, material.anisotropy);
+        let h = sample_visible_normal_anisotropic(wo, material.axis, alphas.x, alphas.y, u);
+        let dot_oh = dot(wo, h);
+        if (dot_oh <= 0.0) {
+            return scatter;
+        }
+        let wi = h * (2.0 * dot_oh) - wo;
+        if (wi.z <= 0.0) {
+            return scatter;
+        }
+        let fresnel = fresnel_schlick(clamp(dot_oh, 0.0, 1.0), material.albedo);
+        let keep = anisotropic_keep(wo, wi, material.axis, alphas.x, alphas.y);
+        let base = metal * (1.0 - multiple);
+        scatter.valid = true;
+        scatter.direction = wi;
+        scatter.weight = fresnel * (keep * metal / max(base, 1.0e-9));
+        scatter.pdf = probabilities.specular * ggx_pdf_anisotropic(wo, wi, material.axis, alphas.x, alphas.y);
         return scatter;
     }
     let h = sample_visible_normal(wo, alpha, u);
@@ -2711,7 +3203,13 @@ fn diffuse_radiance_factor(material: Material, cos_o: f32) -> vec3<f32> {
     let nonmetal = (1.0 - metal) * transmittance;
     let spec_share = dielectric_specular(material);
     let sheen = clamp(sheen_share(material), 0.0, 1.0);
-    return material.albedo * (nonmetal * (1.0 - spec_share) * (1.0 - sheen) / PI);
+    let diffuse_share = nonmetal * (1.0 - spec_share) * (1.0 - sheen);
+    let scatter_share = clamp(material.subsurface, 0.0, 1.0);
+    if (scatter_share <= 0.0) {
+        return material.albedo * (diffuse_share / PI);
+    }
+    let subsurface = subsurface_reflectance(material.albedo, material.absorption, material.subsurface_radius);
+    return (material.albedo * (1.0 - scatter_share) + subsurface * scatter_share) * (diffuse_share / PI);
 }
 
 // The compact hash grid (Y33): every entry is a cell and one of six normal bins, keyed by an
@@ -3417,6 +3915,7 @@ fn photons(@builtin(global_invocation_id) id: vec3<u32>) {
     var ray = make_ray(origin, direction);
     var extinction = vec3<f32>(0.0);
     var inside = false;
+    var spectral_channel = 3u;
     let max_bounces = clamp(camera.frame.z, 1.0, f32(MAX_BOUNCE_LIMIT));
     var bounce = 0u;
     loop {
@@ -3427,9 +3926,10 @@ fn photons(@builtin(global_invocation_id) id: vec3<u32>) {
         weight = weight * exp(-extinction * hit.t);
         let face = faces[hit.face];
         let position = ray.origin + ray.direction * hit.t;
-        let material = material_of(face, position);
+        var material = material_of(face, position);
         let shading = shading_normal(face, position, hit.normal, material);
         let frame = frame_of(shading);
+        material.axis = axis_in_frame(vec3<f32>(face.a.w, face.b.w, face.c.w), frame);
         let wo = to_local(frame, -ray.direction);
         if (wo.z <= 0.0) {
             break;
@@ -3440,10 +3940,12 @@ fn photons(@builtin(global_invocation_id) id: vec3<u32>) {
         let bounce_seed = hash(seed ^ hash(bounce * 2u + 13u));
         let u = sample_pair(0u, index, bounce_seed);
         let pick = sample_1d(2u, index, bounce_seed);
+        material.channel = spectral_channel;
         let scatter = sample_bsdf(material, wo, u, pick, inside);
         if (!scatter.valid) {
             break;
         }
+        spectral_channel = scatter.channel;
         weight = weight * scatter.weight;
         if (scatter.transmitted) {
             inside = !inside;
@@ -3543,6 +4045,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     // material's own tint inside it.
     var extinction = vec3<f32>(0.0);
     var inside = false;
+    var spectral_channel = 3u;
     var bounce = 0u;
     // The shading normal of the vertex the current ray was scattered from, for the sky's
     // cosine-weighted NEE density when this ray escapes (Y32).
@@ -3611,7 +4114,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         throughput = throughput * exp(-extinction * hit.t);
         let face = faces[hit.face];
         let position = ray.origin + ray.direction * hit.t;
-        let material = material_of(face, position);
+        var material = material_of(face, position);
         // The emitted light the path meets: the camera sees the emitter itself, untouched by the near
         // fade, and a scattered ray weighs its own sample against the emitting-face light strategy.
         if (bounce == 0u) {
@@ -3633,6 +4136,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         let shading = shading_normal(face, position, hit.normal, material);
         let frame = frame_of(shading);
+        material.axis = axis_in_frame(vec3<f32>(face.a.w, face.b.w, face.c.w), frame);
         let wo = to_local(frame, -ray.direction);
         if (wo.z <= 0.0) {
             break;
@@ -3744,10 +4248,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             break;
         }
         last_normal = frame.normal;
+        material.channel = spectral_channel;
         let scatter = sample_bsdf(material, wo, u, pick, inside);
         if (!scatter.valid) {
             break;
         }
+        spectral_channel = scatter.channel;
         if (bounce == 0u) {
             // A diffuse first bounce carries the indirect light; a mirror or a pane keeps its own
             // reflection in the direct part, where the filter treats it like any other edge.

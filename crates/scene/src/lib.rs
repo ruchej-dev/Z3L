@@ -626,6 +626,14 @@ pub struct Surface {
     pub emission_near_fade: [f32; 2],
     /// Whether the face emits from both sides instead of only the side its winding normal faces.
     pub emission_two_sided: bool,
+    /// Subsurface scattering weight of the non-metal base, `0..=1` (Y34).
+    pub subsurface: f32,
+    /// The mean penetration depth of subsurface scattering, in millimetres (Y34).
+    pub subsurface_radius_mm: f32,
+    /// GGX metal anisotropy, `0..=1`, along the drawable's grain (Y34).
+    pub anisotropy: f32,
+    /// Per-channel index offset of a glass pane, `0..=0.5` (Y34).
+    pub dispersion: f32,
 }
 
 impl Surface {
@@ -648,6 +656,10 @@ impl Surface {
         emission_spread: 0.0,
         emission_near_fade: [0.0; 2],
         emission_two_sided: false,
+        subsurface: 0.0,
+        subsurface_radius_mm: 1.0,
+        anisotropy: 0.0,
+        dispersion: 0.0,
     };
 }
 
@@ -762,6 +774,8 @@ pub struct Coat {
     pub ior: f32,
     /// The layer's linear RGB tint.
     pub tint: [f32; 3],
+    /// GGX anisotropy of the layer along the drawable's grain, `0..=1` (Y34).
+    pub anisotropy: f32,
 }
 
 impl Coat {
@@ -769,7 +783,7 @@ impl Coat {
     pub const IOR: f32 = 1.5;
 
     /// No layer: the surface is its base alone, which is exactly a picture without a coat.
-    pub const NONE: Self = Self { weight: 0.0, alpha: 1.0, ior: Self::IOR, tint: [1.0; 3] };
+    pub const NONE: Self = Self { weight: 0.0, alpha: 1.0, ior: Self::IOR, tint: [1.0; 3], anisotropy: 0.0 };
 
     /// A layer covering `weight` of the surface, glossed `gloss` percent, with its own `ior`.
     ///
@@ -782,12 +796,18 @@ impl Coat {
         let gloss = if gloss.is_finite() { gloss.clamp(0.0, 100.0) } else { 0.0 };
         let ior = if ior.is_finite() { ior.max(1.0) } else { Self::IOR };
         let roughness = 1.0 - gloss / 100.0;
-        Self { weight, alpha: roughness * roughness, ior, tint: [1.0; 3] }
+        Self { weight, alpha: roughness * roughness, ior, tint: [1.0; 3], anisotropy: 0.0 }
     }
 
     /// The same layer with its tint in linear RGB.
     pub fn tinted(mut self, tint: [f32; 3]) -> Self {
         self.tint = tint.map(|channel| if channel.is_finite() { channel.clamp(0.0, 1.0) } else { 1.0 });
+        self
+    }
+
+    /// The same layer with its GGX anisotropy, `0..=1`.
+    pub fn with_anisotropy(mut self, anisotropy: f32) -> Self {
+        self.anisotropy = if anisotropy.is_finite() { anisotropy.clamp(0.0, 1.0) } else { 0.0 };
         self
     }
 }
@@ -983,6 +1003,30 @@ impl Drawable {
     pub fn faced(&self) -> Option<Faced<'_>> {
         let decor = self.decor.as_ref()?;
         Some(Faced::new(decor, self.decor_mapping).with_direction(self.decor_direction))
+    }
+
+    /// The local tangent direction of the drawable's grain at a face with `local_normal`.
+    ///
+    /// A decor's direction, fibre axis and quarter turns orient its picture; this is the same
+    /// rotation expressed as a direction in the drawable's own frame, which is the axis a GGX
+    /// anisotropy stretches along (Y34). A normal map without a decor uses its own direction, and
+    /// a drawable that names neither uses its local `+X`. The vector is projected onto the face's
+    /// tangent plane and unit length, falling back to local `+Z` only for a degenerate normal.
+    pub fn grain_axis(&self, local_normal: DVec3) -> DVec3 {
+        let normal = if local_normal.is_finite() && local_normal.length_squared() > 1.0e-18 {
+            local_normal.normalize()
+        } else {
+            DVec3::Z
+        };
+        let raw = if let Some(decor) = &self.decor {
+            decor.grain_axis(local_normal, self.decor_mapping, self.decor_direction)
+        } else if let Some(map) = &self.normal_map {
+            map.grain_axis(local_normal)
+        } else {
+            DVec3::X
+        };
+        let tangent = raw - normal * raw.dot(normal);
+        tangent.try_normalize().or_else(|| (DVec3::Y - normal * normal.y).try_normalize()).unwrap_or(DVec3::Z)
     }
 
     /// The texture coordinate of `local`, a point in the drawable's own frame in millimetres.
