@@ -104,6 +104,7 @@ thing is made of.
 | `mount` | `Floor`, `Wall` | where the piece stands: on the floor or hung; `None` for anything that is not a product | the object move tool, the product card (0097) |
 | `fill` | `None`, `HeightAndDepth`, `WidthAndDepth`, `WidthAndHeight` | which axis pair a part takes from a free box when it fills a void | the empty-space tool (0097, 0200) |
 | `attach` | `Face`, `Edge`, `Niche`, `Underside`, `Free` | where a fitting clings: a panel face, an edge, a niche's two walls, an underside, or freely; absent is `Free` | the insertion arm (O31) |
+| `contact` | a set of `Floor`, `Wall`, `Ceiling`, `Underside`, `Surface`, `Face`, `Edge`, `Niche` | where an object or fitting stands or clings; an empty set is free; the older `mount` and `attach` surfaces are folded into this set | the move tool and the insertion arm (T22, 0361) |
 
 Rules for the vocabulary:
 
@@ -341,7 +342,8 @@ scene rather than to a project. The headings are listed here once so the tree is
 `10` `case` — Case / «Корпус» · `20` `boards-trim` — Boards and trim / «Плиты и погонаж» ·
 `30` `surfaces` — Surfaces / «Поверхности» · `40` `lying` — Lying / «Места для лежания» ·
 `50` `fittings` — Fittings / «Фурнитура» · `60` `appliances` — Appliances / «Бытовая техника» ·
-`70` `general` — General / «Общее» · `80` `seating` — Seating / «Места для сидения».
+`70` `general` — General / «Общее» · `80` `seating` — Seating / «Места для сидения» ·
+`85` `interior` — Interior / «Интерьер».
 
 ### 7.1 Case — `10`
 
@@ -578,6 +580,29 @@ tools, because a part earns its row when a report must name it and a tool exists
 
 A chair and a stool have the same rules and different report lines, so both exist; a dining chair, an
 office chair and a kitchen chair are one class with aliases.
+
+### 7.9 Interior — `85`
+
+The family of the interior props and fixtures a scene places around the furniture: a pendant over a
+table or under a cabinet, a faucet on a worktop, a vase, a plant, a fruit bowl and a stack of books.
+They are bought whole and counted, never nested and never resized, and their class names the contact
+surface they may stand on together with the host classes that may carry them. A chair, stool, table,
+sink, extractor and handle reuse their existing rows in `30`, `50`, `60` and `80`.
+
+| Code | English / Russian | slug | level | supply | measure | nesting | extent | ops | host | opening | mount | fill | attach | contact |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `85.01` | Pendant / «Подвес» | `pendant` | component | piece | count | never | none | — | `10.11`, `10.01` | — | — | — | `free` | `ceiling underside` |
+| `85.02` | Faucet / «Смеситель» | `faucet` | component | piece | count | never | none | — | `20.01` | — | — | — | `free` | `surface` |
+| `85.03` | Vase / «Ваза» | `vase` | component | piece | count | never | none | — | `20.01`, `10.11`, `30.01` | — | — | — | `free` | `floor surface` |
+| `85.04` | Plant / «Растение» | `plant` | component | piece | count | never | none | — | `20.01`, `10.11`, `30.01` | — | — | — | `free` | `floor surface` |
+| `85.05` | Fruit bowl / «Фруктовница» | `fruit-bowl` | component | piece | count | never | none | — | `30.01`, `20.01` | — | — | — | `free` | `surface` |
+| `85.06` | Books / «Книги» | `books` | component | piece | count | never | none | — | `10.11`, `30.01`, `20.01` | — | — | — | `free` | `surface` |
+
+The pendant hangs from the ceiling plane or from a permitted panel underside (`10.11` or the
+underside of a cabinet `10.01`); a floor, ceiling, underside or tabletop contact keeps the object in
+that horizontal plane when the move tool drags it, while a wall, face, edge or niche contact leaves
+all three axes free. The insertion arm reads the same contact set and host list, so a faucet is
+accepted only on a worktop and a handle only on a facade face.
 
 ## 8. Assignment and lifecycle
 

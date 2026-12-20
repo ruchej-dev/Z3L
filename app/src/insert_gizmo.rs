@@ -120,7 +120,13 @@ impl InsertGizmo {
                     arm.clear_insert_surface();
                     return false;
                 };
-                InsertSurface { attach: Attach::Free, point: plane.world(local), normal: DVec3::Z, walls: None }
+                InsertSurface {
+                    attach: Attach::Free,
+                    point: plane.world(local),
+                    normal: DVec3::Z,
+                    walls: None,
+                    host: model::ClassCode::UNCLASSIFIED,
+                }
             }
         };
         if !arm.offer_insert_surface(surface) {
@@ -153,7 +159,7 @@ impl InsertGizmo {
 }
 
 /// The surface under the pointer as the insertion arm reads it: a face, an edge, an underside or a
-/// niche, with the niche's two side walls taken from the modelled void.
+/// niche, with the niche's two side walls taken from the modelled void and the host's own class.
 fn surface_of(
     project: &Project,
     probe: &model::Probe,
@@ -161,6 +167,7 @@ fn surface_of(
     sight: Sight<'_>,
     contact: &dyn Contact,
 ) -> InsertSurface {
+    let host = project.class(probe.hit.id).unwrap_or(model::ClassCode::UNCLASSIFIED);
     if attach == Attach::Niche
         && let Ok(niche) = project.niche(probe.face.point, sight, Some(contact))
     {
@@ -173,6 +180,7 @@ fn surface_of(
             point: probe.face.point,
             normal: probe.face.normal,
             walls: Some((left, right_end)),
+            host,
         };
     }
     let attach = if project.panel(probe.hit.id).is_some() {
@@ -186,7 +194,7 @@ fn surface_of(
     } else {
         Attach::Face
     };
-    InsertSurface { attach, point: probe.face.point, normal: probe.face.normal, walls: None }
+    InsertSurface { attach, point: probe.face.point, normal: probe.face.normal, walls: None, host }
 }
 
 /// The twelve edges of a box, as pairs of corner indices.
