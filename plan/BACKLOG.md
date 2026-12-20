@@ -86,20 +86,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **Y29** Reservoir light-sample reuse for many lights and partially occluded windows
-  Why: Many lights and partially occluded windows produce noisy direct lighting because each
-   pixel draws one light per sample. ReSTIR-style reservoir reuse (Talbot 2005, Bitterli 2020)
-   shares candidate light samples across pixels and reduces variance without post-filtering,
-   complementing the portal and irradiance cache work.
-  Shape: Add spatial reservoir sampling over point and rectangular lights for direct lighting
-   at primary and secondary vertices: weighted reservoir of light, point and visibility carried
-   across neighbour pixels, with MIS against BSDF sampling and a deterministic seed; keep it
-   behind a Settings switch defaulting off so current output stays byte-identical, record an
-   ADR.
-  Done: On a fixture with several lights and a partially occluded window the switch on lowers
-   raw error at 32 samples against a high-sample reference; switch off stays byte-identical; a
-   hostile light count is refused by name; cargo xtask ci is green.
-  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/gpu/mod.rs`
 - `[ ]` **O46** A catalogue record names its render material in the window and headless authoring, so an edge band wears the facade finish
   Why: Observation: the 2026-12-19 kitchen catalogue (`~/.config/z3l/nomenclature/packages/k3`)
    holds 2799 edge-banding items, none matching EGGER H1424 or H1713 and existing scenes use
@@ -123,36 +109,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    a write naming a missing library number or an invalid width is a named refusal; headless
    list/read works; cargo xtask ci is green.
   `files: crates/ui/src/catalogue.rs,crates/catalog/src/write.rs,crates/catalog/src/wire.rs,app/src/cli.rs`
-- `[ ]` **Y30** A procedural texture operation generates tileable decor pictures for the workshop material library
-  Why: Observation: the 2026-12-19 kitchen session needed light veined marble, 600 mm porcelain
-   tile with grout and natural fruit skins for the workshop render library; the material
-   library has base, decor import, emboss and roughness-noise channels, but no generator, so
-   the pictures were made outside Z3L with Python, numpy and PIL and only then imported. The
-   owner asked (2026-12-19) for a set of procedures generating popular furniture textures, in
-   the spirit of the existing emboss patterns: the maker gives the sheet size and the internal
-   repeat scale so a large sheet shows varied grain instead of one tile stretched. Expectation:
-   a material operation can generate a tileable decor picture from a named family and
-   parameters, write it into the library through the existing safe texture path, and attach it
-   as a material's decor, so a workshop look is reproducible from the program and a test.
-  Shape: Add a procedural texture generator module in crates/materials exposed through one
-   material operation shared by the material window, z3l materials and the existing MCP
-   materials tool. Named families: wood (sheet size, internal repeat scale, knot frequency,
-   knot scatter and knot size so a large sheet varies its grain), parquet and laminate built
-   from boards (plank angle, plank width and length, with a unique grain pattern generated for
-   every board), marble, ceramic tile with grout and a simple organic fruit skin. Shared
-   parameters: picture size, physical tile size in millimetres, internal repeat scale, seed and
-   palette. Write a tileable PNG into the library's textures/ through the existing import
-   validation and backup path, optionally creating or attaching it as a Surface decor with its
-   tile width, height and direction; refuse hostile sizes or parameters by name, and generate
-   in Rust with no third-party assets.
-  Done: Tests generate each family into a scratch library, assert the PNG has the requested
-   size, tiles across its edges without a seam and is not flat or degenerate; wood knots fall
-   in the requested count, scatter and size range and the sheet repeats only at the requested
-   internal scale; a parquet or laminate sheet has no two boards with the same pattern; attach
-   a generated decor to a material and preview it; the CLI and the shared operation return the
-   same report; a parameter outside its range is a named refusal; no third-party asset is
-   added; cargo xtask ci is green.
-  `files: crates/materials/src,app/src/cli/material.rs,crates/ui/src/material_window.rs,crates/mcp/src/server.rs`
 - `[ ]` **I9** K3 bent panels, profiles and plinths and Basis bent panels import as those entities instead of being refused or baked
   Why: Observation: `plan/questions.md` keeps a Basis `Bent` panel refused with a sentence
    until the bend exists and `crates/import/src/basis/scene.rs` refuses a node with `Bent` or
@@ -383,6 +339,52 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: xtask/src/main.rs,plan/map.md,AGENTS.md,.pi/skills,docs/domain,plan/STATUS.md`
 
 ## Done
+
+- `[x]` **Y30** A procedural texture operation generates tileable decor pictures for the workshop material library
+  Why: Observation: the 2026-12-19 kitchen session needed light veined marble, 600 mm porcelain
+   tile with grout and natural fruit skins for the workshop render library; the material
+   library has base, decor import, emboss and roughness-noise channels, but no generator, so
+   the pictures were made outside Z3L with Python, numpy and PIL and only then imported. The
+   owner asked (2026-12-19) for a set of procedures generating popular furniture textures, in
+   the spirit of the existing emboss patterns: the maker gives the sheet size and the internal
+   repeat scale so a large sheet shows varied grain instead of one tile stretched. Expectation:
+   a material operation can generate a tileable decor picture from a named family and
+   parameters, write it into the library through the existing safe texture path, and attach it
+   as a material's decor, so a workshop look is reproducible from the program and a test.
+  Shape: Add a procedural texture generator module in crates/materials exposed through one
+   material operation shared by the material window, z3l materials and the existing MCP
+   materials tool. Named families: wood (sheet size, internal repeat scale, knot frequency,
+   knot scatter and knot size so a large sheet varies its grain), parquet and laminate built
+   from boards (plank angle, plank width and length, with a unique grain pattern generated for
+   every board), marble, ceramic tile with grout and a simple organic fruit skin. Shared
+   parameters: picture size, physical tile size in millimetres, internal repeat scale, seed and
+   palette. Write a tileable PNG into the library's textures/ through the existing import
+   validation and backup path, optionally creating or attaching it as a Surface decor with its
+   tile width, height and direction; refuse hostile sizes or parameters by name, and generate
+   in Rust with no third-party assets.
+  Done: Tests generate each family into a scratch library, assert the PNG has the requested
+   size, tiles across its edges without a seam and is not flat or degenerate; wood knots fall
+   in the requested count, scatter and size range and the sheet repeats only at the requested
+   internal scale; a parquet or laminate sheet has no two boards with the same pattern; attach
+   a generated decor to a material and preview it; the CLI and the shared operation return the
+   same report; a parameter outside its range is a named refusal; no third-party asset is
+   added; cargo xtask ci is green.
+  `files: crates/materials/src,app/src/cli/material.rs,crates/ui/src/material_window.rs,crates/mcp/src/server.rs` — `d6bb207`
+
+- `[x]` **Y29** Reservoir light-sample reuse for many lights and partially occluded windows
+  Why: Many lights and partially occluded windows produce noisy direct lighting because each
+   pixel draws one light per sample. ReSTIR-style reservoir reuse (Talbot 2005, Bitterli 2020)
+   shares candidate light samples across pixels and reduces variance without post-filtering,
+   complementing the portal and irradiance cache work.
+  Shape: Add spatial reservoir sampling over point and rectangular lights for direct lighting
+   at primary and secondary vertices: weighted reservoir of light, point and visibility carried
+   across neighbour pixels, with MIS against BSDF sampling and a deterministic seed; keep it
+   behind a Settings switch defaulting off so current output stays byte-identical, record an
+   ADR.
+  Done: On a fixture with several lights and a partially occluded window the switch on lowers
+   raw error at 32 samples against a high-sample reference; switch off stays byte-identical; a
+   hostile light count is refused by name; cargo xtask ci is green.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/gpu/mod.rs` — `d664620`
 
 - `[x]` **H3** An asset's contact plane sticks to any allowed host surface with the opposing normal and slides or jumps in that plane
   Why: The owner proposed a contact plane: a chandelier can stick to the ceiling or to the

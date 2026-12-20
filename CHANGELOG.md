@@ -22,6 +22,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- Procedural decor pictures can now be generated in the material library: the Textures tab's Create asset menu gains `Generate texture…` for wood, parquet, laminate, marble, ceramic and fruit sheets with name, texel size, sheet size, repeat, seed, palette and optional Surface decor attachment, and the same operation is available through `z3l materials texture generate` and the MCP `materials` tool (Y30, ADR 0364).
+
+- A render can clean many lights and partly occluded windows with opt-in reservoir reuse of direct-light samples (`--reservoir`, `--reservoir-lights`), off by default so the picture without it stays byte-identical, refusing by name a light mix, a hostile candidate count or past 1.5 GiB (Y29, ADR 0363).
+
 - An asset can now carry a contact plane and stick to an opposing host face: a pendant hangs from a ceiling or a permitted panel underside, a handle slides along a facade face, and moving the host carries the attached item in the same undo entry, while lifting or tilting a bound item is refused with a sentence; a part document's root carries its plane, the placement card names the host and offers Detach from host, and insertion accepts only a host face whose normal opposes the plane within 15° (H3, ADR 0362).
 
 - A class now names the contact surfaces an object or fitting may stand on, and the class registry gains the interior family with a pendant, faucet, vase, plant, fruit bowl and books: a chair or a pendant stays in its contact plane when the object move drags it, the insertion arm refuses a surface or host class the record's class does not admit with a sentence in both languages, and flattening a group or a component into its parent checks each child's host class (T22, ADR 0361).

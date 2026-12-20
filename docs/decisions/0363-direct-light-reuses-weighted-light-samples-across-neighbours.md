@@ -1,4 +1,4 @@
-# 0358. Direct light reuses weighted light samples across neighbour pixels
+# 0363. Direct light reuses weighted light samples across neighbour pixels
 
 - Status: Accepted; follows [0250](0250-the-render-place-is-a-picture-with-a-rail.md), [0345](0345-a-portal-is-an-aperture-that-samples-a-window-light.md), [0348](0348-a-photon-map-gathers-diffuse-indirect-light.md)
 - Date: 2026-12-19
