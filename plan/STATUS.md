@@ -1,7 +1,7 @@
 # Status
 
-STATE: milestone=M7 phase=T task=F2 state=idle base=52136dc updated=2026-12-20
-STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
+STATE: milestone=M7 phase=T task=- state=idle base=52136dc updated=2026-12-20
+STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I dev=A,B,C,D,E,F,G,H,K,M,N,P,R,S,T,U,V,W,X
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
 
@@ -52,8 +52,8 @@ light and glass and metal caustics at low samples, off by default (Y26, ADR 0348
 
 ## Next
 
-F2 is next: A solid is lofted through two or more ordered closed planar sections, with caps and
-editable section data
+Nothing is scheduled on the primary stream: `dev` is the merge center, and the application work is
+the `dev` stream's, in `z3l-wt/dev` (ADR 0359).
 
 ## Index
 

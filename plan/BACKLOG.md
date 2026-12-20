@@ -47,6 +47,7 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+
 - `[ ]` **F2** A solid is lofted through two or more ordered closed planar sections, with caps and editable section data
   Why: Observation: `model.create.loft` is a planned cell in the Create group and U102 kept the
    selection order in the session explicitly so "a loft through several sections needs to know
