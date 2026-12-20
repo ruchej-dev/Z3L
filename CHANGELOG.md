@@ -20,7 +20,13 @@ already says what happened; history before this file is `git log --oneline`.
 
 ## Unreleased
 
+### Changed
+
+- Deleting a node that carries a contact host also detaches every surviving item bound to that host in the same revision, keeping each placement; before the fix a removed host left its bound items dangling and their next move failed with a non-finite host error (H5, ADR 0369).
+
 ### Added
+
+- The placement Card now authors contact from the interface: *Set contact plane* arms a surface pick that writes the plane origin and outward normal in one undo, *Flip normal* negates it before the click, *Place on contact* picks an opposing allowed host face and binds the item, and *Clear contact plane* removes it; the translate tool slides a bound item on its host face, jumps it to another valid host under the pointer and refuses a lift with a named reason; deleting a host detaches its bound items while keeping their placements (H5, ADR 0369).
 
 - Furniture finishes gain three physically based channels in the material window, CLI/MCP material edits and the tracer: subsurface scattering (weight and radius up to 100 mm), anisotropic GGX metal and coat along the drawable's grain, and glass dispersion that fans a bright edge into an ordered spectrum; neutral defaults keep existing materials and renders bit-identical, and a workshop library written before schema 13 no longer opens directly: Upgrade library (or `z3l materials --upgrade`) converts it explicitly and keeps the old `library.json` as a backup (Y34, ADR 0368).
 
