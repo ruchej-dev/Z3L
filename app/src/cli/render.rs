@@ -249,6 +249,8 @@ fn render_one(
         .map(|settings| settings.with_photon_map(args.photon_map))
         .and_then(|settings| settings.with_photon_count(args.photon_count))
         .and_then(|settings| settings.with_photon_resolution(args.photon_resolution))
+        .map(|settings| settings.with_reservoir(args.reservoir))
+        .and_then(|settings| settings.with_reservoir_lights(args.reservoir_lights))
         .map_err(describe)?;
     let environment =
         crate::environment_load::load_environment_map(Some(&args.scene), prepared.session.project().environment())
@@ -396,6 +398,8 @@ fn perform_batch_with(args: &RenderBatchArgs, store: Option<&Store>) -> Result<V
             "photon_map": variant_args.photon_map,
             "photon_count": variant_args.photon_count,
             "photon_resolution": variant_args.photon_resolution,
+            "reservoir": variant_args.reservoir,
+            "reservoir_lights": variant_args.reservoir_lights,
             "look_curve": variant_args.look.curve().name(),
             "temperature": variant_args.look.temperature(),
             "tint": variant_args.look.tint(),
@@ -511,7 +515,16 @@ fn apply_override(args: &mut RenderArgs, key: &str, value: &str) -> Result<(), C
         args.photon_resolution = super::parse_photon_resolution(value)?;
         return Ok(());
     }
-    if key == "no_denoise" || key == "neural_denoise" || key == "global_light" || key == "photon_map" {
+    if key == "reservoir_lights" {
+        args.reservoir_lights = super::parse_reservoir_lights(value)?;
+        return Ok(());
+    }
+    if key == "no_denoise"
+        || key == "neural_denoise"
+        || key == "global_light"
+        || key == "photon_map"
+        || key == "reservoir"
+    {
         let flag = match value {
             "true" => true,
             "false" => false,
@@ -523,6 +536,7 @@ fn apply_override(args: &mut RenderArgs, key: &str, value: &str) -> Result<(), C
             "no_denoise" => args.no_denoise = flag,
             "neural_denoise" => args.neural_denoise = flag,
             "photon_map" => args.photon_map = flag,
+            "reservoir" => args.reservoir = flag,
             _ => args.global_light = flag,
         }
         return Ok(());
@@ -620,6 +634,17 @@ fn apply_manifest_base(base: &mut RenderArgs, key: &str, value: &Value) -> Resul
             base.photon_resolution = super::parse_photon_resolution(&text)?;
             Ok(())
         }
+        "reservoir" => {
+            let flag =
+                value.as_bool().ok_or_else(|| CliError::Usage("manifest `reservoir` is true or false".to_owned()))?;
+            base.reservoir = flag;
+            Ok(())
+        }
+        "reservoir_lights" => {
+            let text = manifest_text(key, value)?;
+            base.reservoir_lights = super::parse_reservoir_lights(&text)?;
+            Ok(())
+        }
         "only" => {
             base.only = Some(manifest_id(value, "only")?);
             Ok(())
@@ -688,6 +713,17 @@ fn manifest_variants(items: &[Value]) -> Result<Vec<Vec<(String, String)>>, CliE
                     super::parse_photon_resolution(&text)?;
                     overrides.push((key.clone(), text));
                 }
+                "reservoir" => {
+                    let flag = value.as_bool().ok_or_else(|| {
+                        CliError::Usage(format!("manifest variant {} `{key}` is true or false", index + 1))
+                    })?;
+                    overrides.push((key.clone(), flag.to_string()));
+                }
+                "reservoir_lights" => {
+                    let text = manifest_text(key, value)?;
+                    super::parse_reservoir_lights(&text)?;
+                    overrides.push((key.clone(), text));
+                }
                 other => {
                     return Err(CliError::Usage(format!(
                         "manifest variant {} names `{other}`, which is not a render parameter (size, samples, \
@@ -723,6 +759,8 @@ fn expand_batch(batch: &RenderBatchArgs) -> Result<Vec<Variant>, CliError> {
         photon_map: batch.photon_map,
         photon_count: batch.photon_count,
         photon_resolution: batch.photon_resolution,
+        reservoir: batch.reservoir,
+        reservoir_lights: batch.reservoir_lights,
         look: batch.look,
         only: batch.only,
         hide: batch.hide.clone(),
@@ -1061,6 +1099,8 @@ mod tests {
             photon_map: false,
             photon_count: r#final::DEFAULT_PHOTON_COUNT,
             photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+            reservoir: false,
+            reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
             look: r#final::Look::new(),
             only: None,
             hide: vec![missing],
@@ -1140,6 +1180,8 @@ mod tests {
                 photon_map: false,
                 photon_count: r#final::DEFAULT_PHOTON_COUNT,
                 photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+                reservoir: false,
+                reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
                 look: r#final::Look::new(),
                 only,
                 hide: Vec::new(),
@@ -1195,6 +1237,8 @@ mod tests {
             photon_map: false,
             photon_count: r#final::DEFAULT_PHOTON_COUNT,
             photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+            reservoir: false,
+            reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1301,6 +1345,8 @@ mod tests {
             photon_map: false,
             photon_count: r#final::DEFAULT_PHOTON_COUNT,
             photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+            reservoir: false,
+            reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1426,6 +1472,8 @@ mod tests {
             photon_map: false,
             photon_count: r#final::DEFAULT_PHOTON_COUNT,
             photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+            reservoir: false,
+            reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1477,6 +1525,8 @@ mod tests {
             photon_map: false,
             photon_count: r#final::DEFAULT_PHOTON_COUNT,
             photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+            reservoir: false,
+            reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1542,6 +1592,8 @@ mod tests {
             photon_map: false,
             photon_count: r#final::DEFAULT_PHOTON_COUNT,
             photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+            reservoir: false,
+            reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1601,6 +1653,8 @@ mod tests {
             photon_map: false,
             photon_count: r#final::DEFAULT_PHOTON_COUNT,
             photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+            reservoir: false,
+            reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1665,6 +1719,8 @@ mod tests {
             photon_map: false,
             photon_count: r#final::DEFAULT_PHOTON_COUNT,
             photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+            reservoir: false,
+            reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1710,6 +1766,8 @@ mod tests {
             photon_map: false,
             photon_count: r#final::DEFAULT_PHOTON_COUNT,
             photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+            reservoir: false,
+            reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1768,6 +1826,8 @@ mod tests {
             photon_map: false,
             photon_count: r#final::DEFAULT_PHOTON_COUNT,
             photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+            reservoir: false,
+            reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1805,6 +1865,8 @@ mod tests {
                         photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
                         environment_map: None,
                         light_mix: false,
+                        reservoir: false,
+                        reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
                         light_ids: &r#final::LightIds::default(),
                     },
                 )
@@ -1920,6 +1982,8 @@ mod tests {
             photon_map: false,
             photon_count: r#final::DEFAULT_PHOTON_COUNT,
             photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+            reservoir: false,
+            reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
             look: r#final::Look::new(),
             only: None,
             hide: Vec::new(),
@@ -1956,6 +2020,8 @@ mod tests {
                         photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
                         environment_map: None,
                         light_mix: false,
+                        reservoir: false,
+                        reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
                         light_ids: &r#final::LightIds::default(),
                     },
                 )
@@ -2048,6 +2114,8 @@ mod tests {
                         photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
                         environment_map: None,
                         light_mix: false,
+                        reservoir: false,
+                        reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
                         light_ids: &r#final::LightIds::default(),
                     },
                 )

@@ -66,6 +66,7 @@ usage: z3l                 open the editor
                     [--studio <percent>] [--global-light] [--camera scene|fit] [--no-denoise]
                     [--bounces <n>] [--clamp <radiance>] [--denoise-strength <percent>]
                     [--photon-map] [--photon-count <n>] [--photon-resolution <cells>]
+                    [--reservoir] [--reservoir-lights <n>]
                     [--only <node>] [--hide <node>]...
                     [--crop x,y,w,h | --region <node>]
        z3l render-batch <scene.z3l> --out <dir> [--sweep <key>=<v1>,<v2>...]... [--manifest <json>]
@@ -73,6 +74,7 @@ usage: z3l                 open the editor
                     [--global-light] [--camera scene|fit] [--no-denoise] [--bounces <n>]
                     [--clamp <radiance>] [--denoise-strength <percent>]
                     [--photon-map] [--photon-count <n>] [--photon-resolution <cells>]
+                    [--reservoir] [--reservoir-lights <n>]
                     [--only <node>] [--hide <node>]... [--crop x,y,w,h | --region <node>]
        z3l viewport <scene.z3l> --out <path> [--size <w>x<h>]
        z3l guide           print the domain guide a caller reads before it builds
@@ -117,6 +119,11 @@ usage: z3l                 open the editor
        z3l materials texture rename <path> <new-name|folder/name.png> [--dry-run]
        z3l materials texture duplicate <path> [--dry-run]
        z3l materials texture delete <path> [--dry-run]
+       z3l materials texture generate --family <family> [--as <path>] [--width <px>] [--height <px>]
+                    [--tile-width-mm <f>] [--tile-height-mm <f>] [--repeat <n>] [--seed <n>]
+                    [--palette <c;c>] [--knot-frequency <n>] [--knot-scatter <f>] [--knot-size-mm <f>]
+                    [--plank-angle <deg>] [--plank-width-mm <f>] [--plank-length-mm <f>] [--grout-mm <f>]
+                    [--material <id>] [--direction <deg>] [--replace] [--dry-run]
        z3l materials library connect <folder> [--name <text>] [--dry-run]
        z3l materials library disconnect <path|name> [--dry-run]
        z3l materials library rename <path|name> <name> [--dry-run]
@@ -158,6 +165,11 @@ render draws the final image of a saved scene and writes it as a PNG, with no wi
   --photon-resolution <cells>
                      cells along the frame's longest side of the world-space photon grid, 4 to 32;
                      16 by default, which bounds the grid at 512 KB
+  --reservoir        reuse direct-light samples across neighbour pixels in a weighted reservoir over
+                     point and rectangular lights; off by default, which is the tracer of before
+                     byte for byte
+  --reservoir-lights <n>
+                     fresh light samples one reservoir vertex draws per sample, 1 to 16; 1 by default
   --neural-denoise   refine the filtered picture with the learned network (off by default; keeps the
                      wavelet filter as the fallback)
   --time-budget <seconds>
@@ -404,7 +416,9 @@ takes a Length as an integer count of micrometres (`scale: 400` is 0.4 mm):
 A standard record is edited by saving a workspace override under its id; `materials override`
 copies a standard record into the workspace explicitly and `materials reset` removes that override.
 An external library is read-only. `materials texture` operates on the workspace `textures/` folder
-(import, replace, rename, duplicate, delete, list); `materials library` manages external
+(import, replace, rename, duplicate, delete, list, generate); `materials texture generate` draws a
+tileable procedural decor (wood, parquet, laminate, marble, ceramic or fruit) from physical numbers
+and a seed, writes it as a PNG and can attach it to a Surface record as its decor; `materials library` manages external
 connections; `materials package` saves a folder package, exports an archive, imports/connects one;
 `materials upgrade` rewrites an older workshop library schema keeping the old bytes as a backup.
 ";
@@ -671,6 +685,10 @@ pub struct RenderArgs {
     pub photon_count: u32,
     /// How many cells the photon grid has along the frame's longest side.
     pub photon_resolution: u32,
+    /// Whether direct light reuses weighted reservoirs across neighbour pixels (Y29).
+    pub reservoir: bool,
+    /// How many fresh light candidates one reservoir vertex draws per sample (Y29).
+    pub reservoir_lights: u32,
     /// The look the finished picture is toned with (Y22).
     pub look: Look,
     /// Show only this node and its descendants, framing its bounds (U179).
@@ -737,6 +755,10 @@ pub struct RenderBatchArgs {
     pub photon_count: u32,
     /// How many cells the photon grid has along the frame's longest side for the base variant.
     pub photon_resolution: u32,
+    /// Whether direct light reuses weighted reservoirs across neighbour pixels for the base variant.
+    pub reservoir: bool,
+    /// How many fresh light candidates one reservoir vertex draws per sample for the base variant.
+    pub reservoir_lights: u32,
     /// The look the finished picture is toned with (Y22).
     pub look: Look,
     /// Show only this node and its descendants for every variant.
@@ -1011,6 +1033,8 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
     let mut photon_map = false;
     let mut photon_count = r#final::DEFAULT_PHOTON_COUNT;
     let mut photon_resolution = r#final::DEFAULT_PHOTON_RESOLUTION;
+    let mut reservoir = false;
+    let mut reservoir_lights = r#final::DEFAULT_RESERVOIR_LIGHTS;
     let mut look = Look::new();
     let mut only = None;
     let mut hide = Vec::new();
@@ -1040,6 +1064,10 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
             "--photon-count" => photon_count = parse_photon_count(value(&mut words, "--photon-count")?)?,
             "--photon-resolution" => {
                 photon_resolution = parse_photon_resolution(value(&mut words, "--photon-resolution")?)?;
+            }
+            "--reservoir" => reservoir = true,
+            "--reservoir-lights" => {
+                reservoir_lights = parse_reservoir_lights(value(&mut words, "--reservoir-lights")?)?;
             }
             "--denoise-strength" => {
                 denoise_strength = denoise_percent(value(&mut words, "--denoise-strength")?)?;
@@ -1082,6 +1110,8 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
         photon_map,
         photon_count,
         photon_resolution,
+        reservoir,
+        reservoir_lights,
         look,
         only,
         hide,
@@ -1112,6 +1142,8 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
     let mut photon_map = false;
     let mut photon_count = r#final::DEFAULT_PHOTON_COUNT;
     let mut photon_resolution = r#final::DEFAULT_PHOTON_RESOLUTION;
+    let mut reservoir = false;
+    let mut reservoir_lights = r#final::DEFAULT_RESERVOIR_LIGHTS;
     let mut look = Look::new();
     let mut only = None;
     let mut hide = Vec::new();
@@ -1149,6 +1181,10 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
             "--photon-count" => photon_count = parse_photon_count(value(&mut words, "--photon-count")?)?,
             "--photon-resolution" => {
                 photon_resolution = parse_photon_resolution(value(&mut words, "--photon-resolution")?)?;
+            }
+            "--reservoir" => reservoir = true,
+            "--reservoir-lights" => {
+                reservoir_lights = parse_reservoir_lights(value(&mut words, "--reservoir-lights")?)?;
             }
             "--denoise-strength" => {
                 denoise_strength = denoise_percent(value(&mut words, "--denoise-strength")?)?;
@@ -1201,6 +1237,8 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
         photon_map,
         photon_count,
         photon_resolution,
+        reservoir,
+        reservoir_lights,
         look,
         only,
         hide,
@@ -1326,6 +1364,20 @@ pub(crate) fn parse_photon_resolution(text: &str) -> Result<u32, CliError> {
             "`{text}` is not between {} and {} photon grid cells",
             r#final::MIN_PHOTON_RESOLUTION,
             r#final::MAX_PHOTON_RESOLUTION
+        )));
+    }
+    Ok(value)
+}
+
+/// A reservoir's fresh-candidate count the flag carries, refused outside its bounds.
+pub(crate) fn parse_reservoir_lights(text: &str) -> Result<u32, CliError> {
+    let value: u32 =
+        text.parse().map_err(|_| CliError::Usage(format!("`{text}` is not a whole number of light samples")))?;
+    if !(r#final::MIN_RESERVOIR_LIGHTS..=r#final::MAX_RESERVOIR_LIGHTS).contains(&value) {
+        return Err(CliError::Usage(format!(
+            "`{text}` is not between {} and {} light samples per reservoir vertex",
+            r#final::MIN_RESERVOIR_LIGHTS,
+            r#final::MAX_RESERVOIR_LIGHTS
         )));
     }
     Ok(value)
@@ -1698,6 +1750,28 @@ fn set_colour(words: &mut Words<'_>, flag: &str) -> Result<[f32; 3], CliError> {
     Ok([numbers[0], numbers[1], numbers[2]])
 }
 
+/// A semicolon-separated list of linear RGB colours (`r,g,b;r,g,b`) for a generated palette.
+fn parse_palette(text: &str) -> Result<Vec<[f32; 3]>, CliError> {
+    let mut palette = Vec::new();
+    for part in text.split(';') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            return Err(CliError::Usage(format!(
+                "`--palette` takes colours `r,g,b` separated by `;`, and `{text}` has an empty colour"
+            )));
+        }
+        let channels: Vec<&str> = trimmed.split(',').map(str::trim).collect();
+        let numbers: Vec<f32> = channels.iter().filter_map(|channel| channel.parse::<f32>().ok()).collect();
+        if channels.len() != 3 || numbers.len() != 3 {
+            return Err(CliError::Usage(format!(
+                "`--palette` takes colours `r,g,b`, and `{trimmed}` is not three numbers"
+            )));
+        }
+        palette.push([numbers[0], numbers[1], numbers[2]]);
+    }
+    Ok(palette)
+}
+
 /// Reads the words after `materials set`: one id and the channels to change (U194).
 fn materials_set_args(args: &[String]) -> Result<Command, CliError> {
     let mut words = Words::new(args);
@@ -1983,8 +2057,127 @@ fn materials_texture_args(args: &[String]) -> Result<Command, CliError> {
             Ok(Command::MaterialOp(materials::MaterialRequest::TextureDelete { path, dry_run }))
         }
         "list" => materials_textures_args(rest),
+        "generate" => {
+            let mut family = None;
+            let mut settings = materials::TextureSettings::default();
+            let mut target = None;
+            let mut material = None;
+            let mut direction = None;
+            let mut replace = false;
+            let mut dry_run = false;
+            while let Some(word) = words.next() {
+                match word {
+                    "--family" => {
+                        let text = words.value("--family")?;
+                        family = Some(materials::TextureFamily::from_word(text).ok_or_else(|| {
+                            CliError::Usage(format!(
+                                "`{text}` is not a texture family; name wood, parquet, laminate, marble, ceramic or fruit"
+                            ))
+                        })?);
+                    }
+                    "--as" | "--target" => target = Some(words.value(word)?.to_owned()),
+                    "--width" => {
+                        let text = words.value("--width")?;
+                        settings.width = text.parse::<u32>().map_err(|_| {
+                            CliError::Usage(format!(
+                                "`--width` takes a whole number of pixels, and `{text}` is not one"
+                            ))
+                        })?;
+                    }
+                    "--height" => {
+                        let text = words.value("--height")?;
+                        settings.height = text.parse::<u32>().map_err(|_| {
+                            CliError::Usage(format!(
+                                "`--height` takes a whole number of pixels, and `{text}` is not one"
+                            ))
+                        })?;
+                    }
+                    "--tile-width-mm" => {
+                        settings.tile_width = parse_millimetres(words.value("--tile-width-mm")?, "--tile-width-mm")?;
+                    }
+                    "--tile-height-mm" => {
+                        settings.tile_height = parse_millimetres(words.value("--tile-height-mm")?, "--tile-height-mm")?;
+                    }
+                    "--repeat" => {
+                        let text = words.value("--repeat")?;
+                        settings.repeat = text.parse::<u32>().map_err(|_| {
+                            CliError::Usage(format!("`--repeat` takes a whole number, and `{text}` is not one"))
+                        })?;
+                    }
+                    "--seed" => {
+                        let text = words.value("--seed")?;
+                        settings.seed = text.parse::<u64>().map_err(|_| {
+                            CliError::Usage(format!("`--seed` takes a whole number, and `{text}` is not one"))
+                        })?;
+                    }
+                    "--palette" => settings.palette = Some(parse_palette(words.value("--palette")?)?),
+                    "--knot-frequency" | "--knots" => {
+                        let text = words.value(word)?;
+                        settings.knot_frequency = text.parse::<u32>().map_err(|_| {
+                            CliError::Usage(format!("`{word}` takes a whole number of knots, and `{text}` is not one"))
+                        })?;
+                    }
+                    "--knot-scatter" => {
+                        let text = words.value("--knot-scatter")?;
+                        settings.knot_scatter = text.parse::<f32>().map_err(|_| {
+                            CliError::Usage(format!(
+                                "`--knot-scatter` takes a number between 0 and 1, and `{text}` is not one"
+                            ))
+                        })?;
+                    }
+                    "--knot-size-mm" => {
+                        settings.knot_size = parse_millimetres(words.value("--knot-size-mm")?, "--knot-size-mm")?;
+                    }
+                    "--plank-angle" => {
+                        settings.plank_angle = parse_degrees(words.value("--plank-angle")?, "--plank-angle")?;
+                    }
+                    "--plank-width-mm" => {
+                        settings.plank_width = parse_millimetres(words.value("--plank-width-mm")?, "--plank-width-mm")?;
+                    }
+                    "--plank-length-mm" => {
+                        settings.plank_length =
+                            parse_millimetres(words.value("--plank-length-mm")?, "--plank-length-mm")?;
+                    }
+                    "--grout-mm" => {
+                        settings.grout = parse_millimetres(words.value("--grout-mm")?, "--grout-mm")?;
+                    }
+                    "--material" => {
+                        let text = words.value("--material")?;
+                        material = Some(text.parse::<u32>().map_err(|_| {
+                            CliError::Usage(format!("`--material` takes a material id, and `{text}` is not one"))
+                        })?);
+                    }
+                    "--direction" => {
+                        direction = Some(parse_degrees(words.value("--direction")?, "--direction")?);
+                    }
+                    "--replace" => replace = true,
+                    "--dry-run" => dry_run = true,
+                    "-h" | "--help" => return Ok(Command::Help(USAGE)),
+                    other => {
+                        return Err(CliError::Usage(format!(
+                            "`{other}` is not an option of `materials texture generate`; run `z3l --help`"
+                        )));
+                    }
+                }
+            }
+            let family = family.ok_or_else(|| {
+                CliError::Usage(
+                    "`materials texture generate` needs `--family wood|parquet|laminate|marble|ceramic|fruit`"
+                        .to_owned(),
+                )
+            })?;
+            settings.family = family;
+            Ok(Command::MaterialOp(materials::MaterialRequest::TextureGenerate {
+                target,
+                settings,
+                material,
+                direction,
+                replace,
+                dry_run,
+            }))
+        }
         other => Err(CliError::Usage(format!(
-            "`materials texture {other}` is not a texture command; name import, replace, rename, duplicate, delete or list"
+            "`materials texture {other}` is not a texture command; name import, replace, rename, duplicate, delete, list or generate"
         ))),
     }
 }
@@ -3438,6 +3631,40 @@ mod tests {
     }
 
     #[test]
+    fn the_reservoir_switch_and_light_count_are_read_and_bounded() {
+        let defaults = parse(&words(&["render", "scene.z3l", "--out", "plate.png"])).expect("a render");
+        let Command::Render(defaults) = defaults else { panic!("a render") };
+        assert!(!defaults.reservoir, "the reservoir starts off");
+        assert_eq!(defaults.reservoir_lights, r#final::DEFAULT_RESERVOIR_LIGHTS);
+        let named =
+            parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--reservoir", "--reservoir-lights", "4"]))
+                .expect("a named render");
+        let Command::Render(named) = named else { panic!("a render") };
+        assert!(named.reservoir);
+        assert_eq!(named.reservoir_lights, 4);
+        let batch = parse(&words(&[
+            "render-batch",
+            "scene.z3l",
+            "--out",
+            "out",
+            "--sweep",
+            "samples=1,2",
+            "--reservoir",
+            "--reservoir-lights",
+            "2",
+        ]))
+        .expect("a batch");
+        let Command::RenderBatch(batch) = batch else { panic!("a batch") };
+        assert!(batch.reservoir);
+        assert_eq!(batch.reservoir_lights, 2);
+        for hostile in ["0", "17", "many"] {
+            let error = parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--reservoir-lights", hostile]))
+                .expect_err("a hostile light count is refused");
+            assert!(error.to_string().contains("light"), "{hostile}: {error}");
+        }
+    }
+
+    #[test]
     fn bounces_and_a_sample_clamp_are_read_and_refused_out_of_range() {
         let defaults = parse(&words(&["render", "scene.z3l", "--out", "plate.png"])).expect("a render");
         let Command::Render(defaults) = defaults else { panic!("a render") };
@@ -3522,6 +3749,8 @@ mod tests {
                 photon_map: false,
                 photon_count: r#final::DEFAULT_PHOTON_COUNT,
                 photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+                reservoir: false,
+                reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
                 look: r#final::Look::new(),
                 only: None,
                 hide: Vec::new(),
@@ -3569,6 +3798,8 @@ mod tests {
                 photon_map: false,
                 photon_count: r#final::DEFAULT_PHOTON_COUNT,
                 photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+                reservoir: false,
+                reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
                 look: r#final::Look::new(),
                 only: None,
                 hide: Vec::new(),
@@ -3600,6 +3831,8 @@ mod tests {
                 photon_map: false,
                 photon_count: r#final::DEFAULT_PHOTON_COUNT,
                 photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+                reservoir: false,
+                reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
                 look: r#final::Look::new(),
                 only: Some(Id::new(5).expect("an id")),
                 hide: vec![Id::new(7).expect("an id"), Id::new(8).expect("an id")],

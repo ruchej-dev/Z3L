@@ -744,6 +744,9 @@ impl App {
             Some(ui::material_window::Act::PickNormal(_)) => self.ask_for_picture(ctx, true),
             Some(ui::material_window::Act::PickMask(_)) => self.ask_for_mask(ctx),
             Some(ui::material_window::Act::ImportTexture) => self.ask_for_texture(ctx),
+            Some(ui::material_window::Act::GenerateTexture { target, settings, material, direction }) => {
+                self.generate_material_texture(&target, settings, material, direction);
+            }
             Some(ui::material_window::Act::ReplaceTexture { path }) => self.ask_for_texture_replace(ctx, &path),
             Some(ui::material_window::Act::DuplicateTexture { path }) => self.duplicate_material_texture(&path),
             Some(ui::material_window::Act::DeleteTexture { path }) => self.delete_material_texture(&path),
@@ -968,6 +971,35 @@ impl App {
                 self.material_window.refused(refusal.to_string());
             }
         }
+    }
+
+    /// Generates one procedural texture through the shared material operation and refreshes the
+    /// window: the new file is selected and an attached decor refreshes the editing Surface (Y30).
+    fn generate_material_texture(
+        &mut self,
+        target: &str,
+        settings: materials::TextureSettings,
+        material: Option<materials::MaterialId>,
+        direction: Option<units::Degrees>,
+    ) {
+        let workshop = self.material_workshop();
+        let outcome = workshop.execute(&materials::MaterialRequest::TextureGenerate {
+            target: Some(target.to_owned()),
+            settings,
+            material: material.map(materials::MaterialId::get),
+            direction,
+            replace: false,
+            dry_run: false,
+        });
+        let Some(outcome) = self.material_outcome(outcome) else { return };
+        let sentence = outcome.sentence.clone();
+        if let Some(record) = outcome.material.as_ref() {
+            self.material_window.record_attached(record);
+        }
+        if let Some(path) = outcome.texture.clone() {
+            self.material_window.texture_added(path);
+        }
+        self.material_window.informed(sentence);
     }
 
     /// The workshop material layer, over the folder beside the settings file (J34).

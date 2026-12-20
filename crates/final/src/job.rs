@@ -92,6 +92,10 @@ pub struct Settings {
     photon_resolution: u32,
     /// Whether the run keeps one radiance channel per scene light (Y27); off by default.
     light_mix: bool,
+    /// Whether direct light reuses weighted reservoirs across neighbour pixels (Y29); off by default.
+    reservoir: bool,
+    /// How many fresh light candidates one reservoir vertex draws per sample (Y29).
+    reservoir_lights: u32,
     /// The loaded HDRI environment map the shell decoded from the document's path (Y32).
     environment_map: Option<scene::EnvironmentMap>,
 }
@@ -122,6 +126,8 @@ impl Settings {
             photon_count: crate::DEFAULT_PHOTON_COUNT,
             photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
             light_mix: false,
+            reservoir: false,
+            reservoir_lights: crate::DEFAULT_RESERVOIR_LIGHTS,
             environment_map: None,
         })
     }
@@ -288,6 +294,43 @@ impl Settings {
         self.light_mix
     }
 
+    /// The same render reusing weighted light-sample reservoirs across neighbour pixels (Y29).
+    ///
+    /// Off is the path tracer of before byte for byte; on, the primary and the first secondary
+    /// vertex draw fresh light samples and merge their neighbours' reservoirs from the previous
+    /// sample, with the same source-pdf multiple importance weights the old light draws use. The
+    /// switch is off by default and never touches the document.
+    pub fn with_reservoir(mut self, reservoir: bool) -> Self {
+        self.reservoir = reservoir;
+        self
+    }
+
+    /// Whether this render reuses direct-light reservoirs.
+    pub fn reservoir(&self) -> bool {
+        self.reservoir
+    }
+
+    /// The same render with `lights` fresh light candidates drawn per reservoir vertex per sample.
+    ///
+    /// A number outside [`crate::MIN_RESERVOIR_LIGHTS`] to [`crate::MAX_RESERVOIR_LIGHTS`] is
+    /// refused by name: a hostile count could cost one shadow ray per candidate per vertex.
+    pub fn with_reservoir_lights(mut self, lights: u32) -> Result<Self, FinalError> {
+        if !(crate::MIN_RESERVOIR_LIGHTS..=crate::MAX_RESERVOIR_LIGHTS).contains(&lights) {
+            return Err(FinalError::ReservoirLights {
+                count: lights,
+                min: crate::MIN_RESERVOIR_LIGHTS,
+                max: crate::MAX_RESERVOIR_LIGHTS,
+            });
+        }
+        self.reservoir_lights = lights;
+        Ok(self)
+    }
+
+    /// How many fresh light candidates one reservoir vertex draws per sample.
+    pub fn reservoir_lights(&self) -> u32 {
+        self.reservoir_lights
+    }
+
     /// The same render with a share of the filter's picture between zero and one (Y23).
     ///
     /// The blend is `raw + (filtered - raw) * strength`, so zero is the samples as they averaged,
@@ -410,6 +453,9 @@ pub fn run(
         return Err(FinalError::Progress { total: progress.total(), samples: request.samples() });
     }
     let Input { frame, camera, revision, light_ids } = input;
+    if settings.reservoir && settings.light_mix {
+        return Err(FinalError::ReservoirIncompatible { feature: "a light mix" });
+    }
     if settings.light_mix {
         let refused = if settings.photon_map {
             Some("the photon map")
@@ -457,6 +503,8 @@ pub fn run(
             photon_resolution: settings.photon_resolution,
             environment_map: settings.environment_map(),
             light_mix: settings.light_mix,
+            reservoir: settings.reservoir,
+            reservoir_lights: settings.reservoir_lights,
             light_ids,
         },
     )?;
@@ -853,6 +901,27 @@ mod tests {
             assert!(matches!(error, FinalError::PhotonResolution { .. }), "{hostile} was accepted");
             assert!(error.to_string().contains("grid"), "the sentence names the field: {error}");
         }
+    }
+
+    #[test]
+    fn a_reservoir_is_off_by_default_and_its_light_count_is_bounded() {
+        let request = Request::new(64, 64, 1).expect("a small request");
+        let defaults = Settings::default_for(request).expect("a setting");
+        assert!(!defaults.reservoir(), "the reservoir starts off");
+        assert_eq!(defaults.reservoir_lights(), crate::DEFAULT_RESERVOIR_LIGHTS);
+        let on = defaults.clone().with_reservoir(true);
+        assert!(on.reservoir(), "the switch turns it on");
+        assert_eq!(on.exposure(), defaults.exposure(), "and touches no other setting");
+        for good in [crate::MIN_RESERVOIR_LIGHTS, crate::MAX_RESERVOIR_LIGHTS] {
+            assert_eq!(on.clone().with_reservoir_lights(good).expect("an in-range count").reservoir_lights(), good);
+        }
+        for hostile in [0, crate::MIN_RESERVOIR_LIGHTS - 1, crate::MAX_RESERVOIR_LIGHTS + 1, u32::MAX] {
+            let error = on.clone().with_reservoir_lights(hostile).expect_err("a count out of range is refused");
+            assert!(matches!(error, FinalError::ReservoirLights { .. }), "{hostile} was accepted");
+            assert!(error.to_string().contains("light"), "the sentence names the field: {error}");
+        }
+        let memory = FinalError::ReservoirMemory { bytes: 2_000_000_000, max: crate::MAX_RESERVOIR_BYTES };
+        assert!(memory.to_string().contains("reservoir"), "the memory refusal names the reservoir: {memory}");
     }
 
     #[test]

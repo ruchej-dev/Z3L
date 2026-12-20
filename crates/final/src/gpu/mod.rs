@@ -463,6 +463,12 @@ impl Tracer {
         };
         // The light mix is laid out before any buffer is allocated: its caps are named refusals.
         let mix_layout = layout::mix_layout(lighting, watch.light_ids, request.pixels(), watch.light_mix)?;
+        // The direct-light reservoir's class shares and memory cap are settled before any buffer is
+        // allocated too (Y29).
+        let reservoir = layout::reservoir_setup(lighting, watch.reservoir, watch.reservoir_lights)?;
+        if reservoir.active {
+            layout::reservoir_memory(request.pixels())?;
+        }
         let photons = if watch.photon_map {
             layout::photon_setup(uploaded.bounds, lighting, watch.photon_count, watch.photon_resolution)?
         } else {
@@ -479,8 +485,15 @@ impl Tracer {
         });
         let (tables_data, tables) = layout::scene_tables(&uploaded.decor_table.data, lighting, watch.environment_map)?;
         let scene_data = storage_buffer(device, "Z3L final render scene data", &tables_data);
-        let accumulators =
-            self.accumulate(device, uploaded, request, &photon_buffer, &scene_data, mix_layout.channels)?;
+        let accumulators = self.accumulate(
+            device,
+            uploaded,
+            request,
+            &photon_buffer,
+            &scene_data,
+            mix_layout.channels,
+            reservoir.active,
+        )?;
         self.trace(
             device,
             queue,
@@ -493,6 +506,7 @@ impl Tracer {
             watch,
             &photons,
             mix_layout,
+            reservoir,
         )?;
         let split = watch.budget.is_some();
         let neural_pass = if watch.neural { Some(crate::neural::NeuralPass::new(device)?) } else { None };
@@ -687,6 +701,7 @@ impl Tracer {
     /// never across two, and the reduce pass can run band by band into the same picture buffer. The
     /// accumulators are never re-created during a run: a second allocation would throw away the
     /// samples a checkpoint is made of.
+    #[allow(clippy::too_many_arguments)]
     fn accumulate(
         &self,
         device: &wgpu::Device,
@@ -695,6 +710,7 @@ impl Tracer {
         photons: &wgpu::Buffer,
         scene_data: &wgpu::Buffer,
         mix_channels: u32,
+        reservoir: bool,
     ) -> Result<Accumulators, FinalError> {
         let snapshot = SnapshotShape::of(request.width(), request.height());
         let width = request.width().max(1);
@@ -709,8 +725,19 @@ impl Tracer {
             let rows = rows_per_band.min(request.height() - first_row);
             let pixels = u64::from(width) * u64::from(rows);
             let accumulator = strip_buffer(device, pixels);
-            // A mixed band carries one vec4 per pixel per channel; an off run binds a dummy.
-            let mix_bytes = pixels.saturating_mul(u64::from(mix_channels.max(1))) * 16;
+            // The extra buffer carries the mix channels first and the reservoir records after them
+            // (Y29); an off run binds a dummy and the shader reads neither.
+            let mix_vec4 = pixels.saturating_mul(u64::from(mix_channels));
+            let reservoir_vec4 =
+                if reservoir { pixels.saturating_mul(u64::from(layout::RESERVOIR_VEC4_PER_PIXEL)) } else { 0 };
+            let extra_vec4 = if reservoir {
+                mix_vec4.saturating_add(reservoir_vec4).max(1)
+            } else if mix_channels > 0 {
+                mix_vec4.max(1)
+            } else {
+                1
+            };
+            let mix_bytes = extra_vec4.saturating_mul(16);
             let mix = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Z3L final render light mix"),
                 size: if mix_bytes > 0 { mix_bytes } else { 16 },
@@ -799,6 +826,7 @@ impl Tracer {
         watch: Watch<'_>,
         photons: &layout::PhotonSetup,
         mix: layout::MixLayout,
+        reservoir: layout::ReservoirSetup,
     ) -> Result<(), FinalError> {
         let counts = (uploaded.face_count, uploaded.node_count);
         let quality = layout::Quality {
@@ -808,14 +836,25 @@ impl Tracer {
             decor_base: uploaded.decor_base,
             tables,
             mix,
+            reservoir,
+            reservoir_base: 0,
         };
         if photons.cells[3] == 1
             && let Some(first) = accumulators.bands.first()
         {
+            let mut first_quality = quality;
+            first_quality.reservoir_base = layout::reservoir_base(first.rows, request.width(), mix.channels);
             // The photon pass: one dispatch emits every photon into the world grid before the first
             // image sample, so all samples of the run gather the same frozen map.
-            let uniform =
-                layout::uniform_quality(camera, lighting, request, counts, (first.first_row, first.rows), 0, quality)?;
+            let uniform = layout::uniform_quality(
+                camera,
+                lighting,
+                request,
+                counts,
+                (first.first_row, first.rows),
+                0,
+                first_quality,
+            )?;
             queue.write_buffer(&first.uniform, 0, bytemuck::bytes_of(&uniform));
             let mut encoder = device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Z3L final render photons") });
@@ -843,6 +882,8 @@ impl Tracer {
             // and one fence carry a sample: the driver no longer drains the pipe between bands, which
             // on an A4 plate was nine sync waits per sample (U165).
             for band in &accumulators.bands {
+                let mut band_quality = quality;
+                band_quality.reservoir_base = layout::reservoir_base(band.rows, request.width(), mix.channels);
                 let uniform = layout::uniform_quality(
                     camera,
                     lighting,
@@ -850,7 +891,7 @@ impl Tracer {
                     counts,
                     (band.first_row, band.rows),
                     sample,
-                    quality,
+                    band_quality,
                 )?;
                 queue.write_buffer(&band.uniform, 0, bytemuck::bytes_of(&uniform));
             }
@@ -1004,6 +1045,10 @@ pub struct Watch<'a> {
     pub environment_map: Option<&'a scene::EnvironmentMap>,
     /// Whether the run keeps one radiance channel per scene light (Y27).
     pub light_mix: bool,
+    /// Whether direct light reuses weighted reservoirs across neighbour pixels (Y29).
+    pub reservoir: bool,
+    /// How many fresh light candidates one reservoir vertex draws per sample (Y29).
+    pub reservoir_lights: u32,
     /// The caller's identity for each light the frame carries, for a mixed run (Y27).
     pub light_ids: &'a crate::job::LightIds,
 }
@@ -1024,6 +1069,8 @@ impl<'a> Watch<'a> {
             photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
             environment_map: None,
             light_mix: false,
+            reservoir: false,
+            reservoir_lights: crate::DEFAULT_RESERVOIR_LIGHTS,
             light_ids: &NO_LIGHT_IDS,
         }
     }

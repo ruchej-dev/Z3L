@@ -496,7 +496,10 @@ pub fn headless_definitions() -> Vec<Tool> {
              `delete`, `override_standard` and `reset_standard` follow the window's own rules, \
              including workspace overrides of standard records. `folder_create` and `folder_rename` \
              manage material folders; `texture_import`, `texture_replace`, `texture_rename`, \
-             `texture_duplicate` and `texture_delete` manage the workspace `textures/` assets; \
+             `texture_duplicate`, `texture_delete` and `texture_generate` manage the workspace \
+             `textures/` assets (the generator draws a tileable wood, parquet, laminate, marble, \
+             ceramic or fruit decor from physical numbers and a seed, and can attach it as a \
+             Surface decor in the same request); \
              `library_connect`, `library_disconnect` and `library_rename` manage external read-only \
              libraries; `package_save`, `archive_export`, `archive_import` and `package_import` \
              move a whole library package; `upgrade` converts an older library schema; `preview` \

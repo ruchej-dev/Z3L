@@ -9,12 +9,12 @@
 use std::path::{Path, PathBuf};
 
 use crate::catalog::{Catalog, Connection, LibraryInfo, LibraryKind, next_connection_base};
-use crate::edit::MaterialEdit;
+use crate::edit::{DecorEdit, MaterialEdit};
 use crate::emboss::Emboss;
 use crate::id::MaterialId;
 use crate::library::Library;
 use crate::light::Light;
-use crate::material::{Base, Material, MaterialError, MaterialKind};
+use crate::material::{Base, DecorDirection, Material, MaterialError, MaterialKind};
 use crate::package::{Packaged, free_texture_name, read_archive_entries, validate_pictures};
 use crate::picture::PictureError;
 use crate::store::{
@@ -25,6 +25,7 @@ use crate::wire::{LIBRARY_VERSION, RecordError, parse_library_text, record_to_va
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use units::Degrees;
 
 /// The default width and height of a material preview picture, in pixels.
 pub const PREVIEW_WIDTH: u32 = 360;
@@ -282,6 +283,28 @@ pub enum MaterialRequest {
         #[serde(default)]
         dry_run: bool,
     },
+    /// Generate a tileable procedural decor PNG into the workspace `textures/` folder and
+    /// optionally attach it as a Surface record's decor in the same operation (Y30).
+    TextureGenerate {
+        /// The destination under `textures/` (`oak.png`, `wood/oak.png`), or a free family name
+        /// when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
+        /// The family and its physical numbers; lengths are integer micrometres on the wire.
+        settings: crate::generator::TextureSettings,
+        /// An optional Surface record to attach the picture to as its decor.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        material: Option<u32>,
+        /// The decor's grain direction in millidegrees when attaching, `0..<360000`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        direction: Option<Degrees>,
+        /// Overwrite an existing texture, keeping the old picture as a sibling backup.
+        #[serde(default)]
+        replace: bool,
+        /// Validate and report without writing.
+        #[serde(default)]
+        dry_run: bool,
+    },
     /// Rewrite the workshop's library file in the current schema, keeping the old bytes as a backup.
     Upgrade {
         /// Validate and report without writing.
@@ -368,6 +391,9 @@ pub enum OpError {
     /// A picture file could not be decoded.
     #[error("{0}")]
     Picture(#[from] PictureError),
+    /// A procedural texture request was refused by name.
+    #[error("{0}")]
+    Texture(#[from] crate::generator::TextureError),
     /// The channel edit on one record was refused.
     #[error("{id} (`{name}`): {error}; nothing was written")]
     Edit {
@@ -511,6 +537,9 @@ impl Workshop {
             }
             MaterialRequest::PackageImport { folder, name, dry_run } => {
                 self.package_import(Path::new(folder), name.as_deref(), *dry_run)
+            }
+            MaterialRequest::TextureGenerate { target, settings, material, direction, replace, dry_run } => {
+                self.texture_generate(target.as_deref(), settings, *material, *direction, *replace, *dry_run)
             }
             MaterialRequest::Upgrade { dry_run } => self.upgrade(*dry_run),
             MaterialRequest::Preview { .. } => Err(OpError::NeedsRenderer),
@@ -1162,6 +1191,201 @@ impl Workshop {
         if let Some(object) = outcome.body.as_object_mut() {
             object.insert("dry_run".to_owned(), json!(dry_run));
         }
+        Ok(outcome)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn texture_generate(
+        &self,
+        target: Option<&str>,
+        settings: &crate::generator::TextureSettings,
+        material: Option<u32>,
+        direction: Option<Degrees>,
+        replace: bool,
+        dry_run: bool,
+    ) -> Result<Outcome, OpError> {
+        let store = self.require_store()?;
+        crate::generator::validate(settings)?;
+        let direction = match direction {
+            Some(degrees) => Some(
+                DecorDirection::angle(degrees)
+                    .map_err(|error| OpError::refused(format!("texture direction: {error}; nothing was written")))?,
+            ),
+            None => None,
+        };
+        let relative = match target {
+            Some(target) => normalize_texture_target(target)?,
+            None => {
+                let stem = format!("{}.png", settings.family.default_name());
+                let free = free_picture_name(&store.textures(), &stem)
+                    .map_err(|reason| OpError::refused(format!("{reason}; nothing was written")))?;
+                format!("{}/{}", crate::store::TEXTURES_DIR, free)
+            }
+        };
+        let exists = store.root().join(&relative).is_file();
+        if replace && !exists {
+            return Err(OpError::refused(format!(
+                "texture `{relative}` is not in {} to replace; nothing was written",
+                store.root().display()
+            )));
+        }
+        if !replace && store.root().join(&relative).exists() {
+            return Err(OpError::refused(format!(
+                "texture `{relative}` already exists in {}; name another target or pass `replace` to keep the old picture as a backup; nothing was written",
+                store.root().display()
+            )));
+        }
+        // Validate the optional decor attachment before writing anything: the record must be an
+        // editable Surface and the decor fields valid. The picture file is written before the edit
+        // so the library validation finds it on disk.
+        let attach = match material {
+            Some(id) => {
+                let catalog = self.catalog()?;
+                let id = material_id(id)?;
+                let record = self.editable_record(&catalog, id)?;
+                if record.base().is_none() {
+                    return Err(OpError::refused(format!(
+                        "{id} (`{}`) is a Light, which emits and does not carry a decor; nothing was written",
+                        record.name()
+                    )));
+                }
+                let decor = DecorEdit {
+                    picture: Some(relative.clone()),
+                    width: Some(settings.tile_width),
+                    height: Some(settings.tile_height),
+                    direction,
+                    ..DecorEdit::default()
+                };
+                let edit = MaterialEdit { decor: Some(decor), ..MaterialEdit::default() };
+                let edited =
+                    edit.apply(&record).map_err(|error| OpError::Edit { id, name: record.name().to_owned(), error })?;
+                let workspace = catalog.workspace_library().cloned().unwrap_or_default();
+                workspace
+                    .with_record(edited.clone())
+                    .map_err(|error| OpError::Library { path: store.library_path(), error })?;
+                Some((id, edit, edited))
+            }
+            None => None,
+        };
+        let body_settings = |body: &mut Value| {
+            if let Some(object) = body.as_object_mut() {
+                object.insert("family".to_owned(), json!(settings.family.word()));
+                object.insert("width".to_owned(), json!(settings.width));
+                object.insert("height".to_owned(), json!(settings.height));
+                object.insert("tile_width_um".to_owned(), json!(settings.tile_width.micrometres()));
+                object.insert("tile_height_um".to_owned(), json!(settings.tile_height.micrometres()));
+                object.insert("repeat".to_owned(), json!(settings.repeat));
+                object.insert("seed".to_owned(), json!(settings.seed));
+            }
+        };
+        let attach_body = |body: &mut Value, edited: &Material, prevalidated: bool| -> Result<(), OpError> {
+            if let Some(object) = body.as_object_mut() {
+                object.insert("material_id".to_owned(), json!(edited.id().get()));
+                object.insert("material".to_owned(), record_json(edited)?);
+                object.insert("library".to_owned(), json!(store.library_path().display().to_string()));
+                if prevalidated {
+                    object.insert("channels".to_owned(), json!(["decor"]));
+                }
+            }
+            Ok(())
+        };
+        if dry_run {
+            let mut body = json!({
+                "path": relative,
+                "source": "procedural",
+                "replace": replace,
+                "dry_run": true,
+                "nothing_written": true,
+            });
+            body_settings(&mut body);
+            if let Some((_, _, edited)) = &attach {
+                attach_body(&mut body, edited, true)?;
+            }
+            let sentence = format!(
+                "dry run: would generate {} texture `{relative}` ({} x {}, {} x {} mm, seed {}) in {}{}",
+                settings.family.word(),
+                settings.width,
+                settings.height,
+                settings.tile_width.micrometres() as f64 / 1000.0,
+                settings.tile_height.micrometres() as f64 / 1000.0,
+                settings.seed,
+                store.root().display(),
+                attach
+                    .as_ref()
+                    .map(|(id, _, record)| format!(" and attach it to material {id} `{}`", record.name()))
+                    .unwrap_or_default()
+            );
+            let mut outcome = Outcome::new("texture_generate", sentence, body);
+            outcome.texture = Some(relative);
+            outcome.dry_run = true;
+            return Ok(outcome);
+        }
+        let generated = crate::generator::generate(settings)?;
+        let bytes = generated.picture().png_bytes()?;
+        let temp = store.root().join(format!(".z3l-texture-generate-{}.png.tmp", std::process::id()));
+        std::fs::write(&temp, &bytes).map_err(|error| {
+            OpError::refused(format!("cannot write {}: {error}; nothing was written", temp.display()))
+        })?;
+        let written: Result<Option<PathBuf>, OpError> = if replace {
+            store
+                .replace_texture(&relative, &temp)
+                .map(Some)
+                .map_err(|error| OpError::refused(format!("{error}; nothing was written")))
+        } else {
+            let short = relative
+                .strip_prefix(&format!("{}/", crate::store::TEXTURES_DIR))
+                .unwrap_or(relative.as_str())
+                .to_owned();
+            self.texture_import(&temp, Some(&short), false).map(|_| None)
+        };
+        let _ = std::fs::remove_file(&temp);
+        let texture_backup = written?;
+        let attached = match &attach {
+            Some((id, edit, _)) => Some(self.edit(id.get(), edit, false)?),
+            None => None,
+        };
+        let body = {
+            let mut body = json!({
+                "path": relative,
+                "source": "procedural",
+                "replace": replace,
+                "dry_run": false,
+                "nothing_written": false,
+                "texture_backup": texture_backup.as_ref().map(|path| path.display().to_string()),
+            });
+            body_settings(&mut body);
+            if let Some(outcome) = &attached {
+                if let Some(record) = &outcome.material {
+                    attach_body(&mut body, record, false)?;
+                }
+                if let Some(object) = body.as_object_mut() {
+                    object.insert(
+                        "backup".to_owned(),
+                        json!(outcome.backup.as_ref().map(|path| path.display().to_string())),
+                    );
+                }
+            }
+            body
+        };
+        let sentence = format!(
+            "generated {} texture `{relative}` ({} x {}, {} x {} mm, seed {}) in {}{}",
+            settings.family.word(),
+            settings.width,
+            settings.height,
+            settings.tile_width.micrometres() as f64 / 1000.0,
+            settings.tile_height.micrometres() as f64 / 1000.0,
+            settings.seed,
+            store.root().display(),
+            attached
+                .as_ref()
+                .and_then(|outcome| outcome.material.as_ref())
+                .map(|record| format!(" and attached it to material {} `{}`", record.id(), record.name()))
+                .unwrap_or_default()
+        );
+        let mut outcome = Outcome::new("texture_generate", sentence, body);
+        outcome.texture = Some(relative);
+        outcome.backup = attached.as_ref().and_then(|outcome| outcome.backup.clone()).or(texture_backup);
+        outcome.material = attached.and_then(|outcome| outcome.material);
         Ok(outcome)
     }
 
@@ -2313,5 +2537,220 @@ mod tests {
         let text = serde_json::to_string(&edit).expect("custom emboss serializes");
         let back: EmbossEdit = serde_json::from_str(&text).expect("custom emboss parses");
         assert_eq!(back, edit);
+    }
+
+    fn small_settings(family: crate::generator::TextureFamily) -> crate::generator::TextureSettings {
+        let mut settings = crate::generator::TextureSettings::of_family(family);
+        settings.width = 48;
+        settings.height = 48;
+        settings.seed = 11;
+        settings
+    }
+
+    fn picture_flat(picture: &crate::picture::Picture) -> f64 {
+        let bytes = picture.rgba8();
+        let count = bytes.len() as f64 / 4.0 * 3.0;
+        let sum: f64 =
+            bytes.as_chunks::<4>().0.iter().map(|p| f64::from(p[0]) + f64::from(p[1]) + f64::from(p[2])).sum();
+        let mean = sum / count;
+        let variance: f64 = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|p| p[..3].iter().map(move |v| (f64::from(*v) - mean).powi(2)))
+            .sum();
+        (variance / count).sqrt()
+    }
+
+    fn picture_seam_max_ratio(picture: &crate::picture::Picture) -> f64 {
+        let (w, h) = (picture.width(), picture.height());
+        let mut seam_max: f64 = 0.0;
+        let diff = |a: [u8; 4], b: [u8; 4]| -> f64 { (0..3).map(|c| (f64::from(a[c]) - f64::from(b[c])).abs()).sum() };
+        for y in 0..h {
+            seam_max = seam_max.max(diff(picture.texel(0, y).expect("texel"), picture.texel(w - 1, y).expect("texel")));
+        }
+        for x in 0..w {
+            seam_max = seam_max.max(diff(picture.texel(x, 0).expect("texel"), picture.texel(x, h - 1).expect("texel")));
+        }
+        let mut interior_max: f64 = 0.0;
+        for y in 0..h {
+            for x in 0..w {
+                interior_max = interior_max
+                    .max(diff(picture.texel(x, y).expect("texel"), picture.texel((x + 1) % w, y).expect("texel")));
+            }
+        }
+        seam_max / interior_max.max(1.0e-9)
+    }
+
+    #[test]
+    fn every_procedural_family_writes_a_tileable_png_into_the_scratch_library() {
+        use crate::generator::TextureFamily;
+        let (store, workshop) = workshop("generate families");
+        for family in TextureFamily::ALL {
+            let settings = small_settings(family);
+            let outcome = workshop
+                .execute(&MaterialRequest::TextureGenerate {
+                    target: None,
+                    settings,
+                    material: None,
+                    direction: None,
+                    replace: false,
+                    dry_run: false,
+                })
+                .expect("the family generates");
+            let relative = outcome.texture.clone().expect("a texture path");
+            assert!(relative.starts_with("textures/") && relative.ends_with(".png"), "{relative}");
+            let file = store.root().join(&relative);
+            assert!(file.is_file(), "{family:?} wrote {relative}");
+            assert!(std::fs::read(&file).expect("the file reads").starts_with(&[0x89, b'P', b'N', b'G']));
+            let picture = crate::picture::Picture::read(&file).expect("the PNG decodes");
+            assert_eq!((picture.width(), picture.height()), (48, 48), "{family:?}");
+            assert!(picture_flat(&picture) > 2.0, "{family:?} is not flat");
+            assert!(picture_seam_max_ratio(&picture) < 1.2, "{family:?} wraps without a seam");
+            assert_eq!(outcome.body["family"], json!(family.word()));
+        }
+        assert!(store.textures().is_dir());
+    }
+
+    #[test]
+    fn a_generated_texture_attaches_to_a_surface_keeps_backups_and_refuses_by_name() {
+        use crate::generator::TextureFamily;
+        let (store, workshop) = workshop("generate attach");
+        let created = workshop
+            .execute(&MaterialRequest::Create {
+                id: Some(5),
+                name: "Marble top".to_owned(),
+                kind: MaterialKind::Surface,
+                group: None,
+                edit: MaterialEdit::default(),
+                dry_run: false,
+            })
+            .expect("a Surface record");
+        let record = created.material.expect("a record");
+        assert_eq!(record.id(), id(5));
+        let original = std::fs::read(store.library_path()).expect("the library before");
+
+        let mut settings = small_settings(TextureFamily::Marble);
+        settings.tile_width = Length::from_millimetres(600).expect("a width");
+        settings.tile_height = Length::from_millimetres(400).expect("a height");
+        let dry = workshop
+            .execute(&MaterialRequest::TextureGenerate {
+                target: Some("stone/marble-gen.png".to_owned()),
+                settings: settings.clone(),
+                material: Some(5),
+                direction: Some(Degrees::from_millidegrees(90_000)),
+                replace: false,
+                dry_run: true,
+            })
+            .expect("the dry run validates");
+        assert!(dry.dry_run && dry.body["nothing_written"] == json!(true));
+        assert!(!store.root().join("textures/stone/marble-gen.png").exists(), "a dry run writes no picture");
+        assert_eq!(std::fs::read(store.library_path()).expect("the library"), original);
+
+        let landed = workshop
+            .execute(&MaterialRequest::TextureGenerate {
+                target: Some("stone/marble-gen.png".to_owned()),
+                settings: settings.clone(),
+                material: Some(5),
+                direction: Some(Degrees::from_millidegrees(90_000)),
+                replace: false,
+                dry_run: false,
+            })
+            .expect("the generator writes and attaches");
+        assert_eq!(landed.texture.as_deref(), Some("textures/stone/marble-gen.png"));
+        let attached = landed.material.expect("the attached record");
+        let decor = attached.base().and_then(Base::decor).expect("the record wears the decor");
+        assert_eq!(decor.picture(), "textures/stone/marble-gen.png");
+        assert_eq!(decor.width(), Length::from_millimetres(600).expect("a width"));
+        assert_eq!(decor.height(), Length::from_millimetres(400).expect("a height"));
+        assert_eq!(decor.grain_degrees(), Degrees::from_millidegrees(90_000));
+        assert_eq!(std::fs::read(store.root().join("library.json.bak")).expect("backup"), original);
+
+        // Refusals write nothing: an existing target without replace, a hostile parameter, and a
+        // Light record that cannot take a decor.
+        let before = std::fs::read(store.root().join("textures/stone/marble-gen.png")).expect("picture");
+        let clash = workshop
+            .execute(&MaterialRequest::TextureGenerate {
+                target: Some("stone/marble-gen.png".to_owned()),
+                settings: settings.clone(),
+                material: None,
+                direction: None,
+                replace: false,
+                dry_run: false,
+            })
+            .expect_err("an existing target is refused without replace");
+        assert!(clash.to_string().contains("already exists"), "{clash}");
+        let mut broken = settings.clone();
+        broken.repeat = 99;
+        let refusal = workshop
+            .execute(&MaterialRequest::TextureGenerate {
+                target: Some("stone/broken.png".to_owned()),
+                settings: broken,
+                material: None,
+                direction: None,
+                replace: false,
+                dry_run: false,
+            })
+            .expect_err("a hostile repeat is refused by name");
+        assert!(refusal.to_string().contains("repeat"), "{refusal}");
+        assert!(!store.root().join("textures/stone/broken.png").exists());
+
+        let lamp = workshop
+            .execute(&MaterialRequest::Create {
+                id: Some(6),
+                name: "Lamp".to_owned(),
+                kind: MaterialKind::Light,
+                group: None,
+                edit: MaterialEdit::default(),
+                dry_run: false,
+            })
+            .expect("a Light record");
+        assert!(lamp.material.is_some());
+        let no_decor = workshop
+            .execute(&MaterialRequest::TextureGenerate {
+                target: Some("stone/on-lamp.png".to_owned()),
+                settings: settings.clone(),
+                material: Some(6),
+                direction: None,
+                replace: false,
+                dry_run: false,
+            })
+            .expect_err("a Light cannot carry a decor");
+        assert!(no_decor.to_string().contains("Light"), "{no_decor}");
+        assert!(!store.root().join("textures/stone/on-lamp.png").exists(), "the refused attach wrote no picture");
+
+        // Replacing keeps the old picture beside the new one as a backup.
+        let replaced = workshop
+            .execute(&MaterialRequest::TextureGenerate {
+                target: Some("stone/marble-gen.png".to_owned()),
+                settings: {
+                    let mut s = settings.clone();
+                    s.seed = 12;
+                    s
+                },
+                material: None,
+                direction: None,
+                replace: true,
+                dry_run: false,
+            })
+            .expect("the replace lands");
+        let backup = replaced.backup.expect("a picture backup");
+        assert_eq!(std::fs::read(&backup).expect("the backup reads"), before);
+        assert_ne!(std::fs::read(store.root().join("textures/stone/marble-gen.png")).expect("new"), before);
+    }
+
+    #[test]
+    fn a_texture_generate_request_round_trips_through_json() {
+        let request = MaterialRequest::TextureGenerate {
+            target: Some("wood/oak-gen.png".to_owned()),
+            settings: small_settings(crate::generator::TextureFamily::Wood),
+            material: Some(5),
+            direction: Some(Degrees::from_millidegrees(45_000)),
+            replace: false,
+            dry_run: true,
+        };
+        let value = serde_json::to_value(&request).expect("json");
+        let back: MaterialRequest = serde_json::from_value(value).expect("parse");
+        assert_eq!(back, request);
     }
 }

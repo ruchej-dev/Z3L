@@ -76,6 +76,16 @@ pub enum PictureError {
         /// How many bytes arrived.
         bytes: usize,
     },
+    /// A generated picture that could not be encoded as a PNG.
+    #[error("the generated picture {width} by {height} could not be encoded as a PNG: {reason}")]
+    Encode {
+        /// The picture's width in texels.
+        width: u32,
+        /// The picture's height in texels.
+        height: u32,
+        /// What the encoder said.
+        reason: String,
+    },
 }
 
 /// The texels of one decor picture, eight-bit sRGB RGBA, row-major from the top.
@@ -177,6 +187,49 @@ impl Picture {
     /// The picture's height in texels.
     pub const fn height(&self) -> u32 {
         self.height
+    }
+
+    /// Builds a picture from eight-bit sRGB RGBA texels, row-major from the top.
+    ///
+    /// The sides are held to the same one-texel and [`MAX_PICTURE_SIDE`] bounds a file reader
+    /// enforces, so a generator can never produce a picture the frame refuses.
+    pub fn from_rgba8(width: u32, height: u32, rgba8: Vec<u8>) -> Result<Self, PictureError> {
+        let path = PathBuf::from("<generated>");
+        if width == 0 || height == 0 {
+            return Err(PictureError::Empty { path, width, height });
+        }
+        if width > MAX_PICTURE_SIDE || height > MAX_PICTURE_SIDE {
+            return Err(PictureError::TooWide { path, width, height });
+        }
+        let expected = usize::try_from(u64::from(width) * u64::from(height))
+            .ok()
+            .and_then(|pixels| pixels.checked_mul(4))
+            .ok_or(PictureError::Length { path: path.clone(), width, height, bytes: rgba8.len() })?;
+        if rgba8.len() != expected {
+            return Err(PictureError::Length { path, width, height, bytes: rgba8.len() });
+        }
+        Ok(Self { width, height, rgba8 })
+    }
+
+    /// The PNG bytes of this picture, eight-bit RGBA, for the library's atomic write.
+    pub fn png_bytes(&self) -> Result<Vec<u8>, PictureError> {
+        let mut out = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut out, self.width, self.height);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().map_err(|error| PictureError::Encode {
+                width: self.width,
+                height: self.height,
+                reason: error.to_string(),
+            })?;
+            writer.write_image_data(&self.rgba8).map_err(|error| PictureError::Encode {
+                width: self.width,
+                height: self.height,
+                reason: error.to_string(),
+            })?;
+        }
+        Ok(out)
     }
 
     /// The texels, four bytes each, row-major from the top.

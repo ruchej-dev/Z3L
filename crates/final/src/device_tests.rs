@@ -498,6 +498,8 @@ fn a_bounce_limit_changes_the_picture_and_a_clamp_bounds_every_sample() {
                     photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
                     environment_map: None,
                     light_mix: false,
+                    reservoir: false,
+                    reservoir_lights: crate::DEFAULT_RESERVOIR_LIGHTS,
                     light_ids: &crate::LightIds::default(),
                 },
             )
@@ -2532,6 +2534,8 @@ fn the_learned_denoiser_beats_the_wavelet_filter_on_the_board_fixture() {
                     photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
                     environment_map: None,
                     light_mix: false,
+                    reservoir: false,
+                    reservoir_lights: crate::DEFAULT_RESERVOIR_LIGHTS,
                     light_ids: &crate::LightIds::default(),
                 },
             )
@@ -2639,6 +2643,8 @@ fn the_learned_denoiser_leaves_every_stripe_edge_column_where_the_wavelet_filter
                 photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
                 environment_map: None,
                 light_mix: false,
+                reservoir: false,
+                reservoir_lights: crate::DEFAULT_RESERVOIR_LIGHTS,
                 light_ids: &crate::LightIds::default(),
             },
         )
@@ -2729,6 +2735,8 @@ fn a_time_budget_stops_the_run_on_the_samples_it_has() {
                 photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
                 environment_map: None,
                 light_mix: false,
+                reservoir: false,
+                reservoir_lights: crate::DEFAULT_RESERVOIR_LIGHTS,
                 light_ids: &crate::LightIds::default(),
             },
         )
@@ -2887,6 +2895,8 @@ fn the_split_filter_beats_the_single_wavelet_at_one_accumulation_on_the_board_fi
                     photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
                     environment_map: None,
                     light_mix: false,
+                    reservoir: false,
+                    reservoir_lights: crate::DEFAULT_RESERVOIR_LIGHTS,
                     light_ids: &crate::LightIds::default(),
                 },
             )
@@ -3023,6 +3033,8 @@ fn render_with_photons(
                 photon_resolution: photons.photon_resolution,
                 environment_map: None,
                 light_mix: false,
+                reservoir: false,
+                reservoir_lights: crate::DEFAULT_RESERVOIR_LIGHTS,
                 light_ids: &crate::LightIds::default(),
             },
         )
@@ -3664,4 +3676,210 @@ fn a_light_mix_refuses_its_caps_and_incompatible_settings_by_name() {
         assert!(matches!(error, FinalError::LightMixIncompatible { .. }), "{error:?}");
         assert!(error.to_string().contains(feature), "{error}");
     }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Y29: direct-light reservoirs reused across neighbour pixels.
+// ---------------------------------------------------------------------------------------------------
+
+/// The reservoir settings one fixture render is made with.
+#[derive(Clone, Copy)]
+struct ReservoirOptions {
+    reservoir: bool,
+    reservoir_lights: u32,
+}
+
+impl ReservoirOptions {
+    const ON: Self = Self { reservoir: true, reservoir_lights: crate::DEFAULT_RESERVOIR_LIGHTS };
+    const OFF: Self = Self { reservoir: false, reservoir_lights: crate::DEFAULT_RESERVOIR_LIGHTS };
+}
+
+/// One raw render of `frame` through the tracer with the reservoir's settings explicit.
+fn render_with_reservoir(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    frame: &SceneFrame,
+    camera: Camera,
+    request: Request,
+    reservoir: ReservoirOptions,
+) -> crate::Accumulation {
+    let mut tracer = Tracer::new(device).expect("the integrator compiles");
+    tracer.prepare(device, frame, 193).expect("the frame uploads");
+    let progress = Progress::new(request.samples());
+    let snapshots = Snapshots::new();
+    tracer
+        .render(
+            device,
+            queue,
+            camera,
+            &frame.lighting,
+            request,
+            crate::Watch {
+                progress: &progress,
+                snapshots: &snapshots,
+                neural: false,
+                keep_frames: false,
+                budget: None,
+                bounces: 24,
+                sample_clamp: 1.0e6,
+                photon_map: false,
+                photon_count: crate::DEFAULT_PHOTON_COUNT,
+                photon_resolution: crate::DEFAULT_PHOTON_RESOLUTION,
+                environment_map: None,
+                light_mix: false,
+                reservoir: reservoir.reservoir,
+                reservoir_lights: reservoir.reservoir_lights,
+                light_ids: &crate::LightIds::default(),
+            },
+        )
+        .expect("the frame renders")
+}
+
+/// A broad matte floor seen from above, eight ceiling lamps of different powers and four
+/// rectangular ceiling windows each half hidden by a board above the eye: several lights, a partly
+/// occluded window, and smooth shading gradients so the error at 32 samples is the direct light's
+/// own (Y29). The floor's low albedo keeps deep indirect bounces from drowning the direct estimate.
+fn reservoir_fixture() -> (SceneFrame, Camera) {
+    let mut frame = SceneFrame::default();
+    frame.push(Drawable::new(
+        id(1),
+        plate(-12000.0, -12000.0, 12000.0, 12000.0, 0.0),
+        DMat4::IDENTITY,
+        [0.2, 0.195, 0.19, 1.0],
+    ));
+    frame.lighting.key_color = [0.0; 3];
+    frame.lighting.environment = [0.01, 0.01, 0.01];
+    for index in 0..8 {
+        let x = -1200.0 + (index as f64 % 4.0) * 800.0;
+        let y = -800.0 + (index / 4) as f64 * 1600.0;
+        frame.lighting.points.push(scene::PointLight {
+            position: DVec3::new(x, y, 1800.0 + (index % 3) as f64 * 200.0),
+            color: [1.0, 1.0, 1.0],
+            power: 800.0 + 50.0 * index as f32,
+            proxy: false,
+        });
+    }
+    for index in 0..4 {
+        let x = -1500.0 + index as f64 * 1000.0;
+        frame.lighting.areas.push(scene::AreaLight {
+            origin: DVec3::new(x, 500.0, 2400.0),
+            half_width: DVec3::new(350.0, 0.0, 0.0),
+            half_height: DVec3::new(0.0, 250.0, 0.0),
+            color: [1.0, 1.0, 1.0],
+            power: 900.0 + 100.0 * index as f32,
+            portal: None,
+        });
+        // A board above the eye hides half of each ceiling window from the floor.
+        frame.push(Drawable::new(
+            id(10 + index as u64),
+            plate(-350.0, -250.0, 50.0, 250.0, 0.0),
+            DMat4::from_scale_rotation_translation(DVec3::ONE, DQuat::IDENTITY, DVec3::new(x, 500.0, 2000.0)),
+            [0.5, 0.5, 0.5, 1.0],
+        ));
+    }
+    let camera = look_at(DVec3::new(-200.0, -3000.0, 1200.0), DVec3::new(0.0, 300.0, 0.0), DVec3::Z);
+    (frame, camera)
+}
+
+#[test]
+fn a_reservoir_cleans_many_lights_and_a_partly_hidden_window_at_thirty_two_samples() {
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to carry a reservoir");
+        return;
+    };
+    let (frame, camera) = reservoir_fixture();
+    let request = |samples| Request::new(48, 36, samples).expect("a small fixture render");
+    let reference =
+        linear_of(&render_with_reservoir(&device, &queue, &frame, camera, request(512), ReservoirOptions::OFF));
+    let off = linear_of(&render_with_reservoir(&device, &queue, &frame, camera, request(32), ReservoirOptions::OFF));
+    let on = linear_of(&render_with_reservoir(&device, &queue, &frame, camera, request(32), ReservoirOptions::ON));
+    let on_again =
+        linear_of(&render_with_reservoir(&device, &queue, &frame, camera, request(32), ReservoirOptions::ON));
+    let off_error = relative_picture_error(&off, &reference);
+    let on_error = relative_picture_error(&on, &reference);
+    let reference_mean = picture_mean_luminance(&reference);
+    let on_mean = picture_mean_luminance(&on);
+    println!(
+        "reservoir 32 spp: off error {off_error:.5}, on error {on_error:.5}; means on {on_mean:.5} reference          {reference_mean:.5}"
+    );
+    assert!(reference_mean > 1.0e-4, "the fixture is lit: {reference_mean}");
+    assert_eq!(on, on_again, "fixed seeds and settings make the reservoir picture deterministic");
+    assert!(
+        on_error < off_error * 0.75,
+        "the reservoir is measurably closer at 32 samples: on {on_error} against off {off_error}"
+    );
+    assert!(
+        (on_mean - reference_mean).abs() / reference_mean < 0.03,
+        "the reservoir keeps the mean brightness: on {on_mean} against reference {reference_mean}"
+    );
+}
+
+#[test]
+fn a_reservoir_that_is_off_is_the_same_picture_and_its_light_count_is_refused_by_name() {
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to hold the reservoir switch");
+        return;
+    };
+    let (frame, camera) = reservoir_fixture();
+    let request = Request::new(32, 24, 8).expect("a tiny render");
+    let picture = |options: ReservoirOptions, frame: &SceneFrame| -> Vec<u8> {
+        let accumulation = render_with_reservoir(&device, &queue, frame, camera, request, options);
+        let image = accumulation.raw_image().expect("the raw picture");
+        crate::encode_png(&image, 1.0).expect("the picture encodes")
+    };
+    let off_default = picture(ReservoirOptions::OFF, &frame);
+    let off_min = picture(ReservoirOptions { reservoir: false, reservoir_lights: crate::MIN_RESERVOIR_LIGHTS }, &frame);
+    let off_max = picture(ReservoirOptions { reservoir: false, reservoir_lights: crate::MAX_RESERVOIR_LIGHTS }, &frame);
+    assert_eq!(off_default, off_min, "the light count does not reach the switch-off path");
+    assert_eq!(off_default, off_max, "and the picture is the same at the other end of the range");
+    let on = picture(ReservoirOptions::ON, &frame);
+    assert_ne!(off_default, on, "the switch on changes the picture it is there to clean");
+
+    // A frame with no point or rectangular light has no reservoir to draw from: inactive, so the on
+    // picture is the off picture byte for byte.
+    let mut dark = frame.clone();
+    dark.lighting.areas.clear();
+    dark.lighting.points.clear();
+    assert_eq!(
+        picture(ReservoirOptions::OFF, &dark),
+        picture(ReservoirOptions::ON, &dark),
+        "a dark frame with the switch on is the switch-off picture"
+    );
+
+    // The hostile light count is a named refusal both in the settings and in the layout check.
+    let defaults = Settings::default_for(request).expect("a setting").with_reservoir(true);
+    for hostile in [0, crate::MIN_RESERVOIR_LIGHTS - 1, crate::MAX_RESERVOIR_LIGHTS + 1, u32::MAX] {
+        let error = defaults.clone().with_reservoir_lights(hostile).expect_err("a hostile light count is refused");
+        assert!(matches!(error, FinalError::ReservoirLights { .. }), "{hostile} was accepted");
+        assert!(error.to_string().contains("light"), "the refusal names the light count: {error}");
+        let error = crate::gpu::layout::reservoir_setup(&frame.lighting, true, hostile)
+            .expect_err("a hostile light count is refused by the layout too");
+        assert!(matches!(error, FinalError::ReservoirLights { .. }), "{hostile} was accepted by the layout");
+    }
+    // The memory cap is a named refusal for a request whose reservoir would exceed it, checked before
+    // any buffer is allocated.
+    let huge = Request::new(4000, 4000, 1).expect("sixteen megapixels is inside the image cap");
+    let error = crate::gpu::layout::reservoir_memory(huge.pixels()).expect_err("past the reservoir memory cap");
+    assert!(matches!(error, FinalError::ReservoirMemory { .. }), "{error:?}");
+    assert!(error.to_string().contains("reservoir"), "{error}");
+
+    // A light mix keeps per-light channels and cannot share the run with a reservoir.
+    let mixed = Settings::default_for(Request::new(32, 24, 1).expect("a small render"))
+        .expect("a setting")
+        .with_reservoir(true)
+        .with_light_mix(true);
+    let progress = Progress::new(mixed.request().samples());
+    let mut tracer = Tracer::new(&device).expect("the tracer");
+    let error = run(
+        &mut tracer,
+        &device,
+        &queue,
+        Input { frame: &frame, camera, revision: 7, light_ids: &crate::LightIds::default() },
+        &mixed,
+        &progress,
+        &Snapshots::new(),
+    )
+    .expect_err("a light mix and a reservoir cannot share one run");
+    assert!(matches!(error, FinalError::ReservoirIncompatible { .. }), "{error:?}");
+    assert!(error.to_string().contains("light mix"), "{error}");
 }
