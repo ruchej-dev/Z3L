@@ -322,16 +322,7 @@ impl Project {
     /// The root container defines the world frame and cannot be moved. The placement stays relative to
     /// the parent container, so moving a container moves all of its leaves.
     pub fn set_node_placement(&mut self, id: Id, placement: Placement) -> Result<Revision, ProjectError> {
-        if id == self.root.id() {
-            return Err(ProjectError::RootImmutable { id });
-        }
-        let next_revision = self.next_revision()?;
-        let Some(node) = self.node_mut(id) else {
-            return Err(ProjectError::NodeNotFound { id });
-        };
-        node.set_placement(placement);
-        self.revision = next_revision;
-        Ok(next_revision)
+        self.set_node_placements(&[(id, placement)])
     }
 
     /// Replaces several node placements at once and bumps the revision once.
@@ -357,13 +348,30 @@ impl Project {
             }
         }
         let next_revision = self.next_revision()?;
+        // A bound item may slide on its host face or turn about its normal, never lift off it; a
+        // host move carries every attached item in the same revision (H3, ADR 0362).
+        let mut bindings: Vec<(Id, ContactHost)> = Vec::new();
+        for (id, placement) in placements {
+            if let Some(updated) = self.slide_contact_binding(*id, *placement, placements)? {
+                bindings.push((*id, updated));
+            }
+        }
         for (id, placement) in placements {
             let Some(node) = self.node_mut(*id) else {
                 return Err(ProjectError::NodeNotFound { id: *id });
             };
             node.set_placement(*placement);
         }
+        for (id, binding) in bindings {
+            let value = serde_json::to_value(&binding).map_err(|_| ContactError::NonFinite)?;
+            let Some(node) = self.node_mut(id) else {
+                return Err(ProjectError::NodeNotFound { id });
+            };
+            node.properties_mut().insert(SYSTEM_CONTACT_HOST, PropertyValue::structured(value))?;
+        }
         self.revision = next_revision;
+        let explicit: Vec<Id> = placements.iter().map(|(id, _)| *id).collect();
+        self.propagate_contact_hosts(&explicit);
         Ok(next_revision)
     }
 

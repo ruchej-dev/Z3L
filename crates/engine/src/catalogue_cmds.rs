@@ -13,11 +13,12 @@
 //! through [`Deps`] and never opens a file itself. One act is one undo entry, which the session
 //! takes around the dispatch.
 
-use model::{Id, ItemId, Placement, Project, ProjectError, PropertyValue, SYSTEM_CLASS};
+use model::{ContactPlane, Id, ItemId, Placement, Project, ProjectError, PropertyValue, SYSTEM_CLASS};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use text::Message;
+use units::Length;
 
 use crate::commands::{CommandError, CommandOutcome, CommandSpec, Deps};
 use crate::node_cmds::parse;
@@ -50,6 +51,24 @@ pub struct CatalogueInsert {
     /// The name the tree shows for the new node; absent uses the record's own name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The contact plane the record's asset carries, when it has one (H3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contact_plane: Option<ContactPlane>,
+    /// The host face the inserted asset is contacted on, when the pointer met a real host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contact_host: Option<CatalogueContact>,
+}
+
+/// One contact host face an inserted asset attaches to.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogueContact {
+    /// The host node whose face receives the asset.
+    pub host: Id,
+    /// The world contact point on the host face, in micrometres.
+    pub point: [Length; 3],
+    /// The host face outward normal, unit direction.
+    pub normal: [f64; 3],
 }
 
 /// What an insertion does when the record names a model the library does not hold.
@@ -113,6 +132,23 @@ fn insert_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -> Result<
     // node unclassified (ADR 0267).
     if let Some(class) = class {
         project.set_property(id, SYSTEM_CLASS, PropertyValue::class(class))?;
+    }
+    if let Some(plane) = params.contact_plane.clone() {
+        project.set_contact_plane(id, Some(plane))?;
+    }
+    if let Some(contact) = &params.contact_host {
+        if params.contact_plane.is_none() {
+            return Err(CommandError::InvalidParams {
+                command: CATALOGUE_INSERT_ID,
+                message: "a contact host needs the record's contact plane".to_owned(),
+            });
+        }
+        let point = model::world_point_mm(contact.point);
+        let normal = model::world_normal(contact.normal).map_err(|error| CommandError::InvalidParams {
+            command: CATALOGUE_INSERT_ID,
+            message: error.to_string(),
+        })?;
+        project.attach_contact(id, contact.host, point, normal)?;
     }
     Ok(CommandOutcome::created(id))
 }

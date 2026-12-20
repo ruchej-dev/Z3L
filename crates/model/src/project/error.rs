@@ -43,6 +43,9 @@ pub enum ProjectError {
     /// A profile member's section, guide or ends are invalid.
     #[error("invalid profile member geometry: {0}")]
     InvalidProfileMember(#[from] MemberError),
+    /// A contact plane, host binding or contact placement is invalid.
+    #[error("invalid contact placement: {0}")]
+    Contact(#[from] crate::ContactError),
     /// A plinth's run, kind or entity is invalid.
     #[error("invalid plinth construction: {0}")]
     InvalidPlinth(#[from] PlinthError),

@@ -3078,10 +3078,22 @@ messages! {
         "A niche fitting needs an opening with two walls",
         "Фурнитуре ниши нужен проём с двумя стенками"
     ],
+    InsertNonOpposing = [
+        "The contact plane does not oppose this surface normal; point at a face facing it",
+        "Контактная плоскость не противоположна нормали поверхности; укажите встречную грань"
+    ],
     CmdPlace = ["Place", "Разместить"],
     CmdPlaceAtWorldZero = ["Place at world zero", "На начало мира"],
     CmdPlaceSelection = ["Place selection", "Разместить выделение"],
     CmdSetPivot = ["Set pivot", "Задать точку вращения"],
+    CmdSetContactPlane = ["Set contact plane", "Задать контактную плоскость"],
+    CmdClearContactPlane = ["Clear contact plane", "Убрать контактную плоскость"],
+    CmdPlaceOnContact = ["Place on contact", "Поставить на контактную поверхность"],
+    CmdDetachContact = ["Detach from host", "Открепить от хоста"],
+    ContactHost = ["Host", "Хост"],
+    ContactPlane = ["Contact plane", "Контактная плоскость"],
+    ContactHostMissing = ["Host {}", "Хост {}"],
+    ContactAttached = ["Attached to {}", "Прикреплено к {}"],
     CmdSetDecor = ["Place the material's picture", "Задать раскладку декора"],
     CmdSetTextureDirection = ["Set the texture direction", "Задать направление текстуры"],
     CmdSetMaterial = ["Assign material", "Назначить материал"],

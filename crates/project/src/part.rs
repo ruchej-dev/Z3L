@@ -160,6 +160,12 @@ mod tests {
             )
             .expect("a property");
         check_part(&document, &path()).expect("a property is not a node kind");
+
+        // An asset's part document root may carry its contact plane record (H3).
+        let plane = model::ContactPlane::new([units::Length::ZERO; 3], geom::DVec3::Z).expect("a contact plane");
+        document.set_contact_plane(document.root().id(), Some(plane)).expect("the root carries a contact plane");
+        assert!(document.contact_plane(document.root().id()).is_some());
+        check_part(&document, &path()).expect("a contact plane is document data");
     }
 
     #[test]

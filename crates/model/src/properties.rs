@@ -17,7 +17,7 @@ use serde_json::Value;
 use thiserror::Error;
 use units::{Degrees, Length};
 
-use crate::{ClassCode, Id, ItemId};
+use crate::{ClassCode, ContactHost, ContactPlane, Id, ItemId};
 
 /// The reserved system property keys of a node (ADR 0034).
 pub const SYSTEM_COMPONENT: &str = "component";
@@ -60,6 +60,16 @@ pub const SYSTEM_MANUAL: &str = "manual";
 /// `+Z` beyond its own box. The flag is document data so a reopened scene keeps its cutaway; the
 /// session's hidden flag stays view state and is never written (ADR 0065).
 pub const SYSTEM_CUTAWAY: &str = "cutaway";
+
+/// The optional node-local contact plane an asset or part document carries (H3, ADR 0362).
+///
+/// Stored as a structured [`PropertyValue`] validated as a [`ContactPlane`]; absent on an asset
+/// without one.
+pub const SYSTEM_CONTACT_PLANE: &str = "contact.plane";
+/// The optional binding of a scene node to a host face (H3, ADR 0362).
+///
+/// Stored as a structured [`PropertyValue`] validated as a [`ContactHost`]; absent on a free node.
+pub const SYSTEM_CONTACT_HOST: &str = "contact.host";
 
 /// The element list of the K3 project a product was imported from, as the file stated it.
 ///
@@ -406,6 +416,23 @@ pub(crate) fn validate_property_value(key: &str, value: &PropertyValue) -> Resul
         SYSTEM_CLASS => match value {
             PropertyValue::Class { .. } => Ok(()),
             _ => Err(PropertyError::Invalid { key: key.to_owned(), message: "must be a class code".to_owned() }),
+        },
+        SYSTEM_CONTACT_PLANE => match value {
+            PropertyValue::Structured { value } if serde_json::from_value::<ContactPlane>(value.clone()).is_ok() => {
+                Ok(())
+            }
+            _ => Err(PropertyError::Invalid {
+                key: key.to_owned(),
+                message: "must be a contact plane record".to_owned(),
+            }),
+        },
+        SYSTEM_CONTACT_HOST => match value {
+            PropertyValue::Structured { value } if serde_json::from_value::<ContactHost>(value.clone()).is_ok() => {
+                Ok(())
+            }
+            _ => {
+                Err(PropertyError::Invalid { key: key.to_owned(), message: "must be a contact host record".to_owned() })
+            }
         },
         SYSTEM_MATERIAL_NAME => match value {
             PropertyValue::Text { .. } => Ok(()),
