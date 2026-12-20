@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A solid can now be lofted through two or more ordered closed planar sections: the Model tab's Loft cell (and the command palette) collects closed drawings in click order with a live preview and commits one body in one undo entry while consuming the drawings, the object card lists the sections with earlier/later/remove rows and both capped or collapsed ends, and `object.loft.*` edits one part at a time as one undo entry (`object.loft.create`, `object.loft.from_paths`, `object.loft.section.add`/`remove`/`reorder`/`set`, `object.loft.ends.set`) (F2, ADR 0360). A scene file written before schema 59 no longer opens directly.
+
 - A render can keep one channel per scene light with the opt-in `Light mix` switch (off by default, so the picture without it stays byte-identical): while a mixed picture is kept, the Scene lights card's rows switch, scale (0–400 %) and colour each light and recompose the shown and saved picture without tracing again, leaving the scene's lights and session visibility untouched; the mix refuses by name past 8 scene lights or 1.5 GiB and together with a photon map, a time budget or the learned denoiser (Y27, ADR 0356).
 
 - The Render place's Frame card gains an Area selector — Whole frame, Crop rectangle with four pixel fields, or Around node with a scene-node picker — rendering the same padded plan as the CLI into an image of the rectangle's size, with one sentence for a crop outside the frame or a missing node and the crop kept across a light-mix recombination (Y28, ADR 0357).

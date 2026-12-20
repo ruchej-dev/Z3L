@@ -48,36 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **F2** A solid is lofted through two or more ordered closed planar sections, with caps and editable section data
-  Why: Observation: `model.create.loft` is a planned cell in the Create group and U102 kept the
-   selection order in the session explicitly so "a loft through several sections needs to know
-   which profile came first", but no `Feature::Loft` exists and the body only extrudes one flat
-   contour along Z. The owner asked for a realistic flame/plume tool after the kitchen flame
-   was built from cones; a loft through teardrop sections along a curved spine gives a shaped
-   tongue that a sweep with one section cannot express alone, and the same tool builds tapered
-   legs, handles, bottles and transition pieces. D9 and N42 cover bent panels and furniture
-   profile members, not a geometry-body loft through arbitrary ordered sections.
-  Shape: Add `Feature::Loft` to a constructive body in `crates/model/src/object.rs`: two or
-   more closed planar section contours (captured from selected contour/path objects in the
-   session selection order, frozen into the feature like a boolean tool), each with its
-   placement/frame, winding and stable segment ids, an optional cap flag at each end and an
-   optional guide/spine; define the correspondence between consecutive rings and the refusal
-   rules (fewer than two sections, self-crossing rings, incompatible winding or an empty
-   result) in an ADR before the first edit. Extend the kernel port and truck adapter with loft,
-   build the mesh in `crates/param`, include sections in the mesh cache revision inputs, add
-   `object.loft.create` and section add/remove/reorder/edit commands (one undo entry each),
-   expose the feature in query and the scene file, and wire the planned `model.create.loft`
-   cell to a tool/card that shows the section order, caps and a live preview with Enter/Escape.
-   Reuse the sweep frame and ring sampling where they meet.
-  Done: Tests loft through two and three ordered teardrop/circle sections along a curved spine
-   and assert a closed solid, bounds, volume and caps; reversing the section order changes the
-   solid and a single-section loft is refused by name; an incompatible winding, self-crossing
-   section or empty loft is a named refusal; section reorder/edit is one undo entry, an edit
-   rebuilds only that mesh cache entry, the structure round-trips in the scene file, and
-   viewport and final tracer draw the same solid; the UI card shows the ordered sections and a
-   live preview; cargo xtask ci is green.
-  `files: crates/model/src/object.rs,crates/geom/src,crates/kernel/src/lib.rs,crates/kernel-truck/src/lib.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/engine/src,crates/ui/src/draw.rs,crates/ui/src/toolbars/spec.rs`
-
 ## Bugs
 
 ## Next
@@ -451,6 +421,36 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: xtask/src/main.rs,plan/map.md,AGENTS.md,.pi/skills,docs/domain,plan/STATUS.md`
 
 ## Done
+
+- `[x]` **F2** A solid is lofted through two or more ordered closed planar sections, with caps and editable section data
+  Why: Observation: `model.create.loft` is a planned cell in the Create group and U102 kept the
+   selection order in the session explicitly so "a loft through several sections needs to know
+   which profile came first", but no `Feature::Loft` exists and the body only extrudes one flat
+   contour along Z. The owner asked for a realistic flame/plume tool after the kitchen flame
+   was built from cones; a loft through teardrop sections along a curved spine gives a shaped
+   tongue that a sweep with one section cannot express alone, and the same tool builds tapered
+   legs, handles, bottles and transition pieces. D9 and N42 cover bent panels and furniture
+   profile members, not a geometry-body loft through arbitrary ordered sections.
+  Shape: Add `Feature::Loft` to a constructive body in `crates/model/src/object.rs`: two or
+   more closed planar section contours (captured from selected contour/path objects in the
+   session selection order, frozen into the feature like a boolean tool), each with its
+   placement/frame, winding and stable segment ids, an optional cap flag at each end and an
+   optional guide/spine; define the correspondence between consecutive rings and the refusal
+   rules (fewer than two sections, self-crossing rings, incompatible winding or an empty
+   result) in an ADR before the first edit. Extend the kernel port and truck adapter with loft,
+   build the mesh in `crates/param`, include sections in the mesh cache revision inputs, add
+   `object.loft.create` and section add/remove/reorder/edit commands (one undo entry each),
+   expose the feature in query and the scene file, and wire the planned `model.create.loft`
+   cell to a tool/card that shows the section order, caps and a live preview with Enter/Escape.
+   Reuse the sweep frame and ring sampling where they meet.
+  Done: Tests loft through two and three ordered teardrop/circle sections along a curved spine
+   and assert a closed solid, bounds, volume and caps; reversing the section order changes the
+   solid and a single-section loft is refused by name; an incompatible winding, self-crossing
+   section or empty loft is a named refusal; section reorder/edit is one undo entry, an edit
+   rebuilds only that mesh cache entry, the structure round-trips in the scene file, and
+   viewport and final tracer draw the same solid; the UI card shows the ordered sections and a
+   live preview; cargo xtask ci is green.
+  `files: crates/model/src/object.rs,crates/geom/src,crates/kernel/src/lib.rs,crates/kernel-truck/src/lib.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/engine/src,crates/ui/src/draw.rs,crates/ui/src/toolbars/spec.rs` — `f48ee30`
 
 - `[x]` **F3** The Sweep tool takes a drawn profile and a trajectory, like 3ds Max, with a hint on every step
   Why: The Sweep cell stamps a hardcoded flame body, while the owner expects the 3ds Max sweep
