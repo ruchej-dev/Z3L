@@ -66,6 +66,7 @@ usage: z3l                 open the editor
                     [--studio <percent>] [--global-light] [--camera scene|fit] [--no-denoise]
                     [--bounces <n>] [--clamp <radiance>] [--denoise-strength <percent>]
                     [--photon-map] [--photon-count <n>] [--photon-resolution <cells>]
+                    [--reservoir] [--reservoir-lights <n>]
                     [--only <node>] [--hide <node>]...
                     [--crop x,y,w,h | --region <node>]
        z3l render-batch <scene.z3l> --out <dir> [--sweep <key>=<v1>,<v2>...]... [--manifest <json>]
@@ -73,6 +74,7 @@ usage: z3l                 open the editor
                     [--global-light] [--camera scene|fit] [--no-denoise] [--bounces <n>]
                     [--clamp <radiance>] [--denoise-strength <percent>]
                     [--photon-map] [--photon-count <n>] [--photon-resolution <cells>]
+                    [--reservoir] [--reservoir-lights <n>]
                     [--only <node>] [--hide <node>]... [--crop x,y,w,h | --region <node>]
        z3l viewport <scene.z3l> --out <path> [--size <w>x<h>]
        z3l guide           print the domain guide a caller reads before it builds
@@ -158,6 +160,11 @@ render draws the final image of a saved scene and writes it as a PNG, with no wi
   --photon-resolution <cells>
                      cells along the frame's longest side of the world-space photon grid, 4 to 32;
                      16 by default, which bounds the grid at 512 KB
+  --reservoir        reuse direct-light samples across neighbour pixels in a weighted reservoir over
+                     point and rectangular lights; off by default, which is the tracer of before
+                     byte for byte
+  --reservoir-lights <n>
+                     fresh light samples one reservoir vertex draws per sample, 1 to 16; 1 by default
   --neural-denoise   refine the filtered picture with the learned network (off by default; keeps the
                      wavelet filter as the fallback)
   --time-budget <seconds>
@@ -671,6 +678,10 @@ pub struct RenderArgs {
     pub photon_count: u32,
     /// How many cells the photon grid has along the frame's longest side.
     pub photon_resolution: u32,
+    /// Whether direct light reuses weighted reservoirs across neighbour pixels (Y29).
+    pub reservoir: bool,
+    /// How many fresh light candidates one reservoir vertex draws per sample (Y29).
+    pub reservoir_lights: u32,
     /// The look the finished picture is toned with (Y22).
     pub look: Look,
     /// Show only this node and its descendants, framing its bounds (U179).
@@ -737,6 +748,10 @@ pub struct RenderBatchArgs {
     pub photon_count: u32,
     /// How many cells the photon grid has along the frame's longest side for the base variant.
     pub photon_resolution: u32,
+    /// Whether direct light reuses weighted reservoirs across neighbour pixels for the base variant.
+    pub reservoir: bool,
+    /// How many fresh light candidates one reservoir vertex draws per sample for the base variant.
+    pub reservoir_lights: u32,
     /// The look the finished picture is toned with (Y22).
     pub look: Look,
     /// Show only this node and its descendants for every variant.
@@ -1011,6 +1026,8 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
     let mut photon_map = false;
     let mut photon_count = r#final::DEFAULT_PHOTON_COUNT;
     let mut photon_resolution = r#final::DEFAULT_PHOTON_RESOLUTION;
+    let mut reservoir = false;
+    let mut reservoir_lights = r#final::DEFAULT_RESERVOIR_LIGHTS;
     let mut look = Look::new();
     let mut only = None;
     let mut hide = Vec::new();
@@ -1040,6 +1057,10 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
             "--photon-count" => photon_count = parse_photon_count(value(&mut words, "--photon-count")?)?,
             "--photon-resolution" => {
                 photon_resolution = parse_photon_resolution(value(&mut words, "--photon-resolution")?)?;
+            }
+            "--reservoir" => reservoir = true,
+            "--reservoir-lights" => {
+                reservoir_lights = parse_reservoir_lights(value(&mut words, "--reservoir-lights")?)?;
             }
             "--denoise-strength" => {
                 denoise_strength = denoise_percent(value(&mut words, "--denoise-strength")?)?;
@@ -1082,6 +1103,8 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
         photon_map,
         photon_count,
         photon_resolution,
+        reservoir,
+        reservoir_lights,
         look,
         only,
         hide,
@@ -1112,6 +1135,8 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
     let mut photon_map = false;
     let mut photon_count = r#final::DEFAULT_PHOTON_COUNT;
     let mut photon_resolution = r#final::DEFAULT_PHOTON_RESOLUTION;
+    let mut reservoir = false;
+    let mut reservoir_lights = r#final::DEFAULT_RESERVOIR_LIGHTS;
     let mut look = Look::new();
     let mut only = None;
     let mut hide = Vec::new();
@@ -1149,6 +1174,10 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
             "--photon-count" => photon_count = parse_photon_count(value(&mut words, "--photon-count")?)?,
             "--photon-resolution" => {
                 photon_resolution = parse_photon_resolution(value(&mut words, "--photon-resolution")?)?;
+            }
+            "--reservoir" => reservoir = true,
+            "--reservoir-lights" => {
+                reservoir_lights = parse_reservoir_lights(value(&mut words, "--reservoir-lights")?)?;
             }
             "--denoise-strength" => {
                 denoise_strength = denoise_percent(value(&mut words, "--denoise-strength")?)?;
@@ -1201,6 +1230,8 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
         photon_map,
         photon_count,
         photon_resolution,
+        reservoir,
+        reservoir_lights,
         look,
         only,
         hide,
@@ -1326,6 +1357,20 @@ pub(crate) fn parse_photon_resolution(text: &str) -> Result<u32, CliError> {
             "`{text}` is not between {} and {} photon grid cells",
             r#final::MIN_PHOTON_RESOLUTION,
             r#final::MAX_PHOTON_RESOLUTION
+        )));
+    }
+    Ok(value)
+}
+
+/// A reservoir's fresh-candidate count the flag carries, refused outside its bounds.
+pub(crate) fn parse_reservoir_lights(text: &str) -> Result<u32, CliError> {
+    let value: u32 =
+        text.parse().map_err(|_| CliError::Usage(format!("`{text}` is not a whole number of light samples")))?;
+    if !(r#final::MIN_RESERVOIR_LIGHTS..=r#final::MAX_RESERVOIR_LIGHTS).contains(&value) {
+        return Err(CliError::Usage(format!(
+            "`{text}` is not between {} and {} light samples per reservoir vertex",
+            r#final::MIN_RESERVOIR_LIGHTS,
+            r#final::MAX_RESERVOIR_LIGHTS
         )));
     }
     Ok(value)
@@ -3438,6 +3483,40 @@ mod tests {
     }
 
     #[test]
+    fn the_reservoir_switch_and_light_count_are_read_and_bounded() {
+        let defaults = parse(&words(&["render", "scene.z3l", "--out", "plate.png"])).expect("a render");
+        let Command::Render(defaults) = defaults else { panic!("a render") };
+        assert!(!defaults.reservoir, "the reservoir starts off");
+        assert_eq!(defaults.reservoir_lights, r#final::DEFAULT_RESERVOIR_LIGHTS);
+        let named =
+            parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--reservoir", "--reservoir-lights", "4"]))
+                .expect("a named render");
+        let Command::Render(named) = named else { panic!("a render") };
+        assert!(named.reservoir);
+        assert_eq!(named.reservoir_lights, 4);
+        let batch = parse(&words(&[
+            "render-batch",
+            "scene.z3l",
+            "--out",
+            "out",
+            "--sweep",
+            "samples=1,2",
+            "--reservoir",
+            "--reservoir-lights",
+            "2",
+        ]))
+        .expect("a batch");
+        let Command::RenderBatch(batch) = batch else { panic!("a batch") };
+        assert!(batch.reservoir);
+        assert_eq!(batch.reservoir_lights, 2);
+        for hostile in ["0", "17", "many"] {
+            let error = parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--reservoir-lights", hostile]))
+                .expect_err("a hostile light count is refused");
+            assert!(error.to_string().contains("light"), "{hostile}: {error}");
+        }
+    }
+
+    #[test]
     fn bounces_and_a_sample_clamp_are_read_and_refused_out_of_range() {
         let defaults = parse(&words(&["render", "scene.z3l", "--out", "plate.png"])).expect("a render");
         let Command::Render(defaults) = defaults else { panic!("a render") };
@@ -3522,6 +3601,8 @@ mod tests {
                 photon_map: false,
                 photon_count: r#final::DEFAULT_PHOTON_COUNT,
                 photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+                reservoir: false,
+                reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
                 look: r#final::Look::new(),
                 only: None,
                 hide: Vec::new(),
@@ -3569,6 +3650,8 @@ mod tests {
                 photon_map: false,
                 photon_count: r#final::DEFAULT_PHOTON_COUNT,
                 photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+                reservoir: false,
+                reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
                 look: r#final::Look::new(),
                 only: None,
                 hide: Vec::new(),
@@ -3600,6 +3683,8 @@ mod tests {
                 photon_map: false,
                 photon_count: r#final::DEFAULT_PHOTON_COUNT,
                 photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+                reservoir: false,
+                reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
                 look: r#final::Look::new(),
                 only: Some(Id::new(5).expect("an id")),
                 hide: vec![Id::new(7).expect("an id"), Id::new(8).expect("an id")],

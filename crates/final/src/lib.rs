@@ -157,6 +157,32 @@ pub const MAX_LIGHT_MIX_LIGHTS: u32 = 8;
 /// per-light picture.
 pub const MAX_LIGHT_MIX_BYTES: u64 = 1_536 * 1024 * 1024;
 
+/// The fewest fresh light candidates one reservoir vertex draws per sample (Y29).
+///
+/// A reservoir refines its fresh draw with the four neighbour pixels' reservoirs; zero fresh draws
+/// would leave the reuse with nothing to estimate, so the floor is one.
+pub const MIN_RESERVOIR_LIGHTS: u32 = 1;
+
+/// The most fresh light candidates one reservoir vertex draws per sample (Y29).
+///
+/// Each fresh draw costs one shadow ray and one BSDF evaluation per vertex, so the cap bounds the
+/// work a hostile request could ask for.
+pub const MAX_RESERVOIR_LIGHTS: u32 = 16;
+
+/// The fresh light candidates a reservoir vertex draws by default (Y29).
+pub const DEFAULT_RESERVOIR_LIGHTS: u32 = 1;
+
+/// The vertex depths whose direct light a reservoir keeps (Y29): the primary and the first
+/// secondary vertex.
+pub const RESERVOIR_SLOTS: u32 = 2;
+
+/// The most memory a reservoir run may keep, in bytes (Y29).
+///
+/// Counted as `pixels × 128`: two halves (double buffered by sample) and four `vec4` words per
+/// record carrying up to five source samples. A print-sized image fits; a request past the cap is
+/// refused by name rather than allocating an unbounded per-pixel reservoir.
+pub const MAX_RESERVOIR_BYTES: u64 = 1_536 * 1024 * 1024;
+
 /// How many pixels beyond a cropped window the denoise filter reads.
 ///
 /// A crop rendered with the filter on traces this many pixels of margin around the requested
@@ -612,6 +638,30 @@ pub enum FinalError {
     /// A recombination asked of pictures that kept no per-light channels.
     #[error("this render kept no light mix; render with the light mix switched on to recombine it")]
     LightMixMissing,
+    /// A fresh light-candidate count outside its range (Y29).
+    #[error("a reservoir draws {min} to {max} light samples per vertex, and {count} were asked for")]
+    ReservoirLights {
+        /// The candidate count the request carried.
+        count: u32,
+        /// The fewest candidates the crate accepts.
+        min: u32,
+        /// The most candidates the crate accepts.
+        max: u32,
+    },
+    /// A reservoir whose per-pixel storage would exceed the memory cap (Y29).
+    #[error("a reservoir needs {bytes} bytes for this image and keeps at most {max}")]
+    ReservoirMemory {
+        /// The bytes the reservoir would hold.
+        bytes: u64,
+        /// The most bytes a reservoir keeps.
+        max: u64,
+    },
+    /// A direct-light reservoir that cannot share a run with another render setting (Y29).
+    #[error("a direct-light reservoir cannot run with {feature}: it averages several lights per vertex")]
+    ReservoirIncompatible {
+        /// The setting that has no per-light or per-lane channel for the reservoir.
+        feature: &'static str,
+    },
 }
 
 impl FinalError {

@@ -36,6 +36,21 @@ const AREA_ALIAS_WORDS: usize = MAX_AREAS.div_ceil(4);
 /// The most scene lights one mixed render keeps a channel for, as the array length the uniform reads.
 const MAX_MIX: usize = crate::MAX_LIGHT_MIX_LIGHTS as usize;
 
+/// The `vec4` words one pixel's reservoir record occupies in `light_mix` (Y29): two halves
+/// (double buffered by sample) and four words carrying up to five source samples. The memory cap
+/// counts the same number of bytes.
+pub(crate) const RESERVOIR_VEC4_PER_PIXEL: u32 = 2 * 4;
+
+/// The `vec4` index in a band's `light_mix` buffer where the reservoir records start (Y29).
+///
+/// The mix channels are the buffer's prefix, so the records start right after them and at zero
+/// when the mix is off.
+pub(crate) fn reservoir_base(rows: u32, width: u32, mix_channels: u32) -> u32 {
+    let pixels = u64::from(rows).saturating_mul(u64::from(width));
+    let base = pixels.saturating_mul(u64::from(mix_channels));
+    u32::try_from(base).unwrap_or(u32::MAX)
+}
+
 /// One face as the shader reads it: three vertices and the surface's colour.
 ///
 /// The fourth channel of every vector is unused and zero. It is there because a `vec3` in a storage
@@ -378,6 +393,11 @@ pub(crate) struct Uniform {
     pub(crate) point_mix: [[u32; 4]; ALIAS_WORDS],
     /// The channel of each compacted rectangular light, zero for a light folded into the world.
     pub(crate) area_mix: [u32; 4],
+    /// Reservoir (Y29): `x` the `vec4` index in `light_mix` where this band's reservoir records
+    /// start, `y` one when active, `z` fresh candidate draws per vertex, `w` vertex slots.
+    pub(crate) reservoir: [u32; 4],
+    /// `x` the point lights' class share of a draw, `y` the rectangles', `z` and `w` unused.
+    pub(crate) reservoir_share: [f32; 4],
 }
 
 /// The light-mix channel of every scene light the frame carries (Y27).
@@ -836,6 +856,10 @@ pub(crate) struct Quality {
     pub(crate) tables: TableFields,
     /// The light-mix channels of this run; the zero layout when the mix is off (Y27).
     pub(crate) mix: MixLayout,
+    /// The direct-light reservoir of this run (Y29); inactive when the switch is off.
+    pub(crate) reservoir: ReservoirSetup,
+    /// The `vec4` index in `light_mix` where this band's reservoir records start.
+    pub(crate) reservoir_base: u32,
 }
 
 impl Default for Quality {
@@ -847,6 +871,8 @@ impl Default for Quality {
             decor_base: [1, 1, 0, 0],
             tables: TableFields::default(),
             mix: MixLayout::default(),
+            reservoir: ReservoirSetup::default(),
+            reservoir_base: 0,
         }
     }
 }
@@ -893,6 +919,96 @@ impl Default for PhotonSetup {
             total_cells: 0,
         }
     }
+}
+
+/// The direct-light reservoir's class shares and candidate count for one run (Y29).
+///
+/// The fresh draw picks a class — point or rectangular light — by the emitted power each carries,
+/// then a light inside that class by the alias table the uniform already carries. The class share is
+/// one more probability in the source density: a point light drawn with `q_point * share` and a
+/// rectangle with `q_area * share * area_pdf`, which is what the multiple-importance weights divide
+/// by. `active` is false when the switch is off or the frame carries no light of either class.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ReservoirSetup {
+    /// Whether the shader takes the reservoir path.
+    pub(crate) active: bool,
+    /// How many fresh light candidates one vertex draws per sample.
+    pub(crate) lights: u32,
+    /// `x` the point lights' share of a draw, `y` the rectangles', `z` and `w` unused.
+    pub(crate) share: [f32; 4],
+}
+
+impl Default for ReservoirSetup {
+    fn default() -> Self {
+        Self { active: false, lights: crate::DEFAULT_RESERVOIR_LIGHTS, share: [0.0; 4] }
+    }
+}
+
+/// Builds the reservoir setup for one run, or refuses a hostile light count by name (Y29).
+///
+/// The class shares use the same compaction rules the uniform does: proxy and dead point lights are
+/// skipped, only [`MAX_POINT_LIGHTS`] live points and [`MAX_AREAS`] rectangles are uploaded, and the
+/// flux of each class is its luminant emitted power. A frame with no lit point or rectangular light
+/// returns inactive, so the switch on draws the switch-off picture byte for byte.
+pub(crate) fn reservoir_setup(lighting: &Lighting, enabled: bool, lights: u32) -> Result<ReservoirSetup, FinalError> {
+    if !(crate::MIN_RESERVOIR_LIGHTS..=crate::MAX_RESERVOIR_LIGHTS).contains(&lights) {
+        return Err(FinalError::ReservoirLights {
+            count: lights,
+            min: crate::MIN_RESERVOIR_LIGHTS,
+            max: crate::MAX_RESERVOIR_LIGHTS,
+        });
+    }
+    if !enabled {
+        return Ok(ReservoirSetup { active: false, lights, share: [0.0; 4] });
+    }
+    let luminance = |colour: [f64; 3]| 0.2126 * colour[0] + 0.7152 * colour[1] + 0.0722 * colour[2];
+    let mut point_flux = 0.0f64;
+    let mut point_slot = 0usize;
+    for light in &lighting.points {
+        if light.proxy || light.power <= 0.0 {
+            continue;
+        }
+        if point_slot >= MAX_POINT_LIGHTS {
+            break;
+        }
+        point_slot = point_slot.saturating_add(1);
+        let power = f64::from(light.power) * f64::from(scene::LIGHT_EXPOSURE) * 1.0e6;
+        let colour =
+            [f64::from(light.color[0]) * power, f64::from(light.color[1]) * power, f64::from(light.color[2]) * power];
+        point_flux += luminance(colour);
+    }
+    let mut area_flux = 0.0f64;
+    for light in lighting.areas.iter().take(MAX_AREAS) {
+        let area = light.area_mm2();
+        if area <= 0.0 || light.power <= 0.0 {
+            continue;
+        }
+        let radiance = light.radiance();
+        let scale = f64::from(scene::LIGHT_EXPOSURE) * area * std::f64::consts::PI;
+        let colour = [f64::from(radiance[0]) * scale, f64::from(radiance[1]) * scale, f64::from(radiance[2]) * scale];
+        area_flux += luminance(colour);
+    }
+    let total = point_flux + area_flux;
+    if !total.is_finite() || total <= 0.0 {
+        return Ok(ReservoirSetup { active: false, lights, share: [0.0; 4] });
+    }
+    Ok(ReservoirSetup {
+        active: true,
+        lights,
+        share: [(point_flux / total) as f32, (area_flux / total) as f32, 0.0, 0.0],
+    })
+}
+
+/// The reservoir's per-pixel storage in bytes for one request, or its named memory refusal (Y29).
+///
+/// Each pixel holds two halves (double buffered by sample) and four `vec4` words per record: 8
+/// `vec4`s, 128 bytes. The check runs before any buffer is allocated.
+pub(crate) fn reservoir_memory(pixels: u64) -> Result<(), FinalError> {
+    let bytes = pixels.saturating_mul(u64::from(RESERVOIR_VEC4_PER_PIXEL) * 16);
+    if bytes > crate::MAX_RESERVOIR_BYTES {
+        return Err(FinalError::ReservoirMemory { bytes, max: crate::MAX_RESERVOIR_BYTES });
+    }
+    Ok(())
 }
 
 /// Builds the photon map's grid and emission tables over `bounds` for one run (Y26).
@@ -1257,6 +1373,13 @@ pub(crate) fn uniform_quality(
         mix: [quality.mix.channels, quality.mix.key, 0, 0],
         point_mix: quality.mix.point,
         area_mix: quality.mix.area,
+        reservoir: [
+            quality.reservoir_base,
+            if quality.reservoir.active { 1 } else { 0 },
+            if quality.reservoir.active { quality.reservoir.lights } else { 0 },
+            if quality.reservoir.active { crate::RESERVOIR_SLOTS } else { 0 },
+        ],
+        reservoir_share: quality.reservoir.share,
     })
 }
 
@@ -1959,5 +2082,54 @@ mod tests {
         assert_eq!(packed.photon_weights, photons.weights);
         assert_eq!(packed.photon_control, [4096, 0, 0, 0]);
         assert_eq!(packed.decor_base, [12, 3, 0, 0]);
+    }
+
+    #[test]
+    fn a_reservoir_is_off_by_default_and_its_shares_uniform_and_cap_are_exact() {
+        let mut lighting = scene::Lighting { key_color: [0.0; 3], ..scene::Lighting::default() };
+        lighting.points.push(scene::PointLight {
+            position: DVec3::new(0.0, 0.0, 1000.0),
+            color: [1.0; 3],
+            power: 500.0,
+            proxy: false,
+        });
+        lighting.areas.push(scene::AreaLight {
+            origin: DVec3::new(0.0, 0.0, 1500.0),
+            half_width: DVec3::new(300.0, 0.0, 0.0),
+            half_height: DVec3::new(0.0, 300.0, 0.0),
+            color: [1.0; 3],
+            power: 500.0,
+            portal: None,
+        });
+        let off = reservoir_setup(&lighting, false, 1).expect("off");
+        assert!(!off.active, "the switch starts off");
+        assert_eq!(off.share, [0.0; 4]);
+        assert_eq!(off.lights, 1);
+        let on = reservoir_setup(&lighting, true, 1).expect("on");
+        assert!(on.active);
+        assert!((on.share[0] + on.share[1] - 1.0).abs() < 1.0e-6, "the class shares sum to one: {:?}", on.share);
+        assert!(on.share[0] > 0.0 && on.share[1] > 0.0, "both classes carry power: {:?}", on.share);
+        let dark = scene::Lighting { key_color: [0.0; 3], ..scene::Lighting::default() };
+        assert!(!reservoir_setup(&dark, true, 1).expect("dark").active, "a frame with no light is inactive");
+        for hostile in [0, crate::MIN_RESERVOIR_LIGHTS - 1, crate::MAX_RESERVOIR_LIGHTS + 1, u32::MAX] {
+            let error = reservoir_setup(&lighting, true, hostile).expect_err("a hostile light count is refused");
+            assert!(matches!(error, FinalError::ReservoirLights { .. }), "{hostile} was accepted");
+        }
+        let cap_pixels = crate::MAX_RESERVOIR_BYTES / (u64::from(RESERVOIR_VEC4_PER_PIXEL) * 16);
+        assert!(reservoir_memory(cap_pixels).is_ok(), "the memory cap itself is legal");
+        let error = reservoir_memory(cap_pixels + 1).expect_err("one pixel past the cap is refused");
+        assert!(matches!(error, FinalError::ReservoirMemory { .. }), "{error:?}");
+        assert_eq!(reservoir_base(10, 20, 0), 0);
+        assert_eq!(reservoir_base(10, 20, 3), 600);
+
+        let camera = Camera::new(DVec3::ZERO, 1000.0).expect("a camera");
+        let quality = Quality { reservoir: on, reservoir_base: 77, ..Quality::default() };
+        let packed = uniform_quality(camera, &lighting, request(), (0, 0), (0, 100), 0, quality).expect("a uniform");
+        assert_eq!(packed.reservoir, [77, 1, 1, crate::RESERVOIR_SLOTS]);
+        assert_eq!(packed.reservoir_share, on.share);
+        let off_quality = Quality { reservoir: off, ..Quality::default() };
+        let packed_off =
+            uniform_quality(camera, &lighting, request(), (0, 0), (0, 100), 0, off_quality).expect("a uniform");
+        assert_eq!(packed_off.reservoir, [0, 0, 0, 0], "the switch off packs no active reservoir");
     }
 }

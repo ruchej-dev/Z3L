@@ -340,6 +340,8 @@ fn trace(
                 photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
                 environment_map: None,
                 light_mix: false,
+                reservoir: false,
+                reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
                 light_ids: &r#final::LightIds::default(),
             },
         )
