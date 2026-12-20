@@ -1,7 +1,7 @@
 # Status
 
 STATE: milestone=M7 phase=T task=- state=idle base=8582d19 updated=2026-12-20
-STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I dev=A,B,C,D,E,F,G,H,K,M,N,P,R,S,T,U,V,W,X
+STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I core=A,B,C,D,E,F,G,H,K,M,N,P,R,S,T,U,V,W,X
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
 
@@ -53,7 +53,7 @@ light and glass and metal caustics at low samples, off by default (Y26, ADR 0348
 ## Next
 
 Nothing is scheduled on the primary stream: `dev` is the merge center, and the application work is
-the `dev` stream's, in `z3l-wt/dev` (ADR 0359).
+the `core` stream's, in `z3l-wt/core` (ADR 0359).
 
 ## Index
 

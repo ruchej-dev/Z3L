@@ -1,4 +1,4 @@
-# 0359. The primary checkout on `dev` merges, and the application stream works in `z3l-wt/dev`
+# 0359. The primary checkout on `dev` merges, and the application stream works in `z3l-wt/core`
 
 - Status: Accepted; governs `plan/STATUS.md` (`STREAMS:`), `AGENTS.md` §6.2 and the `dev` worktree
 - Date: 2026-12-20
@@ -18,11 +18,11 @@ primary is: it owns `STATE:` and `## Now`, and files a stream cannot write stay 
 
 ## Decision
 
-**The application stream is declared as the `dev` stream in its own worktree, and the primary
+**The application stream is declared as the `core` stream in its own worktree, and the primary
 checkout on `dev` becomes the merge center that works no task.**
 
-- `z3l-wt/dev` is a worktree on branch `stream/dev`; the `STREAMS:` line of `plan/STATUS.md` gives
-  it the area letters the primary owned before: `dev=A,B,C,D,E,F,G,H,K,M,N,P,R,S,T,U,V,W,X`.
+- `z3l-wt/core` is a worktree on branch `stream/core`; the `STREAMS:` line of `plan/STATUS.md` gives
+  it the area letters the primary owned before: `core=A,B,C,D,E,F,G,H,K,M,N,P,R,S,T,U,V,W,X`.
 - The primary checkout keeps what it always had: it is the one writer of `plan/`'s shared files,
   it takes a task from `## Next` into `## Now`, folds a stream's close marker into `## Done`
   (ADR 0285), merges every finished stream into `dev` with `cargo xtask ci` green, and adds the
@@ -30,8 +30,9 @@ checkout on `dev` becomes the merge center that works no task.**
 - The primary stream owns no phase: its `STATE:` stays `state=idle task=-`, `## Next` opens with
   `Nothing is scheduled`, and its queue is still `## Now` — the tasks the streams work. A session in
   the primary checkout integrates; it does not start a task.
-- The tool is unchanged: `dev` is a declared stream like `agent`, `catalog`, `prototypes`, `render`
-  and `import`, and `cargo xtask task start <ID>` in `z3l-wt/dev` writes `plan/SESSION.dev.md`.
+- The tool is unchanged: `core` is a declared stream like `agent`, `catalog`, `prototypes`, `render`
+  and `import`, and `cargo xtask task start <ID>` in `z3l-wt/core` writes `plan/SESSION.core.md`.
+  The key is `core`, not `app`, because `state-contract` reserves `app` for the primary stream.
 
 ## Consequences
 
@@ -45,7 +46,7 @@ checkout on `dev` becomes the merge center that works no task.**
   stream keeps its task state in the files it owns. What changes is that the application stream is
   one of those streams, not the primary itself.
 - `task take` on the primary is how an entry of `## Next` joins `## Now` for any stream, including
-  `dev`; `cargo xtask task <ID>` still prints the report from any checkout.
+  `core`; `cargo xtask task <ID>` still prints the report from any checkout.
 
 ## Alternatives
 
