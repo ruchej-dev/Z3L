@@ -115,6 +115,9 @@ pub enum ToolKind {
     /// pointer, its angle is edited on the tool card and Enter or a click commits it in one undo
     /// entry (F1, ADR 0353).
     Sweep,
+    /// Arms the loft mode: closed section drawings are collected in click order and Enter or ✓
+    /// commits one lofted body in one undo entry (F2, ADR 0360).
+    Loft,
     /// Creates one automatic plinth across every floor-standing product's facade lower edges: a
     /// 100 mm panel plinth, or the profile kind chosen on the card (N43, ADR 0355).
     Plinth,
@@ -886,7 +889,14 @@ const MODEL: [GroupSpec; 5] = [
                 variants: EXTRUDE_AREA,
             },
             planned("model.create.revolve", Message::ToolRevolve),
-            planned("model.create.loft", Message::ToolLoft),
+            ToolSpec {
+                id: "model.create.loft",
+                label: Message::ToolLoft,
+                icon: Some(icons::bodies::LOFT),
+                run: Some(ToolKind::Loft),
+                method: None,
+                variants: &[],
+            },
             ToolSpec {
                 id: "model.create.sweep",
                 label: Message::ToolSweep,
@@ -1483,6 +1493,7 @@ mod tests {
                 "model.booleans.subtract",
                 "model.booleans.union",
                 "model.create.extrude",
+                "model.create.loft",
                 "model.create.profile",
                 "model.create.sweep",
                 "model.primitives.cone",
@@ -1742,6 +1753,7 @@ mod tests {
             ToolKind::Extrude,
             ToolKind::Profile,
             ToolKind::Sweep,
+            ToolKind::Loft,
             ToolKind::Plinth,
             ToolKind::AreaPull,
             ToolKind::Product,
@@ -1836,8 +1848,8 @@ mod tests {
         // Six creation tools, the ruler, the draft pair and the three contour booleans.
         assert_eq!(sketch.columns(), 12);
         // The planned groups draw nothing, so the Model tab is the four primitives, the profile
-        // member, the extrusion, the sweep and the three body booleans (W1, N42, F1).
-        assert_eq!(tab("model").expect("model").columns(), 10);
+        // member, the extrusion, the loft, the sweep and the three body booleans (W1, N42, F1, F2).
+        assert_eq!(tab("model").expect("model").columns(), 11);
         // The Products group's one cell, the Panels group's four live ones (U123, U126, N43) and
         // the machining group's three: the drill and its two common-panel buttons (K10, U131).
         assert_eq!(tab("furniture").expect("furniture").columns(), 8);

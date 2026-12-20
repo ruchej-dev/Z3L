@@ -3140,6 +3140,48 @@ impl Path {
         Contour::assemble(self.entries.clone(), self.next_segment_id).map_err(PathError::Contour)
     }
 
+    /// Samples a closed path into a ring in its own drawn travel order, in whole micrometres.
+    ///
+    /// Unlike [`Path::to_contour`] this does not turn a clockwise ring counter-clockwise, so a
+    /// consumer that reads the section's winding — a loft — sees the ring as it was drawn. An open
+    /// path is refused before any sampling runs.
+    pub fn sampled_ring_points(&self, tolerance_micrometres: f64) -> Result<Vec<[Length; 2]>, PathError> {
+        if !self.closed {
+            return Err(PathError::Open);
+        }
+        if !tolerance_micrometres.is_finite() || tolerance_micrometres <= 0.0 {
+            return Err(PathError::Contour(ContourError::InvalidTolerance));
+        }
+        let mut points: Vec<[Length; 2]> = Vec::with_capacity(self.entries.len().saturating_mul(2));
+        for entry in &self.entries {
+            let segment = entry.segment();
+            let start = segment.start()?;
+            if points.last() != Some(&start) {
+                points.push(start);
+            }
+            let geometry = segment.to_geom()?;
+            let mut steps = 1_usize;
+            if let ContourSegment::Arc { radius, sweep, .. } = segment {
+                steps = arc_steps(radius, sweep, tolerance_micrometres)?;
+            }
+            for step in 1..steps {
+                let fraction = step as f64 / steps as f64;
+                let point = geometry.point_at(fraction).ok_or(ContourError::InvalidTolerance)?;
+                let document = point_to_document(point)?;
+                if points.last() != Some(&document) {
+                    points.push(document);
+                }
+            }
+            if points.len() > MAX_SAMPLED_CONTOUR_POINTS {
+                return Err(PathError::Contour(ContourError::SamplingTooDetailed { max: MAX_SAMPLED_CONTOUR_POINTS }));
+            }
+        }
+        if points.len() < 3 {
+            return Err(PathError::Contour(ContourError::TooFewSamples { count: points.len() }));
+        }
+        Ok(points)
+    }
+
     /// The closed path a geometry ring becomes, with fresh segment ids.
     ///
     /// The boundary conversion the other way, for a command that derives a shape in the geometry

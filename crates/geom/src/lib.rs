@@ -16,6 +16,7 @@
 pub mod boolean;
 pub mod contact;
 pub mod contour;
+pub mod loft;
 pub mod rect;
 pub mod ring;
 pub mod segment;

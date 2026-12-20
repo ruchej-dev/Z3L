@@ -516,6 +516,10 @@ fn body(ui: &mut Ui, view: &mut ToolView, focus: Option<ToolParam>, edit: Option
         // A card of choices alone still offers its commit when the tool has one: the by-points
         // ring's finish sits under its class row (U126). A tool that commits on its own click draws
         // the choices and nothing else.
+        if let Some(title) = view.title {
+            ui.label(RichText::new(title.text(lang)).strong());
+            ui.add_space(2.0);
+        }
         if matches!(view.commit, ToolCommit::Pair { .. }) {
             ui.add_space(2.0);
             ui.horizontal(|ui| pair_ui(ui, view.commit, &mut outcome, lang));

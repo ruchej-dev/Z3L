@@ -18,8 +18,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use geom::{DVec2, DVec3, Frame, MeshData};
 use kernel::{
-    BodyId, BooleanOp, KernelError, Measure, MeshBody, Profile, Result, SolidKernel, Sweep, TessOptions, signed_area,
-    sweep_mesh,
+    BodyId, BooleanOp, KernelError, Loft, Measure, MeshBody, Profile, Result, SolidKernel, Sweep, TessOptions,
+    loft_mesh, signed_area, sweep_mesh,
 };
 use truck_meshalgo::prelude::{MeshedShape, PolygonMesh, RobustMeshableShape, StandardVertex};
 use truck_modeling as tm;
@@ -146,6 +146,15 @@ impl SolidKernel for TruckKernel {
         // same way a mesh body is: one shared-topology shell and a check that it closes.
         let body = sweep_mesh(profile, sweep)?;
         let solid = guard("sweep", || solid_from_mesh(&body))?;
+        guard("check solid", || ensure_closed(&solid))?;
+        self.store(solid)
+    }
+
+    fn loft(&mut self, loft: &Loft) -> Result<BodyId> {
+        // The loft shell is our own closed surface (`kernel::loft_mesh`), so the solid is built the
+        // same way a sweep is: one shared-topology shell and a check that it closes.
+        let body = loft_mesh(loft)?;
+        let solid = guard("loft", || solid_from_mesh(&body))?;
         guard("check solid", || ensure_closed(&solid))?;
         self.store(solid)
     }

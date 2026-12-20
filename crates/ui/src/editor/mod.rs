@@ -42,6 +42,7 @@ pub use self::creation::PanelShape;
 pub(crate) use self::creation::{default_plinth_create, default_profile_create};
 pub use self::fill::{FILL_CLASSES, FillArm, FillSpread, PanelBuild};
 pub use self::insert::{InsertArm, InsertPreview, InsertRefusal, InsertSurface};
+pub use self::loft::LoftArm;
 pub use self::selection::{BandRule, BandView, SelectionBand};
 pub use self::sweep::SweepArm;
 mod area;
@@ -53,6 +54,7 @@ mod drawing;
 mod drilling;
 mod fill;
 mod insert;
+mod loft;
 mod measure;
 mod mesh;
 mod points;
@@ -101,6 +103,8 @@ pub struct Editor {
     drilling: Option<crate::drilling::DrillingDraft>,
     /// The sweep mode: the two picked drawings before the one command that stores the body (F3).
     sweep: Option<SweepArm>,
+    /// The loft mode: the ordered section drawings before the one command that stores the body (F2).
+    loft: Option<LoftArm>,
     /// The niche under the pointer: one measurement every tool that names a void reads (ADR 0118).
     void: crate::void::Void,
     /// Whether the niche tool itself owns the pointer, rather than a fill that consumes its value.

@@ -90,7 +90,7 @@ pub use draw_menu::{DraftMenu, DraftMenuChoice};
 pub use drilling::{BoreDraft, BoreKind, DrillPlane, DrillingDraft, DrillingDraftError, EDGE_STEP, EDGE_STEP_LARGE};
 pub use editor::{
     BandRule, BandView, BooleanArm, Editor, FILL_CLASSES, FillArm, FillSpread, InsertArm, InsertPreview, InsertRefusal,
-    InsertSurface, PanelBuild, PanelShape, SelectionBand, SweepArm,
+    InsertSurface, LoftArm, PanelBuild, PanelShape, SelectionBand, SweepArm,
 };
 pub use inventory::{ActsOn, Applies, NodeKind, Place, Row};
 pub use measure::{Measure, MeasureClick, MeasureStage};

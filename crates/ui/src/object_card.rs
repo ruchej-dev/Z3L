@@ -38,15 +38,17 @@ use engine::profile_cmds::{
     OBJECT_PROFILE_ORIENTATION_SET_ID, OBJECT_PROFILE_SECTION_SET_ID,
 };
 use engine::{
-    EditScope, NodeMaterialSet, OBJECT_SWEEP_ENDS_SET_ID, OBJECT_SWEEP_ORIENTATION_SET_ID, OBJECT_SWEEP_SCALE_SET_ID,
-    OBJECT_SWEEP_TWIST_SET_ID, ObjectBooleanRemove, ObjectCollapse, ObjectContourReplace, ObjectExtrudeHeightSet,
-    ObjectPathReplace, ObjectPrimitiveReplace, ObjectProfileContourSet, ObjectProfileEndsSet, ObjectProfileGuideSet,
-    ObjectProfileOrientationSet, ObjectProfileSectionSet, ObjectSweepEndsSet, ObjectSweepOrientationSet,
-    ObjectSweepScaleSet, ObjectSweepTwistSet, ObjectToolSet, Session,
+    EditScope, NodeMaterialSet, OBJECT_LOFT_ENDS_SET_ID, OBJECT_LOFT_SECTION_REMOVE_ID, OBJECT_LOFT_SECTION_REORDER_ID,
+    OBJECT_SWEEP_ENDS_SET_ID, OBJECT_SWEEP_ORIENTATION_SET_ID, OBJECT_SWEEP_SCALE_SET_ID, OBJECT_SWEEP_TWIST_SET_ID,
+    ObjectBooleanRemove, ObjectCollapse, ObjectContourReplace, ObjectExtrudeHeightSet, ObjectLoftEndsSet,
+    ObjectLoftSectionRemove, ObjectLoftSectionReorder, ObjectPathReplace, ObjectPrimitiveReplace,
+    ObjectProfileContourSet, ObjectProfileEndsSet, ObjectProfileGuideSet, ObjectProfileOrientationSet,
+    ObjectProfileSectionSet, ObjectSweepEndsSet, ObjectSweepOrientationSet, ObjectSweepScaleSet, ObjectSweepTwistSet,
+    ObjectToolSet, Session,
 };
 use model::{
     ClassCode, Contour, ContourEditError, ContourSegment, ContourSegmentId, EndCut, EndTreatment, Geometry, Id, ItemId,
-    MAX_BANDS, MAX_CUT_MILLIDEGREES, MAX_POLYGON_SIDES, MAX_PRIMITIVE_SIZE, MAX_SEGMENTS, MAX_SWEEP_SCALE,
+    Loft, MAX_BANDS, MAX_CUT_MILLIDEGREES, MAX_POLYGON_SIDES, MAX_PRIMITIVE_SIZE, MAX_SEGMENTS, MAX_SWEEP_SCALE,
     MAX_SWEEP_TANGENT_MILLIDEGREES, MAX_SWEEP_TWIST_MILLIDEGREES, MIN_BANDS, MIN_POLYGON_SIDES, MIN_PRIMITIVE_SIZE,
     MIN_SEGMENTS, MIN_SWEEP_SCALE, NodeQuery, Path, PathShape, Primitive, PrimitiveShape, ProfileEnds, ProfileGuide,
     ProfileMember, Project, SectionPlacement, Sweep, SweepEnd, SweepEnds,
@@ -395,6 +397,36 @@ impl SweepFrame {
     }
 }
 
+/// One accepted edit of a loft body's ordered sections or end closures (F2, ADR 0360).
+#[derive(Clone, Debug, PartialEq)]
+enum LoftEdit {
+    /// The treatment of the two ends.
+    Ends(SweepEnds),
+    /// Removes the section at this index.
+    Remove(usize),
+    /// Reorders the sections by a full permutation of their indices.
+    Reorder(Vec<usize>),
+}
+
+/// What the loft section reported this frame: accepted edits and any refusal.
+#[derive(Debug, Default)]
+struct LoftFrame {
+    edits: Vec<(LoftEdit, Option<EditScope>)>,
+    cancelled: Vec<EditScope>,
+    refused: Option<String>,
+}
+
+/// A compact row action at the 24 pt target floor, with a hint that still answers when disabled.
+fn card_row_button(ui: &mut Ui, label: &str, enabled: bool, hint: Message, lang: Lang) -> bool {
+    let response = ui.add_enabled(enabled, egui::Button::new(label).min_size(egui::vec2(24.0, 24.0)));
+    let response = if enabled {
+        response.on_hover_text(hint.text(lang))
+    } else {
+        response.on_disabled_hover_text(hint.text(lang))
+    };
+    response.clicked()
+}
+
 /// The figure a path was drawn as, and the fields the card exposes for it.
 ///
 /// A tagged figure stores its own constraint set rather than a dimension (ADR 0073), so the fields
@@ -572,6 +604,8 @@ struct ObjectSummary {
     profile: Option<ProfileMember>,
     /// The sweep feature of a swept constructive body (F3), when the body is one.
     sweep: Option<Sweep>,
+    /// The loft feature of a lofted constructive body (F2), when the body is one.
+    loft: Option<Loft>,
 }
 
 fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
@@ -588,6 +622,7 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             primitive: None,
             profile: None,
             sweep: None,
+            loft: None,
         }),
         Geometry::Primitive(primitive) => Some(ObjectSummary {
             kind: Message::PrimitiveBadgePrimitive,
@@ -600,6 +635,7 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             primitive: Some(primitive.base()),
             profile: None,
             sweep: None,
+            loft: None,
         }),
         Geometry::Constructive(constructive) => Some(ObjectSummary {
             kind: Message::PrimitiveBadgeConstructive,
@@ -612,6 +648,7 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             primitive: None,
             profile: None,
             sweep: constructive.sweep_feature().cloned(),
+            loft: constructive.loft_feature().cloned(),
         }),
         Geometry::Path(path) => Some(ObjectSummary {
             kind: Message::PrimitiveBadgePath,
@@ -624,6 +661,7 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             primitive: None,
             profile: None,
             sweep: None,
+            loft: None,
         }),
         // A set has no single ring to reshape and no solid to measure: it is the drawing a contour
         // boolean left, and the card names it rather than inventing a shape (G3).
@@ -638,6 +676,7 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             primitive: None,
             profile: None,
             sweep: None,
+            loft: None,
         }),
         Geometry::Profile(member) => Some(ObjectSummary {
             kind: Message::PrimitiveBadgeProfile,
@@ -650,6 +689,7 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             primitive: None,
             profile: Some(member.clone()),
             sweep: None,
+            loft: None,
         }),
     }
 }
@@ -716,6 +756,8 @@ fn measure_line(summary: &ObjectSummary, lang: Lang) -> String {
 fn source_truth(summary: &ObjectSummary) -> Message {
     if summary.profile.is_some() {
         Message::ProfileSourceTruth
+    } else if summary.loft.is_some() {
+        Message::LoftSourceTruth
     } else if summary.sweep.is_some() {
         Message::SweepSourceTruth
     } else if summary.primitive.is_some() {
@@ -841,6 +883,7 @@ impl ObjectCard {
         let (primitive_result, primitive_report) = self.primitive_fields(ui, &summary, fresh);
         let profile_frame = self.profile_fields(ui, session, &summary, fresh);
         let sweep_frame = self.sweep_fields(ui, &summary, fresh);
+        let loft_frame = self.loft_fields(ui, &summary, fresh);
         let contour_result =
             if contour_editing || self.figure_draft.is_some() { None } else { self.contour_text(ui, &summary) };
         let row = self.action_row(ui, object_id, &summary, mesh_edit, contour_editing, single_selection);
@@ -922,6 +965,22 @@ impl ObjectCard {
             }
             for (edit, scope) in sweep_frame.edits {
                 match replace_sweep(session, object_id, edit, scope) {
+                    Ok(()) => self.error = None,
+                    Err(error) => self.error = Some(error),
+                }
+            }
+            ui.ctx().request_repaint();
+            return action;
+        }
+        if !loft_frame.edits.is_empty() || loft_frame.refused.is_some() {
+            for scope in &loft_frame.cancelled {
+                session.cancel_edit(*scope);
+            }
+            if let Some(message) = loft_frame.refused {
+                self.error = Some(message);
+            }
+            for (edit, scope) in loft_frame.edits {
+                match replace_loft(session, object_id, edit, scope) {
                     Ok(()) => self.error = None,
                     Err(error) => self.error = Some(error),
                 }
@@ -1115,7 +1174,7 @@ impl ObjectCard {
                 .enumerate()
                 .filter_map(|(index, feature)| match feature {
                     model::Feature::Boolean(step) => Some((index, step.op(), step.tool().name())),
-                    model::Feature::Extrude(_) | model::Feature::Sweep(_) => None,
+                    model::Feature::Extrude(_) | model::Feature::Sweep(_) | model::Feature::Loft(_) => None,
                 })
                 .collect(),
             Geometry::Primitive(body) => {
@@ -1274,6 +1333,71 @@ impl ObjectCard {
             if committed && let Some(twist) = scrub::degrees(twist) {
                 frame.edits.push((SweepEdit::Twist { station: index, twist }, scope));
             }
+        }
+        frame
+    }
+
+    /// Draws the Loft section of a lofted body — the ordered sections with earlier/later/remove
+    /// rows and the two end closures — and returns the edits its controls accepted this frame
+    /// (F2, ADR 0360).
+    fn loft_fields(&mut self, ui: &mut Ui, summary: &ObjectSummary, _fresh: EditScope) -> LoftFrame {
+        let mut frame = LoftFrame::default();
+        let Some(loft) = &summary.loft else {
+            return frame;
+        };
+        let lang = crate::language(ui.ctx());
+        ui.separator();
+        ui.label(RichText::new(Message::ToolLoft.text(lang)).strong());
+        let mut start_collapse = loft.ends().start == SweepEnd::Collapse;
+        let mut end_collapse = loft.ends().end == SweepEnd::Collapse;
+        let mut ends_changed = false;
+        for (index, (caption, collapsed)) in
+            [(Message::ProfileStart, &mut start_collapse), (Message::ProfileEnd, &mut end_collapse)]
+                .into_iter()
+                .enumerate()
+        {
+            form::labeled(ui, caption.text(lang), |ui| {
+                let shown = if *collapsed { Message::SweepEndCollapse } else { Message::SweepEndCap };
+                egui::ComboBox::from_id_salt(("loft_end", index)).selected_text(shown.text(lang)).width(170.0).show_ui(
+                    ui,
+                    |ui| {
+                        ends_changed |=
+                            ui.selectable_value(collapsed, false, Message::SweepEndCap.text(lang)).changed();
+                        ends_changed |=
+                            ui.selectable_value(collapsed, true, Message::SweepEndCollapse.text(lang)).changed();
+                    },
+                );
+            });
+        }
+        if ends_changed {
+            frame.edits.push((
+                LoftEdit::Ends(SweepEnds {
+                    start: if start_collapse { SweepEnd::Collapse } else { SweepEnd::Cap },
+                    end: if end_collapse { SweepEnd::Collapse } else { SweepEnd::Cap },
+                }),
+                None,
+            ));
+        }
+        let count = loft.sections().len();
+        for index in 0..count {
+            ui.horizontal(|ui| {
+                ui.label(Message::LoftSection.with(lang, [index + 1]));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if card_row_button(ui, "−", count > 2, Message::RemoveOperation, lang) {
+                        frame.edits.push((LoftEdit::Remove(index), None));
+                    }
+                    if card_row_button(ui, "↓", index + 1 < count, Message::MoveLater, lang) && index + 1 < count {
+                        let mut order: Vec<usize> = (0..count).collect();
+                        order.swap(index, index + 1);
+                        frame.edits.push((LoftEdit::Reorder(order), None));
+                    }
+                    if card_row_button(ui, "↑", index > 0, Message::MoveEarlier, lang) && index > 0 {
+                        let mut order: Vec<usize> = (0..count).collect();
+                        order.swap(index, index - 1);
+                        frame.edits.push((LoftEdit::Reorder(order), None));
+                    }
+                });
+            });
         }
         frame
     }
@@ -2134,6 +2258,24 @@ fn replace_profile(
         ProfileEdit::Ends(ends) => {
             let params = json(&ObjectProfileEndsSet { object, ends })?;
             dispatch_in(scope, session, OBJECT_PROFILE_ENDS_SET_ID, &params).map(|_| ())
+        }
+    }
+}
+
+/// Stores one accepted loft edit as its one command, inside the field's drag scope.
+fn replace_loft(session: &mut Session, object: Id, edit: LoftEdit, scope: Option<EditScope>) -> Result<(), String> {
+    match edit {
+        LoftEdit::Ends(ends) => {
+            let params = json(&ObjectLoftEndsSet { object, ends })?;
+            dispatch_in(scope, session, OBJECT_LOFT_ENDS_SET_ID, &params).map(|_| ())
+        }
+        LoftEdit::Remove(index) => {
+            let params = json(&ObjectLoftSectionRemove { object, index })?;
+            dispatch_in(scope, session, OBJECT_LOFT_SECTION_REMOVE_ID, &params).map(|_| ())
+        }
+        LoftEdit::Reorder(order) => {
+            let params = json(&ObjectLoftSectionReorder { object, order })?;
+            dispatch_in(scope, session, OBJECT_LOFT_SECTION_REORDER_ID, &params).map(|_| ())
         }
     }
 }
@@ -3217,6 +3359,60 @@ mod tests {
         let root = project.root().id();
         let id = project.add_object(root, "Swept", Placement::IDENTITY, Geometry::Constructive(body)).expect("object");
         (Session::with_directory(project, sample_catalog()), id)
+    }
+
+    /// A loft body through three square sections at z = 0, 50 and 100 mm (F2).
+    fn loft_card_session() -> (Session, Id) {
+        let square = |size: i64| {
+            Path::rectangle([Length::ZERO, Length::ZERO], [millimetres(size), millimetres(size)]).expect("a square")
+        };
+        let placed =
+            |z: i64| Placement::new(geom::DVec3::new(0.0, 0.0, z as f64), geom::DQuat::IDENTITY).expect("a placement");
+        let body = Constructive::loft(
+            vec![
+                model::LoftSection::new(square(20), Placement::IDENTITY),
+                model::LoftSection::new(square(14), placed(50)),
+                model::LoftSection::new(square(8), placed(100)),
+            ],
+            model::SweepEnds::NONE,
+        )
+        .expect("a loft body");
+        let mut project = sample_project();
+        let root = project.root().id();
+        let id = project.add_object(root, "Lofted", Placement::IDENTITY, Geometry::Constructive(body)).expect("object");
+        (Session::with_directory(project, sample_catalog()), id)
+    }
+
+    #[test]
+    fn the_loft_card_lists_the_ordered_sections_and_edits_through_the_loft_commands() {
+        let (mut session, id) = loft_card_session();
+        let texts = drew_card(&mut session, id);
+        for label in ["Loft", "Start", "End", "Section 1", "Section 2", "Section 3", "Capped"] {
+            assert!(drew(&texts, label), "the loft card is missing {label}: {texts:?}");
+        }
+        assert_eq!(count_exactly(&texts, "Loft"), 1, "one title: {texts:?}");
+
+        let ends = model::SweepEnds { start: model::SweepEnd::Cap, end: model::SweepEnd::Collapse };
+        replace_loft(&mut session, id, LoftEdit::Ends(ends), None).expect("set the ends");
+        assert_eq!(session.project().object_loft(id).expect("loft").ends(), ends);
+        session.undo().expect("one undo");
+        assert_eq!(session.project().object_loft(id).expect("loft").ends(), model::SweepEnds::NONE);
+
+        replace_loft(&mut session, id, LoftEdit::Reorder(vec![1, 0, 2]), None).expect("reorder");
+        assert_eq!(session.project().object_loft(id).expect("loft").sections()[0].placement().translation().z, 50.0);
+        session.undo().expect("one undo");
+        assert_eq!(session.project().object_loft(id).expect("loft").sections()[0].placement().translation().z, 0.0);
+
+        replace_loft(&mut session, id, LoftEdit::Remove(1), None).expect("remove the waist");
+        assert_eq!(session.project().object_loft(id).expect("loft").sections().len(), 2);
+        session.undo().expect("one undo");
+        assert_eq!(session.project().object_loft(id).expect("loft").sections().len(), 3);
+
+        // A removal that would leave one section is refused and writes nothing.
+        replace_loft(&mut session, id, LoftEdit::Remove(0), None).expect("drop the first of three");
+        let before = session.project().revision();
+        assert!(replace_loft(&mut session, id, LoftEdit::Remove(0), None).is_err(), "one section is refused");
+        assert_eq!(session.project().revision(), before, "a refusal writes nothing");
     }
 
     #[test]

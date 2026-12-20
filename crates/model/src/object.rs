@@ -13,6 +13,7 @@ use units::{Degrees, Length};
 
 use crate::asset::AssetHash;
 use crate::contour::{Contour, ContourError, MAX_CONTOUR_COORDINATE, Path, PathError};
+use crate::loft::{Loft, LoftError, LoftSection};
 use crate::mesh::{Mesh, MeshAsset};
 use crate::primitive::Primitive;
 use crate::profile_member::ProfileMember;
@@ -229,6 +230,8 @@ pub enum Feature {
     Extrude(Extrude),
     /// A sweep of the constructive path along a 3D guide.
     Sweep(Sweep),
+    /// A loft through two or more ordered closed planar sections (F2, ADR 0360).
+    Loft(Loft),
     /// A boolean step against the body of another object.
     Boolean(Boolean),
 }
@@ -244,6 +247,11 @@ enum FeatureWire {
         stations: Vec<SweepStation>,
         #[serde(default)]
         orientation: Degrees,
+        #[serde(default)]
+        ends: SweepEnds,
+    },
+    Loft {
+        sections: Vec<LoftSection>,
         #[serde(default)]
         ends: SweepEnds,
     },
@@ -297,7 +305,7 @@ impl Constructive {
         if features.is_empty() || features.len() > MAX_OBJECT_FEATURES {
             return Err(ConstructiveError::FeatureCount { count: features.len(), max: MAX_OBJECT_FEATURES });
         }
-        if !matches!(features.first(), Some(Feature::Extrude(_) | Feature::Sweep(_))) {
+        if !matches!(features.first(), Some(Feature::Extrude(_) | Feature::Sweep(_) | Feature::Loft(_))) {
             return Err(ConstructiveError::MissingBase);
         }
         if feature_depth(&features) > MAX_BOOLEAN_DEPTH {
@@ -311,6 +319,17 @@ impl Constructive {
         if let Some(Feature::Sweep(sweep)) = features.first() {
             sweep.validate_section(&path, &holes)?;
         }
+        if let Some(Feature::Loft(loft)) = features.first() {
+            if !holes.is_empty() {
+                return Err(LoftError::Holes.into());
+            }
+            let Some(first) = loft.sections().first() else {
+                return Err(ConstructiveError::MissingBase);
+            };
+            if first.path() != &path {
+                return Err(LoftError::FirstSectionMismatch.into());
+            }
+        }
         Ok(Self { path, holes, features })
     }
 
@@ -322,6 +341,17 @@ impl Constructive {
     /// Creates an object with a single extrusion of the outline `path` and `holes` leave.
     pub fn extrude_profile(path: Path, holes: Vec<Path>, height: Length) -> Result<Self, ConstructiveError> {
         Self::new(path, holes, vec![Feature::Extrude(Extrude::new(height)?)])
+    }
+
+    /// Creates a body lofted through two or more ordered placed sections.
+    ///
+    /// The body's own outline mirrors the first section's contour, so the generic outline query is
+    /// total and the scene file carries one schema; a loft carries no outline holes.
+    pub fn loft(sections: Vec<LoftSection>, ends: SweepEnds) -> Result<Self, ConstructiveError> {
+        let loft = Loft::new(sections, ends)?;
+        let path =
+            loft.sections().first().map(|section| section.path().clone()).ok_or(ConstructiveError::MissingBase)?;
+        Self::new(path, Vec::new(), vec![Feature::Loft(loft)])
     }
 
     /// The outer ring the body grew from.
@@ -343,6 +373,22 @@ impl Constructive {
             return Err(ConstructiveError::OpenPath);
         }
         path.to_contour()?;
+        if let Some(Feature::Loft(loft)) = self.features.first() {
+            if !self.holes.is_empty() {
+                return Err(LoftError::Holes.into());
+            }
+            let Some(first) = loft.sections().first() else {
+                return Err(ConstructiveError::MissingBase);
+            };
+            let mut next = loft.clone();
+            next.set_section(0, LoftSection::new(path.clone(), first.placement()))?;
+            let Some(Feature::Loft(slot)) = self.features.first_mut() else {
+                return Err(ConstructiveError::MissingBase);
+            };
+            *slot = next;
+            self.path = path;
+            return Ok(());
+        }
         if let Some(Feature::Sweep(sweep)) = self.features.first() {
             sweep.validate_section(&path, &self.holes)?;
         }
@@ -355,6 +401,9 @@ impl Constructive {
         validate_holes(&holes)?;
         if let Some(Feature::Sweep(sweep)) = self.features.first() {
             sweep.validate_section(&self.path, &holes)?;
+        }
+        if matches!(self.features.first(), Some(Feature::Loft(_))) && !holes.is_empty() {
+            return Err(LoftError::Holes.into());
         }
         self.holes = holes;
         Ok(())
@@ -382,7 +431,7 @@ impl Constructive {
     pub fn extrude_feature(&self) -> Option<&Extrude> {
         match self.features.first() {
             Some(Feature::Extrude(extrude)) => Some(extrude),
-            Some(Feature::Sweep(_)) | Some(Feature::Boolean(_)) | None => None,
+            Some(Feature::Sweep(_)) | Some(Feature::Loft(_)) | Some(Feature::Boolean(_)) | None => None,
         }
     }
 
@@ -390,8 +439,69 @@ impl Constructive {
     pub fn sweep_feature(&self) -> Option<&Sweep> {
         match self.features.first() {
             Some(Feature::Sweep(sweep)) => Some(sweep),
-            Some(Feature::Extrude(_)) | Some(Feature::Boolean(_)) | None => None,
+            Some(Feature::Extrude(_)) | Some(Feature::Loft(_)) | Some(Feature::Boolean(_)) | None => None,
         }
+    }
+
+    /// The loft the body is built on, when its base feature is a loft.
+    pub fn loft_feature(&self) -> Option<&Loft> {
+        match self.features.first() {
+            Some(Feature::Loft(loft)) => Some(loft),
+            Some(Feature::Extrude(_)) | Some(Feature::Sweep(_)) | Some(Feature::Boolean(_)) | None => None,
+        }
+    }
+
+    /// Replaces the ordered sections of a loft base, validating the whole loft.
+    pub fn set_loft_sections(&mut self, sections: Vec<LoftSection>) -> Result<(), ConstructiveError> {
+        self.change_loft(|loft| loft.set_sections(sections))
+    }
+
+    /// Inserts one placed section at `index` of a loft base.
+    pub fn add_loft_section(&mut self, index: usize, section: LoftSection) -> Result<(), ConstructiveError> {
+        self.change_loft(|loft| loft.add_section(index, section))
+    }
+
+    /// Removes one section of a loft base, refusing a removal that leaves fewer than two.
+    pub fn remove_loft_section(&mut self, index: usize) -> Result<(), ConstructiveError> {
+        self.change_loft(|loft| loft.remove_section(index))
+    }
+
+    /// Reorders a loft base's sections by a full permutation of their indices.
+    pub fn reorder_loft_sections(&mut self, order: &[usize]) -> Result<(), ConstructiveError> {
+        self.change_loft(|loft| loft.reorder_sections(order))
+    }
+
+    /// Replaces one section of a loft base.
+    pub fn set_loft_section(&mut self, index: usize, section: LoftSection) -> Result<(), ConstructiveError> {
+        self.change_loft(|loft| loft.set_section(index, section))
+    }
+
+    /// Replaces the end treatments of a loft base.
+    pub fn set_loft_ends(&mut self, ends: SweepEnds) -> Result<(), ConstructiveError> {
+        self.change_loft(|loft| loft.set_ends(ends))
+    }
+
+    /// Applies one validated change to the loft base and keeps the outline mirror in step.
+    fn change_loft(
+        &mut self,
+        change: impl FnOnce(&mut Loft) -> Result<(), LoftError>,
+    ) -> Result<(), ConstructiveError> {
+        let Some(Feature::Loft(loft)) = self.features.first() else {
+            return Err(ConstructiveError::NotALoft);
+        };
+        if !self.holes.is_empty() {
+            return Err(LoftError::Holes.into());
+        }
+        let mut next = loft.clone();
+        change(&mut next)?;
+        let path =
+            next.sections().first().map(|section| section.path().clone()).ok_or(ConstructiveError::MissingBase)?;
+        let Some(Feature::Loft(slot)) = self.features.first_mut() else {
+            return Err(ConstructiveError::NotALoft);
+        };
+        *slot = next;
+        self.path = path;
+        Ok(())
     }
 
     /// Replaces the guide stations of a sweep base, validating the guide and the section.
@@ -441,7 +551,7 @@ impl Constructive {
     pub fn booleans(&self) -> impl Iterator<Item = &Boolean> {
         self.features.iter().filter_map(|feature| match feature {
             Feature::Boolean(boolean) => Some(boolean),
-            Feature::Extrude(_) | Feature::Sweep(_) => None,
+            Feature::Extrude(_) | Feature::Sweep(_) | Feature::Loft(_) => None,
         })
     }
 
@@ -509,6 +619,7 @@ impl TryFrom<ConstructiveWire> for Constructive {
                 FeatureWire::Sweep { stations, orientation, ends } => {
                     Feature::Sweep(Sweep::new(stations, orientation, ends)?)
                 }
+                FeatureWire::Loft { sections, ends } => Feature::Loft(Loft::new(sections, ends)?),
                 FeatureWire::Boolean { op, tool } => Feature::Boolean(Boolean::new(op, BooleanTool::try_from(tool)?)),
             });
         }
@@ -731,8 +842,8 @@ pub enum ConstructiveError {
         /// The supported maximum.
         max: usize,
     },
-    /// The first feature is neither an extrusion nor a sweep.
-    #[error("the first feature of a constructive object must be an extrusion or a sweep")]
+    /// The first feature is neither an extrusion, a sweep nor a loft.
+    #[error("the first feature of a constructive object must be an extrusion, a sweep or a loft")]
     MissingBase,
     /// An operation that needs an extruded body was asked of a swept one.
     #[error("the constructive body is not built on an extrusion")]
@@ -740,9 +851,15 @@ pub enum ConstructiveError {
     /// A sweep edit was asked of a body that is not built on a sweep.
     #[error("the constructive body is not built on a sweep")]
     NotASweep,
+    /// A loft edit was asked of a body that is not built on a loft.
+    #[error("the constructive body is not built on a loft")]
+    NotALoft,
     /// The sweep feature is invalid.
     #[error(transparent)]
     Sweep(#[from] SweepError),
+    /// The loft feature is invalid.
+    #[error(transparent)]
+    Loft(#[from] LoftError),
     /// The path is an open chain, which encloses no ring to extrude.
     #[error("a constructive object needs a closed path, not an open chain")]
     OpenPath,

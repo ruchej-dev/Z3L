@@ -14,6 +14,7 @@ use crate::class_rules::ClassRefusal;
 use crate::connection_cmds;
 use crate::contour_cmds;
 use crate::drilling_cmds;
+use crate::loft_cmds;
 use crate::mesh_cmds;
 use crate::node_cmds;
 use crate::object_cmds;
@@ -398,6 +399,13 @@ static COMMANDS: &[CommandSpec] = &[
     sweep_cmds::OBJECT_SWEEP_TWIST_SET,
     sweep_cmds::OBJECT_SWEEP_ORIENTATION_SET,
     sweep_cmds::OBJECT_SWEEP_ENDS_SET,
+    loft_cmds::OBJECT_LOFT_CREATE,
+    loft_cmds::OBJECT_LOFT_FROM_PATHS,
+    loft_cmds::OBJECT_LOFT_SECTION_ADD,
+    loft_cmds::OBJECT_LOFT_SECTION_REMOVE,
+    loft_cmds::OBJECT_LOFT_SECTION_REORDER,
+    loft_cmds::OBJECT_LOFT_SECTION_SET,
+    loft_cmds::OBJECT_LOFT_ENDS_SET,
     area_cmds::OBJECT_AREA_EXTRUDE,
     contour_cmds::CONTOUR_UNION,
     contour_cmds::CONTOUR_SUBTRACT,
@@ -1089,7 +1097,7 @@ mod tests {
         assert_eq!(environment.label().text(Lang::En), "Set scene environment");
         let ies = registry.get("light.ies.set").expect("light.ies.set is registered");
         assert_eq!(ies.label().text(Lang::En), "Set light photometry");
-        assert_eq!(registry.specs().len(), 124);
+        assert_eq!(registry.specs().len(), 131);
     }
 
     #[test]

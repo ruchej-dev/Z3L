@@ -898,6 +898,13 @@ fn full_node_details(project: &Project, session: &Session, id: Id, row: &mut Val
         {
             insert(row, "sweep", json_of(sweep));
         }
+        if let Some(loft) = project
+            .object(id)
+            .and_then(|object| object.geometry().as_constructive())
+            .and_then(model::Constructive::loft_feature)
+        {
+            insert(row, "loft", json_of(loft));
+        }
     }
 }
 
@@ -2240,5 +2247,34 @@ mod tests {
         assert_eq!(size.len(), 3);
         let height = size[2].as_f64().expect("a height");
         assert!((height - 120.0).abs() < 12.0, "the measured box follows the guide: {size:?}");
+    }
+
+    #[test]
+    fn a_lofted_body_reports_its_measured_bounds_and_its_sections_in_the_full_node_report() {
+        let p = millimetres;
+        let mut project = sample_project();
+        let root = project.root().id();
+        let square =
+            |size: i64| model::Path::rectangle([Length::ZERO, Length::ZERO], [p(size), p(size)]).expect("a square");
+        let placed = Placement::new(geom::DVec3::new(0.0, 0.0, 100.0), geom::DQuat::IDENTITY).expect("a placement");
+        let body = model::Constructive::loft(
+            vec![model::LoftSection::new(square(20), Placement::IDENTITY), model::LoftSection::new(square(10), placed)],
+            model::SweepEnds::NONE,
+        )
+        .expect("a loft body");
+        let loft = project
+            .add_object(root, "Loft", Placement::IDENTITY, Geometry::Constructive(body))
+            .expect("add the lofted body");
+        let session = Session::with_directory(project, sample_catalog());
+        let answer = session.read(Query::Node { node: loft, full: true }).expect("the node report");
+        assert_eq!(answer["geometry"], "feature");
+        let stored = &answer["loft"];
+        assert_eq!(stored["sections"].as_array().map(Vec::len), Some(2), "both sections are reported");
+        assert_eq!(stored["ends"]["start"], "cap");
+        let bounds = session.read(Query::Bounds { node: loft }).expect("the loft bounds");
+        let size = bounds["local_size_mm"].as_array().expect("three extents");
+        assert_eq!(size.len(), 3);
+        let height = size[2].as_f64().expect("a height");
+        assert!((height - 100.0).abs() < 1.0, "the measured box spans both sections: {size:?}");
     }
 }

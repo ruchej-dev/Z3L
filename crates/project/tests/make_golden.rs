@@ -18,8 +18,8 @@ use std::fs;
 use model::{
     Bounds, CameraLens, CameraNode, CameraProjection, ClassCode, Constructive, Container, CornerFeatureKind,
     CutoutDepth, CutoutShape, EdgeBanding, EdgeBevel, EdgeId, EdgeRef, Envelope, FaceSide, Feature, Footprint,
-    Geometry, Id, ItemId, LightNode, LightSize, LightSpec, MaterialRef, Object, Panel, PanelNominalSize, PanelRect,
-    Path, Placement, Primitive, ProfileGuide, ProfileMember, Project, SectionPlacement,
+    Geometry, Id, ItemId, LightNode, LightSize, LightSpec, LoftSection, MaterialRef, Object, Panel, PanelNominalSize,
+    PanelRect, Path, Placement, Primitive, ProfileGuide, ProfileMember, Project, SectionPlacement,
 };
 use project::SceneFile;
 use serde_json::Value;
@@ -199,6 +199,33 @@ fn scene() -> SceneFile {
                         )],
                     )
                     .expect("a swept body"),
+                ),
+            )
+            .into(),
+            // A lofted constructive body carries its ordered placed sections and end closures, so a
+            // loft round-trips in the scene file (F2, ADR 0360).
+            Object::new(
+                id(20),
+                "Loft",
+                Placement::IDENTITY,
+                Geometry::Constructive(
+                    Constructive::loft(
+                        vec![
+                            LoftSection::new(
+                                Path::rectangle([Length::ZERO, Length::ZERO], [millimetres(20), millimetres(20)])
+                                    .expect("a section"),
+                                Placement::IDENTITY,
+                            ),
+                            LoftSection::new(
+                                Path::rectangle([Length::ZERO, Length::ZERO], [millimetres(10), millimetres(10)])
+                                    .expect("a section"),
+                                Placement::new(geom::DVec3::new(0.0, 0.0, 100.0), geom::DQuat::IDENTITY)
+                                    .expect("a placed section"),
+                            ),
+                        ],
+                        model::SweepEnds { start: model::SweepEnd::Cap, end: model::SweepEnd::Collapse },
+                    )
+                    .expect("a lofted body"),
                 ),
             )
             .into(),

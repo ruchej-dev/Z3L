@@ -477,6 +477,12 @@ messages! {
         "The section and the guide are the source of truth; the mesh is derived.",
         "Сечение и направляющая — источник истины; сетка выводится из них."
     ],
+    LoftSourceTruth = [
+        "The ordered sections are the source of truth; the mesh is derived.",
+        "Упорядоченные сечения — источник истины; сетка выводится из них."
+    ],
+    LoftSection = ["Section {}", "Сечение {}"],
+    LoftNote = ["Sections: {}", "Сечения: {}"],
     PathSourceTruth = ["The drawing is the source of truth; it has no mesh yet.", "Чертёж — источник истины; сетки пока нет."],
     MeshSourceTruth = ["Editable as a mesh; undo is its only history.", "Редактируется как сетка; история — только отмена."],
     FieldRadius = ["Radius", "Радиус"],
@@ -3108,6 +3114,29 @@ messages! {
     SweepTwist = ["Twist", "Скрутка"],
     SweepEndCap = ["Capped", "С торцом"],
     SweepEndCollapse = ["Collapsed", "В точку"],
+    CmdCreateLoft = ["Create loft", "Создать по сечениям"],
+    CmdLoftFromPaths = ["Loft through sections", "Лофт по сечениям"],
+    CmdSetLoftSection = ["Set loft section", "Заменить сечение лофта"],
+    CmdAddLoftSection = ["Add loft section", "Добавить сечение лофта"],
+    CmdRemoveLoftSection = ["Remove loft section", "Удалить сечение лофта"],
+    CmdReorderLoftSections = ["Reorder loft sections", "Изменить порядок сечений"],
+    CmdSetLoftEnds = ["Set loft ends", "Задать концы лофта"],
+    LoftStepSections = [
+        "Loft · pick closed sections in order, at least two · Esc cancels",
+        "Лофт · выберите замкнутые сечения по порядку, не меньше двух · Esc — отмена"
+    ],
+    LoftStepReady = [
+        "Loft · Enter or ✓ creates it · click another closed section to append · Esc cancels",
+        "Лофт · Enter или ✓ — создать · щёлкните ещё одно замкнутое сечение, чтобы добавить · Esc — отмена"
+    ],
+    LoftNeedsSections = [
+        "Select at least two closed section drawings",
+        "Выберите не меньше двух замкнутых сечений"
+    ],
+    LoftNotBuilt = [
+        "The loft could not be built from these sections",
+        "Лофт из этих сечений построить не удалось"
+    ],
     CmdCreatePlinth = ["Create plinth", "Создать цоколь"],
     CmdSetPlinthType = ["Change plinth type", "Сменить тип цоколя"],
     ToolPlinth = ["Plinth", "Цоколь"],

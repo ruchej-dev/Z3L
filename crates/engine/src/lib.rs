@@ -26,6 +26,7 @@ mod drilling_cmds;
 mod family;
 mod guide;
 pub mod inspect;
+mod loft_cmds;
 pub mod mesh_cmds;
 mod no_contact;
 pub mod node_cmds;
@@ -77,6 +78,14 @@ pub use drilling_cmds::{
 pub use family::Family;
 pub use guide::{EXAMPLE_CORNER_RADIUS, SCENE_BRIEF_NODES, Stance, example_frame, guide, scene_brief};
 pub use inspect::{Code, Finding, Severity, SuggestedCommand, inspect};
+pub use loft_cmds::{
+    LoftPathsError, LoftPathsPlan, OBJECT_LOFT_CREATE_ID, OBJECT_LOFT_CREATE_LABEL, OBJECT_LOFT_ENDS_SET_ID,
+    OBJECT_LOFT_ENDS_SET_LABEL, OBJECT_LOFT_FROM_PATHS_ID, OBJECT_LOFT_FROM_PATHS_LABEL, OBJECT_LOFT_SECTION_ADD_ID,
+    OBJECT_LOFT_SECTION_ADD_LABEL, OBJECT_LOFT_SECTION_REMOVE_ID, OBJECT_LOFT_SECTION_REMOVE_LABEL,
+    OBJECT_LOFT_SECTION_REORDER_ID, OBJECT_LOFT_SECTION_REORDER_LABEL, OBJECT_LOFT_SECTION_SET_ID,
+    OBJECT_LOFT_SECTION_SET_LABEL, ObjectLoftCreate, ObjectLoftEndsSet, ObjectLoftFromPaths, ObjectLoftSectionAdd,
+    ObjectLoftSectionRemove, ObjectLoftSectionReorder, ObjectLoftSectionSet, is_loft_section,
+};
 pub use mesh_cmds::{MESH_VERTICES_MOVE_ID, MESH_VERTICES_MOVE_LABEL, MeshVertexMove, MeshVerticesMove};
 pub use no_contact::NoContact;
 pub use node_cmds::{

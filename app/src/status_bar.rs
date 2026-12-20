@@ -723,6 +723,11 @@ impl Document {
             // next thing to do rather than repeating it.
             return Some(Step { words: arm.hint(), refusal: None });
         }
+        if let Some(arm) = self.editor.loft_arm() {
+            // The loft's own step: collecting closed sections, or the check waiting at two or more
+            // (F2, ADR 0360).
+            return Some(Step { words: arm.hint(), refusal: None });
+        }
         self.extrude_gizmo.hint().map(|words| Step { words, refusal: None })
     }
 

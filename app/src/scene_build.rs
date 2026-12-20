@@ -4992,4 +4992,55 @@ mod tests {
             "only the window light behind its opening carries a portal"
         );
     }
+    #[test]
+    fn the_viewport_and_the_final_tracer_draw_the_same_loft_solid() {
+        // F2, ADR 0360: the viewport reads one mesh from the cache and the tracer flattens the same
+        // frame into triangles, so the loft a maker sees is the body a render traces.
+        let mut session = crate::scene_build::empty_session().expect("an empty scene");
+        let root = session.project().root().id();
+        let square = |size: i64| {
+            model::Path::rectangle(
+                [units::Length::ZERO, units::Length::ZERO],
+                [millimetres(size).expect("a length"), millimetres(size).expect("a length")],
+            )
+            .expect("a square")
+        };
+        let placed = model::Placement::new(DVec3::new(0.0, 0.0, 100.0), DQuat::IDENTITY).expect("a placement");
+        let object = session
+            .dispatch(
+                "object.loft.create",
+                &serde_json::json!({
+                    "parent": root,
+                    "name": "Loft",
+                    "placement": model::Placement::IDENTITY,
+                    "sections": [
+                        model::LoftSection::new(square(20), model::Placement::IDENTITY),
+                        model::LoftSection::new(square(10), placed),
+                    ],
+                }),
+            )
+            .expect("the loft object")
+            .created_id()
+            .expect("an id");
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        let scene = evaluate(&mut cache, &mut kernel, &session, &ViewFlags::default(), None).expect("a frame");
+        let mesh = mesh_of(&scene, object);
+        let soup = r#final::faces_of(&scene.frame).expect("the tracer flattens the frame");
+        assert_eq!(soup.faces.len(), mesh.indices.len() / 3, "the tracer sees every triangle the viewport draws");
+        assert!(soup.faces.len() > 8, "the loft is a closed body, not a single quad");
+        let mut min = DVec3::splat(f64::INFINITY);
+        let mut max = DVec3::splat(f64::NEG_INFINITY);
+        for face in &soup.faces {
+            for point in [face.triangle.v0, face.triangle.v1, face.triangle.v2] {
+                min = min.min(point);
+                max = max.max(point);
+            }
+        }
+        assert!(
+            (max.z - 100.0).abs() < 0.01 && min.z.abs() < 0.01,
+            "the traced body spans 0..100 mm: {min:?}..{max:?}"
+        );
+        assert!((max.x - 20.0).abs() < 0.01, "and reaches the base width: {max:?}");
+    }
 }

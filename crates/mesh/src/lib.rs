@@ -1277,6 +1277,10 @@ mod tests {
             Err(KernelError::Unsupported("static kernel does not build swept bodies"))
         }
 
+        fn loft(&mut self, _loft: &kernel::Loft) -> kernel::Result<BodyId> {
+            Err(KernelError::Unsupported("static kernel does not build lofted bodies"))
+        }
+
         fn mesh(&mut self, _body: &kernel::MeshBody) -> kernel::Result<BodyId> {
             Err(KernelError::Unsupported("static kernel does not build mesh bodies"))
         }
@@ -2725,6 +2729,59 @@ mod tests {
         let after = top_extent(rebuilt.body().expect("body"));
         assert!((before - 20.0).abs() < 1e-3, "the plain end spans 20 mm, got {before}");
         assert!((after - 10.0).abs() < 1e-3, "the tapered end spans 10 mm, got {after}");
+    }
+
+    #[test]
+    fn editing_one_loft_rebuilds_only_that_mesh_cache_entry() {
+        let square = |size: i64| {
+            Path::rectangle([millimetres(0), millimetres(0)], [millimetres(size), millimetres(size)]).expect("a square")
+        };
+        let placed =
+            |z: i64| Placement::new(geom::DVec3::new(0.0, 0.0, z as f64), geom::DQuat::IDENTITY).expect("a placement");
+        let body = || {
+            Constructive::loft(
+                vec![
+                    model::LoftSection::new(square(20), Placement::IDENTITY),
+                    model::LoftSection::new(square(10), placed(100)),
+                ],
+                model::SweepEnds::NONE,
+            )
+            .expect("a lofted body")
+        };
+        let first =
+            Object::new(Id::new(41).expect("id"), "Neck", Placement::IDENTITY, model::Geometry::Constructive(body()));
+        let second =
+            Object::new(Id::new(42).expect("id"), "Bottle", Placement::IDENTITY, model::Geometry::Constructive(body()));
+        let mut cache = EvaluationCache::new();
+        cache.start();
+        let first_mesh = evaluated(&mut cache, Revision::ZERO, &first).expect("the first loft mesh");
+        let second_mesh = evaluated(&mut cache, Revision::ZERO, &second).expect("the second loft mesh");
+        cache.finish();
+        assert!(!first_mesh.body().is_none() && !second_mesh.body().is_none(), "a loft has a derived mesh");
+
+        let changed_revision = Revision::ZERO.checked_next().expect("a revision");
+        let mut edited = body();
+        edited
+            .set_loft_section(1, model::LoftSection::new(square(10), placed(60)))
+            .expect("shorten the second section");
+        let edited_object = Object::new(first.id(), "Neck", Placement::IDENTITY, model::Geometry::Constructive(edited));
+        cache.start();
+        let rebuilt = evaluated(&mut cache, changed_revision, &edited_object).expect("the shortened mesh");
+        let untouched = evaluated(&mut cache, changed_revision, &second).expect("the second mesh");
+        cache.finish();
+        assert_eq!(cache.built_at(first.id()), Some(changed_revision), "the edited loft rebuilt");
+        assert_eq!(cache.built_at(second.id()), Some(Revision::ZERO), "the other loft kept its entry");
+        assert!(Arc::ptr_eq(second_mesh.body().expect("body"), untouched.body().expect("body")));
+        assert!(!Arc::ptr_eq(first_mesh.body().expect("body"), rebuilt.body().expect("body")));
+        let height = |mesh: &geom::MeshData| {
+            let mut max = f64::NEG_INFINITY;
+            for point in &mesh.positions {
+                max = max.max(f64::from(point[2]));
+            }
+            max
+        };
+        assert!((height(first_mesh.body().expect("body")) - 100.0).abs() < 1e-3);
+        assert!((height(rebuilt.body().expect("body")) - 60.0).abs() < 1e-3);
     }
 
     #[test]
