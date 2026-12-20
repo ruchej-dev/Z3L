@@ -49,8 +49,9 @@ pub use area_cmds::{
 };
 pub use batch::{BatchEffect, BatchOptions, BatchReport, BatchStep, StepOutcome, StepReport};
 pub use catalogue_cmds::{
-    CATALOGUE_DETACH_ID, CATALOGUE_DETACH_LABEL, CATALOGUE_INSERT_ID, CATALOGUE_INSERT_LABEL, CatalogueDetach,
-    CatalogueInsert, INSTANCE_DRILL_SET_ID, INSTANCE_DRILL_SET_LABEL, InstanceDrillSet, OnMissingModel,
+    CATALOGUE_DETACH_ID, CATALOGUE_DETACH_LABEL, CATALOGUE_INSERT_ID, CATALOGUE_INSERT_LABEL, CatalogueContact,
+    CatalogueDetach, CatalogueInsert, INSTANCE_DRILL_SET_ID, INSTANCE_DRILL_SET_LABEL, InstanceDrillSet,
+    OnMissingModel,
 };
 pub use class_rules::{
     ClassRefusal, CreationRefusal, Dimension, NodeRules, allow_creation, is_furniture, operation_of,
@@ -89,10 +90,14 @@ pub use loft_cmds::{
 pub use mesh_cmds::{MESH_VERTICES_MOVE_ID, MESH_VERTICES_MOVE_LABEL, MeshVertexMove, MeshVerticesMove};
 pub use no_contact::NoContact;
 pub use node_cmds::{
-    AssemblyCreate, NodeComponentConvertToGroup, NodeCutawaySet, NodeDecorDirectionSet, NodeDecorSet, NodeDelete,
+    AssemblyCreate, NODE_CONTACT_DETACH_ID, NODE_CONTACT_DETACH_LABEL, NODE_CONTACT_PLACE_ID, NODE_CONTACT_PLACE_LABEL,
+    NODE_CONTACT_PLANE_CLEAR_ID, NODE_CONTACT_PLANE_CLEAR_LABEL, NODE_CONTACT_PLANE_SET_ID,
+    NODE_CONTACT_PLANE_SET_LABEL, NodeComponentConvertToGroup, NodeContactDetach, NodeContactPlace,
+    NodeContactPlaneClear, NodeContactPlaneSet, NodeCutawaySet, NodeDecorDirectionSet, NodeDecorSet, NodeDelete,
     NodeDeleteMany, NodeDuplicate, NodeGroup, NodeMaterialSet, NodeMaterialSetMany, NodeNameAuto, NodePivotCenter,
     NodePivotSet, NodePlacement, NodePlacementSet, NodePlacementSetMany, NodePlacementWorldZero, NodeProperty,
     NodePropertyClear, NodePropertySet, NodePropertySetMany, NodeRename, NodeSelector, NodeUngroup, SelectorBox,
+    contact_place_attachment,
 };
 pub use object_cmds::{
     ConstructiveStep, ConstructiveTool, OBJECT_BOOLEAN_REMOVE_ID, OBJECT_BOOLEAN_SET_ID, OBJECT_CONSTRUCTIVE_CREATE_ID,

@@ -604,6 +604,17 @@ that horizontal plane when the move tool drags it, while a wall, face, edge or n
 all three axes free. The insertion arm reads the same contact set and host list, so a faucet is
 accepted only on a worktop and a handle only on a facade face.
 
+An asset may carry a `ContactPlane` record (H3, ADR 0362): its local contact point, an outward unit
+normal, an optional support outline and an optional cutline contour, stored in the `contact.plane`
+property and valid on a part document root too. Attaching (`node.contact.place`) accepts only a host
+face whose outward normal opposes the plane normal within 15° and whose class passes the row's `host`
+prefixes, preserves yaw around the normal, and persists the host node, host-local face normal, face
+offset, 2D contact coordinates and item rotation in `contact.host`. A bound item may slide on that
+face plane or turn about its normal but never lift off it; moving the host re-derives every bound
+item's placement in the same revision. The placement card names the host and offers Detach; the
+insertion arm reads the asset's plane from its part document and writes the binding with the
+instance.
+
 ## 8. Assignment and lifecycle
 
 - `class` is a reserved system property of every node. The inspector assigns it from the registry

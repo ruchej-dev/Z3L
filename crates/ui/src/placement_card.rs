@@ -21,12 +21,12 @@
 use std::ops::RangeInclusive;
 
 use egui::{RichText, Ui};
-use engine::node_cmds::NODE_PLACEMENT_SET_ID;
-use engine::{EditScope, NodePlacementSet, Session};
+use engine::node_cmds::{NODE_CONTACT_DETACH_ID, NODE_PLACEMENT_SET_ID};
+use engine::{EditScope, NodeContactDetach, NodePlacementSet, Session};
 use model::{Id, Placement};
 use text::{Lang, Message};
 
-use crate::command::json;
+use crate::command::{dispatch, json};
 use crate::form::labeled_against;
 use crate::scrub::{self, CommitPolicy, Parse, Scrub};
 use crate::section::section;
@@ -197,6 +197,7 @@ impl PlacementCard {
         let mut edits: Vec<(Axis, f64, EditScope)> = Vec::new();
         let mut cancelled: Vec<EditScope> = Vec::new();
         let mut refused: Option<Message> = None;
+        let mut detach = false;
 
         // The transform folds like Blender's, and is open by default because it is the live
         // readout of a carried piece (U137). Its two captions and their rows sit in the one column
@@ -230,6 +231,19 @@ impl PlacementCard {
                 });
             }
         });
+        if let Some(binding) = session.project().contact_host(node) {
+            let host_name = session.project().node(binding.host()).map(|host| host.name().to_owned());
+            section(ui, "placement.contact", Message::ContactPlane.text(lang), true, |ui| {
+                let sentence = match host_name {
+                    Some(name) => Message::ContactAttached.with(lang, [name.as_str()]),
+                    None => Message::ContactHostMissing.with(lang, [&binding.host().to_string()]),
+                };
+                ui.label(sentence);
+                if ui.button(Message::CmdDetachContact.text(lang)).clicked() {
+                    detach = true;
+                }
+            });
+        }
         if let Some(message) = refused {
             ui.colored_label(theme::danger(ui), message.text(lang));
         }
@@ -240,6 +254,17 @@ impl PlacementCard {
 
         if let Some(error) = &self.error {
             ui.colored_label(theme::danger(ui), error);
+        }
+        if detach {
+            if let Ok(params) = json(&NodeContactDetach { node }) {
+                match dispatch(session, NODE_CONTACT_DETACH_ID, &params) {
+                    Ok(_) => self.error = None,
+                    Err(error) => self.error = Some(error),
+                }
+            }
+            self.draft = None;
+            ui.ctx().request_repaint();
+            return;
         }
         if edits.is_empty() {
             return;
@@ -632,5 +657,36 @@ mod tests {
         assert!(text.contains("millimetres") && text.contains("micrometres"), "{text}");
         let node = Id::new(2).expect("id");
         assert!(Draft::new(node, Placement::IDENTITY).is_some(), "a valid placement still makes a draft");
+    }
+    #[test]
+    fn a_bound_node_names_its_host_and_detaches_in_one_command() {
+        let mut project = sample_project();
+        let item = Id::new(2).expect("shelf");
+        let host = Id::new(4).expect("front");
+        let plane = model::ContactPlane::new([Length::ZERO; 3], geom::DVec3::Z).expect("a contact plane");
+        project.set_contact_plane(item, Some(plane)).expect("set the plane");
+        project
+            .attach_contact(item, host, geom::DVec3::new(0.0, 0.0, 50.0), -geom::DVec3::Z)
+            .expect("attach the shelf");
+        let mut session = Session::with_directory(project, sample_catalog());
+        assert!(session.project().contact_host(item).is_some());
+
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let (texts, _) = drawn(&context, |ui| {
+            PlacementCard::default().show(ui, &mut session, item, None);
+        });
+        assert!(texts.iter().any(|(text, _)| text.contains("Attached to Front")), "the card names the host: {texts:?}");
+        assert!(
+            texts.iter().any(|(text, _)| text == "Detach from host"),
+            "the card offers the one detach action: {texts:?}"
+        );
+
+        let params = json(&NodeContactDetach { node: item }).expect("params");
+        dispatch(&mut session, NODE_CONTACT_DETACH_ID, &params).expect("detach");
+        assert!(session.project().contact_host(item).is_none(), "the binding is gone");
+        session.undo().expect("one undo brings the binding back");
+        assert!(session.project().contact_host(item).is_some());
     }
 }

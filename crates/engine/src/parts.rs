@@ -20,8 +20,8 @@ use std::sync::Arc;
 use catalog::{Catalogue, ContentHash, PartPath, PartRef};
 use geom::{DQuat, DVec3};
 use model::{
-    Bore, BoreDepth, Bounds, Drilling, DrillingAt, DrillingSegment, EdgeRef, FastenSpan, Id, ItemId, MachiningAnchor,
-    Node, Panel, Placement, Project, RectEdge, Revision,
+    Bore, BoreDepth, Bounds, ContactPlane, Drilling, DrillingAt, DrillingSegment, EdgeRef, FastenSpan, Id, ItemId,
+    MachiningAnchor, Node, Panel, Placement, Project, RectEdge, Revision,
 };
 use units::Length;
 
@@ -333,6 +333,22 @@ impl InstanceResolve {
     /// How many records the read cache holds, for a test and the frame's own report.
     pub fn cached(&self) -> usize {
         self.cache.len()
+    }
+
+    /// The contact plane record a record's part document root carries, when it can be read.
+    ///
+    /// This serves the insertion arm before an instance exists: the catalogue cache gives the same
+    /// document the resolver would read for a placed instance.
+    pub fn contact_plane_of(&mut self, item: ItemId, catalogue: &Catalogue) -> Option<ContactPlane> {
+        if let Some(document) = self.answer.document_of(item) {
+            return document.contact_plane(document.root().id());
+        }
+        let record = catalogue.item(item)?;
+        let part = record.part()?.clone();
+        match self.cache.read(item, &part, &*self.source) {
+            PartRead::Document { document, .. } => document.contact_plane(document.root().id()),
+            _ => None,
+        }
     }
 }
 

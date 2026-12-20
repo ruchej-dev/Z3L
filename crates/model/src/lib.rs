@@ -23,6 +23,7 @@ mod asset;
 mod camera;
 mod class;
 mod connection;
+mod contact;
 mod container;
 mod contour;
 mod contour_edit;
@@ -70,6 +71,10 @@ pub use class::{
 pub use connection::{
     Connection, ConnectionDraft, ConnectionError, Joint, MAX_JOINTS, MAX_RULE_CHARS, MIN_JOINTS, Plug, RuleName,
     check_joints,
+};
+pub use contact::{
+    CONTACT_PLANE_TOLERANCE_MM, ContactAttachment, ContactError, ContactHost, ContactPlane,
+    MAX_CONTACT_TILT_MILLIDEGREES, world_normal, world_point_mm,
 };
 pub use container::{Container, Envelope, EnvelopeError};
 pub use contour::{
@@ -154,8 +159,9 @@ pub use project::{
 };
 pub use properties::{
     K3_ELEMENTS, Properties, PropertyChange, PropertyError, PropertyValue, PrototypeKind, SOURCE_NAME, SYSTEM_CLASS,
-    SYSTEM_COMPARTMENT, SYSTEM_COMPONENT, SYSTEM_CUTAWAY, SYSTEM_MANUAL, SYSTEM_MATERIAL_NAME, SYSTEM_PROTOTYPE_ID,
-    SYSTEM_PROTOTYPE_KIND, SYSTEM_PROTOTYPE_PARAMETERS, SYSTEM_PROTOTYPE_VERSION,
+    SYSTEM_COMPARTMENT, SYSTEM_COMPONENT, SYSTEM_CONTACT_HOST, SYSTEM_CONTACT_PLANE, SYSTEM_CUTAWAY, SYSTEM_MANUAL,
+    SYSTEM_MATERIAL_NAME, SYSTEM_PROTOTYPE_ID, SYSTEM_PROTOTYPE_KIND, SYSTEM_PROTOTYPE_PARAMETERS,
+    SYSTEM_PROTOTYPE_VERSION,
 };
 pub use query::{NodeQuery, PropertyPredicate, StructuralKind};
 pub use side::Side;

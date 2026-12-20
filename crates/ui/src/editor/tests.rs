@@ -3593,6 +3593,7 @@ fn a_support_previews_on_a_panel_face_slides_and_is_refused_on_an_edge() {
         normal: DVec3::Z,
         walls: None,
         host: model::ClassCode::UNCLASSIFIED,
+        host_id: None,
     };
     assert!(editor.offer_insert_surface(face), "a support takes a panel face");
     let first = editor.insert_preview().expect("a preview");
@@ -3626,6 +3627,7 @@ fn an_inset_foot_previews_on_an_edge_a_rail_spans_a_niche_and_a_free_class_goes_
         normal: DVec3::X,
         walls: None,
         host: model::ClassCode::UNCLASSIFIED,
+        host_id: None,
     };
     assert!(editor.offer_insert_surface(edge), "an inset foot takes an edge");
     assert_eq!(editor.insert_preview().map(|preview| preview.anchor), Some(DVec3::new(0.0, 40.0, 10.0)));
@@ -3642,6 +3644,7 @@ fn an_inset_foot_previews_on_an_edge_a_rail_spans_a_niche_and_a_free_class_goes_
         normal: DVec3::Y,
         walls: Some((left, right)),
         host: model::ClassCode::UNCLASSIFIED,
+        host_id: None,
     };
     assert!(editor.offer_insert_surface(niche), "a rail clings to the two side walls");
     let preview = editor.insert_preview().expect("a rail preview");
@@ -3671,6 +3674,7 @@ fn the_insertion_arm_reads_the_class_contact_set_and_host_classes() {
         normal: DVec3::X,
         walls: None,
         host: facade,
+        host_id: None,
     };
     assert!(editor.offer_insert_surface(face), "a handle clings to a facade face");
     assert_eq!(editor.insert_refusal(crate::Lang::En), None);
@@ -3693,6 +3697,7 @@ fn the_insertion_arm_reads_the_class_contact_set_and_host_classes() {
         normal: DVec3::Z,
         walls: None,
         host: worktop,
+        host_id: None,
     };
     assert!(editor.offer_insert_surface(top_face), "a sink sits on a worktop top surface");
     let cabinet = crate::InsertSurface { host: "10.01.01".parse().expect("base cabinet"), ..top_face };
@@ -3705,17 +3710,46 @@ fn the_insertion_arm_reads_the_class_contact_set_and_host_classes() {
         normal: DVec3::Z,
         walls: None,
         host: model::ClassCode::UNCLASSIFIED,
+        host_id: None,
     };
     assert!(editor.offer_insert_surface(ceiling), "a pendant hangs from the ceiling");
     let underside = crate::InsertSurface {
         attach: model::Attach::Underside,
         normal: -DVec3::Z,
         host: "10.11".parse().expect("horizontal panel"),
+        host_id: None,
         ..ceiling
     };
     assert!(editor.offer_insert_surface(underside), "and under a permitted panel underside");
     let wrong_panel = crate::InsertSurface { host: "20.01".parse().expect("worktop"), ..underside };
     assert!(!editor.offer_insert_surface(wrong_panel), "a worktop underside is not permitted");
+}
+
+#[test]
+fn the_insertion_arm_reads_a_contact_plane_and_refuses_a_non_opposing_face() {
+    let mut editor = Editor::new();
+    editor.arm_insertion();
+    editor.set_insert_item(model::ItemId::new(2, 7).expect("a record"));
+    editor.set_insert_class(Some("85.01".parse().expect("the pendant class")));
+    let plane = model::ContactPlane::new([Length::ZERO; 3], DVec3::Z).expect("contact plane");
+    editor.set_insert_plane(Some(plane));
+    let ceiling = crate::InsertSurface {
+        attach: model::Attach::Free,
+        point: DVec3::new(0.0, 0.0, 2400.0),
+        normal: -DVec3::Z,
+        walls: None,
+        host: model::ClassCode::UNCLASSIFIED,
+        host_id: None,
+    };
+    assert!(editor.offer_insert_surface(ceiling), "the +Z plane opposes a ceiling outward -Z face");
+    assert_eq!(editor.insert_refusal(crate::Lang::En), None);
+    assert!(editor.insert_preview().is_some_and(|preview| preview.plane.is_some()));
+
+    let worktop = crate::InsertSurface { normal: DVec3::Z, point: DVec3::new(0.0, 0.0, 900.0), ..ceiling };
+    assert!(!editor.offer_insert_surface(worktop), "a top face normal +Z does not oppose the pendant plane");
+    let refusal = editor.insert_refusal(crate::Lang::En).expect("a refusal sentence");
+    assert!(refusal.contains("contact plane"), "{refusal}");
+    assert!(editor.insert_preview().is_none(), "a refused plane draws no preview");
 }
 
 #[test]

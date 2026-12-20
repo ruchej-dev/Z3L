@@ -4484,7 +4484,7 @@ impl Document {
         opacity: u32,
     ) {
         let _ = opacity;
-        let Some(arm) = self.editor.insert_arm() else {
+        let Some(arm) = self.editor.insert_arm().cloned() else {
             self.insert_gizmo.reset();
             return;
         };
@@ -4494,11 +4494,14 @@ impl Document {
         // The class names the contact surfaces and allowed hosts a record takes (T22, ADR 0361);
         // a record with no class stays free.
         let class = record.and_then(|record| record.class());
+        let missing_model = arm.item.is_some() && record.is_some_and(|record| record.part().is_none());
+        // The part document's contact plane, when it carries one, decides the opposing face (H3).
+        let plane = arm.item.and_then(|item| self.session.part_contact_plane(item));
         self.editor.set_insert_class(class);
+        self.editor.set_insert_plane(plane);
         // A record whose library holds no model warns before the click (O33).
-        self.editor
-            .set_insert_missing_model(arm.item.is_some() && record.is_some_and(|record| record.part().is_none()));
-        let Some(mut arm_copy) = self.editor.insert_arm() else {
+        self.editor.set_insert_missing_model(missing_model);
+        let Some(mut arm_copy) = self.editor.insert_arm().cloned() else {
             self.insert_gizmo.reset();
             return;
         };
@@ -4531,12 +4534,23 @@ impl Document {
         }
         // A record whose model the library does not hold is stood in for by the box its own numbers
         // describe: a workshop hangs the hinge it bought and says so when the model is missing.
+        let contact_plane = self.editor.insert_plane().cloned();
+        let contact_host = ghost.contact.map(|(host, point, normal)| {
+            let length = |value: f64| units::Length::from_millimetres_f64(value).unwrap_or(units::Length::ZERO);
+            engine::CatalogueContact {
+                host,
+                point: [length(point.x), length(point.y), length(point.z)],
+                normal: [normal.x, normal.y, normal.z],
+            }
+        });
         let params = CatalogueInsert {
             parent,
             item: ghost.item,
             placement: ghost.placement,
             on_missing_model: arm.on_missing_model,
             name: None,
+            contact_plane,
+            contact_host,
         };
         let Ok(params) = serde_json::to_value(&params) else {
             return;
@@ -5050,7 +5064,7 @@ impl Document {
     /// base its result is born in under the operation's name (X99).
     /// The insertion tool's card: the record, its warning when the library holds no model, the
     /// phantom/wait choice and any surface refusal.
-    fn insert_view(&self, arm: ui::InsertArm, options: Vec<(model::ItemId, String)>, lang: ui::Lang) -> ToolView {
+    fn insert_view(&self, arm: &ui::InsertArm, options: Vec<(model::ItemId, String)>, lang: ui::Lang) -> ToolView {
         let name = arm.item.and_then(|item| options.iter().find(|(id, _)| *id == item).map(|(_, name)| name.clone()));
         let choices = if arm.missing_model {
             vec![ui::ToolChoice {

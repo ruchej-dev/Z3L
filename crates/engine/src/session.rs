@@ -330,6 +330,11 @@ impl Session {
         self.instances.resolve(&self.project, &self.catalogue, self.directory_version)
     }
 
+    /// The contact plane a catalogue record's part document root carries, when its file is readable.
+    pub fn part_contact_plane(&mut self, item: model::ItemId) -> Option<model::ContactPlane> {
+        self.instances.contact_plane_of(item, &self.catalogue)
+    }
+
     /// What the last resolve answered, without resolving anything.
     pub fn instances(&self) -> &Resolve {
         self.instances.answer()

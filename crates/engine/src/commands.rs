@@ -355,6 +355,10 @@ static COMMANDS: &[CommandSpec] = &[
     node_cmds::NODE_DUPLICATE,
     node_cmds::NODE_GROUP,
     node_cmds::NODE_UNGROUP,
+    node_cmds::NODE_CONTACT_PLANE_SET,
+    node_cmds::NODE_CONTACT_PLANE_CLEAR,
+    node_cmds::NODE_CONTACT_PLACE,
+    node_cmds::NODE_CONTACT_DETACH,
     node_cmds::NODE_PLACEMENT_SET,
     node_cmds::NODE_PLACEMENT_WORLD_ZERO,
     node_cmds::NODE_PLACEMENT_SET_MANY,
@@ -1097,7 +1101,7 @@ mod tests {
         assert_eq!(environment.label().text(Lang::En), "Set scene environment");
         let ies = registry.get("light.ies.set").expect("light.ies.set is registered");
         assert_eq!(ies.label().text(Lang::En), "Set light photometry");
-        assert_eq!(registry.specs().len(), 131);
+        assert_eq!(registry.specs().len(), 135);
     }
 
     #[test]
