@@ -22,9 +22,13 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- A wall, floor or ceiling marked cut away now hides only from the viewport camera on its outer side and stays solid in the final render, casting its shadow and lighting secondary bounces; a room shell marks every piece and points its floor frame outward (U211, ADR 0370).
+
 - Deleting a node that carries a contact host also detaches every surviving item bound to that host in the same revision, keeping each placement; before the fix a removed host left its bound items dangling and their next move failed with a non-finite host error (H5, ADR 0369).
 
 ### Added
+
+- The `node.cutaway.set` toggle is now drawn on the panel card above every family tab and on the object card for a single selection, in both cases in one undo entry (U211, ADR 0370).
 
 - The placement Card now authors contact from the interface: *Set contact plane* arms a surface pick that writes the plane origin and outward normal in one undo, *Flip normal* negates it before the click, *Place on contact* picks an opposing allowed host face and binds the item, and *Clear contact plane* removes it; the translate tool slides a bound item on its host face, jumps it to another valid host under the pointer and refuses a lift with a named reason; deleting a host detaches its bound items while keeping their placements (H5, ADR 0369).
 

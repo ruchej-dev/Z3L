@@ -176,23 +176,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    moves the metric in the expected direction; the refresh procedure is documented; cargo xtask
    ci is green.
   `files: crates/final/src/device_tests.rs,crates/final/src/denoise.rs,crates/final/src/lib.rs`
-- `[ ]` **U211** Room walls, floor and ceiling hide only in the viewport from their outer side while staying solid for light
-  Why: The owner needs to orbit the viewport without near walls, ceiling or floor blocking the
-   interior; the existing saved cutaway removes a node from the final frame entirely and is
-   API-only, so it also stops lighting and has no card control, and the floor orientation
-   currently points inward.
-  Shape: Split cutaway into a viewport camera-visibility rule and a light/GI rule: a shell node
-   carries the saved mode, viewport frame building omits a surface whose outer side faces the
-   viewport eye, while final rendering keeps its faces in the BVH for shadows and secondary
-   bounces and skips them only on primary camera rays; mark every room shell surface, orient
-   the floor outward, handle box/object shells as well as panels, and expose the toggle in the
-   node card with one undo entry. Amends U175 and records an ADR.
-  Done: Tests orbit a room from inside, each side, above and below and assert only the surfaces
-   between the eye and interior are absent in the viewport frame; a wall hidden from camera
-   still casts its shadow and lights the final image; toggling the property on a selected
-   panel/object is one undo entry and survives reopen; the UI card shows it; cargo xtask ci is
-   green.
-  `files: crates/model/src/properties.rs,crates/model/src/project/query.rs,crates/engine/src/node_cmds.rs,app/src/scene_build.rs,crates/final/src/gpu/shader.wgsl,crates/scene/src/lib.rs,crates/ui/src/panel_card.rs,crates/ui/src/object_card.rs`
 - `[ ]` **V7** Box and cylinder are ready primitive aliases, and a cone is drawn as a base circle, height and top radius
   Why: The owner saw Box and Cylinder created through base drawing and extrusion and wants them
    available as ready primitives by alias, while the cone phantom currently draws a sphere and
@@ -255,6 +238,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: xtask/src/main.rs,plan/map.md,AGENTS.md,.pi/skills,docs/domain,plan/STATUS.md`
 
 ## Done
+
+- `[x]` **U211** Room walls, floor and ceiling hide only in the viewport from their outer side while staying solid for light
+  Why: The owner needs to orbit the viewport without near walls, ceiling or floor blocking the
+   interior; the existing saved cutaway removes a node from the final frame entirely and is
+   API-only, so it also stops lighting and has no card control, and the floor orientation
+   currently points inward.
+  Shape: Split cutaway into a viewport camera-visibility rule and a light/GI rule: a shell node
+   carries the saved mode, viewport frame building omits a surface whose outer side faces the
+   viewport eye, while final rendering keeps its faces in the BVH for shadows and secondary
+   bounces and skips them only on primary camera rays; mark every room shell surface, orient
+   the floor outward, handle box/object shells as well as panels, and expose the toggle in the
+   node card with one undo entry. Amends U175 and records an ADR.
+  Done: Tests orbit a room from inside, each side, above and below and assert only the surfaces
+   between the eye and interior are absent in the viewport frame; a wall hidden from camera
+   still casts its shadow and lights the final image; toggling the property on a selected
+   panel/object is one undo entry and survives reopen; the UI card shows it; cargo xtask ci is
+   green.
+  `files: crates/model/src/properties.rs,crates/model/src/project/query.rs,crates/engine/src/node_cmds.rs,app/src/scene_build.rs,crates/final/src/gpu/shader.wgsl,crates/scene/src/lib.rs,crates/ui/src/panel_card.rs,crates/ui/src/object_card.rs` — `9828934`
 
 - `[x]` **H5** A contact plane is authored, attached and carried from the interface, so a maker binds an asset without the API
   Why: H3 gave a node a contact plane and a host binding and the insertion arm reads the plane,
