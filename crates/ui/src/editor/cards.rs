@@ -28,6 +28,7 @@ use crate::contour_edit::{ContourEdit, ContourTarget};
 use crate::node_actions::{FillPick, NodeAction};
 use crate::object_card::ObjectAction;
 use crate::panel_card::{PanelAction, PanelCategory};
+use crate::placement_card::PlacementAction;
 use crate::scene_tree;
 use crate::theme;
 use crate::tool_card::{ToolOutcome, ToolView};
@@ -71,6 +72,20 @@ impl Editor {
     /// Whether the material picker is up, so the window keeps the keys for it.
     pub fn material_picker_is_open(&self) -> bool {
         self.card.material_picker_is_open()
+    }
+
+    /// Applies the contact gesture the placement card asked for (H5).
+    ///
+    /// Arming is view state only: the click that writes the plane or the host happens in the shell's
+    /// contact gizmo on the next scene click, and Escape leaves the arm for free.
+    fn apply_placement_action(&mut self, action: PlacementAction, node: Id) {
+        match action {
+            PlacementAction::None => {}
+            PlacementAction::ArmPlane => self.arm_contact_plane(node),
+            PlacementAction::ArmHost => self.arm_contact_host(node),
+            PlacementAction::FlipNormal => self.toggle_contact_flip(),
+            PlacementAction::CancelContact => self.cancel_contact_arm(),
+        }
     }
 
     /// Draws the scene tree and dispatches the tree actions.
@@ -226,7 +241,9 @@ impl Editor {
                 PanelCategory::Placement => {
                     if session.project().parent_of(primary).is_some() {
                         let carried = live.filter(|(node, _)| *node == primary).map(|(_, at)| at);
-                        self.placement_card.show(ui, session, primary, carried);
+                        let arm = self.contact_arm();
+                        let action = self.placement_card.show(ui, session, primary, carried, arm);
+                        self.apply_placement_action(action, primary);
                         self.pivot_card.show(ui, session, primary);
                     }
                 }
@@ -252,7 +269,9 @@ impl Editor {
         } else {
             if session.project().parent_of(primary).is_some() {
                 let carried = live.filter(|(node, _)| *node == primary).map(|(_, at)| at);
-                self.placement_card.show(ui, session, primary, carried);
+                let arm = self.contact_arm();
+                let action = self.placement_card.show(ui, session, primary, carried, arm);
+                self.apply_placement_action(action, primary);
                 self.pivot_card.show(ui, session, primary);
             }
             if session.project().object(primary).is_some() {

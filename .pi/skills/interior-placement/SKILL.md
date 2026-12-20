@@ -46,9 +46,13 @@ a `ContactPlane`:
 | `cutline` | optional closed `Path` cutline contour in the local contact plane |
 
 Write it with `node.contact_plane.set` (`{"node": id, "plane": {...}}`) and clear it with
-`node.contact_plane.clear`; clearing also drops any host binding. The property is validated on every
-load and every write, so a bad normal or an open cutline is a readable refusal. A part document's
-root may carry the plane so a catalogue asset brings its contact geometry with it.
+`node.contact_plane.clear`; clearing also drops any host binding. On the placement card the Contact
+plane section offers *Set contact plane*: an armed click on the object surface picks the local
+origin and outward normal, *Flip normal* turns it into the object, the plane previews under the
+pointer, and the click writes the record in one undo entry; *Clear contact plane* clears it in one
+undo entry. The property is validated on every load and every write, so a bad normal or an open
+cutline is a readable refusal. A part document's root may carry the plane so a catalogue asset
+brings its contact geometry with it.
 
 ## 3. Pick the host and attach
 
@@ -77,7 +81,9 @@ The one attach command is `node.contact.place`:
 `point` is a world point in micrometres and `normal` is the host face's outward unit direction.
 The command computes the same attachment a preview reads (`contact_place_attachment`), then writes
 the placement and the `contact.host` property in one revision and one undo entry. A non-opposing
-face or a forbidden host is refused by name and writes nothing.
+face or a forbidden host is refused by name and writes nothing. The placement card's *Place on
+contact* button arms the host-face pick: an opposing allowed face under the pointer previews the
+face and the item's ghost, and the click writes the same command in one undo entry.
 
 ## 4. Move and insertion gestures
 
@@ -86,14 +92,20 @@ face or a forbidden host is refused by name and writes nothing.
   host class is allowed; the ghost is placed with the plane's origin, normal and yaw. A click writes
   the instance, its class, plane and host binding together. A record without a plane stays free.
 - **Moving a bound item:** a drag or `node.placement.set` may slide the contact point on the host face
-  and turn the item about the face normal, updating the binding's `u`/`v` and rotation. Lifting the
-  contact point off the host face plane is refused (`OffPlane`); tilting the normal away from
-  opposition is refused (`NonOpposing`); the vertical axis stays locked for a horizontal contact.
+  and turn the item about the face normal, updating the binding's `u`/`v` and rotation. The translate
+  tool constrains a single bound item to its host face plane, so a pointer carry slides and stays on
+  the face. Lifting the contact point off the host face plane is refused (`OffPlane`), and a
+  free-move handle that would only lift is refused with that sentence without writing; tilting the
+  normal away from opposition is refused (`NonOpposing`); the vertical axis stays locked for a
+  horizontal contact.
 - **Rehosting:** moving an item between two valid hosts uses `node.contact.place` with the new host.
   Preview the attachment first (read-only `contact_place_attachment`), then dispatch once: one undo
-  entry moves the item, changes the binding and leaves no half state.
+  entry moves the item, changes the binding and leaves no half state. While a bound item is carried,
+  another opposing allowed host face under the pointer previews that attachment (face highlight and
+  ghost), and the drop writes the one `node.contact.place`.
 - **Detach:** `node.contact.detach` clears `contact.host` and keeps the item where it stands; the
-  placement card shows the host name and the one Detach button when a node is bound.
+  placement card shows the host name and the one Detach button when a node is bound. Deleting a
+  host detaches every surviving item bound to it in the same revision and keeps each placement.
 
 ## 4.1 A cutline derives a cutout on the host panel
 
@@ -146,6 +158,9 @@ cargo test -p engine --test contact_cutout
 cargo test -p ui --lib placement_card
 cargo test -p ui --lib the_insertion_arm_reads_a_contact_plane
 cargo test -p ui --lib a_cutout_drawn_on_a_panel_face
+cargo test -p app --bin z3l the_contact_plane_is_picked_on_the_object_surface_in_one_undo
+cargo test -p app --bin z3l the_contact_attach_picks_an_opposing_host_face_and_writes_one_binding
+cargo test -p app --bin z3l a_bound_item_slides_on_its_host_jumps_to_another_and_refuses_a_lift
 ```
 
 Then run `cargo xtask ci`: it runs the workspace tests, `cargo xtask ui-rules` (the card button and

@@ -879,21 +879,21 @@ pub const ROWS: &[Row] = &[
     Row {
         id: "node.contact_plane.set",
         label: Message::CmdSetContactPlane,
-        places: &[Place::Api],
+        places: &[Place::Card],
         applies: Applies::Context(ActsOn::Node),
         icon: None,
     },
     Row {
         id: "node.contact_plane.clear",
         label: Message::CmdClearContactPlane,
-        places: &[Place::Api],
+        places: &[Place::Card],
         applies: Applies::Context(ActsOn::Node),
         icon: None,
     },
     Row {
         id: "node.contact.place",
         label: Message::CmdPlaceOnContact,
-        places: &[Place::Api],
+        places: &[Place::Card],
         applies: Applies::Context(ActsOn::Node),
         icon: None,
     },
@@ -1594,6 +1594,16 @@ mod tests {
             } else {
                 assert!(row.on_a_surface(), "`{}` has a place list with no surface", row.id);
             }
+        }
+    }
+
+    #[test]
+    fn the_contact_commands_are_drawn_by_the_placement_card() {
+        // H5: the plane pick, the clear button and the attach gesture live on the placement card.
+        for id in ["node.contact_plane.set", "node.contact_plane.clear", "node.contact.place", "node.contact.detach"] {
+            let row = row(id).unwrap_or_else(|| panic!("`{id}` has no row"));
+            assert!(row.has(Place::Card), "`{id}` is drawn by the placement card");
+            assert!(!row.has(Place::Api), "`{id}` is no longer API-only");
         }
     }
 

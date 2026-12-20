@@ -25,10 +25,12 @@ use eframe::egui;
 use eframe::egui_wgpu;
 use eframe::wgpu;
 use engine::mesh_cmds::MESH_VERTICES_MOVE_ID;
-use engine::node_cmds::{NODE_DELETE_MANY_ID, NODE_PLACEMENT_SET_MANY_ID};
+use engine::node_cmds::{
+    NODE_CONTACT_PLACE_ID, NODE_CONTACT_PLANE_SET_ID, NODE_DELETE_MANY_ID, NODE_PLACEMENT_SET_MANY_ID,
+};
 use engine::{
-    CATALOGUE_INSERT_ID, CatalogueInsert, MeshVertexMove, MeshVerticesMove, NodeDeleteMany, NodePlacement,
-    NodePlacementSetMany, OnMissingModel, Session,
+    CATALOGUE_INSERT_ID, CatalogueInsert, MeshVertexMove, MeshVerticesMove, NodeContactPlace, NodeContactPlaneSet,
+    NodeDeleteMany, NodePlacement, NodePlacementSetMany, OnMissingModel, Session,
 };
 use geom::{DMat4, DQuat, DVec2, DVec3, MeshData};
 use kernel_truck::TruckKernel;
@@ -49,6 +51,7 @@ use units::Length;
 use crate::area_gizmo;
 use crate::box_gizmo::{self, BoxGrips, GripUpdate};
 use crate::chat::Chat;
+use crate::contact_gizmo::{ContactGizmo, ContactPick, paint_world_face};
 use crate::contour_gizmo;
 use crate::contour_gizmo::ContourGizmo;
 use crate::draw_gizmo::{DrawAction, DrawGizmo, DrawInput, DrawModifiers};
@@ -767,6 +770,8 @@ pub(crate) struct Document {
     pub(crate) fill_gizmo: FillGizmo,
     /// The insertion tool's ghost: the box of the catalogue record the next click places (O14).
     pub(crate) insert_gizmo: InsertGizmo,
+    /// The contact gesture's preview: the plane or host face the next click writes (H5).
+    pub(crate) contact_gizmo: ContactGizmo,
     /// The ruler's snapped point; the measurement itself lives in the editor (ADR 0118).
     pub(crate) measure_gizmo: MeasureGizmo,
     /// The by-points tool's snapped place; the points themselves live in the editor (U126).
@@ -1114,6 +1119,7 @@ impl Document {
             extrude_gizmo: ExtrudeGizmo::default(),
             fill_gizmo: FillGizmo::default(),
             insert_gizmo: InsertGizmo::default(),
+            contact_gizmo: ContactGizmo::default(),
             measure_gizmo: MeasureGizmo::default(),
             points_gizmo: PointsGizmo::new(),
             drilling_gizmo: DrillingGizmo::new(),
@@ -3302,6 +3308,9 @@ impl Document {
             Some(Preview::Rotation { drawables, pivot, rotation }) => {
                 frame.apply_world_rotation(drawables, pivot, rotation);
             }
+            Some(Preview::Rigid { drawables, from, to }) => {
+                frame.apply_world_placement(drawables, from, to);
+            }
             None => {}
         }
         let frame = match self.vertex_gizmo.preview() {
@@ -4658,6 +4667,67 @@ impl Document {
         self.insert_gizmo.reset();
     }
 
+    /// Leaves the armed contact gesture and drops its preview; nothing was written.
+    pub(crate) fn cancel_contact(&mut self) {
+        self.editor.cancel_contact_arm();
+        self.contact_gizmo.reset();
+    }
+
+    /// Follows the pointer with the armed contact gesture and writes the one command a click asks for.
+    fn update_contact(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        rect: egui::Rect,
+        pointer_over_widget: bool,
+    ) {
+        let Some(arm) = self.editor.contact_arm() else {
+            self.contact_gizmo.reset();
+            return;
+        };
+        let lang = ui::language(ui.ctx());
+        let sight = self.editor.flags().sight();
+        let outcome = self.contact_gizmo.update(
+            response,
+            rect,
+            self.scene.camera,
+            self.session.project(),
+            self.session.contact(),
+            sight,
+            arm,
+            pointer_over_widget,
+            lang,
+        );
+        let pick = match outcome {
+            Ok(Some(pick)) => pick,
+            Ok(None) => return,
+            Err(error) => {
+                self.last_error = Some(error);
+                return;
+            }
+        };
+        let result = match pick {
+            ContactPick::Plane { node, plane } => serde_json::to_value(NodeContactPlaneSet { node, plane })
+                .map_err(|error| error.to_string())
+                .and_then(|params| {
+                    self.session.dispatch(NODE_CONTACT_PLANE_SET_ID, &params).map(|_| ()).map_err(|e| e.to_string())
+                }),
+            ContactPick::Host { place } => {
+                serde_json::to_value(place).map_err(|error| error.to_string()).and_then(|params| {
+                    self.session.dispatch(NODE_CONTACT_PLACE_ID, &params).map(|_| ()).map_err(|e| e.to_string())
+                })
+            }
+        };
+        match result {
+            Ok(()) => {
+                self.editor.cancel_contact_arm();
+                self.contact_gizmo.reset();
+                ui.ctx().request_repaint();
+            }
+            Err(error) => self.last_error = Some(error),
+        }
+    }
+
     fn reset_fill(&mut self, ctx: &egui::Context) {
         self.fill_gizmo.reset();
         self.fill_carriage = None;
@@ -5700,6 +5770,18 @@ impl Document {
         if let Some(name) = locked_change(self.session.project(), &commit, &self.editor) {
             return Err(format!("{name} is locked. Unlock it in the scene tree to move it."));
         }
+        if let Some(contact) = commit.contact {
+            let request = NodeContactPlace {
+                node: contact.node,
+                host: contact.host,
+                point: contact.point,
+                normal: contact.normal,
+            };
+            let params = serde_json::to_value(request)
+                .map_err(|error| format!("could not encode the contact placement: {error}"))?;
+            self.session.dispatch(NODE_CONTACT_PLACE_ID, &params).map_err(|error| error.to_string())?;
+            return self.refresh();
+        }
         let request = NodePlacementSetMany {
             // A gesture the document did not measure — the free move and the rotation — writes what
             // it showed; a drag of the object tool is refused where the bodies refuse it (ADR 0180).
@@ -6079,6 +6161,14 @@ impl Document {
             && self.editor.insert_arm().is_some()
             && self.editor.contour_edit().is_none()
             && self.editor.mesh_edit().is_none();
+        // The contact gestures own the next click the same way: the plane or host face the preview
+        // names is what the click writes, never a selection (H5). They yield to a live contour or
+        // sub-object edit, as the insertion arm does.
+        let contacting = interactive
+            && !pointer_on_chrome
+            && self.editor.contact_arm().is_some()
+            && self.editor.contour_edit().is_none()
+            && self.editor.mesh_edit().is_none();
         // The ruler owns the next click without creating anything: two clicks set a length and the
         // document is never touched (ADR 0118). It yields to no other mode, because arming it left
         // them all.
@@ -6103,6 +6193,7 @@ impl Document {
             && !pulling
             && !filling
             && !inserting
+            && !contacting
             && !measuring
             && !voiding
             && !area_pulling;
@@ -6113,6 +6204,7 @@ impl Document {
             || drilling
             || pulling
             || filling
+            || contacting
             || measuring
             || voiding
             || area_pulling
@@ -6362,6 +6454,7 @@ impl Document {
             && !pulling
             && !filling
             && !inserting
+            && !contacting
             && !measuring
             && !voiding
             && !area_pulling
@@ -6408,6 +6501,11 @@ impl Document {
         } else if self.editor.insert_arm().is_none() {
             self.insert_gizmo.reset();
         }
+        if contacting {
+            self.update_contact(ui, &response, rect, pointer_over_widget);
+        } else {
+            self.contact_gizmo.reset();
+        }
 
         // The selection is groomed once per frame: the interaction, the overlay and the gizmos all
         // act on the same movable nodes, so a selection of thousands is walked once instead of once
@@ -6425,6 +6523,7 @@ impl Document {
             project: self.session.project(),
             contact: self.session.contact(),
             shapes: self.session.shapes(),
+            sight: self.editor.flags().sight(),
             selection: self.editor.selected_nodes(),
             targets: &targets,
             moves: settings.snaps.move_settings(),
@@ -6453,6 +6552,8 @@ impl Document {
                 || boxing
                 || pulling
                 || filling
+                || contacting
+                || self.editor.contact_arm().is_some()
                 || measuring
                 || voiding
                 || area_pulling
@@ -6467,6 +6568,7 @@ impl Document {
             || boxing
             || pulling
             || filling
+            || contacting
             || measuring
             || voiding
             || area_pulling
@@ -6537,6 +6639,7 @@ impl Document {
             || pulling
             || filling
             || inserting
+            || contacting
             || measuring
             || voiding
             || area_pulling
@@ -6951,11 +7054,16 @@ impl Document {
         // image painted above everything `update_fill` did, so a run drawn there would be covered by
         // the model it measures (U128).
         self.paint_dimensions(ui, rect);
+        self.contact_gizmo.paint(ui, rect, self.scene.camera, self.session.project());
+        if let Some((host, point, normal)) = self.translate_gizmo.rehost_face() {
+            paint_world_face(ui, rect, self.scene.camera, self.session.project(), host, point, normal);
+        }
         let paint_target = gizmo_math::Target {
             camera: self.scene.camera,
             project: self.session.project(),
             contact: self.session.contact(),
             shapes: self.session.shapes(),
+            sight: self.editor.flags().sight(),
             selection: self.editor.selected_nodes(),
             targets: &targets,
             moves: settings.snaps.move_settings(),
@@ -7964,6 +8072,10 @@ impl Document {
                 // Escape leaves the insertion before it leaves a container level: the record in hand
                 // and the ghost are view state, so nothing was written and nothing is undone (O14).
                 self.cancel_insert();
+            } else if self.editor.contact_arm().is_some() {
+                // Escape leaves the armed contact gesture before it leaves a container level: the
+                // arm and its preview are view state, so nothing was written (H5).
+                self.cancel_contact();
             } else if self.editor.creation_parent().is_some() {
                 // The arm outranks leaving a container level: it is the mode the next creation uses,
                 // and the chip names it until Escape or ✕ clears it (ADR 0056).
@@ -9448,8 +9560,11 @@ mod tests {
         let shelf = Id::new(2).expect("shelf id");
         let mut editor = Editor::new();
         let placement = Placement::IDENTITY;
-        let commit =
-            PlacementCommit { changes: vec![gizmo_math::PlacementChange { node: shelf, placement }], measured: true };
+        let commit = PlacementCommit {
+            changes: vec![gizmo_math::PlacementChange { node: shelf, placement }],
+            measured: true,
+            contact: None,
+        };
 
         assert_eq!(locked_change(&project, &commit, &editor), None, "an unlocked node moves");
         editor.set_locked(shelf, true);

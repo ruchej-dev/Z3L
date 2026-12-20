@@ -3145,6 +3145,34 @@ messages! {
     ContactPlane = ["Contact plane", "Контактная плоскость"],
     ContactHostMissing = ["Host {}", "Хост {}"],
     ContactAttached = ["Attached to {}", "Прикреплено к {}"],
+    ContactNoPlane = ["No contact plane", "Контактной плоскости нет"],
+    ContactPlaneOrigin = ["Origin {}, {}, {}", "Начало {}, {}, {}"],
+    ContactPlaneNormal = ["Normal {}, {}, {}", "Нормаль {}, {}, {}"],
+    ContactPlaneFlip = ["Flip normal", "Перевернуть нормаль"],
+    ContactPlaneFlipNeedsArm = [
+        "Set a contact plane to flip its normal",
+        "Задайте контактную плоскость, чтобы перевернуть нормаль"
+    ],
+    ContactPlaneArmed = [
+        "Click the surface of this object to set its contact plane",
+        "Укажите поверхность объекта, чтобы задать контактную плоскость"
+    ],
+    ContactHostArmed = [
+        "Click the host face that meets the contact plane",
+        "Укажите грань хоста, к которой прилегает контактная плоскость"
+    ],
+    ContactAttachNeedsPlane = [
+        "Set a contact plane before placing on a host",
+        "Сначала задайте контактную плоскость, чтобы поставить на хост"
+    ],
+    ContactPlanePickRefused = [
+        "Point at the surface of the selected object",
+        "Укажите поверхность выбранного объекта"
+    ],
+    ContactHostPickRefused = [
+        "Point at a host face the contact plane opposes",
+        "Укажите грань хоста, которой противоположна контактная плоскость"
+    ],
     CmdSetDecor = ["Place the material's picture", "Задать раскладку декора"],
     CmdSetTextureDirection = ["Set the texture direction", "Задать направление текстуры"],
     CmdSetMaterial = ["Assign material", "Назначить материал"],

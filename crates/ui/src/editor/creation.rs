@@ -239,6 +239,7 @@ impl Editor {
         self.drawing = None;
         self.fill = None;
         self.insert = None;
+        self.contact = None;
         self.measure = None;
         self.points = None;
         self.drilling = None;

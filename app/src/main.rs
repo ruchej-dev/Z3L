@@ -30,6 +30,7 @@ mod catalogue_watch;
 mod chat;
 /// The command line: `z3l export` runs before the window exists (K3).
 mod cli;
+mod contact_gizmo;
 mod contact_shapes;
 mod contour_gizmo;
 mod document;

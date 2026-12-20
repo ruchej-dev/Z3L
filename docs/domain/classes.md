@@ -611,9 +611,14 @@ face whose outward normal opposes the plane normal within 15° and whose class p
 prefixes, preserves yaw around the normal, and persists the host node, host-local face normal, face
 offset, 2D contact coordinates and item rotation in `contact.host`. A bound item may slide on that
 face plane or turn about its normal but never lift off it; moving the host re-derives every bound
-item's placement in the same revision. The placement card names the host and offers Detach; the
-insertion arm reads the asset's plane from its part document and writes the binding with the
-instance.
+item's placement in the same revision. The placement card's Contact plane section always shows the plane and offers *Set contact plane*
+(an armed click on the object surface, with a flip and a plane preview), *Clear contact plane*,
+*Place on contact* (an opposing host-face pick with a face and ghost preview) and, when bound, the
+host name and Detach; the insertion arm reads the asset's plane from its part document and writes
+the binding with the instance. A bound item dragged by the translate tool slides in its host face
+plane, jumps to another opposing allowed host face under the pointer (one `node.contact.place`,
+one undo) and refuses a lift with the `OffPlane` sentence; deleting a host detaches its surviving
+bound items in the same revision keeping their placement (H5, ADR 0369).
 
 A contact plane's `cutline` is a closed contour in the plane's 2D `(u, v)` coordinates (origin at
 `origin`, axes from the plane normal). While the item is mounted on a panel's large face, the cutline

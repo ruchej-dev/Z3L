@@ -38,6 +38,7 @@ use crate::toolbars;
 use crate::view_flags::ViewFlags;
 
 pub use self::boolean::{BooleanArm, BooleanOperand};
+pub use self::contact::{ContactArm, ContactTarget};
 pub use self::creation::PanelShape;
 pub(crate) use self::creation::{default_plinth_create, default_profile_create};
 pub use self::fill::{FILL_CLASSES, FillArm, FillSpread, PanelBuild};
@@ -48,6 +49,7 @@ pub use self::sweep::SweepArm;
 mod area;
 mod boolean;
 mod cards;
+mod contact;
 mod contour;
 mod creation;
 mod drawing;
@@ -93,6 +95,8 @@ pub struct Editor {
     fill: Option<FillArm>,
     /// The catalogue record the next click places, when the insertion tool is armed (O14).
     insert: Option<InsertArm>,
+    /// The contact gesture the next click runs on the selected node (H5).
+    contact: Option<ContactArm>,
     /// What the next click of the Panel cell makes, until the empty-space tool is armed with it.
     panel_build: PanelBuild,
     /// The ruler: the points of the live measurement while the tool is armed (ADR 0118).
