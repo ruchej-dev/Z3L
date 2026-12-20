@@ -22,6 +22,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- An interior asset library holds one origin-zero part per prop, filed in semantic folders beside the nomenclature packages: the scene tree gains an Interior assets section to save a selection as an asset, insert an asset and promote it to a nomenclature item, while `z3l assets list|save|promote` and `catalogue.relink` reach the same operations headlessly; four instances share one part document, a pure interior asset adds no order line and a promoted commodity is counted in the order (N45, ADR 0367).
+
+- A room shell built by `scene.room.create` is now a group of constructive bodies instead of furniture panels: walls with openings are one extrusion with boolean difference cuts, frames and glass are box bodies, every piece carries the standard room material and cutaway flag, and room pieces have no panel kind, catalogue material, banding or machining (N46).
+
 - The opt-in photon map now gathers indirect light in a compact normal-aware hash grid and also emits photons from emitting faces and an HDR environment, so glass caustics, metal, diffuse indirect light and partly occluded windows clean up at 32 samples while switching it off keeps the old picture byte-identical; the photon count and resolution caps are checked by name before a table past 16 MiB is allocated (Y33, ADR 0366).
 
 - A panel or constructive body now blocks by its real surface, so a ball passes through a panel cutout and stops on its rim and a sink seated in a cutout worktop is accepted while a solid worktop refuses it; a mounted item's contact cutline derives an ordinary through cutout on its host panel that follows its slide and turn and disappears on detach in the same undo entry, and the panel card's Machining section gains Cut by contour (the same `panel.cutout.cut` command) to draw a closed contour on a face and cut it in one undo entry (H4, ADR 0365).

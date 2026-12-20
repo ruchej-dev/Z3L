@@ -459,7 +459,7 @@ still stay in the file's table until a hardware rule table has fields that can h
 ### 8.1 Interior assets and promotion
 
 A prop or fixture a scene *places* rather than buys lives in the workspace's own interior asset
-library (`interior/`, beside the nomenclature directory), not in a package (N45, ADR 0366). Its
+library (`interior/`, beside the nomenclature directory), not in a package (N45, ADR 0367). Its
 geometry is one origin-zero part document under the same contract; its record carries a semantic
 folder, class, optional contact plane with its cutline, render appearance, optional thumbnail and
 the part reference. A scene places it as an ordinary instance whose id is an `ItemId` in the

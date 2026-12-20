@@ -192,40 +192,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    moves the metric in the expected direction; the refresh procedure is documented; cargo xtask
    ci is green.
   `files: crates/final/src/device_tests.rs,crates/final/src/denoise.rs,crates/final/src/lib.rs`
-- `[ ]` **N45** An interior asset library holds one origin-zero asset per item and can promote an asset to a nomenclature item
-  Why: The reference props are raw mesh objects in the scene with duplicate copies and grid
-   coordinates; the owner wants a separate interior asset library with folder tree by meaning,
-   one model per kind at world zero, class and contact metadata, while any asset (such as a
-   sink) can also become a nomenclature commodity item as in K3.
-  Shape: Add a workspace interior asset library separate from nomenclature packages, using the
-   part-document contract with category folders, metadata (class, contact planes, cutlines,
-   render material) and optional thumbnail; save/publish from a scene selection and
-   load/instantiate into a scene with one geometry source and asset references. Add an
-   operation to promote or link an asset to a nomenclature item (or link an existing item/part
-   document) so a commodity unit shares the same part, while placing a pure interior item adds
-   no order line. Add headless commands, a UI surface and tests; ADR.
-  Done: Tests save a chair once at origin, organize assets in semantic folders and reload them;
-   instancing the asset four times produces four scene instances naming one geometry; promoting
-   a sink creates or links a nomenclature item with the same part document; placing an
-   interior-only item adds no order line while the linked commodity does; hostile/corrupt
-   metadata is a named refusal; the `interior-assets` skill describes authoring and promoting
-   an asset and passes cargo xtask skills; cargo xtask ci is green.
-  `files: crates/catalog/src/lib.rs,crates/catalog/src/write.rs,crates/project/src/part.rs,app/src/part_source.rs,crates/engine/src/catalogue_cmds.rs,crates/ui/src/scene_tree.rs,app/src/document.rs`
-- `[ ]` **N46** The room shell is built from constructive bodies, not furniture panels
-  Why: scene.room.create currently builds floor, ceiling and walls as furniture Panels; the
-   owner asked why a room is made from cabinet panels when constructive extrusions exist, and
-   room surfaces must not carry furniture board, banding or catalogue semantics.
-  Shape: Rewrite scene.room.create so floor, ceiling and walls are constructive extrusion
-   bodies (rectangular boxes with height), wall openings are boolean subtract cuts of opening
-   boxes, window frames are bodies and glass is a thin body with the room glass material; keep
-   standard room render materials and the cutaway property on shell pieces. Keep one command
-   and one undo entry; expose the same geometry/query data and remove the panel-based room
-   builder.
-  Done: Tests build a room with a framed glass window and assert every piece is a constructive
-   Object with the expected bounds, one hole in the wall, no panel kind/material/banding
-   semantics, valid export and no coplanar findings; the room still round-trips and renders;
-   cargo xtask ci is green.
-  `files: crates/engine/src/scene_cmds.rs,crates/model/src/project/mod.rs,crates/model/src/object.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,docs/domain/document.md`
 - `[ ]` **U211** Room walls, floor and ceiling hide only in the viewport from their outer side while staying solid for light
   Why: The owner needs to orbit the viewport without near walls, ceiling or floor blocking the
    interior; the existing saved cutaway removes a node from the final frame entirely and is
@@ -305,6 +271,42 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: xtask/src/main.rs,plan/map.md,AGENTS.md,.pi/skills,docs/domain,plan/STATUS.md`
 
 ## Done
+
+- `[x]` **N46** The room shell is built from constructive bodies, not furniture panels
+  Why: scene.room.create currently builds floor, ceiling and walls as furniture Panels; the
+   owner asked why a room is made from cabinet panels when constructive extrusions exist, and
+   room surfaces must not carry furniture board, banding or catalogue semantics.
+  Shape: Rewrite scene.room.create so floor, ceiling and walls are constructive extrusion
+   bodies (rectangular boxes with height), wall openings are boolean subtract cuts of opening
+   boxes, window frames are bodies and glass is a thin body with the room glass material; keep
+   standard room render materials and the cutaway property on shell pieces. Keep one command
+   and one undo entry; expose the same geometry/query data and remove the panel-based room
+   builder.
+  Done: Tests build a room with a framed glass window and assert every piece is a constructive
+   Object with the expected bounds, one hole in the wall, no panel kind/material/banding
+   semantics, valid export and no coplanar findings; the room still round-trips and renders;
+   cargo xtask ci is green.
+  `files: crates/engine/src/scene_cmds.rs,crates/model/src/project/mod.rs,crates/model/src/object.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,docs/domain/document.md` — `983739d`
+
+- `[x]` **N45** An interior asset library holds one origin-zero asset per item and can promote an asset to a nomenclature item
+  Why: The reference props are raw mesh objects in the scene with duplicate copies and grid
+   coordinates; the owner wants a separate interior asset library with folder tree by meaning,
+   one model per kind at world zero, class and contact metadata, while any asset (such as a
+   sink) can also become a nomenclature commodity item as in K3.
+  Shape: Add a workspace interior asset library separate from nomenclature packages, using the
+   part-document contract with category folders, metadata (class, contact planes, cutlines,
+   render material) and optional thumbnail; save/publish from a scene selection and
+   load/instantiate into a scene with one geometry source and asset references. Add an
+   operation to promote or link an asset to a nomenclature item (or link an existing item/part
+   document) so a commodity unit shares the same part, while placing a pure interior item adds
+   no order line. Add headless commands, a UI surface and tests; ADR.
+  Done: Tests save a chair once at origin, organize assets in semantic folders and reload them;
+   instancing the asset four times produces four scene instances naming one geometry; promoting
+   a sink creates or links a nomenclature item with the same part document; placing an
+   interior-only item adds no order line while the linked commodity does; hostile/corrupt
+   metadata is a named refusal; the `interior-assets` skill describes authoring and promoting
+   an asset and passes cargo xtask skills; cargo xtask ci is green.
+  `files: crates/catalog/src/lib.rs,crates/catalog/src/write.rs,crates/project/src/part.rs,app/src/part_source.rs,crates/engine/src/catalogue_cmds.rs,crates/ui/src/scene_tree.rs,app/src/document.rs` — `ecb4182`
 
 - `[x]` **Y33** The photon map becomes production quality and path guiding cleans hard indirect light
   Why: Y26 proved a photon map prototype for diffuse indirect light and glass caustics behind a

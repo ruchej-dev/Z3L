@@ -1,4 +1,4 @@
-# 0366. An interior asset is an origin-zero part in the workspace library
+# 0367. An interior asset is an origin-zero part in the workspace library
 
 - Status: Accepted
 - Date: 2026-12-20
