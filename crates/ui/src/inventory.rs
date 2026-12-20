@@ -942,7 +942,7 @@ pub const ROWS: &[Row] = &[
     Row {
         id: "node.cutaway.set",
         label: Message::CmdSetCutaway,
-        places: &[Place::Api],
+        places: &[Place::Card],
         applies: Applies::Context(ActsOn::Node),
         icon: None,
     },

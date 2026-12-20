@@ -4,7 +4,7 @@
 //! properties, selection and undo ([ADR 0036]). The built-in camera and key light are defaults,
 //! not nodes, so these commands create or edit authored objects only. A room shell is the scene's
 //! own set of boards — walls, floor, ceiling, and the frame and glass of its openings — created
-//! without a catalogue board, with render material slots and the near side marked for cutaway
+//! without a catalogue board, with render material slots and every shell surface flagged for the camera rule (U211).
 //! (U176).
 //!
 //! [ADR 0036]: ../docs/decisions/0036-cameras-and-lights-are-scene-objects.md
@@ -863,7 +863,8 @@ pub struct RoomOpening {
 /// step against an opening box, plus the openings' frame bars and glass as bodies of their own.
 /// Every piece is an object with no catalogue material and a render material slot filled from the
 /// standard library's room records, so a scene with an empty catalogue still builds a painted
-/// room; the wall, frame bars and glass on `cutaway`'s side carry the saved cutaway flag (U175).
+/// room; every shell surface — walls, floor, ceiling, frame bars and glass — carries the saved
+/// cutaway flag, so the viewport hides the shell from outside while light stays solid (U211).
 /// The whole shell is one revision and one undo entry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -876,9 +877,6 @@ pub struct SceneRoomCreate {
     pub bounds: RoomBounds,
     /// Thickness of the walls, floor and ceiling, in micrometres.
     pub wall_thickness: Length,
-    /// The side whose wall is marked for the saved cutaway property, or `None` for a closed room.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cutaway: Option<RoomSide>,
     /// Rectangular openings cut into the walls.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub openings: Vec<RoomOpening>,
@@ -1097,7 +1095,6 @@ struct RoomPiece {
     size: [i64; 3],
     cuts: Vec<(i64, i64, i64, i64)>,
     render_material: Option<Appearance>,
-    cutaway: bool,
 }
 
 /// Builds one room piece's constructive body and placement.
@@ -1109,7 +1106,7 @@ fn piece_draft(piece: RoomPiece) -> Result<ObjectDraft, String> {
         placement,
         geometry: model::Geometry::Constructive(body),
         render_material: piece.render_material,
-        cutaway: piece.cutaway,
+        cutaway: true,
     })
 }
 
@@ -1248,7 +1245,12 @@ fn room_objects(params: &SceneRoomCreate) -> Result<Vec<ObjectDraft>, String> {
     let frame_finish = base_appearance(ROOM_FRAME);
     let glass_finish = base_appearance(ROOM_GLASS);
     let mut pieces = Vec::new();
-    let floor_frame = RoomFrame { origin: [min_x, min_y, min_z], x: DVec3::X, y: DVec3::Y, z: DVec3::Z };
+    let floor_frame = RoomFrame {
+        origin: [min_x, max_y, min_z.checked_add(t).ok_or("the room's z bounds overflow")?],
+        x: DVec3::X,
+        y: -DVec3::Y,
+        z: -DVec3::Z,
+    };
     pieces.push(piece_draft(RoomPiece {
         name: format!("{name} floor"),
         frame: floor_frame,
@@ -1256,7 +1258,6 @@ fn room_objects(params: &SceneRoomCreate) -> Result<Vec<ObjectDraft>, String> {
         size: [span_x, span_y, t],
         cuts: Vec::new(),
         render_material: floor_finish,
-        cutaway: false,
     })?);
     let ceiling_frame = RoomFrame {
         origin: [min_x, min_y, max_z.checked_sub(t).ok_or("the room's z bounds overflow")?],
@@ -1271,10 +1272,8 @@ fn room_objects(params: &SceneRoomCreate) -> Result<Vec<ObjectDraft>, String> {
         size: [span_x, span_y, t],
         cuts: Vec::new(),
         render_material: ceiling_finish,
-        cutaway: false,
     })?);
     for side in RoomSide::ALL {
-        let cutaway = params.cutaway == Some(side);
         let wall = WallFrame::of(side, min, max, t)?;
         let list = sides.get(side_index(side)).map(Vec::as_slice).unwrap_or(&[]);
         let cuts: Vec<(i64, i64, i64, i64)> = list
@@ -1291,7 +1290,6 @@ fn room_objects(params: &SceneRoomCreate) -> Result<Vec<ObjectDraft>, String> {
             size: [wall.u_len, wall.height, t],
             cuts,
             render_material: wall_paint,
-            cutaway,
         })?);
         for (index, opening) in list.iter().enumerate() {
             let base = if list.len() > 1 {
@@ -1322,7 +1320,6 @@ fn room_objects(params: &SceneRoomCreate) -> Result<Vec<ObjectDraft>, String> {
                         size: [x1.saturating_sub(x0), y1.saturating_sub(y0), t],
                         cuts: Vec::new(),
                         render_material: frame_finish,
-                        cutaway,
                     })?);
                 }
             }
@@ -1344,7 +1341,6 @@ fn room_objects(params: &SceneRoomCreate) -> Result<Vec<ObjectDraft>, String> {
                     size: [x1.saturating_sub(x0), y1.saturating_sub(y0), pane],
                     cuts: Vec::new(),
                     render_material: glass_finish,
-                    cutaway,
                 })?);
             }
         }
@@ -1706,7 +1702,6 @@ mod tests {
             name: name.to_owned(),
             bounds: RoomBounds { min: [mm(0), mm(0), mm(0)], max: [mm(4000), mm(3000), mm(2500)] },
             wall_thickness: mm(100),
-            cutaway: Some(RoomSide::Front),
             openings: vec![RoomOpening {
                 side: RoomSide::Front,
                 across: mm(1500),
@@ -1801,17 +1796,11 @@ mod tests {
         assert_eq!(project.node_render_material(frame_bar), MaterialRef::new(materials::ROOM_FRAME.get()));
         assert_eq!(project.node_render_material(glass), MaterialRef::new(materials::ROOM_GLASS.get()));
 
-        // The front wall, its frame bars and the glass carry the saved cutaway flag of the near side.
-        let front_pieces: Vec<Id> = children.iter().copied().filter(|id| project.cutaway(*id)).collect();
-        assert_eq!(front_pieces.len(), 6, "one front wall, four frame bars and the glass");
-        assert!(
-            front_pieces
-                .iter()
-                .all(|id| project.object(*id).is_some_and(|object| object.name().starts_with("Room front "))),
-            "no other side is cut away"
-        );
-        assert!(!project.cutaway(left_wall), "the far walls stay whole");
-
+        // Every piece of the shell carries the saved cutaway flag (U211): the viewport hides the shell from its outer side while light stays solid.
+        let flagged: Vec<Id> = children.iter().copied().filter(|id| project.cutaway(*id)).collect();
+        assert_eq!(flagged.len(), children.len(), "every shell surface is marked");
+        assert!(project.cutaway(floor), "the floor carries the flag");
+        assert!(project.cutaway(ceiling), "the ceiling carries it");
         // No coplanar overlapping face and no import leftover: the inspector has nothing to say.
         let findings = session.inspect();
         assert!(

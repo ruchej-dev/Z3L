@@ -841,6 +841,11 @@ impl ObjectCard {
         // runs (ADR 0116). No block carries a header: the card is short enough that a fold only
         // hides the fields a person came for.
         Self::head(ui, &summary, single_selection);
+        // The cutaway toggle follows the head and precedes the finish rows (U211): the viewport
+        // hides this body from its outer side while the final render keeps it for its light.
+        if single_selection && let Some(error) = crate::cutaway_row::row(ui, session, object_id) {
+            self.error = Some(error);
+        }
         // The record every surface of the body wears stands between the head and the numbers: the
         // catalogue material is the panel card's row, this one is the render's, and assigning it is
         // one command and one undo entry (ADR 0245, U129).

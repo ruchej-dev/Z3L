@@ -86,7 +86,7 @@ pub(crate) struct GpuFace {
     pub(crate) decor: [u32; 4],
     /// Linear RGB emission colour and its strength in `w`.
     pub(crate) emission: [f32; 4],
-    /// `x` sheen weight, `y` sheen roughness, `z` bump strength, `w` unused.
+    /// `x` sheen weight, `y` sheen roughness, `z` bump strength, `w` normal strength (Y34).
     pub(crate) sheen: [f32; 4],
     /// Linear RGB sheen tint.
     pub(crate) sheen_tint: [f32; 4],
@@ -107,6 +107,8 @@ pub(crate) struct GpuFace {
     /// `x` subsurface weight, `y` subsurface radius in millimetres, `z` base GGX anisotropy,
     /// `w` glass dispersion (Y34).
     pub(crate) optics: [f32; 4],
+    /// `x` one when a camera ray declines the face (U211), `yzw` unused.
+    pub(crate) flags: [u32; 4],
 }
 
 /// One picture as the shader reads it: where its texels start, and how many there are.
@@ -712,6 +714,7 @@ pub(crate) fn faces(bvh: &Bvh, emitter_slots: &[u32]) -> Result<Vec<GpuFace>, Fi
                 if surface.anisotropy.is_finite() { surface.anisotropy.clamp(0.0, 1.0) } else { 0.0 },
                 if surface.dispersion.is_finite() { surface.dispersion.clamp(0.0, 1.0) } else { 0.0 },
             ],
+            flags: [u32::from(face.hidden_from_camera), 0, 0, 0],
         });
     }
     Ok(faces)
@@ -1720,6 +1723,18 @@ mod tests {
             "a coat that is not there still says its default width"
         );
         assert_eq!(faces[0].uv_b, [0.0, 0.0, scene::Coat::NONE.ior, 0.0], "and its default index");
+        assert_eq!(faces[0].flags, [0, 0, 0, 0], "an ordinary face is visible to the camera ray");
+    }
+
+    #[test]
+    fn a_hidden_from_camera_face_reaches_the_shader_with_its_flag() {
+        // U211: the shader declines a shell face on the camera's rays alone, so the one extra word
+        // carries the flag and nothing else.
+        let mut hidden = face(DVec3::ZERO, DVec3::new(10.0, 0.0, 0.0), DVec3::new(0.0, 10.0, 0.0), [0.5; 3]);
+        hidden.hidden_from_camera = true;
+        let tree = bvh(vec![hidden]);
+        let flat = faces(&tree, &emitters(&tree).expect("emitter slots").slots).expect("a flat face list");
+        assert_eq!(flat[0].flags, [1, 0, 0, 0], "the flag rides in the first word");
     }
 
     #[test]
@@ -1738,11 +1753,7 @@ mod tests {
         assert!((coat.alpha - 0.01).abs() < 1.0e-6, "90 % gloss is a hundredth of a width: {}", coat.alpha);
         // The face carries its normals, the coat, the emission, the sheen, the both tints, the
         // emission controls and the relief coordinate.
-        assert_eq!(
-            std::mem::size_of::<GpuFace>(),
-            336,
-            "the face layout grew one vec4 for the finishing channels (Y34)"
-        );
+        assert_eq!(std::mem::size_of::<GpuFace>(), 352, "the face layout carries the camera-hidden flag (U211)");
         // No coat at all is a zero in the two weights, so the shader reads a surface it always had.
         assert_eq!(surface.coat.weight, 1.0);
         assert_eq!(scene::Coat::NONE.alpha, 1.0);
@@ -1764,7 +1775,7 @@ mod tests {
         assert_eq!(flat[0].sheen_tint[3], 7.0, "the cell size in the sheen tint's");
         assert_eq!(
             std::mem::size_of::<GpuFace>(),
-            336,
+            352,
             "the face layout keeps its one-field growth with the relief coordinate"
         );
         let plain_tree = bvh(vec![face(DVec3::ZERO, DVec3::X, DVec3::Y, [0.5; 3])]);
@@ -2088,12 +2099,12 @@ mod tests {
         assert!(camera.right().is_finite() && camera.forward().is_finite(), "the camera keeps a usable basis");
     }
     #[test]
-    fn a_normal_map_coordinate_rides_in_the_spare_channels_of_the_336_byte_face() {
+    fn a_normal_map_coordinate_rides_in_the_spare_channels_of_the_face() {
         let mut faced = face(DVec3::ZERO, DVec3::new(10.0, 0.0, 0.0), DVec3::new(0.0, 10.0, 0.0), [0.5; 3]);
         faced.normal_uv = [[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]];
         let tree = bvh(vec![faced]);
         let flat = faces(&tree, &emitters(&tree).expect("slots").slots).expect("a flat face list");
-        assert_eq!(std::mem::size_of::<GpuFace>(), 336, "the face stays 336 bytes");
+        assert_eq!(std::mem::size_of::<GpuFace>(), 352, "the face stays its two words a channel long");
         assert_eq!(flat[0].normal_a[3], 0.1, "first corner U in the normal's spare channel");
         assert_eq!(flat[0].normal_b[3], 0.3);
         assert_eq!(flat[0].normal_c[3], 0.5);

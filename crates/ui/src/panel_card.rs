@@ -794,6 +794,14 @@ impl PanelCard {
         self.category = category;
     }
 
+    /// Shows a sentence in the card's error line, for a row the editor draws above the families.
+    ///
+    /// The cutaway toggle lives there so no category tab hides it (U211), and the card owns the one
+    /// error line a refused command lands in.
+    pub(crate) fn set_error(&mut self, error: String) {
+        self.error = Some(error);
+    }
+
     /// Draws the vertical category strip in the inspector's left edge, the way a properties
     /// editor switches its families. One 24 pt glyph cell per category; diagnostics appear only
     /// when the board has something to report. The caller puts the card's scrolling body beside it.

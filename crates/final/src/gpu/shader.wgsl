@@ -121,6 +121,8 @@ struct Face {
     // x: subsurface weight, y: subsurface radius in millimetres, z: base GGX anisotropy,
     // w: glass dispersion (Y34).
     optics: vec4<f32>,
+    // x: one when a primary camera ray passes through the face instead of shading it (U211); yzw unused.
+    flags: vec4<u32>,
 };
 
 // One picture: where its texels start in `decor_texels`, and how many wide and high it is.
@@ -531,7 +533,7 @@ fn intersect_face(ray: Ray, face: Face, t_max: f32) -> Hit {
     return hit;
 }
 
-fn trace(ray: Ray, t_max: f32) -> Hit {
+fn trace(ray: Ray, t_max: f32, decline: bool) -> Hit {
     var miss: Hit;
     miss.t = -1.0;
     miss.normal = vec3<f32>(0.0);
@@ -558,6 +560,9 @@ fn trace(ray: Ray, t_max: f32) -> Hit {
         if (node.info.y > 0u) {
             let end = min(node.info.x + node.info.y, camera.counts.x);
             for (var face = node.info.x; face < end; face = face + 1u) {
+                if (decline && faces[face].flags.x != 0u) {
+                    continue;
+                }
                 let hit = intersect_face(ray, faces[face], best);
                 if (hit.t > 0.0) {
                     best = hit.t;
@@ -606,7 +611,7 @@ fn trace(ray: Ray, t_max: f32) -> Hit {
 }
 
 fn occluded(origin: vec3<f32>, direction: vec3<f32>, distance: f32) -> bool {
-    return trace(make_ray(origin, direction), distance).t > 0.0;
+    return trace(make_ray(origin, direction), distance, false).t > 0.0;
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -3152,7 +3157,7 @@ fn retires(pixel: u32) -> bool {
 // and the distance. One ray, from the pixel's centre, and the same three answers the path's first
 // bounce would give — a light's face, a body, or the studio (Y4, Y6).
 fn write_guide(pixel: u32, guide_ray: Ray) {
-    let hit = trace(guide_ray, FAR_AWAY);
+    let hit = trace(guide_ray, FAR_AWAY, false);
     let face_of_light = trace_area(guide_ray, select(FAR_AWAY, hit.t, hit.t > 0.0));
     if (face_of_light >= 0) {
         let index = u32(face_of_light);
@@ -3919,7 +3924,7 @@ fn photons(@builtin(global_invocation_id) id: vec3<u32>) {
     let max_bounces = clamp(camera.frame.z, 1.0, f32(MAX_BOUNCE_LIMIT));
     var bounce = 0u;
     loop {
-        let hit = trace(ray, FAR_AWAY);
+        let hit = trace(ray, FAR_AWAY, false);
         if (hit.t <= 0.0) {
             break;
         }
@@ -4058,7 +4063,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let reservoir_active = camera.reservoir.y != 0u;
     let reservoir_slots = camera.reservoir.w;
     loop {
-        let hit = trace(ray, FAR_AWAY);
+        let hit = trace(ray, FAR_AWAY, bounce == 0u);
         let face_of_light = trace_area(ray, select(FAR_AWAY, hit.t, hit.t > 0.0));
         if (face_of_light >= 0) {
             // A rectangle is one-sided and emits from the side it faces: `intersect_area` has already

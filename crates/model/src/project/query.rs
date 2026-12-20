@@ -506,14 +506,14 @@ impl Project {
         self.properties(id).and_then(Properties::prototype_kind)
     }
 
-    /// Whether the frame leaves the node out because the camera at `eye` stands on its outer side
-    /// (U175).
+    /// Whether a cutaway flag fires for a frame with the camera at `eye` (U175).
     ///
     /// Only a node with the saved cutaway flag can be cut: its own local `+Z` is its outer side,
     /// and a camera eye carried into the node's frame answers true when its local z lies above the
     /// node's own box's maximum z — beyond the outer face of a wall panel or of a wall group. A node
     /// without the flag, without a box or seen from the room side answers false, so the frame follows
-    /// the active camera with no document write.
+    /// the camera with no document write. The viewport omits the node's branch; the final render
+    /// keeps it and marks its drawables hidden from its camera rays alone (U211).
     pub fn cutaway_omits(&self, id: Id, eye: DVec3) -> bool {
         if !self.cutaway(id) {
             return false;

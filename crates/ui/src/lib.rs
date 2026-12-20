@@ -24,6 +24,7 @@ mod command;
 mod container_card;
 mod contour_edit;
 mod contour_grips;
+mod cutaway_row;
 mod decor_mapping;
 pub mod display;
 mod distance;

@@ -2674,14 +2674,38 @@ impl Document {
         }
     }
 
-    /// The frame the viewport draws, for a surface that needs the scene as data rather than as
-    /// pixels.
+    /// The frame the viewport draws, for a test that needs the scene as data rather than as pixels.
     ///
-    /// The render place takes exactly what the viewport shows — the same triangles, the same lights
-    /// and the same camera — so it reads the frame here instead of evaluating a second one
-    /// (`AGENTS.md` §4.2, ADR 0210).
+    /// A surface that draws a picture reads [`Document::render_frame`] instead: the viewport's frame
+    /// omits a cutaway branch, while the final render keeps it and marks it (U211).
+    #[cfg(test)]
     pub(crate) fn drawn_frame(&self) -> &SceneFrame {
         &self.scene
+    }
+
+    /// The frame the final render traces (U211).
+    ///
+    /// A marked wall omits its branch from the viewport frame; the render keeps every face for
+    /// shadows and secondary rays and marks the branch drawables for the camera ray alone. It builds
+    /// on the same handles a rebuild does, so a render starts at its own frame.
+    pub(crate) fn render_frame(&mut self) -> Result<SceneFrame, String> {
+        self.session.resolve_instances();
+        let source: &dyn materials::PictureSource = self.session.materials();
+        let materials =
+            crate::scene_build::FrameMaterials::new(self.session.materials(), Some(source), &mut self.decors);
+        let evaluated = crate::scene_build::evaluate_render_with(
+            &mut self.cache,
+            &mut self.kernel,
+            &self.session,
+            self.editor.flags(),
+            self.session.active_product(),
+            materials,
+        )?;
+        let mut scene = evaluated.frame;
+        self.layout.apply_frame_display(&mut scene);
+        self.display.apply(&mut scene);
+        scene.camera = self.active_view_camera();
+        Ok(scene)
     }
 
     /// Applies the viewport section of the workspace settings to this scene.

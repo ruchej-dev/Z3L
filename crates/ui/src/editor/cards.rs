@@ -231,6 +231,15 @@ impl Editor {
         // The name is the card's first row for every kind, above the transform (U144).
         self.name_field.show(ui, session, primary);
         ui.separator();
+        // The cutaway toggle sits above every panel family so the category strip never hides it
+        // (U211): the viewport hides this surface from its outer side while the final render keeps
+        // it for its light. The object card draws the same row after its head.
+        if self.selection.ids().len() == 1
+            && session.project().panel(primary).is_some()
+            && let Some(error) = crate::cutaway_row::row(ui, session, primary)
+        {
+            self.card.set_error(error);
+        }
         if session.project().panel(primary).is_some() {
             // While a move or turn is in flight the card shows the coordinates the hand is
             // changing, so the live readout stays in front of the person carrying the piece.
@@ -583,6 +592,32 @@ mod tests {
             walk(&clipped.shape, &mut out);
         }
         out
+    }
+
+    #[test]
+    fn the_cutaway_toggle_is_on_the_panel_and_object_cards_above_every_panel_tab() {
+        // U211: the toggle is drawn above the panel's category bodies, so the strip never hides it,
+        // and the object card draws the same row after its head.
+        let (mut session, panel, cube, _) = three_kinds();
+        let mut editor = Editor::new();
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        crate::set_language(&ctx, crate::Lang::En);
+        editor.selection.replace(panel);
+        for category in crate::PanelCategory::ALL {
+            editor.set_panel_category(category);
+            let output = crate::section::opening::card(&ctx, card_screen(), |ui| {
+                let _ = editor.show_card(ui, &mut session, None, None, card_screen());
+            });
+            let texts = drawn_text(&output.shapes);
+            output.drop_without_applying_deltas();
+            assert!(
+                drew(&texts, "Cut away from the camera"),
+                "the panel card shows the toggle in {category:?}: {texts:?}"
+            );
+        }
+        let texts = inspector_texts(&mut editor, &mut session, cube);
+        assert!(drew(&texts, "Cut away from the camera"), "the object card shows the toggle: {texts:?}");
     }
 
     #[test]

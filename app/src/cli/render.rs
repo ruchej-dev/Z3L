@@ -126,9 +126,15 @@ fn frame_of(
     let mut decors = scene::decor::Decors::new();
     let source: &dyn materials::PictureSource = session.materials();
     let materials = crate::scene_build::FrameMaterials::new(session.materials(), Some(source), &mut decors);
-    let evaluated =
-        crate::scene_build::evaluate_with(&mut cache, &mut kernel, &session, &ViewFlags::default(), None, materials)
-            .map_err(CliError::Render)?;
+    let evaluated = crate::scene_build::evaluate_render_with(
+        &mut cache,
+        &mut kernel,
+        &session,
+        &ViewFlags::default(),
+        None,
+        materials,
+    )
+    .map_err(CliError::Render)?;
     Ok((session, evaluated, workshop.refusal.map(|refusal| refusal.sentence)))
 }
 

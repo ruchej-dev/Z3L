@@ -71,6 +71,12 @@ pub struct Face {
     /// It is the tangent anisotropy stretches along: the drawable's decor direction/fibre axis or
     /// normal-map direction, or its local `+X` when it names neither, projected onto the face.
     pub grain_axis: [f32; 3],
+    /// True when a primary camera ray of the final render passes straight through this shell face.
+    ///
+    /// A room shell surface the viewport hides from its outer side keeps its faces for shadows and
+    /// secondary bounces; only the tracer's own camera rays decline them (U211). The viewport frame
+    /// never carries it: a viewport cut omits the branch from the frame entirely.
+    pub hidden_from_camera: bool,
 }
 
 impl Face {
@@ -90,6 +96,7 @@ impl Face {
             normal_strength: 0.0,
             normals: [[0.0; 3]; 3],
             grain_axis: [1.0, 0.0, 0.0],
+            hidden_from_camera: false,
         }
     }
 }
@@ -231,6 +238,7 @@ fn flatten(frame: &SceneFrame, max: usize) -> Result<Soup, FinalError> {
                 normal_strength,
                 normals,
                 grain_axis,
+                hidden_from_camera: drawable.hidden_from_camera,
             });
         }
     }
@@ -356,6 +364,22 @@ mod tests {
         assert_eq!(faces[0].colour, [0.5, 0.5, 0.5], "the surface's colour travels with its triangle");
         // The mesh itself is untouched: the placement is applied to the output, never stored back.
         assert_eq!(mesh.positions[1], [200.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_hidden_from_camera_drawable_keeps_its_faces_and_carries_the_flag() {
+        // U211: the shell keeps its triangles in the soup, for shadows and secondary bounces, and
+        // each face says the camera declines it.
+        let mesh = quad(100.0);
+        let mut frame = SceneFrame::default();
+        frame.push(Drawable::new(id(1), Arc::clone(&mesh), DMat4::IDENTITY, [1.0; 4]));
+        frame.push(Drawable::new(id(2), Arc::clone(&mesh), DMat4::IDENTITY, [1.0; 4]).with_hidden_from_camera());
+        let soup = faces_of(&frame).expect("the frame flattens");
+        assert_eq!(soup.faces.len(), 4, "the hidden shell keeps its two triangles");
+        assert!(!soup.faces[0].hidden_from_camera, "an ordinary face is shaded by the camera");
+        assert!(!soup.faces[1].hidden_from_camera);
+        assert!(soup.faces[2].hidden_from_camera, "the shell's faces are marked");
+        assert!(soup.faces[3].hidden_from_camera);
     }
 
     #[test]

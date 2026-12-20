@@ -3062,8 +3062,17 @@ impl App {
 
     /// Starts the run the page asked for, or reports on the place why it could not.
     fn start_render(&mut self, ctx: &egui::Context) {
-        let (frame, camera, revision, light_ids, light_bases, plan) = {
-            let document = self.tabs.active();
+        let document = self.tabs.active_mut();
+        // The final render traces the mark-mode frame (U211): the shell keeps every face for its
+        // shadows and secondary bounces and only the camera ray declines the ones facing it.
+        let frame = match document.render_frame() {
+            Ok(frame) => frame,
+            Err(reason) => {
+                document.render_place.failed(reason);
+                return;
+            }
+        };
+        let (camera, revision, light_ids, light_bases, plan) = {
             let project = document.session.project();
             let choice = document
                 .render_place
@@ -3079,9 +3088,8 @@ impl App {
                 .filter_map(|id| project.light(id).map(|light| (id.get(), light.color())))
                 .collect();
             let plan = document.render_place.plan(camera, Some(project));
-            (document.drawn_frame().clone(), camera, project.revision().get(), light_ids, light_bases, plan)
+            (camera, project.revision().get(), light_ids, light_bases, plan)
         };
-        let document = self.tabs.active_mut();
         document.render_place.set_light_ids(light_ids);
         document.render_place.set_light_bases(light_bases);
         document.render_place.set_plan(plan);
@@ -3109,16 +3117,23 @@ impl App {
 
     /// Starts the short camera draft preview the place asked for, if one is due (U167).
     fn start_draft(&mut self, ctx: &egui::Context) {
-        let (frame, camera, revision) = {
-            let document = self.tabs.active();
+        let document = self.tabs.active_mut();
+        // A draft is the final render at fewer samples, so it traces the same mark-mode frame (U211).
+        let frame = match document.render_frame() {
+            Ok(frame) => frame,
+            Err(reason) => {
+                log::warn!(target: "z3l::shell", "the camera draft has no frame: {reason}");
+                return;
+            }
+        };
+        let (camera, revision) = {
             let project = document.session.project();
             let choice = document
                 .render_place
                 .effective_camera_choice(project.active_camera(), |id| project.camera(id).is_some());
             let camera = document.render_place.camera_for(render_camera_base(project, document.camera(), choice));
-            (document.drawn_frame().clone(), camera, project.revision().get())
+            (camera, project.revision().get())
         };
-        let document = self.tabs.active_mut();
         let state = self.render_state.clone();
         match crate::environment_load::load_environment_map(document.path(), document.session.project().environment()) {
             Ok(map) => document.render_place.set_environment_map(map),
