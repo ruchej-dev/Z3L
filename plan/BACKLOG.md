@@ -47,6 +47,22 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[ ]` **U228** Camera lens presets for known cameras and phones
+  Why: The owner asks for camera presets of known camera brands and phone models so a user can
+   start from a familiar lens instead of typing numbers.
+  Shape: Add a camera preset library of recognisable camera models and phones with their
+   photographic numbers (sensor height, focal length/field of view, f-stop/aperture, focus
+   distance and optionally resolution/aspect), stored as data in the codebase without
+   third-party branding assets or copied data, exposed in the camera card as a preset
+   picker/search; choosing a preset applies its lens/projection through the existing camera
+   commands in one undo entry, keeping all values inside the model's validated bounds; allow
+   the maker's current values to remain editable and mark custom; add tests for preset
+   application, bounds, undo and unknown/empty values; document the preset source and any ADR
+   if stored as document data; update messages/map/kb.
+  Done: The camera card offers a searchable list of camera/phone presets and applies a chosen
+   preset in one undo entry; values are validated and editable afterwards; tests and both-theme
+   visual check pass; docs/map/kb updated; cargo xtask ci is green.
+  `files: crates/ui/src/camera_card.rs,crates/model/src/camera.rs,crates/engine/src/scene_cmds.rs,crates/text/src/messages.rs,app/src/ui_shots.rs`
 
 ## Bugs
 
@@ -140,22 +156,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    recorded in plan/notes/Y48.md; tests cover instanced arrays and fallbacks; cargo xtask ci is
    green.
   `files: crates/final/src/bvh.rs,crates/final/src/soup.rs,crates/final/src/lib.rs`
-- `[ ]` **U228** Camera lens presets for known cameras and phones
-  Why: The owner asks for camera presets of known camera brands and phone models so a user can
-   start from a familiar lens instead of typing numbers.
-  Shape: Add a camera preset library of recognisable camera models and phones with their
-   photographic numbers (sensor height, focal length/field of view, f-stop/aperture, focus
-   distance and optionally resolution/aspect), stored as data in the codebase without
-   third-party branding assets or copied data, exposed in the camera card as a preset
-   picker/search; choosing a preset applies its lens/projection through the existing camera
-   commands in one undo entry, keeping all values inside the model's validated bounds; allow
-   the maker's current values to remain editable and mark custom; add tests for preset
-   application, bounds, undo and unknown/empty values; document the preset source and any ADR
-   if stored as document data; update messages/map/kb.
-  Done: The camera card offers a searchable list of camera/phone presets and applies a chosen
-   preset in one undo entry; values are validated and editable afterwards; tests and both-theme
-   visual check pass; docs/map/kb updated; cargo xtask ci is green.
-  `files: crates/ui/src/camera_card.rs,crates/model/src/camera.rs,crates/engine/src/scene_cmds.rs,crates/text/src/messages.rs,app/src/ui_shots.rs`
 - `[ ]` **Y49** Live render viewport pane: fast preview, centred minimal controls, settings button
   Why: The viewport live render pane is awkward: its current controls are a crowded overlay
    that collides with side panels and carries parameters not needed for a fast preview; the
