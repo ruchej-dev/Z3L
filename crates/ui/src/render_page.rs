@@ -1797,15 +1797,6 @@ fn paint_picture(
             theme::accent_fill(ui),
             theme::accent(ui),
         );
-    } else if matches!(stage, Stage::Done(_)) {
-        paint_badge(
-            ui,
-            &painter,
-            badge_at,
-            Message::RenderSettledBadge.text(lang).to_owned(),
-            theme::floating(ui),
-            theme::text(ui),
-        );
     }
     Some(rect)
 }
@@ -2202,15 +2193,6 @@ pub fn pane_show(ui: &mut Ui, rect: egui::Rect, id: egui::Id, active: bool, page
             Message::RenderRenderingBadge.text(lang).to_owned(),
             theme::accent_fill(ui),
             theme::accent(ui),
-        );
-    } else if matches!(stage, Stage::Done(_)) {
-        paint_badge(
-            ui,
-            &painter,
-            badge_at,
-            Message::RenderSettledBadge.text(lang).to_owned(),
-            theme::floating(ui),
-            theme::text(ui),
         );
     }
     // Picture navigation when this leaf is the active view.
@@ -5436,7 +5418,10 @@ mod tests {
             );
         });
         output.textures_delta.clear();
-        assert!(text_center(&output, Message::RenderSettledBadge.text(text::Lang::En)).is_some());
+        assert!(
+            text_center(&output, Message::RenderSettledBadge.text(text::Lang::En)).is_none(),
+            "the settled badge no longer overlays the finished picture (Y52)"
+        );
 
         let running_stage = Stage::Running(run(2, 8));
         let mut output = ctx.run_ui(input.clone(), |ui| {
@@ -5589,7 +5574,6 @@ mod tests {
             Message::RenderPaneBack.text(text::Lang::En),
             Message::RenderPaneRenderAction.text(text::Lang::En),
             Message::RenderPaneSettings.text(text::Lang::En),
-            Message::RenderSettledBadge.text(text::Lang::En),
             Message::RenderPaneSamples.text(text::Lang::En),
         ] {
             assert!(text_center_where(&output, |text| text == label).is_some(), "the pane draws `{label}`");
@@ -5599,6 +5583,7 @@ mod tests {
             Message::RenderModeCamera.text(text::Lang::En),
             Message::RenderModeRegion.text(text::Lang::En),
             Message::RenderPaneTitle.text(text::Lang::En),
+            Message::RenderSettledBadge.text(text::Lang::En),
         ] {
             assert!(
                 text_center_where(&output, |text| text == removed).is_none(),

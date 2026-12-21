@@ -1787,6 +1787,17 @@ mod tests {
     }
 
     #[test]
+    fn starting_a_full_run_drops_a_stale_draft_preview_so_no_upscaled_draft_is_the_first_frame() {
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera) = fixture();
+        let mut place = RenderPlace::new();
+        place.preview_active = true;
+        let error = place.start(&ctx, None, frame, camera, 1).expect_err("no device refuses the thread");
+        assert!(error.contains("device"), "{error}");
+        assert!(!place.preview_active, "the stale draft preview is no longer the shown picture");
+    }
+
+    #[test]
     fn save_writes_the_chosen_format_and_keeps_the_path_and_environment_picker_draft() {
         // U219: the Save section's format selects PNG, PNG16 or TIFF16, and the extension follows
         // the chosen format while the last path is kept for the field; the environment picker
