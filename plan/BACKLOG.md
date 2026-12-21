@@ -224,6 +224,105 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    recorded in plan/notes/Y48.md; tests cover instanced arrays and fallbacks; cargo xtask ci is
    green.
   `files: crates/final/src/bvh.rs,crates/final/src/soup.rs,crates/final/src/lib.rs`
+- `[ ]` **U227** Camera focus viewport overlay, target gizmo and autofocus
+  Why: Camera focus is only a numeric focus-distance field in the camera card; the owner wants
+   the focus visible in the viewport only when looking through a camera, a clear focus setting,
+   and a focus-target gizmo (a ray with a cube that can be pulled onto an object) with
+   auto-focus on the nearest encountered object or a manually picked point/object.
+  Shape: Study the camera lens/focus model (CameraLens focus already stored), camera-view state
+   and viewport gizmos; add a viewport overlay drawn only in the camera view that shows where
+   the camera focuses and at what distance (focus plane/marker and readable distance), with no
+   overlay in free view; add a focus target gizmo: a ray from the camera along the aim/look
+   axis with a draggable cube handle whose placement adjusts focus distance (optionally
+   intersect target point), and a pick gesture that places the focus point at a picked surface
+   point/object; add an auto-focus action that finds the nearest surface hit along the view/aim
+   ray and writes the focus distance; keep all writes through existing camera lens commands in
+   one undo entry per edit, validate distances, and decide in the note whether the picked
+   target is stored document data or only used to derive focus (ADR if schema changes); make
+   the focus control in the camera card clear (distance + auto/pick buttons) and add tests for
+   autofocus, manual pick, gizmo drag, camera-view-only painting and bounds.
+  Done: In camera view the viewport shows a readable focus marker/distance that updates live
+   and is absent in free view; the target cube can be dragged/picked to set focus and
+   auto-focus lands on the nearest object; camera-card focus controls are clear; tests and
+   visual checks in both themes pass; cargo xtask ci is green.
+  `files: crates/ui/src/camera_card.rs,app/src/scene_gizmo.rs,app/src/document.rs,crates/engine/src/scene_cmds.rs,crates/model/src/camera.rs,app/src/ui_shots.rs`
+- `[ ]` **U228** Camera lens presets for known cameras and phones
+  Why: The owner asks for camera presets of known camera brands and phone models so a user can
+   start from a familiar lens instead of typing numbers.
+  Shape: Add a camera preset library of recognisable camera models and phones with their
+   photographic numbers (sensor height, focal length/field of view, f-stop/aperture, focus
+   distance and optionally resolution/aspect), stored as data in the codebase without
+   third-party branding assets or copied data, exposed in the camera card as a preset
+   picker/search; choosing a preset applies its lens/projection through the existing camera
+   commands in one undo entry, keeping all values inside the model's validated bounds; allow
+   the maker's current values to remain editable and mark custom; add tests for preset
+   application, bounds, undo and unknown/empty values; document the preset source and any ADR
+   if stored as document data; update messages/map/kb.
+  Done: The camera card offers a searchable list of camera/phone presets and applies a chosen
+   preset in one undo entry; values are validated and editable afterwards; tests and both-theme
+   visual check pass; docs/map/kb updated; cargo xtask ci is green.
+  `files: crates/ui/src/camera_card.rs,crates/model/src/camera.rs,crates/engine/src/scene_cmds.rs,crates/text/src/messages.rs,app/src/ui_shots.rs`
+- `[ ]` **Y49** Live render viewport pane: fast preview, centred minimal controls, settings button
+  Why: The viewport live render pane is awkward: its current controls are a crowded overlay
+   that collides with side panels and carries parameters not needed for a fast preview; the
+   owner wants a Blender-like live render viewport centred so panels do not cover it, with only
+   the essential preview controls and a button that opens the full render settings window.
+  Shape: Redesign the live render pane as a fast preview surface: draw the render image
+   centred/letterboxed in its viewport leaf with a compact centred control overlay or floating
+   bar that never collides with side panels (or docks clear of them), keeping only the
+   preview-essential controls (camera/view choice if needed, quick quality/samples/preset,
+   Render/Stop/Cancel, back to scene, and a Settings button opening the full render
+   place/settings window); remove unnecessary controls from the pane; keep live update on
+   camera move, draft preview and first-run behavior; follow ui-design skill, add icon
+   buttons/tooltips as appropriate, tests for layout rects at several viewport sizes and
+   interaction, and a visual check in both themes.
+  Done: The live render pane is centred/clear of side panels, shows a fast preview with only
+   essential controls and a Settings button that opens the full render settings; tests cover
+   rect geometry at narrow/wide leaves and the essential actions; visual check passes; cargo
+   xtask ci is green.
+  `files: app/src/render_place.rs,crates/ui/src/render_page.rs,app/src/view_layout.rs,crates/text/src/messages.rs`
+- `[ ]` **Y50** Render settings window redesign, region UX, camera settings and copy feedback
+  Why: The Render place/card still reads like a draft: Atmosphere sits above the Global light
+   checkbox that enables it, the Light mix checkbox is unclear (owner asks for Maxwell-like
+   naming), the selected camera's settings cannot be changed there, choosing a render-object
+   node from a dropdown is unusable in a thousand-object scene, the Area/Region controls live
+   at the bottom with unnecessary coordinates/sizes and an object picker, the header shows a
+   pointless 'Scene: Untitled', and the copy-path button shows a 'Path copied' line that breaks
+   layout instead of using an icon and the status bar.
+  Shape: Redesign the main render card/settings window using established 3D render-window
+   conventions (e.g. Maxwell/Corona/Blender): group sections clearly and put the region/area
+   controls at the top; fix the Atmosphere vs Global light hierarchy and rename Light mix and
+   related controls to clear, informative labels; make the selected camera's settings editable
+   in the render settings (reuse camera card/commands or a camera section) including focus;
+   remove the need to pick a render object node from a dropdown — the render form offers whole
+   scene vs drawn frame/region only, with region defined by the viewport-dragged frame, and
+   remove region coordinates/sizes from the card; while choosing a region frame keep a dimmed
+   full-scene draft visible in the viewport so the maker sees where the frame is drawn; remove
+   the header scene-name clutter and move any useful info to the status bar; replace Copy path
+   with an icon button and report 'copied' in the status bar instead of adding a line under it;
+   audit every control/label, add tests for actions and layout, and record the UX decisions in
+   the note.
+  Done: The render settings window is organised by real render-workflow sections with clear
+   light/environment naming, editable selected-camera settings, top region controls, no region
+   numbers or object-node dropdown, dimmed full-scene draft during region selection, no
+   scene-name header clutter, icon-based copy with status-bar feedback; tests and visual check
+   pass; cargo xtask ci is green.
+  `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/document.rs,app/src/render_plan.rs,crates/ui/src/camera_card.rs,crates/text/src/messages.rs`
+- `[ ]` **Y51** Show progressive intermediate render results while a render runs
+  Why: During a render the user sees only a progress bar, not intermediate image results; the
+   owner wants to watch the image emerge while rendering, like progressive previews in modern
+   renderers.
+  Shape: Audit how the tracer publishes snapshots/checkpoints and how the live render pane and
+   Render place consume them; show intermediate image results during a render
+   (progressive/accumulated or denoised periodic checkpoints) in the picture area, updating at
+   a readable throttle without hurting render throughput; make sure the final result replaces
+   the intermediate cleanly, Cancel stops updates, camera draft and full run paths both work,
+   and large images do not cause stalls; add tests for publishing/consuming intermediate frames
+   and a visual/manual check of progressive display.
+  Done: While a render runs the picture area shows evolving intermediate results instead of
+   only a bar; intermediate frames update cleanly and are replaced by the final image; tests
+   cover the publication/display path and cancellation; cargo xtask ci is green.
+  `files: app/src/render_place.rs,crates/ui/src/render_page.rs,crates/final/src/lib.rs,app/src/scene_build.rs,crates/text/src/messages.rs`
 
 ## Done
 
