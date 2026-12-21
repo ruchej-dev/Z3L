@@ -225,7 +225,10 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    gate; lookup finds the room shell, contact-plane and primitive mechanisms with file and doc
    citations; the skill passes cargo xtask skills and AGENTS names it; cargo xtask ci is green.
   `files: xtask/src/main.rs,plan/map.md,AGENTS.md,.pi/skills,docs/domain,plan/STATUS.md`
-- `[ ]` **Y42** The opening is sampled as its own mesh, so a non-rectangular window lights the room without blotches
+
+## Done
+
+- `[x]` **Y42** The opening is sampled as its own mesh, so a non-rectangular window lights the room without blotches
   Why: The portal is one largest empty inscribed rectangle found by the heuristic in
    `app/src/scene_build.rs`; a non-rectangular or mullioned opening is only approximated and
    the rest of the aperture is reachable through area sampling alone, which is where the
@@ -243,9 +246,7 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    and the strategy weights sum to one; the kitchen scene at 32 samples improves relative RMSE
    against the no-portal run and does not regress against the rectangle, with both numbers in
    the note; the rectangle fallback is exercised by a test.
-  `files: app/src/scene_build.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs`
-
-## Done
+  `files: app/src/scene_build.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs` — `f07f46b`
 
 - `[x]` **U213** Live camera manipulation and a render frame — the camera and the view through it move live, and the camera shows its actual render field
   Why: now moving or turning the camera gizmo does not show the result live: the camera and the

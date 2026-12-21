@@ -789,6 +789,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- A window with a non-rectangular or mullioned opening now samples its real aperture as a triangulated mesh of up to eight triangles by its own area distribution instead of only an inscribed rectangle, so the area behind the mullions is lit through the portal strategy and its variance drops, while a fine grid past the triangle cap keeps the inscribed rectangle fallback and rectangular windows keep the same sampling and picture (Y42, ADR 0377).
+
 - Secondary rays now leave a surface along its geometric normal instead of the bump-bent shading normal, with an offset that starts at 0.1 mm, grows with the distance travelled and is clamped at 0.5 mm: a textured board no longer leaks light at contacts or shows dark dots along a terminator, and a grazing shadow ray stays on the face it left (Y38).
 
 - A glass pane no longer casts a black shadow: a shadow ray crosses glazing with its Fresnel reflectance and Beer-Lambert absorption, so daylight through a window lights the room and a floor under the pane reads its physical transmittance; an opaque face still stops the ray (Y37, ADR 0247).
