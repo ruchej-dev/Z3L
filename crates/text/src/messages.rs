@@ -303,6 +303,9 @@ messages! {
     LayoutTwoVertical = ["Two vertical", "Два по вертикали"],
     LayoutTwoHorizontal = ["Two horizontal", "Два по горизонтали"],
     LayoutFourViews = ["Four views", "Четыре вида"],
+    ViewContent = ["Active view", "Активный вид"],
+    ViewContentScene = ["Scene", "Сцена"],
+    ViewContentRender = ["Render", "Рендер"],
     ViewsOfMax = ["{} of {} views · drag a border to resize", "{} из {} видов · перетащите границу, чтобы изменить размер"],
     Restore = ["Restore", "Восстановить"],
     Expand = ["Expand", "Развернуть"],
@@ -1223,7 +1226,7 @@ messages! {
 
     // ── The render place ────────────────────────────────────────────────────
     Render = ["Render", "Рендер"],
-    RenderTitle = ["Final render", "Финальный рендер"],
+    RenderTitle = ["Render", "Рендер"],
     RenderHint = ["The final render of this scene", "Финальный рендер этой сцены"],
     RenderOf = ["A still image of “{}”, drawn by the final render.", "Неподвижное изображение «{}», нарисованное финальным рендером."],
     RenderScene = ["Scene: {}", "Сцена: {}"],
@@ -1486,6 +1489,59 @@ messages! {
     RenderPictureOlder = [
         "The picture is {} × {} at {} samples; Render draws the numbers above.",
         "Изображение {} × {} при {} сэмплах; «Рендерить» построит указанное выше."
+    ],
+    RenderCardOutput = ["Output", "Вывод"],
+    RenderCardQuality = ["Quality", "Качество"],
+    RenderCardAdvanced = ["Advanced", "Дополнительно"],
+    RenderCardLightEnvironment = ["Light & environment", "Свет и окружение"],
+    RenderCardSave = ["Save", "Сохранение"],
+    RenderPresetPreview = ["Preview", "Превью"],
+    RenderPresetFinal = ["Final", "Финал"],
+    RenderPresetDraftDesc = ["Follows the window; a fast draft for framing", "Следует окну; быстрый черновик для кадрирования"],
+    RenderPresetPreviewDesc = ["1920 × 1080 screen preview at 32 samples", "Экранное превью 1920 × 1080, 32 сэмпла"],
+    RenderPresetFinalDesc = ["A4 print at 300 dpi, 512 samples", "Печать A4 300 dpi, 512 сэмплов"],
+    RenderSettledBadge = ["Settled", "Готово"],
+    RenderRenderingBadge = ["Rendering", "Рендер"],
+    RenderEmptyTitle = ["No picture yet", "Изображения ещё нет"],
+    RenderEmptyHint = [
+        "Press Render to make a still of this scene with the camera and size above.",
+        "Нажмите «Рендерить», чтобы построить кадр этой сцены с камерой и размером выше."
+    ],
+    RenderEmptyCamera = ["Camera: {}", "Камера: {}"],
+    RenderEmptyPreset = ["Output: {} × {}, {} samples", "Вывод: {} × {}, {} сэмплов"],
+    RenderSaveFormat = ["Format", "Формат"],
+    RenderSaveFormatPng = ["PNG 8-bit", "PNG 8 бит"],
+    RenderSaveFormatPng16 = ["PNG 16-bit", "PNG 16 бит"],
+    RenderSaveFormatTiff16 = ["TIFF 16-bit", "TIFF 16 бит"],
+    RenderSavePath = ["File", "Файл"],
+    RenderSavePathHint = ["Where Save writes the picture; leave empty to choose it on save", "Куда сохраняется изображение; оставьте пустым, чтобы выбрать при сохранении"],
+    RenderSaveBrowse = ["Browse…", "Обзор…"],
+    RenderSaveOpenFolder = ["Open folder", "Открыть папку"],
+    RenderSaveCopy = ["Copy", "Копировать"],
+    RenderSaveCopied = ["Path copied", "Путь скопирован"],
+    RenderSaveNoPath = ["Choose a path or save the picture first.", "Сначала выберите путь или сохраните изображение."],
+    RenderEnvironmentBrowse = ["Choose…", "Выбрать…"],
+    RenderEnvironmentSwatch = ["Swatch", "Образец"],
+    RenderEnvironmentMapTitle = ["Choose an HDRI environment map", "Выберите HDRI-карту окружения"],
+    RenderEnvironmentMapFiles = ["HDRI maps", "HDRI-карты"],
+    RenderPane = ["Render pane", "Окно рендера"],
+    RenderPaneTitle = ["Live render", "Живой рендер"],
+    RenderPaneBack = ["Scene view", "Вид сцены"],
+    RenderPaneHint = [
+        "Show this view as a live render while the other views keep editing the scene",
+        "Показать этот вид как живой рендер, пока другие виды редактируют сцену"
+    ],
+    RenderPaneScene = ["Scene", "Сцена"],
+    RenderPaneRender = ["Render", "Рендер"],
+    RenderPaneActive = ["Active view", "Активный вид"],
+    RenderPaneCamera = ["Camera", "Камера"],
+    RenderPaneQuality = ["Quality", "Качество"],
+    RenderPaneSamples = ["Samples", "Сэмплы"],
+    RenderPaneStop = ["Stop", "Стоп"],
+    RenderPaneRenderAction = ["Render", "Рендерить"],
+    RenderPaneEmpty = [
+        "Rendering this view live…",
+        "Этот вид рендерится вживую…"
     ],
 
     // ── The material window ────────────────────────────────────────────────

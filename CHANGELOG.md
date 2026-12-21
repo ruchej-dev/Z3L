@@ -22,6 +22,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The Render place now has a header with **Back to the scene** and the Render title, a framed letterboxed picture on a quiet backdrop, a status strip with progress and **Cancel** while rendering, Draft/Settled/Rendering badges and a readable empty state; its inspector is collapsible Output, Quality, Save, Light & environment, Materials and Look sections with units, **Draft / Preview / Final** preset cards, PNG/PNG16/TIFF16 save format, path with Browse, Open folder and Copy, and an HDRI map choice and path that stay as edited until **Apply** (U219, ADR 0387).
+
+- A viewport leaf can be switched to a **Render** pane from the view layout popover while the other leaves keep editing the scene; the pane keeps its own camera, size, quality, live draft/settle and region frame, and switching back restores the scene view with the layout and split unchanged (U219, ADR 0387).
+
 - **File format:** A `.z3l` scene or part file saved at schema 60, including a straight panel carrying the removed `bend` field, no longer opens: this build reads schema 61 only, and a schema-current straight panel with `bend` is refused by name; the golden scene and recipe fixtures were regenerated at schema 61 (U218, ADR 0386).
 
 - **File format:** A scene or part `.z3l` file written before this build (schema 59) and an interior asset library at version 1 no longer open; this build reads schema 60 and interior library version 2 only, and the checked-in golden and recipe fixtures were regenerated (U215, ADR 0383).

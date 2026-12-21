@@ -314,6 +314,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:learned-denoiser` | map | Learned denoiser | `plan/map.md` |
 | `map:light-mix-per-light-channels-and-recomposition` | map | Light mix (per-light channels and recomposition) | `plan/map.md` |
 | `map:live-camera-view-and-render-frame` | map | Live camera view and render frame | `plan/map.md` |
+| `map:live-render-pane-a-viewport-leaf-content-mode` | map | Live render pane (a viewport leaf content mode) | `plan/map.md` |
 | `map:local-control-channel` | map | Local control channel | `plan/map.md` |
 | `map:lofted-body-ordered-closed-planar-sections` | map | Lofted body (ordered closed planar sections) | `plan/map.md` |
 | `map:machining-descriptors` | map | Machining descriptors | `plan/map.md` |
@@ -820,6 +821,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0384` | adr | 0384. Contact planes are one shared body panel with a depth-tested highlight | `docs/decisions/0384-contact-planes-are-one-shared-body-panel-with-a-depth-tested-highlight.md` |
 | `adr:0385` | adr | 0385. Contact planes snap as scored candidate pairs with hysteresis and an explicit mate tool | `docs/decisions/0385-contact-planes-snap-as-scored-candidate-pairs-with-hysteresis-and-an-explicit-mate-tool.md` |
 | `adr:0386` | adr | 0386. A bent panel is its own entity with a validated bend form | `docs/decisions/0386-a-bent-panel-is-its-own-entity-with-a-validated-bend-form.md` |
+| `adr:0387` | adr | 0387. The Render place is a hierarchy, and a viewport leaf can be a live render pane | `docs/decisions/0387-the-render-place-is-a-hierarchy-and-a-leaf-can-be-a-live-pane.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
 | `domain:basis-file#materials-the-catalogue-and-the-library-set` | domain | Materials, the catalogue and the library set | `docs/domain/basis-file.md` |

@@ -480,6 +480,99 @@ fn the_render_place_is_painted_offscreen() {
     println!("the render place is in {}", path.display());
 }
 
+/// Draws the Render place's empty state, a render in flight, and a viewport leaf as a live render
+/// pane in both themes (U219).
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/render-place-{empty,rendering}-{dark,light}.png and render-pane-{dark,light}.png"]
+fn the_render_empty_rendering_and_live_pane_states_are_painted_offscreen() {
+    for (variant, suffix) in [(ThemeChoice::Dark, ""), (ThemeChoice::Light, "-light")] {
+        let render_state = match render_state() {
+            Ok(render_state) => render_state,
+            Err(reason) => {
+                println!("{reason}");
+                return;
+            }
+        };
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("render-states{suffix}.json"));
+        let session = crate::scene_build::demo_session().expect("the demo session builds");
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        settings.appearance.panel_opacity = 100;
+        settings.panels.scene.visible = false;
+        settings.panels.inspector.visible = false;
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let write = |app: &mut App, name: &str, directory: &Path| {
+            let jobs = settle(app, &ctx, &render_state, screen);
+            let pixels_per_point = ctx.pixels_per_point();
+            let size = [
+                (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+                (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+            ];
+            let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the frame paints");
+            let path = directory.join(name);
+            testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+            let picture = Picture { width: size[0], height: size[1], rgba };
+            assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+            println!("{} is in {}", name, path.display());
+        };
+        // 1. Empty state before the first render.
+        app.tabs.active_mut().render_open = true;
+        write(&mut app, &format!("render-place-empty{suffix}.png"), &directory);
+        // 2. Rendering state: a large sample count that is certainly still running after three frames.
+        {
+            let (render, _, _, _) = app.tabs.active_mut().render_place.page_parts();
+            render.width = 640;
+            render.height = 400;
+            render.samples = 4096;
+            render.auto_size = false;
+            render.denoise = false;
+            render.global_light = true;
+            render.studio = 40.0;
+        }
+        app.start_render(&ctx);
+        assert!(app.tabs.active().render_place.is_running(), "the render is in flight");
+        write(&mut app, &format!("render-place-rendering{suffix}.png"), &directory);
+        app.tabs.active_mut().render_place.cancel();
+        app.tabs.active_mut().render_place.wait(&ctx, Some(&render_state));
+        app.tabs.active_mut().render_place.release(&render_state);
+        // 3. A split workspace with the left leaf switched to a live render pane.
+        app.tabs.active_mut().render_open = false;
+        let document = app.tabs.active_mut();
+        document.set_layout(crate::view_layout::LayoutKind::TwoColumns);
+        let region_area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 600.0));
+        let id = document.layout.regions(region_area).into_iter().map(|(leaf, _)| leaf).next().expect("a leaf");
+        document.layout.set_active(id);
+        document.set_active_content(crate::view_layout::LeafContent::Render);
+        let slots = document.render_pane_slots();
+        let slot = *slots.first().expect("the left leaf is a render pane");
+        {
+            let place = document.render_slot_mut(slot);
+            let (render, _, _, _) = place.page_parts();
+            render.width = 320;
+            render.height = 200;
+            render.samples = 8;
+            render.auto_size = false;
+            render.denoise = false;
+            render.global_light = true;
+            render.studio = 40.0;
+        }
+        document.start_render_on(slot, &ctx, Some(&render_state)).expect("the pane render starts");
+        document.render_slot_mut(slot).wait(&ctx, Some(&render_state));
+        assert!(
+            matches!(document.render_slot_mut(slot).stage(), ui::render_page::Stage::Done(_)),
+            "the pane render finished"
+        );
+        write(&mut app, &format!("render-pane{suffix}.png"), &directory);
+        app.tabs.active_mut().render_slot_mut(slot).release(&render_state);
+        app.tabs.active_mut().release_target();
+    }
+}
+
 /// Draws the selected camera card in both themes with a photographic lens: focal length, f-stop,
 /// sensor height and focus distance read from the stored lens and field of view (Y31, ADR 0350).
 #[test]

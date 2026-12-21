@@ -1676,6 +1676,18 @@ impl App {
             }
             return;
         }
+        if order.mode == PickMode::ImagePath {
+            if let Some(path) = answer {
+                self.tabs.active_mut().render_place.set_save_path(path.display().to_string());
+            }
+            return;
+        }
+        if order.mode == PickMode::Environment {
+            if let Some(path) = answer {
+                self.tabs.active_mut().render_place.set_environment_path(path.display().to_string());
+            }
+            return;
+        }
         // The viewport picture is the File menu's save of what the scene in front draws, written
         // straight to the path the person picked (U180).
         if order.mode == PickMode::ViewportImage {
@@ -1755,6 +1767,8 @@ impl App {
             // The editor never asks for a price list: that pick belongs to the directory application.
             PickMode::Prices
             | PickMode::Image
+            | PickMode::ImagePath
+            | PickMode::Environment
             | PickMode::ViewportImage
             | PickMode::Picture
             | PickMode::CatalogueModel
@@ -2885,6 +2899,115 @@ impl App {
     /// [`egui::Context`] and no window at all (U77), and the chrome the frame gave the window comes
     /// back, so the presses it keeps and the rectangles it hands out are asserted without pixels
     /// (U78).
+    /// Performs the actions the live render panes asked for this frame (U219).
+    fn handle_render_pane_actions(&mut self, ctx: &egui::Context) {
+        let actions = self.tabs.active_mut().take_render_pane_actions();
+        if actions.is_empty() {
+            return;
+        }
+        let state = self.render_state.clone();
+        for (slot, action) in actions {
+            match action {
+                ui::render_page::Action::Render => {
+                    let result = self.tabs.active_mut().start_render_on(slot, ctx, state.as_ref());
+                    if let Err(reason) = result {
+                        self.tabs.active_mut().render_slot_mut(slot).failed(reason);
+                    }
+                }
+                ui::render_page::Action::Cancel => {
+                    if let Some(place) = self.tabs.active_mut().render_slot(slot) {
+                        let _ = place;
+                    }
+                    // Cancellation is a method on the place, which creates it if missing; the key
+                    // always exists while a pane is drawn.
+                    self.tabs.active_mut().render_slot_mut(slot).cancel();
+                }
+                ui::render_page::Action::Camera(movement) => {
+                    let camera_base = {
+                        let document = self.tabs.active();
+                        let project = document.session.project();
+                        let choice = document
+                            .render_slot(slot)
+                            .map(|place| {
+                                place
+                                    .effective_camera_choice(project.active_camera(), |id| project.camera(id).is_some())
+                            })
+                            .unwrap_or(ui::render_page::CameraChoice::View);
+                        render_camera_base(project, document.camera(), choice)
+                    };
+                    let place = self.tabs.active_mut().render_slot_mut(slot);
+                    match movement {
+                        ui::render_page::CameraMove::Orbit { dx, dy } => place.orbit(camera_base, dx, dy),
+                        ui::render_page::CameraMove::Pan { dx, dy, height } => {
+                            place.pan(camera_base, dx, dy, height);
+                        }
+                        ui::render_page::CameraMove::Zoom { points } => {
+                            place.zoom(camera_base, points);
+                            place.settle_zoom();
+                        }
+                        ui::render_page::CameraMove::Settled => place.settle_camera(),
+                    }
+                }
+                ui::render_page::Action::ChooseCamera(choice) => {
+                    self.tabs.active_mut().render_slot_mut(slot).set_camera_choice(choice);
+                }
+                ui::render_page::Action::SetEnvironment(environment) => {
+                    let params = serde_json::json!({ "environment": environment });
+                    if let Err(error) =
+                        self.tabs.active_mut().session.dispatch(engine::SCENE_ENVIRONMENT_SET_ID, &params)
+                    {
+                        self.failed(error.to_string());
+                    }
+                }
+                ui::render_page::Action::SetLight { id, on } => {
+                    self.tabs.active_mut().set_light_visible(id, on);
+                }
+                ui::render_page::Action::SetMixLight { id, on } => {
+                    self.tabs
+                        .active_mut()
+                        .render_slot_mut(slot)
+                        .edit_mix(state.as_ref(), render_place::MixEdit::Switch { id, on });
+                }
+                ui::render_page::Action::SetMixStrength { id, percent } => {
+                    self.tabs
+                        .active_mut()
+                        .render_slot_mut(slot)
+                        .edit_mix(state.as_ref(), render_place::MixEdit::Strength { id, percent });
+                }
+                ui::render_page::Action::SetMixColour { id, colour } => {
+                    self.tabs
+                        .active_mut()
+                        .render_slot_mut(slot)
+                        .edit_mix(state.as_ref(), render_place::MixEdit::Colour { id, colour });
+                }
+                ui::render_page::Action::UseCameraSize(size) => {
+                    self.tabs.active_mut().render_slot_mut(slot).use_camera_size(size);
+                }
+                ui::render_page::Action::SetMode(mode) => {
+                    self.tabs.active_mut().render_slot_mut(slot).set_mode(mode);
+                }
+                ui::render_page::Action::ResetCamera => {
+                    self.tabs.active_mut().render_slot_mut(slot).reset_camera();
+                }
+                ui::render_page::Action::LeavePane => {
+                    if let render_place::RenderSlot::Pane(key) = slot {
+                        self.tabs.active_mut().set_pane_content(key, view_layout::LeafContent::Scene);
+                    }
+                }
+                ui::render_page::Action::Save => self.save_render_image(ctx),
+                ui::render_page::Action::BrowseSave => self.browse_render_path(ctx),
+                ui::render_page::Action::OpenSaveFolder => self.open_render_folder(ctx),
+                ui::render_page::Action::BrowseEnvironment => self.ask_for_environment(ctx),
+                ui::render_page::Action::Materials => self.material_window.open(),
+                ui::render_page::Action::Close => {
+                    if let render_place::RenderSlot::Pane(key) = slot {
+                        self.tabs.active_mut().set_pane_content(key, view_layout::LeafContent::Scene);
+                    }
+                }
+            }
+        }
+    }
+
     /// Draws the render place in the workspace and performs the one action it asked for.
     ///
     /// The page edits the place's own numbers and draws its own report; the shell starts the run,
@@ -3030,7 +3153,11 @@ impl App {
         match action {
             Some(ui::render_page::Action::Render) => self.start_render(ui.ctx()),
             Some(ui::render_page::Action::Cancel) => self.tabs.active_mut().render_place.cancel(),
-            Some(ui::render_page::Action::Save) => self.ask_for_image(ui.ctx()),
+            Some(ui::render_page::Action::Save) => self.save_render_image(ui.ctx()),
+            Some(ui::render_page::Action::BrowseSave) => self.browse_render_path(ui.ctx()),
+            Some(ui::render_page::Action::OpenSaveFolder) => self.open_render_folder(ui.ctx()),
+            Some(ui::render_page::Action::BrowseEnvironment) => self.ask_for_environment(ui.ctx()),
+            Some(ui::render_page::Action::LeavePane) => {}
             Some(ui::render_page::Action::Materials) => self.material_window.open(),
             Some(ui::render_page::Action::Camera(movement)) => {
                 let place = &mut self.tabs.active_mut().render_place;
@@ -3093,49 +3220,11 @@ impl App {
 
     /// Starts the run the page asked for, or reports on the place why it could not.
     fn start_render(&mut self, ctx: &egui::Context) {
-        let document = self.tabs.active_mut();
-        // The final render traces the mark-mode frame (U211): the shell keeps every face for its
-        // shadows and secondary bounces and only the camera ray declines the ones facing it.
-        let frame = match document.render_frame() {
-            Ok(frame) => frame,
-            Err(reason) => {
-                document.render_place.failed(reason);
-                return;
-            }
-        };
-        let (camera, revision, light_ids, light_bases, plan) = {
-            let project = document.session.project();
-            let choice = document
-                .render_place
-                .effective_camera_choice(project.active_camera(), |id| project.camera(id).is_some());
-            let camera = document.render_place.camera_for(render_camera_base(project, document.camera(), choice));
-            let flags = document.editor.flags();
-            let light_ids = crate::scene_build::authored_lighting_slots(project, flags, None)
-                .map(|(_, slots)| slots.to_final())
-                .unwrap_or_default();
-            let light_bases: Vec<(u64, [f32; 3])> = project
-                .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Light))
-                .into_iter()
-                .filter_map(|id| project.light(id).map(|light| (id.get(), light.color())))
-                .collect();
-            let plan = document.render_place.plan(camera, Some(project));
-            (camera, project.revision().get(), light_ids, light_bases, plan)
-        };
-        document.render_place.set_light_ids(light_ids);
-        document.render_place.set_light_bases(light_bases);
-        document.render_place.set_plan(plan);
         let state = self.render_state.clone();
-        let scene_path = document.path().map(std::path::Path::to_path_buf);
-        let environment = document.session.project().environment().clone();
-        match document.render_place.prepare_environment(scene_path.as_deref(), &environment) {
-            Ok(()) => {}
-            Err(reason) => {
-                document.render_place.failed(reason);
-                return;
-            }
-        }
-        if let Err(reason) = document.render_place.start(ctx, state.as_ref(), frame, camera, revision) {
-            document.render_place.failed(reason);
+        if let Err(reason) =
+            self.tabs.active_mut().start_render_on(render_place::RenderSlot::Place, ctx, state.as_ref())
+        {
+            self.tabs.active_mut().render_place.failed(reason);
         }
     }
 
@@ -3150,34 +3239,9 @@ impl App {
 
     /// Starts the short camera draft preview the place asked for, if one is due (U167).
     fn start_draft(&mut self, ctx: &egui::Context) {
-        let document = self.tabs.active_mut();
-        // A draft is the final render at fewer samples, so it traces the same mark-mode frame (U211).
-        let frame = match document.render_frame() {
-            Ok(frame) => frame,
-            Err(reason) => {
-                log::warn!(target: "z3l::shell", "the camera draft has no frame: {reason}");
-                return;
-            }
-        };
-        let (camera, revision) = {
-            let project = document.session.project();
-            let choice = document
-                .render_place
-                .effective_camera_choice(project.active_camera(), |id| project.camera(id).is_some());
-            let camera = document.render_place.camera_for(render_camera_base(project, document.camera(), choice));
-            (camera, project.revision().get())
-        };
         let state = self.render_state.clone();
-        let scene_path = document.path().map(std::path::Path::to_path_buf);
-        let environment = document.session.project().environment().clone();
-        match document.render_place.prepare_environment(scene_path.as_deref(), &environment) {
-            Ok(()) => {}
-            Err(reason) => {
-                log::warn!(target: "z3l::shell", "the camera draft has no environment map: {reason}");
-                return;
-            }
-        }
-        if let Err(error) = document.render_place.start_draft(ctx, state.as_ref(), frame, camera, revision) {
+        if let Err(error) = self.tabs.active_mut().start_draft_on(render_place::RenderSlot::Place, ctx, state.as_ref())
+        {
             log::warn!(target: "z3l::shell", "the camera draft did not start: {error}");
         }
     }
@@ -3209,16 +3273,72 @@ impl App {
         }
     }
 
-    /// Saves the render place's picture where the person says, in the folder the scene lives in.
-    fn ask_for_image(&mut self, ctx: &egui::Context) {
+    /// Saves the render place's picture: to the path the Save section names when one is set, else
+    /// by asking the system file manager (U219).
+    fn save_render_image(&mut self, ctx: &egui::Context) {
+        let path = {
+            let (settings, _, _, _) = self.tabs.active_mut().render_place.page_parts();
+            let text = settings.save_path.trim();
+            (!text.is_empty()).then(|| std::path::PathBuf::from(text))
+        };
+        if let Some(path) = path {
+            self.tabs.active_mut().render_place.save(path);
+        } else {
+            self.ask_for_image(ctx, PickMode::Image);
+        }
+    }
+
+    /// Asks the file manager for the path Save should write to without writing the picture yet.
+    fn browse_render_path(&mut self, ctx: &egui::Context) {
+        self.ask_for_image(ctx, PickMode::ImagePath);
+    }
+
+    /// Opens the folder of the saved picture or the chosen save path in the system file manager.
+    fn open_render_folder(&mut self, ctx: &egui::Context) {
+        let lang = ui::language(ctx);
+        let Some(folder) = self.tabs.active().render_place.save_folder() else {
+            self.tabs.active_mut().render_place.failed(text::Message::RenderSaveNoPath.text(lang));
+            return;
+        };
+        let folder =
+            if folder.is_dir() { folder } else { folder.parent().map(std::path::Path::to_path_buf).unwrap_or(folder) };
+        let program = if cfg!(target_os = "windows") {
+            "explorer"
+        } else if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        if let Err(error) = std::process::Command::new(program).arg(&folder).spawn() {
+            log::warn!(target: "z3l::shell", "the system file manager could not open {}: {error}", folder.display());
+        }
+    }
+
+    /// Asks the system file manager for an HDRI environment map (U219).
+    fn ask_for_environment(&mut self, ctx: &egui::Context) {
         let lang = ui::language(ctx);
         let document = self.tabs.active();
         let folder = file_picker::folder_of(document.path());
-        let name = match document.path().and_then(|path| path.file_stem()) {
-            Some(stem) => format!("{}.{}", stem.to_string_lossy(), file_picker::IMAGE_EXTENSION),
-            None => format!("render.{}", file_picker::IMAGE_EXTENSION),
+        let order = file_picker::Order { mode: PickMode::Environment, folder, name: None, lang };
+        if let Err(error) = self.picker.start(ctx, order) {
+            self.tabs.active_mut().render_place.failed(error);
+        }
+    }
+
+    /// Saves the render place's picture where the person says, in the folder the scene lives in.
+    fn ask_for_image(&mut self, ctx: &egui::Context, mode: PickMode) {
+        let lang = ui::language(ctx);
+        let document = self.tabs.active();
+        let folder = file_picker::folder_of(document.path());
+        let stem = document.path().and_then(|path| path.file_stem()).map(|stem| stem.to_string_lossy().into_owned());
+        let name = match mode {
+            PickMode::Image => Some(match stem {
+                Some(stem) => format!("{stem}.{}", file_picker::IMAGE_EXTENSION),
+                None => format!("render.{}", file_picker::IMAGE_EXTENSION),
+            }),
+            _ => stem.map(|stem| format!("{stem}.{}", file_picker::IMAGE_EXTENSION)),
         };
-        let order = file_picker::Order { mode: PickMode::Image, folder, name: Some(name), lang };
+        let order = file_picker::Order { mode, folder, name, lang };
         if let Err(error) = self.picker.start(ctx, order) {
             self.tabs.active_mut().render_place.failed(error);
         }
@@ -3277,6 +3397,7 @@ impl App {
             product: self.product_card.rect(),
         };
         self.workspace(ui, &chrome);
+        self.handle_render_pane_actions(&ctx);
         if let Some(rect) = rects.left {
             self.scene_tree(&ctx, rect);
         }
@@ -3346,6 +3467,7 @@ impl App {
         let mut animating = false;
         for (_, document) in self.tabs.iter_mut() {
             animating |= document.render_place.poll(ui.ctx(), state.as_ref()) || document.render_place.is_running();
+            animating |= document.poll_render_panes(ui.ctx(), state.as_ref());
         }
         // A camera gesture in the place asks for its own redraw: a drag at once when it lets go, the
         // wheel after its notches pause. A run of the old camera is cancelled first and the new one
@@ -3362,6 +3484,40 @@ impl App {
             || self.tabs.active().render_place.has_pending_draft()
         {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+        }
+        // The live render panes of the visible layout advance on the same boundary: a due draft or
+        // settled run starts here, and a fresh pane asks for its first render once (U219).
+        let pane_slots = self.tabs.active_mut().render_pane_slots();
+        for slot in pane_slots {
+            let now = std::time::Instant::now();
+            let (due_render, due_draft, first) = {
+                let place = self.tabs.active_mut().render_slot_mut(slot);
+                (
+                    place.take_due_re_render(now),
+                    place.take_due_draft(now),
+                    place.needs_first_render() && !place.is_running(),
+                )
+            };
+            if due_render || first {
+                let result = self.tabs.active_mut().start_render_on(slot, ui.ctx(), state.as_ref());
+                if let Err(reason) = result {
+                    self.tabs.active_mut().render_slot_mut(slot).failed(reason);
+                }
+            }
+            if due_draft {
+                let result = self.tabs.active_mut().start_draft_on(slot, ui.ctx(), state.as_ref());
+                if let Err(error) = result {
+                    log::warn!(target: "z3l::shell", "the pane draft did not start: {error}");
+                }
+            }
+            if self
+                .tabs
+                .active()
+                .render_slot(slot)
+                .is_some_and(|place| place.has_pending_re_render() || place.has_pending_draft())
+            {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+            }
         }
         if animating {
             ui.ctx().request_repaint();
