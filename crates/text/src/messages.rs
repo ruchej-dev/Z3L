@@ -3173,12 +3173,31 @@ messages! {
     CmdCreateArray = ["Create array", "Создать массив"],
     CmdSetArray = ["Set array", "Задать массив"],
     CmdBakeArray = ["Bake array", "Зафиксировать массив"],
-    SectionArray = ["Array", "Массив"],
+    ToolArray = ["Array", "Массив"],
+    GroupArrays = ["Arrays", "Массивы"],
     ArrayCounts = ["Counts", "Количество"],
     ArraySpacing = ["Spacing", "Шаг"],
     ArrayMode = ["Mode", "Режим"],
     ArrayModeCopies = ["Copies", "Копии"],
     ArrayModeLinked = ["Linked", "Связанные"],
+    ArrayCountX = ["Count X", "Кол-во X"],
+    ArrayCountY = ["Count Y", "Кол-во Y"],
+    ArrayCountZ = ["Count Z", "Кол-во Z"],
+    ArraySpacingX = ["Spacing X", "Шаг X"],
+    ArraySpacingY = ["Spacing Y", "Шаг Y"],
+    ArraySpacingZ = ["Spacing Z", "Шаг Z"],
+    ArrayNeedsSource = [
+        "Select an object to array, or an array to edit.",
+        "Выберите объект для массива или существующий массив."
+    ],
+    ArrayStepCreate = [
+        "Array: set counts and spacing, then Create; Esc closes the tool",
+        "Массив: задайте количество и шаг, затем «Создать»; Esc закрывает инструмент"
+    ],
+    ArrayStepEdit = [
+        "Array: edit counts and spacing, then Bake; Esc closes the tool",
+        "Массив: измените количество и шаг, затем «Зафиксировать»; Esc закрывает инструмент"
+    ],
     ArrayCreateHint = [
         "Repeat the selected object with counts and spacing",
         "Повторить выбранный объект с количеством и шагом"

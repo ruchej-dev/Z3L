@@ -186,6 +186,8 @@ pub enum ToolAction {
     ContactDetach,
     /// Arms the explicit mate sequence: pick a source plane, then a target plane (U217).
     ContactMate,
+    /// Arms the standalone array tool on the selected source or controller (U222).
+    Array,
 }
 
 /// Every drawing tool a key starts, in shortcut order: the draw group then the shapes.
@@ -269,6 +271,8 @@ pub enum ToolActivity {
     ContactPlace,
     /// The explicit mate sequence is armed, picking its source or target plane (U217).
     ContactMate,
+    /// The standalone array tool is armed on a source or controller (U222).
+    Array,
 }
 
 /// The sources of an armed tool, from which the pressed cell follows.
@@ -299,6 +303,8 @@ pub struct Armed {
     pub loft: bool,
     /// The contact gesture that owns the next click, when one is armed (U214).
     pub contact: Option<crate::ContactTarget>,
+    /// The standalone array tool is armed (U222).
+    pub array: bool,
 }
 
 /// The activity whose button is pressed, from what the editor holds.
@@ -307,7 +313,7 @@ pub struct Armed {
 /// and what it will become, a box draft names the field it will write and a fill arm names its
 /// class. None outranks another because the editor never holds two at once.
 pub fn tool_activity(armed: Armed) -> Option<ToolActivity> {
-    let Armed { drawing, frame, fill, measure, pull, boolean, points, drilling, sweep, loft, contact } = armed;
+    let Armed { drawing, frame, fill, measure, pull, boolean, points, drilling, sweep, loft, contact, array } = armed;
     let drawing = match (drawing, frame, fill, measure) {
         (Some((tool, DrawIntent::Path)), _, _, _) => Some(ToolActivity::Draw(tool)),
         (Some((tool, DrawIntent::Body)), _, _, _) => Some(ToolActivity::Body(tool)),
@@ -333,7 +339,8 @@ pub fn tool_activity(armed: Armed) -> Option<ToolActivity> {
     let drawing = drawing
         .or(drilling.then_some(ToolActivity::Drilling))
         .or(sweep.then_some(ToolActivity::Sweep))
-        .or(loft.then_some(ToolActivity::Loft));
+        .or(loft.then_some(ToolActivity::Loft))
+        .or(array.then_some(ToolActivity::Array));
     // The contact gestures own the pointer the same way, and their two cells draw pressed while
     // the pick waits for its click (U214).
     let drawing = drawing.or(contact.map(|target| match target {
@@ -378,6 +385,7 @@ fn is_armed(activity: Option<ToolActivity>, kind: ToolKind) -> bool {
         (Some(ToolActivity::ContactPlane), ToolKind::ContactPlane) => true,
         (Some(ToolActivity::ContactPlace), ToolKind::ContactPlace) => true,
         (Some(ToolActivity::ContactMate), ToolKind::ContactMate) => true,
+        (Some(ToolActivity::Array), ToolKind::Array) => true,
         _ => false,
     }
 }
@@ -550,6 +558,8 @@ pub struct RibbonContext {
     pub contact_bound: bool,
     /// Whether exactly one piece is selected, which an explicit mate needs (U217).
     pub contact_single: bool,
+    /// Whether the selected node is an array controller or can seed a new array (U222).
+    pub array_eligible: bool,
 }
 
 /// Draws the ribbon: one row of tabs and, while it is open, the groups of the active tab.
@@ -1017,6 +1027,7 @@ mod tests {
             contact_plane: true,
             contact_bound: true,
             contact_single: true,
+            array_eligible: true,
         }
     }
 
@@ -1157,6 +1168,7 @@ mod tests {
                     "Cylinder: draw its base on the work plane",
                     "Loft",
                     "Profile",
+                    "Repeat the selected object with counts and spacing",
                     "Select a closed path or a drawing first",
                     "Sphere: Centre and radius",
                     "Subtract",
@@ -1774,6 +1786,26 @@ mod tests {
             output.drop_without_applying_deltas();
             assert_eq!(text_inputs, 0, "{} draws a text field in its tool row", tab.id);
         }
+    }
+
+    #[test]
+    fn the_array_cell_arms_through_its_action_only_for_an_eligible_selection() {
+        let array = tool("model.arrays.array");
+        let kind = array.primary().expect("a live array tool");
+        let state = Toolbars::new();
+        let cell_ready = ready(kind, array, &state, full_context(), Lang::En);
+        assert!(cell_ready.enabled);
+        assert_eq!(cell_ready.action, Some(ToolAction::Array));
+        assert_eq!(cell_ready.hint, crate::icons::tool_hint(Message::ArrayCreateHint.text(Lang::En), None));
+        let off = RibbonContext { array_eligible: false, ..full_context() };
+        let refused = ready(kind, array, &state, off, Lang::En);
+        assert!(!refused.enabled, "an ineligible selection disables the cell");
+        assert_eq!(refused.action, None);
+        assert!(refused.hint.contains(Message::ArrayNeedsSource.text(Lang::En)), "{}", refused.hint);
+        let mut state = Toolbars::new();
+        state.set_tab(tab("model"));
+        let (actions, _) = click_cell(&mut state, array, main_point());
+        assert_eq!(actions, vec![ToolAction::Array]);
     }
 
     #[test]

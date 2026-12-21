@@ -38,6 +38,7 @@ use crate::scene_tree::Selection;
 use crate::toolbars;
 use crate::view_flags::ViewFlags;
 
+pub use self::array::ArrayArm;
 pub use self::boolean::{BooleanArm, BooleanOperand};
 pub use self::contact::{ContactArm, ContactTarget};
 pub use self::creation::PanelShape;
@@ -48,6 +49,7 @@ pub use self::loft::LoftArm;
 pub use self::selection::{BandRule, BandView, SelectionBand};
 pub use self::sweep::SweepArm;
 mod area;
+mod array;
 mod boolean;
 mod cards;
 mod contact;
@@ -118,6 +120,8 @@ pub struct Editor {
     area: crate::area::Area,
     /// The drawing whose areas the armed pull reads, or `None` when no pull is armed.
     area_pull: Option<Id>,
+    /// The standalone array tool, when its card owns the selected source or controller (U222).
+    array: Option<ArrayArm>,
     /// The visibility revision the measured niche was taken at, so a stale cell is dropped.
     ///
     /// Switching a part off changes the void without moving the pointer, so a hand that holds still

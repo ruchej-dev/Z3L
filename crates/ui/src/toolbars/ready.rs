@@ -428,6 +428,17 @@ pub(super) fn ready(kind: ToolKind, tool: &ToolSpec, state: &Toolbars, context: 
             };
             Ready { enabled, armed: is_armed(active, kind), hint, action: enabled.then_some(ToolAction::ContactMate) }
         }
+        // The standalone array tool acts on the selected source or existing controller (U222): off
+        // with a sentence when the selection cannot seed or edit an array.
+        ToolKind::Array => {
+            let enabled = context.array_eligible;
+            let hint = if enabled {
+                tool_hint(Message::ArrayCreateHint.text(lang), tool.key())
+            } else {
+                tool_hint(Message::ArrayNeedsSource.text(lang), tool.key())
+            };
+            Ready { enabled, armed: is_armed(active, kind), hint, action: enabled.then_some(ToolAction::Array) }
+        }
         ToolKind::ContactDetach => {
             let enabled = context.contact_eligible && context.contact_bound;
             let hint = if !context.contact_eligible {

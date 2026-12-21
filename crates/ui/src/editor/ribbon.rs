@@ -75,6 +75,7 @@ impl Editor {
             sweep: self.sweep_arm().is_some(),
             loft: self.loft_arm().is_some(),
             contact: self.contact_arm().map(|arm| arm.target),
+            array: self.array_arm().is_some(),
         });
         let draft = self.drawing.as_ref().map(|draft| (draft.tool(), draft.len(), draft.is_closed()));
         let context = toolbars::RibbonContext {
@@ -103,6 +104,9 @@ impl Editor {
                 .is_some_and(|set| !set.is_empty()),
             contact_bound: selected.is_some_and(|id| session.project().contact_host(id).is_some()),
             contact_single: self.selection.ids().len() == 1,
+            array_eligible: selected.is_some_and(|id| {
+                session.project().array_record(id).is_some() || session.project().can_create_array(id)
+            }),
         };
         let mut actions = Vec::new();
         let list_rect = toolbars::show(ui, &mut self.toolbars, context, &mut actions);
@@ -258,6 +262,12 @@ impl Editor {
                         return Err(Message::ContactMateSingle.text(lang).to_owned());
                     }
                     self.arm_contact_mate(node);
+                }
+                ToolAction::Array => {
+                    let Some(node) = self.selection.primary() else {
+                        return Err(Message::ArrayNeedsSource.text(lang).to_owned());
+                    };
+                    self.toggle_array(session.project(), node).map_err(|message| message.text(lang).to_owned())?;
                 }
                 ToolAction::Extrude { object, height } => {
                     self.extrude(session, object, height, lang)?;

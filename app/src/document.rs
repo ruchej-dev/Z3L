@@ -29,13 +29,14 @@ use engine::node_cmds::{
     NODE_CONTACT_PLACE_ID, NODE_CONTACT_PLANE_SET_ID, NODE_DELETE_MANY_ID, NODE_PLACEMENT_SET_MANY_ID,
 };
 use engine::{
-    CATALOGUE_INSERT_ID, CatalogueInsert, MeshVertexMove, MeshVerticesMove, NodeContactPlaneSet, NodeDeleteMany,
+    CATALOGUE_INSERT_ID, CatalogueInsert, MeshVertexMove, MeshVerticesMove, NODE_ARRAY_BAKE_ID, NODE_ARRAY_CREATE_ID,
+    NODE_ARRAY_SET_ID, NodeArrayBake, NodeArrayCreate, NodeArraySet, NodeContactPlaneSet, NodeDeleteMany,
     NodePlacement, NodePlacementSetMany, OnMissingModel, Session,
 };
 use geom::{DMat4, DQuat, DVec2, DVec3, MeshData};
 use kernel_truck::TruckKernel;
 use mesh::{EvaluationCache, object_mesh};
-use model::{ClassCode, CornerMove, Geometry, Id, NodeQuery, Placement, Project, Revision, StructuralKind};
+use model::{ArrayMode, ClassCode, CornerMove, Geometry, Id, NodeQuery, Placement, Project, Revision, StructuralKind};
 use render::{ViewSpec, ViewportRenderer};
 use scene::decor::Decors;
 use scene::{Camera, Lighting, Polyline, Projection, SceneColors, SceneFrame};
@@ -2487,6 +2488,7 @@ impl Document {
     /// the piece's coordinates and angles follow the hand, not the document the carry leaves alone
     /// (U137).
     pub(crate) fn show_card(&mut self, ui: &mut egui::Ui, panel: egui::Rect) {
+        self.editor.retain_array(self.session.project());
         let mut tool = self.tool_view(ui::language(ui.ctx()));
         // A drag previews and writes nothing, so the card is handed the placement the release would
         // dispatch — from whichever gizmo is in flight (U137, ADR 0278).
@@ -3333,6 +3335,7 @@ impl Document {
     /// display state are composed into one frame. The evaluation is timed, so the next rebuild of a
     /// scene that takes longer than a frame is announced before it runs (M71).
     fn refresh(&mut self) -> Result<(), String> {
+        self.editor.retain_array(self.session.project());
         let revision = self.session.project().revision();
         let visibility = self.editor.visibility_revision();
         let preview = self.session.preview_version();
@@ -5351,6 +5354,7 @@ impl Document {
     /// keeps the last height the document could hold. A niche's two gaps draw the same card from
     /// `update_fill`, and the inspector draws the same rows from the same draft.
     fn show_tool_card(&mut self, ui: &mut egui::Ui, viewport: egui::Rect, pointer: Option<egui::Pos2>, opacity: u32) {
+        self.editor.retain_array(self.session.project());
         let Some(mut view) = self.card_view(ui::language(ui.ctx())) else {
             // Another mode owns the card this frame — a niche's two gaps were drawn by `update_fill`
             // — and the rectangle is not this path's to clear.
@@ -5368,7 +5372,8 @@ impl Document {
                 ToolParam::Height
             }
         });
-        let (reported, rect) = tool_card::show(ui, viewport, anchor, &mut view, focus, opacity);
+        let edit = self.session.edit_scope();
+        let (reported, rect) = tool_card::show_with_edit(ui, viewport, anchor, &mut view, focus, opacity, Some(edit));
         // A press on the card is chrome, exactly like a press on a panel: the card floats over the
         // scene, so its rectangle is handed to the viewport's own hit test next frame.
         self.tool_card_rect = Some(rect);
@@ -5465,6 +5470,9 @@ impl Document {
     }
 
     pub(crate) fn card_view(&self, lang: ui::Lang) -> Option<ToolView> {
+        if let Some(arm) = self.editor.array_arm() {
+            return Some(Self::array_view(arm));
+        }
         if let Some(view) = self.height_view() {
             return Some(view);
         }
@@ -5569,6 +5577,168 @@ impl Document {
         })
     }
 
+    /// The standalone array tool's card: counts, spacing, mode and the one action (U222).
+    fn array_view(arm: &ui::ArrayArm) -> ToolView {
+        let count_max = model::MAX_ARRAY_MEMBERS as f64;
+        let spacing_max = model::MAX_ARRAY_SPACING.micrometres() as f64 / 1_000.0;
+        let counts = arm.counts();
+        let spacing = arm.spacing_mm();
+        let count_row = |label: Message, param: ToolParam, value: u32| ui::ToolRow {
+            param,
+            label: Some(ui::FieldLabel::Word(label)),
+            value: f64::from(value),
+            unit: "",
+            range: 1.0..=count_max,
+            decimals: 0,
+            locked: false,
+            disabled: false,
+            centre: false,
+        };
+        let spacing_row = |label: Message, param: ToolParam, value: f64| ui::ToolRow {
+            param,
+            label: Some(ui::FieldLabel::Word(label)),
+            value,
+            unit: "mm",
+            range: -spacing_max..=spacing_max,
+            decimals: 3,
+            locked: false,
+            disabled: false,
+            centre: false,
+        };
+        let rows = vec![
+            count_row(Message::ArrayCountX, ToolParam::ArrayCountX, counts.first().copied().unwrap_or(1)),
+            count_row(Message::ArrayCountY, ToolParam::ArrayCountY, counts.get(1).copied().unwrap_or(1)),
+            count_row(Message::ArrayCountZ, ToolParam::ArrayCountZ, counts.get(2).copied().unwrap_or(1)),
+            spacing_row(Message::ArraySpacingX, ToolParam::ArraySpacingX, spacing.first().copied().unwrap_or(0.0)),
+            spacing_row(Message::ArraySpacingY, ToolParam::ArraySpacingY, spacing.get(1).copied().unwrap_or(0.0)),
+            spacing_row(Message::ArraySpacingZ, ToolParam::ArraySpacingZ, spacing.get(2).copied().unwrap_or(0.0)),
+        ];
+        let chosen = match arm.mode() {
+            ArrayMode::Copies => 0,
+            ArrayMode::Linked => 1,
+        };
+        let choices = vec![ui::ToolChoice {
+            label: Some(Message::ArrayMode),
+            options: vec![Message::ArrayModeCopies, Message::ArrayModeLinked],
+            chosen,
+        }];
+        let apply = if arm.is_editing() { Message::CmdBakeArray } else { Message::CmdCreateArray };
+        ToolView {
+            title: Some(Message::ToolArray),
+            choices,
+            records: None,
+            rows,
+            toggle: None,
+            commit: ui::ToolCommit::Action { apply, cancel: Message::Close },
+            note: None,
+        }
+    }
+
+    /// Runs the array tool's action: create on a source or bake on a controller, in one command.
+    fn commit_array_tool(&mut self, lang: ui::Lang) -> Result<(), String> {
+        let Some(arm) = self.editor.array_arm().cloned() else {
+            return Ok(());
+        };
+        if let Some(controller) = arm.controller() {
+            let params = serde_json::to_value(NodeArrayBake { node: controller })
+                .map_err(|error| format!("could not encode the array bake: {error}"))?;
+            self.session.dispatch(NODE_ARRAY_BAKE_ID, &params).map_err(|error| error.to_string())?;
+            let source = arm.source();
+            self.editor.cancel_array();
+            if self.session.project().contains_node(source) {
+                self.editor.select_node(Some(source));
+            }
+            return self.refresh();
+        }
+        let params = serde_json::to_value(NodeArrayCreate {
+            node: arm.source(),
+            counts: arm.counts(),
+            spacing: arm.spacing(),
+            mode: arm.mode(),
+        })
+        .map_err(|error| format!("could not encode the array: {error}"))?;
+        let outcome = self.session.dispatch(NODE_ARRAY_CREATE_ID, &params).map_err(|error| error.to_string())?;
+        let Some(controller) = outcome.created_id() else {
+            return Ok(());
+        };
+        self.editor.select_node(Some(controller));
+        self.editor.arm_array(self.session.project(), controller).map_err(|message| message.text(lang).to_owned())?;
+        self.refresh()
+    }
+
+    /// Applies one array tool frame's edits, mode pick and action to the arm or the document.
+    fn apply_array_outcome(&mut self, ctx: &egui::Context, reported: &ToolOutcome) -> Result<(), String> {
+        let Some(mut arm) = self.editor.array_arm().cloned() else {
+            return Ok(());
+        };
+        let lang = ui::language(ctx);
+        let mut edited = false;
+        for edit in &reported.edits {
+            match edit.param {
+                ToolParam::ArrayCountX | ToolParam::ArrayCountY | ToolParam::ArrayCountZ => {
+                    let axis = match edit.param {
+                        ToolParam::ArrayCountX => 0,
+                        ToolParam::ArrayCountY => 1,
+                        _ => 2,
+                    };
+                    let value = edit.value.round().clamp(1.0, model::MAX_ARRAY_MEMBERS as f64) as u32;
+                    arm.set_count(axis, value);
+                    edited = true;
+                }
+                ToolParam::ArraySpacingX | ToolParam::ArraySpacingY | ToolParam::ArraySpacingZ => {
+                    let axis = match edit.param {
+                        ToolParam::ArraySpacingX => 0,
+                        ToolParam::ArraySpacingY => 1,
+                        _ => 2,
+                    };
+                    let Some(length) = Length::from_millimetres_f64(edit.value) else {
+                        return Err(Message::LengthErrorOutOfRange.text(lang).to_owned());
+                    };
+                    arm.set_spacing(axis, length);
+                    edited = true;
+                }
+                _ => {}
+            }
+        }
+        let mut picked = false;
+        if let Some(pick) = reported.pick
+            && pick.row == 0
+        {
+            arm.set_mode(if pick.option == 1 { ArrayMode::Linked } else { ArrayMode::Copies });
+            picked = true;
+        }
+        if edited || picked {
+            if let Some(controller) = arm.controller() {
+                let params = serde_json::to_value(NodeArraySet {
+                    node: controller,
+                    counts: arm.counts(),
+                    spacing: arm.spacing(),
+                    mode: arm.mode(),
+                })
+                .map_err(|error| format!("could not encode the array: {error}"))?;
+                let scope = reported.edits.iter().find_map(|edit| edit.scope);
+                if let Some(scope) = scope {
+                    self.session.dispatch_in(scope, NODE_ARRAY_SET_ID, &params).map_err(|error| error.to_string())?;
+                } else {
+                    self.session.dispatch(NODE_ARRAY_SET_ID, &params).map_err(|error| error.to_string())?;
+                }
+                self.refresh()?;
+            } else {
+                self.editor.set_array_arm(arm);
+            }
+            ctx.request_repaint();
+        }
+        match reported.action {
+            Some(ToolAction::Apply) => self.commit_array_tool(lang)?,
+            Some(ToolAction::Cancel) => {
+                self.editor.cancel_array();
+                ctx.request_repaint();
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
     /// The by-points card: the class the board will carry and, for a ring, its finish.
     ///
     /// The three-point method builds its board on the third click, so its card asks for nothing but
@@ -5648,6 +5818,9 @@ impl Document {
     /// tool that types a number and not a hand carrying a piece — while a piece is in hand the
     /// inspector shows the piece's own placement, live (U137).
     pub(crate) fn tool_view(&self, lang: ui::Lang) -> Option<ToolView> {
+        if let Some(arm) = self.editor.array_arm() {
+            return Some(Self::array_view(arm));
+        }
         if let Some(height) = self.height_view() {
             return Some(height);
         }
@@ -5735,7 +5908,16 @@ impl Document {
     /// has one refusal whichever surface the maker typed it into. The ✓ and the ✕ are the shell's
     /// own `finish_*`/`cancel_*` paths, so the commit is one command either way.
     pub(crate) fn apply_tool_outcome(&mut self, ctx: &egui::Context, reported: ToolOutcome) {
+        for scope in &reported.cancelled {
+            self.session.cancel_edit(*scope);
+        }
         let mut repull = false;
+        if self.editor.array_arm().is_some() {
+            if let Err(error) = self.apply_array_outcome(ctx, &reported) {
+                self.last_error = Some(error);
+            }
+            return;
+        }
         // The insertion card's record row is the tool's own question: the next click places the record
         // the person chose, and the arm keeps it until another one is picked (O14).
         if let Some(item) = reported.record
@@ -8594,6 +8776,17 @@ impl Document {
             } else if enter
                 && !ui.ctx().text_edit_focused()
                 && let Err(error) = self.finish_loft(ui::language(ui.ctx()))
+            {
+                self.last_error = Some(error);
+            }
+        } else if self.editor.array_arm().is_some() {
+            // The array tool's Escape closes it without writing; Enter outside a field creates or
+            // bakes the array it shows (U222).
+            if escape && !ui.ctx().text_edit_focused() {
+                self.editor.cancel_array();
+            } else if enter
+                && !ui.ctx().text_edit_focused()
+                && let Err(error) = self.commit_array_tool(ui::language(ui.ctx()))
             {
                 self.last_error = Some(error);
             }
@@ -11754,5 +11947,108 @@ mod import_tests {
             best * 1000.0
         );
         assert_eq!(shapes, lines.len(), "the shell keeps one line per drilling and no bores");
+    }
+
+    #[test]
+    fn the_standalone_array_tool_creates_edits_and_bakes_in_one_undo_entry_per_edit() {
+        // U222: the array tool's card owns counts, spacing, mode, create and bake; the node card no
+        // longer draws an Array section. The arm creates a controller, edits it through the field's
+        // scope, and bakes it back to ordinary siblings.
+        let mut document = self::document();
+        let ctx = egui::Context::default();
+        let base_revision = document.session.project().revision().get();
+        let panel = model::Id::new(2).expect("the sample shelf");
+        document.editor.select_node(Some(panel));
+        document.editor.arm_array(document.session.project(), panel).expect("a panel seeds an array");
+        let view = document.card_view(ui::Lang::En).expect("the array tool card is up");
+        assert_eq!(view.title, Some(ui::Message::ToolArray));
+        assert_eq!(view.rows.len(), 6, "three counts and three spacings");
+        assert_eq!(view.rows[0].param, ui::ToolParam::ArrayCountX);
+        assert_eq!(view.rows[2].param, ui::ToolParam::ArrayCountZ);
+        assert_eq!(view.rows[3].param, ui::ToolParam::ArraySpacingX);
+        assert!(matches!(view.commit, ui::ToolCommit::Action { apply: ui::Message::CmdCreateArray, .. }));
+        assert_eq!(document.session.project().revision().get(), base_revision, "arming writes nothing");
+
+        // A draft field changes only the arm until Create.
+        document.apply_tool_outcome(
+            &ctx,
+            ui::ToolOutcome {
+                edits: vec![ui::ToolEdit { param: ui::ToolParam::ArrayCountX, value: 3.0, scope: None }],
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            document.editor.array_arm().expect("still creating").counts(),
+            [3, 1, 1],
+            "the draft took the typed count"
+        );
+        assert_eq!(document.session.project().revision().get(), base_revision, "the draft wrote nothing");
+
+        // Create wraps the panel and keeps the tool editing the new controller.
+        document
+            .apply_tool_outcome(&ctx, ui::ToolOutcome { action: Some(ui::ToolAction::Apply), ..Default::default() });
+        let controller = document.editor.array_arm().and_then(|arm| arm.controller()).expect("editing the controller");
+        assert_eq!(document.session.project().revision().get(), base_revision + 1, "creation is one undo entry");
+        let record = document.session.project().array_record(controller).expect("controller record");
+        assert_eq!(record.counts(), [3, 1, 1]);
+        assert_eq!(document.session.project().container(controller).expect("controller").children().len(), 3);
+        assert_eq!(document.editor.selected_node(), Some(controller), "the new controller is selected");
+        let edit_view = document.card_view(ui::Lang::En).expect("editing card");
+        assert!(matches!(edit_view.commit, ui::ToolCommit::Action { apply: ui::Message::CmdBakeArray, .. }));
+
+        // One field drag with a scope is one undo entry, whatever commands it merged.
+        let scope = document.session.edit_scope();
+        document.apply_tool_outcome(
+            &ctx,
+            ui::ToolOutcome {
+                edits: vec![
+                    ui::ToolEdit { param: ui::ToolParam::ArrayCountX, value: 4.0, scope: Some(scope) },
+                    ui::ToolEdit { param: ui::ToolParam::ArraySpacingY, value: 500.0, scope: Some(scope) },
+                ],
+                ..Default::default()
+            },
+        );
+        document.session.end_edit();
+        assert_eq!(document.session.project().revision().get(), base_revision + 2, "one field gesture is one revision");
+        let record = document.session.project().array_record(controller).expect("controller record");
+        assert_eq!(record.counts(), [4, 1, 1]);
+        assert_eq!(record.spacing()[1].millimetres_f64(), 500.0);
+
+        // The mode row dispatches one set command and one undo entry.
+        document.apply_tool_outcome(
+            &ctx,
+            ui::ToolOutcome { pick: Some(ui::ToolPick { row: 0, option: 1 }), ..Default::default() },
+        );
+        assert_eq!(
+            document.session.project().array_record(controller).expect("controller record").mode(),
+            model::ArrayMode::Linked
+        );
+        assert_eq!(document.session.project().revision().get(), base_revision + 3);
+
+        document.session.undo().expect("undo the mode");
+        assert_eq!(
+            document.session.project().array_record(controller).expect("controller record").mode(),
+            model::ArrayMode::Copies
+        );
+        document.session.undo().expect("undo the field gesture");
+        let record = document.session.project().array_record(controller).expect("controller record");
+        assert_eq!(record.counts(), [3, 1, 1], "the whole field gesture came back");
+        assert_eq!(record.spacing()[1].millimetres_f64(), 600.0);
+        document.session.undo().expect("undo creation");
+        assert!(document.session.project().array_record(controller).is_none());
+        for _ in 0..3 {
+            document.session.redo().expect("redo back to the controller");
+        }
+        document.editor.retain_array(document.session.project());
+
+        // Bake flattens the controller in one command and undo brings it back.
+        document
+            .apply_tool_outcome(&ctx, ui::ToolOutcome { action: Some(ui::ToolAction::Apply), ..Default::default() });
+        assert!(document.session.project().array_record(controller).is_none(), "Bake removes the record");
+        assert!(document.session.project().container(controller).is_none(), "and the controller");
+        assert!(document.editor.array_arm().is_none(), "Bake leaves the tool");
+        assert_eq!(document.editor.selected_node(), Some(panel), "the source stays selected");
+        document.session.undo().expect("one undo restores the controller");
+        assert!(document.session.project().array_record(controller).is_some());
     }
 }

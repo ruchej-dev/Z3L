@@ -192,9 +192,10 @@ impl Editor {
         let mut outcome = ToolOutcome::default();
         self.view_camera_request = None;
         if let Some(view) = tool
-            && !view.rows.is_empty()
+            && !view.is_empty()
         {
-            outcome = crate::tool_card::section(ui, view, None, None);
+            let edit = session.edit_scope();
+            outcome = crate::tool_card::section(ui, view, None, Some(edit));
         }
         self.retain_mesh_edit(session.project());
         self.retain_contour_edit(session.project());
@@ -280,12 +281,7 @@ impl Editor {
         } else {
             if session.project().parent_of(primary).is_some() {
                 let carried = live.filter(|(node, _)| *node == primary).map(|(_, at)| at);
-                let created = if session.project().container(primary).is_some_and(model::Container::is_product) {
-                    self.placement_card.show_without_array(ui, session, primary, carried)
-                } else {
-                    self.placement_card.show(ui, session, primary, carried)
-                };
-                if let Some(created) = created {
+                if let Some(created) = self.placement_card.show(ui, session, primary, carried) {
                     self.selection.replace(created);
                 }
                 self.pivot_card.show(ui, session, primary);
@@ -955,7 +951,7 @@ mod tests {
         );
         assert!(!drew(&product_card, "Container"), "nor the container summary: {product_card:?}");
         assert!(
-            !drew(&product_card, Message::SectionArray.text(crate::Lang::En)),
+            !drew(&product_card, Message::ToolArray.text(crate::Lang::En)),
             "and no array section: {product_card:?}"
         );
         assert!(!drew(&product_card, "Edit mesh"), "a frame is not an object: {product_card:?}");

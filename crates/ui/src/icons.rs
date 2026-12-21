@@ -394,6 +394,7 @@ icons!(Bodies, "bodies", Model, bodies {
     PULL_AREA => "pull-area",
     REVOLVE => "revolve",
     SWEEP => "sweep",
+    ARRAY => "array",
 });
 
 icons!(Scene, "scene", Scene, scene {
@@ -1365,7 +1366,7 @@ mod tests {
                 assert!(seen.insert(icon.uri()), "duplicate icon uri {}", icon.uri());
             }
         }
-        assert_eq!(seen.len(), 162);
+        assert_eq!(seen.len(), 163);
     }
 
     #[test]
