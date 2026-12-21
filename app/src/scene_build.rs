@@ -2326,12 +2326,21 @@ pub fn authored_camera(project: &Project) -> Option<Camera> {
 /// takes, so a chosen camera and the active one have the same lens and basis (Y11, ADR 0249).
 pub fn camera_by_id(project: &Project, id: Id) -> Option<Camera> {
     let world = project.world_placement(id)?;
+    camera_at(project, id, world)
+}
+
+/// The render camera of one authored camera node at `placement`.
+///
+/// Unlike [`camera_by_id`], which reads the placement the document still holds, this takes the
+/// placement an active drag previews, so the viewport looking through a camera node follows it
+/// live in the same gesture instead of waiting for the placement command to land on release (U213).
+pub fn camera_at(project: &Project, id: Id, placement: Placement) -> Option<Camera> {
     let projection = match project.camera(id)?.projection() {
         CameraProjection::Perspective { fov_y } => Projection::Perspective { fov_y: fov_y.radians_f64() },
         CameraProjection::Orthographic { height } => Projection::Orthographic { height: height.millimetres_f64() },
     };
-    let eye = world.translation();
-    let rotation = world.rotation();
+    let eye = placement.translation();
+    let rotation = placement.rotation();
     let right = rotation * DVec3::X;
     let up = rotation * DVec3::Y;
     let forward = rotation * -DVec3::Z;
@@ -5624,5 +5633,24 @@ mod tests {
                 .sum::<usize>(),
             "exactly the front wall's triangles are declined by the camera ray"
         );
+    }
+
+    /// `camera_at` builds the authored camera from a previewed placement, so a viewport looking
+    /// through a dragged camera follows it live instead of the placement the document still holds
+    /// (U213).
+    #[test]
+    fn camera_at_builds_the_camera_from_a_previewed_placement() {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let camera =
+            project.add_camera(root, "Camera", Placement::IDENTITY, CameraProjection::DEFAULT).expect("camera");
+        let moved = Placement::new(DVec3::new(1000.0, 200.0, 300.0), DQuat::IDENTITY).expect("placement");
+
+        let from_document = camera_by_id(&project, camera).expect("the camera at its document placement");
+        let from_preview = camera_at(&project, camera, moved).expect("the camera at the previewed placement");
+
+        assert_eq!(from_preview.eye(), moved.translation(), "the previewed camera eye is the previewed placement");
+        assert_ne!(from_preview.eye(), from_document.eye(), "the previewed placement differs from the document's");
+        assert_eq!(from_preview.projection(), from_document.projection(), "the projection is the camera's own");
     }
 }
