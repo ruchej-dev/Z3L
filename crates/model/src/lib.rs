@@ -97,8 +97,9 @@ pub use drilling::{
     Bore, BoreDepth, DrillingError, DrillingSegment, DrillingSpec, MAX_BORE_DEPTH, MAX_BORE_DIAMETER, MAX_LINE_LENGTH,
 };
 pub use environment::{
-    Environment, EnvironmentError, HdriEnvironment, MAX_ENVIRONMENT_INTENSITY, MAX_HDRI_PATH,
-    MAX_SUN_ELEVATION_MILLIDEGREES, MAX_TURBIDITY, MIN_SUN_ELEVATION_MILLIDEGREES, MIN_TURBIDITY, SkyEnvironment,
+    BUILTIN_HDRI_PREFIX, BuiltinHdri, BuiltinHdriSet, Environment, EnvironmentError, HdriEnvironment,
+    MAX_ENVIRONMENT_INTENSITY, MAX_HDRI_PATH, MAX_SUN_ELEVATION_MILLIDEGREES, MAX_TURBIDITY,
+    MIN_SUN_ELEVATION_MILLIDEGREES, MIN_TURBIDITY, SkyEnvironment,
 };
 pub use footprint::{Footprint, FootprintError};
 pub use frame::{Anchored, FrameAnchor, FrameError, Rebased, rebase_origin_at};

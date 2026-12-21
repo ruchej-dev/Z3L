@@ -3927,6 +3927,109 @@ fn the_render_place_draws_the_dragged_region_frame() {
     }
 }
 
+/// Draws the Render place's environment card with a bundled standard HDRI map selected and its
+/// standard-map list open, in both themes (Y53).
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/standard-hdri-{dark,light}.png"]
+fn the_standard_hdri_picker_is_painted_offscreen_in_both_themes() {
+    for (variant, name) in
+        [(ThemeChoice::Dark, "standard-hdri-dark.png"), (ThemeChoice::Light, "standard-hdri-light.png")]
+    {
+        let render_state = match render_state() {
+            Ok(render_state) => render_state,
+            Err(reason) => {
+                println!("{reason}");
+                return;
+            }
+        };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.all_styles_mut(|style| {
+            style.animation_time = 0.0;
+            style.scroll_animation = egui::style::ScrollAnimation::none();
+        });
+        let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+        let workspace = testkit::scratch_dir("ui-shots").join(name.replace(".png", ".json"));
+        let session = crate::scene_build::demo_session().expect("the demo session builds");
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        settings.appearance.panel_opacity = 100;
+        settings.panels.scene.visible = false;
+        settings.panels.inspector.visible = false;
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        app.tabs.active_mut().render_open = true;
+        let environment = model::Environment::builtin(
+            model::BuiltinHdri::WarmSunrise,
+            units::Degrees::from_millidegrees(45_000),
+            1.2,
+        )
+        .expect("a bundled map");
+        app.tabs
+            .active_mut()
+            .session
+            .dispatch(engine::SCENE_ENVIRONMENT_SET_ID, &serde_json::json!({ "environment": environment }))
+            .expect("the standard map is dispatched as one command");
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        // Scroll the rail to the Light & environment section and open the standard-map list.
+        for _ in 0..9 {
+            let events = vec![
+                egui::Event::PointerMoved(egui::pos2(WINDOW.x - 150.0, 420.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -120.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                },
+            ];
+            app_frame(&mut app, &ctx, &render_state, screen, events).drop_without_applying_deltas();
+        }
+        for _ in 0..40 {
+            app_frame(&mut app, &ctx, &render_state, screen, Vec::new()).drop_without_applying_deltas();
+        }
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let output = app_frame(&mut app, &ctx, &render_state, screen, Vec::new());
+        let update = output.platform_output.accesskit_update.as_ref().expect("accesskit publishes the frame");
+        let selected = ui::Message::RenderEnvironmentWarmSunrise.text(ui::Lang::En);
+        let combo = update
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                if node.role() != egui::accesskit::Role::ComboBox || node.value() != Some(selected) {
+                    return None;
+                }
+                let bounds = node.bounds()?;
+                Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
+            })
+            .expect("the standard-map combo is published in the environment card");
+        output.drop_without_applying_deltas();
+        for events in [
+            vec![egui::Event::PointerMoved(combo)],
+            vec![pointer(combo, true)],
+            vec![pointer(combo, false)],
+            Vec::new(),
+        ] {
+            app_frame(&mut app, &ctx, &render_state, screen, events).drop_without_applying_deltas();
+        }
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the environment card paints");
+        let path = directory.join(name);
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the standard HDRI picker is in {}", path.display());
+    }
+}
+
 /// Draws the Render place's live camera mode twice: the cheap interactive draft while the hand
 /// turns the view, then the full settled render after the one-second debounce (Y43).
 #[test]

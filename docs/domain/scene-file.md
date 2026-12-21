@@ -124,6 +124,9 @@ The `scene.json` entry is the envelope:
   position as three `i64` micrometres and every face as its `u32` indices — so one mesh has exactly
   one spelling and its digest does not depend on a serializer;
 - camera and light parameters, and the active camera;
+- the scene lighting environment (none, a physical sky or an HDRI map), whose HDRI record stores a
+  path string: an ordinary file path as written, or `builtin:<file>.hdr` naming one of the bundled
+  standard maps embedded in the program ([0393](../decisions/0393-bundled-standard-hdri-maps-use-a-builtin-path.md));
 - scene settings: the factory's numbers (the overlay lap and the panel material defaults) and,
   later, world ambient and render settings;
 - the document schema, revision and id allocator;
