@@ -31,8 +31,9 @@ use crate::SceneSink;
 use crate::preview::{MAX_BYTES, PreviewSize, Previewer, base64};
 use crate::report::{self, Write};
 use crate::tools::{
-    Answer, BatchRequest, CommandListRequest, FindingsRequest, PreviewRequest, RunRequest, StepRequest, TOOL_BATCH,
-    TOOL_FINDINGS, TOOL_LIST, TOOL_MATERIALS, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_UNDO, UndoRequest, parse,
+    Answer, BatchRequest, CommandListRequest, FindingsRequest, NO_WINDOW_OPEN, OpenRequest, PreviewRequest, RunRequest,
+    StepRequest, TOOL_BATCH, TOOL_FINDINGS, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN,
+    TOOL_UNDO, UndoRequest, parse,
 };
 
 /// What the server tells a client about the vocabulary it is about to use.
@@ -70,7 +71,8 @@ every rendered channel including emboss and Light controls, manages textures, fo
 libraries and library packages, and traces a material preview, with the same validation, backup \
 and refusal sentences as the material window and `z3l materials`. Its length fields are integer \
 micrometres on the wire, its angles integer millidegrees, and its colour channels linear RGB in \
-0..=1.";
+0..=1. `ui_open` opens the Materials window, the Render place or Settings in a running window as \
+view state; a process with no window refuses it and names the reason.";
 
 /// The one session a served process dispatches into, where its document is written, and what draws
 /// its pictures.
@@ -263,10 +265,14 @@ impl CommandServer {
                 let request = parse::<MaterialRequest>(TOOL_MATERIALS, arguments).map_err(tool_error)?;
                 Ok(self.materials(&request))
             }
+            TOOL_OPEN => {
+                let _: OpenRequest = parse::<OpenRequest>(TOOL_OPEN, arguments).map_err(tool_error)?;
+                Ok(Answer::refused(NO_WINDOW_OPEN))
+            }
             other => Err(ErrorData::invalid_params(
                 format!(
                     "no tool is named `{other}`; this server offers {TOOL_LIST}, {TOOL_RUN}, {TOOL_BATCH}, \
-                     {TOOL_UNDO}, {TOOL_QUERY}, {TOOL_FINDINGS}, {TOOL_PREVIEW}, {TOOL_MATERIALS}"
+                     {TOOL_UNDO}, {TOOL_QUERY}, {TOOL_FINDINGS}, {TOOL_PREVIEW}, {TOOL_MATERIALS}, {TOOL_OPEN}"
                 ),
                 None,
             )),

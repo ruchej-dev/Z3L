@@ -27,13 +27,17 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
 use engine::{BatchStep, CommandRegistry, Query};
+use materials::MaterialRequest;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use text::Lang;
 
 use crate::chat::{BATCH_TOOL, BackendError, CHECKLIST_TOOL, ChatBackend, Conversation, Reply, ToolCall};
-use crate::tools::{CommandListRequest, FindingsRequest, StepRequest, TOOL_FINDINGS, TOOL_LIST, TOOL_QUERY};
+use crate::tools::{
+    CommandListRequest, FindingsRequest, OpenRequest, StepRequest, TOOL_FINDINGS, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN,
+    TOOL_QUERY,
+};
 
 /// The environment variable a key is read from first.
 pub const KEY_ENV: &str = "Z3L_AGENT_KEY";
@@ -426,8 +430,9 @@ fn request_body(endpoint: &Endpoint, transcript: &Conversation) -> Value {
 
 /// The tools a model may call, with the schema each one's own argument type publishes.
 ///
-/// Five and not two: a write and a checklist, and the three reads the tool server already publishes
-/// — `command_list`, `query` and `inspect`. The reads are the same functions a foreign client calls,
+/// Seven and not two: a write and a checklist, the three reads the tool server already publishes —
+/// `command_list`, `query` and `inspect` — the shared `materials` library tool and the `ui_open`
+/// view operation. The reads and the materials tool are the same functions a foreign client calls,
 /// so a model in the panel and a model over MCP read one answer (ADR 0185). Without them a model can
 /// only guess a command's parameter names, and every guess that is wrong costs a whole batch and a
 /// request (J14 measured the guess; X130 measured the cost).
@@ -497,6 +502,44 @@ fn tools() -> Value {
                 "parameters": schema::<FindingsRequest>(),
             }
         },
+        {
+            "type": "function",
+            "function": {
+                "name": TOOL_MATERIALS,
+                "description": "Work the workshop's render-material library through the same \
+                                validated layer the Materials window and `z3l materials` use: one \
+                                request whose `action` names the act. `list`, `libraries`, \
+                                `textures` and `read` write nothing; `create` makes a Surface or \
+                                Light with its immutable `kind`; `edit` changes named channels; \
+                                `texture_generate` draws a tileable wood, parquet, laminate, \
+                                marble, ceramic or fruit decor and can attach it as a Surface's \
+                                decor in one request (`material`, optional `direction`); \
+                                `texture_import`/`replace`/`rename`/`delete` manage textures; \
+                                folders, libraries and packages have their own actions; `preview` \
+                                traces one record when a device is available. Every mutation \
+                                accepts `dry_run`. Never edit `library.json`, `libraries.json` \
+                                or `textures/` directly. On this wire lengths are integer \
+                                micrometres (tile width 600 mm is 600000), angles are millidegrees \
+                                and colour channels are linear RGB 0..1. Dispatch \
+                                `node.material.set` through `command_batch` to dress a node with the \
+                                record; this tool never edits the scene.",
+                "parameters": schema::<MaterialRequest>(),
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": TOOL_OPEN,
+                "description": "Open or focus a user-interface surface of the window the person is \
+                                looking at as view state: `materials` for the Render place's \
+                                Materials window, `render` for the active tab's Render place and \
+                                `settings` for the Settings window. Writes no document data, moves \
+                                no revision and leaves no undo entry. Call it when the person asks \
+                                to open a window or when showing the surface helps; if the answer \
+                                says no window is attached, tell them the interface path instead.",
+                "parameters": schema::<OpenRequest>(),
+            }
+        },
     ])
 }
 
@@ -540,6 +583,15 @@ fn system_message() -> String {
          A placement is `{{\"translation\": [x, y, z], \"rotation\": [x, y, z, w]}}` with the identity \
          rotation `[0, 0, 0, 1]`, never a bare array; a box is one `object.cuboid.create` with all \
          three sides, never one body per face.\n\n\
+         You can open the program's own surfaces as view state with `{TOOL_OPEN}`: `materials` \
+         opens the Render place's Materials window, `render` shows the Render place and `settings` \
+         opens Settings. It writes no document data and leaves no undo entry. When someone asks how \
+         to create procedural textures, give the concrete path Render → Materials window → Textures \
+         tab → Generate texture…, mention the Procedural tab's emboss relief maps, and offer to do \
+         the same work with `{TOOL_MATERIALS}` (`texture_generate` can draw and attach a decor in \
+         one request; then `node.material.set` dresses a node). Never say the program cannot open a \
+         window: call `{TOOL_OPEN}` when attached, and if it answers that no window is attached, \
+         explain the interface path and offer the materials-tool alternative.\n\n\
          The program, as it describes itself:\n{guide}\n\n\
          The command ids of this build, each with its label:\n{catalogue}{skills}",
         guide = engine::guide(),
@@ -985,8 +1037,8 @@ mod tests {
             .unwrap_or_default();
         assert_eq!(
             offered,
-            vec![BATCH_TOOL, CHECKLIST_TOOL, TOOL_LIST, TOOL_QUERY, TOOL_FINDINGS],
-            "one write, one checklist and the three reads the tool server publishes"
+            vec![BATCH_TOOL, CHECKLIST_TOOL, TOOL_LIST, TOOL_QUERY, TOOL_FINDINGS, TOOL_MATERIALS, TOOL_OPEN,],
+            "one write, one checklist, the three reads, the materials tool and the view operation"
         );
         assert_eq!(name(&session, panel).as_deref(), Some("Left"), "the answer landed");
         session.undo().expect("the whole answer is one entry");
@@ -1003,6 +1055,25 @@ mod tests {
             "the turn reports what it did: {:?}",
             conversation.lines()
         );
+    }
+
+    #[test]
+    fn the_system_message_teaches_the_material_window_path_and_the_view_tool() {
+        let message = system_message();
+        assert!(
+            message.contains("Render → Materials window → Textures tab → Generate texture"),
+            "the concrete window path is in the system message"
+        );
+        assert!(message.contains("Procedural tab"), "the emboss relief maps are named too");
+        assert!(message.contains(TOOL_OPEN), "the model knows it can open a surface");
+        assert!(message.contains(TOOL_MATERIALS), "and that it can do the work through the materials tool");
+        let offered = tools();
+        let names: Vec<&str> = offered
+            .as_array()
+            .map(|tools| tools.iter().filter_map(|tool| tool["function"]["name"].as_str()).collect())
+            .unwrap_or_default();
+        assert!(names.contains(&TOOL_MATERIALS), "the wire exposes the materials tool: {names:?}");
+        assert!(names.contains(&TOOL_OPEN), "the wire exposes the view open tool: {names:?}");
     }
 
     #[test]

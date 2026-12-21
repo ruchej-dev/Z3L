@@ -8632,6 +8632,38 @@ fn a_channel_call_is_answered_at_the_frame_boundary() {
 }
 
 #[test]
+fn a_channel_ui_open_opens_the_window_surfaces_as_view_state() {
+    // J36: an attached agent asks the window to open the Materials window, the Render place or
+    // Settings, and the window answers with view state only: no revision, no undo entry.
+    let mut harness =
+        Harness::with_session("frame-channel-open", crate::scene_build::empty_session().expect("an empty scene"));
+    assert!(!harness.app.material_window.is_open());
+    assert!(!harness.app.settings_open);
+    assert!(!harness.app.tabs.active().render_open);
+    let before = harness.revision();
+    let (materials, materials_answer) =
+        mcp::queued(mcp::Call::Open(mcp::OpenRequest { surface: mcp::Surface::Materials }));
+    let (render, render_answer) = mcp::queued(mcp::Call::Open(mcp::OpenRequest { surface: mcp::Surface::Render }));
+    let (settings, settings_answer) =
+        mcp::queued(mcp::Call::Open(mcp::OpenRequest { surface: mcp::Surface::Settings }));
+    harness.app.queued.extend([materials, render, settings]);
+    harness.frame();
+    for (answer, surface) in
+        [(materials_answer.take(), "materials"), (render_answer.take(), "render"), (settings_answer.take(), "settings")]
+    {
+        let answer = answer.expect("the frame answered the open");
+        assert!(!answer.failed(), "the surface opens: {:?}", answer.body());
+        assert_eq!(answer.body()["surface"], surface);
+        assert_eq!(answer.body()["view_state"], true);
+    }
+    assert!(harness.app.material_window.is_open(), "the Materials window is up");
+    assert!(harness.app.tabs.active().render_open, "the active tab shows its Render place");
+    assert!(harness.app.settings_open, "the Settings window is up");
+    assert_eq!(harness.revision(), before, "opening a surface moves no revision");
+    assert!(!harness.app.tabs.active().session.can_undo(), "and leaves no undo entry");
+}
+
+#[test]
 fn saving_the_viewport_picture_without_a_device_is_a_readable_refusal() {
     // U180: the shell's save row draws the viewport picture through the preview port, so a window
     // built with no device (App::headless) answers the refusal in a sentence and writes no file.
@@ -9477,6 +9509,72 @@ fn the_panel_draws_the_conversation_of_the_tab_in_front() {
     harness.settle();
     assert!(harness.drew("the first scene's answer"), "coming back draws its own transcript again");
     assert!(!harness.drew("the second scene's answer"));
+}
+
+#[test]
+fn the_assistant_opens_the_materials_window_without_an_undo_entry() {
+    // J36: the wire's `ui_open` reaches the shell through the chat door and opens the surface the
+    // same way the interface control does, with no revision change and no undo entry.
+    let (mut harness, panel) = chat_fixture("frame-chat-open-materials");
+    harness.app.assistant_open = true;
+    harness.app.tabs.active_mut().session.set_agent_mode(engine::AgentMode::Build);
+    let before = harness.revision();
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(vec![
+        mcp::Reply::reading(mcp::TOOL_OPEN, serde_json::json!({"surface": "materials"})),
+        mcp::Reply::saying("the Materials window is open"),
+    ])));
+    harness.app.send_chat("open the materials window".to_owned(), Lang::En);
+    drive_turn(&mut harness, 24);
+    assert!(harness.app.material_window.is_open(), "the turn opened the Materials window");
+    assert_eq!(harness.revision(), before, "opening a surface moves no revision");
+    assert!(
+        harness.app.chat().conversation.lines().iter().any(|line| line.text.contains("ui_open")),
+        "the transcript records the view call: {:?}",
+        harness.app.chat().conversation.lines()
+    );
+    harness.app.tabs.active_mut().session.undo().expect("the fixture creation is the only entry");
+    assert!(panel_name(&harness, panel).is_none(), "opening a surface left no undo entry");
+}
+
+#[test]
+fn the_assistant_creates_and_attaches_a_procedural_decor_through_the_materials_tool() {
+    // J36: the in-app assistant has the same `materials` tool the CLI and the MCP door share, so it
+    // generates a tileable decor and attaches it to a Surface in one validated request; the
+    // library write is not a document edit.
+    let (mut harness, _panel) = chat_fixture("frame-chat-materials-tool");
+    harness.app.assistant_open = true;
+    harness.app.tabs.active_mut().session.set_agent_mode(engine::AgentMode::Build);
+    let before = harness.revision();
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(vec![
+        mcp::Reply::reading(
+            mcp::TOOL_MATERIALS,
+            serde_json::json!({
+                "action": "texture_generate",
+                "target": "procedural/oak.png",
+                "settings": {"family": "wood", "width": 32, "height": 32, "seed": 5},
+                "material": 1_000_001,
+            }),
+        ),
+        mcp::Reply::saying("the procedural oak decor is attached"),
+    ])));
+    harness.app.send_chat("create and attach a procedural oak texture".to_owned(), Lang::En);
+    drive_turn(&mut harness, 24);
+    assert_eq!(harness.revision(), before, "the material library write is not a document edit");
+    let folder = harness.path.parent().expect("the scratch folder").to_path_buf();
+    let store = materials::Store::at(folder);
+    let library = store.read().expect("the workshop library reads");
+    let id = materials::MaterialId::new(1_000_001).expect("a positive id");
+    let record = library.get(id).expect("the workspace override record");
+    assert_eq!(
+        record.base().and_then(materials::Base::decor).map(materials::Decor::picture),
+        Some("textures/procedural/oak.png")
+    );
+    assert!(store.root().join("textures/procedural/oak.png").is_file(), "the generated picture landed");
+    assert_eq!(
+        harness.app.chat().conversation.lines().last().map(|line| line.text.as_str()),
+        Some("the procedural oak decor is attached"),
+        "the model's words close the turn"
+    );
 }
 
 #[test]

@@ -75,6 +75,7 @@ fn answer(session: &mut Session, call: &Call) -> Answer {
         Call::Preview(request) => mcp::preview(session, request, None),
         Call::Inspect => Answer::ok(json!(mcp::Window::default())),
         Call::Materials(request) => mcp::material_request(request, &materials::Workshop::default(), None),
+        Call::Open(request) => Answer::ok(json!({ "surface": request.surface.word(), "open": true })),
     }
 }
 
@@ -118,7 +119,8 @@ async fn a_token_reaches_the_commands_and_a_request_without_one_never_does() {
     assert!(names.contains(&mcp::TOOL_PREVIEW), "and it draws the picture it owns the device for: {names:?}");
     assert!(names.contains(&mcp::TOOL_UNDO), "and it takes back the last entry: {names:?}");
     assert!(names.contains(&mcp::TOOL_MATERIALS), "and it works the material library: {names:?}");
-    assert_eq!(names.len(), 9, "the coarse tools and the window report");
+    assert!(names.contains(&mcp::TOOL_OPEN), "and it opens a view surface: {names:?}");
+    assert_eq!(names.len(), 10, "the coarse tools, the view operation and the window report");
 
     // `command_list` is answered by the host, at the moment a frame would answer it.
     let body = called(&mut client, CallToolRequestParams::new(TOOL_LIST), &mut mailbox, &mut session).await;

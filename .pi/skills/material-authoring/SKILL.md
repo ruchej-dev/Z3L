@@ -85,10 +85,9 @@ worked starting points are in `references/recipes.md`.
   licence in the task note. A vendor scan is used only where its licence permits; never copy a
   picture from another CAD program or a paid library.
 - Generate a tileable procedural decor through the shared library layer when no scan exists:
-  `z3l materials texture generate --family wood|parquet|laminate|marble|ceramic|fruit` (also the
-  render material window's Textures tab → Generate texture…, and MCP `materials` action
-  `texture_generate`). The generator is `crates/materials/src/generator.rs`; it draws a periodic
-  8-bit sRGB RGBA PNG whose opposite edges meet seamlessly.
+  `z3l materials texture generate --family wood|parquet|laminate|marble|ceramic|fruit` (also
+  Render → Materials window → Textures tab → Generate texture…, the Procedural tab's emboss relief
+  maps, and MCP `texture_generate`). `crates/materials/src/generator.rs` draws a periodic sRGB PNG.
   - Families: `wood` (bands, fibres, knots), `parquet`/`laminate` (unique boards and grain),
     `marble` (veined), `ceramic` (tiles with continuous grout), `fruit` (organic skin with pores).
   - Ranges: `--width`/`--height` 32..=2048 texels (default 512), `--tile-width-mm`/`--tile-height-mm`
@@ -147,7 +146,8 @@ same JSON body. Never edit `library.json`, `libraries.json` or `textures/` direc
   `texture_duplicate`, `texture_delete`, `library_connect`, `library_disconnect`,
   `library_rename`, `package_save`, `archive_export`, `archive_import`, `package_import`,
   `texture_generate`, `upgrade` and `preview`. Name `command_list` for `node.material.set` when a
-  node must wear the record; the materials tool never edits the scene.
+  node must wear the record; `ui_open` with `{"surface":"materials"}` opens the window when attached
+  (view state, no undo) and never edits the scene.
 - An asset's `kind` (`surface` or `light`) is chosen at creation and never switched. A Light has
   `light` controls (colour or temperature, intensity, mask, spread, near fade, two-sided) and no
   base, coat or emboss; a Surface carries the base, coat, decor, normal map, roughness noise and
