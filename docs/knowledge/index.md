@@ -820,6 +820,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0384` | adr | 0384. Contact planes are one shared body panel with a depth-tested highlight | `docs/decisions/0384-contact-planes-are-one-shared-body-panel-with-a-depth-tested-highlight.md` |
 | `adr:0385` | adr | 0385. Contact planes snap as scored candidate pairs with hysteresis and an explicit mate tool | `docs/decisions/0385-contact-planes-snap-as-scored-candidate-pairs-with-hysteresis-and-an-explicit-mate-tool.md` |
 | `adr:0386` | adr | 0386. A bent panel is its own entity with a validated bend form | `docs/decisions/0386-a-bent-panel-is-its-own-entity-with-a-validated-bend-form.md` |
+| `adr:0387` | adr | 0387. A firefly is an uncertain spike above four times its local median | `docs/decisions/0387-a-firefly-is-an-uncertain-spike-above-four-times-its-local-median.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
 | `domain:basis-file#materials-the-catalogue-and-the-library-set` | domain | Materials, the catalogue and the library set | `docs/domain/basis-file.md` |

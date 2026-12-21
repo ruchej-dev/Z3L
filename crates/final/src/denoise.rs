@@ -193,6 +193,23 @@ const PARALLEL_PIXELS: usize = 1 << 17;
 /// neighbours.
 const FIREFLY_RATIO: f32 = 32.0;
 
+/// The relative error above which a pixel is uncertain enough for the wider local spike guard (Y45).
+///
+/// A single rare indirect sample gives a pixel a mean far above its neighbours and an error bar of
+/// the same order as the mean; a resolved highlight of the same brightness has many agreeing
+/// samples and a much smaller error bar. Half the mean is the boundary that separates the firefly
+/// from the highlight in the etalon frame (`plan/notes/Y45.md`).
+const FIREFLY_UNCERTAINTY: f32 = 0.5;
+
+/// How many times its local median an uncertain pixel may be before it is taken for an indirect
+/// firefly and scaled back to the median (Y45).
+///
+/// The split demodulated-indirect filter uses [`DEMODULATED_SIGNAL_SIGMA`] = 3.0 so ordinary
+/// bounce noise averages; that wide brightness stop also lets one rare indirect sample become a
+/// several-pixel white star. Four times the median with an error bar past
+/// [`FIREFLY_UNCERTAINTY`] is that spike, and leaves the converged highlights above it untouched.
+const FIREFLY_UNCERTAIN_RATIO: f32 = 4.0;
+
 /// The dimmest light a firefly is judged against, so noise in a black corner is not medalled.
 const FIREFLY_FLOOR: f32 = 0.02;
 
@@ -395,7 +412,10 @@ impl Frame {
         // a bright speck survives every average and the filter spreads it into a stain. A three-by-
         // three median of luminance suppresses a speck while a straight edge keeps its own side's
         // median, and the pixel is scaled to that median rather than replaced channel by channel so
-        // its hue stays its own (U165).
+        // its hue stays its own (U165). The demodulated indirect frame's wide brightness stop makes a
+        // single rare sample a local spike at a much lower ratio (Y45), so an uncertain pixel above
+        // four times its median is taken too; a converged highlight at the same brightness keeps its
+        // small error bar and is left alone.
         let width = self.width as usize;
         if width > 2 && self.height > 2 {
             let mut medians = vec![0.0f32; source.len()];
@@ -424,7 +444,11 @@ impl Frame {
             for (index, pixel) in source.iter_mut().enumerate() {
                 let Some(median) = medians.get(index).copied() else { continue };
                 let brightness = luminance(*pixel);
-                if brightness > median.max(FIREFLY_FLOOR) * FIREFLY_RATIO && brightness > 0.0 {
+                let sample = self.pixels.get(index).copied().unwrap_or_default();
+                let uncertain = relative_error(sample.mean, sample.variance) > FIREFLY_UNCERTAINTY;
+                let spike = brightness > median.max(FIREFLY_FLOOR) * FIREFLY_RATIO
+                    || (uncertain && brightness > median.max(FIREFLY_FLOOR) * FIREFLY_UNCERTAIN_RATIO);
+                if spike && brightness > 0.0 {
                     let scale = median / brightness;
                     *pixel = [pixel[0] * scale, pixel[1] * scale, pixel[2] * scale];
                 }
@@ -1216,6 +1240,40 @@ mod tests {
             (filtered_mean - raw_mean).abs() < raw_mean * 0.08,
             "the dim surface keeps its brightness: {raw_mean} became {filtered_mean}"
         );
+    }
+
+    #[test]
+    fn an_uncertain_indirect_firefly_is_not_spread_into_a_star_while_a_highlight_stays() {
+        // Y45: the demodulated indirect filter's wide brightness stop (DEMODULATED_SIGNAL_SIGMA)
+        // lets one rare indirect sample spread into a multi-pixel white star. The local median
+        // guard scales a high-error spike above four times its neighbours back before the filter;
+        // a converged bright hint of the same brightness (small error bar) is kept.
+        let (width, height) = (64u32, 64u32);
+        let mut seed = 0x0045_4500_u64;
+        let mut pixels = Vec::new();
+        let mut guides = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                let wall = 0.12 + 0.01 * noise(&mut seed);
+                let (mean, variance) = if x == 32 && y == 32 {
+                    (3.0, [4.0; 3]) // one rare sample: relative error ~0.67
+                } else if x == 16 && y == 16 {
+                    (3.0, [0.01; 3]) // a converged highlight: relative error ~0.03
+                } else {
+                    (wall, [0.01 * 0.01; 3])
+                };
+                guides.push(flat(0.5, 2000.0));
+                pixels.push(Sample { mean: [mean; 3], variance, count: 128 });
+            }
+        }
+        let frame = Frame::new(width, height, pixels, guides).expect("a bound frame");
+        let filtered = frame.filtered_with(DEMODULATED_SIGNAL_SIGMA, LEVELS, SIGMA_VARIANCE);
+        let at = |x: u32, y: u32| -> f32 { filtered[(y * width + x) as usize][0] };
+        let star = at(32, 32);
+        let halo = [at(30, 32), at(34, 32), at(32, 30), at(32, 34)].into_iter().fold(star, f32::max);
+        assert!(star < 0.20, "the indirect firefly is suppressed before the filter spreads it: {star}");
+        assert!(halo < 0.20, "and it leaves no bright halo around it: {halo}");
+        assert!(at(16, 16) > 1.5, "a converged highlight at the same brightness is kept: {}", at(16, 16));
     }
 
     #[test]

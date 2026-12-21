@@ -1329,6 +1329,98 @@ mod tests {
         assert!(bytes.len() > 1000, "a picture of a cabinet is not three bytes: {}", bytes.len());
     }
 
+    /// The number of bright pixels that stand well above their surrounding five-by-five median:
+    /// the measure of white firefly specks on the filtered plate (Y45).
+    fn firefly_specks(width: u32, height: u32, rgba: &[u8]) -> usize {
+        let (w, h) = (width as usize, height as usize);
+        let luminous = |x: usize, y: usize| -> f32 {
+            let at = (y * w + x) * 4;
+            let pixel = rgba.get(at..at + 3).unwrap_or(&[0, 0, 0]);
+            (f32::from(pixel[0]) + f32::from(pixel[1]) + f32::from(pixel[2])) / 3.0
+        };
+        let mut specks = 0usize;
+        for y in 2..h.saturating_sub(2) {
+            for x in 2..w.saturating_sub(2) {
+                let centre = luminous(x, y);
+                if centre <= 150.0 {
+                    continue;
+                }
+                let mut window = [0.0f32; 25];
+                let mut count = 0usize;
+                for dy in -2i32..=2 {
+                    for dx in -2i32..=2 {
+                        let nx = (x as i32 + dx).clamp(0, w as i32 - 1) as usize;
+                        let ny = (y as i32 + dy).clamp(0, h as i32 - 1) as usize;
+                        window[count] = luminous(nx, ny);
+                        count += 1;
+                    }
+                }
+                window[..count].sort_by(|a, b| a.total_cmp(b));
+                if centre - window[count / 2] > 60.0 {
+                    specks += 1;
+                }
+            }
+        }
+        specks
+    }
+
+    /// The owner's etalon scene rendered at the live preview's size and sample count: the filtered
+    /// picture must not show the bright indirect firefly stars Y45 removes (Y41's split filter spread
+    /// them). Measured before the guard: 404 specks; after: 208 (threshold 320). Run by hand:
+    /// `cargo test -p app --bin z3l the_etalon_render_has_no_firefly_stars -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs a GPU adapter and the owner's etalon scene; checks the firefly threshold"]
+    fn the_etalon_render_has_no_firefly_stars() {
+        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let candidates = [
+            std::env::var_os("Z3L_ETALON").map(PathBuf::from),
+            Some(directory.join("../local/scenes/etalon/etalon-scene.z3l")),
+            Some(directory.join("../../../z3l/local/scenes/etalon/etalon-scene.z3l")),
+        ];
+        let Some(scene) = candidates.into_iter().flatten().find(|path| path.is_file()) else {
+            println!("no etalon scene found; set Z3L_ETALON to measure the firefly threshold");
+            return;
+        };
+        let out = testkit::scratch_dir("y45-etalon").join("etalon.png");
+        let args = RenderArgs {
+            scene,
+            out: out.clone(),
+            width: 1584,
+            height: 915,
+            samples: 32,
+            exposure: 1.0,
+            studio: 30.0,
+            global_light: false,
+            camera: super::super::CameraChoice::Scene,
+            no_denoise: false,
+            no_retire: false,
+            denoise_strength: 100.0,
+            denoise_levels: r#final::denoise::LEVELS,
+            aovs: Vec::new(),
+            neural_denoise: false,
+            time_budget: 0.0,
+            bounces: 24,
+            clamp: 0.0,
+            photon_map: false,
+            photon_count: r#final::DEFAULT_PHOTON_COUNT,
+            photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+            reservoir: false,
+            reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
+            look: r#final::Look::new(),
+            spectral: false,
+            format: Format::Png8,
+            only: None,
+            hide: Vec::new(),
+            crop: None,
+            region: None,
+        };
+        perform(&args).expect("the etalon renders");
+        let (width, height, rgba) = decode_rgba(&out);
+        let specks = firefly_specks(width, height, &rgba);
+        println!("etalon 1584 x 915 at 32 samples: {specks} bright isolated firefly specks (limit 320)");
+        assert!(specks <= 320, "the etalon picture has {specks} firefly specks, above 320; output {}", out.display());
+    }
+
     /// The document a scene file would hold: one shelf that names the record `slot`.
     fn shelf(slot: model::MaterialRef) -> Project {
         let root = Container::new(model::Id::new(1).expect("the root"), "Root", Placement::IDENTITY, Vec::new());
