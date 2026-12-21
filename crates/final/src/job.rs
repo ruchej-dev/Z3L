@@ -26,7 +26,7 @@ use geom::DVec3;
 use scene::{Camera, SceneFrame};
 
 use crate::gpu::{Progress, Snapshot, Snapshots, Tracer, Watch};
-use crate::image::Image;
+use crate::image::{Aov, Image};
 use crate::{FinalError, Request};
 
 /// The caller's stable identity for each light the frame carries (Y27).
@@ -102,6 +102,10 @@ pub struct Settings {
     spectral: bool,
     /// Whether a converged pixel may retire before the requested sample count (Y39); on by default.
     retire: bool,
+    /// How many à-trous filter levels run (Y40); zero leaves the samples unchanged.
+    denoise_levels: u32,
+    /// The diagnostic channels written beside the finished picture (Y40); empty by default.
+    aovs: Vec<Aov>,
 }
 
 impl Settings {
@@ -135,6 +139,8 @@ impl Settings {
             environment_map: None,
             spectral: false,
             retire: true,
+            denoise_levels: crate::denoise::LEVELS,
+            aovs: Vec::new(),
         })
     }
 
@@ -346,6 +352,48 @@ impl Settings {
         self.retire
     }
 
+    /// The same render with `levels` à-trous filter levels (Y40), zero to [`crate::denoise::LEVELS`].
+    ///
+    /// Zero returns the samples' own average unchanged and skips the firefly guard as well as the
+    /// kernel, so a diagnostic picture at zero levels is the raw estimator exactly. A level count
+    /// outside zero to the crate's fixed three is refused by name.
+    pub fn with_denoise_levels(mut self, levels: u32) -> Result<Self, FinalError> {
+        let max = crate::denoise::LEVELS;
+        if !(0..=max).contains(&levels) {
+            return Err(FinalError::DenoiseLevels { levels, min: 0, max });
+        }
+        self.denoise_levels = levels;
+        Ok(self)
+    }
+
+    /// How many à-trous filter levels this render runs.
+    pub fn denoise_levels(&self) -> u32 {
+        self.denoise_levels
+    }
+
+    /// The same render with diagnostic linear AOV pictures beside the finished image (Y40).
+    ///
+    /// A repeated channel is kept once in first-seen order. The pictures are data the caller writes;
+    /// they are not a document type and not an interface surface.
+    pub fn with_aovs(mut self, aovs: impl IntoIterator<Item = Aov>) -> Self {
+        for aov in aovs {
+            if !self.aovs.contains(&aov) {
+                self.aovs.push(aov);
+            }
+        }
+        self
+    }
+
+    /// The same render with one diagnostic linear AOV picture beside the finished image (Y40).
+    pub fn with_aov(self, aov: Aov) -> Self {
+        self.with_aovs([aov])
+    }
+
+    /// The diagnostic channels this render keeps, in first-seen order.
+    pub fn aovs(&self) -> &[Aov] {
+        &self.aovs
+    }
+
     /// The same render with `lights` fresh light candidates drawn per reservoir vertex per sample.
     ///
     /// A number outside [`crate::MIN_RESERVOIR_LIGHTS`] to [`crate::MAX_RESERVOIR_LIGHTS`] is
@@ -540,7 +588,7 @@ pub fn run(
         }
         lighting.environment = [0.0; 3];
     }
-    let neural = settings.neural && settings.denoise;
+    let neural = settings.neural && settings.denoise && settings.denoise_levels > 0;
     let budget = if settings.time_budget > 0.0 { Some(Duration::from_secs_f32(settings.time_budget)) } else { None };
     let accumulation = tracer.render(
         device,
@@ -566,6 +614,8 @@ pub fn run(
             reservoir_lights: settings.reservoir_lights,
             spectral: settings.spectral,
             retire: settings.retire,
+            denoise_levels: settings.denoise_levels,
+            aovs: settings.aovs(),
             light_ids,
         },
     )?;
@@ -576,6 +626,7 @@ pub fn run(
     // Denoise or moving its strength re-blends the kept picture without tracing a sample again (Y23).
     let taken = accumulation.samples_taken();
     let mix = accumulation.mix().cloned();
+    let aovs = accumulation.aovs().to_vec();
     let raw = accumulation.raw_image()?;
     let filtered = accumulation.into_image()?;
     let kept_mix = mix.map(|mix| KeptMix {
@@ -587,7 +638,7 @@ pub fn run(
         total_raw: raw.clone(),
         total_filtered: filtered.clone(),
     });
-    let pictures = Pictures { raw, filtered, samples_taken: taken, mix: kept_mix.map(Arc::new), crop: None };
+    let pictures = Pictures { raw, filtered, samples_taken: taken, mix: kept_mix.map(Arc::new), crop: None, aovs };
     let image = pictures.finished(settings)?;
     // The finished picture is published as the run's last checkpoint: a surface that keeps the
     // newest snapshot keeps the image the caller is handed, not a picture beside it (Y6).
@@ -611,6 +662,8 @@ pub struct Pictures {
     /// The sub-rectangle of the traced window these pictures output, when a crop or region was
     /// rendered (Y28); every recombination crops its result to the same rectangle.
     crop: Option<[u32; 4]>,
+    /// The diagnostic linear AOV pictures kept beside this render (Y40).
+    aovs: Vec<(Aov, Image)>,
 }
 
 /// The per-light linear pictures of one mixed run, kept so the shell can recombine and re-filter
@@ -644,7 +697,7 @@ impl Pictures {
                 other_height: filtered.height(),
             });
         }
-        Ok(Self { raw, filtered, samples_taken, mix: None, crop: None })
+        Ok(Self { raw, filtered, samples_taken, mix: None, crop: None, aovs: Vec::new() })
     }
 
     /// The same pictures cut to the rectangle `(x, y, width, height)` of the traced window (Y28).
@@ -662,12 +715,17 @@ impl Pictures {
         if !fits {
             return Err(FinalError::CropOutsideImage { x, y, width, height, image_width, image_height });
         }
+        let mut aovs = Vec::with_capacity(self.aovs.len());
+        for (aov, image) in &self.aovs {
+            aovs.push((*aov, image.crop(x, y, width, height)?));
+        }
         Ok(Self {
             raw: self.raw.crop(x, y, width, height)?,
             filtered: self.filtered.crop(x, y, width, height)?,
             samples_taken: self.samples_taken,
             mix: self.mix.clone(),
             crop: Some([x, y, width, height]),
+            aovs,
         })
     }
 
@@ -723,6 +781,7 @@ impl Pictures {
                 samples_taken: self.samples_taken,
                 mix: Some(Arc::clone(kept)),
                 crop: self.crop,
+                aovs: self.aovs.clone(),
             });
         }
         let width = self.raw.width();
@@ -766,7 +825,18 @@ impl Pictures {
             samples_taken: self.samples_taken,
             mix: Some(Arc::clone(kept)),
             crop: self.crop,
+            aovs: self.aovs.clone(),
         })
+    }
+
+    /// The diagnostic linear AOV pictures of this render, in first-seen channel order (Y40).
+    pub fn aovs(&self) -> &[(Aov, Image)] {
+        &self.aovs
+    }
+
+    /// One diagnostic linear AOV picture, or `None` when this render did not keep that channel.
+    pub fn aov(&self, aov: Aov) -> Option<&Image> {
+        self.aovs.iter().find(|(kept, _)| *kept == aov).map(|(_, image)| image)
     }
 
     /// How many samples the run took: the request's count, or fewer when the time budget ended it.
@@ -1034,5 +1104,28 @@ mod tests {
 
         let timed = spectral.clone().with_time_budget(2.0).expect("a budget");
         check_combinations(&timed).expect("a budget still carries a spectral path");
+    }
+    #[test]
+    fn denoise_levels_are_bounded_and_aovs_keep_their_first_order_without_duplicates() {
+        let request = Request::new(64, 64, 1).expect("a small request");
+        let defaults = Settings::default_for(request).expect("a setting");
+        assert_eq!(defaults.denoise_levels(), crate::denoise::LEVELS);
+        assert_eq!(defaults.denoise_levels(), 3);
+        assert!(defaults.aovs().is_empty(), "no diagnostic picture is kept by default");
+        for levels in 0..=crate::denoise::LEVELS {
+            let settings = defaults.clone().with_denoise_levels(levels).expect("an in-range level count");
+            assert_eq!(settings.denoise_levels(), levels);
+            assert_eq!(settings.request(), request, "the level count touches no other setting");
+        }
+        for hostile in [crate::denoise::LEVELS + 1, u32::MAX] {
+            let error = defaults.clone().with_denoise_levels(hostile).expect_err("a level count past three is refused");
+            assert!(matches!(error, FinalError::DenoiseLevels { levels, max: 3, .. } if levels == hostile), "{error}");
+            assert!(error.to_string().contains("denoise levels"), "{error}");
+        }
+        let settings = defaults
+            .clone()
+            .with_aovs([crate::Aov::Direct, crate::Aov::Raw, crate::Aov::Direct])
+            .with_aov(crate::Aov::Visibility);
+        assert_eq!(settings.aovs(), &[crate::Aov::Direct, crate::Aov::Raw, crate::Aov::Visibility]);
     }
 }

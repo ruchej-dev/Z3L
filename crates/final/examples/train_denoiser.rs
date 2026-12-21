@@ -345,6 +345,8 @@ fn trace(
                 reservoir: false,
                 reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
                 spectral: false,
+                denoise_levels: r#final::denoise::LEVELS,
+                aovs: &[],
                 light_ids: &r#final::LightIds::default(),
             },
         )

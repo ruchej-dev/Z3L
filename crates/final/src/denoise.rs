@@ -309,6 +309,11 @@ impl Frame {
     /// prior (`LEARNED_LEVELS`, `LEARNED_SIGMA_VARIANCE`) and the plain filter's own numbers.
     pub fn filtered_with(&self, signal_sigma: f32, levels: u32, variance_gain: f32) -> Vec<[f32; 3]> {
         let mut source: Vec<[f32; 3]> = self.pixels.iter().map(|pixel| finite(pixel.mean)).collect();
+        // Zero levels is the samples themselves: no firefly guard and no kernel runs, so the picture
+        // a diagnostic with `--denoise-levels 0` writes is the raw average unchanged (Y40).
+        if levels == 0 {
+            return source;
+        }
         // A caustic through glass can land a whole sample on a bright face once in a thousand draws:
         // a bright speck survives every average and the filter spreads it into a stain. A three-by-
         // three median of luminance suppresses a speck while a straight edge keeps its own side's
@@ -478,6 +483,9 @@ impl Frame {
 
     /// The filter and blend with explicit levels, signal and variance stops.
     pub fn denoise_with(&self, signal_sigma: f32, levels: u32, variance_gain: f32) -> Vec<[f32; 3]> {
+        if levels == 0 {
+            return self.pixels.iter().map(|pixel| finite(pixel.mean)).collect();
+        }
         let filtered = self.filtered_with(signal_sigma, levels, variance_gain);
         self.pixels
             .iter()
@@ -1354,5 +1362,18 @@ mod tests {
             "and stays near the board's own contrast: {demodulated_contrast} of {expected}"
         );
         assert!(rms(&demodulated) < rms(&single), "and it is closer to the true radiance");
+    }
+    #[test]
+    fn zero_filter_levels_returns_the_samples_unchanged_even_with_a_spike() {
+        // A bright spike is what the firefly guard would change; level zero skips both the guard
+        // and the kernel, so the output is the finite mean of every pixel verbatim (Y40).
+        let mut pixels = vec![Sample { mean: [0.25, 0.25, 0.25], variance: [0.01; 3], count: 4 }; 9];
+        pixels[4] = Sample { mean: [40.0, 1.0, 0.5], variance: [1.0; 3], count: 4 };
+        let guides = vec![Guide::default(); pixels.len()];
+        let frame = Frame::new(3, 3, pixels.clone(), guides).expect("a frame");
+        let raw: Vec<[f32; 3]> = pixels.iter().map(|pixel| pixel.mean).collect();
+        assert_eq!(frame.denoise_with(0.4, 0, 2.0), raw, "zero levels is the samples unchanged");
+        assert_eq!(frame.filtered_with(0.4, 0, 2.0), raw, "and no firefly median runs");
+        assert_ne!(frame.filtered_with(0.4, 1, 2.0), raw, "one level is not the raw samples");
     }
 }

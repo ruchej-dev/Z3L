@@ -173,10 +173,11 @@ pub(crate) fn decors(decors: &[scene::Decor]) -> DecorTable {
 
 /// One pixel of a strip as the shader writes it: its samples' sums, and what its primary ray met.
 ///
-/// Four `vec4`s and no more, in one buffer and one binding: the accumulator and its second moment,
-/// which are what the mean and the variance come from, and the guide, which is what the filter tells
-/// two surfaces apart by. They travel together because one sample writes all four and one filter
-/// reads all four — and because a compute shader has eight storage bindings to spend, and the frame's
+/// Nine `vec4`s (144 bytes) in one buffer and one binding: the accumulator and its second moment,
+/// which are what the mean and the variance come from, the direct and indirect split (Y21), the
+/// guide, which is what the filter tells two surfaces apart by, and the primary shadow visibility
+/// (Y40). They travel together because one sample writes all of them and the filter reads them from
+/// one buffer — and because a compute shader has eight storage bindings to spend, and the frame's
 /// faces, nodes, two tables and two decor arrays already take six of them.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -198,6 +199,9 @@ pub(crate) struct GpuPixel {
     pub(crate) indirect: [f32; 4],
     /// `xyz` the sum of the squares of that indirect light, `w` unused.
     pub(crate) indirect_squares: [f32; 4],
+    /// `x` the sum of the primary-vertex shadow visibility, `y` how many shadow-ray
+    /// observations it averages; `z` and `w` unused (Y40).
+    pub(crate) visibility: [f32; 4],
 }
 
 impl GpuPixel {
@@ -238,6 +242,22 @@ impl GpuPixel {
             ),
             count: u32::try_from(count.max(0.0) as u64).unwrap_or(u32::MAX),
         }
+    }
+
+    /// The averaged primary-vertex shadow visibility: zero blocked, one clear, and zero where no
+    /// shadow ray was traced for the pixel (Y40).
+    pub(crate) fn visibility_value(&self) -> f32 {
+        let count = self.visibility[1];
+        if !count.is_finite() || count <= 0.0 || !self.visibility[0].is_finite() {
+            return 0.0;
+        }
+        (self.visibility[0] / count).clamp(0.0, 1.0)
+    }
+
+    /// The visibility channel as an AOV pixel: a grey value in all three channels.
+    pub(crate) fn visibility_sample(&self) -> [f32; 3] {
+        let value = self.visibility_value();
+        [value, value, value]
     }
 
     /// The pixel as the filter reads it: its mean, the variance of that mean and its sample count.

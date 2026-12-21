@@ -105,6 +105,19 @@ pub(crate) fn parse_sample_clamp(text: &str) -> Result<f32, CliError> {
     Ok(value)
 }
 
+/// Reads a `--denoise-levels` count inside the filter's fixed depth.
+pub(crate) fn parse_denoise_levels(text: &str) -> Result<u32, CliError> {
+    let value: u32 =
+        text.parse().map_err(|_| CliError::Usage(format!("`{text}` is not a whole number of denoise levels")))?;
+    if value > r#final::denoise::LEVELS {
+        return Err(CliError::Usage(format!(
+            "`{text}` is not between 0 and {} denoise levels",
+            r#final::denoise::LEVELS
+        )));
+    }
+    Ok(value)
+}
+
 /// The session and the frame the viewport would draw of `document`, through `store`.
 ///
 /// One function for the two halves a workshop expects to agree: the session carries the render
@@ -233,14 +246,22 @@ fn plan_request(args: &RenderArgs, camera: scene::Camera, project: &model::Proje
     crate::render_plan::plan(input, camera, Some(project)).map_err(CliError::Render)
 }
 
-/// Renders one variant of an already prepared scene and returns its finished image.
+/// One rendered variant: the finished image, its diagnostic AOV pictures and the samples taken.
+struct Rendered {
+    image: Image,
+    aovs: Vec<(r#final::Aov, Image)>,
+    samples: u32,
+}
+
+/// Renders one variant of an already prepared scene and returns its finished image, its diagnostic
+/// AOV pictures and the samples it actually took.
 fn render_one(
     prepared: &Prepared,
     args: &RenderArgs,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     tracer: &mut Tracer,
-) -> Result<(Image, u32), CliError> {
+) -> Result<Rendered, CliError> {
     let camera = camera_of(prepared, args);
     let plan = plan_request(args, camera, prepared.session.project())?;
     let request = plan.request;
@@ -248,6 +269,8 @@ fn render_one(
         .and_then(|settings| settings.with_environment(args.studio / 100.0))
         .map(|settings| settings.with_global_light(args.global_light))
         .and_then(|settings| settings.with_denoise_strength(args.denoise_strength / 100.0))
+        .and_then(|settings| settings.with_denoise_levels(args.denoise_levels))
+        .map(|settings| settings.with_aovs(args.aovs.iter().copied()))
         .map(|settings| if args.no_denoise { settings.without_denoise() } else { settings })
         .map(|settings| if args.neural_denoise { settings.with_neural_denoise() } else { settings })
         .map(|settings| settings.with_retire(!args.no_retire))
@@ -292,12 +315,15 @@ fn render_one(
         result
     });
     let pictures = progress_lines.map_err(describe)?;
+    let pictures = if let Some((x, y, rect)) = plan.inner {
+        pictures.cropped(x, y, rect.width, rect.height).map_err(describe)?
+    } else {
+        pictures
+    };
     let taken = pictures.samples_taken();
-    let mut image = pictures.finished(&settings).map_err(describe)?;
-    if let Some((x, y, rect)) = plan.inner {
-        image = image.crop(x, y, rect.width, rect.height).map_err(describe)?;
-    }
-    Ok((image, taken))
+    let image = pictures.finished(&settings).map_err(describe)?;
+    let aovs = pictures.aovs().to_vec();
+    Ok(Rendered { image, aovs, samples: taken })
 }
 
 /// Renders a saved scene to one PNG and returns the lines to print.
@@ -314,7 +340,7 @@ fn perform_with(args: &RenderArgs, store: Option<&Store>) -> Result<Vec<String>,
     let prepared = prepare(args, store)?;
     let (device, queue) = device()?;
     let mut tracer = Tracer::new(&device).map_err(describe)?;
-    let (image, samples) = render_one(&prepared, args, &device, &queue, &mut tracer)?;
+    let Rendered { image, aovs, samples } = render_one(&prepared, args, &device, &queue, &mut tracer)?;
     // The run draws the picture; writing it is this command's own act, because a headless render has
     // nobody to ask where the file goes (Y12).
     save_with_format(&image, args.exposure, &args.look, args.format, &args.out).map_err(describe)?;
@@ -333,6 +359,19 @@ fn perform_with(args: &RenderArgs, store: Option<&Store>) -> Result<Vec<String>,
         samples,
         bytes
     ));
+    for (aov, picture) in &aovs {
+        let path = aov.beside(&args.out);
+        r#final::save_aov(picture, *aov, &path).map_err(describe)?;
+        let bytes = std::fs::metadata(&path).map(|metadata| metadata.len()).unwrap_or(0);
+        lines.push(format!(
+            "{}: {} linear AOV, {} x {}, {} bytes",
+            path.display(),
+            aov.name(),
+            picture.width(),
+            picture.height(),
+            bytes
+        ));
+    }
     Ok(lines)
 }
 
@@ -369,7 +408,7 @@ fn perform_batch_with(args: &RenderBatchArgs, store: Option<&Store>) -> Result<V
         let out_path = args.out.join(&file_name);
         let mut variant_args = variant.args.clone();
         variant_args.out = out_path.clone();
-        let (image, samples) = render_one(&prepared, &variant_args, &device, &queue, &mut tracer)
+        let Rendered { image, samples, .. } = render_one(&prepared, &variant_args, &device, &queue, &mut tracer)
             .map_err(|error| CliError::Render(format!("variant {index} ({}): {error}", variant.label)))?;
         save_with_format(&image, variant_args.exposure, &variant_args.look, variant_args.format, &out_path)
             .map_err(describe)?;
@@ -772,6 +811,8 @@ fn expand_batch(batch: &RenderBatchArgs) -> Result<Vec<Variant>, CliError> {
         no_denoise: batch.no_denoise,
         no_retire: batch.no_retire,
         denoise_strength: batch.denoise_strength,
+        denoise_levels: r#final::denoise::LEVELS,
+        aovs: Vec::new(),
         neural_denoise: batch.neural_denoise,
         time_budget: batch.time_budget,
         bounces: batch.bounces,
@@ -1115,6 +1156,8 @@ mod tests {
             no_denoise: true,
             no_retire: false,
             denoise_strength: 100.0,
+            denoise_levels: r#final::denoise::LEVELS,
+            aovs: Vec::new(),
             neural_denoise: false,
             time_budget: 0.0,
             bounces: 24,
@@ -1199,6 +1242,8 @@ mod tests {
                 no_denoise: true,
                 no_retire: false,
                 denoise_strength: 100.0,
+                denoise_levels: r#final::denoise::LEVELS,
+                aovs: Vec::new(),
                 neural_denoise: false,
                 time_budget: 0.0,
                 bounces: 24,
@@ -1259,6 +1304,8 @@ mod tests {
             no_denoise: false,
             no_retire: false,
             denoise_strength: 100.0,
+            denoise_levels: r#final::denoise::LEVELS,
+            aovs: Vec::new(),
             neural_denoise: false,
             time_budget: 0.0,
             bounces: 24,
@@ -1370,6 +1417,8 @@ mod tests {
             no_denoise: true,
             no_retire: false,
             denoise_strength: 100.0,
+            denoise_levels: r#final::denoise::LEVELS,
+            aovs: Vec::new(),
             neural_denoise: false,
             time_budget: 0.0,
             bounces: 24,
@@ -1407,6 +1456,76 @@ mod tests {
             "the workshop record still wears its own roughness: {}",
             workshop_drawable.surface.roughness
         );
+    }
+
+    /// The Y40 diagnostic matrix: one fixed scene and camera over samples, denoise, levels and
+    /// retire states, with the eight AOV channels at the reference cell. Run by hand:
+    /// `cargo test -p app --bin z3l the_aov_matrix -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs a GPU adapter; writes target/final/y40/"]
+    fn the_aov_matrix_writes_samples_denoise_levels_and_retire_pictures() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("recipes").join("studio");
+        let scene = folder.join("studio-still-life.z3l");
+        let store = Store::at(&folder);
+        let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("target").join("final").join("y40");
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).expect("the matrix folder");
+        let mut written = 0usize;
+        for samples in [8u32, 32] {
+            for denoise in [true, false] {
+                for levels in 0..=3u32 {
+                    for retire in [true, false] {
+                        let reference = samples == 32 && denoise && levels == 3 && retire;
+                        let name = format!(
+                            "samples={samples}_denoise={}_levels={levels}_retire={}.png",
+                            if denoise { "on" } else { "off" },
+                            if retire { "on" } else { "off" }
+                        );
+                        let args = RenderArgs {
+                            scene: scene.clone(),
+                            out: out.join(&name),
+                            width: 96,
+                            height: 72,
+                            samples,
+                            exposure: 1.0,
+                            studio: 30.0,
+                            global_light: true,
+                            camera: CameraChoice::Scene,
+                            no_denoise: !denoise,
+                            no_retire: !retire,
+                            denoise_strength: 100.0,
+                            denoise_levels: levels,
+                            aovs: if reference { r#final::Aov::ALL.to_vec() } else { Vec::new() },
+                            neural_denoise: false,
+                            time_budget: 0.0,
+                            bounces: 24,
+                            clamp: 0.0,
+                            photon_map: false,
+                            photon_count: r#final::DEFAULT_PHOTON_COUNT,
+                            photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+                            reservoir: false,
+                            reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
+                            look: r#final::Look::new(),
+                            spectral: false,
+                            format: Format::Png8,
+                            only: None,
+                            hide: Vec::new(),
+                            crop: None,
+                            region: None,
+                        };
+                        let lines = perform_with(&args, Some(&store)).expect("one matrix cell renders");
+                        assert!(args.out.is_file(), "{}: {lines:?}", args.out.display());
+                        written += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(written, 32);
+        for aov in r#final::Aov::ALL {
+            let path = aov.beside(&out.join("samples=32_denoise=on_levels=3_retire=on.png"));
+            assert!(path.is_file(), "the reference cell writes {}", path.display());
+        }
+        println!("the Y40 matrix wrote {written} pictures and 8 AOV channels into {}", out.display());
     }
 
     /// The studio still life the recipes carry, rendered by the real pipeline into one PNG a person
@@ -1500,6 +1619,8 @@ mod tests {
             no_denoise: true,
             no_retire: false,
             denoise_strength: 100.0,
+            denoise_levels: r#final::denoise::LEVELS,
+            aovs: Vec::new(),
             neural_denoise: false,
             time_budget: 0.0,
             bounces: 24,
@@ -1556,6 +1677,8 @@ mod tests {
             no_denoise: true,
             no_retire: false,
             denoise_strength: 100.0,
+            denoise_levels: r#final::denoise::LEVELS,
+            aovs: Vec::new(),
             neural_denoise: false,
             time_budget: 0.0,
             bounces: 24,
@@ -1864,6 +1987,8 @@ mod tests {
             no_denoise: false,
             no_retire: false,
             denoise_strength: 100.0,
+            denoise_levels: r#final::denoise::LEVELS,
+            aovs: Vec::new(),
             neural_denoise: false,
             time_budget: 0.0,
             bounces: 24,
@@ -1917,6 +2042,8 @@ mod tests {
                         reservoir: false,
                         reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
                         spectral: false,
+                        denoise_levels: r#final::denoise::LEVELS,
+                        aovs: &[],
                         light_ids: &r#final::LightIds::default(),
                     },
                 )
@@ -2029,6 +2156,8 @@ mod tests {
             no_denoise: true,
             no_retire: false,
             denoise_strength: 100.0,
+            denoise_levels: r#final::denoise::LEVELS,
+            aovs: Vec::new(),
             neural_denoise: false,
             time_budget: 0.0,
             bounces: 1,
@@ -2307,6 +2436,8 @@ mod tests {
             no_denoise: false,
             no_retire: false,
             denoise_strength: 100.0,
+            denoise_levels: r#final::denoise::LEVELS,
+            aovs: Vec::new(),
             neural_denoise: false,
             time_budget: 0.0,
             bounces: 24,
@@ -2359,6 +2490,8 @@ mod tests {
                         reservoir: false,
                         reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
                         spectral: false,
+                        denoise_levels: r#final::denoise::LEVELS,
+                        aovs: &[],
                         light_ids: &r#final::LightIds::default(),
                     },
                 )
@@ -2456,6 +2589,8 @@ mod tests {
                         reservoir: false,
                         reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
                         spectral: false,
+                        denoise_levels: r#final::denoise::LEVELS,
+                        aovs: &[],
                         light_ids: &r#final::LightIds::default(),
                     },
                 )

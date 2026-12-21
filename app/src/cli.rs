@@ -66,6 +66,7 @@ usage: z3l                 open the editor
        z3l render <scene.z3l> --out <path> [--size <w>x<h>] [--samples <n>] [--exposure <stops>]
                     [--studio <percent>] [--global-light] [--camera scene|fit] [--no-denoise] [--no-retire]
                     [--bounces <n>] [--clamp <radiance>] [--denoise-strength <percent>]
+                    [--denoise-levels <0..3>] [--aov <names>]
                     [--photon-map] [--photon-count <n>] [--photon-resolution <cells>]
                     [--reservoir] [--reservoir-lights <n>] [--spectral]
                     [--format png|png16|tiff16]
@@ -195,6 +196,15 @@ render draws the final image of a saved scene and writes it as a PNG, with no wi
   --denoise-strength <percent>
                      how much of the filter's picture is blended into the samples, 0 to 100; 100 by
                      default, 0 is the samples as they are even with the filter on
+  --denoise-levels <n>
+                     how many à-trous filter levels the denoise runs, 0 to 3; 3 by default, and 0
+                     writes the samples' own average unchanged (Y40)
+  --aov <names>      write one linear diagnostic picture per comma-separated channel beside --out
+                     as <stem>.<name>.png: raw, direct, indirect, albedo, normal, distance, variance,
+                     visibility, or `all`. They are eight-bit linear PNGs with fixed scales: radiance
+                     and albedo use 1.0 = code 255 (clipped), normal maps 0.5 + 0.5 n, distance maps
+                     10 000 mm = code 255, variance maps 1/256 = code 255, visibility is 0..1; no
+                     exposure, look or transfer curve is applied
   --look-curve <filmic|agx>
                      the filmic curve; `filmic` is the ACES fit the crate has always used
   --temperature <kelvin>
@@ -744,6 +754,10 @@ pub struct RenderArgs {
     pub no_retire: bool,
     /// How much of the filter's picture is blended in, in percent of 100 (Y23).
     pub denoise_strength: f32,
+    /// How many à-trous filter levels run, 0 to 3 (Y40).
+    pub denoise_levels: u32,
+    /// Diagnostic linear AOV channels written beside --out (Y40).
+    pub aovs: Vec<r#final::Aov>,
     /// Whether the learned pass refines the filtered picture (Y20).
     pub neural_denoise: bool,
     /// The time budget in seconds (Y21): zero is no limit.
@@ -1195,6 +1209,8 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
     let mut no_denoise = false;
     let mut no_retire = false;
     let mut denoise_strength = 100.0f32;
+    let mut denoise_levels = r#final::denoise::LEVELS;
+    let mut aovs: Vec<r#final::Aov> = Vec::new();
     let mut neural_denoise = false;
     let mut time_budget = 0.0f32;
     let mut bounces = r#final::DEFAULT_BOUNCES;
@@ -1249,6 +1265,18 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
             "--denoise-strength" => {
                 denoise_strength = denoise_percent(value(&mut words, "--denoise-strength")?)?;
             }
+            "--denoise-levels" => {
+                denoise_levels = render::parse_denoise_levels(value(&mut words, "--denoise-levels")?)?;
+            }
+            "--aov" => {
+                let names = value(&mut words, "--aov")?;
+                let parsed = r#final::Aov::parse_list(names).map_err(|error| CliError::Usage(error.to_string()))?;
+                for aov in parsed {
+                    if !aovs.contains(&aov) {
+                        aovs.push(aov);
+                    }
+                }
+            }
             "--only" => only = Some(node_id(value(&mut words, "--only")?)?),
             "--hide" => hide.push(node_id(value(&mut words, "--hide")?)?),
             "--crop" => crop = Some(render::parse_crop(value(&mut words, "--crop")?)?),
@@ -1281,6 +1309,8 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
         no_denoise,
         no_retire,
         denoise_strength,
+        denoise_levels,
+        aovs,
         neural_denoise,
         time_budget,
         bounces,
@@ -3937,6 +3967,46 @@ mod tests {
     }
 
     #[test]
+    fn render_reads_denoise_levels_and_aov_channels_and_the_help_names_them() {
+        assert!(USAGE.contains("--aov"), "the render usage names --aov");
+        assert!(USAGE.contains("--denoise-levels"), "the render usage names --denoise-levels");
+        let defaults = parse(&words(&["render", "scene.z3l", "--out", "plate.png"])).expect("a render");
+        let Command::Render(defaults) = defaults else { panic!("a render") };
+        assert_eq!(defaults.denoise_levels, r#final::denoise::LEVELS);
+        assert!(defaults.aovs.is_empty(), "no diagnostic picture by default");
+        let chosen = parse(&words(&[
+            "render",
+            "scene.z3l",
+            "--out",
+            "plate.png",
+            "--denoise-levels",
+            "0",
+            "--aov",
+            "raw,direct",
+            "--aov",
+            "normal,raw",
+        ]))
+        .expect("levels and AOV names");
+        let Command::Render(chosen) = chosen else { panic!("a render") };
+        assert_eq!(chosen.denoise_levels, 0);
+        assert_eq!(chosen.aovs, vec![r#final::Aov::Raw, r#final::Aov::Direct, r#final::Aov::Normal]);
+        let all =
+            parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--aov", "all"])).expect("all AOV channels");
+        let Command::Render(all) = all else { panic!("a render") };
+        assert_eq!(all.aovs, r#final::Aov::ALL.to_vec());
+        for hostile in ["4", "9", "x", "-1"] {
+            let error = parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--denoise-levels", hostile]))
+                .expect_err("a hostile level count is refused");
+            assert!(error.to_string().contains("denoise") || error.to_string().contains(hostile), "{error}");
+        }
+        for hostile in ["depth", "raw,", "RAW", ""] {
+            let error = parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--aov", hostile]))
+                .expect_err("a hostile AOV name is refused");
+            assert!(error.to_string().contains("AOV") || error.to_string().contains(hostile), "{error}");
+        }
+    }
+
+    #[test]
     fn render_reads_spectral_and_an_output_format_and_refuses_a_hostile_format() {
         let defaults = parse(&words(&["render", "scene.z3l", "--out", "plate.png"])).expect("a render");
         let Command::Render(defaults) = defaults else { panic!("a render") };
@@ -3979,6 +4049,8 @@ mod tests {
                 no_denoise: false,
                 no_retire: false,
                 denoise_strength: 100.0,
+                denoise_levels: r#final::denoise::LEVELS,
+                aovs: Vec::new(),
                 neural_denoise: false,
                 time_budget: 0.0,
                 bounces: 24,
@@ -4031,6 +4103,8 @@ mod tests {
                 no_denoise: true,
                 no_retire: false,
                 denoise_strength: 100.0,
+                denoise_levels: r#final::denoise::LEVELS,
+                aovs: Vec::new(),
                 neural_denoise: false,
                 time_budget: 0.0,
                 bounces: 24,
@@ -4067,6 +4141,8 @@ mod tests {
                 no_denoise: false,
                 no_retire: false,
                 denoise_strength: 100.0,
+                denoise_levels: r#final::denoise::LEVELS,
+                aovs: Vec::new(),
                 neural_denoise: false,
                 time_budget: 0.0,
                 bounces: 24,

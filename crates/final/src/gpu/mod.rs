@@ -39,16 +39,17 @@ use wgpu::util::DeviceExt as _;
 use geom::DVec3;
 use scene::{Camera, Lighting, SceneFrame};
 
-use crate::image::Image;
+use crate::image::{Aov, Image};
 use crate::soup::faces_of;
 use crate::{Bvh, FinalError, Request};
 
 /// The most pixels one accumulator buffer holds.
 ///
-/// A device's largest storage binding is 128 MB by default and the accumulator is 128 bytes per
-/// pixel — its sums, its second moment, the guide and the split direct/indirect light (Y21) — so half
-/// a million pixels is a band that fits on any device the editor runs on. The image is traced in bands of whole rows, which keeps
-/// the cap on the operator's paper rather than the binding.
+/// A device's largest storage binding is 128 MB by default and the accumulator is 144 bytes per
+/// pixel — its sums, its second moment, the guide, the split direct/indirect light (Y21) and the
+/// primary shadow visibility (Y40) — so half a million pixels is a band that fits on any device the
+/// editor runs on. The image is traced in bands of whole rows, which keeps the cap on the
+/// operator's paper rather than the binding.
 const MAX_STRIP_PIXELS: u64 = 500_000;
 
 /// The longest side of a snapshot, in pixels.
@@ -521,11 +522,18 @@ impl Tracer {
             reservoir,
         )?;
         let split = watch.budget.is_some();
-        let neural_pass = if watch.neural { Some(crate::neural::NeuralPass::new(device)?) } else { None };
+        let levels = watch.denoise_levels;
+        let neural_pass = if watch.neural && levels > 0 { Some(crate::neural::NeuralPass::new(device)?) } else { None };
         let mut sums = vec![[0.0f32; 4]; capacity];
         let mut denoised = vec![[0.0f32; 3]; capacity];
         let mut wavelet = neural_pass.as_ref().map(|_| vec![[0.0f32; 3]; capacity]);
         let mut single = split.then(|| vec![[0.0f32; 3]; capacity]);
+        let mut aov_values: Vec<(Aov, Vec<[f32; 3]>)> = Vec::new();
+        for &aov in watch.aovs {
+            if !aov_values.iter().any(|(seen, _)| *seen == aov) {
+                aov_values.push((aov, vec![[0.0f32; 3]; capacity]));
+            }
+        }
         let mut detail_samples = watch.keep_frames.then(|| vec![crate::denoise::Sample::default(); capacity]);
         let mut detail_guides = watch.keep_frames.then(|| vec![crate::denoise::Guide::default(); capacity]);
         let mix_on = mix_layout.channels > 0;
@@ -586,12 +594,21 @@ impl Tracer {
                 }
             }
             let frame = denoise_frame(request.width(), rows, &traced)?;
-            let plain = frame.denoise();
+            let plain = frame.denoise_with(crate::denoise::SIGMA_RADIANCE, levels, crate::denoise::SIGMA_VARIANCE);
             let width = u64::from(request.width());
             let Ok(from) = usize::try_from(u64::from(band.first_row - start) * width) else { continue };
             let Ok(length) = usize::try_from(u64::from(band.rows) * width) else { continue };
             let Ok(into) = usize::try_from(u64::from(band.first_row) * width) else { continue };
             let to = from.saturating_add(length);
+            if let Some(pixels) = traced.get(from..to) {
+                for (aov, values) in &mut aov_values {
+                    if let Some(destination) = values.get_mut(into..into.saturating_add(length)) {
+                        for (slot, pixel) in destination.iter_mut().zip(pixels) {
+                            *slot = aov_pixel(*aov, pixel);
+                        }
+                    }
+                }
+            }
             if let Some(target) = wavelet.as_mut().and_then(|target| target.get_mut(into..into.saturating_add(length)))
                 && let Some(plain) = plain.get(from..to)
             {
@@ -615,7 +632,8 @@ impl Tracer {
                 // the indirect one demodulated by albedo and multiplied back after the filter.
                 let direct = split_frame(request.width(), rows, &traced, true)?;
                 let indirect = split_frame(request.width(), rows, &traced, false)?;
-                let direct_plain = direct.denoise();
+                let direct_plain =
+                    direct.denoise_with(crate::denoise::SIGMA_RADIANCE, levels, crate::denoise::SIGMA_VARIANCE);
                 let direct_final = match &neural_pass {
                     Some(pass) => {
                         let prior = direct.denoise_learned();
@@ -624,7 +642,11 @@ impl Tracer {
                     None => direct_plain,
                 };
                 let (demodulated, albedo) = indirect.demodulate();
-                let indirect_plain = demodulated.denoise_with_signal_sigma(crate::denoise::DEMODULATED_SIGNAL_SIGMA);
+                let indirect_plain = demodulated.denoise_with(
+                    crate::denoise::DEMODULATED_SIGNAL_SIGMA,
+                    levels,
+                    crate::denoise::SIGMA_VARIANCE,
+                );
                 let indirect_final = match &neural_pass {
                     Some(pass) => {
                         let prior = demodulated.denoise_learned_demodulated();
@@ -693,6 +715,11 @@ impl Tracer {
             }
             _ => None,
         };
+        let mut aovs = Vec::with_capacity(aov_values.len());
+        for (aov, values) in aov_values {
+            // Normal components are signed; `from_signed` keeps them until the encoding maps them.
+            aovs.push((aov, Image::from_signed(request.width(), request.height(), &values)?));
+        }
         Ok(Accumulation {
             width: request.width(),
             height: request.height(),
@@ -704,6 +731,7 @@ impl Tracer {
             detail_samples,
             detail_guides,
             mix,
+            aovs,
         })
     }
 
@@ -1073,6 +1101,10 @@ pub struct Watch<'a> {
     pub reservoir_lights: u32,
     /// Whether the transport samples one wavelength per path (Y35).
     pub spectral: bool,
+    /// How many à-trous filter levels run (Y40); zero leaves the samples unchanged.
+    pub denoise_levels: u32,
+    /// The diagnostic channels kept as linear pictures beside the render (Y40).
+    pub aovs: &'a [Aov],
     /// The caller's identity for each light the frame carries, for a mixed run (Y27).
     pub light_ids: &'a crate::job::LightIds,
 }
@@ -1098,6 +1130,8 @@ impl<'a> Watch<'a> {
             reservoir: false,
             reservoir_lights: crate::DEFAULT_RESERVOIR_LIGHTS,
             spectral: false,
+            denoise_levels: crate::denoise::LEVELS,
+            aovs: &[],
             light_ids: &NO_LIGHT_IDS,
         }
     }
@@ -1258,6 +1292,23 @@ fn denoise_frame(width: u32, height: u32, traced: &[layout::GpuPixel]) -> Result
     let pixels: Vec<crate::denoise::Sample> = traced.iter().map(layout::GpuPixel::sample).collect();
     let guides: Vec<crate::denoise::Guide> = traced.iter().map(layout::GpuPixel::guide).collect();
     crate::denoise::Frame::new(width, height, pixels, guides)
+}
+
+/// One pixel's value for one diagnostic AOV channel (Y40), in the channel's natural linear units.
+fn aov_pixel(aov: Aov, pixel: &layout::GpuPixel) -> [f32; 3] {
+    match aov {
+        Aov::Raw => pixel.sample().mean,
+        Aov::Direct => pixel.direct_sample().mean,
+        Aov::Indirect => pixel.indirect_sample().mean,
+        Aov::Albedo => pixel.guide().albedo,
+        Aov::Normal => pixel.guide().unit_normal(),
+        Aov::Distance => {
+            let distance = pixel.guide().distance;
+            [distance, distance, distance]
+        }
+        Aov::Variance => pixel.sample().variance,
+        Aov::Visibility => pixel.visibility_sample(),
+    }
 }
 
 /// One band's direct or diffuse indirect part as a frame of its own (Y21).
@@ -1516,6 +1567,7 @@ pub struct Accumulation {
     detail_samples: Option<Vec<crate::denoise::Sample>>,
     detail_guides: Option<Vec<crate::denoise::Guide>>,
     mix: Option<MixData>,
+    aovs: Vec<(Aov, Image)>,
 }
 
 /// The kept per-light radiance pictures of one mixed render (Y27): channel zero is the world,
@@ -1602,6 +1654,11 @@ impl Accumulation {
     /// The image height in pixels.
     pub fn height(&self) -> u32 {
         self.height
+    }
+
+    /// The diagnostic AOV pictures the run was asked for, in first-seen channel order (Y40).
+    pub fn aovs(&self) -> &[(Aov, Image)] {
+        &self.aovs
     }
 
     /// The kept per-light pictures, when the run carried a light mix (Y27).
