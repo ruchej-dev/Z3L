@@ -219,6 +219,16 @@ pub(crate) enum MixEdit {
     },
 }
 
+/// Which render place a shell action acts on: the full Render place, or one viewport leaf's live
+/// render pane (U219).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum RenderSlot {
+    /// The tab's full Render place opened from the Render menu.
+    Place,
+    /// One viewport leaf's live render pane.
+    Pane(crate::view_layout::PaneKey),
+}
+
 /// The render place: its numbers, its run, its picture and the image it keeps for a save.
 pub(crate) struct RenderPlace {
     /// The size, the samples, the exposure and the studio, as the person left them.
@@ -279,6 +289,9 @@ pub(crate) struct RenderPlace {
     pending_plan: Option<Result<crate::render_plan::WindowPlan, String>>,
     /// Each scene light's own linear colour by node id, for turning a chosen colour into a scale (Y27).
     light_bases: Vec<(u64, [f32; 3])>,
+    /// Whether a full run has ever been started here, so a live pane starts its first picture once
+    /// when the leaf becomes a render pane (U219).
+    started: bool,
 }
 
 impl Drop for RenderPlace {
@@ -319,6 +332,7 @@ impl RenderPlace {
             light_ids: r#final::LightIds::default(),
             pending_plan: None,
             light_bases: Vec::new(),
+            started: false,
         }
     }
 
@@ -886,6 +900,11 @@ impl RenderPlace {
         self.job.is_some()
     }
 
+    /// Whether a live pane should start its first render on its own (U219).
+    pub(crate) fn needs_first_render(&self) -> bool {
+        !self.started
+    }
+
     /// Where the image goes, for the file manager's answer to land in.
     ///
     /// The save is the second act of a render (Y12): the run drew a picture and this writes it, so a
@@ -895,18 +914,54 @@ impl RenderPlace {
     pub(crate) fn save(&mut self, path: std::path::PathBuf) -> bool {
         let exposure = self.settings.exposure;
         let grade = self.grade();
+        let format = match self.settings.save_format {
+            ui::render_page::SaveFormat::Png => r#final::Format::Png8,
+            ui::render_page::SaveFormat::Png16 => r#final::Format::Png16,
+            ui::render_page::SaveFormat::Tiff16 => r#final::Format::Tiff16,
+        };
+        let path = path_with_format(path, self.settings.save_format);
         let Some(image) = self.finished_image() else {
             self.saved = Some(Saved::Refused("there is no finished picture to save yet".to_owned()));
             return true;
         };
         self.saved = Some(match image {
-            Ok(image) => match r#final::save_with(&image, exposure, &grade, &path) {
-                Ok(()) => Saved::Written(path),
+            Ok(image) => match r#final::save_with_format(&image, exposure, &grade, format, &path) {
+                Ok(()) => {
+                    self.settings.save_path = path.display().to_string();
+                    Saved::Written(path)
+                }
                 Err(reason) => Saved::Refused(reason.to_string()),
             },
             Err(reason) => Saved::Refused(reason),
         });
         true
+    }
+
+    /// Stores the path the Save section's field names, or the file manager chose (U219).
+    pub(crate) fn set_save_path(&mut self, path: impl Into<String>) {
+        self.settings.save_path = path.into();
+    }
+
+    /// Stores the HDRI map path the environment picker chose, selecting the HDRI mode and keeping
+    /// the draft dirty until the person presses Apply (U219).
+    pub(crate) fn set_environment_path(&mut self, path: impl Into<String>) {
+        self.settings.environment.mode = ui::render_page::EnvironmentMode::Hdri;
+        self.settings.environment.path = path.into();
+        self.settings.environment.touch();
+        self.settings.environment_error = None;
+    }
+
+    /// The folder Open folder opens: the saved file's folder, or the typed path's folder (U219).
+    pub(crate) fn save_folder(&self) -> Option<std::path::PathBuf> {
+        let path = match &self.saved {
+            Some(Saved::Written(path)) => path.clone(),
+            _ if !self.settings.save_path.trim().is_empty() => std::path::PathBuf::from(&self.settings.save_path),
+            _ => return None,
+        };
+        path.parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(std::path::Path::to_path_buf)
+            .or_else(|| if path.is_file() { None } else { Some(path) })
     }
 
     /// Reports a refusal the place made before a thread was started, so the page prints it.
@@ -1255,6 +1310,7 @@ impl RenderPlace {
         if self.job.is_some() {
             return Err("a render is already running".to_owned());
         }
+        self.started = true;
         self.pending = None;
         self.draft_due = None;
         self.draft_pending = false;
@@ -1394,6 +1450,17 @@ impl RenderPlace {
         }
         self.poll(ctx, render_state);
     }
+}
+
+/// Gives the chosen path the extension the selected image format writes (U219): PNG keeps `.png`
+/// and TIFF becomes `.tif`; a path with the right extension is left exactly as the person typed it.
+fn path_with_format(path: std::path::PathBuf, format: ui::render_page::SaveFormat) -> std::path::PathBuf {
+    let wanted = format.extension();
+    let matches = path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| {
+        let lower = extension.to_ascii_lowercase();
+        lower == wanted || (wanted == "tif" && lower == "tiff")
+    });
+    if matches { path } else { path.with_extension(wanted) }
 }
 
 /// The longest side of an interactive camera draft, in pixels (Y43).
@@ -1627,6 +1694,31 @@ mod tests {
         assert!(place.tracer.is_some(), "the draft kept the warmed tracer for the next run");
         assert!(place.picture().is_some(), "and published its interactive picture");
         place.release(&state);
+    }
+
+    #[test]
+    fn save_writes_the_chosen_format_and_keeps_the_path_and_environment_picker_draft() {
+        // U219: the Save section's format selects PNG, PNG16 or TIFF16, and the extension follows
+        // the chosen format while the last path is kept for the field; the environment picker
+        // stores its path in the draft without applying it.
+        let directory = testkit::scratch_dir("render-save-format");
+        let mut place = RenderPlace::new();
+        hold(&mut place);
+        place.settings.save_format = ui::render_page::SaveFormat::Png16;
+        let png = directory.join("plate.png");
+        assert!(place.save(png.clone()));
+        assert!(png.is_file(), "the PNG16 file is written");
+        assert_eq!(place.settings.save_path, png.display().to_string());
+        place.settings.save_format = ui::render_page::SaveFormat::Tiff16;
+        assert!(place.save(png.clone()));
+        let tiff = directory.join("plate.tif");
+        assert!(tiff.is_file(), "the TIFF16 file takes the .tif extension");
+        assert!(matches!(place.saved.as_ref(), Some(Saved::Written(path)) if *path == tiff));
+        place.set_environment_path("studio.hdr");
+        assert_eq!(place.settings.environment.mode, ui::render_page::EnvironmentMode::Hdri);
+        assert_eq!(place.settings.environment.path, "studio.hdr");
+        place.settings.environment.sync(&model::Environment::None);
+        assert_eq!(place.settings.environment.path, "studio.hdr", "a picker choice survives the document sync");
     }
 
     #[test]

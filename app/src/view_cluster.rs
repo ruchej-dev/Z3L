@@ -195,6 +195,8 @@ pub(crate) struct ClusterView {
     pub(crate) orientation: Option<Orientation>,
     /// Whether the armed move or rotate tool considers contact planes, when it is one of them (U217).
     pub(crate) contact_planes: Option<bool>,
+    /// What the active leaf shows: the scene or a live render pane (U219).
+    pub(crate) content: crate::view_layout::LeafContent,
 }
 
 /// What the cluster asks the shell to do; everything else it changes on its own state.
@@ -222,6 +224,8 @@ pub(crate) enum ClusterAction {
     SetContactPlanes(bool),
     /// Open Settings on the *View* page, where the display strengths live.
     OpenSettings,
+    /// Switch what the active leaf shows: the scene or a live render pane (U219).
+    SetContent(crate::view_layout::LeafContent),
 }
 
 /// The active view's camera choices the corner picker lists (U188).
@@ -746,6 +750,24 @@ fn layout_popover(
                     }
                 }
                 ui.separator();
+                ui.label(egui::RichText::new(text::Message::ViewContent.text(ui::language(ui.ctx()))).strong());
+                ui.horizontal(|ui| {
+                    let lang = ui::language(ui.ctx());
+                    let options = [
+                        (crate::view_layout::LeafContent::Scene, text::Message::ViewContentScene),
+                        (crate::view_layout::LeafContent::Render, text::Message::ViewContentRender),
+                    ];
+                    let width = ((ui.available_width() - theme::STEP) / 2.0).max(48.0);
+                    for (content, label) in options {
+                        let on = view.content == content;
+                        let button = egui::Button::new(label.text(lang)).selected(on);
+                        let response = ui.add_sized(egui::vec2(width, 24.0), button);
+                        if response.clicked() {
+                            action = Some(ClusterAction::SetContent(content));
+                        }
+                    }
+                });
+                ui.separator();
                 ui.label(
                     egui::RichText::new(
                         text::Message::ViewsOfMax.with(ui::language(ui.ctx()), [view.layout.leaves(), MAX_LEAVES]),
@@ -924,6 +946,7 @@ mod tests {
             orientation: None,
             // The contact toggle is the move and rotate tool's, so a test that does not ask for it draws none.
             contact_planes: None,
+            content: crate::view_layout::LeafContent::Scene,
         }
     }
 
@@ -1265,6 +1288,31 @@ mod tests {
     }
 
     #[test]
+    fn the_layout_popover_switches_the_active_leaf_between_scene_and_render_pane() {
+        // U219: the active view's content switch sits in the layout popover, marked with the mode
+        // in force, and a press asks the document to turn the active leaf into a live render pane.
+        let ctx = egui::Context::default();
+        ui::theme::install(&ctx);
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
+        ctx.enable_accesskit();
+        let mut state = ViewCluster { layout_open: true, ..ViewCluster::default() };
+        let view = cluster_view(LayoutKind::Single);
+        settle(&ctx, &mut state, view);
+        let (_, output) = frame(&ctx, &mut state, view, Vec::new());
+        let rects = drawn_text_rects(&output.shapes);
+        let scene = text::Message::ViewContentScene.text(text::Lang::En);
+        let render = text::Message::ViewContentRender.text(text::Lang::En);
+        assert!(rects.iter().any(|(_, text)| text == scene), "the popover names Scene");
+        let (render_rect, _) = rects.iter().find(|(_, text)| text == render).expect("the popover names Render");
+        let at = render_rect.center();
+        output.drop_without_applying_deltas();
+        let click = vec![pointer(at, false), pointer(at, true), pointer(at, false)];
+        let (action, output) = frame(&ctx, &mut state, view, click);
+        output.drop_without_applying_deltas();
+        assert_eq!(action, Some(ClusterAction::SetContent(crate::view_layout::LeafContent::Render)));
+    }
+
+    #[test]
     fn every_split_choice_draws_its_glyph_in_the_popover_and_in_the_cell() {
         // U118: the four splits shared one generic `layout` frame, so neither the popover nor the
         // cluster's cell said which split was in force. Each choice owns its drawing, the popover
@@ -1584,6 +1632,7 @@ mod tests {
             style: ShadingStyle::default(),
             orientation: None,
             contact_planes: None,
+            content: crate::view_layout::LeafContent::Scene,
         };
         // An area is drawn invisibly on its sizing pass, so the second frame is the one that shows it.
         let mut snaps = SnapSettings::default();

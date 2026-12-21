@@ -24,6 +24,9 @@ pub(crate) const PRICE_LIST_EXTENSION: &str = "csv";
 /// The extension a final render is written with.
 pub(crate) const IMAGE_EXTENSION: &str = "png";
 
+/// The extension an HDRI environment map is read from.
+pub(crate) const ENVIRONMENT_EXTENSION: &str = "hdr";
+
 /// The extension a material library archive is saved with.
 pub(crate) const ARCHIVE_EXTENSION: &str = "zip";
 
@@ -38,6 +41,10 @@ pub(crate) enum PickMode {
     Prices,
     /// Write a final render: a PNG, chosen by the render place.
     Image,
+    /// Choose the path the render place's Save section writes to without writing yet (U219).
+    ImagePath,
+    /// Read an HDRI environment map for the render place (U219).
+    Environment,
     /// Write the viewport picture: a PNG the File menu's save row picks.
     ViewportImage,
     /// Read a decor picture for a material: a PNG the library copies beside its file.
@@ -91,7 +98,8 @@ impl Order {
             PickMode::Open => Message::OpenSceneTitle,
             PickMode::Save => Message::SaveSceneAsTitle,
             PickMode::Prices => Message::PriceListTitle,
-            PickMode::Image | PickMode::ViewportImage => Message::SaveImageAsTitle,
+            PickMode::Image | PickMode::ImagePath | PickMode::ViewportImage => Message::SaveImageAsTitle,
+            PickMode::Environment => Message::RenderEnvironmentMapTitle,
             PickMode::Picture => Message::ChoosePictureTitle,
             PickMode::Model => Message::ImportModelTitle,
             PickMode::CatalogueModel => Message::CatalogueChooseModelFile,
@@ -111,7 +119,8 @@ impl Order {
     pub(crate) fn filter(&self) -> &'static str {
         match self.mode {
             PickMode::Prices => Message::PriceListFiles,
-            PickMode::Image | PickMode::ViewportImage | PickMode::Picture => Message::ImageFiles,
+            PickMode::Image | PickMode::ImagePath | PickMode::ViewportImage | PickMode::Picture => Message::ImageFiles,
+            PickMode::Environment => Message::RenderEnvironmentMapFiles,
             PickMode::Model | PickMode::PreviewModel => Message::ModelFiles,
             PickMode::Project => Message::ProjectFiles,
             PickMode::Basis => Message::BasisFiles,
@@ -130,7 +139,8 @@ impl Order {
     pub(crate) fn extensions(&self) -> &'static [&'static str] {
         match self.mode {
             PickMode::Prices => &[PRICE_LIST_EXTENSION],
-            PickMode::Image | PickMode::ViewportImage | PickMode::Picture => &[IMAGE_EXTENSION],
+            PickMode::Image | PickMode::ImagePath | PickMode::ViewportImage | PickMode::Picture => &[IMAGE_EXTENSION],
+            PickMode::Environment => &[ENVIRONMENT_EXTENSION],
             PickMode::Model | PickMode::PreviewModel => import::EXTENSIONS,
             PickMode::Project => import::k3::EXTENSIONS,
             PickMode::Basis => import::basis::EXTENSIONS,
@@ -308,10 +318,13 @@ fn ask(order: &Order) -> Option<PathBuf> {
         | PickMode::CatalogueModel
         | PickMode::MaterialArchiveImport
         | PickMode::Project
+        | PickMode::Environment
         | PickMode::Basis => pollster::block_on(dialog.pick_file()),
-        PickMode::Save | PickMode::Image | PickMode::ViewportImage | PickMode::MaterialArchiveSave => {
-            pollster::block_on(dialog.save_file())
-        }
+        PickMode::Save
+        | PickMode::Image
+        | PickMode::ImagePath
+        | PickMode::ViewportImage
+        | PickMode::MaterialArchiveSave => pollster::block_on(dialog.save_file()),
         PickMode::CatalogueSet | PickMode::MaterialLibrary | PickMode::MaterialPackageFolder => {
             pollster::block_on(dialog.pick_folder())
         }

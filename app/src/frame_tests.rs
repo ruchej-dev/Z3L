@@ -1076,7 +1076,7 @@ fn the_render_button_turns_the_workspace_into_this_scene_s_render_place_and_back
     let words = harness.drawn.clone();
     let title = Message::RenderTitle.text(text::Lang::En);
     assert!(words.iter().any(|word| word == title), "the page names itself: {words:?}");
-    assert!(words.iter().any(|word| word == Message::RenderSave.text(text::Lang::En)), "{words:?}");
+    assert!(words.iter().any(|word| word == Message::RenderCardOutput.text(text::Lang::En)), "{words:?}");
     assert_eq!(chrome.ribbon, egui::Rect::NOTHING, "no ribbon band is drawn behind the place");
     assert!(chrome.panels.left.is_none() && chrome.panels.right.is_none(), "and no panel floats over it");
     assert_eq!(harness.revision(), revision, "opening the place writes no document");
@@ -5473,9 +5473,9 @@ fn the_render_place_keeps_the_system_arrow_over_its_own_surfaces() {
     let save = harness
         .drawn_rects
         .iter()
-        .find(|(_, word)| word.as_str() == Message::RenderSave.text(text::Lang::En))
+        .find(|(_, word)| word.as_str() == Message::RenderBounces.text(text::Lang::En))
         .map(|(rect, _)| rect.center())
-        .expect("the rail draws its save row");
+        .expect("the rail draws the quality rows inside the old work area");
     // The rail's cards are a column on the right of the place, and the air beside the picture is
     // the place's own. Both stand inside the rectangle the viewport had before the place opened:
     // the rail's right gutter is air no card covers.
@@ -11716,6 +11716,21 @@ fn the_render_place_opens_the_material_window_and_a_new_record_lands_in_the_libr
     let revision = harness.revision();
 
     harness.app.tabs.active_mut().render_open = true;
+    harness.settle();
+    // The Materials section sits below the fold of the collapsible rail: scroll it into view the
+    // way a person does, then press the row (U219).
+    let area = screen();
+    let over_rail = egui::pos2(area.right() - 80.0, area.center().y);
+    harness.hover(over_rail);
+    for _ in 0..4 {
+        harness.run(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -600.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }]);
+    }
     harness.settle();
     harness.click(drawn_point(&harness, Message::MaterialsOpen.text(Lang::En)), egui::PointerButton::Primary);
     assert!(harness.app.material_window.is_open(), "the rail's row opens the window");

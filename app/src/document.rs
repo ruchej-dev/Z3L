@@ -81,7 +81,7 @@ use crate::vertex_gizmo;
 use crate::vertex_gizmo::{MeshVertexCommit, VertexGizmo, VertexPreview};
 use crate::view_cluster;
 use crate::view_cluster::{ClusterAction, ClusterView, NavigationMode, ViewCluster};
-use crate::view_layout::{CameraMode, Layout, LayoutKind, LeafId};
+use crate::view_layout::{CameraMode, Layout, LayoutKind, LeafContent, LeafId, PaneKey};
 use crate::void_gizmo::{self, VoidGizmo};
 use crate::{Shell, Transform, theme};
 
@@ -488,6 +488,18 @@ struct PanelPlan<'a> {
     /// The texture direction the file states for the board, when it states one.
     decor_direction: Option<model::DecorDirection>,
     banding: Option<u32>,
+}
+
+/// The page arguments of one render place, owned so the page can borrow them for a frame (U219).
+struct RenderPageArgs {
+    cameras: Vec<ui::render_page::CameraOption>,
+    lights: Vec<ui::render_page::LightOption>,
+    regions: Vec<ui::render_page::RegionOption>,
+    region_frame: Option<ui::render_page::FrameRect>,
+    camera_selected: ui::render_page::CameraChoice,
+    camera_size: Option<model::CameraSize>,
+    camera_free: bool,
+    environment: model::Environment,
 }
 
 /// One open scene and everything derived from it.
@@ -909,6 +921,11 @@ pub(crate) struct Document {
     /// It lives in the tab and not in the window: a render is a mode of one scene, so switching
     /// documents must not show the plate of the cabinet that was in front a moment ago (U161).
     pub(crate) render_place: crate::render_place::RenderPlace,
+    /// Each viewport leaf's live render pane, keyed by layout and leaf so switching layouts and
+    /// switching a leaf back to the scene keeps the pane's numbers and picture (U219).
+    render_panes: std::collections::HashMap<PaneKey, crate::render_place::RenderPlace>,
+    /// Actions the render panes asked the shell to perform this frame (U219).
+    render_pane_actions: Vec<(crate::render_place::RenderSlot, ui::render_page::Action)>,
     /// Whether this tab shows its render place instead of its scene (U161).
     pub(crate) render_open: bool,
     /// How many times this tab has evaluated a new scene, for the X158 kitchen probes: a gesture
@@ -1205,6 +1222,8 @@ impl Document {
             chat: Chat::new(),
             render_cache: None,
             render_place: crate::render_place::RenderPlace::new(),
+            render_panes: std::collections::HashMap::new(),
+            render_pane_actions: Vec::new(),
             render_open: false,
             #[cfg(test)]
             refreshes: 0,
@@ -6272,11 +6291,13 @@ impl Document {
         // The active view is the only target: orbit, pan, zoom, the presets, selection, the gizmos
         // and the cluster all act on it. A press is how the user points them at a neighbour.
         let target_leaf = self.layout.active();
+        let active_leaf_render =
+            self.layout.leaf(target_leaf).is_some_and(|leaf| leaf.content() == LeafContent::Render);
         let target_rect =
             regions.iter().find(|(leaf, _)| *leaf == target_leaf).map(|(_, rect)| *rect).unwrap_or(content);
         let target_camera = self.leaf_camera(target_leaf);
-        let pointer_over_active =
-            pointer.is_some_and(|pointer| !chrome.covers(pointer) && target_rect.contains(pointer));
+        let pointer_over_active = !active_leaf_render
+            && pointer.is_some_and(|pointer| !chrome.covers(pointer) && target_rect.contains(pointer));
         // The scene's camera is the active view's effective camera (U184).
         self.scene.camera = target_camera;
         let rect = target_rect;
@@ -6284,7 +6305,7 @@ impl Document {
         // clear of both floating panels, mirrored to the left when the inspector leaves no room
         // (U73). The display-settings popover can turn it off, and a hidden widget draws nothing and
         // takes no click.
-        let gizmo_rect = widget_placement(&shell.cluster, rect, chrome);
+        let gizmo_rect = (!active_leaf_render).then(|| widget_placement(&shell.cluster, rect, chrome)).flatten();
         // The shell's cursor keeps the corner widget on the system arrow: it is drawn on the scene
         // layer and is a widget, not the work area (X41).
         shell.orientation_rect = gizmo_rect.filter(|_| shell.cluster.widget_visible());
@@ -6314,7 +6335,7 @@ impl Document {
             || self.contour_gizmo.is_dragging()
             || self.extrude_gizmo.is_dragging()
             || self.gizmo.is_dragging();
-        let interactive = !shell.divider_dragging && (!pointer_on_chrome || capturing);
+        let interactive = !active_leaf_render && !shell.divider_dragging && (!pointer_on_chrome || capturing);
         // A contour edit owns the pointer: the object gizmo and picking would fight the corner drag.
         let contour_editing = interactive && self.editor.contour_edit().is_some();
         // A drawing tool owns it too: the left button places points, not selections. A click on the
@@ -7269,6 +7290,7 @@ impl Document {
                 ui.painter().with_clip_rect(area).rect_filled(area, 0.0, ui.visuals().extreme_bg_color);
             }
         }
+        self.paint_render_panes(ui, &regions, target_leaf);
         self.paint_view_camera_modes(ui, &regions);
         // The overlaid feedback is drawn per view, with that view's camera and rectangle, so a
         // camera glyph or a selection outline lands where its own pass drew the model. A piece in
@@ -7282,6 +7304,9 @@ impl Document {
         );
         self.brackets.clear();
         for (leaf, view_rect) in &regions {
+            if self.layout.leaf(*leaf).is_some_and(|leaf| leaf.content() == LeafContent::Render) {
+                continue;
+            }
             let active = *leaf == self.layout.active();
             // A dragged camera moves the view through it live, so the overlays project from the
             // previewed placement too (U213).
@@ -7492,49 +7517,53 @@ impl Document {
         // The cluster floats over the drawn viewport, so it is the last thing painted inside it. The
         // tool card follows the pointer rather than the bottom centre, so the cluster never moves for
         // it (ADR 0119).
-        let view = ClusterView {
-            owns_view: !self.layout.active_camera_mode().is_pinned(),
-            // The gesture the band in that row arms: window view state, so the shell holds it and
-            // the cluster only reads it back (ADR 0113, U153).
-            mode: shell.mode,
-            projection: self.scene.camera.projection(),
-            work_plane: WorkPlane::from_camera(target_camera).label(),
-            layout: self.layout.kind(),
-            maximized: self.layout.maximized(),
-            preset: self.layout.preset(target_leaf),
-            style: self.layout.active_style(),
-            // The picker reaches the two free gestures only: the object tools keep the world's axes
-            // their rule answers in (U152, ADR 0280).
-            orientation: view_cluster::picker_offered(shell.mode).then_some(shell.orientation),
-            contact_planes: view_cluster::contact_toggle_offered(shell.mode).then_some(match shell.mode {
-                TransformMode::Rotate | TransformMode::ObjectRotate => settings.gizmo.contact_rotate,
-                _ => settings.gizmo.contact_move,
-            }),
-        };
-        match view_cluster::show(ui, content, &mut shell.cluster, view, &mut settings.snaps, opacity, 0.0) {
-            Some(ClusterAction::SetMode(mode)) => shell.mode = mode,
-            Some(ClusterAction::FrameAll) => self.frame_all(),
-            Some(ClusterAction::Home) => self.home_view(),
-            Some(ClusterAction::ToggleProjection) => self.toggle_view_projection(),
-            Some(ClusterAction::SetLayout(kind)) => self.set_layout(kind),
-            Some(ClusterAction::ToggleMaximize) => self.layout.toggle_maximized(),
-            Some(ClusterAction::SetPreset(preset)) => self.apply_view_preset(preset),
-            Some(ClusterAction::SetStyle(style)) => {
-                self.layout.set_active_style(style);
-                // The style is frame data the renderer reads per view at draw time, so no upload.
-                self.layout.apply_frame_display(&mut self.scene);
-            }
-            Some(ClusterAction::SetOrientation(orientation)) => shell.orientation = orientation,
-            Some(ClusterAction::SetContactPlanes(on)) => {
-                match shell.mode {
-                    TransformMode::Rotate | TransformMode::ObjectRotate => settings.gizmo.contact_rotate = on,
-                    TransformMode::Move | TransformMode::Object => settings.gizmo.contact_move = on,
-                    TransformMode::Select => {}
+        if !active_leaf_render {
+            let view = ClusterView {
+                owns_view: !self.layout.active_camera_mode().is_pinned(),
+                // The gesture the band in that row arms: window view state, so the shell holds it and
+                // the cluster only reads it back (ADR 0113, U153).
+                mode: shell.mode,
+                projection: self.scene.camera.projection(),
+                work_plane: WorkPlane::from_camera(target_camera).label(),
+                layout: self.layout.kind(),
+                maximized: self.layout.maximized(),
+                preset: self.layout.preset(target_leaf),
+                style: self.layout.active_style(),
+                // The picker reaches the two free gestures only: the object tools keep the world's axes
+                // their rule answers in (U152, ADR 0280).
+                orientation: view_cluster::picker_offered(shell.mode).then_some(shell.orientation),
+                contact_planes: view_cluster::contact_toggle_offered(shell.mode).then_some(match shell.mode {
+                    TransformMode::Rotate | TransformMode::ObjectRotate => settings.gizmo.contact_rotate,
+                    _ => settings.gizmo.contact_move,
+                }),
+                content: self.layout.active_content(),
+            };
+            match view_cluster::show(ui, content, &mut shell.cluster, view, &mut settings.snaps, opacity, 0.0) {
+                Some(ClusterAction::SetMode(mode)) => shell.mode = mode,
+                Some(ClusterAction::FrameAll) => self.frame_all(),
+                Some(ClusterAction::Home) => self.home_view(),
+                Some(ClusterAction::ToggleProjection) => self.toggle_view_projection(),
+                Some(ClusterAction::SetLayout(kind)) => self.set_layout(kind),
+                Some(ClusterAction::ToggleMaximize) => self.layout.toggle_maximized(),
+                Some(ClusterAction::SetPreset(preset)) => self.apply_view_preset(preset),
+                Some(ClusterAction::SetStyle(style)) => {
+                    self.layout.set_active_style(style);
+                    // The style is frame data the renderer reads per view at draw time, so no upload.
+                    self.layout.apply_frame_display(&mut self.scene);
                 }
-                self.gizmo_changed = true;
+                Some(ClusterAction::SetOrientation(orientation)) => shell.orientation = orientation,
+                Some(ClusterAction::SetContactPlanes(on)) => {
+                    match shell.mode {
+                        TransformMode::Rotate | TransformMode::ObjectRotate => settings.gizmo.contact_rotate = on,
+                        TransformMode::Move | TransformMode::Object => settings.gizmo.contact_move = on,
+                        TransformMode::Select => {}
+                    }
+                    self.gizmo_changed = true;
+                }
+                Some(ClusterAction::OpenSettings) => shell.open_settings = true,
+                Some(ClusterAction::SetContent(content)) => self.set_active_content(content),
+                None => {}
             }
-            Some(ClusterAction::OpenSettings) => shell.open_settings = true,
-            None => {}
         }
         self.show_tool_card(ui, content, pointer, opacity);
         self.show_draft_menu(ui, content, opacity);
@@ -7687,6 +7716,302 @@ impl Document {
         self.context_menu.rect()
     }
 
+    /// Switches what the active viewport leaf shows (U219): scene editing or a live render pane.
+    pub(crate) fn set_active_content(&mut self, content: LeafContent) {
+        self.layout.set_active_content(content);
+    }
+
+    /// Switches one leaf of a pane key back or into a live render pane (U219).
+    pub(crate) fn set_pane_content(&mut self, key: PaneKey, content: LeafContent) {
+        if key.layout == self.layout.kind()
+            && let Some(leaf) = self.layout.leaf_mut(key.leaf)
+        {
+            leaf.set_content(content);
+        }
+    }
+
+    /// The render slot's place, creating a live pane on first use in Camera mode so its first drag
+    /// asks for a draft (U219).
+    pub(crate) fn render_slot_mut(
+        &mut self,
+        slot: crate::render_place::RenderSlot,
+    ) -> &mut crate::render_place::RenderPlace {
+        match slot {
+            crate::render_place::RenderSlot::Place => &mut self.render_place,
+            crate::render_place::RenderSlot::Pane(key) => self.render_panes.entry(key).or_insert_with(|| {
+                let mut place = crate::render_place::RenderPlace::new();
+                place.set_mode(ui::render_page::PictureMode::Camera);
+                place
+            }),
+        }
+    }
+
+    /// The render slot's place without creating one.
+    pub(crate) fn render_slot(
+        &self,
+        slot: crate::render_place::RenderSlot,
+    ) -> Option<&crate::render_place::RenderPlace> {
+        match slot {
+            crate::render_place::RenderSlot::Place => Some(&self.render_place),
+            crate::render_place::RenderSlot::Pane(key) => self.render_panes.get(&key),
+        }
+    }
+
+    /// The live render slots of the current layout, creating each pane's place on first use (U219).
+    pub(crate) fn render_pane_slots(&mut self) -> Vec<crate::render_place::RenderSlot> {
+        let layout = self.layout.kind();
+        let leaves: Vec<LeafId> = self
+            .layout
+            .regions(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1.0, 1.0)))
+            .into_iter()
+            .map(|(leaf, _)| leaf)
+            .filter(|leaf| self.layout.leaf(*leaf).is_some_and(|leaf| leaf.content() == LeafContent::Render))
+            .collect();
+        leaves
+            .into_iter()
+            .map(|leaf| {
+                let slot = crate::render_place::RenderSlot::Pane(PaneKey { layout, leaf });
+                let _ = self.render_slot_mut(slot);
+                slot
+            })
+            .collect()
+    }
+
+    /// Polls every live render pane's worker, returning whether any changed or is still running
+    /// (U219).
+    pub(crate) fn poll_render_panes(
+        &mut self,
+        ctx: &egui::Context,
+        render_state: Option<&eframe::egui_wgpu::RenderState>,
+    ) -> bool {
+        let mut changed = false;
+        for place in self.render_panes.values_mut() {
+            changed |= place.poll(ctx, render_state);
+            changed |= place.is_running();
+        }
+        changed
+    }
+
+    /// Takes the actions the live render panes asked for this frame (U219).
+    pub(crate) fn take_render_pane_actions(
+        &mut self,
+    ) -> Vec<(crate::render_place::RenderSlot, ui::render_page::Action)> {
+        std::mem::take(&mut self.render_pane_actions)
+    }
+
+    /// Starts the full render a slot asks for, from this document's frame and chosen camera (U219).
+    pub(crate) fn start_render_on(
+        &mut self,
+        slot: crate::render_place::RenderSlot,
+        ctx: &egui::Context,
+        render_state: Option<&eframe::egui_wgpu::RenderState>,
+    ) -> Result<(), String> {
+        let frame = self.render_frame()?;
+        let (camera, revision, light_ids, light_bases, plan) = {
+            let project = self.session.project();
+            let choice = self
+                .render_slot(slot)
+                .map(|place| place.effective_camera_choice(project.active_camera(), |id| project.camera(id).is_some()))
+                .unwrap_or(ui::render_page::CameraChoice::View);
+            let camera = self
+                .render_slot(slot)
+                .map(|place| place.camera_for(crate::render_camera_base(project, self.camera(), choice)))
+                .unwrap_or_else(|| self.camera());
+            let flags = self.editor.flags();
+            let light_ids = crate::scene_build::authored_lighting_slots(project, flags, None)
+                .map(|(_, slots)| slots.to_final())
+                .unwrap_or_default();
+            let light_bases: Vec<(u64, [f32; 3])> = project
+                .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Light))
+                .into_iter()
+                .filter_map(|id| project.light(id).map(|light| (id.get(), light.color())))
+                .collect();
+            let Some(place) = self.render_slot(slot) else {
+                return Err("the render pane has no place to start".to_owned());
+            };
+            let plan = place.plan(camera, Some(project));
+            (camera, project.revision().get(), light_ids, light_bases, plan)
+        };
+        let scene_path = self.path().map(std::path::Path::to_path_buf);
+        let environment = self.session.project().environment().clone();
+        {
+            let place = self.render_slot_mut(slot);
+            place.set_light_ids(light_ids);
+            place.set_light_bases(light_bases);
+            place.set_plan(plan);
+            place.prepare_environment(scene_path.as_deref(), &environment)?;
+        }
+        self.render_slot_mut(slot).start(ctx, render_state, frame, camera, revision)
+    }
+
+    /// Starts the interactive camera draft a slot asks for (U219).
+    pub(crate) fn start_draft_on(
+        &mut self,
+        slot: crate::render_place::RenderSlot,
+        ctx: &egui::Context,
+        render_state: Option<&eframe::egui_wgpu::RenderState>,
+    ) -> Result<(), String> {
+        let frame = self.render_frame()?;
+        let (camera, revision) = {
+            let project = self.session.project();
+            let choice = self
+                .render_slot(slot)
+                .map(|place| place.effective_camera_choice(project.active_camera(), |id| project.camera(id).is_some()))
+                .unwrap_or(ui::render_page::CameraChoice::View);
+            let camera = self
+                .render_slot(slot)
+                .map(|place| place.camera_for(crate::render_camera_base(project, self.camera(), choice)))
+                .unwrap_or_else(|| self.camera());
+            (camera, project.revision().get())
+        };
+        let scene_path = self.path().map(std::path::Path::to_path_buf);
+        let environment = self.session.project().environment().clone();
+        self.render_slot_mut(slot).prepare_environment(scene_path.as_deref(), &environment)?;
+        self.render_slot_mut(slot).start_draft(ctx, render_state, frame, camera, revision)
+    }
+
+    /// Paints every live render pane of the current layout into its leaf's region (U219).
+    fn paint_render_panes(&mut self, ui: &mut egui::Ui, regions: &[(LeafId, egui::Rect)], active: LeafId) {
+        let lang = ui::language(ui.ctx());
+        let layout = self.layout.kind();
+        let panes: Vec<(LeafId, egui::Rect, PaneKey)> = regions
+            .iter()
+            .filter_map(|(leaf, rect)| {
+                let content = self.layout.leaf(*leaf)?.content();
+                (content == LeafContent::Render).then_some((*leaf, *rect, PaneKey { layout, leaf: *leaf }))
+            })
+            .collect();
+        if panes.is_empty() {
+            return;
+        }
+        let mut places = std::mem::take(&mut self.render_panes);
+        let mut actions = Vec::new();
+        for (leaf_id, rect, key) in panes {
+            let place = places.entry(key).or_insert_with(|| {
+                let mut place = crate::render_place::RenderPlace::new();
+                place.set_mode(ui::render_page::PictureMode::Camera);
+                place
+            });
+            place.warm(self.target.as_ref().map(|target| &target.render_state));
+            let args = self.render_page_args(place, lang);
+            let scene_name = self.file_name(lang);
+            let stage = place.stage();
+            let picture = place.picture();
+            let mode = place.mode();
+            let draft = place.is_draft_shown();
+            let (settings, has_image, saved, view) = place.page_parts();
+            let page = ui::render_page::Page {
+                scene: &scene_name,
+                cameras: &args.cameras,
+                lights: &args.lights,
+                regions: &args.regions,
+                region_frame: args.region_frame,
+                camera_selected: args.camera_selected,
+                camera_size: args.camera_size,
+                camera_free: args.camera_free,
+                environment: &args.environment,
+                settings,
+                bounds: crate::render_place::RenderPlace::bounds(),
+                stage: &stage,
+                picture,
+                has_image,
+                saved,
+                mode,
+                view,
+                draft,
+            };
+            let id = ui.make_persistent_id(("render.pane", key));
+            if let Some(action) = ui::render_page::pane_show(ui, rect, id, leaf_id == active, page) {
+                actions.push((crate::render_place::RenderSlot::Pane(key), action));
+            }
+        }
+        self.render_panes = places;
+        self.render_pane_actions.extend(actions);
+    }
+
+    /// The page arguments of one render place: cameras, lights, regions and environment (U219).
+    fn render_page_args(&self, place: &crate::render_place::RenderPlace, lang: text::Lang) -> RenderPageArgs {
+        let project = self.session.project();
+        let mut cameras: Vec<ui::render_page::CameraOption> = project
+            .camera_ids()
+            .into_iter()
+            .filter_map(|id| {
+                project.camera(id).map(|camera| ui::render_page::CameraOption {
+                    choice: ui::render_page::CameraChoice::Camera(id),
+                    name: camera.name().to_owned(),
+                })
+            })
+            .collect();
+        cameras.push(ui::render_page::CameraOption {
+            choice: ui::render_page::CameraChoice::View,
+            name: text::Message::RenderViewCameraName.text(lang).to_owned(),
+        });
+        let camera_selected = place.effective_camera_choice(project.active_camera(), |id| project.camera(id).is_some());
+        let camera_size = match camera_selected {
+            ui::render_page::CameraChoice::Camera(id) => project.camera(id).map(model::CameraNode::size),
+            ui::render_page::CameraChoice::View => None,
+        };
+        let camera_base = crate::render_camera_base(project, self.camera(), camera_selected);
+        let region_camera = place.camera_for(camera_base);
+        let region_frame = place.region_frame(region_camera, Some(project));
+        let flags = self.editor.flags();
+        let lights: Vec<ui::render_page::LightOption> = project
+            .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Light))
+            .into_iter()
+            .filter_map(|id| {
+                let light = project.light(id)?;
+                let on = !flags.hides(project, id);
+                let mut blocked = false;
+                let mut parent = project.parent_of(id);
+                while let Some(ancestor) = parent {
+                    if flags.is_hidden(ancestor) {
+                        blocked = true;
+                        break;
+                    }
+                    parent = project.parent_of(ancestor);
+                }
+                let mix = place.mix_option(id);
+                Some(ui::render_page::LightOption {
+                    id,
+                    name: light.name().to_owned(),
+                    kind: light.kind(),
+                    on,
+                    blocked,
+                    mix,
+                })
+            })
+            .collect();
+        let regions: Vec<ui::render_page::RegionOption> = project
+            .query(&model::NodeQuery::any())
+            .into_iter()
+            .filter(|id| *id != project.root().id())
+            .filter_map(|id| {
+                project.bounds_world(id)?;
+                let node = project.node(id)?;
+                match node {
+                    model::Node::Container(_)
+                    | model::Node::Panel(_)
+                    | model::Node::BentPanel(_)
+                    | model::Node::Object(_)
+                    | model::Node::Instance(_) => {
+                        Some(ui::render_page::RegionOption { id, name: node.name().to_owned() })
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        RenderPageArgs {
+            cameras,
+            lights,
+            regions,
+            region_frame,
+            camera_selected,
+            camera_size,
+            camera_free: place.is_free_camera(),
+            environment: project.environment().clone(),
+        }
+    }
+
     /// Divides the workspace into `kind`, keeping the cameras the views already have.
     pub(crate) fn set_layout(&mut self, kind: LayoutKind) {
         self.layout.set_kind(kind);
@@ -7705,6 +8030,9 @@ impl Document {
     fn paint_view_camera_modes(&self, ui: &egui::Ui, regions: &[(LeafId, egui::Rect)]) {
         for (leaf_id, view_rect) in regions {
             let Some(leaf) = self.layout.leaf(*leaf_id) else { continue };
+            if leaf.content() == LeafContent::Render {
+                continue;
+            }
             let mode = leaf.camera_mode();
             if mode.is_free() {
                 continue;
@@ -8134,6 +8462,9 @@ impl Document {
             .iter()
             .filter_map(|(leaf_id, view_rect)| {
                 let leaf = self.layout.leaf(*leaf_id)?;
+                if leaf.content() == LeafContent::Render {
+                    return None;
+                }
                 // A drag that moves the authored camera this leaf looks through updates the view
                 // live: build the camera from the previewed placement, not the document's (U213).
                 let camera = self.leaf_camera_with_preview(*leaf_id, previewed);
@@ -9016,6 +9347,89 @@ mod tests {
         assert!(!document.editor.flags().is_hidden(light));
         assert!(!document.drawn_frame().lighting.key_is_default, "showing the light brings the authored sun back");
         assert_eq!(document.session.project().revision(), revision);
+    }
+
+    #[test]
+    fn a_render_pane_gets_its_own_place_and_switching_back_leaves_the_scene_view() {
+        // U219: a leaf switched to Render gets an independent render place in Camera mode with its
+        // own numbers, while the full Render place keeps its own; switching back to Scene drops
+        // the leaf from the render pane slots but keeps the scene camera and layout.
+        let session = crate::scene_build::demo_session().expect("the sample scene");
+        let settings = Settings::default();
+        let shell = Shell::default();
+        let mut document =
+            Document::new(None, &settings, &shell, session, PreservedSections::new(), None).expect("a document");
+        let revision = document.session.project().revision();
+        document.set_layout(LayoutKind::TwoColumns);
+        let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let ids: Vec<LeafId> = document.layout.regions(area).into_iter().map(|(leaf, _)| leaf).collect();
+        let first = ids[0];
+        document.layout.set_active(first);
+        let camera_before = document.layout.active_leaf().camera();
+        document.set_active_content(LeafContent::Render);
+        let slots = document.render_pane_slots();
+        assert_eq!(slots.len(), 1, "one leaf is a live render pane");
+        let crate::render_place::RenderSlot::Pane(key) = slots[0] else { panic!("a pane slot") };
+        assert_eq!(key.leaf, first);
+        {
+            let place = document.render_slot_mut(slots[0]);
+            assert_eq!(place.mode(), ui::render_page::PictureMode::Camera, "a pane opens in camera mode");
+            place.set_save_path("/tmp/only-pane.png");
+        }
+        assert!(
+            document.render_place.page_parts().0.save_path.is_empty(),
+            "the pane's numbers are not the full Render place's"
+        );
+        assert_eq!(document.session.project().revision(), revision, "content mode is view state");
+        document.set_active_content(LeafContent::Scene);
+        assert!(document.render_pane_slots().is_empty(), "switching back removes the pane from the scene");
+        assert_eq!(document.layout.active_leaf().camera(), camera_before, "the scene camera is kept");
+        assert_eq!(document.layout.kind(), LayoutKind::TwoColumns, "the split layout is kept");
+    }
+
+    #[test]
+    fn a_live_render_pane_runs_its_own_picture_and_asks_for_a_draft_on_a_camera_move() {
+        // U219: a leaf's live render pane has its own stage and picture; rendering it leaves the
+        // full Render place untouched, and a camera drag asks the shell for an interactive draft.
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to render a live pane");
+            return;
+        };
+        let session = crate::scene_build::demo_session().expect("the sample scene");
+        let settings = Settings::default();
+        let shell = Shell::default();
+        let mut document =
+            Document::new(None, &settings, &shell, session, PreservedSections::new(), None).expect("a document");
+        document.set_layout(LayoutKind::TwoColumns);
+        let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let first = document.layout.regions(area).into_iter().next().expect("a leaf").0;
+        document.layout.set_active(first);
+        document.set_active_content(LeafContent::Render);
+        let slot = document.render_pane_slots()[0];
+        let revision = document.session.project().revision();
+        {
+            let place = document.render_slot_mut(slot);
+            let (settings, _, _, _) = place.page_parts();
+            settings.width = 32;
+            settings.height = 24;
+            settings.samples = 1;
+            settings.auto_size = false;
+            settings.denoise = false;
+        }
+        let ctx = eframe::egui::Context::default();
+        document.start_render_on(slot, &ctx, Some(&state)).expect("the pane render starts");
+        document.render_slot_mut(slot).wait(&ctx, Some(&state));
+        assert!(matches!(document.render_slot_mut(slot).stage(), ui::render_page::Stage::Done(_)));
+        assert!(document.render_slot_mut(slot).picture().is_some(), "the pane keeps its picture");
+        assert!(matches!(document.render_place.stage(), ui::render_page::Stage::Idle), "the full place stays idle");
+        assert!(document.render_place.picture().is_none());
+        assert_eq!(document.session.project().revision(), revision, "a pane render writes no document");
+
+        let camera = document.camera();
+        let place = document.render_slot_mut(slot);
+        place.orbit(camera, 12.0, 5.0);
+        assert!(place.take_due_draft(std::time::Instant::now()), "the camera move asks for a draft");
+        place.release(&state);
     }
 
     #[test]

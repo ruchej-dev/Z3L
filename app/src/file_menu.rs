@@ -315,7 +315,10 @@ impl FileMenu {
                 | PickMode::Project
                 | PickMode::Basis => None,
                 // The render place builds its own order: the image's name comes from the scene's.
-                PickMode::Image => Some(format!("render.{}", crate::file_picker::IMAGE_EXTENSION)),
+                PickMode::Image | PickMode::ImagePath => {
+                    Some(format!("render.{}", crate::file_picker::IMAGE_EXTENSION))
+                }
+                PickMode::Environment => None,
                 // The viewport picture sits beside the scene that drew it, its own name so it does
                 // not collide with the render place's picture of the same scene.
                 PickMode::ViewportImage => Some(match current.and_then(Path::file_stem) {

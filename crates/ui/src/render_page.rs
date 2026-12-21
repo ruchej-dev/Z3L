@@ -48,6 +48,15 @@ const GAP: f32 = theme::STEP * 3.0;
 /// The height of the strip above the picture that carries the view/camera mode and Fit / 1:1.
 const TOOLBAR_HEIGHT: f32 = theme::STEP * 7.0;
 
+/// The height of the page's top header: the Render title, the scene name and Back to the scene.
+const HEADER_HEIGHT: f32 = theme::STEP * 9.0;
+
+/// The air around the framed picture inside the picture's room, in points.
+const PICTURE_PADDING: f32 = theme::STEP * 2.0;
+
+/// The height the sticky primary run row keeps at the bottom of the rail.
+const RUN_ROW_HEIGHT: f32 = theme::STEP * 10.0;
+
 /// The height of the status row under the picture: the window's own status row's height.
 const STATUS_HEIGHT: f32 = theme::STATUS_HEIGHT;
 
@@ -332,6 +341,9 @@ impl EnvironmentMode {
 #[derive(Clone, Debug, PartialEq)]
 pub struct EnvironmentEdit {
     source: model::Environment,
+    /// Whether the draft has edits the document has not taken yet; a sync from the document must
+    /// not overwrite them while the person is still choosing a map or typing its path.
+    dirty: bool,
     /// Which mode is selected.
     pub mode: EnvironmentMode,
     /// The equirectangular HDRI path, relative to the scene file or absolute.
@@ -354,6 +366,7 @@ impl EnvironmentEdit {
     fn from_environment(environment: &model::Environment) -> Self {
         let mut edit = Self {
             source: environment.clone(),
+            dirty: false,
             mode: EnvironmentMode::None,
             path: String::new(),
             rotation: 0.0,
@@ -385,9 +398,15 @@ impl EnvironmentEdit {
     /// Keeps the draft equal to the document's record when the document moved (undo, another window
     /// or a committed edit).
     pub fn sync(&mut self, current: &model::Environment) {
-        if &self.source != current {
+        if !self.dirty && &self.source != current {
             *self = Self::from_environment(current);
         }
+    }
+
+    /// Marks the draft as edited by the person; the document sync leaves it alone until Apply
+    /// commits it or the record itself changes under a committed edit.
+    pub fn touch(&mut self) {
+        self.dirty = true;
     }
 
     /// Builds the document record this draft stands for, refusing an unusable path or number.
@@ -409,14 +428,19 @@ impl EnvironmentEdit {
         }
     }
 
-    fn commit(&mut self, action: &mut Option<Action>, error: &mut Option<String>) {
+    fn commit(&mut self, action: &mut Option<Action>, error: &mut Option<String>) -> bool {
         match self.build() {
             Ok(environment) => {
                 self.source = environment.clone();
+                self.dirty = false;
                 *error = None;
                 *action = Some(Action::SetEnvironment(environment));
+                true
             }
-            Err(reason) => *error = Some(reason),
+            Err(reason) => {
+                *error = Some(reason);
+                false
+            }
         }
     }
 }
@@ -500,6 +524,10 @@ pub struct Settings {
     pub environment: EnvironmentEdit,
     /// Why the last environment edit was refused, if one was.
     pub environment_error: Option<String>,
+    /// The image format Save writes (U219).
+    pub save_format: SaveFormat,
+    /// The path Save writes to, when the person chose or typed one; empty asks the file manager.
+    pub save_path: String,
 }
 
 impl Settings {
@@ -539,6 +567,8 @@ impl Settings {
             region: None,
             environment: EnvironmentEdit::from_environment(&model::Environment::None),
             environment_error: None,
+            save_format: SaveFormat::Png,
+            save_path: String::new(),
         }
     }
 
@@ -1041,6 +1071,41 @@ impl PictureView {
     }
 }
 
+/// The image file a Save writes (U219).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SaveFormat {
+    /// An 8-bit PNG.
+    #[default]
+    Png,
+    /// A 16-bit PNG.
+    Png16,
+    /// A 16-bit TIFF.
+    Tiff16,
+}
+
+impl SaveFormat {
+    /// Every format the Save section offers, in selector order.
+    pub const ALL: [Self; 3] = [Self::Png, Self::Png16, Self::Tiff16];
+
+    /// The extension the format is written with.
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Png16 => "png",
+            Self::Tiff16 => "tif",
+        }
+    }
+
+    /// The words the selector prints for this format.
+    pub fn label(self) -> Message {
+        match self {
+            Self::Png => Message::RenderSaveFormatPng,
+            Self::Png16 => Message::RenderSaveFormatPng16,
+            Self::Tiff16 => Message::RenderSaveFormatTiff16,
+        }
+    }
+}
+
 /// One page: the scene it is about, the settings it edits, where the last run got to and its picture.
 pub struct Page<'a> {
     /// The scene the image will be of, by the name the tab shows.
@@ -1163,6 +1228,14 @@ pub enum Action {
     Cancel,
     /// Ask the system file manager where the kept image goes, and write it there.
     Save,
+    /// Ask the system file manager for the path Save should write to (U219).
+    BrowseSave,
+    /// Open the folder the save path or last saved picture lives in (U219).
+    OpenSaveFolder,
+    /// Ask the system file manager for an HDRI environment map (U219).
+    BrowseEnvironment,
+    /// Switch a live render pane back to the scene view (U219).
+    LeavePane,
     /// Open the material window: the records this render draws with (Y14).
     Materials,
     /// Move the render's own camera, or report that a gesture settled.
@@ -1244,35 +1317,49 @@ pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
     egui::Frame::new().fill(theme::panel(ui)).show(ui, |ui| {
         ui.set_min_size(area.size());
         ui.set_clip_rect(ui.clip_rect().intersect(area));
+        header_row(ui, header_rect(area), scene, &mut action, lang);
         let room = picture_room(area);
         let ppp = ui.ctx().pixels_per_point();
+        let fit_room = picture_fit_room(room);
         // A window-following draft takes the room's own physical size before its numbers are drawn:
         // the field and the picture say the same thing, and the picture is never a small render
         // stretched over a big room (U164).
         if !stage.is_running() {
-            fit_draft_to_room(settings, room, ppp, bounds);
+            fit_draft_to_room(settings, fit_room, ppp, bounds);
         }
         let base = picture.map(|picture| {
             if draft {
                 // A draft is a temporary low-resolution preview of the camera being moved; fitting
                 // it to the room is the point, and the badge says why it is soft (U167).
-                fitted(room, picture.width, picture.height)
+                fitted(fit_room, picture.width, picture.height)
             } else {
-                native_window(room, picture.width, picture.height, ppp)
+                native_window(fit_room, picture.width, picture.height, ppp)
             }
         });
         if let Some(next) = picture_toolbar(ui, toolbar_rect(area), picture, base, mode, view, ppp, lang) {
             action = Some(next);
         }
-        if let Some(rect) = paint_picture(ui, room, base, picture, draft, view, settings, region_frame, lang)
+        let camera_name = cameras
+            .iter()
+            .find(|option| option.choice == camera_selected)
+            .map_or_else(|| Message::RenderViewCameraName.text(lang).to_owned(), |option| option.name.clone());
+        if let Some(rect) =
+            paint_picture(ui, room, base, picture, draft, view, settings, region_frame, stage, &camera_name, lang)
             && let Some(base) = base
             && let Some(picture) = picture
-            && let Some(next) =
-                picture_navigation(ui, rect, room, base, mode, PictureInput { settings, bounds, view, picture })
+            && let Some(next) = picture_navigation(
+                ui,
+                rect,
+                room,
+                base,
+                mode,
+                ui.make_persistent_id("render.page.picture"),
+                PictureInput { settings, bounds, view, picture },
+            )
         {
             action = Some(next);
         }
-        status_row(ui, status_rect(area), stage, settings, mode, draft, lang);
+        status_row(ui, status_rect(area), StatusRow { stage, settings, mode, draft, action: &mut action, lang });
         let rail = rail_rect(area).shrink2(egui::vec2(GAP, GAP));
         ui.scope_builder(
             egui::UiBuilder::new().max_rect(rail).layout(egui::Layout::top_down(egui::Align::Min)),
@@ -1280,7 +1367,6 @@ pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
                 ui.set_clip_rect(ui.clip_rect().intersect(rail));
                 ui.set_max_width(rail.width().max(0.0));
                 let mut rail = Rail {
-                    scene,
                     cameras,
                     lights,
                     regions,
@@ -1317,6 +1403,50 @@ pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
     action
 }
 
+/// The page's top header: the way back, the Render title and the scene it will draw.
+fn header_rect(area: egui::Rect) -> egui::Rect {
+    egui::Rect::from_min_max(area.min, egui::pos2(area.right(), (area.top() + HEADER_HEIGHT).min(area.bottom())))
+}
+
+/// The area under the top header.
+fn body_rect(area: egui::Rect) -> egui::Rect {
+    egui::Rect::from_min_max(egui::pos2(area.left(), (area.top() + HEADER_HEIGHT).min(area.bottom())), area.max)
+}
+
+fn header_row(ui: &mut Ui, rect: egui::Rect, scene: &str, action: &mut Option<Action>, lang: text::Lang) {
+    let width = rect.width().max(0.0);
+    let back_width = (width * 0.24).clamp(96.0, 190.0);
+    ui.scope_builder(
+        egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)),
+        |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(rect));
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.x = theme::STEP * 2.0;
+            ui.add_space(theme::STEP * 2.0);
+            if ui
+                .add_sized(
+                    egui::vec2(back_width, theme::HEADER_CONTROL_HEIGHT),
+                    egui::Button::new(Message::RenderBack.text(lang)),
+                )
+                .clicked()
+            {
+                *action = Some(Action::Close);
+            }
+            theme::divider_of_height(ui, theme::HEADER_CONTROL_HEIGHT - theme::STEP * 2.0);
+            ui.label(RichText::new(Message::RenderTitle.text(lang)).strong().size(16.0));
+            let room = (ui.available_width() - theme::STEP * 4.0 - 2.0).max(0.0);
+            if room > 20.0 {
+                let scene_text = Message::RenderScene.with(lang, [scene]);
+                ui.add_sized(
+                    egui::vec2(room, theme::HEADER_CONTROL_HEIGHT),
+                    egui::Label::new(RichText::new(scene_text.clone()).color(theme::text_dim(ui))).truncate(),
+                )
+                .on_hover_text(scene_text);
+            }
+        },
+    );
+}
+
 /// The width the rail takes from the right of the place, capped so the picture stays the larger part.
 fn rail_width(area: egui::Rect) -> f32 {
     RAIL_WIDTH.min((area.width() * 0.45).max(0.0))
@@ -1324,27 +1454,31 @@ fn rail_width(area: egui::Rect) -> f32 {
 
 /// The picture's column: everything left of the rail and its gap.
 fn picture_column(area: egui::Rect) -> egui::Rect {
-    let right = (area.right() - rail_width(area) - GAP).max(area.left());
-    egui::Rect::from_min_max(area.min, egui::pos2(right, area.bottom()))
+    let body = body_rect(area);
+    let right = (body.right() - rail_width(area) - GAP).max(body.left());
+    egui::Rect::from_min_max(body.min, egui::pos2(right, body.bottom()))
 }
 
 /// The strip above the picture that carries the mode and the picture-view controls.
 pub(crate) fn toolbar_rect(area: egui::Rect) -> egui::Rect {
     let column = picture_column(area);
-    egui::Rect::from_min_max(area.min, egui::pos2(column.right(), area.top() + TOOLBAR_HEIGHT))
+    egui::Rect::from_min_max(column.min, egui::pos2(column.right(), column.top() + TOOLBAR_HEIGHT))
 }
 
 /// The picture's room in the page's own area: everything left of the rail, below the toolbar and
 /// above the status row.
-///
-/// Nothing about the picture's aspect: [`fitted`] letterboxes the image inside this rectangle, so a
-/// portrait plate in a landscape window leaves bars of panel ink beside it.
 pub(crate) fn picture_room(area: egui::Rect) -> egui::Rect {
     let column = picture_column(area);
     egui::Rect::from_min_max(
-        egui::pos2(area.left(), area.top() + TOOLBAR_HEIGHT + GAP),
+        egui::pos2(column.left(), column.top() + TOOLBAR_HEIGHT + GAP),
         egui::pos2(column.right(), status_rect(area).top()),
     )
+}
+
+/// The room the framed picture itself takes inside the picture room, after its padding.
+fn picture_fit_room(room: egui::Rect) -> egui::Rect {
+    let pad = PICTURE_PADDING.min(room.width() * 0.05).min(room.height() * 0.05);
+    room.shrink(pad)
 }
 
 /// The status row's own rectangle: one line under the picture, with the progress bar above it.
@@ -1352,15 +1486,16 @@ pub(crate) fn status_rect(area: egui::Rect) -> egui::Rect {
     let column = picture_column(area);
     let height = STATUS_HEIGHT + BAR_HEIGHT + GAP;
     egui::Rect::from_min_max(
-        egui::pos2(area.left(), (area.bottom() - height).max(area.top())),
-        egui::pos2(column.right(), area.bottom()),
+        egui::pos2(column.left(), (column.bottom() - height).max(column.top())),
+        egui::pos2(column.right(), column.bottom()),
     )
 }
 
-/// The rail's own rectangle: the right column, full height.
+/// The rail's own rectangle: the right column under the header, full height.
 fn rail_rect(area: egui::Rect) -> egui::Rect {
+    let body = body_rect(area);
     let width = rail_width(area);
-    egui::Rect::from_min_max(egui::pos2((area.right() - width).max(area.left()), area.top()), area.max)
+    egui::Rect::from_min_max(egui::pos2((body.right() - width).max(body.left()), body.top()), body.max)
 }
 
 /// The picture, fitted to its own aspect and centred in `room`, as a rectangle.
@@ -1481,7 +1616,106 @@ fn picture_toolbar(
     action
 }
 
-/// Paints the picture in its room, or the word that says there is none yet, and returns the
+/// Paints the subtle backdrop of the picture room: a quiet vertical gradient of the chrome's own
+/// tokens, so a light plate is judged against the panel rather than a black void.
+fn paint_backdrop(ui: &Ui, room: egui::Rect) {
+    if !room.is_positive() {
+        return;
+    }
+    let painter = ui.painter().with_clip_rect(room);
+    let top = theme::mix(theme::panel(ui), theme::control(ui), 35);
+    let bottom = theme::mix(theme::panel(ui), theme::control(ui), 10);
+    const BANDS: usize = 24;
+    let band_height = room.height() / BANDS as f32;
+    for band in 0..BANDS {
+        let t = band as f32 / (BANDS - 1).max(1) as f32;
+        let mix_percent = (t * 100.0).round() as u32;
+        let colour = theme::mix(top, bottom, mix_percent);
+        let y0 = room.top() + band as f32 * band_height;
+        let rect = egui::Rect::from_min_max(
+            egui::pos2(room.left(), y0),
+            egui::pos2(room.right(), (y0 + band_height + 0.5).min(room.bottom())),
+        );
+        painter.rect_filled(rect, egui::CornerRadius::ZERO, colour);
+    }
+}
+
+/// A small badge over the picture room.
+fn paint_badge(
+    ui: &Ui,
+    painter: &egui::Painter,
+    at: egui::Pos2,
+    text: String,
+    fill: egui::Color32,
+    ink: egui::Color32,
+) {
+    let font = egui::FontId::proportional(11.0);
+    let galley = painter.layout_no_wrap(text, font, ink);
+    let pad = egui::vec2(theme::STEP * 2.0, theme::STEP);
+    let badge = egui::Rect::from_min_size(at, galley.size() + pad * 2.0);
+    painter.rect_filled(badge, egui::CornerRadius::same(theme::RADIUS), fill);
+    painter.rect_stroke(
+        badge,
+        egui::CornerRadius::same(theme::RADIUS),
+        egui::Stroke::new(1.0, theme::line(ui)),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(badge.min + pad, galley, ink);
+}
+
+/// Paints the empty state of the picture room: the prompt and the camera/size summary rather than a
+/// black rectangle before the first render.
+fn paint_empty_state(
+    ui: &Ui,
+    painter: &egui::Painter,
+    room: egui::Rect,
+    settings: &Settings,
+    camera_name: &str,
+    lang: text::Lang,
+) {
+    let width = (room.width() - theme::STEP * 8.0).clamp(180.0, 420.0);
+    let centre = room.center();
+    let card = egui::Rect::from_center_size(
+        centre,
+        egui::vec2(width, (room.height() - theme::STEP * 4.0).clamp(100.0, 190.0)),
+    );
+    painter.rect_filled(card, egui::CornerRadius::same(theme::RADIUS), theme::floating(ui));
+    painter.rect_stroke(
+        card,
+        egui::CornerRadius::same(theme::RADIUS),
+        egui::Stroke::new(1.0, theme::line(ui)),
+        egui::StrokeKind::Inside,
+    );
+    let pad = theme::STEP * 3.0;
+    let mut y = card.top() + pad;
+    let title = painter.layout_no_wrap(
+        Message::RenderEmptyTitle.text(lang).to_owned(),
+        egui::FontId::proportional(15.0),
+        theme::text(ui),
+    );
+    let title_pos = egui::pos2(card.center().x - title.size().x / 2.0, y);
+    painter.galley(title_pos, title.clone(), theme::text(ui));
+    y += title.size().y + theme::STEP * 2.0;
+    let hint_font = egui::FontId::proportional(12.0);
+    let hint = painter.layout(
+        Message::RenderEmptyHint.text(lang).to_owned(),
+        hint_font.clone(),
+        theme::text_dim(ui),
+        width - pad * 2.0,
+    );
+    painter.galley(egui::pos2(card.left() + pad, y), hint.clone(), theme::text_dim(ui));
+    y += hint.size().y + theme::STEP * 2.0;
+    let camera = Message::RenderEmptyCamera.with(lang, [camera_name]);
+    let camera_galley = painter.layout(camera, hint_font.clone(), theme::text_dim(ui), width - pad * 2.0);
+    painter.galley(egui::pos2(card.left() + pad, y), camera_galley.clone(), theme::text_dim(ui));
+    y += camera_galley.size().y + theme::STEP;
+    let summary = Message::RenderEmptyPreset
+        .with(lang, [settings.width.to_string(), settings.height.to_string(), settings.samples.to_string()]);
+    let summary_galley = painter.layout(summary, hint_font, theme::text_dim(ui), width - pad * 2.0);
+    painter.galley(egui::pos2(card.left() + pad, y), summary_galley, theme::text_dim(ui));
+}
+
+/// Paints the picture in its room, or the empty state before the first render, and returns the
 /// rectangle the picture occupies.
 ///
 /// Since Y44 the active render area is drawn over the picture: the area the next run will render is
@@ -1497,43 +1731,70 @@ fn paint_picture(
     view: &PictureView,
     settings: &Settings,
     region_frame: Option<FrameRect>,
+    stage: &Stage,
+    camera_name: &str,
     lang: text::Lang,
 ) -> Option<egui::Rect> {
+    paint_backdrop(ui, room);
+    let painter = ui.painter().with_clip_rect(room);
     let Some(picture) = picture else {
-        ui.painter().text(
-            room.center(),
-            egui::Align2::CENTER_CENTER,
-            Message::RenderNoPicture.text(lang),
-            egui::FontId::proportional(14.0),
-            theme::text_dim(ui),
-        );
+        paint_empty_state(ui, &painter, room, settings, camera_name, lang);
+        if stage.is_running() {
+            paint_badge(
+                ui,
+                &painter,
+                room.min + egui::vec2(theme::STEP * 2.0, theme::STEP * 2.0),
+                Message::RenderRenderingBadge.text(lang).to_owned(),
+                theme::accent_fill(ui),
+                theme::accent(ui),
+            );
+        }
         return None;
     };
     let base = base?;
     let rect = view.rendered(base, room);
-    let painter = ui.painter().with_clip_rect(room);
+    // A quiet frame around the plate: the picture is an object on a backdrop, not a hole in it.
+    let frame = rect.expand(theme::STEP * 0.75);
+    painter.rect_filled(frame, egui::CornerRadius::same(theme::RADIUS), theme::floating(ui));
+    painter.rect_stroke(
+        frame,
+        egui::CornerRadius::same(theme::RADIUS),
+        egui::Stroke::new(1.0, theme::line(ui)),
+        egui::StrokeKind::Inside,
+    );
     let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
     painter.image(picture.texture, rect, uv, theme::picture(ui));
     if let Some(area) = settings.area_rect(region_frame) {
         paint_render_area(ui, &painter, rect, effective_frame(&picture, settings), area);
     }
+    let badge_at = room.min + egui::vec2(theme::STEP * 2.0, theme::STEP * 2.0);
     if draft {
-        // A draft is temporary and visibly not the plate: the badge says so while the camera moves.
-        let font = egui::FontId::proportional(11.0);
-        let galley = painter.layout_no_wrap(Message::RenderDraftBadge.text(lang).to_owned(), font, theme::text(ui));
-        let pad = egui::vec2(theme::STEP * 2.0, theme::STEP);
-        let badge = egui::Rect::from_min_size(
-            room.min + egui::vec2(theme::STEP * 2.0, theme::STEP * 2.0),
-            galley.size() + pad * 2.0,
+        paint_badge(
+            ui,
+            &painter,
+            badge_at,
+            Message::RenderDraftBadge.text(lang).to_owned(),
+            theme::floating(ui),
+            theme::warn(ui),
         );
-        painter.rect_filled(badge, egui::CornerRadius::same(theme::RADIUS), theme::floating(ui));
-        painter.rect_stroke(
-            badge,
-            egui::CornerRadius::same(theme::RADIUS),
-            egui::Stroke::new(1.0, theme::line(ui)),
-            egui::StrokeKind::Inside,
+    } else if stage.is_running() {
+        paint_badge(
+            ui,
+            &painter,
+            badge_at,
+            Message::RenderRenderingBadge.text(lang).to_owned(),
+            theme::accent_fill(ui),
+            theme::accent(ui),
         );
-        painter.galley(badge.min + pad, galley, theme::text(ui));
+    } else if matches!(stage, Stage::Done(_)) {
+        paint_badge(
+            ui,
+            &painter,
+            badge_at,
+            Message::RenderSettledBadge.text(lang).to_owned(),
+            theme::floating(ui),
+            theme::text(ui),
+        );
     }
     Some(rect)
 }
@@ -1680,6 +1941,7 @@ fn picture_navigation(
     room: egui::Rect,
     base: egui::Rect,
     mode: PictureMode,
+    interact_id: egui::Id,
     input: PictureInput<'_>,
 ) -> Option<Action> {
     let PictureInput { settings, bounds, view, picture } = input;
@@ -1689,7 +1951,7 @@ fn picture_navigation(
     if !hit.is_positive() {
         return None;
     }
-    let response = ui.interact(hit, ui.make_persistent_id("render.page.picture"), egui::Sense::click_and_drag());
+    let response = ui.interact(hit, interact_id, egui::Sense::click_and_drag());
     // No hover tooltip here: a tooltip over the picture covered the status row and the progress bar,
     // which is the one line the person watches while a render runs. The mode buttons carry the
     // gesture hints and the idle status row names the gesture in force (U167).
@@ -1782,6 +2044,279 @@ fn picture_navigation(
     }
 }
 
+/// The live render pane a viewport leaf can become: the same picture, badges, status and region
+/// frame in the leaf's own rectangle, with compact camera/resolution/quality controls and the way
+/// back to the scene view (U219).
+///
+/// It draws no host of its own and is clipped to `rect`; the Document calls it over the leaf's
+/// region while `Document::viewport` skips that leaf's scene pass.
+pub fn pane_show(ui: &mut Ui, rect: egui::Rect, id: egui::Id, active: bool, page: Page<'_>) -> Option<Action> {
+    let lang = crate::language(ui.ctx());
+    let mut action = None;
+    let Page {
+        scene: _,
+        cameras,
+        lights: _,
+        regions: _,
+        region_frame,
+        camera_selected,
+        camera_size: _,
+        camera_free: _,
+        environment,
+        settings,
+        bounds,
+        stage,
+        picture,
+        has_image: _,
+        saved: _,
+        mode,
+        view,
+        draft,
+    } = page;
+    settings.sync_environment(environment);
+    settings.clamp(bounds);
+    if !rect.is_positive() {
+        return None;
+    }
+    let area = rect;
+    let painter = ui.painter().with_clip_rect(area);
+    let panel_fill = theme::panel(ui);
+    painter.rect_filled(area, egui::CornerRadius::ZERO, panel_fill);
+    let pad = theme::STEP * 2.0;
+    let inner = area.shrink(pad);
+    let top_height = 26.0;
+    let bottom_height = 78.0f32.min((inner.height() * 0.42).max(40.0));
+    let top = egui::Rect::from_min_max(inner.min, egui::pos2(inner.right(), inner.top() + top_height));
+    let bottom = egui::Rect::from_min_max(
+        egui::pos2(inner.left(), (inner.bottom() - bottom_height).max(top.bottom())),
+        inner.max,
+    );
+    let room = egui::Rect::from_min_max(
+        egui::pos2(inner.left(), top.bottom() + theme::STEP),
+        egui::pos2(inner.right(), bottom.top() - theme::STEP),
+    );
+    paint_backdrop(ui, room);
+    let fit_room = picture_fit_room(room);
+    let camera_name = cameras
+        .iter()
+        .find(|option| option.choice == camera_selected)
+        .map_or_else(|| Message::RenderViewCameraName.text(lang).to_owned(), |option| option.name.clone());
+    let base = picture.map(|picture| {
+        let base = fitted(fit_room, picture.width, picture.height);
+        if draft {
+            base
+        } else {
+            let room_scale = ui.ctx().pixels_per_point().max(f32::EPSILON);
+            let native = egui::vec2(picture.width as f32 / room_scale, picture.height as f32 / room_scale);
+            let shrink =
+                (native.x / base.width().max(f32::EPSILON)).min(native.y / base.height().max(f32::EPSILON)).min(1.0);
+            if shrink < 1.0 { egui::Rect::from_center_size(base.center(), base.size() * shrink) } else { base }
+        }
+    });
+    let picture_painter = ui.painter().with_clip_rect(room);
+    let mut picture_rect = None;
+    if let Some(picture) = picture
+        && let Some(base) = base
+    {
+        let rendered = view.rendered(base, room);
+        let frame = rendered.expand(theme::STEP * 0.75);
+        picture_painter.rect_filled(frame, egui::CornerRadius::same(theme::RADIUS), theme::floating(ui));
+        picture_painter.rect_stroke(
+            frame,
+            egui::CornerRadius::same(theme::RADIUS),
+            egui::Stroke::new(1.0, theme::line(ui)),
+            egui::StrokeKind::Inside,
+        );
+        let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        picture_painter.image(picture.texture, rendered, uv, theme::picture(ui));
+        if let Some(area) = settings.area_rect(region_frame) {
+            paint_render_area(ui, &picture_painter, rendered, effective_frame(&picture, settings), area);
+        }
+        picture_rect = Some(rendered);
+    } else {
+        paint_empty_state(ui, &picture_painter, room, settings, &camera_name, lang);
+    }
+    // Badges in the top bar: Draft preview / Rendering / Settled.
+    if draft {
+        paint_badge(
+            ui,
+            &painter,
+            egui::pos2(top.left() + 142.0, top.top() + 2.0),
+            Message::RenderDraftBadge.text(lang).to_owned(),
+            theme::floating(ui),
+            theme::warn(ui),
+        );
+    } else if stage.is_running() {
+        paint_badge(
+            ui,
+            &painter,
+            egui::pos2(top.left() + 142.0, top.top() + 2.0),
+            Message::RenderRenderingBadge.text(lang).to_owned(),
+            theme::accent_fill(ui),
+            theme::accent(ui),
+        );
+    } else if matches!(stage, Stage::Done(_)) {
+        paint_badge(
+            ui,
+            &painter,
+            egui::pos2(top.left() + 142.0, top.top() + 2.0),
+            Message::RenderSettledBadge.text(lang).to_owned(),
+            theme::floating(ui),
+            theme::text(ui),
+        );
+    }
+    // Top bar: the title and the way back to the scene view.
+    ui.scope_builder(
+        egui::UiBuilder::new().max_rect(top).layout(egui::Layout::left_to_right(egui::Align::Center)),
+        |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(top));
+            ui.set_width(top.width());
+            ui.spacing_mut().item_spacing.x = theme::STEP;
+            ui.label(RichText::new(Message::RenderPaneTitle.text(lang)).strong().color(theme::text(ui)));
+            let back_width = 88.0f32.min((ui.available_width() * 0.45).max(48.0));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_sized(egui::vec2(back_width, 24.0), egui::Button::new(Message::RenderPaneBack.text(lang)))
+                    .clicked()
+                {
+                    action = Some(Action::LeavePane);
+                }
+            });
+        },
+    );
+    // Picture navigation when this leaf is the active view.
+    if active
+        && let (Some(rendered), Some(picture)) = (picture_rect, picture)
+        && let Some(next) = picture_navigation(
+            ui,
+            rendered,
+            room,
+            base.unwrap_or(rendered),
+            mode,
+            id.with("picture"),
+            PictureInput { settings, bounds, view, picture },
+        )
+    {
+        action = Some(next);
+    }
+    // Bottom bar: status + progress, then the compact camera/quality controls and Render action.
+    ui.scope_builder(egui::UiBuilder::new().max_rect(bottom).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
+        ui.set_clip_rect(ui.clip_rect().intersect(bottom));
+        ui.set_width(bottom.width());
+        ui.spacing_mut().item_spacing.y = theme::STEP;
+        if let Stage::Running(run) = stage {
+            ui.add_sized(
+                egui::vec2(bottom.width(), BAR_HEIGHT),
+                egui::ProgressBar::new(run.fraction()).corner_radius(theme::RADIUS),
+            );
+        }
+        let (status, colour) = if let Some(run) = stage.run() {
+            (readings(run, lang), theme::text_dim(ui))
+        } else if let Stage::Failed(reason) = stage {
+            (Message::RenderFailed.with(lang, [reason.clone()]), theme::danger(ui))
+        } else if picture.is_none() {
+            (Message::RenderPaneEmpty.text(lang).to_owned(), theme::text_dim(ui))
+        } else {
+            let summary = Message::RenderSizeSummary
+                .with(lang, [settings.width.to_string(), settings.height.to_string(), settings.samples.to_string()]);
+            (summary, theme::text_dim(ui))
+        };
+        ui.horizontal(|ui| {
+            let width = ui.available_width().max(0.0);
+            ui.add(egui::Label::new(RichText::new(status.clone()).small().color(colour)).truncate())
+                .on_hover_text(status);
+            if stage.is_running() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let _ = width;
+                    if ui
+                        .add_sized(
+                            egui::vec2(64.0, 22.0),
+                            egui::Button::new(
+                                RichText::new(Message::RenderPaneStop.text(lang)).color(theme::danger(ui)),
+                            ),
+                        )
+                        .clicked()
+                    {
+                        action = Some(Action::Cancel);
+                    }
+                });
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = theme::STEP;
+            for (mode_value, label) in [
+                (PictureMode::View, Message::RenderModeView),
+                (PictureMode::Camera, Message::RenderModeCamera),
+                (PictureMode::Region, Message::RenderModeRegion),
+            ] {
+                let button = egui::Button::new(label.text(lang)).selected(mode == mode_value);
+                if ui.add_enabled(picture.is_some(), button).clicked() {
+                    action = Some(Action::SetMode(mode_value));
+                }
+            }
+            let camera_text = short_label(&camera_name, 12);
+            egui::ComboBox::from_id_salt(("render.pane.camera", id))
+                .width(94.0)
+                .selected_text(RichText::new(camera_text).color(theme::text(ui)))
+                .show_ui(ui, |ui| {
+                    for option in cameras {
+                        let row = ui
+                            .add(
+                                egui::Button::new(RichText::new(option.name.clone()).color(theme::text(ui)))
+                                    .selected(option.choice == camera_selected)
+                                    .min_size(egui::vec2(ui.available_width().max(0.0), 24.0)),
+                            )
+                            .on_hover_text(option.name.clone());
+                        if row.clicked() {
+                            action = Some(Action::ChooseCamera(option.choice));
+                            ui.close();
+                        }
+                    }
+                });
+            let preset_text = Preset::matching(settings)
+                .map(|preset| preset.label().text(lang).to_owned())
+                .unwrap_or_else(|| Message::RenderPresetCustom.text(lang).to_owned());
+            egui::ComboBox::from_id_salt(("render.pane.preset", id))
+                .width(86.0)
+                .selected_text(RichText::new(short_label(&preset_text, 10)).color(theme::text(ui)))
+                .show_ui(ui, |ui| {
+                    for preset in Preset::ALL {
+                        let row = ui
+                            .add(
+                                egui::Button::new(RichText::new(preset.label().text(lang)).color(theme::text(ui)))
+                                    .selected(Preset::matching(settings) == Some(preset))
+                                    .min_size(egui::vec2(ui.available_width().max(0.0), 24.0)),
+                            )
+                            .on_hover_text(preset.headline(lang));
+                        if row.clicked() {
+                            settings.apply(preset);
+                            ui.close();
+                        }
+                    }
+                });
+            ui.label(RichText::new(Message::RenderPaneSamples.text(lang)).small().color(theme::text_dim(ui)));
+            Scrub::new(&mut settings.samples)
+                .decimals(0)
+                .speed(1.0)
+                .range(bounds.min_samples..=bounds.max_samples)
+                .policy(CommitPolicy::Live)
+                .show(ui);
+            let running = stage.is_running();
+            let label = if running { Message::RenderPaneStop } else { Message::RenderPaneRenderAction };
+            let button = egui::Button::new(RichText::new(label.text(lang)).strong().color(theme::text(ui)))
+                .fill(theme::accent_fill(ui))
+                .stroke(egui::Stroke::new(1.0, theme::accent(ui)));
+            if ui.add_enabled(!running, button).clicked() {
+                action = Some(if running { Action::Cancel } else { Action::Render });
+            }
+        });
+    });
+    if stage.is_running() {
+        ui.ctx().request_repaint_after(Duration::from_millis(120));
+    }
+    action
+}
+
 /// The row under the picture: the bar while a run is in flight, or the draft's own note, and the
 /// numbers the run is.
 ///
@@ -1789,15 +2324,17 @@ fn picture_navigation(
 /// time it took and the time it needs. Where the picture goes is not part of it any more: the file is
 /// the save's own row in the rail (Y12). Cancel lives once, in the rail's fixed primary row, so a
 /// running render has one stop and not two.
-fn status_row(
-    ui: &mut Ui,
-    rect: egui::Rect,
-    stage: &Stage,
-    settings: &Settings,
+struct StatusRow<'a> {
+    stage: &'a Stage,
+    settings: &'a Settings,
     mode: PictureMode,
     draft: bool,
+    action: &'a mut Option<Action>,
     lang: text::Lang,
-) {
+}
+
+fn status_row(ui: &mut Ui, rect: egui::Rect, row: StatusRow<'_>) {
+    let StatusRow { stage, settings, mode, draft, action, lang } = row;
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.set_clip_rect(ui.clip_rect().intersect(rect));
         ui.spacing_mut().item_spacing.y = theme::STEP;
@@ -1828,7 +2365,22 @@ fn status_row(
             }
         };
         ui.horizontal(|ui| {
-            ui.add(egui::Label::new(RichText::new(text.clone()).color(colour)).truncate()).on_hover_text(text);
+            if stage.is_running() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let button =
+                        egui::Button::new(RichText::new(Message::RenderCancel.text(lang)).color(theme::danger(ui)))
+                            .min_size(egui::vec2(84.0, theme::STATUS_HEIGHT));
+                    if ui.add(button).clicked() {
+                        *action = Some(Action::Cancel);
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(text.clone()).color(colour)).truncate())
+                            .on_hover_text(text);
+                    });
+                });
+            } else {
+                ui.add(egui::Label::new(RichText::new(text.clone()).color(colour)).truncate()).on_hover_text(text);
+            }
         });
         // A size or a sample count that moved after the run is a picture of other numbers: say so
         // rather than letting a person read the plate as the settings above it (Y6).
@@ -1866,7 +2418,6 @@ fn clock(elapsed: Duration) -> String {
 /// One value rather than eight parameters: the rail reads the page and writes the one action it
 /// returns, which is the page's whole contract with the shell (ADR 0080).
 struct Rail<'a> {
-    scene: &'a str,
     cameras: &'a [CameraOption],
     lights: &'a [LightOption],
     regions: &'a [RegionOption],
@@ -1882,26 +2433,58 @@ struct Rail<'a> {
     lang: text::Lang,
 }
 
-/// One card of the rail: a quiet filled plate with a caption, one column wide.
-///
-/// Every card fills the rail's width and clips its contents; text wraps or truncates inside it, so a
-/// long scene name, a long path or a narrow window can never push a button past the window edge
-/// (U167). Colours come from the theme's own tokens, mixed here rather than typed as literals.
-fn card(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
-    let fill = theme::mix(theme::panel(ui), theme::control(ui), 45);
-    egui::Frame::new()
-        .fill(fill)
-        .stroke(egui::Stroke::new(1.0, theme::line(ui)))
-        .corner_radius(egui::CornerRadius::same(theme::RADIUS))
-        .inner_margin(egui::Margin::same(theme::STEP as i8 * 2))
-        .show(ui, |ui| {
-            let width = ui.available_width().max(0.0);
-            ui.set_min_width(width);
-            ui.set_max_width(width);
-            ui.label(RichText::new(title).strong().small().color(theme::text_dim(ui)));
-            ui.add_space(theme::STEP);
-            add(ui);
-        });
+/// One collapsible section of the rail: a strong small-caps caption, a quiet hairline and the rows
+/// grouped by intent, separated by spacing rather than nested boxes (U219).
+fn section(ui: &mut Ui, id: &str, title: &str, default_open: bool, add: impl FnOnce(&mut Ui)) {
+    let state_id = ui.make_persistent_id(("render.section", id));
+    let mut open = ui.memory(|memory| memory.data.get_temp::<bool>(state_id)).unwrap_or(default_open);
+    let width = ui.available_width().max(0.0);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 22.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter().with_clip_rect(rect);
+        let ink = if response.hovered() { theme::text(ui) } else { theme::text_dim(ui) };
+        // A drawn chevron rather than a font glyph: the bundled font has no triangle glyph, and a
+        // toggle that draws a missing-glyph box is worse than no toggle (U219).
+        let cx = rect.left() + theme::STEP * 2.0;
+        let cy = rect.center().y;
+        let half = 3.5;
+        let chevron: [egui::Pos2; 3] = if open {
+            [egui::pos2(cx - half, cy - 1.5), egui::pos2(cx, cy + 2.0), egui::pos2(cx + half, cy - 1.5)]
+        } else {
+            [egui::pos2(cx - 1.5, cy - half), egui::pos2(cx + 2.0, cy), egui::pos2(cx - 1.5, cy + half)]
+        };
+        painter.add(egui::Shape::line(chevron.to_vec(), egui::Stroke::new(1.4, ink)));
+        painter.text(
+            egui::pos2(rect.left() + theme::STEP * 4.5, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            title,
+            egui::FontId::proportional(11.5),
+            ink,
+        );
+        let line = egui::Rect::from_min_max(
+            egui::pos2(rect.left(), rect.bottom() - 0.5),
+            egui::pos2(rect.right(), rect.bottom()),
+        );
+        painter.rect_filled(line, egui::CornerRadius::ZERO, theme::line(ui));
+    }
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.clicked() {
+        open = !open;
+        ui.memory_mut(|memory| memory.data.insert_temp(state_id, open));
+    }
+    if open {
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, 0.0)))
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+            |ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = theme::STEP * 1.5;
+                add(ui);
+            },
+        );
+    }
+    ui.add_space(theme::STEP * 1.5);
 }
 
 /// A user string cut to a character count with an ellipsis, so a long camera name never widens the
@@ -1915,34 +2498,78 @@ fn short_label(text: &str, limit: usize) -> String {
     out
 }
 
-/// The rail beside the picture: what the render is of, the primary action, then the cards.
+/// The rail beside the picture: the sticky primary action at the bottom and the collapsible
+/// inspector sections above it in the order a render is made (U219).
 fn rail_content(ui: &mut Ui, rail: &mut Rail<'_>) {
     let lang = rail.lang;
-    let width = ui.available_width().max(0.0);
-    // Back sits at the top of the rail, on its own full-width row: the heading and the button no
-    // longer compete for one 320-point line (U167).
-    if ui.add_sized(egui::vec2(width, 24.0), egui::Button::new(Message::RenderBack.text(lang))).clicked() {
-        *rail.action = Some(Action::Close);
-    }
+    let rail_width = ui.available_width().max(0.0);
+    let remaining = (ui.available_height() - RUN_ROW_HEIGHT).max(0.0);
+    egui::ScrollArea::vertical().id_salt("render.rail").max_height(remaining).auto_shrink([false, false]).show(
+        ui,
+        |ui| {
+            ui.set_width(rail_width);
+            ui.spacing_mut().item_spacing.y = theme::STEP;
+            section(ui, "output", Message::RenderCardOutput.text(lang), true, |ui| output_card(ui, rail));
+            section(ui, "quality", Message::RenderCardQuality.text(lang), true, |ui| {
+                quality_card(ui, rail.settings, rail.bounds, rail.stage, lang);
+            });
+            section(ui, "save", Message::RenderCardSave.text(lang), true, |ui| {
+                save_card(ui, rail.settings, rail.has_image, rail.saved, rail.action, lang);
+            });
+            section(ui, "light", Message::RenderCardLightEnvironment.text(lang), true, |ui| {
+                environment_card(ui, rail.settings, rail.action, lang);
+                ui.add_space(theme::STEP * 2.0);
+                ui.separator();
+                ui.add_space(theme::STEP);
+                light_card(ui, rail.settings, lang);
+                ui.add_space(theme::STEP * 2.0);
+                ui.separator();
+                ui.add_space(theme::STEP);
+                ui.label(RichText::new(Message::RenderSceneLights.text(lang)).strong().small());
+                scene_lights_card(ui, rail.settings, rail.lights, rail.action, lang);
+            });
+            section(ui, "materials", Message::MaterialsTitle.text(lang), true, |ui| {
+                materials_card(ui, rail.action, lang);
+            });
+            section(ui, "look", Message::RenderCardLook.text(lang), true, |ui| look_card(ui, rail.settings, lang));
+        },
+    );
+    ui.set_width(rail_width);
     ui.add_space(theme::STEP);
-    ui.label(RichText::new(Message::RenderTitle.text(lang)).heading());
-    let scene_text = Message::RenderScene.with(lang, [rail.scene]);
-    ui.add(egui::Label::new(RichText::new(scene_text.clone()).color(theme::text_dim(ui))).truncate())
-        .on_hover_text(scene_text);
+    // The one primary action stays fixed at the bottom of the panel: Render while nothing runs,
+    // and the status strip carries Stop/Cancel while it does (U219).
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(egui::Rect::from_min_size(ui.cursor().min, egui::vec2(rail_width, RUN_ROW_HEIGHT)))
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+        |ui| {
+            ui.set_max_width(rail_width);
+            run_row(ui, rail.settings, rail.bounds, rail.stage, rail.action, lang);
+        },
+    );
+}
+
+/// The Output section: camera and its preview, resolution/aspect and region, the three work
+/// presets (Draft, Preview, Final) and the ready sizes (U219).
+fn output_card(ui: &mut Ui, rail: &mut Rail<'_>) {
+    let Rail {
+        cameras, camera_selected, camera_size, camera_free, settings, bounds, stage, regions, action, lang, ..
+    } = rail;
+    let lang = *lang;
+    let width = ui.available_width().max(0.0);
     ui.label(RichText::new(Message::RenderCameraLabel.text(lang)).color(theme::text_dim(ui)))
         .on_hover_text(Message::RenderCameraChooseHint.text(lang));
-    let selected_name = rail
-        .cameras
+    let selected_name = cameras
         .iter()
-        .find(|option| option.choice == rail.camera_selected)
+        .find(|option| option.choice == *camera_selected)
         .map_or_else(|| Message::RenderViewCameraName.text(lang).to_owned(), |option| option.name.clone());
     egui::ComboBox::from_id_salt("render.camera")
         .width(width)
         .selected_text(RichText::new(short_label(&selected_name, 26)).color(theme::text(ui)))
         .show_ui(ui, |ui| {
             ui.set_max_width(width.max(160.0));
-            for option in rail.cameras {
-                let selected = option.choice == rail.camera_selected;
+            for option in *cameras {
+                let selected = option.choice == *camera_selected;
                 let row = ui
                     .add(
                         egui::Button::new(RichText::new(short_label(&option.name, 32)).color(theme::text(ui)))
@@ -1951,82 +2578,45 @@ fn rail_content(ui: &mut Ui, rail: &mut Rail<'_>) {
                     )
                     .on_hover_text(option.name.clone());
                 if row.clicked() {
-                    *rail.action = Some(Action::ChooseCamera(option.choice));
+                    **action = Some(Action::ChooseCamera(option.choice));
                     ui.close();
                 }
             }
         });
-    if rail.camera_free {
+    if *camera_free {
         ui.label(RichText::new(Message::RenderCameraFree.text(lang)).small().color(theme::text_dim(ui)));
         let reset = ui
             .add(egui::Button::new(Message::RenderCameraReset.text(lang)).min_size(egui::vec2(width, 24.0)))
             .on_hover_text(Message::RenderCameraResetHint.text(lang));
         if reset.clicked() {
-            *rail.action = Some(Action::ResetCamera);
+            **action = Some(Action::ResetCamera);
         }
     }
-    ui.add_space(theme::STEP * 2.0);
-    // The one primary action stays fixed above the scroll: Render while nothing runs, Cancel while
-    // it does. It never hides below a card (U161, U167).
-    run_row(ui, rail.settings, rail.bounds, rail.stage, rail.action, lang);
-    ui.add_space(theme::STEP * 2.0);
-    ui.separator();
-    let remaining = ui.available_height().max(0.0);
-    egui::ScrollArea::vertical().id_salt("render.rail").max_height(remaining).auto_shrink([false, false]).show(
-        ui,
-        |ui| {
-            ui.set_width(ui.available_width().max(0.0));
-            ui.spacing_mut().item_spacing.y = theme::STEP * 2.0;
-            // Save and Materials stay above the Frame card: it grows with its area rows, and a
-            // door or a save that scrolls below the fold is one a maker stops seeing.
-            card(ui, Message::RenderSave.text(lang), |ui| save_card(ui, rail.has_image, rail.saved, rail.action, lang));
-            card(ui, Message::MaterialsTitle.text(lang), |ui| materials_card(ui, rail.action, lang));
-            card(ui, Message::RenderCardFrame.text(lang), |ui| {
-                frame_card(
-                    ui,
-                    FrameCard {
-                        settings: rail.settings,
-                        bounds: rail.bounds,
-                        stage: rail.stage,
-                        camera_size: rail.camera_size,
-                        regions: rail.regions,
-                        action: rail.action,
-                        lang,
-                    },
-                )
-            });
-            card(ui, Message::RenderCardEnvironment.text(lang), |ui| {
-                environment_card(ui, rail.settings, rail.action, lang)
-            });
-            card(ui, Message::RenderCardLight.text(lang), |ui| light_card(ui, rail.settings, lang));
-            card(ui, Message::RenderSceneLights.text(lang), |ui| {
-                scene_lights_card(ui, rail.settings, rail.lights, rail.action, lang)
-            });
-            card(ui, Message::RenderCardLook.text(lang), |ui| look_card(ui, rail.settings, lang));
-        },
-    );
-}
-
-/// The frame preset selector, the camera-size reset and the three numbers they fill.
-///
-/// The preset list is a selector rather than a row of two buttons: the ready sizes are the window
-/// draft, four screen resolutions and the A4/A5/photo plates at 300 dpi, and a selector keeps the
-/// card one column wide as the list grows (U167). Under it, the chosen scene camera's own frame is
-/// one press away; the numbers below remain the source of truth and can be typed or scrubbed.
-struct FrameCard<'a> {
-    settings: &'a mut Settings,
-    bounds: Bounds,
-    stage: &'a Stage,
-    camera_size: Option<model::CameraSize>,
-    regions: &'a [RegionOption],
-    action: &'a mut Option<Action>,
-    lang: text::Lang,
-}
-
-fn frame_card(ui: &mut Ui, card: FrameCard<'_>) {
-    let FrameCard { settings, bounds, stage, camera_size, regions, action, lang } = card;
-    let width = ui.available_width().max(0.0);
-    ui.label(RichText::new(Message::RenderPresetLabel.text(lang)).color(theme::text_dim(ui)));
+    ui.add_space(theme::STEP);
+    let (camera_label, camera_enabled) = match camera_size {
+        Some(size) => (
+            Message::RenderCameraSize.with(lang, [size.width().to_string(), size.height().to_string()]),
+            !stage.is_running(),
+        ),
+        None => (Message::RenderCameraSizeNone.text(lang).to_owned(), false),
+    };
+    let camera_button =
+        egui::Button::new(RichText::new(camera_label.clone()).color(theme::text(ui))).min_size(egui::vec2(width, 24.0));
+    let camera = ui.add_enabled(camera_enabled, camera_button);
+    let camera = if camera_enabled {
+        camera.on_hover_text(Message::RenderCameraSizeHint.text(lang))
+    } else {
+        camera.on_disabled_hover_text(Message::RenderCameraSizeHint.text(lang))
+    };
+    if camera.clicked()
+        && let Some(size) = camera_size
+    {
+        **action = Some(Action::UseCameraSize(*size));
+    }
+    ui.add_space(theme::STEP * 1.5);
+    ui.label(RichText::new(Message::RenderPresetLabel.text(lang)).strong().small());
+    preset_cards(ui, settings, lang);
+    ui.add_space(theme::STEP);
     let current = Preset::matching(settings);
     let selected_text = current
         .map(|preset| preset.headline(lang))
@@ -2052,28 +2642,6 @@ fn frame_card(ui: &mut Ui, card: FrameCard<'_>) {
                 }
             });
     });
-    ui.add_space(theme::STEP);
-    let (camera_label, camera_enabled) = match camera_size {
-        Some(size) => (
-            Message::RenderCameraSize.with(lang, [size.width().to_string(), size.height().to_string()]),
-            !stage.is_running(),
-        ),
-        None => (Message::RenderCameraSizeNone.text(lang).to_owned(), false),
-    };
-    let camera_button =
-        egui::Button::new(RichText::new(camera_label.clone()).color(theme::text(ui))).min_size(egui::vec2(width, 24.0));
-    let camera = ui.add_enabled(camera_enabled, camera_button);
-    let camera = if camera_enabled {
-        camera.on_hover_text(Message::RenderCameraSizeHint.text(lang))
-    } else {
-        camera.on_disabled_hover_text(Message::RenderCameraSizeHint.text(lang))
-    };
-    if camera.clicked()
-        && let Some(size) = camera_size
-    {
-        *action = Some(Action::UseCameraSize(size));
-    }
-    ui.add_space(theme::STEP);
     let summary = if settings.auto_size {
         Message::RenderWindowSummary.with(lang, [settings.samples.to_string()])
     } else {
@@ -2100,48 +2668,18 @@ fn frame_card(ui: &mut Ui, card: FrameCard<'_>) {
         number(ui, Message::RenderWidth, &mut settings.width, bounds.min_side..=widest, "");
         let tallest = bounds.widest(settings.width);
         number(ui, Message::RenderHeight, &mut settings.height, bounds.min_side..=tallest, "");
-        number(ui, Message::RenderSamples, &mut settings.samples, bounds.min_samples..=bounds.max_samples, "");
-        number(ui, Message::RenderTimeBudget, &mut settings.budget_seconds, 0..=MAX_TIME_BUDGET_SECONDS, "s");
-        let bounces = ui.label(Message::RenderBounces.text(lang)).on_hover_text(Message::RenderBouncesHint.text(lang));
-        let _ = bounces;
-        ui.horizontal(|ui| {
-            Scrub::new(&mut settings.bounces)
-                .decimals(0)
-                .speed(1.0)
-                .range(bounds.min_bounces..=bounds.max_bounces)
-                .policy(CommitPolicy::Live)
-                .show(ui)
-                .response
-                .on_hover_text(Message::RenderBouncesHint.text(lang));
-        });
-        ui.end_row();
-        ui.label(Message::RenderClamp.text(lang)).on_hover_text(Message::RenderClampHint.text(lang));
-        ui.horizontal(|ui| {
-            Scrub::new(&mut settings.sample_clamp)
-                .decimals(0)
-                .speed(1.0)
-                .range(0.0..=bounds.max_clamp)
-                .policy(CommitPolicy::Live)
-                .show(ui)
-                .response
-                .on_hover_text(Message::RenderClampHint.text(lang));
-        });
-        ui.end_row();
     });
     // A size a person typed is theirs: the draft stops following the window.
     if (settings.width, settings.height) != typed_before {
         settings.auto_size = false;
     }
-    // The area of the frame this render outputs (Y28): the whole frame, a typed rectangle or the
-    // rectangle around a scene node. The area row and every field stay in place in every mode; a
-    // field that does not belong to the chosen mode is disabled with its reason.
     ui.add_space(theme::STEP);
     let crop_enabled = settings.area == RenderArea::Crop;
     let region_enabled = settings.area == RenderArea::Region;
     egui::Grid::new("render.area").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(ui, |ui| {
         ui.label(Message::RenderArea.text(lang));
         egui::ComboBox::from_id_salt("render.area.kind")
-            .width(150.0f32.min(ui.available_width().max(0.0)))
+            .width(140.0f32.min(ui.available_width().max(0.0)))
             .selected_text(RichText::new(settings.area.label().text(lang)).color(theme::text(ui)))
             .show_ui(ui, |ui| {
                 ui.set_max_width(160.0f32.max(ui.available_width()));
@@ -2190,11 +2728,11 @@ fn frame_card(ui: &mut Ui, card: FrameCard<'_>) {
                 .map(|option| short_label(&option.name, 24));
             let text = selected.clone().unwrap_or_else(|| Message::RenderRegionNone.text(lang).to_owned());
             let combo = egui::ComboBox::from_id_salt("render.area.region")
-                .width(150.0f32.min(ui.available_width().max(0.0)))
+                .width(140.0f32.min(ui.available_width().max(0.0)))
                 .selected_text(RichText::new(text).color(theme::text(ui)))
                 .show_ui(ui, |ui| {
                     ui.set_max_width(ui.available_width().max(160.0));
-                    for option in regions {
+                    for option in *regions {
                         let name = short_label(&option.name, 32);
                         let row = ui.add(
                             egui::Button::new(RichText::new(name).color(theme::text(ui)))
@@ -2227,12 +2765,182 @@ fn frame_card(ui: &mut Ui, card: FrameCard<'_>) {
                 .wrap_mode(egui::TextWrapMode::Wrap),
         );
     }
-    if let Some(reason) = settings.area_error(bounds, lang) {
+    if let Some(reason) = settings.area_error(*bounds, lang) {
         ui.add(
             egui::Label::new(RichText::new(reason).small().color(theme::danger(ui)))
                 .wrap_mode(egui::TextWrapMode::Wrap),
         );
     }
+}
+
+/// The three work presets as cards with a short description: Draft (window), Preview (Full HD) and
+/// Final (A4 print); the ready-size selector below still reaches every other plate (U219).
+fn preset_cards(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
+    let current = Preset::matching(settings);
+    let choices = [
+        (Preset::Draft, Message::RenderPresetDraft, Message::RenderPresetDraftDesc),
+        (Preset::ScreenFullHd, Message::RenderPresetPreview, Message::RenderPresetPreviewDesc),
+        (Preset::Print, Message::RenderPresetFinal, Message::RenderPresetFinalDesc),
+    ];
+    let width = ui.available_width().max(0.0);
+    for (preset, name, description) in choices {
+        let selected = current == Some(preset);
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 44.0), egui::Sense::click());
+        if ui.is_rect_visible(rect) {
+            let painter = ui.painter().with_clip_rect(rect);
+            let fill = if selected {
+                theme::mix(theme::control(ui), theme::accent(ui), 22)
+            } else if response.hovered() {
+                theme::control_hover(ui)
+            } else {
+                theme::mix(theme::panel(ui), theme::control(ui), 35)
+            };
+            painter.rect(
+                rect,
+                egui::CornerRadius::same(theme::RADIUS),
+                fill,
+                egui::Stroke::new(1.0, if selected { theme::accent(ui) } else { theme::line(ui) }),
+                egui::StrokeKind::Inside,
+            );
+            let inner_width = (rect.width() - theme::STEP * 3.0).max(20.0);
+            let title =
+                painter.layout_no_wrap(name.text(lang).to_owned(), egui::FontId::proportional(12.5), theme::text(ui));
+            let _ = inner_width;
+            painter.galley(
+                egui::pos2(rect.left() + theme::STEP * 1.5, rect.top() + theme::STEP * 1.25),
+                title.clone(),
+                theme::text(ui),
+            );
+            let desc = painter.layout(
+                description.text(lang).to_owned(),
+                egui::FontId::proportional(10.5),
+                theme::text_dim(ui),
+                inner_width,
+            );
+            painter.galley(
+                egui::pos2(rect.left() + theme::STEP * 1.5, rect.bottom() - theme::STEP * 1.25 - desc.size().y),
+                desc.clone(),
+                theme::text_dim(ui),
+            );
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, name.text(lang))
+            });
+        }
+        let response = response.on_hover_text(description.text(lang));
+        if response.clicked() {
+            settings.apply(preset);
+        }
+        ui.add_space(theme::STEP);
+    }
+}
+
+/// The Quality section: samples, bounces, time budget and the denoise pair, with the sample clamp
+/// and the learned pass under Advanced (U219).
+fn quality_card(ui: &mut Ui, settings: &mut Settings, bounds: Bounds, stage: &Stage, lang: text::Lang) {
+    egui::Grid::new("render.quality").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(ui, |ui| {
+        let number = |ui: &mut Ui,
+                      name: Message,
+                      value: &mut u32,
+                      range: core::ops::RangeInclusive<u32>,
+                      unit: &str,
+                      hint: Option<Message>| {
+            let label = ui.label(name.text(lang));
+            if let Some(hint) = hint {
+                label.on_hover_text(hint.text(lang));
+            }
+            ui.horizontal(|ui| {
+                let mut scrub = Scrub::new(value).decimals(0).speed(1.0).range(range).policy(CommitPolicy::Live);
+                if !unit.is_empty() {
+                    scrub = scrub.unit(unit);
+                }
+                scrub.show(ui);
+            });
+            ui.end_row();
+        };
+        let _ = stage;
+        number(ui, Message::RenderSamples, &mut settings.samples, bounds.min_samples..=bounds.max_samples, "", None);
+        number(ui, Message::RenderTimeBudget, &mut settings.budget_seconds, 0..=MAX_TIME_BUDGET_SECONDS, "s", None);
+        number(
+            ui,
+            Message::RenderBounces,
+            &mut settings.bounces,
+            bounds.min_bounces..=bounds.max_bounces,
+            "",
+            Some(Message::RenderBouncesHint),
+        );
+        ui.checkbox(&mut settings.denoise, Message::RenderDenoise.text(lang))
+            .on_hover_text(Message::RenderDenoiseHint.text(lang));
+        ui.end_row();
+        ui.label(Message::RenderDenoiseStrength.text(lang));
+        ui.horizontal(|ui| {
+            let enabled = settings.denoise;
+            let outcome = ui
+                .add_enabled_ui(enabled, |ui| {
+                    Scrub::new(&mut settings.denoise_strength)
+                        .decimals(0)
+                        .speed(1.0)
+                        .range(0.0..=100.0)
+                        .unit("%")
+                        .policy(CommitPolicy::Live)
+                        .show(ui)
+                })
+                .inner;
+            if !enabled {
+                outcome.response.on_disabled_hover_text(Message::RenderDenoiseOff.text(lang));
+            }
+        });
+        ui.end_row();
+    });
+    if !settings.denoise {
+        ui.add(
+            egui::Label::new(RichText::new(Message::RenderDenoiseOff.text(lang)).small().color(theme::text_dim(ui)))
+                .wrap_mode(egui::TextWrapMode::Wrap),
+        );
+    }
+    ui.add_space(theme::STEP);
+    egui::CollapsingHeader::new(
+        RichText::new(Message::RenderCardAdvanced.text(lang)).strong().small().color(theme::text_dim(ui)),
+    )
+    .id_salt("render.section.advanced")
+    .default_open(true)
+    .show(ui, |ui| {
+        egui::Grid::new("render.advanced").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(ui, |ui| {
+            ui.label(Message::RenderClamp.text(lang)).on_hover_text(Message::RenderClampHint.text(lang));
+            ui.horizontal(|ui| {
+                Scrub::new(&mut settings.sample_clamp)
+                    .decimals(0)
+                    .speed(1.0)
+                    .range(0.0..=bounds.max_clamp)
+                    .policy(CommitPolicy::Live)
+                    .show(ui)
+                    .response
+                    .on_hover_text(Message::RenderClampHint.text(lang));
+            });
+            ui.end_row();
+            ui.horizontal(|ui| {
+                let enabled = settings.denoise;
+                let response = ui
+                    .add_enabled_ui(enabled, |ui| {
+                        ui.checkbox(&mut settings.neural, Message::RenderNeural.text(lang))
+                            .on_hover_text(Message::RenderNeuralHint.text(lang))
+                    })
+                    .inner;
+                if !enabled {
+                    response.on_disabled_hover_text(Message::RenderNeuralOff.text(lang));
+                }
+            });
+            ui.label(RichText::new(Message::RenderNeuralNext.text(lang)).small().color(theme::text_dim(ui)));
+            ui.end_row();
+        });
+        if !settings.denoise {
+            for message in [Message::RenderDenoiseOff, Message::RenderNeuralOff] {
+                ui.add(
+                    egui::Label::new(RichText::new(message.text(lang)).small().color(theme::text_dim(ui)))
+                        .wrap_mode(egui::TextWrapMode::Wrap),
+                );
+            }
+        }
+    });
 }
 
 /// The environment card: the scene's own HDRI map or physical sky (Y32).
@@ -2243,6 +2951,8 @@ fn frame_card(ui: &mut Ui, card: FrameCard<'_>) {
 /// shell owns the command and its undo entry.
 fn environment_card(ui: &mut Ui, settings: &mut Settings, action: &mut Option<Action>, lang: text::Lang) {
     let mut edit = settings.environment.clone();
+    let mut edited = false;
+    let mut commit_now = false;
     let mut committed = false;
     ui.label(RichText::new(Message::RenderEnvironmentMode.text(lang)).color(theme::text_dim(ui)));
     ui.horizontal_wrapped(|ui| {
@@ -2251,10 +2961,13 @@ fn environment_card(ui: &mut Ui, settings: &mut Settings, action: &mut Option<Ac
             let button = egui::Button::new(mode.label().text(lang)).selected(selected).min_size(egui::vec2(0.0, 24.0));
             if ui.add(button).clicked() {
                 edit.mode = mode;
-                if mode != EnvironmentMode::Hdri || !edit.path.trim().is_empty() {
-                    committed = true;
-                } else {
-                    settings.environment_error = None;
+                edit.touch();
+                edited = true;
+                settings.environment_error = None;
+                // None and Sky are ready at once; HDRI waits for a path before Apply commits it,
+                // and stays selected while the person types or browses for the map (U219).
+                if mode == EnvironmentMode::None || mode == EnvironmentMode::Sky || !edit.path.trim().is_empty() {
+                    commit_now = true;
                 }
             }
         }
@@ -2266,22 +2979,52 @@ fn environment_card(ui: &mut Ui, settings: &mut Settings, action: &mut Option<Ac
         ui.label(Message::RenderEnvironmentPath.text(lang));
     });
     ui.horizontal(|ui| {
-        let field_width = (ui.available_width() - 100.0).max(60.0);
+        // A swatch beside the path names the chosen source at a glance (U219).
+        let swatch_size = egui::vec2(24.0, 24.0);
+        let (swatch, _) = ui.allocate_exact_size(swatch_size, egui::Sense::hover());
+        let fill = match edit.mode {
+            EnvironmentMode::None => theme::control(ui),
+            EnvironmentMode::Hdri => theme::mix(theme::control(ui), theme::accent(ui), 35),
+            EnvironmentMode::Sky => theme::mix(theme::control(ui), theme::warn(ui), 35),
+        };
+        ui.painter().rect(
+            swatch,
+            egui::CornerRadius::same(theme::RADIUS),
+            fill,
+            egui::Stroke::new(1.0, theme::line(ui)),
+            egui::StrokeKind::Inside,
+        );
+        let swatch_response =
+            ui.interact(swatch, ui.make_persistent_id("render.environment.swatch"), egui::Sense::hover());
+        swatch_response.on_hover_text(Message::RenderEnvironmentSwatch.text(lang));
+        let spacing = ui.spacing().item_spacing.x;
+        let fixed = 24.0 + 76.0 + 70.0 + spacing * 4.0;
+        let width = (ui.available_width() - fixed).max(36.0);
         let response = ui.add_enabled(
             hdri,
             egui::TextEdit::singleline(&mut edit.path)
                 .hint_text(Message::RenderEnvironmentPathHint.text(lang))
-                .desired_width(field_width),
+                .desired_width(width),
         );
         let response =
             if hdri { response.on_hover_text(Message::RenderEnvironmentPathHint.text(lang)) } else { response };
-        let _ = response;
-        let apply = ui.add_enabled(
-            hdri && !edit.path.trim().is_empty(),
-            egui::Button::new(Message::RenderEnvironmentApply.text(lang)).min_size(egui::vec2(80.0, 24.0)),
-        );
-        if apply.clicked() {
-            committed = true;
+        if response.changed() {
+            edit.touch();
+            edited = true;
+            settings.environment_error = None;
+        }
+        let browse = ui.add_enabled_ui(hdri, |ui| {
+            ui.add_sized(egui::vec2(76.0, 24.0), egui::Button::new(Message::RenderEnvironmentBrowse.text(lang)))
+        });
+        if browse.inner.clicked() {
+            *action = Some(Action::BrowseEnvironment);
+        }
+        let apply = ui.add_enabled_ui(edit.build().is_ok(), |ui| {
+            ui.add_sized(egui::vec2(70.0, 24.0), egui::Button::new(Message::RenderEnvironmentApply.text(lang)))
+        });
+        if apply.inner.clicked() {
+            commit_now = true;
+            edited = true;
         }
     });
     egui::Grid::new("render.environment").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(ui, |ui| {
@@ -2313,8 +3056,13 @@ fn environment_card(ui: &mut Ui, settings: &mut Settings, action: &mut Option<Ac
             ui.end_row();
             did
         };
-        committed |= row(ui, Message::RenderEnvironmentRotation, hdri, &mut edit.rotation, -360.0..=360.0, 1.0, 1, "°");
-        committed |= row(
+        let rotation =
+            row(ui, Message::RenderEnvironmentRotation, hdri, &mut edit.rotation, -360.0..=360.0, 1.0, 1, "°");
+        if rotation {
+            edited = true;
+        }
+        committed |= rotation;
+        let intensity = row(
             ui,
             Message::RenderEnvironmentIntensity,
             hdri,
@@ -2324,11 +3072,23 @@ fn environment_card(ui: &mut Ui, settings: &mut Settings, action: &mut Option<Ac
             2,
             "",
         );
-        committed |=
+        if intensity {
+            edited = true;
+        }
+        committed |= intensity;
+        let elevation =
             row(ui, Message::RenderEnvironmentSunElevation, sky, &mut edit.sun_elevation, -10.0..=90.0, 1.0, 1, "°");
-        committed |=
+        if elevation {
+            edited = true;
+        }
+        committed |= elevation;
+        let azimuth =
             row(ui, Message::RenderEnvironmentSunAzimuth, sky, &mut edit.sun_azimuth, 0.0..=360.0, 1.0, 1, "°");
-        committed |= row(
+        if azimuth {
+            edited = true;
+        }
+        committed |= azimuth;
+        let turbidity = row(
             ui,
             Message::RenderEnvironmentTurbidity,
             sky,
@@ -2338,7 +3098,11 @@ fn environment_card(ui: &mut Ui, settings: &mut Settings, action: &mut Option<Ac
             2,
             "",
         );
-        committed |= row(
+        if turbidity {
+            edited = true;
+        }
+        committed |= turbidity;
+        let sky_intensity = row(
             ui,
             Message::RenderEnvironmentSkyIntensity,
             sky,
@@ -2348,14 +3112,24 @@ fn environment_card(ui: &mut Ui, settings: &mut Settings, action: &mut Option<Ac
             2,
             "",
         );
+        if sky_intensity {
+            edited = true;
+        }
+        committed |= sky_intensity;
     });
     ui.add(
         egui::Label::new(RichText::new(Message::RenderEnvironmentHint.text(lang)).small().color(theme::text_dim(ui)))
             .wrap_mode(egui::TextWrapMode::Wrap),
     );
-    if committed {
+    if edited {
         settings.environment = edit;
-        settings.environment.commit(action, &mut settings.environment_error);
+    }
+    if commit_now || committed {
+        let mut next = None;
+        let committed_ok = settings.environment.commit(&mut next, &mut settings.environment_error);
+        if committed_ok {
+            *action = next;
+        }
     }
     if let Some(error) = &settings.environment_error {
         ui.colored_label(theme::danger(ui), error);
@@ -2412,53 +3186,7 @@ fn light_card(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
                 .show(ui);
         });
         ui.end_row();
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut settings.denoise, Message::RenderDenoise.text(lang))
-                .on_hover_text(Message::RenderDenoiseHint.text(lang));
-        });
-        ui.end_row();
-        ui.horizontal(|ui| {
-            let enabled = settings.denoise;
-            let response = ui
-                .add_enabled_ui(enabled, |ui| {
-                    ui.checkbox(&mut settings.neural, Message::RenderNeural.text(lang))
-                        .on_hover_text(Message::RenderNeuralHint.text(lang))
-                })
-                .inner;
-            if !enabled {
-                response.on_disabled_hover_text(Message::RenderNeuralOff.text(lang));
-            }
-        });
-        ui.label(RichText::new(Message::RenderNeuralNext.text(lang)).small().color(theme::text_dim(ui)));
-        ui.end_row();
-        ui.label(Message::RenderDenoiseStrength.text(lang));
-        ui.horizontal(|ui| {
-            let enabled = settings.denoise;
-            let outcome = ui
-                .add_enabled_ui(enabled, |ui| {
-                    Scrub::new(&mut settings.denoise_strength)
-                        .decimals(0)
-                        .speed(1.0)
-                        .range(0.0..=100.0)
-                        .unit("%")
-                        .policy(CommitPolicy::Live)
-                        .show(ui)
-                })
-                .inner;
-            if !enabled {
-                outcome.response.on_disabled_hover_text(Message::RenderDenoiseOff.text(lang));
-            }
-        });
-        ui.end_row();
     });
-    if !settings.denoise {
-        for message in [Message::RenderDenoiseOff, Message::RenderNeuralOff] {
-            ui.add(
-                egui::Label::new(RichText::new(message.text(lang)).small().color(theme::text_dim(ui)))
-                    .wrap_mode(egui::TextWrapMode::Wrap),
-            );
-        }
-    }
 }
 
 /// The look card: the filmic curve, white balance, glare, contrast and the lens (Y22).
@@ -2662,10 +3390,99 @@ fn look_card(ui: &mut Ui, settings: &mut Settings, lang: text::Lang) {
 /// is one, and pressing it asks the system file manager through the same order the scene's own save
 /// uses (ADR 0182). A refused save keeps the image and prints its sentence here, and the long path
 /// wraps inside the card instead of pushing the card wider than the window (U167).
-fn save_card(ui: &mut Ui, has_image: bool, saved: Option<&Saved>, action: &mut Option<Action>, lang: text::Lang) {
+fn save_card(
+    ui: &mut Ui,
+    settings: &mut Settings,
+    has_image: bool,
+    saved: Option<&Saved>,
+    action: &mut Option<Action>,
+    lang: text::Lang,
+) {
     let width = ui.available_width().max(0.0);
-    let button = egui::Button::new(Message::RenderSaveAs.text(lang)).min_size(egui::vec2(width, 24.0));
-    let button = ui.add_enabled(has_image, button);
+    // Format: the three encoders the tracer writes (U219).
+    egui::Grid::new("render.save.format").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(ui, |ui| {
+        ui.label(Message::RenderSaveFormat.text(lang));
+        egui::ComboBox::from_id_salt("render.save.format.kind")
+            .width((width - 80.0).max(120.0))
+            .selected_text(RichText::new(settings.save_format.label().text(lang)).color(theme::text(ui)))
+            .show_ui(ui, |ui| {
+                for format in SaveFormat::ALL {
+                    let row = ui.add(
+                        egui::Button::new(RichText::new(format.label().text(lang)).color(theme::text(ui)))
+                            .selected(settings.save_format == format)
+                            .min_size(egui::vec2(ui.available_width().max(0.0), 24.0)),
+                    );
+                    if row.clicked() {
+                        settings.save_format = format;
+                        ui.close();
+                    }
+                }
+            });
+        ui.end_row();
+    });
+    ui.add_space(theme::STEP);
+    ui.label(Message::RenderSavePath.text(lang));
+    ui.horizontal(|ui| {
+        let browse_width = 72.0;
+        let spacing = ui.spacing().item_spacing.x;
+        let field_width = (ui.available_width() - browse_width - spacing).max(36.0);
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut settings.save_path)
+                .hint_text(Message::RenderSavePathHint.text(lang))
+                .desired_width(field_width),
+        );
+        field.on_hover_text(Message::RenderSavePathHint.text(lang));
+        if ui
+            .add_sized(egui::vec2(browse_width, 24.0), egui::Button::new(Message::RenderSaveBrowse.text(lang)))
+            .clicked()
+        {
+            *action = Some(Action::BrowseSave);
+        }
+    });
+    let path = if !settings.save_path.trim().is_empty() {
+        settings.save_path.clone()
+    } else if let Some(Saved::Written(path)) = saved {
+        path.display().to_string()
+    } else {
+        String::new()
+    };
+    ui.horizontal(|ui| {
+        let half = ((ui.available_width() - theme::STEP) / 2.0).max(60.0);
+        let folder_enabled = !path.trim().is_empty();
+        let open = ui.add_enabled_ui(folder_enabled, |ui| {
+            ui.add_sized(egui::vec2(half, 24.0), egui::Button::new(Message::RenderSaveOpenFolder.text(lang)))
+        });
+        let open = open.inner;
+        let open =
+            if folder_enabled { open } else { open.on_disabled_hover_text(Message::RenderSaveNoPath.text(lang)) };
+        if open.clicked() {
+            *action = Some(Action::OpenSaveFolder);
+        }
+        let copy = ui.add_enabled_ui(folder_enabled, |ui| {
+            ui.add_sized(egui::vec2(half, 24.0), egui::Button::new(Message::RenderSaveCopy.text(lang)))
+        });
+        let copy = copy.inner;
+        let copy =
+            if folder_enabled { copy } else { copy.on_disabled_hover_text(Message::RenderSaveNoPath.text(lang)) };
+        if copy.clicked() {
+            ui.ctx().copy_text(path.clone());
+            let copied = egui::Id::unique("render.save.copied");
+            ui.memory_mut(|memory| memory.data.insert_temp(copied, true));
+        }
+    });
+    let copied = egui::Id::unique("render.save.copied");
+    if ui.memory(|memory| memory.data.get_temp::<bool>(copied).unwrap_or(false)) {
+        ui.add(
+            egui::Label::new(RichText::new(Message::RenderSaveCopied.text(lang)).small().color(theme::text_dim(ui)))
+                .wrap_mode(egui::TextWrapMode::Wrap),
+        );
+    }
+    ui.add_space(theme::STEP);
+    let button = ui
+        .add_enabled_ui(has_image, |ui| {
+            ui.add_sized(egui::vec2(width, 28.0), egui::Button::new(Message::RenderSaveAs.text(lang)))
+        })
+        .inner;
     let button = if has_image { button } else { button.on_disabled_hover_text(Message::RenderSaveNothing.text(lang)) };
     if button.clicked() {
         *action = Some(Action::Save);
@@ -2694,8 +3511,8 @@ fn save_card(ui: &mut Ui, has_image: bool, saved: Option<&Saved>, action: &mut O
 /// settings, where a workshop's look lives (ADR 0251).
 fn materials_card(ui: &mut Ui, action: &mut Option<Action>, lang: text::Lang) {
     let width = ui.available_width().max(0.0);
-    let button = egui::Button::new(Message::MaterialsOpen.text(lang)).min_size(egui::vec2(width, 24.0));
-    if ui.add(button).on_hover_text(Message::MaterialsOpenHint.text(lang)).clicked() {
+    let button = egui::Button::new(Message::MaterialsOpen.text(lang));
+    if ui.add_sized(egui::vec2(width, 24.0), button).on_hover_text(Message::MaterialsOpenHint.text(lang)).clicked() {
         *action = Some(Action::Materials);
     }
     ui.add(
@@ -2718,21 +3535,24 @@ fn run_row(
 ) {
     let width = ui.available_width().max(0.0);
     if stage.is_running() {
-        let button = egui::Button::new(RichText::new(Message::RenderCancel.text(lang)).color(theme::danger(ui)))
-            .min_size(egui::vec2(width, 32.0));
-        if ui.add(button).clicked() {
-            *action = Some(Action::Cancel);
-        }
+        // Cancel lives in the status strip while the run is in flight, so the bottom of the rail
+        // does not repeat a second stop control (U219).
+        let _ = (action, width);
         return;
     }
     let why = settings.refusal_text(bounds, lang);
-    let button =
-        egui::Button::new(RichText::new(Message::RenderStart.text(lang)).strong().size(14.0).color(theme::text(ui)))
-            .fill(theme::accent_fill(ui))
-            .stroke(egui::Stroke::new(1.0, theme::accent(ui)))
-            .min_size(egui::vec2(width, 32.0));
     let enabled = why.is_none();
-    let response = ui.add_enabled(enabled, button);
+    let response = ui
+        .allocate_ui_with_layout(egui::vec2(width, 32.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.set_width(width);
+            let button = egui::Button::new(
+                RichText::new(Message::RenderStart.text(lang)).strong().size(14.0).color(theme::text(ui)),
+            )
+            .fill(theme::accent_fill(ui))
+            .stroke(egui::Stroke::new(1.0, theme::accent(ui)));
+            ui.add_enabled_ui(enabled, |ui| ui.add_sized(egui::vec2(width, 32.0), button)).inner
+        })
+        .inner;
     let response = if let Some(why) = why.as_deref() { response.on_disabled_hover_text(why) } else { response };
     if response.clicked() {
         *action = Some(Action::Render);
@@ -3086,10 +3906,12 @@ mod tests {
         let save = Message::RenderSaveAs.text(text::Lang::En);
 
         let mut idle = PageRun::new(Stage::Idle, false);
+        idle.screen = egui::vec2(1400.0, 2800.0);
         assert_eq!(idle.click(render), Some(Action::Render), "Render runs with no destination");
         assert_eq!(idle.click(save), None, "Save has no picture to write yet");
 
         let mut done = PageRun::new(Stage::Done(run(4, 4)), true);
+        done.screen = egui::vec2(1400.0, 2800.0);
         assert_eq!(done.click(save), Some(Action::Save), "a finished picture is saved where the person says");
 
         // A save that refused keeps the image and says why; the button is pressed again.
@@ -3100,6 +3922,7 @@ mod tests {
 
         // A run in flight keeps the earlier picture savable and takes Cancel in Render's place.
         let mut running = PageRun::new(Stage::Running(run(2, 8)), true);
+        running.screen = egui::vec2(1400.0, 2800.0);
         let cancel = Message::RenderCancel.text(text::Lang::En);
         assert_eq!(running.click(save), Some(Action::Save), "the picture the run replaced is still held");
         assert_eq!(running.click(cancel), Some(Action::Cancel));
@@ -3155,7 +3978,7 @@ mod tests {
             assert_eq!(painted.len(), 1, "one picture is painted at {screen:?}");
             let rect = painted[0];
             let room = picture_room(area);
-            let expected = fitted(room, 1600, 800);
+            let expected = fitted(picture_fit_room(room), 1600, 800);
             assert_eq!(rect.size(), expected.size(), "the picture is fitted at {screen:?}");
             assert_eq!(rect.center(), expected.center(), "and centred at {screen:?}");
             assert!(room.contains_rect(rect), "the picture is inside its room at {screen:?}");
@@ -4384,5 +5207,218 @@ mod tests {
         let built = edit.build().expect("a valid sky");
         edit.sync(&built);
         assert_eq!(edit.source, built);
+    }
+    #[test]
+    fn hdri_mode_and_path_edits_stay_in_the_draft_until_apply() {
+        // U219: clicking HDRI with an empty path must stay selected, typing a path must survive the
+        // document's sync until Apply, and Apply commits the HDRI record once.
+        let mut edit = EnvironmentEdit::from_environment(&model::Environment::None);
+        edit.mode = EnvironmentMode::Hdri;
+        edit.touch();
+        edit.path = "studio.hdr".to_owned();
+        edit.sync(&model::Environment::None);
+        assert_eq!(edit.mode, EnvironmentMode::Hdri, "the document sync leaves the draft alone");
+        assert_eq!(edit.path, "studio.hdr", "and keeps the typed path");
+        let built = edit.build().expect("the map builds");
+        assert!(matches!(built, model::Environment::Hdri(_)));
+        let mut action = None;
+        let mut error = None;
+        assert!(edit.commit(&mut action, &mut error));
+        assert!(error.is_none());
+        assert_eq!(action, Some(Action::SetEnvironment(built)));
+        assert!(!edit.dirty, "a committed edit is clean again");
+
+        // Through the page: press HDRI with no path; no action and the mode stays selected.
+        let mut page = PageRun::new(Stage::Idle, false);
+        page.screen = egui::vec2(1400.0, 2800.0);
+        let (_, output) = page.frame(Vec::new());
+        assert!(
+            text_center_where(&output, |text| text == Message::RenderEnvironmentHdri.text(text::Lang::En)).is_some()
+        );
+        let action = page.click(Message::RenderEnvironmentHdri.text(text::Lang::En));
+        assert_eq!(action, None, "an HDRI with no path waits instead of committing");
+        let (_, output) = page.frame(Vec::new());
+        assert!(
+            text_center_where(&output, |text| text == Message::RenderEnvironmentHdri.text(text::Lang::En)).is_some(),
+            "the HDRI choice stays selected"
+        );
+        assert_eq!(page.settings.environment.mode, EnvironmentMode::Hdri);
+        assert!(page.settings.environment_error.is_none());
+    }
+
+    #[test]
+    fn the_save_card_shows_format_path_and_actions() {
+        // U219: format png/png16/tiff16, the path field with Browse, and the Open folder / Copy
+        // buttons are drawn; Browse asks the shell, and Save as still asks to save a held picture.
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        page.screen = egui::vec2(1400.0, 2800.0);
+        page.settings.save_path = "/tmp/plate.png".to_owned();
+        let (_, output) = page.frame(Vec::new());
+        assert!(text_center_where(&output, |text| text == Message::RenderSaveFormat.text(text::Lang::En)).is_some());
+        assert!(text_center_where(&output, |text| text == Message::RenderSavePath.text(text::Lang::En)).is_some());
+        assert!(text_center_where(&output, |text| text.contains("plate.png")).is_some());
+        assert_eq!(page.click(Message::RenderSaveBrowse.text(text::Lang::En)), Some(Action::BrowseSave));
+        assert_eq!(page.click(Message::RenderSaveOpenFolder.text(text::Lang::En)), Some(Action::OpenSaveFolder));
+        // Copy puts the path on the clipboard and says so.
+        let action = page.click(Message::RenderSaveCopy.text(text::Lang::En));
+        assert_eq!(action, None);
+        let (_, output) = page.frame(Vec::new());
+        assert!(text_center_where(&output, |text| text == Message::RenderSaveCopied.text(text::Lang::En)).is_some());
+        assert_eq!(page.click(Message::RenderSaveAs.text(text::Lang::En)), Some(Action::Save));
+    }
+
+    #[test]
+    fn the_page_draws_its_empty_state_and_state_badges() {
+        // U219: the empty state names its prompt and camera/size summary instead of a black
+        // rectangle, and the settled/rendering badges say what the picture is.
+        let texture = egui::TextureId::Managed(5);
+        let mut settings = Settings::draft();
+        let mut view = PictureView::default();
+        let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 840.0));
+        let input = egui::RawInput { screen_rect: Some(area), ..Default::default() };
+        let empty_stage = Stage::Idle;
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(input.clone(), |ui| {
+            show(
+                ui,
+                Page {
+                    scene: "Cabinet",
+                    cameras: &[],
+                    lights: &[],
+                    regions: &[],
+                    region_frame: None,
+                    camera_selected: CameraChoice::View,
+                    camera_size: None,
+                    camera_free: false,
+                    environment: &model::Environment::None,
+                    settings: &mut settings,
+                    bounds: bounds(),
+                    stage: &empty_stage,
+                    picture: None,
+                    has_image: false,
+                    saved: None,
+                    mode: PictureMode::View,
+                    view: &mut view,
+                    draft: false,
+                },
+            );
+        });
+        output.textures_delta.clear();
+        assert!(text_center(&output, Message::RenderEmptyTitle.text(text::Lang::En)).is_some());
+        assert!(text_center(&output, &format!("{} × {}", settings.width, settings.height)).is_some());
+
+        let settled_stage = Stage::Done(run(4, 4));
+        let mut output = ctx.run_ui(input.clone(), |ui| {
+            show(
+                ui,
+                Page {
+                    scene: "Cabinet",
+                    cameras: &[],
+                    lights: &[],
+                    regions: &[],
+                    region_frame: None,
+                    camera_selected: CameraChoice::View,
+                    camera_size: None,
+                    camera_free: false,
+                    environment: &model::Environment::None,
+                    settings: &mut settings,
+                    bounds: bounds(),
+                    stage: &settled_stage,
+                    picture: Some(Picture { texture, width: 640, height: 400, frame: PictureFrame::full(640, 400) }),
+                    has_image: true,
+                    saved: None,
+                    mode: PictureMode::View,
+                    view: &mut view,
+                    draft: false,
+                },
+            );
+        });
+        output.textures_delta.clear();
+        assert!(text_center(&output, Message::RenderSettledBadge.text(text::Lang::En)).is_some());
+
+        let running_stage = Stage::Running(run(2, 8));
+        let mut output = ctx.run_ui(input.clone(), |ui| {
+            show(
+                ui,
+                Page {
+                    scene: "Cabinet",
+                    cameras: &[],
+                    lights: &[],
+                    regions: &[],
+                    region_frame: None,
+                    camera_selected: CameraChoice::View,
+                    camera_size: None,
+                    camera_free: false,
+                    environment: &model::Environment::None,
+                    settings: &mut settings,
+                    bounds: bounds(),
+                    stage: &running_stage,
+                    picture: Some(Picture { texture, width: 640, height: 400, frame: PictureFrame::full(640, 400) }),
+                    has_image: true,
+                    saved: None,
+                    mode: PictureMode::View,
+                    view: &mut view,
+                    draft: false,
+                },
+            );
+        });
+        output.textures_delta.clear();
+        assert!(text_center(&output, Message::RenderRenderingBadge.text(text::Lang::En)).is_some());
+        assert!(text_center(&output, Message::RenderCancel.text(text::Lang::En)).is_some());
+    }
+
+    #[test]
+    fn a_live_render_pane_draws_its_controls_and_asks_to_return_to_the_scene() {
+        // U219: the pane draws the title, the way back, the camera/preset/samples controls, the
+        // Render action and the state badge inside its leaf rectangle.
+        let texture = egui::TextureId::Managed(9);
+        let mut settings = Settings::draft();
+        let mut view = PictureView::default();
+        let stage = Stage::Done(run(4, 4));
+        let cameras = [CameraOption {
+            choice: CameraChoice::View,
+            name: Message::RenderViewCameraName.text(text::Lang::En).to_owned(),
+        }];
+        let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 620.0));
+        let input = egui::RawInput { screen_rect: Some(area), ..Default::default() };
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(input, |ui| {
+            pane_show(
+                ui,
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 520.0)),
+                egui::Id::unique("test.pane"),
+                true,
+                Page {
+                    scene: "Cabinet",
+                    cameras: &cameras,
+                    lights: &[],
+                    regions: &[],
+                    region_frame: None,
+                    camera_selected: CameraChoice::View,
+                    camera_size: None,
+                    camera_free: false,
+                    environment: &model::Environment::None,
+                    settings: &mut settings,
+                    bounds: bounds(),
+                    stage: &stage,
+                    picture: Some(Picture { texture, width: 320, height: 200, frame: PictureFrame::full(320, 200) }),
+                    has_image: true,
+                    saved: None,
+                    mode: PictureMode::Camera,
+                    view: &mut view,
+                    draft: false,
+                },
+            );
+        });
+        output.textures_delta.clear();
+        for label in [
+            Message::RenderPaneTitle.text(text::Lang::En),
+            Message::RenderPaneBack.text(text::Lang::En),
+            Message::RenderPaneRenderAction.text(text::Lang::En),
+            Message::RenderSettledBadge.text(text::Lang::En),
+            Message::RenderPaneSamples.text(text::Lang::En),
+        ] {
+            assert!(text_center_where(&output, |text| text == label).is_some(), "the pane draws `{label}`");
+        }
     }
 }

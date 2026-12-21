@@ -201,6 +201,22 @@ Choosing or leaving a view camera writes no field and moves no revision; the sce
 The viewport's cutaway rule reads the active leaf's effective eye, while the final render and
 headless renders cut from the document active camera ([ADR 0049](../decisions/0049-the-viewport-toggles-its-own-projection.md)).
 
+A viewport leaf also chooses what it shows: the editable scene, or a live render pane. The pane is
+view state of the tab, keyed with its layout and leaf, keeps its own render place (camera, size,
+samples, run, picture and save format) independent of the full Render place, starts with a camera
+draft and settles after the drag, and shows the region frame and progress while the other leaves
+keep editing the scene. The leaf content survives layout switches and switching back restores the
+scene camera and controls untouched; rendering a pane moves no revision and writes no undo entry
+(U219, ADR 0387).
+
+A viewport leaf also chooses what it shows: the editable scene, or a live render pane. The pane is
+view state of the tab, keyed with its layout and leaf, keeps its own render place (camera, size,
+samples, run, picture and save format) independent of the full Render place, starts with a camera
+draft and settles after the drag, and shows the region frame and progress while the other leaves
+keep editing the scene. The leaf content survives layout switches and switching back restores the
+scene camera and controls untouched; rendering a pane moves no revision and writes no undo entry
+(U219, ADR 0387).
+
 The viewport picture — what the viewport draws — is saved as one PNG from the File menu's *Save
 viewport picture…* row and from `z3l viewport <scene> --out <path> [--size <w>x<h>]`: it is drawn
 from the active authored camera when the document has one and fitted to the scene otherwise, at that
