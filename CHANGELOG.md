@@ -34,6 +34,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- Moving a node to another group now preserves its world position: drag a selected scene-tree row onto a container row or use the container's context-menu *Move to group*, moving one or several top-most nodes in one undo entry while root moves, cycles, depth limits, locked nodes, product-inside-product and class host/mount rules are refused with a readable reason (N47).
+
 - The render area can now be dragged directly over the picture with a visible frame: the Render place picture toolbar gains a `Region` tool beside `View` and `Camera`, a drag selects the rectangle live and keeps the Frame card's Area selector and four pixel fields synchronized both ways, dims the outside with a guide-ink outline, Escape cancels a drag before leaving the tool, and an around-node region is framed live (Y44, ADR 0379).
 
 - A catalogue record now carries its Render appearance in the catalogue card — a Base render material and an optional Finish chosen from the workshop render library, with unset, missing-id and finish-needs-base states shown by name — and the same validated authoring is available headlessly through `z3l catalogue list|read|create|edit`, creating and editing thickness, width, properties and render material/finish; a missing record or a render base/finish the library does not carry is refused by name and role before anything is written (O46).

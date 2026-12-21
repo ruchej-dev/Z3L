@@ -48,22 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **N47** A node moves to another group without moving in the world
-  Why: The owner reported that an object cannot be moved into another group; node.group wraps
-   siblings and node.ungroup flattens, but no command reparents an existing node while
-   preserving its world placement, and the debt file records the gap and the missing host check
-   on reparent.
-  Shape: Add `node.reparent` taking nodes, a target container and an optional order index:
-   preserve world placement by converting to the new parent frame, refuse the
-   root/self-descendant/cycle/depth overflow, apply class host and mount rules, support
-   multiple nodes as one undo entry and update the scene tree UI with drag/drop and a Move to
-   group action. Add the missing host/class guards recorded in plan/debt.md.
-  Done: Tests move a panel and a multi-selection between groups with identical world bounds,
-   refuse reparenting a container into its own descendant and root, enforce host/class rules,
-   undo restores the old parent and order; the tree action dispatches the command and the
-   inventory/UI tests are green; cargo xtask ci is green.
-  `files: crates/model/src/project/node_cmds.rs,crates/engine/src/node_cmds.rs,crates/ui/src/scene_tree.rs,crates/ui/src/inventory.rs,app/src/document.rs`
-
 ## Bugs
 
 ## Next
@@ -187,6 +171,22 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: xtask/src/main.rs,plan/map.md,AGENTS.md,.pi/skills,docs/domain,plan/STATUS.md`
 
 ## Done
+
+- `[x]` **N47** A node moves to another group without moving in the world
+  Why: The owner reported that an object cannot be moved into another group; node.group wraps
+   siblings and node.ungroup flattens, but no command reparents an existing node while
+   preserving its world placement, and the debt file records the gap and the missing host check
+   on reparent.
+  Shape: Add `node.reparent` taking nodes, a target container and an optional order index:
+   preserve world placement by converting to the new parent frame, refuse the
+   root/self-descendant/cycle/depth overflow, apply class host and mount rules, support
+   multiple nodes as one undo entry and update the scene tree UI with drag/drop and a Move to
+   group action. Add the missing host/class guards recorded in plan/debt.md.
+  Done: Tests move a panel and a multi-selection between groups with identical world bounds,
+   refuse reparenting a container into its own descendant and root, enforce host/class rules,
+   undo restores the old parent and order; the tree action dispatches the command and the
+   inventory/UI tests are green; cargo xtask ci is green.
+  `files: crates/model/src/project/node_cmds.rs,crates/engine/src/node_cmds.rs,crates/ui/src/scene_tree.rs,crates/ui/src/inventory.rs,app/src/document.rs` — `cf09f2a`
 
 - `[x]` **Y43** Live viewport render is sluggish when orbiting, zooming and starting a render
   Why: in the live render mode orbiting the camera is heavy and wheel zoom stutters so the
