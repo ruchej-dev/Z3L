@@ -193,6 +193,8 @@ pub(crate) struct ClusterView {
     /// `None` for `Select` and for the two object tools, whose axes are the document's rule: a
     /// picker that changed nothing would be a switch that lies.
     pub(crate) orientation: Option<Orientation>,
+    /// Whether the armed move or rotate tool considers contact planes, when it is one of them (U217).
+    pub(crate) contact_planes: Option<bool>,
 }
 
 /// What the cluster asks the shell to do; everything else it changes on its own state.
@@ -216,6 +218,8 @@ pub(crate) enum ClusterAction {
     SetStyle(ShadingStyle),
     /// Lean the free handles along this frame's axes.
     SetOrientation(Orientation),
+    /// Turn whether the armed Move or Rotate tool considers contact planes (U217).
+    SetContactPlanes(bool),
     /// Open Settings on the *View* page, where the display strengths live.
     OpenSettings,
 }
@@ -395,6 +399,17 @@ pub(crate) fn show(
                         if let Some(asked) = mode_band(ui, view.mode, ui::language(ui.ctx())) {
                             action = Some(ClusterAction::SetMode(asked));
                         }
+                        if let Some(current) = view.contact_planes {
+                            let lang = ui::language(ui.ctx());
+                            ui.add_space(theme::STEP);
+                            let mut on = current;
+                            let toggle = ui
+                                .checkbox(&mut on, text::Message::ContactConsider.text(lang))
+                                .on_hover_text(text::Message::ContactConsiderHint.text(lang));
+                            if toggle.changed() {
+                                action = Some(ClusterAction::SetContactPlanes(on));
+                            }
+                        }
                     });
                     ui.horizontal(|ui| {
                         navigation_buttons(ui, state);
@@ -533,6 +548,14 @@ pub(crate) fn show(
 /// because `model::MoveRule` answers one distance per world axis slot (U152, ADR 0280).
 pub(crate) fn picker_offered(mode: TransformMode) -> bool {
     matches!(mode, TransformMode::Move | TransformMode::Rotate)
+}
+
+/// Whether the `Consider contact planes` switch reaches `mode` (U217).
+///
+/// The switch reaches every transform tool that carries a piece: the two moves and the two turns.
+/// `Select` has no gesture to limit, so it draws no switch.
+pub(crate) fn contact_toggle_offered(mode: TransformMode) -> bool {
+    matches!(mode, TransformMode::Move | TransformMode::Object | TransformMode::Rotate | TransformMode::ObjectRotate)
 }
 
 /// The axes switch: a named list of the two frames, the current one in the cell (U152).
@@ -899,6 +922,8 @@ mod tests {
             style: ShadingStyle::default(),
             // The picker is the armed gesture's, so a test that does not ask for it draws none (U152).
             orientation: None,
+            // The contact toggle is the move and rotate tool's, so a test that does not ask for it draws none.
+            contact_planes: None,
         }
     }
 
@@ -1558,6 +1583,7 @@ mod tests {
             preset: None,
             style: ShadingStyle::default(),
             orientation: None,
+            contact_planes: None,
         };
         // An area is drawn invisibly on its sizing pass, so the second frame is the one that shows it.
         let mut snaps = SnapSettings::default();

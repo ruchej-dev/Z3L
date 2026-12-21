@@ -51,7 +51,7 @@ use units::Length;
 use crate::area_gizmo;
 use crate::box_gizmo::{self, BoxGrips, GripUpdate};
 use crate::chat::Chat;
-use crate::contact_gizmo::{ContactGizmo, ContactInks, ContactPick, paint_world_face, plane_overlay};
+use crate::contact_gizmo::{ContactGizmo, ContactInks, ContactPick, plane_overlay, styled_plane_overlay};
 use crate::contour_gizmo;
 use crate::contour_gizmo::ContourGizmo;
 use crate::draw_gizmo::{DrawAction, DrawGizmo, DrawInput, DrawModifiers};
@@ -892,6 +892,8 @@ pub(crate) struct Document {
     k3_banding: std::collections::BTreeMap<u32, model::ItemId>,
     /// Whether the kinds or the mode changed since the shell last wrote the workspace settings.
     snaps_changed: bool,
+    /// Whether a view-cluster toggle changed the workspace's gizmo settings this frame (U217).
+    gizmo_changed: bool,
     /// This tab's assistant: the conversation, the backend that answers it and the turn in flight.
     ///
     /// It sits in the payload because it is the tab's, not the window's: two open scenes hold two
@@ -1192,6 +1194,7 @@ impl Document {
             #[cfg(test)]
             target_steps: (settings.snaps.move_step(), settings.snaps.turn_step()),
             snaps_changed: false,
+            gizmo_changed: false,
             weld: settings.files.weld(),
             k3_banding: settings
                 .files
@@ -2885,6 +2888,11 @@ impl Document {
     pub(crate) fn take_snaps_change(&mut self) -> Option<SnapChoice> {
         let changed = core::mem::take(&mut self.snaps_changed);
         changed.then_some(SnapChoice { kinds: self.snaps, mode: self.snap_mode })
+    }
+
+    /// Takes whether the cluster changed a workspace gizmo setting this frame (U217).
+    pub(crate) fn take_gizmo_change(&mut self) -> bool {
+        core::mem::take(&mut self.gizmo_changed)
     }
 
     /// Installs the workspace's snap choice: a settings section that changed under this tab.
@@ -4865,7 +4873,14 @@ impl Document {
                 return;
             }
         };
+        if let ContactPick::MateSource { node, plane } = &pick {
+            self.editor.set_contact_mate_source(*node, *plane);
+            self.contact_gizmo.reset();
+            ui.ctx().request_repaint();
+            return;
+        }
         let result = match pick {
+            ContactPick::MateSource { .. } => Ok(()),
             ContactPick::Plane { node, plane } => {
                 if self.session.project().contact_plane(node, plane.id()).is_some() {
                     serde_json::to_value(NodeContactPlaneSet { node, plane })
@@ -6704,7 +6719,6 @@ impl Document {
             project: self.session.project(),
             contact: self.session.contact(),
             shapes: self.session.shapes(),
-            sight: self.editor.flags().sight(),
             selection: self.editor.selected_nodes(),
             targets: &targets,
             moves: settings.snaps.move_settings(),
@@ -6713,6 +6727,8 @@ impl Document {
             step,
             turn,
             orientation: shell.orientation,
+            contact_move: settings.gizmo.contact_move,
+            contact_rotate: settings.gizmo.contact_rotate,
         };
         // The two steps the drag reads are the workspace's, and the cluster's popover edits them; a
         // headless test reads here what this frame handed the gesture, so the row it typed into is
@@ -6765,7 +6781,17 @@ impl Document {
                 None => Ok(None),
                 Some(Transform::Move | Transform::Object) => {
                     let pinned = self.move_pinned();
-                    self.translate_gizmo.update(ui, &response, rect, target, pointer_over_widget, pinned, handle_length)
+                    let lang = ui::language(ui.ctx());
+                    self.translate_gizmo.update(
+                        ui,
+                        &response,
+                        rect,
+                        target,
+                        pointer_over_widget,
+                        pinned,
+                        handle_length,
+                        lang,
+                    )
                 }
                 Some(Transform::Rotate | Transform::ObjectRotate) => {
                     self.rotate_gizmo.update(ui, &response, rect, target, pointer_over_widget, ring_factor)
@@ -7186,18 +7212,34 @@ impl Document {
             let binding = self.session.project().contact_host(node)?;
             Some(binding.target_plane())
         });
+        let role_ink = |role, fill| ui::theme::contact_plane_role_ink(ui.ctx(), role, fill);
         let inks = ContactInks {
-            muted_fill: ui::theme::contact_plane_ink(ui.ctx(), false, true),
-            muted_stroke: ui::theme::contact_plane_ink(ui.ctx(), false, false),
-            active_fill: ui::theme::contact_plane_ink(ui.ctx(), true, true),
-            active_stroke: ui::theme::contact_plane_ink(ui.ctx(), true, false),
+            muted_fill: role_ink(ui::theme::ContactPlaneRole::Muted, true),
+            muted_stroke: role_ink(ui::theme::ContactPlaneRole::Muted, false),
+            active_fill: role_ink(ui::theme::ContactPlaneRole::Active, true),
+            active_stroke: role_ink(ui::theme::ContactPlaneRole::Active, false),
+            source_fill: role_ink(ui::theme::ContactPlaneRole::Source, true),
+            source_stroke: role_ink(ui::theme::ContactPlaneRole::Source, false),
+            candidate_stroke: role_ink(ui::theme::ContactPlaneRole::Candidate, false),
         };
-        let planes: Vec<_> = self
+        let mut planes: Vec<_> = self
             .editor
             .selected_nodes()
             .iter()
             .flat_map(|node| plane_overlay(self.session.project(), *node, highlight, selected, hovered, bound, inks))
             .collect();
+        // The active mate pair and the other candidates are depth-tested source geometry, never an
+        // always-on-top face wash (U217).
+        for (node, plane, style) in self
+            .contact_gizmo
+            .overlay_specs()
+            .iter()
+            .copied()
+            .chain(self.translate_gizmo.contact_overlays())
+            .chain(self.rotate_gizmo.contact_overlays())
+        {
+            planes.extend(styled_plane_overlay(self.session.project(), node, plane, style, inks));
+        }
         if let Some(target) = self.target.as_mut()
             && let Err(error) = target.planes(&planes)
         {
@@ -7271,18 +7313,13 @@ impl Document {
         // the model it measures (U128).
         self.paint_dimensions(ui, rect);
         self.contact_gizmo.paint(ui, rect, self.scene.camera, self.session.project());
-        // The contact face a move or a turn holds is highlighted live beside the armed preview,
-        // so the person sees the surface the piece touches before releasing (U214).
-        let contact_face = self.translate_gizmo.contact_face().or_else(|| self.rotate_gizmo.contact_face());
-        if let Some((host, point, normal)) = contact_face {
-            paint_world_face(ui, rect, self.scene.camera, self.session.project(), host, point, normal);
-        }
+        // A contact face under a move or turn is shown by its depth-tested plane geometry in the
+        // source pass; no always-on-top face wash is painted over the model (U217).
         let paint_target = gizmo_math::Target {
             camera: self.scene.camera,
             project: self.session.project(),
             contact: self.session.contact(),
             shapes: self.session.shapes(),
-            sight: self.editor.flags().sight(),
             selection: self.editor.selected_nodes(),
             targets: &targets,
             moves: settings.snaps.move_settings(),
@@ -7294,6 +7331,8 @@ impl Document {
             turn: None,
             // The handles lean with the frame the window chose, which is what the drawing shows (U152).
             orientation: shell.orientation,
+            contact_move: settings.gizmo.contact_move,
+            contact_rotate: settings.gizmo.contact_rotate,
         };
         // The object gizmo is hidden in mesh mode: it acts on the whole selection, not on vertices.
         if let Some(edit) = self.editor.contour_edit() {
@@ -7467,6 +7506,10 @@ impl Document {
             // The picker reaches the two free gestures only: the object tools keep the world's axes
             // their rule answers in (U152, ADR 0280).
             orientation: view_cluster::picker_offered(shell.mode).then_some(shell.orientation),
+            contact_planes: view_cluster::contact_toggle_offered(shell.mode).then_some(match shell.mode {
+                TransformMode::Rotate | TransformMode::ObjectRotate => settings.gizmo.contact_rotate,
+                _ => settings.gizmo.contact_move,
+            }),
         };
         match view_cluster::show(ui, content, &mut shell.cluster, view, &mut settings.snaps, opacity, 0.0) {
             Some(ClusterAction::SetMode(mode)) => shell.mode = mode,
@@ -7482,6 +7525,14 @@ impl Document {
                 self.layout.apply_frame_display(&mut self.scene);
             }
             Some(ClusterAction::SetOrientation(orientation)) => shell.orientation = orientation,
+            Some(ClusterAction::SetContactPlanes(on)) => {
+                match shell.mode {
+                    TransformMode::Rotate | TransformMode::ObjectRotate => settings.gizmo.contact_rotate = on,
+                    TransformMode::Move | TransformMode::Object => settings.gizmo.contact_move = on,
+                    TransformMode::Select => {}
+                }
+                self.gizmo_changed = true;
+            }
             Some(ClusterAction::OpenSettings) => shell.open_settings = true,
             None => {}
         }

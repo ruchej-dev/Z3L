@@ -152,6 +152,8 @@ pub enum ToolKind {
     ContactClear,
     /// Detaches the selected node from its contact host through `node.contact.detach` (U214).
     ContactDetach,
+    /// Arms the explicit mate sequence: pick a source plane, then a target plane (U217).
+    ContactMate,
 }
 
 /// One input method of a tool: what U67 draws as the tool's list.
@@ -1114,6 +1116,14 @@ const FURNITURE: [GroupSpec; 7] = [
                 variants: &[],
             },
             ToolSpec {
+                id: "furniture.contact.mate",
+                label: Message::ToolMateContact,
+                icon: Some(icons::scene::CONTACT_MATE),
+                run: Some(ToolKind::ContactMate),
+                method: None,
+                variants: &[],
+            },
+            ToolSpec {
                 id: "furniture.contact.detach",
                 label: Message::CmdDetachContact,
                 icon: Some(icons::scene::CONTACT_DETACH),
@@ -1576,6 +1586,7 @@ mod tests {
             [
                 "furniture.contact.clear",
                 "furniture.contact.detach",
+                "furniture.contact.mate",
                 "furniture.contact.place",
                 "furniture.contact.plane",
                 "furniture.machining.apply",
@@ -1861,6 +1872,7 @@ mod tests {
             ToolKind::ContactPlace,
             ToolKind::ContactDetach,
             ToolKind::ContactClear,
+            ToolKind::ContactMate,
             ToolKind::ContourBoolean(engine::ContourOp::Union),
             ToolKind::ContourBoolean(engine::ContourOp::Subtract),
             ToolKind::ContourBoolean(engine::ContourOp::Intersect),
@@ -1926,8 +1938,8 @@ mod tests {
         // member, the extrusion, the loft, the sweep and the three body booleans (W1, N42, F1, F2).
         assert_eq!(tab("model").expect("model").columns(), 11);
         // The Products group's one cell, the Panels group's four live ones (U123, U126, N43), the
-        // machining group's three (K10, U131) and the contact group's four (U214).
-        assert_eq!(tab("furniture").expect("furniture").columns(), 12);
+        // machining group's three (K10, U131) and the contact group's five (U214, U217).
+        assert_eq!(tab("furniture").expect("furniture").columns(), 13);
         assert_eq!(tab("scene").expect("scene").columns(), 3);
         // The View tab's four cells beside the groups are the projection pair and the two display
         // switches: the Snaps group of twelve cells is the second row.

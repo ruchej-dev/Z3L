@@ -8,7 +8,7 @@
 //!
 //! Changes when: the contact gestures gain another target or a second input.
 
-use model::Id;
+use model::{ContactPlaneId, Id};
 use text::Message;
 
 use super::Editor;
@@ -20,6 +20,10 @@ pub enum ContactTarget {
     Plane,
     /// Pick an opposing allowed host face to attach the item with `node.contact.place`.
     Host,
+    /// Pick the moving piece's source contact plane for an explicit mate (U217).
+    MateSource,
+    /// Pick the other piece's target contact plane and confirm the mate (U217).
+    MateTarget,
 }
 
 /// The armed contact gesture: its node and which choice it waits for.
@@ -29,6 +33,8 @@ pub struct ContactArm {
     pub node: Id,
     /// What the next scene click names.
     pub target: ContactTarget,
+    /// The source plane already chosen by an explicit mate, once the target is picked.
+    pub source: Option<ContactPlaneId>,
 }
 
 impl ContactArm {
@@ -37,6 +43,8 @@ impl ContactArm {
         match self.target {
             ContactTarget::Plane => Message::ContactPlaneArmed,
             ContactTarget::Host => Message::ContactHostArmed,
+            ContactTarget::MateSource => Message::ContactMateSourceArmed,
+            ContactTarget::MateTarget => Message::ContactMateTargetArmed,
         }
     }
 }
@@ -52,7 +60,7 @@ impl Editor {
         let same = self.contact.is_some_and(|arm| arm.node == node && arm.target == ContactTarget::Plane);
         self.leave_pointer_modes();
         if !same {
-            self.contact = Some(ContactArm { node, target: ContactTarget::Plane });
+            self.contact = Some(ContactArm { node, target: ContactTarget::Plane, source: None });
         }
     }
 
@@ -61,8 +69,24 @@ impl Editor {
         let same = self.contact.is_some_and(|arm| arm.node == node && arm.target == ContactTarget::Host);
         self.leave_pointer_modes();
         if !same {
-            self.contact = Some(ContactArm { node, target: ContactTarget::Host });
+            self.contact = Some(ContactArm { node, target: ContactTarget::Host, source: None });
         }
+    }
+
+    /// Arms the explicit mate pick for `node`; a second press on the same node ends it (U217).
+    pub fn arm_contact_mate(&mut self, node: Id) {
+        let same = self.contact.is_some_and(|arm| {
+            arm.node == node && matches!(arm.target, ContactTarget::MateSource | ContactTarget::MateTarget)
+        });
+        self.leave_pointer_modes();
+        if !same {
+            self.contact = Some(ContactArm { node, target: ContactTarget::MateSource, source: None });
+        }
+    }
+
+    /// Records the source plane an explicit mate picked and moves on to its target plane (U217).
+    pub fn set_contact_mate_source(&mut self, node: Id, plane: ContactPlaneId) {
+        self.contact = Some(ContactArm { node, target: ContactTarget::MateTarget, source: Some(plane) });
     }
 
     /// Drops the armed contact gesture; nothing was written.

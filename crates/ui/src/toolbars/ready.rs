@@ -415,6 +415,19 @@ pub(super) fn ready(kind: ToolKind, tool: &ToolSpec, state: &Toolbars, context: 
             };
             Ready { enabled, armed: false, hint, action: enabled.then_some(ToolAction::ContactClear) }
         }
+        ToolKind::ContactMate => {
+            let enabled = context.contact_eligible && context.contact_plane && context.contact_single;
+            let hint = if !context.contact_eligible {
+                tool_hint(Message::ContactNeedsSelection.text(lang), tool.key())
+            } else if !context.contact_plane {
+                tool_hint(Message::ContactAttachNeedsPlane.text(lang), tool.key())
+            } else if !context.contact_single {
+                tool_hint(Message::ContactMateSingle.text(lang), tool.key())
+            } else {
+                tool_hint(tool.label.text(lang), tool.key())
+            };
+            Ready { enabled, armed: is_armed(active, kind), hint, action: enabled.then_some(ToolAction::ContactMate) }
+        }
         ToolKind::ContactDetach => {
             let enabled = context.contact_eligible && context.contact_bound;
             let hint = if !context.contact_eligible {

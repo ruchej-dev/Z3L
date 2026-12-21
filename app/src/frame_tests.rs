@@ -14544,3 +14544,782 @@ fn tab_cycles_the_target_plane_of_one_host_face() {
     assert_eq!(binding.host(), host);
     assert_eq!(binding.target_plane(), pid(2), "Tab moved the target to the second plane on the face");
 }
+
+#[test]
+fn the_explicit_mate_tool_aligns_same_direction_planes_with_a_deterministic_flip_and_one_undo() {
+    // U217: explicit Mate by contact picks a source plane on the moving piece, then a target plane
+    // on another piece, previews the anti-parallel mate and writes one binding in one undo entry.
+    let mut project = model::Project::new(model::Container::new(
+        Id::new(1).expect("root"),
+        "Root",
+        model::Placement::IDENTITY,
+        Vec::new(),
+    ))
+    .expect("an empty project");
+    let host = box_object(&mut project, "Worktop", 200, model::Placement::IDENTITY);
+    let mm = units::Length::from_millimetres;
+    project
+        .add_contact_plane(
+            host,
+            model::ContactPlane::new(
+                pid(1),
+                [units::Length::ZERO, units::Length::ZERO, mm(100).expect("100")],
+                geom::DVec3::Z,
+            )
+            .expect("host top plane"),
+        )
+        .expect("host plane");
+    let far = model::Placement::new(geom::DVec3::new(-350.0, -250.0, 280.0), geom::DQuat::IDENTITY).expect("place");
+    let prop = box_object(&mut project, "Prop", 40, far);
+    project
+        .add_contact_plane(
+            prop,
+            model::ContactPlane::new(
+                pid(1),
+                [units::Length::ZERO, units::Length::ZERO, mm(-20).expect("-20")],
+                geom::DVec3::Z,
+            )
+            .expect("same-direction source plane"),
+        )
+        .expect("prop plane");
+    let mut harness = Harness::with_session("contact-mate-explicit", probe_session(project));
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    harness.app.tabs.active_mut().editor.select_node(Some(prop));
+    if let Some(tab) = ui::toolbars::spec::tab("furniture") {
+        harness.app.tabs.active_mut().editor.set_ribbon_tab(tab);
+    }
+    harness.settle();
+    let revision = harness.revision();
+    let mate_cell = harness.face(Message::ToolMateContact.text(Lang::En)).expect("the ribbon draws Mate by contact");
+    harness.click(mate_cell, egui::PointerButton::Primary);
+    let arm = harness.app.tabs.active().editor.contact_arm().expect("mate is armed");
+    assert_eq!((arm.node, arm.target), (prop, ui::ContactTarget::MateSource));
+    assert_eq!(harness.revision(), revision, "arming the mate writes nothing");
+    assert!(harness.drew(Message::ContactMateSourceArmed.text(Lang::En)), "the bar names the source step");
+
+    let project = harness.app.tabs.active().session.project();
+    let world = project.world_placement(prop).expect("prop world");
+    let source = project.contact_plane(prop, pid(1)).expect("the source plane");
+    let source_world = world.transform_point(source.origin_mm());
+    let at = gizmo_math::screen_point(harness.camera(), harness.scene(), source_world).expect("source plane on screen");
+    harness.hover(at);
+    let overlays = harness.app.tabs.active().contact_gizmo.overlay_specs();
+    assert!(
+        overlays.iter().any(|(node, plane, style)| *node == prop
+            && *plane == pid(1)
+            && *style == crate::contact_gizmo::PlaneOverlayStyle::Source),
+        "the hovered source plane is highlighted quietly: {overlays:?}"
+    );
+    harness.click(at, egui::PointerButton::Primary);
+    let arm = harness.app.tabs.active().editor.contact_arm().expect("mate waits for its target");
+    assert_eq!((arm.node, arm.target, arm.source), (prop, ui::ContactTarget::MateTarget, Some(pid(1))));
+    assert_eq!(harness.revision(), revision, "picking the source writes nothing");
+    assert!(harness.drew(Message::ContactMateTargetArmed.text(Lang::En)), "the bar asks for the target");
+
+    let (point, normal, target_at) = visible_top_face_of(&harness, host);
+    assert!(normal.z > 0.99, "the target is the top plane: {normal:?}");
+    harness.hover(target_at);
+    assert_eq!(harness.revision(), revision, "the aligned ghost writes nothing");
+    assert!(
+        harness.drew("Click to mate, Esc cancels — Worktop · Plane 1"),
+        "the step names the chosen body and plane: {:?}",
+        harness.drawn
+    );
+    let candidates = harness.app.tabs.active().contact_gizmo.candidate_keys();
+    assert!(candidates.iter().any(|key| key.host == host && key.target_plane == pid(1)), "the target is a candidate");
+    harness.click(target_at, egui::PointerButton::Primary);
+    let project = harness.app.tabs.active().session.project();
+    let binding = project.contact_host(prop).expect("the mate wrote a binding");
+    assert_eq!(binding.host(), host);
+    assert_eq!(binding.source_plane(), pid(1));
+    assert_eq!(binding.target_plane(), pid(1));
+    assert_eq!(harness.revision().get(), revision.get() + 1, "one mate is one revision");
+    assert!(harness.app.tabs.active().editor.contact_arm().is_none(), "the mate ends with its confirm");
+
+    let placed = project.world_placement(prop).expect("mated world");
+    let placed_source = project.contact_plane(prop, pid(1)).expect("source plane");
+    let source_normal = placed.rotation() * placed_source.normal();
+    assert!(
+        source_normal.dot(-geom::DVec3::Z) > 0.999_999,
+        "the source normal is anti-parallel to the target: {source_normal:?}"
+    );
+    let placed_origin = placed.transform_point(placed_source.origin_mm());
+    assert!((placed_origin.z - 100.0).abs() < 0.01, "the source origin sits on the target plane: {placed_origin:?}");
+    let host_world = project.world_placement(host).expect("host world");
+    let target = project.contact_plane(host, pid(1)).expect("target plane");
+    let target_u = host_world.rotation() * target.u();
+    let target_v = host_world.rotation() * target.v();
+    let delta = point - host_world.transform_point(target.origin_mm());
+    let slide = [
+        units::Length::from_millimetres_f64(delta.dot(target_u)).expect("slide u"),
+        units::Length::from_millimetres_f64(delta.dot(target_v)).expect("slide v"),
+    ];
+    let expected = model::mate_planes(world, &source, host_world, &target, slide, units::Degrees::default())
+        .expect("the deterministic mate frame");
+    assert!(
+        placed.rotation().dot(expected.rotation()).abs() > 0.999_999,
+        "the flip is the deterministic mate frame about the plane's u axis: {:?} against {:?}",
+        placed.rotation(),
+        expected.rotation()
+    );
+    // The same-direction pair flipped half a turn about X, the deterministic u axis of a +Z normal.
+    let q = placed.rotation();
+    assert!(
+        (q.x.abs() - 1.0).abs() < 1.0e-6 && q.y.abs() < 1.0e-6 && q.z.abs() < 1.0e-6 && q.w.abs() < 1.0e-6,
+        "a same-direction pair flips 180 degrees about the plane frame axis: {q:?}"
+    );
+
+    harness.app.tabs.active_mut().session.undo().expect("one undo restores the mate");
+    let project = harness.app.tabs.active().session.project();
+    assert!(project.contact_host(prop).is_none(), "undo removes the binding");
+    assert_eq!(project.world_placement(prop), Some(world), "and puts the piece back");
+    assert!(!harness.app.tabs.active().can_undo(), "the mate was one undo entry");
+}
+
+#[test]
+fn a_carried_cube_chooses_its_contact_plane_cycles_the_second_with_tab_and_breaks_the_catch() {
+    // U217: carrying a cube near a surface with several target planes previews the chosen pair,
+    // slides on its plane, cycles to the second plane with Tab, and leaves the catch at a distance.
+    let mut project = model::Project::new(model::Container::new(
+        Id::new(1).expect("root"),
+        "Root",
+        model::Placement::IDENTITY,
+        Vec::new(),
+    ))
+    .expect("an empty project");
+    let host = box_object(&mut project, "Worktop", 200, model::Placement::IDENTITY);
+    let mm = units::Length::from_millimetres;
+    for id in [1, 2] {
+        project
+            .add_contact_plane(
+                host,
+                model::ContactPlane::new(
+                    pid(id),
+                    [units::Length::ZERO, units::Length::ZERO, mm(100).expect("100")],
+                    geom::DVec3::Z,
+                )
+                .expect("a target plane"),
+            )
+            .expect("host target plane");
+    }
+    let far = model::Placement::new(geom::DVec3::new(-350.0, -250.0, 280.0), geom::DQuat::IDENTITY).expect("place");
+    let item = box_object(&mut project, "Prop", 40, far);
+    project
+        .add_contact_plane(
+            item,
+            model::ContactPlane::new(
+                pid(1),
+                [units::Length::ZERO, units::Length::ZERO, mm(-20).expect("-20")],
+                -geom::DVec3::Z,
+            )
+            .expect("the item's bottom plane"),
+        )
+        .expect("item plane");
+    let mut harness = Harness::with_session("contact-move-candidates", probe_session(project));
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    harness.app.tabs.active_mut().editor.select_node(Some(item));
+    harness.app.shell.mode = TransformMode::Object;
+    harness.settle();
+    let revision = harness.revision();
+    let before = harness.app.tabs.active().session.project().world_placement(item).expect("item world");
+    let body = piece_middle(&harness, item);
+    harness.click(body, egui::PointerButton::Primary);
+    assert!(harness.app.tabs.active().holding_piece(), "the item is in hand");
+    let (point, _normal, target_at) = visible_top_face_of(&harness, host);
+    harness.hover(target_at);
+    {
+        let document = harness.app.tabs.active();
+        let keys = document.translate_gizmo.contact_keys();
+        assert!(
+            keys.iter().any(|(key, _, _)| key.host == host && key.target_plane == pid(1)),
+            "plane 1 is a candidate: {keys:?}"
+        );
+        assert!(
+            keys.iter().any(|(key, _, _)| key.host == host && key.target_plane == pid(2)),
+            "plane 2 is a candidate: {keys:?}"
+        );
+        let active = document.translate_gizmo.contact_active_key().expect("a candidate is active");
+        assert_eq!(active.target_plane, pid(1), "scoring selects the first plane on a tie of identical planes");
+        let overlays = document.translate_gizmo.contact_overlays();
+        assert!(
+            overlays.iter().any(|(node, plane, style)| *node == host
+                && *plane == pid(1)
+                && *style == crate::contact_gizmo::PlaneOverlayStyle::Active),
+            "the active target is an outline/highlight: {overlays:?}"
+        );
+        assert!(
+            overlays.iter().any(|(node, plane, style)| *node == host
+                && *plane == pid(2)
+                && *style == crate::contact_gizmo::PlaneOverlayStyle::Candidate),
+            "the other candidate is a quiet outline: {overlays:?}"
+        );
+        assert!(
+            overlays.iter().any(|(node, plane, style)| *node == item
+                && *plane == pid(1)
+                && *style == crate::contact_gizmo::PlaneOverlayStyle::Source),
+            "the moving source plane is highlighted: {overlays:?}"
+        );
+        let preview = document.translate_gizmo.live_placement(item).expect("an aligned preview");
+        let source = document.session.project().contact_plane(item, pid(1)).expect("source");
+        let origin = preview.transform_point(source.origin_mm());
+        assert!((origin.z - 100.0).abs() < 0.01, "the preview snaps flush to the target plane: {origin:?}");
+        assert!(
+            (origin.x - point.x).abs() < 0.5 && (origin.y - point.y).abs() < 0.5,
+            "and slides under the pointer: {origin:?} against {point:?}"
+        );
+    }
+    assert_eq!(harness.revision(), revision, "the preview writes nothing");
+    // Tab cycles to the second plane on the same face.
+    harness.press(egui::Key::Tab, egui::Modifiers::NONE);
+    {
+        let document = harness.app.tabs.active();
+        let active = document.translate_gizmo.contact_active_key().expect("a candidate is active");
+        assert_eq!(active.target_plane, pid(2), "Tab cycles to the second plane");
+    }
+    // Sliding along the plane: a pointer move changes the in-plane position while the normal stays.
+    let centre_at = gizmo_math::screen_point(harness.camera(), harness.scene(), geom::DVec3::new(0.0, 0.0, 100.0))
+        .expect("the target plane centre is on screen");
+    let slid_at = target_at + (centre_at - target_at) * 0.35;
+    harness.hover(slid_at);
+    {
+        let document = harness.app.tabs.active();
+        let preview = document.translate_gizmo.live_placement(item).expect("the slide preview");
+        let source = document.session.project().contact_plane(item, pid(1)).expect("source");
+        let origin = preview.transform_point(source.origin_mm());
+        assert!((origin.z - 100.0).abs() < 0.01, "the slide stays on the target plane: {origin:?}");
+    }
+    // Leaving the catch radius clears the candidates and the preview without a revision.
+    let empty = egui::pos2(harness.scene().left() + 20.0, harness.scene().top() + 120.0);
+    harness.hover(empty);
+    {
+        let document = harness.app.tabs.active();
+        assert!(document.translate_gizmo.contact_keys().is_empty(), "the catch breaks away from the planes");
+        assert!(document.translate_gizmo.contact_active_key().is_none(), "no candidate stays active");
+        assert!(document.translate_gizmo.contact_overlays().is_empty(), "no overlay remains");
+    }
+    assert_eq!(harness.revision(), revision, "leaving the catch zone writes nothing");
+    // Escape cancels the carry with no revision.
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert_eq!(harness.revision(), revision, "Escape cancels the carry without a write");
+    assert!(!harness.app.tabs.active().holding_piece(), "the piece is back where it was taken");
+    // The default drop binds the first plane in one undo; then undo restores the item.
+    harness.click(piece_middle(&harness, item), egui::PointerButton::Primary);
+    harness.hover(target_at);
+    harness.click(target_at, egui::PointerButton::Primary);
+    let project = harness.app.tabs.active().session.project();
+    let binding = project.contact_host(item).expect("the drop wrote a binding");
+    assert_eq!(binding.host(), host);
+    assert_eq!(binding.target_plane(), pid(1), "the chosen plane is bound");
+    assert_eq!(harness.revision().get(), revision.get() + 1, "one drop is one undo entry");
+    harness.app.tabs.active_mut().session.undo().expect("one undo restores the item");
+    assert_eq!(harness.app.tabs.active().session.project().world_placement(item), Some(before));
+    // With Consider contact planes off, carrying near the host previews no contact pair at all.
+    harness.app.settings.gizmo.contact_move = false;
+    harness.settle();
+    harness.click(piece_middle(&harness, item), egui::PointerButton::Primary);
+    harness.hover(target_at);
+    {
+        let document = harness.app.tabs.active();
+        assert!(document.translate_gizmo.contact_keys().is_empty(), "the toggle off ignores contact planes");
+        assert!(document.translate_gizmo.contact_overlays().is_empty(), "and draws no contact highlight");
+    }
+    let revision = harness.revision();
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert_eq!(harness.revision(), revision, "cancelling writes nothing");
+}
+
+#[test]
+fn a_free_body_magnetically_snaps_its_contact_plane_to_a_nearby_target_plane() {
+    // U217: while turning an unbound piece with Consider contact planes on, a source plane that
+    // becomes opposing a nearby target plane snaps to the exact anti-parallel orientation, shows both
+    // planes and names the target; the release writes one placement and one undo entry.
+    let mut project = model::Project::new(model::Container::new(
+        Id::new(1).expect("root"),
+        "Root",
+        model::Placement::IDENTITY,
+        Vec::new(),
+    ))
+    .expect("an empty project");
+    let host = box_object(&mut project, "Worktop", 200, model::Placement::IDENTITY);
+    let mm = units::Length::from_millimetres;
+    project
+        .add_contact_plane(
+            host,
+            model::ContactPlane::new(
+                pid(1),
+                [mm(-100).expect("-100"), units::Length::ZERO, units::Length::ZERO],
+                -geom::DVec3::X,
+            )
+            .expect("host side plane"),
+        )
+        .expect("host plane");
+    let item_place = model::Placement::new(geom::DVec3::new(-220.0, 0.0, 50.0), geom::DQuat::IDENTITY).expect("place");
+    let item = box_object(&mut project, "Prop", 40, item_place);
+    project
+        .add_contact_plane(
+            item,
+            model::ContactPlane::new(
+                pid(1),
+                [units::Length::ZERO, units::Length::ZERO, mm(-20).expect("-20")],
+                -geom::DVec3::Z,
+            )
+            .expect("item bottom plane"),
+        )
+        .expect("item plane");
+    let mut harness = Harness::with_session("contact-rotate-magnetic", probe_session(project));
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    harness.app.tabs.active_mut().editor.select_node(Some(item));
+    harness.app.shell.mode = TransformMode::Rotate;
+    harness.settle();
+    let revision = harness.revision();
+    // The Y ring is turned to -80°, ten degrees short of the exact -90° that opposes the -X target.
+    let (from, delta) = {
+        let document = harness.app.tabs.active();
+        let project = document.session.project();
+        let pivot = project.pivot_world(item).expect("a pivot");
+        let radius = document.camera().visible_height() * harness.app.settings.gizmo.ring_factor();
+        let axis = geom::DVec3::Y;
+        let u = geom::DVec3::X;
+        let v = axis.cross(u);
+        let rect = document.scene_rect().expect("a settled frame");
+        let at = |angle: f64| {
+            let offset = (u * angle.cos() + v * angle.sin()) * radius;
+            gizmo_math::screen_point(document.camera(), rect, pivot + offset).expect("the ring is on screen")
+        };
+        let start = 45.0_f64.to_radians();
+        let turn = -80.0_f64.to_radians();
+        let (from, to) = (at(start), at(start + turn));
+        (from, to - from)
+    };
+    assert!(harness.scene().contains(from) && harness.scene().contains(from + delta), "the ring drag is on screen");
+    harness.press_at(from, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(from + delta)]);
+    harness.frame();
+    {
+        let document = harness.app.tabs.active();
+        let snap = document.rotate_gizmo.magnetic().expect("the ring magnetic-snaps near the target");
+        assert_eq!((snap.0, snap.1, snap.2, snap.3), (item, host, pid(1), pid(1)));
+        let overlays = document.rotate_gizmo.contact_overlays();
+        assert!(
+            overlays.iter().any(|(node, plane, style)| *node == item
+                && *plane == pid(1)
+                && *style == crate::contact_gizmo::PlaneOverlayStyle::Source),
+            "the source plane is highlighted: {overlays:?}"
+        );
+        assert!(
+            overlays.iter().any(|(node, plane, style)| *node == host
+                && *plane == pid(1)
+                && *style == crate::contact_gizmo::PlaneOverlayStyle::Active),
+            "the target plane is highlighted: {overlays:?}"
+        );
+        assert_eq!(document.session.project().revision(), revision, "the magnetic preview writes nothing");
+        assert!(
+            harness.drew("Snapped to Worktop · Plane 1"),
+            "the bar names the snapped body and plane: {:?}",
+            harness.drawn
+        );
+    }
+    harness.release_at(from + delta, egui::PointerButton::Primary);
+    harness.settle();
+    let project = harness.app.tabs.active().session.project();
+    let after = project.world_placement(item).expect("turned world");
+    let source = project.contact_plane(item, pid(1)).expect("source plane");
+    let normal = after.rotation() * source.normal();
+    assert!(normal.dot(geom::DVec3::X) > 0.999_999, "the snap lands the source exactly anti-parallel: {normal:?}");
+    assert_eq!(harness.revision().get(), revision.get() + 1, "one release is one undo entry");
+    harness.app.tabs.active_mut().session.undo().expect("one undo restores the turn");
+    assert_eq!(harness.app.tabs.active().session.project().world_placement(item), Some(item_place));
+    // With the Rotate toggle off the same nearby gesture does not snap or highlight.
+    harness.app.settings.gizmo.contact_rotate = false;
+    harness.settle();
+    let (from, delta) = {
+        let document = harness.app.tabs.active();
+        let project = document.session.project();
+        let pivot = project.pivot_world(item).expect("a pivot");
+        let radius = document.camera().visible_height() * harness.app.settings.gizmo.ring_factor();
+        let axis = geom::DVec3::Y;
+        let u = geom::DVec3::X;
+        let v = axis.cross(u);
+        let rect = document.scene_rect().expect("a settled frame");
+        let at = |angle: f64| {
+            let offset = (u * angle.cos() + v * angle.sin()) * radius;
+            gizmo_math::screen_point(document.camera(), rect, pivot + offset).expect("the ring is on screen")
+        };
+        let start = 45.0_f64.to_radians();
+        let turn = -80.0_f64.to_radians();
+        let (from, to) = (at(start), at(start + turn));
+        (from, to - from)
+    };
+    harness.press_at(from, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(from + delta)]);
+    harness.frame();
+    {
+        let document = harness.app.tabs.active();
+        assert!(document.rotate_gizmo.magnetic().is_none(), "the toggle off disables magnetic snapping");
+        assert!(document.rotate_gizmo.contact_overlays().is_empty(), "and its highlight");
+    }
+    let before_cancel = harness.revision();
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert_eq!(harness.revision(), before_cancel, "Escape cancels with no write");
+}
+
+#[test]
+fn a_carried_cube_chooses_between_bottom_and_side_planes_with_hysteresis_and_commits_one() {
+    // U217: a surface with a bottom and a side target plane and a cube with its own plane: the
+    // scoring picks the plane under the pointer, keeps it near the seam until a rival beats it by
+    // more than the hysteresis band, and the drop writes one binding for the active plane.
+    let mut project = model::Project::new(model::Container::new(
+        Id::new(1).expect("root"),
+        "Root",
+        model::Placement::IDENTITY,
+        Vec::new(),
+    ))
+    .expect("an empty project");
+    let host = box_object(&mut project, "Surface", 200, model::Placement::IDENTITY);
+    let mm = units::Length::from_millimetres;
+    project
+        .add_contact_plane(
+            host,
+            model::ContactPlane::new(
+                pid(1),
+                [units::Length::ZERO, units::Length::ZERO, mm(-100).expect("-100")],
+                -geom::DVec3::Z,
+            )
+            .expect("bottom target plane"),
+        )
+        .expect("bottom plane");
+    project
+        .add_contact_plane(
+            host,
+            model::ContactPlane::new(
+                pid(2),
+                [mm(100).expect("100"), units::Length::ZERO, units::Length::ZERO],
+                geom::DVec3::X,
+            )
+            .expect("side target plane"),
+        )
+        .expect("side plane");
+    let start = model::Placement::new(geom::DVec3::new(-320.0, -250.0, 120.0), geom::DQuat::IDENTITY).expect("place");
+    let item = box_object(&mut project, "Cube", 40, start);
+    project
+        .add_contact_plane(
+            item,
+            model::ContactPlane::new(
+                pid(1),
+                [mm(-20).expect("-20"), units::Length::ZERO, units::Length::ZERO],
+                -geom::DVec3::X,
+            )
+            .expect("cube left plane"),
+        )
+        .expect("cube plane");
+    let mut harness = Harness::with_session("contact-move-hysteresis", probe_session(project));
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    harness.app.tabs.active_mut().editor.select_node(Some(item));
+    harness.app.shell.mode = TransformMode::Object;
+    harness.settle();
+
+    let side_key = crate::contact_mate::MateKey { host, source_plane: pid(1), target_plane: pid(2) };
+    let bottom_key = crate::contact_mate::MateKey { host, source_plane: pid(1), target_plane: pid(1) };
+    // Find pointer places in the open viewport where both planes are candidates and the raw score
+    // order crosses the hysteresis band.
+    let (mut side_point, mut edge_point, mut bottom_point) = (None, None, None);
+    {
+        let document = harness.app.tabs.active();
+        let project = document.session.project();
+        let camera = document.camera();
+        let rect = document.scene_rect().expect("a settled scene");
+        let start_world = project.world_placement(item).expect("item world");
+        let x0 = (rect.left() + 330.0).max(rect.left());
+        let x1 = (rect.right() - 380.0).min(rect.right());
+        let y0 = (rect.top() + 170.0).max(rect.top());
+        let y1 = (rect.bottom() - 160.0).min(rect.bottom());
+        let mut y = y0;
+        while y <= y1 && (side_point.is_none() || edge_point.is_none() || bottom_point.is_none()) {
+            let mut x = x0;
+            while x <= x1 && (side_point.is_none() || edge_point.is_none() || bottom_point.is_none()) {
+                let pointer = egui::pos2(x, y);
+                let candidates = crate::contact_mate::collect_candidates(
+                    project,
+                    camera,
+                    rect,
+                    pointer,
+                    item,
+                    None,
+                    None,
+                    start_world,
+                );
+                let side = candidates.iter().find(|c| c.key == side_key).map(|c| c.score);
+                let bottom = candidates.iter().find(|c| c.key == bottom_key).map(|c| c.score);
+                if let (Some(side), Some(bottom)) = (side, bottom) {
+                    if side < bottom && side_point.is_none() {
+                        side_point = Some(pointer);
+                    } else if bottom < side
+                        && bottom >= side * (1.0 - crate::contact_mate::CONTACT_HYSTERESIS)
+                        && edge_point.is_none()
+                    {
+                        edge_point = Some(pointer);
+                    } else if bottom < side * (1.0 - crate::contact_mate::CONTACT_HYSTERESIS) && bottom_point.is_none()
+                    {
+                        bottom_point = Some(pointer);
+                    }
+                }
+                x += 14.0;
+            }
+            y += 14.0;
+        }
+    }
+    let (side_point, edge_point, bottom_point) = (
+        side_point.expect("a pointer place where the side plane scores best"),
+        edge_point.expect("a pointer place where the bottom plane is a little better"),
+        bottom_point.expect("a pointer place where the bottom plane is much better"),
+    );
+    harness.click(piece_middle(&harness, item), egui::PointerButton::Primary);
+    assert!(harness.app.tabs.active().holding_piece(), "the cube is in hand");
+    harness.hover(side_point);
+    assert_eq!(
+        harness.app.tabs.active().translate_gizmo.contact_active_key(),
+        Some(side_key),
+        "the side plane is active"
+    );
+    harness.hover(edge_point);
+    {
+        let document = harness.app.tabs.active();
+        let keys = document.translate_gizmo.contact_keys();
+        let bottom =
+            keys.iter().find(|(key, _, _)| *key == bottom_key).map(|(_, score, _)| *score).expect("bottom candidate");
+        let side =
+            keys.iter().find(|(key, _, _)| *key == side_key).map(|(_, score, _)| *score).expect("side candidate");
+        assert!(bottom < side, "the rival scores a little better here");
+        assert!(bottom >= side * (1.0 - crate::contact_mate::CONTACT_HYSTERESIS), "but inside the hysteresis band");
+        assert_eq!(
+            document.translate_gizmo.contact_active_key(),
+            Some(side_key),
+            "hysteresis keeps the side plane active"
+        );
+    }
+    harness.hover(bottom_point);
+    assert_eq!(
+        harness.app.tabs.active().translate_gizmo.contact_active_key(),
+        Some(bottom_key),
+        "a rival past the hysteresis band takes over"
+    );
+    let overlays = harness.app.tabs.active().translate_gizmo.contact_overlays();
+    assert!(
+        overlays.iter().any(|(node, plane, style)| *node == host
+            && *plane == pid(1)
+            && *style == crate::contact_gizmo::PlaneOverlayStyle::Active),
+        "the active bottom target is highlighted: {overlays:?}"
+    );
+    assert!(
+        overlays.iter().any(|(node, plane, style)| *node == host
+            && *plane == pid(2)
+            && *style == crate::contact_gizmo::PlaneOverlayStyle::Candidate),
+        "the other side candidate is a quiet outline: {overlays:?}"
+    );
+    let revision = harness.revision();
+    harness.click(bottom_point, egui::PointerButton::Primary);
+    let project = harness.app.tabs.active().session.project();
+    let binding = project.contact_host(item).expect("the drop wrote one binding");
+    assert_eq!(binding.host(), host);
+    assert_eq!(binding.target_plane(), pid(1), "the active bottom plane is the one bound");
+    assert_eq!(harness.revision().get(), revision.get() + 1, "one drop is one undo entry");
+    harness.app.tabs.active_mut().session.undo().expect("one undo restores the cube");
+    assert_eq!(harness.app.tabs.active().session.project().world_placement(item), Some(start));
+}
+
+#[test]
+fn a_multi_selection_refuses_contact_snapping_with_a_sentence_and_writes_nothing() {
+    // U217: contact planes snap one piece at a time; a multi-selection that enters a catch says so
+    // and the refused drop writes no revision and no binding.
+    let mut project = model::Project::new(model::Container::new(
+        Id::new(1).expect("root"),
+        "Root",
+        model::Placement::IDENTITY,
+        Vec::new(),
+    ))
+    .expect("an empty project");
+    let host = box_object(&mut project, "Worktop", 200, model::Placement::IDENTITY);
+    let mm = units::Length::from_millimetres;
+    project
+        .add_contact_plane(
+            host,
+            model::ContactPlane::new(
+                pid(1),
+                [units::Length::ZERO, units::Length::ZERO, mm(100).expect("100")],
+                geom::DVec3::Z,
+            )
+            .expect("host target plane"),
+        )
+        .expect("host plane");
+    let far = model::Placement::new(geom::DVec3::new(-350.0, -250.0, 280.0), geom::DQuat::IDENTITY).expect("place");
+    let item = box_object(&mut project, "Prop", 40, far);
+    let other = box_object(
+        &mut project,
+        "Other",
+        40,
+        model::Placement::new(geom::DVec3::new(-450.0, -250.0, 280.0), geom::DQuat::IDENTITY).expect("other place"),
+    );
+    for node in [item, other] {
+        project
+            .add_contact_plane(
+                node,
+                model::ContactPlane::new(
+                    pid(1),
+                    [units::Length::ZERO, units::Length::ZERO, mm(-20).expect("-20")],
+                    -geom::DVec3::Z,
+                )
+                .expect("piece plane"),
+            )
+            .expect("piece plane");
+    }
+    let mut harness = Harness::with_session("contact-move-multi", probe_session(project));
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    harness.app.tabs.active_mut().editor.select_nodes(vec![other, item]);
+    harness.app.shell.mode = TransformMode::Object;
+    harness.settle();
+    let revision = harness.revision();
+    // The object move starts its carry on the frame after the click that took the piece, so the
+    // multi-selection is installed between the take and that next frame.
+    let body = piece_middle(&harness, item);
+    harness.run(vec![egui::Event::PointerMoved(body)]);
+    harness.run(vec![Harness::button(body, egui::PointerButton::Primary, true)]);
+    harness.run(vec![Harness::button(body, egui::PointerButton::Primary, false)]);
+    harness.app.tabs.active_mut().editor.select_nodes(vec![other, item]);
+    harness.frame();
+    assert!(harness.app.tabs.active().holding_piece(), "the multi-selection is in hand");
+    let (_, _, target_at) = visible_top_face_of(&harness, host);
+    harness.hover(target_at);
+    {
+        let document = harness.app.tabs.active();
+        assert!(document.translate_gizmo.contact_multi_near(), "the pointer entered the catch zone");
+        assert!(
+            harness.drew(Message::ContactMultiRefused.text(Lang::En)),
+            "the bar says contact planes snap one piece at a time: {:?}",
+            harness.drawn
+        );
+    }
+    harness.click(target_at, egui::PointerButton::Primary);
+    let document = harness.app.tabs.active();
+    let error = document.last_error.clone().expect("the drop is refused with a sentence");
+    assert!(error.contains("one piece"), "the refusal names the multi-selection rule: {error}");
+    assert_eq!(harness.revision(), revision, "the refused drop writes nothing");
+    assert!(document.session.project().contact_host(item).is_none(), "no binding was written");
+    assert!(document.session.project().contact_host(other).is_none(), "and none for the other piece");
+}
+
+#[test]
+fn the_consider_contact_planes_switches_sit_on_the_move_and_rotate_tools() {
+    // U217: the two toggles are view state on the floating cluster, one for a move tool and one for
+    // a rotate tool; pressing them changes the workspace setting and no revision or undo entry.
+    let mut harness = Harness::new("contact-toggles");
+    harness.settle();
+    let revision = harness.revision();
+    let can_undo = harness.app.tabs.active().can_undo();
+    harness.app.shell.mode = TransformMode::Move;
+    harness.settle();
+    let label = Message::ContactConsider.text(Lang::En);
+    let toggle = harness
+        .control(egui::accesskit::Role::CheckBox, label)
+        .unwrap_or_else(|| panic!("the Move tool draws the `{label}` switch: {:?}", harness.faces));
+    harness.click(toggle, egui::PointerButton::Primary);
+    assert!(!harness.app.settings.gizmo.contact_move, "pressing the Move switch turns contact planes off");
+    assert_eq!(harness.revision(), revision, "the switch is view state");
+    assert_eq!(harness.app.tabs.active().can_undo(), can_undo, "and writes no undo entry");
+    harness.app.shell.mode = TransformMode::Rotate;
+    harness.settle();
+    let toggle = harness
+        .control(egui::accesskit::Role::CheckBox, label)
+        .unwrap_or_else(|| panic!("the Rotate tool draws the `{label}` switch: {:?}", harness.faces));
+    harness.click(toggle, egui::PointerButton::Primary);
+    assert!(!harness.app.settings.gizmo.contact_rotate, "pressing the Rotate switch turns contact planes off");
+    assert_eq!(harness.revision(), revision, "and writes no document revision");
+    assert_eq!(harness.app.tabs.active().can_undo(), can_undo, "and no undo entry");
+}
+
+#[test]
+fn the_explicit_mate_tool_takes_the_shortest_arc_for_a_quarter_turn_pair() {
+    // U217: a source normal +X mated to a target normal +Z takes the 90° shortest arc to -Z, not a
+    // longer turn, and writes one undo entry through the explicit tool.
+    let mut project = model::Project::new(model::Container::new(
+        Id::new(1).expect("root"),
+        "Root",
+        model::Placement::IDENTITY,
+        Vec::new(),
+    ))
+    .expect("an empty project");
+    let host = box_object(&mut project, "Worktop", 200, model::Placement::IDENTITY);
+    let mm = units::Length::from_millimetres;
+    project
+        .add_contact_plane(
+            host,
+            model::ContactPlane::new(
+                pid(1),
+                [units::Length::ZERO, units::Length::ZERO, mm(100).expect("100")],
+                geom::DVec3::Z,
+            )
+            .expect("host top plane"),
+        )
+        .expect("host plane");
+    let far = model::Placement::new(geom::DVec3::new(-350.0, -250.0, 280.0), geom::DQuat::IDENTITY).expect("place");
+    let prop = box_object(&mut project, "Prop", 40, far);
+    project
+        .add_contact_plane(
+            prop,
+            model::ContactPlane::new(
+                pid(1),
+                [mm(20).expect("20"), units::Length::ZERO, units::Length::ZERO],
+                geom::DVec3::X,
+            )
+            .expect("source +X plane"),
+        )
+        .expect("prop plane");
+    let mut harness = Harness::with_session("contact-mate-quarter", probe_session(project));
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    harness.app.tabs.active_mut().editor.select_node(Some(prop));
+    if let Some(tab) = ui::toolbars::spec::tab("furniture") {
+        harness.app.tabs.active_mut().editor.set_ribbon_tab(tab);
+    }
+    harness.settle();
+    let revision = harness.revision();
+    let mate_cell = harness.face(Message::ToolMateContact.text(Lang::En)).expect("Mate by contact cell");
+    harness.click(mate_cell, egui::PointerButton::Primary);
+    let at = {
+        let document = harness.app.tabs.active();
+        let project = document.session.project();
+        let world = project.world_placement(prop).expect("prop world");
+        let source = project.contact_plane(prop, pid(1)).expect("source plane");
+        let source_world = world.transform_point(source.origin_mm());
+        gizmo_math::screen_point(harness.camera(), harness.scene(), source_world).expect("source on screen")
+    };
+    harness.click(at, egui::PointerButton::Primary);
+    let (_, _, target_at) = visible_top_face_of(&harness, host);
+    harness.click(target_at, egui::PointerButton::Primary);
+    let project = harness.app.tabs.active().session.project();
+    let binding = project.contact_host(prop).expect("the mate wrote a binding");
+    assert_eq!((binding.host(), binding.target_plane()), (host, pid(1)));
+    assert_eq!(harness.revision().get(), revision.get() + 1, "one mate is one revision");
+    let placed = project.world_placement(prop).expect("mated world");
+    let source = project.contact_plane(prop, pid(1)).expect("source plane");
+    let normal = placed.rotation() * source.normal();
+    assert!(normal.dot(-geom::DVec3::Z) > 0.999_999, "the shortest arc lands anti-parallel: {normal:?}");
+    let q = placed.rotation();
+    assert!(
+        q.y.abs() > 0.707 && q.w.abs() > 0.707 && q.x.abs() < 1.0e-6 && q.z.abs() < 1.0e-6,
+        "a quarter turn about the plane-frame axis is 90°, not 270°: {q:?}"
+    );
+    harness.app.tabs.active_mut().session.undo().expect("one undo restores the pair");
+    assert!(harness.app.tabs.active().session.project().contact_host(prop).is_none());
+    assert!(!harness.app.tabs.active().can_undo(), "the mate was one undo entry");
+}

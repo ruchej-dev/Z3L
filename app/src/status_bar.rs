@@ -95,12 +95,14 @@ struct StatusInfo {
 /// holds, the frame from the base it drew — so the bar prints one sentence per step without keeping a
 /// list of where any gesture is (U133). Both halves are [`Message`]s, so a step nobody wrote the words
 /// for does not compile rather than drawing an empty bar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Step {
     /// What the next click does, with the keys the step takes.
     words: Message,
     /// Why the last click was refused, while the draft still keeps it.
     refusal: Option<Message>,
+    /// A formatted step sentence naming the chosen body and plane, when one is active (U217).
+    sentence: Option<String>,
 }
 
 /// The selection context, built once per frame from the selection the editor already resolved.
@@ -373,10 +375,13 @@ fn status_command_ui(ui: &mut egui::Ui, info: &StatusInfo, center: f32) {
         hint(ui, words.text(lang), center);
         return;
     }
-    if let Some(step) = info.step {
+    if let Some(step) = &info.step {
         // The tool's own sentence, then the refusal of the last click when it kept one: the maker
         // reads what to do and why the last attempt did not count on one line (U133).
-        hint(ui, step.words.text(lang), center);
+        match &step.sentence {
+            Some(sentence) => hint(ui, sentence, center),
+            None => hint(ui, step.words.text(lang), center),
+        }
         if let Some(refusal) = step.refusal {
             hint(ui, refusal.text(lang), center);
         }
@@ -716,39 +721,47 @@ impl Document {
     /// holds, the frame from the base it drew, the pull from its own arrow. A tool that has no draft
     /// answers nothing, and the bar falls through to the tools that name their own zone — the ruler's
     /// stage, the niche's cell, the insertion's record — and at last to the idle sentence.
-    fn armed_step(&self) -> Option<Step> {
+    fn armed_step(&self, lang: Lang) -> Option<Step> {
         if let Some(arm) = self.editor.contact_arm() {
             // The armed contact pick names the face it waits for (U214): the object's own surface,
-            // or an opposing host face; a click writes the one command and Escape drops the arm.
-            return Some(Step { words: arm.hint(), refusal: None });
+            // an opposing host face, or the mate step; a click writes the one command and Escape
+            // drops the arm.
+            let sentence = self.contact_gizmo.step_sentence(self.session.project(), lang);
+            return Some(Step { words: arm.hint(), refusal: None, sentence });
+        }
+        if let Some(sentence) = self.translate_gizmo.contact_sentence(self.session.project(), lang) {
+            return Some(Step { words: Message::ContactStepDrop, refusal: None, sentence: Some(sentence) });
         }
         if let Some(words) = self.translate_gizmo.contact_step() {
-            return Some(Step { words, refusal: None });
+            return Some(Step { words, refusal: None, sentence: None });
+        }
+        if let Some(sentence) = self.rotate_gizmo.contact_sentence(self.session.project(), lang) {
+            return Some(Step { words: Message::ContactStepSpin, refusal: None, sentence: Some(sentence) });
         }
         if let Some(words) = self.rotate_gizmo.contact_step() {
-            return Some(Step { words, refusal: None });
+            return Some(Step { words, refusal: None, sentence: None });
         }
         if let Some(draft) = self.editor.drilling() {
-            return Some(Step { words: draft.hint(), refusal: draft.refusal() });
+            return Some(Step { words: draft.hint(), refusal: draft.refusal(), sentence: None });
         }
         if let Some(draft) = self.editor.box_draft() {
-            return Some(Step { words: draft.hint(), refusal: None });
+            return Some(Step { words: draft.hint(), refusal: None, sentence: None });
         }
         if let Some(arm) = self.editor.boolean_arm() {
-            return Some(Step { words: arm.hint(), refusal: arm.refusal_message() });
+            return Some(Step { words: arm.hint(), refusal: arm.refusal_message(), sentence: None });
         }
         if let Some(arm) = self.editor.sweep_arm() {
             // The sweep's own step: the profile, the trajectory, or the check, with the keys each
             // one takes (F3). A refusal's sentence is the bar's error line, so the step stays the
             // next thing to do rather than repeating it.
-            return Some(Step { words: arm.hint(), refusal: None });
+            return Some(Step { words: arm.hint(), refusal: None, sentence: None });
         }
         if let Some(arm) = self.editor.loft_arm() {
             // The loft's own step: collecting closed sections, or the check waiting at two or more
             // (F2, ADR 0360).
-            return Some(Step { words: arm.hint(), refusal: None });
+            return Some(Step { words: arm.hint(), refusal: None, sentence: None });
         }
-        self.extrude_gizmo.hint().map(|words| Step { words, refusal: None })
+        self.extrude_gizmo.hint().map(|words| Step { words, refusal: None, sentence: None })
     }
 
     /// Everything the bar reads from this document.
@@ -778,7 +791,7 @@ impl Document {
                 .map(|edit| (edit.draft().segment_count(), edit.is_dirty(), self.contour_gizmo.along())),
             drawing: self.editor.drawing().map(|draft| (draft.tool(), draft.len(), draft.arc_mode())),
             preview_error: self.draw_gizmo.preview_error().map(str::to_owned),
-            step: self.armed_step(),
+            step: self.armed_step(lang),
             hidden_contact_planes: self.occluded_contact_planes(lang),
             measure: self.editor.measure().map(|measure| (measure.stage(), measure.value())),
             // The report row reads the same atom the fill ghost and the part are built from, never a
@@ -1395,13 +1408,13 @@ mod tests {
         .expect("a document");
         document.editor.select_nodes(vec![body]);
         assert!(document.editor.arm_body_boolean(engine::ContourOp::Subtract, document.session.project()));
-        let step = document.armed_step().expect("the boolean answers its step");
+        let step = document.armed_step(Lang::En).expect("the boolean answers its step");
         assert_eq!(step.words, Message::BooleanStepBody);
         assert_eq!(step.refusal, None);
         document.editor.refuse_boolean("not a solid".to_owned());
-        let step = document.armed_step().expect("the refusal is a step too");
+        let step = document.armed_step(Lang::En).expect("the refusal is a step too");
         assert_eq!(step.refusal, Some(Message::BooleanNotBuilt));
         document.editor.cancel_boolean(&mut document.session);
-        assert!(document.armed_step().is_none(), "cancelling returns the bar to idle");
+        assert!(document.armed_step(Lang::En).is_none(), "cancelling returns the bar to idle");
     }
 }

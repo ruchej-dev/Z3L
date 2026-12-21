@@ -3256,6 +3256,50 @@ messages! {
         "A bound piece turns only about its contact normal",
         "Прикреплённый предмет вращается только вокруг своей контактной нормали"
     ],
+    ContactConsider = ["Consider contact planes", "Учитывать контактные плоскости"],
+    ContactConsiderHint = [
+        "Snap and limit Move and Rotate with contact planes",
+        "Привязывать и ограничивать перенос и вращение контактными плоскостями"
+    ],
+    ContactConsiderMove = [
+        "Consider contact planes in Move",
+        "Учитывать контактные плоскости при переносе"
+    ],
+    ContactConsiderRotate = [
+        "Consider contact planes in Rotate",
+        "Учитывать контактные плоскости при вращении"
+    ],
+    ToolMateContact = ["Mate by contact", "Сопрячь по контакту"],
+    ContactMateSourceArmed = [
+        "Pick a contact plane on the selected piece",
+        "Укажите контактную плоскость выбранного предмета"
+    ],
+    ContactMateTargetArmed = [
+        "Pick a contact plane on another piece; Tab cycles, Esc cancels",
+        "Укажите контактную плоскость другого предмета; Tab переключает, Esc отменяет"
+    ],
+    ContactMatePickSource = [
+        "Point at a contact plane of the selected piece",
+        "Укажите контактную плоскость выбранного предмета"
+    ],
+    ContactMateNothing = [
+        "No contact plane under the pointer",
+        "Под указателем нет контактной плоскости"
+    ],
+    ContactMateSingle = [
+        "Select one piece to mate by contact",
+        "Выберите один предмет для сопряжения по контакту"
+    ],
+    ContactMateTarget = ["{} · {}", "{} · {}"],
+    ContactStepNamed = ["{} — {} · {}", "{} — {} · {}"],
+    ContactMagneticSnap = [
+        "Snapped to {} · {}, Esc cancels",
+        "Привязано к {} · {}, Esc отменяет"
+    ],
+    ContactMultiRefused = [
+        "Contact planes snap one piece at a time; select one piece",
+        "Контактные плоскости привязывают один предмет; выберите один предмет"
+    ],
     CmdSetDecor = ["Place the material's picture", "Задать раскладку декора"],
     CmdSetTextureDirection = ["Set the texture direction", "Задать направление текстуры"],
     CmdSetMaterial = ["Assign material", "Назначить материал"],

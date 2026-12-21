@@ -17,7 +17,22 @@ use scene::{Camera, Drawable};
 use ui::theme;
 use ui::{ContactArm, ContactTarget, Lang, Message};
 
+use crate::contact_mate::{self, MateCandidate, MateKey};
 use crate::gizmo_math::{ray_to, screen_point, surface_under};
+
+/// How one overlay plane draws beside the selected body's ordinary planes (U217).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlaneOverlayStyle {
+    /// The chosen source plane of an explicit mate.
+    Source,
+    /// The active target plane of a candidate pair.
+    Active,
+    /// Another valid candidate, drawn as a quiet depth-tested outline.
+    Candidate,
+}
+
+/// One contact plane the shell should draw in the depth-tested source pass.
+pub(crate) type PlaneOverlaySpec = (Id, ContactPlaneId, PlaneOverlayStyle);
 
 /// The place a contact-plane pick would write, with its world preview.
 #[derive(Clone, Debug)]
@@ -44,6 +59,15 @@ pub(crate) enum ContactPreview {
         /// The item's world placement after the attachment.
         to_world: Placement,
     },
+    /// The mate an explicit target pick would commit (U217).
+    Mate {
+        /// The moving item.
+        node: Id,
+        /// The item's world placement before the mate.
+        from_world: Placement,
+        /// The item's world placement after the mate.
+        to_world: Placement,
+    },
 }
 
 /// What a contact click asks the shell to write.
@@ -61,6 +85,13 @@ pub(crate) enum ContactPick {
         /// The host face and point in world coordinates.
         place: engine::NodeContactPlace,
     },
+    /// Advance the explicit mate to its target-plane step; no command yet (U217).
+    MateSource {
+        /// The moving node.
+        node: Id,
+        /// The source plane picked on it.
+        plane: ContactPlaneId,
+    },
 }
 
 /// The live preview of the armed contact gesture.
@@ -69,6 +100,14 @@ pub(crate) struct ContactGizmo {
     preview: Option<ContactPreview>,
     /// The target plane chosen with Tab on a host face, kept while the pointer stays on it.
     target_preferred: Option<ContactPlaneId>,
+    /// Candidates of the explicit mate's target step, sorted by score (U217).
+    candidates: Vec<MateCandidate>,
+    /// The active candidate identity kept across frames with hysteresis (U217).
+    active: Option<MateKey>,
+    /// A candidate chosen with Tab or a marker click, held while the pointer stays put (U217).
+    cycle_hold: Option<(Pos2, MateKey)>,
+    /// The depth-tested planes to draw for the current explicit gesture (U217).
+    overlays: Vec<PlaneOverlaySpec>,
 }
 
 /// The four inks a selected body's contact-plane overlay draws with.
@@ -82,6 +121,12 @@ pub(crate) struct ContactInks {
     pub active_fill: [f32; 4],
     /// Outline and normal arrow of the selected, hovered or active plane.
     pub active_stroke: [f32; 4],
+    /// Fill of the chosen source plane of an explicit mate (U217).
+    pub source_fill: [f32; 4],
+    /// Outline and normal arrow of the chosen source plane of an explicit mate (U217).
+    pub source_stroke: [f32; 4],
+    /// Outline and normal arrow of another mate candidate (U217).
+    pub candidate_stroke: [f32; 4],
 }
 
 /// How far a drawn contact plane stands off its body face along its normal, in millimetres.
@@ -105,6 +150,32 @@ impl ContactGizmo {
     pub(crate) fn reset(&mut self) {
         self.preview = None;
         self.target_preferred = None;
+        self.candidates.clear();
+        self.active = None;
+        self.cycle_hold = None;
+        self.overlays.clear();
+    }
+
+    /// The planes the explicit mate preview highlights for the depth-tested plane pass (U217).
+    pub(crate) fn overlay_specs(&self) -> &[PlaneOverlaySpec] {
+        &self.overlays
+    }
+
+    /// The candidate keys of an explicit mate target step, for tests (U217).
+    #[cfg(test)]
+    pub(crate) fn candidate_keys(&self) -> Vec<MateKey> {
+        self.candidates.iter().map(|candidate| candidate.key).collect()
+    }
+
+    /// The step sentence naming the chosen target body and plane while an explicit mate previews.
+    pub(crate) fn step_sentence(&self, project: &Project, lang: Lang) -> Option<String> {
+        let active = self.active.and_then(|key| contact_mate::candidate_for(&self.candidates, key))?;
+        if !matches!(self.preview, Some(ContactPreview::Mate { .. })) {
+            return None;
+        }
+        let name = project.node(active.host).map_or_else(|| active.host.to_string(), |node| node.name().to_owned());
+        let plane = Message::ContactPlaneLabel.with(lang, [&active.target_plane.get().to_string()]);
+        Some(Message::ContactStepNamed.with(lang, [Message::ContactStepDrop.text(lang), name.as_str(), plane.as_str()]))
     }
 
     /// Follows the pointer and reports the pick a click just asked for.
@@ -123,6 +194,7 @@ impl ContactGizmo {
         lang: Lang,
     ) -> Result<Option<ContactPick>, String> {
         self.preview = None;
+        self.overlays.clear();
         if pointer_over_widget {
             return Ok(None);
         }
@@ -232,6 +304,95 @@ impl ContactGizmo {
                     }
                 }
             }
+            ContactTarget::MateSource => {
+                self.candidates.clear();
+                self.active = None;
+                self.target_preferred = None;
+                let picked = contact_mate::nearest_source_plane(project, camera, rect, pointer, arm.node);
+                if let Some(plane) = picked {
+                    self.overlays.push((arm.node, plane, PlaneOverlayStyle::Source));
+                    // A hovered source plane previews the chosen plane through its depth-tested
+                    // overlay; the click advances to the target step.
+                    if clicked {
+                        return Ok(Some(ContactPick::MateSource { node: arm.node, plane }));
+                    }
+                } else if clicked {
+                    return Err(Message::ContactMatePickSource.text(lang).to_owned());
+                }
+            }
+            ContactTarget::MateTarget => {
+                let Some(source) = arm.source else {
+                    self.candidates.clear();
+                    self.active = None;
+                    if clicked {
+                        return Err(Message::ContactMatePickSource.text(lang).to_owned());
+                    }
+                    return Ok(None);
+                };
+                let Some(start_world) = project.world_placement(arm.node) else { return Ok(None) };
+                let candidates = contact_mate::collect_candidates(
+                    project,
+                    camera,
+                    rect,
+                    pointer,
+                    arm.node,
+                    Some(source),
+                    None,
+                    start_world,
+                );
+                let forward = response.ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
+                let backward =
+                    response.ctx.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab));
+                let held = match self.cycle_hold {
+                    Some((at, key)) if at.distance(pointer) <= 0.25 && candidates.iter().any(|c| c.key == key) => {
+                        Some(key)
+                    }
+                    Some(_) => {
+                        self.cycle_hold = None;
+                        None
+                    }
+                    None => None,
+                };
+                let mut active = if let Some(key) = held {
+                    Some(key)
+                } else if forward || backward {
+                    let step = if backward { -1 } else { 1 };
+                    let cycled = contact_mate::cycle_candidate(&candidates, self.active, step);
+                    self.cycle_hold = cycled.map(|key| (pointer, key));
+                    cycled
+                } else {
+                    contact_mate::select_candidate(&candidates, self.active)
+                };
+                let mut clicked = clicked;
+                if clicked && candidates.len() > 1 && contact_mate::marker_hit(&candidates, pointer) {
+                    active = contact_mate::cycle_candidate(&candidates, active, 1);
+                    self.cycle_hold = active.map(|key| (pointer, key));
+                    clicked = false;
+                }
+                self.active = active;
+                self.candidates = candidates;
+                for (node, plane, style) in contact_mate::candidate_planes(&self.candidates, active) {
+                    let style = if node == arm.node {
+                        PlaneOverlayStyle::Source
+                    } else if style {
+                        PlaneOverlayStyle::Active
+                    } else {
+                        PlaneOverlayStyle::Candidate
+                    };
+                    self.overlays.push((node, plane, style));
+                }
+                let Some(chosen) = active.and_then(|key| contact_mate::candidate_for(&self.candidates, key)) else {
+                    if clicked {
+                        return Err(Message::ContactMateNothing.text(lang).to_owned());
+                    }
+                    return Ok(None);
+                };
+                self.preview =
+                    Some(ContactPreview::Mate { node: arm.node, from_world: start_world, to_world: chosen.world });
+                if clicked {
+                    return Ok(Some(ContactPick::Host { place: chosen.place.clone() }));
+                }
+            }
         }
         Ok(None)
     }
@@ -245,6 +406,11 @@ impl ContactGizmo {
             }
             ContactPreview::Host { node, host, point, normal, from_world, to_world } => {
                 paint_world_face(ui, rect, camera, project, *host, *point, *normal);
+                paint_ghost(ui, rect, camera, project, *node, *from_world, *to_world);
+            }
+            ContactPreview::Mate { node, from_world, to_world, .. } => {
+                // The two planes are depth-tested source geometry in the plane pass; the ghost
+                // carries the aligned piece before the one confirm (U217).
                 paint_ghost(ui, rect, camera, project, *node, *from_world, *to_world);
             }
         }
@@ -317,21 +483,53 @@ pub(crate) fn plane_overlay(
     if !highlight {
         return Vec::new();
     }
-    let Some(world) = project.world_placement(node) else { return Vec::new() };
     let Some(planes) = project.contact_planes(node) else { return Vec::new() };
-    let Some(synthetic) = Id::new(u64::MAX) else { return Vec::new() };
-    let transform = DMat4::from_rotation_translation(world.rotation(), world.translation());
-    let extent = project.bounds_local(node).map(|(min, max)| (max - min).abs().max_element()).unwrap_or(100.0);
     let mut drawables = Vec::new();
     for plane in planes.planes() {
         let active = selected == Some(plane.id()) || hovered == Some(plane.id()) || bound == Some(plane.id());
         let (fill_ink, stroke_ink) =
             if active { (inks.active_fill, inks.active_stroke) } else { (inks.muted_fill, inks.muted_stroke) };
+        let Some(world) = project.world_placement(node) else { continue };
+        let transform = DMat4::from_rotation_translation(world.rotation(), world.translation());
+        let extent = project.bounds_local(node).map(|(min, max)| (max - min).abs().max_element()).unwrap_or(100.0);
         let Some((fill, stroke)) = plane_meshes(plane, extent) else { continue };
+        let Some(synthetic) = Id::new(u64::MAX) else { continue };
         drawables.push(Drawable::new(synthetic, Arc::new(fill), transform, fill_ink).as_source());
         drawables.push(Drawable::new(synthetic, Arc::new(stroke), transform, stroke_ink).as_source());
     }
     drawables
+}
+
+/// The depth-tested source drawables of one styled contact plane for a mate candidate or bound pair.
+///
+/// The active and source planes draw a quiet fill and outline; another candidate draws its outline
+/// and normal arrow only, so the active pair reads first without a second loud fill (U217).
+pub(crate) fn styled_plane_overlay(
+    project: &Project,
+    node: Id,
+    plane_id: ContactPlaneId,
+    style: PlaneOverlayStyle,
+    inks: ContactInks,
+) -> Vec<Drawable> {
+    let Some(world) = project.world_placement(node) else { return Vec::new() };
+    let Some(plane) = project.contact_plane(node, plane_id) else { return Vec::new() };
+    let Some(synthetic) = Id::new(u64::MAX) else { return Vec::new() };
+    let transform = DMat4::from_rotation_translation(world.rotation(), world.translation());
+    let extent = project.bounds_local(node).map(|(min, max)| (max - min).abs().max_element()).unwrap_or(100.0);
+    let Some((fill, stroke)) = plane_meshes(&plane, extent) else { return Vec::new() };
+    match style {
+        PlaneOverlayStyle::Source => vec![
+            Drawable::new(synthetic, Arc::new(fill), transform, inks.source_fill).as_source(),
+            Drawable::new(synthetic, Arc::new(stroke), transform, inks.source_stroke).as_source(),
+        ],
+        PlaneOverlayStyle::Active => vec![
+            Drawable::new(synthetic, Arc::new(fill), transform, inks.active_fill).as_source(),
+            Drawable::new(synthetic, Arc::new(stroke), transform, inks.active_stroke).as_source(),
+        ],
+        PlaneOverlayStyle::Candidate => {
+            vec![Drawable::new(synthetic, Arc::new(stroke), transform, inks.candidate_stroke).as_source()]
+        }
+    }
 }
 
 /// The fill and outline/arrow meshes of one contact plane, in the body's local frame.
@@ -597,6 +795,9 @@ mod tests {
             muted_stroke: [0.2, 0.2, 0.2, 0.5],
             active_fill: [0.8, 0.4, 0.1, 0.3],
             active_stroke: [0.8, 0.4, 0.1, 0.9],
+            source_fill: [0.4, 0.5, 0.8, 0.2],
+            source_stroke: [0.4, 0.5, 0.8, 0.8],
+            candidate_stroke: [0.5, 0.5, 0.5, 0.4],
         };
         let muted = plane_overlay(&project, cube, true, None, None, None, inks);
         assert_eq!(muted.len(), 2, "one fill and one outline/arrow drawable");
@@ -612,6 +813,16 @@ mod tests {
         let hovered = plane_overlay(&project, cube, true, None, Some(pid(1)), None, inks);
         assert_eq!(hovered[0].color, inks.active_fill);
         assert!(plane_overlay(&project, cube, false, Some(pid(1)), None, None, inks).is_empty());
+        // U217: the source pair keeps a fill and outline, while another candidate is a quiet
+        // outline; every one of them is depth-tested source geometry.
+        let source = styled_plane_overlay(&project, cube, pid(1), PlaneOverlayStyle::Source, inks);
+        assert_eq!(source.len(), 2, "the source plane draws its fill and outline");
+        assert!(source.iter().all(|drawable| drawable.faces == FaceShading::Source));
+        assert_eq!(source[0].color, inks.source_fill);
+        let candidate = styled_plane_overlay(&project, cube, pid(1), PlaneOverlayStyle::Candidate, inks);
+        assert_eq!(candidate.len(), 1, "another candidate draws only its outline");
+        assert_eq!(candidate[0].color, inks.candidate_stroke);
+        assert!(candidate.iter().all(|drawable| drawable.faces == FaceShading::Source));
     }
 
     #[test]

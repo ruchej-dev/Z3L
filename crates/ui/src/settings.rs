@@ -500,6 +500,10 @@ pub struct GizmoSettings {
     pub ring_percent: u32,
     /// Which frame the free handles and rings answer in (U152).
     pub orientation: Orientation,
+    /// Whether Move considers contact planes for snapping, sliding and binding (U217).
+    pub contact_move: bool,
+    /// Whether Rotate considers contact planes for locking and magnetic snapping (U217).
+    pub contact_rotate: bool,
 }
 
 impl Default for GizmoSettings {
@@ -508,6 +512,8 @@ impl Default for GizmoSettings {
             handle_points: DEFAULT_HANDLE_POINTS,
             ring_percent: DEFAULT_RING_PERCENT,
             orientation: Orientation::Global,
+            contact_move: true,
+            contact_rotate: true,
         }
     }
 }
@@ -1851,6 +1857,14 @@ fn viewport_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
             .on_hover_text(Message::GizmoRingRadiusHint.text(lang))
             .changed();
     });
+    changed |= ui
+        .checkbox(&mut settings.gizmo.contact_move, Message::ContactConsiderMove.text(lang))
+        .on_hover_text(Message::ContactConsiderHint.text(lang))
+        .changed();
+    changed |= ui
+        .checkbox(&mut settings.gizmo.contact_rotate, Message::ContactConsiderRotate.text(lang))
+        .on_hover_text(Message::ContactConsiderHint.text(lang))
+        .changed();
     // The pointer wears its own size and its own crosshair switch, beside the gizmos it shares a
     // hand with (U88).
     ui.add_space(theme::STEP);
@@ -2185,7 +2199,13 @@ mod tests {
                 roll_step_degrees: 5,
             },
             selection: SelectionSettings { width_points: 3.0, color: Some([0xcc, 0x33, 0x22]) },
-            gizmo: GizmoSettings { handle_points: 48, ring_percent: 7, orientation: Orientation::Local },
+            gizmo: GizmoSettings {
+                handle_points: 48,
+                ring_percent: 7,
+                orientation: Orientation::Local,
+                contact_move: false,
+                contact_rotate: false,
+            },
             snaps: SnapSettings {
                 planes: false,
                 frames: true,
@@ -2236,7 +2256,13 @@ mod tests {
         assert_eq!(restored.appearance.icon_color, IconColor::Never);
         assert_eq!(
             restored.gizmo,
-            GizmoSettings { handle_points: 48, ring_percent: 7, orientation: Orientation::Local }
+            GizmoSettings {
+                handle_points: 48,
+                ring_percent: 7,
+                orientation: Orientation::Local,
+                contact_move: false,
+                contact_rotate: false,
+            }
         );
         assert_eq!(restored.gizmo.orientation, Orientation::Local, "the axes frame survives the file");
         assert_eq!(

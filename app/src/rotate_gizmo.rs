@@ -23,9 +23,11 @@ use egui::{Align2, Color32, FontId, Pos2, Response, Stroke, Ui};
 use geom::{DQuat, DVec3};
 use model::{Id, Placement};
 use scene::Camera;
-use text::Message;
+use text::{Lang, Message};
 use units::Degrees;
 
+use crate::contact_gizmo::{PlaneOverlaySpec, PlaneOverlayStyle};
+use crate::contact_mate;
 use crate::gizmo_math::{
     ACTIVE_COLOR, Axis, AxisFrame, MoveTarget, PlacementCommit, Preview, PreviewKey, Target, commit_rotation,
     distance_to_segment, on_step, ray_plane, ray_to, screen_point, stop_text,
@@ -71,6 +73,10 @@ struct Drag {
     contact: Option<ContactBound>,
     /// Whether the ring under the hand was held because it would leave the contact normal (U214).
     contact_held: bool,
+    /// The moving node's world placement at the press, for magnetic snapping (U217).
+    start_world: Placement,
+    /// The magnetic contact snap applied this frame, when one is (U217).
+    magnetic: Option<contact_mate::MagneticSnap>,
 }
 
 /// The host face a single bound item turns on (U214).
@@ -80,6 +86,10 @@ struct ContactBound {
     host: Id,
     /// The host face's outward normal in world space: the one axis a bound item may turn about.
     face_world: DVec3,
+    /// The bound source plane id on the item (U217).
+    source_plane: model::ContactPlaneId,
+    /// The bound target plane id on the host (U217).
+    target_plane: model::ContactPlaneId,
 }
 
 impl Drag {
@@ -133,6 +143,7 @@ impl RotateGizmo {
     }
 
     /// The host face highlighted live while a bound item turns (U214).
+    #[cfg(test)]
     pub(crate) fn contact_face(&self) -> Option<(Id, DVec3, DVec3)> {
         let drag = self.drag.as_ref()?;
         let contact = drag.contact?;
@@ -144,6 +155,37 @@ impl RotateGizmo {
         let drag = self.drag.as_ref()?;
         drag.contact?;
         Some(if drag.contact_held { Message::ContactStepSpinLocked } else { Message::ContactStepSpin })
+    }
+
+    /// Whether a magnetic snap caught a target pair, for tests (U217).
+    #[cfg(test)]
+    pub(crate) fn magnetic(&self) -> Option<(Id, Id, model::ContactPlaneId, model::ContactPlaneId)> {
+        self.drag.as_ref()?.magnetic.map(|snap| (snap.node, snap.host, snap.source_plane, snap.target_plane))
+    }
+
+    /// The step sentence naming the target plane a magnetic snap caught (U217).
+    pub(crate) fn contact_sentence(&self, project: &model::Project, lang: Lang) -> Option<String> {
+        let drag = self.drag.as_ref()?;
+        let snap = drag.magnetic?;
+        let name = project.node(snap.host).map_or_else(|| snap.host.to_string(), |node| node.name().to_owned());
+        let plane = Message::ContactPlaneLabel.with(lang, [&snap.target_plane.get().to_string()]);
+        Some(Message::ContactMagneticSnap.with(lang, [name.as_str(), plane.as_str()]))
+    }
+
+    /// The depth-tested planes a bound turn or magnetic snap highlights (U217).
+    pub(crate) fn contact_overlays(&self) -> Vec<PlaneOverlaySpec> {
+        let Some(drag) = self.drag.as_ref() else { return Vec::new() };
+        if let Some(snap) = drag.magnetic {
+            return vec![
+                (snap.node, snap.source_plane, PlaneOverlayStyle::Source),
+                (snap.host, snap.target_plane, PlaneOverlayStyle::Active),
+            ];
+        }
+        let Some(contact) = drag.contact else { return Vec::new() };
+        vec![
+            (drag.node, contact.source_plane, PlaneOverlayStyle::Source),
+            (contact.host, contact.target_plane, PlaneOverlayStyle::Active),
+        ]
     }
 
     /// The drawable ids, pivot and world turn the renderer should preview, if a drag turned something.
@@ -223,6 +265,31 @@ impl RotateGizmo {
                 }
             }
             drag.measure(target.turn);
+            drag.magnetic = None;
+            if target.contact_rotate && drag.contact.is_none() && drag.targets.len() == 1 {
+                let axis_world = drag.frame.axis(drag.axis);
+                if let Some(snap) = contact_mate::magnetic_snap(
+                    target.project,
+                    drag.node,
+                    drag.start_world,
+                    drag.pivot,
+                    axis_world,
+                    drag.angle,
+                ) {
+                    let allowed = match &drag.rule {
+                        Some(rule) => {
+                            let limit = rule.limit(axis_world, snap.angle);
+                            (limit.angle - snap.angle).abs() < 1.0e-6
+                        }
+                        None => true,
+                    };
+                    if allowed {
+                        drag.granted = snap.angle;
+                        drag.magnetic = Some(snap);
+                        drag.stop = None;
+                    }
+                }
+            }
             log::debug!(
                 target: "z3l::rotate",
                 "turn node={:?} axis={} pivot=({:.1},{:.1},{:.1}) asked={:.4} granted={:.4} contact={:?} blocked={}",
@@ -273,17 +340,23 @@ impl RotateGizmo {
         let Some(anchor) = targets.last() else {
             return Ok(None);
         };
-        let contact = if targets.len() == 1 {
+        let contact = if target.contact_rotate && targets.len() == 1 {
             let node = anchor.node;
             target.project.contact_host(node).and_then(|binding| {
                 target.project.contact_plane(node, binding.source_plane())?;
                 let host_world = target.project.world_placement(binding.host())?;
                 let face_world = (host_world.rotation() * binding.face()).try_normalize()?;
-                Some(ContactBound { host: binding.host(), face_world })
+                Some(ContactBound {
+                    host: binding.host(),
+                    face_world,
+                    source_plane: binding.source_plane(),
+                    target_plane: binding.target_plane(),
+                })
             })
         } else {
             None
         };
+        let start_world = Placement::compose(anchor.parent, anchor.start_local).unwrap_or(Placement::IDENTITY);
 
         self.drag = Some(Drag {
             node: anchor.node,
@@ -300,6 +373,8 @@ impl RotateGizmo {
             measured: target.rotate_kind.measured(),
             contact,
             contact_held: false,
+            start_world,
+            magnetic: None,
         });
         if !ui.input(|input| input.pointer.primary_down()) {
             self.drag = None;
@@ -479,6 +554,8 @@ mod tests {
             measured: false,
             contact: None,
             contact_held: false,
+            start_world: Placement::IDENTITY,
+            magnetic: None,
         }
     }
 
