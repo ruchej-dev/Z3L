@@ -7,7 +7,9 @@
 //! are the source of truth, and `object.collapse` bakes it into an editable mesh ([ADR 0037]). A
 //! path object shows its flat drawing: it has no mesh and no feature height until it becomes a
 //! contour or is extruded. A body the Model tab drew is a constructive object, so the box a maker
-//! drew as a rectangle edits its profile here and its height on the same card (ADR 0138).
+//! drew as a rectangle edits its profile here and its height on the same card (ADR 0138); a plain
+//! one-extrusion rectangle or circle/regular polygon is presented as a Box or Cylinder alias with
+//! those same fields, while the stored payload stays constructive (V7, ADR 0141 amendment).
 //!
 //! The card has one reading order and no headers ([ADR 0116]): a head that says which object this
 //! is and what it measures, the fields the selected kind can be edited by, one row of actions and
@@ -588,6 +590,52 @@ fn figure_error(error: ContourEditError, lang: Lang) -> String {
     Message::FigureRefused.with(lang, [error.to_string()])
 }
 
+/// A constructive body whose plain profile and single sweep make it a named Box or Cylinder alias.
+///
+/// The payload stays `Geometry::Constructive` (ADR 0138): a rectangle extruded once reads as Box, a
+/// circle or regular polygon extruded once reads as Cylinder, and any hole, second feature or boolean
+/// step leaves the alias so the card shows the general constructive body again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AliasKind {
+    /// A plain rectangle swept on Z.
+    Box,
+    /// A plain circle or regular polygon swept on Z.
+    Cylinder,
+}
+
+impl AliasKind {
+    /// Whether a constructive body is a plain one-sweep Box or Cylinder.
+    fn of(constructive: &model::Constructive) -> Option<Self> {
+        if !constructive.holes().is_empty() || constructive.features().len() != 1 {
+            return None;
+        }
+        if !matches!(constructive.features().first(), Some(model::Feature::Extrude(_))) {
+            return None;
+        }
+        match constructive.path().shape() {
+            Some(PathShape::Rectangle) => Some(Self::Box),
+            Some(PathShape::Circle) | Some(PathShape::RegularPolygon) => Some(Self::Cylinder),
+            _ => None,
+        }
+    }
+
+    /// The word the card's head and measure line print for the alias.
+    const fn label(self) -> Message {
+        match self {
+            Self::Box => Message::ToolBox,
+            Self::Cylinder => Message::ToolCylinder,
+        }
+    }
+}
+
+/// The Box or Cylinder word a plain constructive body presents as, when it is one.
+///
+/// The card uses the same decision for its badge and fields, and the status bar reads it so the
+/// selected-node readout names the same shape as the card (V7, ADR 0141 amendment).
+pub fn alias_label(constructive: &model::Constructive) -> Option<Message> {
+    AliasKind::of(constructive).map(AliasKind::label)
+}
+
 /// What the card reports about one object, owned so no document borrow outlives the frame.
 #[derive(Clone, Debug, PartialEq)]
 struct ObjectSummary {
@@ -606,6 +654,8 @@ struct ObjectSummary {
     sweep: Option<Sweep>,
     /// The loft feature of a lofted constructive body (F2), when the body is one.
     loft: Option<Loft>,
+    /// The Box or Cylinder alias a plain constructive body presents as, when it is one.
+    alias: Option<AliasKind>,
 }
 
 fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
@@ -623,6 +673,7 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             profile: None,
             sweep: None,
             loft: None,
+            alias: None,
         }),
         Geometry::Primitive(primitive) => Some(ObjectSummary {
             kind: Message::PrimitiveBadgePrimitive,
@@ -636,20 +687,29 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             profile: None,
             sweep: None,
             loft: None,
+            alias: None,
         }),
-        Geometry::Constructive(constructive) => Some(ObjectSummary {
-            kind: Message::PrimitiveBadgeConstructive,
-            is_mesh: false,
-            vertices: 0,
-            faces: 0,
-            contour: constructive.contour().ok(),
-            path: Some(constructive.path().clone()),
-            height: constructive.height(),
-            primitive: None,
-            profile: None,
-            sweep: constructive.sweep_feature().cloned(),
-            loft: constructive.loft_feature().cloned(),
-        }),
+        Geometry::Constructive(constructive) => {
+            let alias = AliasKind::of(constructive);
+            Some(ObjectSummary {
+                kind: if alias.is_some() {
+                    Message::PrimitiveBadgePrimitive
+                } else {
+                    Message::PrimitiveBadgeConstructive
+                },
+                is_mesh: false,
+                vertices: 0,
+                faces: 0,
+                contour: constructive.contour().ok(),
+                path: Some(constructive.path().clone()),
+                height: constructive.height(),
+                primitive: None,
+                profile: None,
+                sweep: constructive.sweep_feature().cloned(),
+                loft: constructive.loft_feature().cloned(),
+                alias,
+            })
+        }
         Geometry::Path(path) => Some(ObjectSummary {
             kind: Message::PrimitiveBadgePath,
             is_mesh: false,
@@ -662,6 +722,7 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             profile: None,
             sweep: None,
             loft: None,
+            alias: None,
         }),
         // A set has no single ring to reshape and no solid to measure: it is the drawing a contour
         // boolean left, and the card names it rather than inventing a shape (G3).
@@ -677,6 +738,7 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             profile: None,
             sweep: None,
             loft: None,
+            alias: None,
         }),
         Geometry::Profile(member) => Some(ObjectSummary {
             kind: Message::PrimitiveBadgeProfile,
@@ -690,6 +752,7 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             profile: Some(member.clone()),
             sweep: None,
             loft: None,
+            alias: None,
         }),
     }
 }
@@ -729,7 +792,9 @@ fn measure_line(summary: &ObjectSummary, lang: Lang) -> String {
         parts.push(form.text(lang).to_owned());
         parts.push(Message::LengthField.with(lang, [profile.developed_length()]));
     }
-    if let Some(contour) = &summary.contour {
+    if let Some(alias) = summary.alias {
+        parts.push(alias.label().text(lang).to_owned());
+    } else if let Some(contour) = &summary.contour {
         parts.push(Message::ContourSegmentsCount.with(lang, [contour.segments().len()]));
         let arcs = contour.segments().filter(|segment| segment.is_arc()).count();
         if arcs > 0 {
@@ -760,7 +825,7 @@ fn source_truth(summary: &ObjectSummary) -> Message {
         Message::LoftSourceTruth
     } else if summary.sweep.is_some() {
         Message::SweepSourceTruth
-    } else if summary.primitive.is_some() {
+    } else if summary.primitive.is_some() || summary.alias.is_some() {
         Message::PrimitiveSourceTruth
     } else if summary.contour.is_some() {
         Message::ContourSourceTruth
@@ -1127,14 +1192,20 @@ impl ObjectCard {
                 report.absorb(length_row(ui, second.text(lang), &mut draft.fields.height, fresh));
             }
             FigureKind::Polygon => {
+                let cylinder = summary.alias == Some(AliasKind::Cylinder);
+                if cylinder {
+                    report.absorb(length_row(ui, Message::FieldRadius.text(lang), &mut draft.fields.radius, fresh));
+                }
                 report.absorb(count_row(
                     ui,
-                    Message::FieldSides.text(lang),
+                    if cylinder { Message::FieldSegments } else { Message::FieldSides }.text(lang),
                     &mut draft.fields.sides,
                     MIN_POLYGON_SIDES..=MAX_POLYGON_SIDES,
                     fresh,
                 ));
-                report.absorb(length_row(ui, Message::FieldRadius.text(lang), &mut draft.fields.radius, fresh));
+                if !cylinder {
+                    report.absorb(length_row(ui, Message::FieldRadius.text(lang), &mut draft.fields.radius, fresh));
+                }
             }
             FigureKind::Arc(_) => {
                 report.absorb(length_row(ui, Message::FieldRadius.text(lang), &mut draft.fields.radius, fresh));
@@ -2339,7 +2410,8 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use engine::ObjectExtrudeCreate;
-    use engine::object_cmds::OBJECT_EXTRUDE_CREATE_ID;
+    use engine::object_cmds::{OBJECT_CUBOID_CREATE_ID, OBJECT_CYLINDER_CREATE_ID, OBJECT_EXTRUDE_CREATE_ID};
+    use engine::{ObjectCuboidCreate, ObjectCylinderCreate};
     use model::{Constructive, Placement};
     use testkit::{cube_mesh, millimetres, sample_catalog, sample_project};
     use units::{Degrees, Length};
@@ -2410,6 +2482,159 @@ mod tests {
         assert_eq!(summary.height, Some(Length::from_millimetres(18).expect("height")));
         assert!(summary.contour.as_ref().is_some_and(|contour| contour.segments().len() == 4));
         assert!(offers_contour_edit(&summary), "a constructive object has a ring to reshape");
+    }
+
+    /// Creates a box through the public alias command so the card reads the stored payload.
+    fn box_session() -> (Session, Id) {
+        let mut session = Session::with_directory(sample_project(), sample_catalog());
+        let value = json(&ObjectCuboidCreate {
+            parent: session.project().root().id(),
+            name: "Box".to_owned(),
+            width: millimetres(200),
+            depth: millimetres(300),
+            height: millimetres(600),
+            placement: Placement::IDENTITY,
+        })
+        .expect("params");
+        let id = dispatch(&mut session, OBJECT_CUBOID_CREATE_ID, &value).expect("create").created_id().expect("id");
+        (session, id)
+    }
+
+    /// Creates a cylinder through the public alias command so the card reads the stored payload.
+    fn cylinder_session() -> (Session, Id) {
+        let mut session = Session::with_directory(sample_project(), sample_catalog());
+        let value = json(&ObjectCylinderCreate {
+            parent: session.project().root().id(),
+            name: "Cylinder".to_owned(),
+            radius: millimetres(100),
+            height: millimetres(600),
+            segments: 48,
+            placement: Placement::IDENTITY,
+        })
+        .expect("params");
+        let id = dispatch(&mut session, OBJECT_CYLINDER_CREATE_ID, &value).expect("create").created_id().expect("id");
+        (session, id)
+    }
+
+    #[test]
+    fn box_and_cylinder_aliases_are_presented_and_edit_in_one_undo_entry() {
+        let (mut box_session, box_id) = box_session();
+        let summary = object_summary(box_session.project(), box_id).expect("box summary");
+        assert_eq!(summary.kind, Message::PrimitiveBadgePrimitive, "a plain box reads as a primitive alias");
+        assert_eq!(summary.alias, Some(AliasKind::Box));
+        assert_eq!(measure_line(&summary, Lang::En), "Box");
+        assert_eq!(source_truth(&summary), Message::PrimitiveSourceTruth);
+        let texts = drew_card(&mut box_session, box_id);
+        assert!(texts.iter().any(|text| text == "Primitive"), "the badge says Primitive: {texts:?}");
+        assert!(texts.iter().any(|text| text == "Box"), "the measure line says Box: {texts:?}");
+        for field in ["Width", "Depth", "Height"] {
+            assert_eq!(count_exactly(&texts, field), 1, "a box card has one `{field}` field: {texts:?}");
+        }
+        let stored = summary.path.clone().expect("the box path");
+        let scope = box_session.edit_scope();
+        for width in [220.0, 250.0] {
+            let mut draft = figure_draft(box_id, &stored);
+            draft.fields.width = width;
+            replace_path(&mut box_session, box_id, draft.parse(Lang::En).expect("parse"), Some(scope))
+                .expect("edit the card field");
+        }
+        box_session.end_edit();
+        assert_eq!(
+            box_session
+                .project()
+                .object(box_id)
+                .expect("box")
+                .geometry()
+                .as_constructive()
+                .expect("body")
+                .path()
+                .rectangle_frame()
+                .expect("frame")
+                .width,
+            millimetres(250)
+        );
+        box_session.undo().expect("undo the card edit");
+        assert_eq!(
+            box_session
+                .project()
+                .object(box_id)
+                .expect("box")
+                .geometry()
+                .as_constructive()
+                .expect("body")
+                .path()
+                .rectangle_frame()
+                .expect("frame")
+                .width,
+            millimetres(200),
+            "one undo restores the box width"
+        );
+
+        let (mut cylinder_session, cylinder_id) = cylinder_session();
+        let summary = object_summary(cylinder_session.project(), cylinder_id).expect("cylinder summary");
+        assert_eq!(summary.kind, Message::PrimitiveBadgePrimitive, "a plain cylinder reads as a primitive alias");
+        assert_eq!(summary.alias, Some(AliasKind::Cylinder));
+        assert_eq!(measure_line(&summary, Lang::En), "Cylinder");
+        let texts = drew_card(&mut cylinder_session, cylinder_id);
+        assert!(texts.iter().any(|text| text == "Primitive"), "the badge says Primitive: {texts:?}");
+        assert!(texts.iter().any(|text| text == "Cylinder"), "the measure line says Cylinder: {texts:?}");
+        for field in ["Radius", "Segments", "Height"] {
+            assert_eq!(count_exactly(&texts, field), 1, "a cylinder card has one `{field}` field: {texts:?}");
+        }
+        assert!(!drew(&texts, "Sides"), "the cylinder alias calls its side count Segments: {texts:?}");
+        let stored = summary.path.clone().expect("the cylinder path");
+        let scope = cylinder_session.edit_scope();
+        for radius in [110.0, 120.0] {
+            let mut draft = figure_draft(cylinder_id, &stored);
+            draft.fields.radius = radius;
+            replace_path(&mut cylinder_session, cylinder_id, draft.parse(Lang::En).expect("parse"), Some(scope))
+                .expect("edit the radius field");
+        }
+        cylinder_session.end_edit();
+        assert_eq!(
+            cylinder_session
+                .project()
+                .object(cylinder_id)
+                .expect("cylinder")
+                .geometry()
+                .as_constructive()
+                .expect("body")
+                .path()
+                .polygon_frame()
+                .expect("frame")
+                .radius,
+            millimetres(120)
+        );
+        cylinder_session.undo().expect("undo the radius edit");
+        assert_eq!(
+            cylinder_session
+                .project()
+                .object(cylinder_id)
+                .expect("cylinder")
+                .geometry()
+                .as_constructive()
+                .expect("body")
+                .path()
+                .polygon_frame()
+                .expect("frame")
+                .radius,
+            millimetres(100),
+            "one undo restores the cylinder radius"
+        );
+        replace_body_height(&mut cylinder_session, cylinder_id, millimetres(800), None).expect("edit the height");
+        cylinder_session.undo().expect("undo the height edit");
+        assert_eq!(
+            cylinder_session
+                .project()
+                .object(cylinder_id)
+                .expect("cylinder")
+                .geometry()
+                .as_constructive()
+                .expect("body")
+                .height(),
+            Some(millimetres(600)),
+            "one undo restores the cylinder height"
+        );
     }
 
     #[test]

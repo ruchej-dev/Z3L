@@ -24,6 +24,7 @@ use state_contract::{Command as PlanCommand, Config, Global};
 
 mod inventory;
 mod k3;
+mod kb;
 mod skills;
 mod ui_rules;
 mod wiki;
@@ -471,9 +472,15 @@ static HOST: &[PlanCommand] = &[
         run: |global, _, _| run_skills(global),
     },
     PlanCommand {
+        name: "kb",
+        usage: "kb <query…> | kb --write | kb --check",
+        summary: "search or regenerate the generated project knowledge index over commands, classes, map rows, decisions, domain chapters and skills",
+        run: |global, _, args| kb::run(global, args),
+    },
+    PlanCommand {
         name: "ci",
         usage: "ci",
-        summary: "run the whole gate: fmt, clippy, tests, layers, ui-rules, plan, docs, wiki, skills",
+        summary: "run the whole gate: fmt, clippy, tests, layers, ui-rules, plan, kb, docs, wiki, skills",
         run: |global, config, _| run_ci(global, config),
     },
     PlanCommand {
@@ -545,6 +552,24 @@ fn run_skills(global: &Global) -> Result<(), String> {
     }
 }
 
+/// `kb --check`: the generated knowledge index covers every command, class row, map row, decision,
+/// domain section and skill in the tree.
+fn run_kb(global: &Global) -> Result<(), String> {
+    match kb::check(&global.root) {
+        Ok(count) => {
+            println!("kb: {count} entries checked");
+            println!("kb: ok");
+            Ok(())
+        }
+        Err(violations) => {
+            for violation in &violations {
+                eprintln!("error: {violation}");
+            }
+            Err(format!("kb: FAILED ({} violation(s))", violations.len()))
+        }
+    }
+}
+
 /// `ci`: the cargo steps, then the checks that are not cargo commands.
 fn run_ci(global: &Global, config: &Config) -> Result<(), String> {
     for (name, args) in CI_STEPS {
@@ -575,6 +600,7 @@ fn run_ci(global: &Global, config: &Config) -> Result<(), String> {
             return Err(format!("plan: FAILED ({} violation(s))", violations.len()));
         }
     }
+    run_kb(global)?;
     state_contract::cli::run_docs(global, config).map_err(|message| format!("docs: FAILED: {message}"))?;
     wiki::run(global, &["check".to_owned()])?;
     run_skills(global)?;

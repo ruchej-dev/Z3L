@@ -79,3 +79,34 @@ for an unknown enum variant.
   [0138](0138-a-solid-body-is-a-drawn-profile-swept-on-z.md),
   [0139](0139-a-sphere-is-drawn-around-its-centre.md).
 - Plan: V6.
+
+## Amendment: three steps, one number at a time (2026-12-21)
+
+The original decision put both `H` and `R` on the pull's card at once. The owner's V7 brief changes
+the gesture to the order the shape is made in: **base circle, height, top radius**. The base drawing
+is unchanged; after it commits, the pull opens on the height step with one lettered `H` plate and a
+sharp cone preview. Enter, the ✓ or a click off the arrow advances to the top-radius step instead of
+committing; that step draws one lettered `R` plate in the same place (range starting at zero for the
+apex), a radial arrow from the top centre along local `+X`, and the live frustum preview. Only the
+second step's Enter, ✓ or click runs the one `object.primitive.replace` in the create's edit scope.
+Escape or ✕ at either step rolls that scope back, leaving no node and no undo entry.
+
+The drag and typed paths now act on the step's own number: the height arrow can only change `H` while
+the height step is open, and the radial arrow can only change `R` on the top-radius step; the typed
+field follows the same step, with the status bar naming the active step (`ConeStepHeight`,
+`ConeStepRadius`). A fresh cone's `H` takes the keyboard, and advancing asks for the keyboard on the
+`R` plate, so the two numbers can be typed with Enter between them.
+
+The base-circle phantom is now cone-specific. While the cone tool is drawing its base, the preview
+draws straight generators from the drawn rim to one apex at the ribbon's extrusion height above the
+base centre, instead of the sphere's two great-circle meridians; the sphere keeps its own phantom.
+
+**Box and cylinder stay constructive bodies.** V7 adds the parameterised alias commands
+`object.cuboid.create` (already present) and `object.cylinder.create` (radius, height and segments,
+building a tagged regular-polygon base and one extrusion, labelled by the cylinder cell's own word).
+The Model tab's Box and Cylinder cells keep their rectangle and circle drawing methods and produce
+the same constructive payload. The object card presents a plain one-extrusion rectangle as a Box and
+a plain one-extrusion circle or regular polygon as a Cylinder — badge `Primitive`, the shape name in
+the measure line, and the same figure/height fields (a polygon cylinder labels its side count
+`Segments`) — while the payload remains `Geometry::Constructive` (ADR 0138); any hole, extra feature
+or boolean step drops the alias and the card shows the general constructive body again.

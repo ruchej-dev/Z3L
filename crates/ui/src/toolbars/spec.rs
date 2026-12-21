@@ -1439,6 +1439,22 @@ mod tests {
     }
 
     #[test]
+    fn the_cylinder_cell_and_the_cylinder_command_are_one_word() {
+        // The cylinder cell draws the constructive profile (ADR 0138), and the parameter alias
+        // command carries the cell's own word so command_list finds the same shape the cell prints.
+        let cylinder_cell = every_tool()
+            .into_iter()
+            .find(|(_, tool)| tool.id == "model.primitives.cylinder")
+            .map(|(_, tool)| tool)
+            .expect("the cylinder cell");
+        let command = engine::CommandRegistry::new()
+            .get(engine::object_cmds::OBJECT_CYLINDER_CREATE_ID)
+            .expect("the cylinder command is registered");
+        assert_eq!(command.label(), cylinder_cell.label, "the button and the registry print two words");
+        assert_eq!(cylinder_cell.label.text(text::Lang::En), "Cylinder");
+    }
+
+    #[test]
     fn the_five_tabs_are_the_approved_nouns_in_order() {
         let names = tabs().iter().map(|tab| tab.label.text(text::Lang::En)).collect::<Vec<_>>();
         assert_eq!(names, ["Sketch", "Model", "Furniture", "Scene", "View"]);

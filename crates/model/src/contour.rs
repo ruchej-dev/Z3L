@@ -1591,6 +1591,18 @@ mod tests {
     }
 
     #[test]
+    fn a_many_sided_polygon_keeps_its_tag_when_its_radius_changes() {
+        // Scaling 48 rounded corners changes each side by rounding, so the structural tag guard must
+        // allow the micrometres of endpoint rounding rather than reject the edited figure.
+        let polygon = Path::regular_polygon([millimetres(0), millimetres(0)], [millimetres(100), Length::ZERO], 48)
+            .expect("a 48-gon");
+        let wider = polygon.set_polygon_radius(millimetres(110)).expect("a wider polygon");
+        assert_eq!(wider.shape(), Some(PathShape::RegularPolygon));
+        assert_eq!(wider.segments().count(), 48);
+        assert!((wider.polygon_frame().expect("frame").radius.millimetres_f64() - 110.0).abs() < 0.01);
+    }
+
+    #[test]
     fn a_stored_shape_tag_must_fit_the_segments() {
         let rectangle =
             Path::rectangle([millimetres(0), millimetres(0)], [millimetres(100), millimetres(50)]).expect("rectangle");
@@ -2506,8 +2518,10 @@ impl PathShape {
 
 /// How far two side lengths of a regular polygon may differ, in millimetres.
 ///
-/// The sides are built from rounded vertices, so they differ by the rounding of one document unit.
-const LENGTH_TOLERANCE_MM: f64 = 1.0e-3;
+/// The sides are built from rounded vertices, so each endpoint moves by up to half a document unit
+/// and the length of one side differs from an ideal side by up to two; comparing two rounded sides
+/// can therefore see almost three micrometres of difference at a high side count.
+const LENGTH_TOLERANCE_MM: f64 = 4.0e-3;
 
 impl Path {
     /// Validates a chain of segments, gives every segment a fresh id and stores it open or closed.

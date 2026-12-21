@@ -274,34 +274,41 @@ impl ToolView {
     /// the plate carries no word, no unit and no button pair — the gesture's own Enter commits and
     /// its Escape cancels, and the field is the only control that takes the keyboard (U104).
     pub fn lettered_height(symbol: &'static str, value: f64, range: RangeInclusive<f64>, decimals: usize) -> Self {
+        Self::lettered(ToolParam::Height, symbol, value, range, decimals)
+    }
+
+    /// A card with one lettered field for any pull parameter.
+    ///
+    /// A cone's pull advances one number at a time (ADR 0141): `H` for the height, then `R` for the
+    /// top radius, so the same one-row plate changes its symbol and its parameter between steps.
+    pub fn lettered(
+        param: ToolParam,
+        symbol: &'static str,
+        value: f64,
+        range: RangeInclusive<f64>,
+        decimals: usize,
+    ) -> Self {
         Self {
             title: None,
             records: None,
             choices: Vec::new(),
-            rows: vec![lettered(ToolParam::Height, symbol, value, range, decimals)],
+            rows: vec![lettered(param, symbol, value, range, decimals)],
             toggle: None,
             commit: ToolCommit::Keys,
             note: None,
         }
     }
 
-    /// A pull's card: the height `H` a body rises by, and — for a cone — the top radius `R`.
+    /// A pull's card: the height `H` a body rises by.
     ///
-    /// The two numbers are one plate because they are one shape: a taper is chosen in the same breath
-    /// as the height it tapers over, and both are written by the same ✓ (ADR 0141). A pull with no
-    /// `top` is the extrusion's one number and draws exactly as it did.
-    pub fn pull(height: f64, top: Option<f64>, range: RangeInclusive<f64>, decimals: usize) -> Self {
-        let mut rows = vec![lettered(ToolParam::Height, "H", height, range.clone(), decimals)];
-        if let Some(top) = top {
-            // A cone's top radius reaches zero, where the shape becomes the sharp apex, so its range
-            // starts at the bottom rather than at the smallest positive length.
-            rows.push(lettered(ToolParam::TopRadius, "R", top, 0.0..=*range.end(), decimals));
-        }
+    /// A cone's second number is its own step and its own plate (`ToolView::lettered` with
+    /// `ToolParam::TopRadius`), so a pull card always draws exactly one active field (ADR 0141).
+    pub fn pull(height: f64, range: RangeInclusive<f64>, decimals: usize) -> Self {
         Self {
             title: None,
             choices: Vec::new(),
             records: None,
-            rows,
+            rows: vec![lettered(ToolParam::Height, "H", height, range, decimals)],
             toggle: None,
             commit: ToolCommit::Keys,
             note: None,

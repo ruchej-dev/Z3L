@@ -19,6 +19,7 @@ use std::collections::HashSet;
 use units::Length;
 
 mod appearance;
+mod array;
 mod asset;
 mod camera;
 mod class;
@@ -62,6 +63,7 @@ pub mod testing;
 mod tree;
 
 pub use appearance::Appearance;
+pub use array::{ArrayError, ArrayMode, ArrayRecord, MAX_ARRAY_MEMBERS, MAX_ARRAY_SPACING};
 pub use asset::{ASSET_HASH_BYTES, ASSET_HASH_CHARS, AssetHash, AssetHashError};
 pub use camera::{CameraError, CameraLens, CameraNode, CameraProjection, CameraSize};
 pub use class::{
@@ -159,10 +161,10 @@ pub use project::{
     snap_grid,
 };
 pub use properties::{
-    K3_ELEMENTS, Properties, PropertyChange, PropertyError, PropertyValue, PrototypeKind, SOURCE_NAME, SYSTEM_CLASS,
-    SYSTEM_COMPARTMENT, SYSTEM_COMPONENT, SYSTEM_CONTACT_CUTOUT, SYSTEM_CONTACT_HOST, SYSTEM_CONTACT_PLANE,
-    SYSTEM_CUTAWAY, SYSTEM_MANUAL, SYSTEM_MATERIAL_NAME, SYSTEM_PROTOTYPE_ID, SYSTEM_PROTOTYPE_KIND,
-    SYSTEM_PROTOTYPE_PARAMETERS, SYSTEM_PROTOTYPE_VERSION,
+    K3_ELEMENTS, Properties, PropertyChange, PropertyError, PropertyValue, PrototypeKind, SOURCE_NAME, SYSTEM_ARRAY,
+    SYSTEM_CLASS, SYSTEM_COMPARTMENT, SYSTEM_COMPONENT, SYSTEM_CONTACT_CUTOUT, SYSTEM_CONTACT_HOST,
+    SYSTEM_CONTACT_PLANE, SYSTEM_CUTAWAY, SYSTEM_MANUAL, SYSTEM_MATERIAL_NAME, SYSTEM_PROTOTYPE_ID,
+    SYSTEM_PROTOTYPE_KIND, SYSTEM_PROTOTYPE_PARAMETERS, SYSTEM_PROTOTYPE_VERSION,
 };
 pub use query::{NodeQuery, PropertyPredicate, StructuralKind};
 pub use side::Side;

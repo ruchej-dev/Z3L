@@ -15,6 +15,7 @@
 )]
 
 mod area_cmds;
+mod array_cmds;
 mod batch;
 mod catalogue_cmds;
 mod class_rules;
@@ -47,6 +48,10 @@ mod sweep_cmds;
 
 pub use area_cmds::{
     AreaBodyPlan, AreaExtrudeError, OBJECT_AREA_EXTRUDE_ID, OBJECT_AREA_EXTRUDE_LABEL, ObjectAreaExtrude,
+};
+pub use array_cmds::{
+    NODE_ARRAY_BAKE_ID, NODE_ARRAY_BAKE_LABEL, NODE_ARRAY_CREATE_ID, NODE_ARRAY_CREATE_LABEL, NODE_ARRAY_SET_ID,
+    NODE_ARRAY_SET_LABEL, NodeArrayBake, NodeArrayCreate, NodeArraySet,
 };
 pub use batch::{BatchEffect, BatchOptions, BatchReport, BatchStep, StepOutcome, StepReport};
 pub use catalogue_cmds::{
@@ -103,11 +108,11 @@ pub use node_cmds::{
 };
 pub use object_cmds::{
     ConstructiveStep, ConstructiveTool, OBJECT_BOOLEAN_REMOVE_ID, OBJECT_BOOLEAN_SET_ID, OBJECT_CONSTRUCTIVE_CREATE_ID,
-    OBJECT_CONTOUR_REPLACE_ID, OBJECT_CUBOID_CREATE_ID, OBJECT_EXTRUDE_HEIGHT_SET_ID, OBJECT_MESH_CREATE_ID,
-    OBJECT_PATH_CREATE_ID, OBJECT_PRIMITIVE_CREATE_ID, OBJECT_TOOL_SET_ID, ObjectBooleanRemove, ObjectBooleanSet,
-    ObjectCollapse, ObjectConstructiveCreate, ObjectContourReplace, ObjectCuboidCreate, ObjectExtrudeCreate,
-    ObjectExtrudeHeightSet, ObjectMeshCreate, ObjectPathCreate, ObjectPathExtrude, ObjectPathReplace,
-    ObjectPrimitiveCreate, ObjectPrimitiveReplace, ObjectToolSet, PrimitiveKind,
+    OBJECT_CONTOUR_REPLACE_ID, OBJECT_CUBOID_CREATE_ID, OBJECT_CYLINDER_CREATE_ID, OBJECT_EXTRUDE_HEIGHT_SET_ID,
+    OBJECT_MESH_CREATE_ID, OBJECT_PATH_CREATE_ID, OBJECT_PRIMITIVE_CREATE_ID, OBJECT_TOOL_SET_ID, ObjectBooleanRemove,
+    ObjectBooleanSet, ObjectCollapse, ObjectConstructiveCreate, ObjectContourReplace, ObjectCuboidCreate,
+    ObjectCylinderCreate, ObjectExtrudeCreate, ObjectExtrudeHeightSet, ObjectMeshCreate, ObjectPathCreate,
+    ObjectPathExtrude, ObjectPathReplace, ObjectPrimitiveCreate, ObjectPrimitiveReplace, ObjectToolSet, PrimitiveKind,
 };
 pub use panel_cmds::{
     EdgeRule, PanelBendClear, PanelBendSet, PanelBevelClear, PanelBevelSet, PanelBowClear, PanelBowSet,

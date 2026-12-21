@@ -11,10 +11,10 @@
 //! the ✕ takes the profile back through the edit scope it was created in. So the box and the cylinder
 //! are drawn by the sketch's own grammar and built on Z, without a second gesture of their own.
 //!
-//! And it pulls a cone, which is the one pull that sets two numbers (ADR 0141): the base circle is
-//! drawn, the node enters the document at the ribbon's height inside an edit scope, and the card
-//! carries the height `H` beside the top radius `R`, so a taper is chosen in the same breath and
-//! written by the same ✓ — one `object.primitive.replace`, one undo entry.
+//! And it pulls a cone in two ordered steps (ADR 0141): the base circle is drawn, the node enters the
+//! document at the ribbon's height inside an edit scope, the card asks for the height `H` first, and
+//! Enter or a click advances to the top radius `R` before the same ✓ writes one
+//! `object.primitive.replace` and closes the scope — one undo entry for the whole create.
 //!
 //! The preview is the body itself, evaluated at the height the arrow shows, so the user sees the
 //! solid they are about to accept rather than a stand-in for it. The arrow sits on that top face,
@@ -51,6 +51,15 @@ const FOCUS_REQUESTS: u8 = 2;
 /// Colour of the arrow when the pointer is elsewhere.
 const ARROW_COLOR: egui::Color32 = egui::Color32::from_rgb(120, 200, 255);
 
+/// Which of the two ordered numbers a cone pull is asking for (ADR 0141).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConeStep {
+    /// The height from the base circle to the top plane.
+    Height,
+    /// The radius of the top circle; zero is the sharp apex.
+    TopRadius,
+}
+
 /// The node a pull is adjusting, with the height the document holds and the previewed one.
 #[derive(Clone, Copy, Debug)]
 struct Pull {
@@ -66,6 +75,8 @@ struct Pull {
     /// The radius of the top circle a cone pull sets; `None` for a body or a profile, whose top is
     /// its own contour (ADR 0141).
     top: Option<Length>,
+    /// Which ordered cone number the card and arrow ask for; `None` for every other pull.
+    cone_step: Option<ConeStep>,
 }
 
 /// One continuous drag on the arrow.
@@ -75,6 +86,8 @@ struct Drag {
     start_pointer: Pos2,
     /// The height at the press.
     start_height: Length,
+    /// The top radius at the press when the radial handle is dragged; `None` for the height arrow.
+    start_top: Option<Length>,
     /// The axis position under the pointer at the press, in millimetres.
     start_parameter: f64,
     /// Whether the pointer moved far enough to change the height.
@@ -151,6 +164,11 @@ impl Body {
     fn top(&self, height: Length) -> DVec3 {
         self.placement.transform_point(DVec3::new(self.centre.x, self.centre.y, height.millimetres_f64()))
     }
+
+    /// The world direction of the body's local `+X`, the line the cone top-radius arrow follows.
+    fn radial(&self) -> DVec3 {
+        self.placement.transform_vector(DVec3::X).try_normalize().unwrap_or(DVec3::X)
+    }
 }
 
 /// The centre of a contour's bounds, in millimetres.
@@ -174,7 +192,7 @@ pub(crate) struct ExtrudeGizmo {
 impl ExtrudeGizmo {
     /// Starts a pull on a body that was just extruded at `height`.
     pub(crate) fn start(&mut self, object: Id, height: Length) {
-        self.start_pull(Pull { object, committed: Some(height), scope: None, height, top: None });
+        self.start_pull(Pull { object, committed: Some(height), scope: None, height, top: None, cone_step: None });
     }
 
     /// Starts a pull on a profile a body cell has just drawn (ADR 0138).
@@ -183,7 +201,7 @@ impl ExtrudeGizmo {
     /// ✕ restores the document the gesture began with, so a cancelled create leaves no profile
     /// behind. `height` is the typed default the ribbon would hand an extrusion.
     pub(crate) fn start_profile(&mut self, object: Id, scope: EditScope, height: Length) {
-        self.start_pull(Pull { object, committed: None, scope: Some(scope), height, top: None });
+        self.start_pull(Pull { object, committed: None, scope: Some(scope), height, top: None, cone_step: None });
     }
 
     /// Starts a pull on a body a click has just created, inside `scope` (G4).
@@ -192,7 +210,14 @@ impl ExtrudeGizmo {
     /// height the body already has and a ✕ rolls the whole pull back. The precedence is the cone's:
     /// the node exists, the number is typed or dragged, and one command closes the gesture.
     pub(crate) fn start_created(&mut self, object: Id, scope: EditScope, height: Length) {
-        self.start_pull(Pull { object, committed: Some(height), scope: Some(scope), height, top: None });
+        self.start_pull(Pull {
+            object,
+            committed: Some(height),
+            scope: Some(scope),
+            height,
+            top: None,
+            cone_step: None,
+        });
     }
 
     /// Starts a pull on the cone a cell has just drawn and created (ADR 0141).
@@ -201,7 +226,14 @@ impl ExtrudeGizmo {
     /// replaces its numbers and closes that scope, and the ✕ takes the node back with it. The top
     /// circle starts sharp, so the first thing the arrow drags is a plain cone.
     pub(crate) fn start_cone(&mut self, object: Id, scope: EditScope, height: Length) {
-        self.start_pull(Pull { object, committed: Some(height), scope: Some(scope), height, top: Some(Length::ZERO) });
+        self.start_pull(Pull {
+            object,
+            committed: Some(height),
+            scope: Some(scope),
+            height,
+            top: Some(Length::ZERO),
+            cone_step: Some(ConeStep::Height),
+        });
     }
 
     fn start_pull(&mut self, pull: Pull) {
@@ -236,7 +268,11 @@ impl ExtrudeGizmo {
     /// `None` when no pull is running, so the bar asks this the way it asks every other draft and a
     /// finished gesture says nothing at all.
     pub(crate) fn hint(&self) -> Option<Message> {
-        self.pull.as_ref().map(|_| Message::ExtrudeStepHeight)
+        self.pull.as_ref().map(|pull| match pull.cone_step {
+            Some(ConeStep::Height) => Message::ConeStepHeight,
+            Some(ConeStep::TopRadius) => Message::ConeStepRadius,
+            None => Message::ExtrudeStepHeight,
+        })
     }
 
     /// The height the document holds for the body.
@@ -265,6 +301,30 @@ impl ExtrudeGizmo {
     /// The top radius the card shows, or `None` when the pulled shape has no second number.
     pub(crate) fn top(&self) -> Option<Length> {
         self.pull.as_ref().and_then(|pull| pull.top)
+    }
+
+    /// Which ordered cone step the pull is on, or `None` for every non-cone pull.
+    pub(crate) fn cone_step(&self) -> Option<ConeStep> {
+        self.pull.as_ref().and_then(|pull| pull.cone_step)
+    }
+
+    /// Advances a cone pull from height to top radius; returns whether it advanced.
+    ///
+    /// Enter or a click outside the arrow calls this before committing: a cone's height is confirmed
+    /// first and only the top radius commits the shape, while an ordinary pull still commits on the
+    /// first Enter (ADR 0141).
+    pub(crate) fn advance_cone_step(&mut self) -> bool {
+        let Some(pull) = self.pull.as_mut() else {
+            return false;
+        };
+        if pull.cone_step != Some(ConeStep::Height) {
+            return false;
+        }
+        pull.cone_step = Some(ConeStep::TopRadius);
+        self.drag = None;
+        self.hover = false;
+        self.focus = FOCUS_REQUESTS;
+        true
     }
 
     /// Takes a top radius typed into the card as the one the arrow shows.
@@ -319,19 +379,33 @@ impl ExtrudeGizmo {
 
         if let Some(mut drag) = self.drag.take() {
             let mut moved = false;
+            let (origin, axis) = if drag.start_top.is_some() {
+                (body.top(drag.start_height), body.radial())
+            } else {
+                (body.axis_origin, body.axis)
+            };
             if let Some(pointer) = pointer {
                 if pointer.distance(drag.start_pointer) > CLICK_SLOP {
                     drag.moved = true;
                 }
                 if drag.moved
-                    && let Some(parameter) =
-                        ray_to(pointer, viewport, camera).closest_parameter_on_line(body.axis_origin, body.axis)
-                    && let Some(height) = dragged_height(drag.start_height, drag.start_parameter, parameter)
-                    && let Some(pull) = self.pull.as_mut()
-                    && height != pull.height
+                    && let Some(parameter) = ray_to(pointer, viewport, camera).closest_parameter_on_line(origin, axis)
                 {
-                    pull.height = height;
-                    moved = true;
+                    if let Some(start_top) = drag.start_top {
+                        if let Some(radius) = dragged_radius(start_top, drag.start_parameter, parameter)
+                            && let Some(pull) = self.pull.as_mut()
+                            && pull.top != Some(radius)
+                        {
+                            pull.top = Some(radius);
+                            moved = true;
+                        }
+                    } else if let Some(height) = dragged_height(drag.start_height, drag.start_parameter, parameter)
+                        && let Some(pull) = self.pull.as_mut()
+                        && height != pull.height
+                    {
+                        pull.height = height;
+                        moved = true;
+                    }
                 }
             }
             if ui.input(|input| input.pointer.primary_down()) {
@@ -351,17 +425,22 @@ impl ExtrudeGizmo {
                 .filter(|_| moved));
         }
 
-        self.hover = pointer.is_some_and(|pointer| arrow_hit(camera, viewport, &body, pull.height, pointer));
+        self.hover = pointer.is_some_and(|pointer| handle_hit(camera, viewport, &body, &pull, pointer));
         let pressed = ui.input(|input| input.pointer.primary_pressed());
+        let (origin, axis, start_top) = if pull.cone_step == Some(ConeStep::TopRadius) {
+            (body.top(pull.height), body.radial(), Some(pull.top.unwrap_or(Length::ZERO)))
+        } else {
+            (body.axis_origin, body.axis, None)
+        };
         if self.hover
             && pressed
             && let Some(pointer) = pointer
-            && let Some(parameter) =
-                ray_to(pointer, viewport, camera).closest_parameter_on_line(body.axis_origin, body.axis)
+            && let Some(parameter) = ray_to(pointer, viewport, camera).closest_parameter_on_line(origin, axis)
         {
             self.drag = Some(Drag {
                 start_pointer: pointer,
                 start_height: pull.height,
+                start_top,
                 start_parameter: parameter,
                 moved: false,
             });
@@ -369,6 +448,13 @@ impl ExtrudeGizmo {
         }
 
         if response.clicked_by(egui::PointerButton::Primary) {
+            if self.advance_cone_step() {
+                return Ok(self.pull.as_ref().map(|pull| ExtrudeEvent::Preview {
+                    object: pull.object,
+                    height: pull.height,
+                    top: pull.top,
+                }));
+            }
             return Ok(Some(ExtrudeEvent::Finish { object: pull.object, height: pull.height, top: pull.top }));
         }
         Ok(None)
@@ -382,7 +468,7 @@ impl ExtrudeGizmo {
         let Some(body) = Body::read(project, pull.object) else {
             return;
         };
-        let Some((base, tip)) = arrow_screen(camera, viewport, &body, pull.height) else {
+        let Some((base, tip)) = handle_screen(camera, viewport, &body, &pull) else {
             return;
         };
         let color = if self.hover || self.drag.is_some() { ACTIVE_COLOR } else { ARROW_COLOR };
@@ -401,11 +487,41 @@ fn arrow_screen(camera: Camera, viewport: egui::Rect, body: &Body, height: Lengt
     Some((base, base + direction * ARROW_LENGTH))
 }
 
+/// The screen ends of the active handle: the height arrow, or the radial top-radius arrow.
+fn handle_screen(camera: Camera, viewport: egui::Rect, body: &Body, pull: &Pull) -> Option<(Pos2, Pos2)> {
+    if pull.cone_step == Some(ConeStep::TopRadius) {
+        top_arrow_screen(camera, viewport, body, pull.height)
+    } else {
+        arrow_screen(camera, viewport, body, pull.height)
+    }
+}
+
+/// The screen ends of the top-radius arrow on the cone's top centre, along the local `+X`.
+fn top_arrow_screen(camera: Camera, viewport: egui::Rect, body: &Body, height: Length) -> Option<(Pos2, Pos2)> {
+    let base_world = body.top(height);
+    let base = screen_point(camera, viewport, base_world)?;
+    let step = (camera.visible_height() * 0.01).max(1.0);
+    let ahead = screen_point(camera, viewport, base_world + body.radial() * step)?;
+    let direction = screen_direction(ahead - base)?;
+    Some((base, base + direction * ARROW_LENGTH))
+}
+
 /// Whether the pointer grabs the arrow.
 fn arrow_hit(camera: Camera, viewport: egui::Rect, body: &Body, height: Length, pointer: Pos2) -> bool {
     arrow_screen(camera, viewport, body, height)
         .and_then(|(base, tip)| distance_to_segment(pointer, base, tip))
         .is_some_and(|distance| distance <= HIT_RADIUS)
+}
+
+/// Whether the pointer grabs whichever handle the pull currently shows.
+fn handle_hit(camera: Camera, viewport: egui::Rect, body: &Body, pull: &Pull, pointer: Pos2) -> bool {
+    if pull.cone_step == Some(ConeStep::TopRadius) {
+        top_arrow_screen(camera, viewport, body, pull.height)
+            .and_then(|(base, tip)| distance_to_segment(pointer, base, tip))
+            .is_some_and(|distance| distance <= HIT_RADIUS)
+    } else {
+        arrow_hit(camera, viewport, body, pull.height, pointer)
+    }
 }
 
 /// The height a drag reaches, clamped to a positive document length and rounded to whole
@@ -417,6 +533,18 @@ fn dragged_height(start: Length, start_parameter: f64, parameter: f64) -> Option
     }
     let maximum = (model::MAX_CONTOUR_COORDINATE.micrometres() / 1_000) as f64;
     let whole = millimetres.round().clamp(MIN_HEIGHT_MM, maximum);
+    Length::from_millimetres(whole as i64)
+}
+
+/// The top radius a radial drag reaches, clamped to zero (the sharp apex) and rounded to whole
+/// millimetres.
+fn dragged_radius(start: Length, start_parameter: f64, parameter: f64) -> Option<Length> {
+    let millimetres = start.millimetres_f64() + (parameter - start_parameter);
+    if !millimetres.is_finite() {
+        return None;
+    }
+    let maximum = (model::MAX_CONTOUR_COORDINATE.micrometres() / 1_000) as f64;
+    let whole = millimetres.round().clamp(0.0, maximum);
     Length::from_millimetres(whole as i64)
 }
 
@@ -500,6 +628,14 @@ mod tests {
         assert_eq!(dragged_height(millimetres(100), 100.0, -500.0), Some(millimetres(1)), "never zero or negative");
         assert_eq!(dragged_height(millimetres(100), 100.0, f64::NAN), None);
         assert_eq!(dragged_height(millimetres(100), 100.0, f64::INFINITY), None);
+    }
+
+    #[test]
+    fn a_radial_drag_reaches_zero_for_the_apex_and_that_is_not_a_refusal() {
+        assert_eq!(dragged_radius(millimetres(40), 0.0, 20.0), Some(millimetres(60)));
+        assert_eq!(dragged_radius(millimetres(40), 0.0, -100.0), Some(millimetres(0)), "zero is the sharp apex");
+        assert_eq!(dragged_radius(millimetres(40), 0.0, f64::NAN), None);
+        assert_eq!(dragged_radius(millimetres(40), 0.0, f64::INFINITY), None);
     }
 
     #[test]
@@ -646,5 +782,71 @@ mod tests {
         let event = run_frame(&ctx, &mut gizmo, &project, 2, pointer, Some((pointer, false)));
         assert_eq!(event, Some(ExtrudeEvent::Finish { object: id, height: millimetres(100), top: None }));
         assert!(Body::read(&project, id).is_some(), "finishing reads the body, it does not touch it");
+    }
+    /// A sharp cone 40 mm base radius and 100 mm tall at the scene root.
+    fn cone_project() -> (Project, Id) {
+        let mut project = testkit::sample_project();
+        let root = project.root().id();
+        let cone = model::Primitive::cone(millimetres(40), Length::ZERO, millimetres(100), 32).expect("a cone");
+        let id =
+            project.add_object(root, "Cone", Placement::IDENTITY, Geometry::Primitive(cone)).expect("a cone object");
+        (project, id)
+    }
+
+    #[test]
+    fn a_cone_click_advances_to_the_top_radius_and_the_next_click_finishes() {
+        let (project, id) = cone_project();
+        let mut session = engine::Session::with_directory(project.clone(), testkit::sample_catalog());
+        let scope = session.edit_scope();
+        let mut gizmo = ExtrudeGizmo::default();
+        gizmo.start_cone(id, scope, millimetres(100));
+        assert_eq!(gizmo.cone_step(), Some(ConeStep::Height));
+        let pointer = Pos2::new(700.0, 500.0);
+        let ctx = egui::Context::default();
+        run_frame(&ctx, &mut gizmo, &project, 0, pointer, None);
+        run_frame(&ctx, &mut gizmo, &project, 1, pointer, Some((pointer, true)));
+        let advanced = run_frame(&ctx, &mut gizmo, &project, 2, pointer, Some((pointer, false)));
+        assert_eq!(
+            advanced,
+            Some(ExtrudeEvent::Preview { object: id, height: millimetres(100), top: Some(Length::ZERO) }),
+            "the first click continues to the top-radius step instead of committing"
+        );
+        assert_eq!(gizmo.cone_step(), Some(ConeStep::TopRadius));
+        assert!(gizmo.is_active(), "the pull stays open for the second number");
+        run_frame(&ctx, &mut gizmo, &project, 3, pointer, None);
+        run_frame(&ctx, &mut gizmo, &project, 4, pointer, Some((pointer, true)));
+        let finished = run_frame(&ctx, &mut gizmo, &project, 5, pointer, Some((pointer, false)));
+        assert_eq!(
+            finished,
+            Some(ExtrudeEvent::Finish { object: id, height: millimetres(100), top: Some(Length::ZERO) }),
+            "the second click commits the cone"
+        );
+    }
+
+    #[test]
+    fn the_top_radius_arrow_drags_the_taper_without_moving_the_height() {
+        let (project, id) = cone_project();
+        let revision = project.revision();
+        let body = Body::read(&project, id).expect("a cone body");
+        let (base, tip) = top_arrow_screen(Camera::default(), viewport(), &body, millimetres(100)).expect("an arrow");
+        let direction = (tip - base).normalized();
+        let start = base + direction * 40.0;
+        let end = base + direction * 130.0;
+        let mut session = engine::Session::with_directory(project.clone(), testkit::sample_catalog());
+        let scope = session.edit_scope();
+        let mut gizmo = ExtrudeGizmo::default();
+        gizmo.start_cone(id, scope, millimetres(100));
+        assert!(gizmo.advance_cone_step());
+        let ctx = egui::Context::default();
+        run_frame(&ctx, &mut gizmo, &project, 0, start, None);
+        run_frame(&ctx, &mut gizmo, &project, 1, start, Some((start, true)));
+        let event = run_frame(&ctx, &mut gizmo, &project, 2, end, None);
+        let Some(ExtrudeEvent::Preview { object, height, top: Some(top) }) = event else {
+            panic!("dragging the radial arrow previews the top radius");
+        };
+        assert_eq!(object, id);
+        assert_eq!(height, millimetres(100), "the height stays where step one set it");
+        assert!(top > Length::ZERO, "the drag opened the frustum's top, got {top}");
+        assert_eq!(project.revision(), revision, "the drag writes nothing to the document");
     }
 }

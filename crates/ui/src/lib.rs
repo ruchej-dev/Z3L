@@ -97,6 +97,7 @@ pub use inventory::{ActsOn, Applies, NodeKind, Place, Row};
 pub use measure::{Measure, MeasureClick, MeasureStage};
 pub use mesh_edit::{MeshEdit, MeshElement};
 pub use node_actions::{MenuSource, NodeAction, Subject, ViewportMenu};
+pub use object_card::alias_label;
 pub use palette::{Palette, PaletteContext, PaletteKey};
 pub use panel_card::{CATEGORY_STRIP_WIDTH, PanelCategory};
 pub use panel_points::{PanelPoints, PointsDraft, PointsDraftError, PointsFigure};

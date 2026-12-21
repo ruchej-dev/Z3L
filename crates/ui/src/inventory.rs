@@ -863,6 +863,27 @@ pub const ROWS: &[Row] = &[
         icon: None,
     },
     Row {
+        id: "node.array.create",
+        label: Message::CmdCreateArray,
+        places: &[Place::Card, Place::Palette],
+        applies: Applies::Context(ActsOn::Node),
+        icon: None,
+    },
+    Row {
+        id: "node.array.set",
+        label: Message::CmdSetArray,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Container),
+        icon: None,
+    },
+    Row {
+        id: "node.array.bake",
+        label: Message::CmdBakeArray,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Container),
+        icon: None,
+    },
+    Row {
         id: "node.group",
         label: Message::CmdGroup,
         places: &[Place::ContextMenu, Place::Palette, Place::Card],
@@ -1206,9 +1227,18 @@ pub const ROWS: &[Row] = &[
     Row {
         id: "object.cuboid.create",
         // The registry's own word is the ribbon cell's, so the id and the button print one shape
-        // (X105). No surface runs it yet: the box cell is the rectangle gesture (ADR 0138), and the
-        // reason lives in `plan/debt.md`.
+        // (X105). The box cell draws its profile (ADR 0138); callers that already have three sides
+        // reach the constructive payload through this alias.
         label: Message::ToolBox,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
+    Row {
+        id: "object.cylinder.create",
+        // The cylinder alias: a tagged regular-polygon base swept on Z, labelled by the cylinder
+        // cell's word, so command_list names the shape the cell prints.
+        label: Message::ToolCylinder,
         places: &[Place::Api],
         applies: Applies::Always,
         icon: None,
@@ -1693,7 +1723,7 @@ mod tests {
         // record of that set, so a builder that grows or shrinks has to change the column with it
         // (U94).
         let answered = in_place(Place::Palette).count();
-        assert_eq!(answered, 20, "the palette row count moved");
+        assert_eq!(answered, 21, "the palette row count moved");
         for row in in_place(Place::Palette) {
             assert!(!row.has(Place::Api), "`{}` is not reachable from the palette", row.id);
         }

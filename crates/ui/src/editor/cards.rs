@@ -236,7 +236,9 @@ impl Editor {
                 PanelCategory::Placement => {
                     if session.project().parent_of(primary).is_some() {
                         let carried = live.filter(|(node, _)| *node == primary).map(|(_, at)| at);
-                        self.placement_card.show(ui, session, primary, carried);
+                        if let Some(created) = self.placement_card.show(ui, session, primary, carried) {
+                            self.selection.replace(created);
+                        }
                         self.pivot_card.show(ui, session, primary);
                     }
                 }
@@ -262,7 +264,9 @@ impl Editor {
         } else {
             if session.project().parent_of(primary).is_some() {
                 let carried = live.filter(|(node, _)| *node == primary).map(|(_, at)| at);
-                self.placement_card.show(ui, session, primary, carried);
+                if let Some(created) = self.placement_card.show(ui, session, primary, carried) {
+                    self.selection.replace(created);
+                }
                 self.pivot_card.show(ui, session, primary);
             }
             if session.project().object(primary).is_some() {
