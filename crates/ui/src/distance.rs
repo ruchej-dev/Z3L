@@ -97,7 +97,13 @@ impl Side {
             | ToolParam::LineLength
             | ToolParam::FirstOffset
             | ToolParam::SecondOffset
-            | ToolParam::Pitch => None,
+            | ToolParam::Pitch
+            | ToolParam::ArrayCountX
+            | ToolParam::ArrayCountY
+            | ToolParam::ArrayCountZ
+            | ToolParam::ArraySpacingX
+            | ToolParam::ArraySpacingY
+            | ToolParam::ArraySpacingZ => None,
         }
     }
 }

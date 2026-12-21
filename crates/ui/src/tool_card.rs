@@ -74,6 +74,18 @@ pub enum ToolParam {
     SecondOffset,
     /// How far a copied drilling line stands from the one it was copied from (U132).
     Pitch,
+    /// The array's member count on the X axis (U222).
+    ArrayCountX,
+    /// The array's member count on the Y axis (U222).
+    ArrayCountY,
+    /// The array's member count on the Z axis (U222).
+    ArrayCountZ,
+    /// The array's spacing on the X axis (U222).
+    ArraySpacingX,
+    /// The array's spacing on the Y axis (U222).
+    ArraySpacingY,
+    /// The array's spacing on the Z axis (U222).
+    ArraySpacingZ,
 }
 
 /// One row of the card: a name, a number and the range the shared field keeps it inside.
@@ -233,6 +245,21 @@ pub enum ToolCommit {
     Keys,
     /// Neither: the tool commits on its own gesture, like a fill's click.
     Gesture,
+    /// A labelled primary action under the fields and a labelled close beside it (U222). Enter in a
+    /// field commits the number only; the action button or Enter outside a field commits the tool.
+    Action {
+        /// The primary action's label and accessible name.
+        apply: Message,
+        /// The way out without writing.
+        cancel: Message,
+    },
+}
+
+impl ToolCommit {
+    /// Whether the tool draws a commit control with its fields.
+    pub const fn has_button(self) -> bool {
+        matches!(self, Self::Pair { .. } | Self::Action { .. })
+    }
 }
 
 impl ToolView {
@@ -375,6 +402,8 @@ pub struct ToolOutcome {
     pub pick: Option<ToolPick>,
     /// The record a record row picked this frame, when the row reported one.
     pub record: Option<model::ItemId>,
+    /// The edit scopes a field cancelled with Escape this frame.
+    pub cancelled: Vec<EditScope>,
 }
 
 impl ToolOutcome {
@@ -397,6 +426,20 @@ pub fn show(
     focus: Option<ToolParam>,
     opacity: u32,
 ) -> (ToolOutcome, Rect) {
+    show_with_edit(ui, viewport, pointer, view, focus, opacity, None)
+}
+
+/// The same card with the undo scope its fields write into, for a tool whose fields dispatch now.
+#[allow(clippy::too_many_arguments, reason = "one card's pointer, view, focus, opacity and undo scope")]
+pub fn show_with_edit(
+    ui: &mut Ui,
+    viewport: Rect,
+    pointer: Pos2,
+    view: &mut ToolView,
+    focus: Option<ToolParam>,
+    opacity: u32,
+    edit: Option<EditScope>,
+) -> (ToolOutcome, Rect) {
     let fill = theme::at_opacity(theme::floating(ui), opacity.clamp(80, 100));
     let anchor = pointer + egui::vec2(CARD_GAP, CARD_GAP);
     let mut outcome = ToolOutcome::default();
@@ -415,7 +458,7 @@ pub fn show(
                 // The card floats over the viewport, so it may never grow wider than the surface it
                 // covers: a narrow window folds the rows instead of clipping them.
                 ui.set_max_width((viewport.width() - 2.0 * CARD_GAP).max(0.0));
-                outcome = body(ui, view, focus, None);
+                outcome = body(ui, view, focus, edit);
             });
         })
         .response
@@ -504,6 +547,32 @@ fn body(ui: &mut Ui, view: &mut ToolView, focus: Option<ToolParam>, edit: Option
             });
         });
     }
+    let choices_only = view.rows.is_empty() && (!view.choices.is_empty() || view.records.is_some());
+    // A tool with no number is one row: its name, its one switch and its pair, so the card costs the
+    // scene a line instead of a plate (U115).
+    let one_row_card = view.rows.is_empty();
+    // A tool with one number is named once, in the title: repeating it as a row label would be the
+    // same word twice in a 100 pt plate.
+    let titled = view.title.is_some() && (view.rows.len() > 1 || view.rows.iter().all(|row| row.label.is_none()));
+    if titled
+        && !choices_only
+        && !one_row_card
+        && let Some(title) = view.title
+    {
+        // The card names itself before the choices and rows it holds; the switch sits beside the
+        // name when the method has one.
+        match view.toggle {
+            Some(_) => {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(title.text(lang)).strong());
+                    outcome.toggle |= toggle_ui(ui, view.toggle, lang);
+                });
+            }
+            None => {
+                ui.label(RichText::new(title.text(lang)).strong());
+            }
+        }
+    }
     // The choices stand above the numbers: they say what the tool will make, and the numbers say
     // where. A card of choices alone draws them and nothing else.
     for (row, choice) in view.choices.iter().enumerate() {
@@ -518,7 +587,6 @@ fn body(ui: &mut Ui, view: &mut ToolView, focus: Option<ToolParam>, edit: Option
             }
         });
     }
-    let choices_only = view.rows.is_empty() && (!view.choices.is_empty() || view.records.is_some());
     if choices_only {
         // A card of choices alone still offers its commit when the tool has one: the by-points
         // ring's finish sits under its class row (U126). A tool that commits on its own click draws
@@ -527,43 +595,23 @@ fn body(ui: &mut Ui, view: &mut ToolView, focus: Option<ToolParam>, edit: Option
             ui.label(RichText::new(title.text(lang)).strong());
             ui.add_space(2.0);
         }
-        if matches!(view.commit, ToolCommit::Pair { .. }) {
+        if view.commit.has_button() {
             ui.add_space(2.0);
-            ui.horizontal(|ui| pair_ui(ui, view.commit, &mut outcome, lang));
+            ui.horizontal(|ui| commit_ui(ui, view.commit, &mut outcome, lang));
         }
         note_ui(ui, view.note.as_deref());
         return outcome;
     }
-    // A tool with no number is one row: its name, its one switch and its pair, so the card costs the
-    // scene a line instead of a plate (U115).
-    let one_row_card = view.rows.is_empty();
-    // A tool with one number is named once, in the title: repeating it as a row label would be the
-    // same word twice in a 100 pt plate.
-    let titled = view.title.is_some() && (view.rows.len() > 1 || view.rows.iter().all(|row| row.label.is_none()));
     if one_row_card {
         ui.horizontal(|ui| {
             if let Some(title) = view.title {
                 ui.label(RichText::new(title.text(lang)).strong());
             }
             outcome.toggle |= toggle_ui(ui, view.toggle, lang);
-            pair_ui(ui, view.commit, &mut outcome, lang);
+            commit_ui(ui, view.commit, &mut outcome, lang);
         });
         note_ui(ui, view.note.as_deref());
         return outcome;
-    }
-    if titled && let Some(title) = view.title {
-        // The switch sits beside the name, and a card without one draws the name alone.
-        match view.toggle {
-            Some(_) => {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(title.text(lang)).strong());
-                    outcome.toggle |= toggle_ui(ui, view.toggle, lang);
-                });
-            }
-            None => {
-                ui.label(RichText::new(title.text(lang)).strong());
-            }
-        }
     }
     // A single row carries its own name when it has one: a lettered plate has nothing else to say
     // what the number is, and a titled one keeps the title as its name.
@@ -574,15 +622,15 @@ fn body(ui: &mut Ui, view: &mut ToolView, focus: Option<ToolParam>, edit: Option
     }
     // Enter in a focused field is the tool's commit as much as the ✓ is, and it is read after the
     // field drew: the number it just committed is the number the tool applies (M71, U104).
-    if entered && view.commit != ToolCommit::Gesture {
+    if entered && matches!(view.commit, ToolCommit::Pair { .. } | ToolCommit::Keys) {
         outcome.action = Some(ToolAction::Apply);
     }
     if let Some(message) = outcome.error {
         ui.colored_label(theme::danger(ui), message.text(lang));
     }
-    if matches!(view.commit, ToolCommit::Pair { .. }) {
+    if view.commit.has_button() {
         ui.add_space(2.0);
-        ui.horizontal(|ui| pair_ui(ui, view.commit, &mut outcome, lang));
+        ui.horizontal(|ui| commit_ui(ui, view.commit, &mut outcome, lang));
     }
     note_ui(ui, view.note.as_deref());
     outcome
@@ -598,6 +646,21 @@ fn note_ui(ui: &mut Ui, note: Option<&str>) {
         return;
     };
     ui.label(RichText::new(note).small().color(theme::text_dim(ui)));
+}
+
+/// The tool's commit control; the words are the tool's own.
+fn commit_ui(ui: &mut Ui, commit: ToolCommit, outcome: &mut ToolOutcome, lang: crate::Lang) {
+    match commit {
+        ToolCommit::Pair { .. } | ToolCommit::Keys | ToolCommit::Gesture => pair_ui(ui, commit, outcome, lang),
+        ToolCommit::Action { apply, cancel } => {
+            if ui.button(apply.text(lang)).clicked() {
+                outcome.action = Some(ToolAction::Apply);
+            }
+            if ui.button(cancel.text(lang)).clicked() {
+                outcome.action = Some(ToolAction::Cancel);
+            }
+        }
+    }
 }
 
 /// The tool's ✓ and ✕, when its commit is the pair; the words are the tool's own.
@@ -702,6 +765,9 @@ fn row_ui(
         }
         if let Some(message) = field.error {
             outcome.error = Some(message);
+        }
+        if let Some(scope) = field.cancelled {
+            outcome.cancelled.push(scope);
         }
         if field.submit {
             submitted = true;
@@ -1117,6 +1183,92 @@ mod tests {
             let bounds = node.bounds()?;
             Some(Pos2::new(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
         })
+    }
+
+    #[test]
+    fn a_labelled_action_draws_its_buttons_and_does_not_commit_on_a_field_enter() {
+        let mut tool = ToolView {
+            title: Some(Message::ToolArray),
+            choices: Vec::new(),
+            records: None,
+            rows: vec![ToolRow {
+                param: ToolParam::ArrayCountX,
+                label: Some(FieldLabel::Word(Message::ArrayCountX)),
+                value: 2.0,
+                unit: "",
+                range: 1.0..=512.0,
+                decimals: 0,
+                locked: false,
+                disabled: false,
+                centre: false,
+            }],
+            toggle: None,
+            commit: ToolCommit::Action { apply: Message::CmdBakeArray, cancel: Message::Close },
+            note: None,
+        };
+        let (outcome, _, texts) = run_view(tool.clone(), Vec::new(), Pos2::new(200.0, 200.0), 1.0);
+        assert!(texts.iter().any(|text| text == "Bake array"), "the action is labelled: {texts:?}");
+        assert!(texts.iter().any(|text| text == "Close"), "and Close is beside it: {texts:?}");
+        assert_eq!(outcome.action, None, "drawing presses nothing");
+
+        // Enter inside a field commits the number only; the action button (or Enter outside the
+        // field) is what bakes. A field Enter must never bake the array it just changed.
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::set_language(&ctx, crate::Lang::En);
+        let screen = viewport();
+        let pointer = Pos2::new(100.0, 100.0);
+        let mut at = None;
+        for _ in 0..2 {
+            let output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                show(ui, screen, pointer, &mut tool, None, 92);
+            });
+            at = output.platform_output.accesskit_update.as_ref().and_then(|update| {
+                update.nodes.iter().find_map(|(_, node)| {
+                    if node.role() != egui::accesskit::Role::SpinButton {
+                        return None;
+                    }
+                    if (node.numeric_value()? - 2.0).abs() > 1.0e-6 {
+                        return None;
+                    }
+                    let bounds = node.bounds()?;
+                    Some(Pos2::new(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
+                })
+            });
+            output.drop_without_applying_deltas();
+        }
+        let at = at.expect("the count field shows 2");
+        let button = |pressed, pos| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut edited = None;
+        let mut frame = |events: Vec<egui::Event>, edited: &mut Option<ToolOutcome>| {
+            let output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                *edited = Some(show(ui, screen, pointer, &mut tool, None, 92).0);
+            });
+            output.drop_without_applying_deltas();
+        };
+        frame(vec![egui::Event::PointerMoved(at)], &mut edited);
+        frame(vec![button(true, at)], &mut edited);
+        frame(vec![button(false, at)], &mut edited);
+        frame(vec![egui::Event::Text("3".to_owned())], &mut edited);
+        frame(vec![key(egui::Key::Enter)], &mut edited);
+        let outcome = edited.expect("the last frame reported");
+        assert!(
+            outcome.edits.iter().any(|edit| edit.param == ToolParam::ArrayCountX && edit.value == 3.0),
+            "the field committed its number: {outcome:?}"
+        );
+        assert_eq!(outcome.action, None, "a field enter does not bake");
     }
 
     #[test]

@@ -4384,3 +4384,51 @@ fn the_interior_asset_section_promotes_an_asset_with_the_chosen_package_and_kind
     );
     assert_eq!(session.project().revision(), revision, "the promotion form writes no document");
 }
+
+#[test]
+fn the_array_tool_arms_on_a_source_and_a_controller_and_drops_a_stale_arm() {
+    use engine::{NODE_ARRAY_CREATE_ID, NodeArrayCreate};
+    let mut session = Session::with_directory(sample_project(), testkit::sample_catalog());
+    let panel = Id::new(2).expect("shelf");
+    let mut editor = Editor::new();
+    editor.arm_array(session.project(), panel).expect("a panel seeds an array");
+    let arm = editor.array_arm().expect("the array tool is armed");
+    assert!(!arm.is_editing(), "a plain node is a source waiting for Create");
+    assert_eq!(arm.counts(), [2, 1, 1], "the project's default grid");
+    assert_eq!(arm.hint(), text::Message::ArrayStepCreate);
+    // The cell toggles the same arm off and keeps the tool on a second arming.
+    editor.toggle_array(session.project(), panel).expect("toggle off");
+    assert!(editor.array_arm().is_none(), "a second press drops the tool");
+    editor.arm_array(session.project(), panel).expect("arm again");
+    // Selecting another node clears the arm so the card never edits a node nobody selected.
+    let other = Id::new(4).expect("front");
+    editor.select_node(Some(other));
+    assert!(editor.array_arm().is_none(), "a selection change retargets and clears the arm");
+
+    let params = serde_json::to_value(NodeArrayCreate {
+        node: panel,
+        counts: [2, 3, 1],
+        spacing: [testkit::millimetres(700), testkit::millimetres(600), Length::ZERO],
+        mode: model::ArrayMode::Linked,
+    })
+    .expect("params");
+    let controller = session
+        .dispatch(NODE_ARRAY_CREATE_ID, &params)
+        .expect("create the array")
+        .created_id()
+        .expect("a controller id");
+    editor.arm_array(session.project(), controller).expect("a controller is editable");
+    let arm = editor.array_arm().expect("armed on the controller");
+    assert!(arm.is_editing());
+    assert_eq!(arm.counts(), [2, 3, 1]);
+    assert_eq!(arm.mode(), model::ArrayMode::Linked);
+    assert_eq!(arm.hint(), text::Message::ArrayStepEdit);
+    editor.cancel_array();
+    assert!(editor.array_arm().is_none(), "Escape/Close drops the tool");
+
+    // Undoing the creation removes the controller and retain_array drops the stale arm.
+    editor.arm_array(session.project(), controller).expect("re-arm before undo");
+    session.undo().expect("undo creation");
+    editor.retain_array(session.project());
+    assert!(editor.array_arm().is_none(), "a target that left the document clears the arm");
+}

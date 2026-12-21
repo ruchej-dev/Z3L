@@ -40,7 +40,10 @@ without ids; a new node kind would touch every exhaustive `Node` match for behav
   re-cloned from the source (preserving each member id, name and placement) and the snapshot is
   updated in the same revision and undo entry. Copies-mode arrays skip that sync, so a source edit
   never reaches them.
-- **Interface.** The Array section of the placement card (`crates/ui/src/placement_card.rs`) draws
+- **Interface (amended by U222).** The interface moved from the placement card to the standalone
+  Array tool (Model tab ribbon cell `model.arrays.array`, `crates/ui/src/editor/array.rs` and the
+  tool card/inspector `ToolView`); the commands, record and defaults below are unchanged. The
+  original description is kept: the Array section of the placement card draws
   *Create array* on a non-root node outside an array — defaults 2 × 1 × 1 with the source's local
   extents as pitch, 100 mm where an extent is empty — and, on a controller, Counts X/Y/Z, Spacing X/Y/Z,
   a visible Copies / Linked choice and *Bake array*. Fields are the shared `Scrub` with a live commit

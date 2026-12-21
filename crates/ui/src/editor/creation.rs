@@ -258,6 +258,7 @@ impl Editor {
         self.boolean = None;
         self.sweep = None;
         self.loft = None;
+        self.array = None;
     }
 
     /// The base being pulled, once the sketch has drawn it.

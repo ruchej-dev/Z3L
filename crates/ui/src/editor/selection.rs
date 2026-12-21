@@ -172,6 +172,9 @@ impl Editor {
     /// the first panel afterwards.
     pub fn select_node(&mut self, node: Option<Id>) {
         self.initialized = true;
+        if self.array.as_ref().is_some_and(|arm| Some(arm.node()) != node) {
+            self.array = None;
+        }
         match node {
             Some(node) => self.selection.replace(node),
             None => self.selection.clear(),
@@ -184,6 +187,10 @@ impl Editor {
     /// front — a test, and later a marquee or the assistant — sets it here.
     pub fn select_nodes(&mut self, nodes: Vec<Id>) {
         self.initialized = true;
+        let primary = nodes.last().copied();
+        if self.array.as_ref().is_some_and(|arm| Some(arm.node()) != primary) {
+            self.array = None;
+        }
         self.selection.replace_all(nodes);
     }
 

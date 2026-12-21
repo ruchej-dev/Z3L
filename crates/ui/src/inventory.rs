@@ -865,21 +865,23 @@ pub const ROWS: &[Row] = &[
     Row {
         id: "node.array.create",
         label: Message::CmdCreateArray,
-        places: &[Place::Card, Place::Palette],
+        // U222 moved array creation, settings and bake out of every node card into the standalone
+        // Array tool: the ribbon cell arms it, the tool card draws the fields and action.
+        places: &[Place::Ribbon, Place::ToolCard, Place::Palette],
         applies: Applies::Context(ActsOn::Node),
-        icon: None,
+        icon: Some(crate::icons::bodies::ARRAY),
     },
     Row {
         id: "node.array.set",
         label: Message::CmdSetArray,
-        places: &[Place::Card],
+        places: &[Place::ToolCard],
         applies: Applies::Context(ActsOn::Container),
         icon: None,
     },
     Row {
         id: "node.array.bake",
         label: Message::CmdBakeArray,
-        places: &[Place::Card],
+        places: &[Place::ToolCard],
         applies: Applies::Context(ActsOn::Container),
         icon: None,
     },
@@ -1660,6 +1662,23 @@ mod tests {
             } else {
                 assert!(row.on_a_surface(), "`{}` has a place list with no surface", row.id);
             }
+        }
+    }
+
+    #[test]
+    fn the_array_commands_are_drawn_by_the_standalone_tool_and_no_node_card() {
+        // U222: create, set and bake moved from the placement card to the standalone Array tool.
+        let create = row("node.array.create").expect("node.array.create has a row");
+        assert!(create.has(Place::Ribbon), "the ribbon cell arms the array tool");
+        assert!(create.has(Place::ToolCard), "the tool card draws its counts and action");
+        assert!(create.has(Place::Palette), "the palette reaches array creation");
+        assert!(!create.has(Place::Card), "no node card draws array creation");
+        assert!(create.icon.is_some(), "the cell names its artwork");
+        for id in ["node.array.set", "node.array.bake"] {
+            let row = row(id).unwrap_or_else(|| panic!("`{id}` has a row"));
+            assert!(row.has(Place::ToolCard), "`{id}` is drawn by the array tool card");
+            assert!(!row.has(Place::Card), "`{id}` is not drawn by any node card");
+            assert!(!row.has(Place::Api), "`{id}` is reachable from the tool, not API-only");
         }
     }
 

@@ -720,6 +720,10 @@ impl Document {
     /// answers nothing, and the bar falls through to the tools that name their own zone — the ruler's
     /// stage, the niche's cell, the insertion's record — and at last to the idle sentence.
     fn armed_step(&self, lang: Lang) -> Option<Step> {
+        if let Some(arm) = self.editor.array_arm() {
+            // The standalone array tool names its state and the next action (U222).
+            return Some(Step { words: arm.hint(), refusal: None, sentence: None });
+        }
         if let Some(arm) = self.editor.contact_arm() {
             // The armed contact pick names the face it waits for (U214): the object's own surface,
             // an opposing host face, or the mate step; a click writes the one command and Escape
