@@ -70,19 +70,32 @@ pub(crate) fn section(
     mapping: Option<DecorMapping>,
     fresh: EditScope,
 ) -> DecorOutcome {
-    let mut outcome = DecorOutcome::default();
     let lang = crate::language(ui.ctx());
     let Some(reference) = session.project().node_render_material(node) else {
-        return outcome;
+        return DecorOutcome::default();
     };
     let Some(decor) = material_slot::record_of(session.materials(), reference)
         .and_then(|record| record.base())
         .and_then(materials::Base::decor)
     else {
-        return outcome;
+        return DecorOutcome::default();
     };
-    ui.add_space(theme::STEP * 2.0);
-    ui.label(RichText::new(Message::SectionDecorMapping.text(lang)).color(theme::text_dim(ui)));
+    // Picture placement is a secondary mapping under the material and surface rows: it opens only
+    // when the maker presses its header, so the material family stays quiet (U223).
+    crate::section::section(ui, "decor.mapping", Message::SectionDecorMapping.text(lang), false, |ui| {
+        body(ui, mapping, fresh, decor, lang)
+    })
+    .unwrap_or_default()
+}
+
+fn body(
+    ui: &mut Ui,
+    mapping: Option<DecorMapping>,
+    fresh: EditScope,
+    decor: &materials::Decor,
+    lang: crate::Lang,
+) -> DecorOutcome {
+    let mut outcome = DecorOutcome::default();
     if mapping.is_none() {
         ui.label(RichText::new(Message::DecorFromRecord.text(lang)).small().color(theme::text_dim(ui)));
     }
@@ -259,6 +272,16 @@ mod tests {
         session.project().panel(node).and_then(|panel| panel.decor())
     }
 
+    /// Opens the folded `Picture placement` section once in `context`, so the test reads its body.
+    fn open_section(context: &egui::Context, session: &mut Session, node: Id) {
+        let fresh = session.edit_scope();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 400.0));
+        let _ = crate::section::opening::card(context, screen, |ui| {
+            ui.set_max_width(300.0);
+            let _ = section(ui, session, node, None, fresh);
+        });
+    }
+
     struct Drawn {
         outcome: DecorOutcome,
         output: egui::FullOutput,
@@ -334,6 +357,7 @@ mod tests {
         let mut session = session_with_board();
         let panel = Id::new(2).expect("panel id");
         let context = context();
+        open_section(&context, &mut session, panel);
         let fresh = session.edit_scope();
         let drawn = frame(&context, &session, panel, None, fresh, Vec::new());
         assert!(drawn.outcome.edit.is_none(), "drawing writes nothing");
@@ -399,6 +423,7 @@ mod tests {
         let mut session = session_with_board();
         let panel = Id::new(2).expect("panel id");
         let context = context();
+        open_section(&context, &mut session, panel);
         let fresh = session.edit_scope();
         let drawn = frame(&context, &session, panel, None, fresh, Vec::new());
         let at = role_center(&drawn.output, egui::accesskit::Role::CheckBox, "Quarter turn")
@@ -442,10 +467,38 @@ mod tests {
         let mut session = session_with_board();
         let panel = Id::new(2).expect("panel id");
         let context = context();
+        open_section(&context, &mut session, panel);
         let fresh = session.edit_scope();
-        // The first field is the tile width; one Tab focuses it, the text waits for Enter.
-        let _ = frame(&context, &session, panel, None, fresh, vec![key(egui::Key::Tab)]);
-        let _ = frame(&context, &session, panel, None, fresh, Vec::new());
+        // Click the tile-width field (the record's 600 mm number) and type 250; the text waits for
+        // Enter.
+        let drawn = frame(&context, &session, panel, None, fresh, Vec::new());
+        let at = drawn
+            .output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .and_then(|update| {
+                update.nodes.iter().find_map(|(_, node)| {
+                    if node.role() != egui::accesskit::Role::SpinButton {
+                        return None;
+                    }
+                    if (node.numeric_value()? - 600.0).abs() > 1.0e-6 {
+                        return None;
+                    }
+                    let bounds = node.bounds()?;
+                    Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
+                })
+            })
+            .expect("the tile-width field shows the record's 600 mm");
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = frame(&context, &session, panel, None, fresh, vec![egui::Event::PointerMoved(at)]);
+        let _ = frame(&context, &session, panel, None, fresh, vec![button(true)]);
+        let _ = frame(&context, &session, panel, None, fresh, vec![button(false)]);
         let typed = frame(&context, &session, panel, None, fresh, vec![egui::Event::Text("250".to_owned())]);
         assert!(typed.outcome.edit.is_none(), "typing must not dispatch before the edit ends");
         let entered = frame(&context, &session, panel, None, fresh, vec![key(egui::Key::Enter)]);
@@ -484,6 +537,7 @@ mod tests {
         let context = egui::Context::default();
         crate::theme::install(&context);
         crate::set_language(&context, crate::Lang::Ru);
+        open_section(&context, &mut session, panel);
         let drawn = frame(&context, &session, panel, None, fresh, Vec::new());
         for word in [
             "Раскладка рисунка",

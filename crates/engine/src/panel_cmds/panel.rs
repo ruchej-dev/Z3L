@@ -900,9 +900,18 @@ pub(super) fn create_panel(
             }
         }
     };
+    if let Some(class) = params.class {
+        project.set_property(id, SYSTEM_CLASS, PropertyValue::class(class))?;
+        // The role is part of the act of making the part, not a second change to it: the class is
+        // written by the same command, so the document moves one revision and one undo entry covers
+        // the board and its role — a create that took a class was two revisions before this
+        // (ADR 0238, ADR 0234's rule applied to a creation rather than a batch).
+        project.settle_revision(before);
+    }
     if let Some(form) = params.bend {
         // The bend is the operation applied to the straight developed body, in the same revision
-        // and the same undo entry as the panel's creation.
+        // and the same undo entry as the panel's creation. It runs after the class so a bent panel
+        // always carries its bent furnType `10.16`, never an explicit class passed beside the form.
         project.set_panel_bend(id, form)?;
         project.settle_revision(before);
     }
@@ -911,14 +920,6 @@ pub(super) fn create_panel(
         // the placement its ends describe, so the record rides in the same revision and the same
         // undo entry (ADR 0240).
         project.set_panel_trims(id, trims)?;
-        project.settle_revision(before);
-    }
-    if let Some(class) = params.class {
-        project.set_property(id, SYSTEM_CLASS, PropertyValue::class(class))?;
-        // The role is part of the act of making the part, not a second change to it: the class is
-        // written by the same command, so the document moves one revision and one undo entry covers
-        // the board and its role — a create that took a class was two revisions before this
-        // (ADR 0238, ADR 0234's rule applied to a creation rather than a batch).
         project.settle_revision(before);
     }
     Ok(id)
@@ -1800,5 +1801,98 @@ mod tests {
         assert_eq!((min, max), (Panel::MIN_THICKNESS, Panel::MAX_THICKNESS));
         assert_eq!(session.project().revision(), revision, "a refused write is no change");
         assert_eq!(session.project().panel(panel).expect("the panel").material(), Some(record));
+    }
+
+    #[test]
+    fn a_bend_gives_the_panel_the_bent_furniture_type_in_the_same_undo_entry() {
+        // U223: a bent panel always carries `10.16` bent-panel, even when a create passes another
+        // class beside the form; a conversion on a flat panel sets it, and clearing removes it, in
+        // the same revision and undo entry.
+        let (project, product) = testkit::sample_product_project();
+        let mut session = Session::with_directory(project, sample_catalog());
+        assert!(session.open_product(product), "the sample product opens");
+        let leg = Length::from_millimetres(200).expect("leg");
+        let angle = Degrees::from_millidegrees(90_000);
+        let width = Length::from_millimetres(500).expect("width");
+        let form = BentForm::Wall {
+            leg_a: leg,
+            leg_b: leg,
+            angle,
+            radius: Length::from_millimetres(150).expect("radius"),
+            width,
+            symmetric: true,
+            axis: model::BendAxis::Y,
+            concave: false,
+        };
+        let size = form.nominal_size().expect("developed size");
+        let request = PanelCreate {
+            parent: product,
+            name: "Bent panel".to_owned(),
+            nominal_size: size,
+            material: testkit::sample_material_id(),
+            kind: PanelType::Shelf,
+            placement: Placement::IDENTITY,
+            class: Some(ClassCode::HORIZONTAL_PANEL),
+            outline: None,
+            bevels: Vec::new(),
+            trims: PanelTrims::ZERO,
+            bend: Some(form),
+        };
+        let before = session.project().revision();
+        let created =
+            session.dispatch(CREATE_ID, &params(&request)).expect("a bent panel creates").created_id().expect("an id");
+        assert_eq!(session.project().revision().get(), before.get() + 1, "the create is one entry");
+        assert_eq!(
+            session.project().class(created),
+            Some(ClassCode::BENT_PANEL),
+            "the bend wins the bent furnType over an explicit class"
+        );
+
+        // Applying a second form on the same panel keeps the bent class in the same undo entry.
+        let wider = BentForm::Wall {
+            leg_a: leg,
+            leg_b: leg,
+            angle,
+            radius: Length::from_millimetres(180).expect("radius"),
+            width,
+            symmetric: true,
+            axis: model::BendAxis::Y,
+            concave: false,
+        };
+        session
+            .dispatch(BEND_SET_ID, &params(&PanelBendSet { panel: created, form: wider }))
+            .expect("replace the form");
+        assert_eq!(session.project().class(created), Some(ClassCode::BENT_PANEL));
+        // Clearing the bend removes the class in the same entry and undo restores both.
+        session.dispatch(BEND_CLEAR_ID, &params(&PanelBendClear { panel: created })).expect("clear the bend");
+        assert!(
+            session.project().class(created).is_none_or(ClassCode::is_unclassified),
+            "a flat panel loses the bent class"
+        );
+        session.undo().expect("undo clear");
+        assert_eq!(session.project().class(created), Some(ClassCode::BENT_PANEL), "undo restores bend and class");
+        assert_eq!(session.project().panel(created).and_then(Panel::bend), Some(wider));
+
+        // Converting a flat panel through the command sets the bent class in one revision.
+        let flat = params(&PanelCreate {
+            parent: product,
+            name: "Flat".to_owned(),
+            nominal_size: size,
+            material: testkit::sample_material_id(),
+            kind: PanelType::Shelf,
+            placement: Placement::IDENTITY,
+            class: None,
+            outline: None,
+            bevels: Vec::new(),
+            trims: PanelTrims::ZERO,
+            bend: None,
+        });
+        let flat_id = session.dispatch(CREATE_ID, &flat).expect("flat create").created_id().expect("id");
+        let revision = session.project().revision();
+        session
+            .dispatch(BEND_SET_ID, &params(&PanelBendSet { panel: flat_id, form }))
+            .expect("bend the flat panel through the command");
+        assert_eq!(session.project().revision().get(), revision.get() + 1, "one revision for form and class");
+        assert_eq!(session.project().class(flat_id), Some(ClassCode::BENT_PANEL));
     }
 }

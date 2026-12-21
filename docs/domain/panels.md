@@ -474,17 +474,20 @@ form whose developed size differs from its ring bounds (`PanelError::BendResizes
   *By ends* method: four snapped points — start corner, height point at that end, opposite end on
   the chord, and bulge point — fix the width, chord, sagitta and bulge side through
   `bent_board_from_ends`, and one `panel.create` with `bend` creates the panel and applies the
-  chord-arc operation in one revision and one undo entry. Any straight panel — rectangle, fill,
-  contour or by-points — can instead take the bend later through the card's Bend section.
+  chord-arc operation in one revision and one undo entry, class `10.16` guaranteed by the command.
 - **Commands and card.** `panel.bend.set` (panel, form) applies or replaces the bend operation and
   `panel.bend.clear` (panel) removes it, each one revision and one undo entry; applying sets the
   panel's class to `10.16` bent-panel and clearing removes that class with the bend. The ordinary
   panel card keeps every family for a bent panel (Dimensions, Placement, Material, Shape, Banding,
-  Machining, Fasteners, Properties, Diagnostics) and draws the Bend section in Dimensions with
-  Flat / Bent wall / Wall arc, fitted defaults and that form's live fields (L1, L2, A, R, W,
-  Symmetry, Concave, axis; or C, H, W, shift, Concave, axis); the Dimensions size reads as derived
-  with a hint and the fields edit the form. A bent panel-type plinth is a `Panel` with a Wall bend
-  and decodes back to its run through the same form.
+  Machining, Fasteners, Properties, Diagnostics) and draws the Bend section in Dimensions only for
+  a panel that already carries a bend — a flat panel card has no make-bent conversion (U223), the
+  standalone `furniture.panels.bent` tool creates bent panels. The bent Bend section offers Flat /
+  Bent wall / Wall arc and the form's live fields (L1, L2, A, R, W, Symmetry, Concave, axis; or C,
+  H, W, shift, Concave, axis); the Dimensions size reads as derived with a hint and the fields edit
+  the form. Secondary Shape sections (end trims, profiles, bevels, bows), Picture placement in
+  Material and the Cut-by-contour entry in Machining are folded closed at the bottom of their
+  families; a contour panel omits end trims and bows because a ring has no nominal ends. A bent
+  panel-type plinth is a `Panel` with a Wall bend and decodes back to its run through the same form.
 
 ## 7. Machining and cutouts
 
