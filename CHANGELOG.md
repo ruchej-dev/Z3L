@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- A pixel now stops sampling only when its error bar passes a wider 1.5-sigma confidence bound, so a heavy-tailed pixel over a window or through glass takes longer to retire instead of settling on a wrong mean while a smooth pixel still retires at 32 samples; `z3l render` and `z3l render-batch` gain `--no-retire` (and the batch manifest `no_retire`) to trace every pixel to the full requested sample count for an experiment (Y39, ADR 0373).
+
 - A wall, floor or ceiling marked cut away now hides only from the viewport camera on its outer side and stays solid in the final render, casting its shadow and lighting secondary bounces; a room shell marks every piece and points its floor frame outward (U211, ADR 0370).
 
 - Deleting a node that carries a contact host also detaches every surviving item bound to that host in the same revision, keeping each placement; before the fix a removed host left its bound items dangling and their next move failed with a non-finite host error (H5, ADR 0369).

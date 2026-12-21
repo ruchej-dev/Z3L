@@ -206,24 +206,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    gate; lookup finds the room shell, contact-plane and primitive mechanisms with file and doc
    citations; the skill passes cargo xtask skills and AGENTS names it; cargo xtask ci is green.
   `files: xtask/src/main.rs,plan/map.md,AGENTS.md,.pi/skills,docs/domain,plan/STATUS.md`
-- `[ ]` **Y39** Sampling stops only when a pixel is converged, and a switch can turn the early stop off for an experiment
-  Why: A pixel retires when its own estimate of the relative error falls under 1 percent after
-   32 samples (`retires`, `shader.wgsl`, `RETIRE_RELATIVE_ERROR`), and nothing can turn that
-   off: not `Settings`, not the CLI, not the Render place. With a heavy tail, such as light
-   through an opening, 32 samples underestimate the variance, so the pixel stops with a wrong
-   mean and a higher requested sample count never touches it, which is one credible reading of
-   the report that more samples do not help. The audit asked for the experiment and the tracer
-   cannot run it.
-  Shape: A `--no-retire` flag on the render and render-batch lines carried through `Settings`
-   into the dispatch loop as one boolean, plus a revisit of the estimate: variance from the
-   accumulator is biased low on a heavy tail, so either the minimum sample count rises, or the
-   test uses a wider confidence bound or a running maximum. The switch is diagnostic first; the
-   policy change waits for the measurement.
-  Done: A render with `--no-retire` traces the full requested sample count and a test reads the
-   per-pixel counters to prove every pixel reached it; a test on a synthetic heavy-tail pixel
-   set shows the revised estimate retires it later than the current one and a smooth pixel no
-   earlier; the command help line names the flag.
-  `files: crates/final/src/gpu/shader.wgsl,app/src/cli.rs,crates/final/src/gpu/mod.rs`
 - `[ ]` **Y40** A render dumps its own guide, light and filter stages as linear pictures, so a defect is measured rather than guessed
   Why: The audit of the blotches went in circles because raw Monte Carlo noise and a filter
    smudge look alike: a run offers only the finished picture, with no way to see albedo,
@@ -280,6 +262,25 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/scene_build.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs`
 
 ## Done
+
+- `[x]` **Y39** Sampling stops only when a pixel is converged, and a switch can turn the early stop off for an experiment
+  Why: A pixel retires when its own estimate of the relative error falls under 1 percent after
+   32 samples (`retires`, `shader.wgsl`, `RETIRE_RELATIVE_ERROR`), and nothing can turn that
+   off: not `Settings`, not the CLI, not the Render place. With a heavy tail, such as light
+   through an opening, 32 samples underestimate the variance, so the pixel stops with a wrong
+   mean and a higher requested sample count never touches it, which is one credible reading of
+   the report that more samples do not help. The audit asked for the experiment and the tracer
+   cannot run it.
+  Shape: A `--no-retire` flag on the render and render-batch lines carried through `Settings`
+   into the dispatch loop as one boolean, plus a revisit of the estimate: variance from the
+   accumulator is biased low on a heavy tail, so either the minimum sample count rises, or the
+   test uses a wider confidence bound or a running maximum. The switch is diagnostic first; the
+   policy change waits for the measurement.
+  Done: A render with `--no-retire` traces the full requested sample count and a test reads the
+   per-pixel counters to prove every pixel reached it; a test on a synthetic heavy-tail pixel
+   set shows the revised estimate retires it later than the current one and a smooth pixel no
+   earlier; the command help line names the flag.
+  `files: crates/final/src/gpu/shader.wgsl,app/src/cli.rs,crates/final/src/gpu/mod.rs` — `5a95f8a`
 
 - `[x]` **Y36** A converged reference bench measures final-render quality with stated error metrics
   Why: The owner wants Maxwell quality, and that is measurable only against a converged
