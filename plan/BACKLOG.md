@@ -224,22 +224,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    gate; lookup finds the room shell, contact-plane and primitive mechanisms with file and doc
    citations; the skill passes cargo xtask skills and AGENTS names it; cargo xtask ci is green.
   `files: xtask/src/main.rs,plan/map.md,AGENTS.md,.pi/skills,docs/domain,plan/STATUS.md`
-- `[ ]` **Y40** A render dumps its own guide, light and filter stages as linear pictures, so a defect is measured rather than guessed
-  Why: The audit of the blotches went in circles because raw Monte Carlo noise and a filter
-   smudge look alike: a run offers only the finished picture, with no way to see albedo,
-   normal, distance, variance, direct and indirect light apart, and no way to set how many
-   a-trous levels the filter runs. The split filter and its demodulation already exist but turn
-   on only with a time budget, so the ordinary run cannot show them. Every hypothesis then
-   costs a render and a guess, which is exactly how the reports disagreed.
-  Shape: A `--aov` option on `z3l render` writes one linear picture per named channel (raw,
-   direct, indirect, albedo, normal, distance, variance, visibility); `--denoise-levels 0..3`
-   sets the filter depth; and the note documents one fixed-seed matrix of samples, denoise,
-   levels and retire states. The pictures are diagnostic files with a stated scale, not a
-   document type and not an interface surface, so 16-bit linear output stays with Y35.
-  Done: Each AOV writes a picture whose channel a test reads back within rounding;
-   `--denoise-levels 0` returns the samples unchanged; the matrix runs from one documented
-   command and its pictures are attached to the note; the render help names both options.
-  `files: app/src/cli.rs,crates/final/src/denoise.rs,crates/final/src/image.rs,crates/final/src/gpu/layout.rs`
 - `[ ]` **Y41** Direct and indirect light are filtered apart and the guide carries geometry, material and visibility, so a shadow edge stays an edge
   Why: In an ordinary run the a-trous filter sees direct and indirect light summed, so the
    noisy indirect part decides how much a sharp direct shadow is blurred; the guide carries
@@ -280,6 +264,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/scene_build.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs`
 
 ## Done
+
+- `[x]` **Y40** A render dumps its own guide, light and filter stages as linear pictures, so a defect is measured rather than guessed
+  Why: The audit of the blotches went in circles because raw Monte Carlo noise and a filter
+   smudge look alike: a run offers only the finished picture, with no way to see albedo,
+   normal, distance, variance, direct and indirect light apart, and no way to set how many
+   a-trous levels the filter runs. The split filter and its demodulation already exist but turn
+   on only with a time budget, so the ordinary run cannot show them. Every hypothesis then
+   costs a render and a guess, which is exactly how the reports disagreed.
+  Shape: A `--aov` option on `z3l render` writes one linear picture per named channel (raw,
+   direct, indirect, albedo, normal, distance, variance, visibility); `--denoise-levels 0..3`
+   sets the filter depth; and the note documents one fixed-seed matrix of samples, denoise,
+   levels and retire states. The pictures are diagnostic files with a stated scale, not a
+   document type and not an interface surface, so 16-bit linear output stays with Y35.
+  Done: Each AOV writes a picture whose channel a test reads back within rounding;
+   `--denoise-levels 0` returns the samples unchanged; the matrix runs from one documented
+   command and its pictures are attached to the note; the render help names both options.
+  `files: app/src/cli.rs,crates/final/src/denoise.rs,crates/final/src/image.rs,crates/final/src/gpu/layout.rs` — `709a3b8`
 
 - `[x]` **U212** Redo the camera as a Blender-style depth-tested object: a pyramid with a rectangular base and a shaded direction triangle, fixed world size, photographic default aim
   `files: app/src/scene_build.rs` — `0b7533f`

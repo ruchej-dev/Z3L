@@ -1,4 +1,4 @@
-# 0374 — Diagnostic AOVs and a filter depth make a render defect measurable
+# 0375 — Diagnostic AOVs and a filter depth make a render defect measurable
 
 Date: 2026-12-21
 Status: Accepted

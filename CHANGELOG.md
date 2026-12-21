@@ -30,6 +30,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A final render can now write diagnostic linear AOV pictures with `--aov <names>` (`raw`, `direct`, `indirect`, `albedo`, `normal`, `distance`, `variance`, `visibility` or `all`), each saved beside the output as `<stem>.<name>.png` with a stated scale and no exposure, look or sRGB curve, and `--denoise-levels 0..3` controls the filter depth (0 returns the raw samples unchanged); the default render path, render-batch, the document and the interface are unchanged (Y40, ADR 0375).
+
 - A camera is now drawn in the viewport as a depth-tested wireframe object of fixed world size — a pyramid from its origin to a rectangular lens base with the camera aspect and a flat up triangle above the lens — so furniture occludes it, it scales with zoom, and it is picked and dragged like any frame geometry while staying out of the final render and out of the view looking through that same camera; Settings › View gains a Camera figure size slider (40–1600 mm, default 200 mm), and a camera created without a target now takes a level photographic default aim 20° down instead of looking at the floor (U212, ADR 0374).
 
 - A final render can now sample one wavelength per path in an opt-in spectral mode (`z3l render --spectral`), evaluating light colours, glass absorption and continuous dispersion at that wavelength and converting through CIE XYZ to linear sRGB while the default RGB path stays byte-identical; `z3l render` also writes 16-bit PNG and TIFF (`--format png16|tiff16`) through the same look and sRGB transfer as the 8-bit PNG, and spectral mode names incompatible switches (photon map, light mix, reservoir, learned denoiser) as readable refusals (Y35, ADR 0371).
