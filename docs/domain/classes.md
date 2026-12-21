@@ -611,14 +611,21 @@ face whose outward normal opposes the plane normal within 15° and whose class p
 prefixes, preserves yaw around the normal, and persists the host node, host-local face normal, face
 offset, 2D contact coordinates and item rotation in `contact.host`. A bound item may slide on that
 face plane or turn about its normal but never lift off it; moving the host re-derives every bound
-item's placement in the same revision. The placement card's Contact plane section always shows the plane and offers *Set contact plane*
-(an armed click on the object surface, with a flip and a plane preview), *Clear contact plane*,
-*Place on contact* (an opposing host-face pick with a face and ghost preview) and, when bound, the
-host name and Detach; the insertion arm reads the asset's plane from its part document and writes
-the binding with the instance. A bound item dragged by the translate tool slides in its host face
-plane, jumps to another opposing allowed host face under the pointer (one `node.contact.place`,
-one undo) and refuses a lift with the `OffPlane` sentence; deleting a host detaches its surviving
-bound items in the same revision keeping their placement (H5, ADR 0369).
+item's placement in the same revision. The ribbon's `furniture.contact` group on the Furniture tab
+authors and maintains the contact surface: *Set contact plane* arms a click on the object surface
+with a plane preview (writing `node.contact_plane.set` with the picked face's outward normal),
+*Place on contact* arms an opposing host-face pick with a face and ghost preview (writing
+`node.contact.place`), *Detach from host* writes `node.contact.detach` and *Clear contact plane*
+writes `node.contact_plane.clear`; the status bar names each armed step and Escape drops an arm with
+no write. The insertion arm reads the asset's plane from its part document and writes the binding
+with the instance. A bound item dragged by the translate tool slides in its host face plane and
+jumps to another opposing allowed host face under the pointer (one `node.contact.place`, one undo);
+an unbound item that carries a contact plane lands the same way when carried onto an opposing allowed
+host face, with the host face highlighted live while the pointer is on it; an item moved away from a
+valid face keeps a plain placement move. A bound item refuses a lift with the `OffPlane` sentence,
+and in the object rotate tool turns only about its host face normal (any other ring is held at zero)
+while the host face is highlighted. Deleting a host detaches its surviving bound items in the same
+revision keeping their placement (H5, U214, ADR 0369, ADR 0377).
 
 A contact plane's `cutline` is a closed contour in the plane's 2D `(u, v)` coordinates (origin at
 `origin`, axes from the plane normal). While the item is mounted on a panel's large face, the cutline

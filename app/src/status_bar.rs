@@ -708,6 +708,17 @@ impl Document {
     /// answers nothing, and the bar falls through to the tools that name their own zone — the ruler's
     /// stage, the niche's cell, the insertion's record — and at last to the idle sentence.
     fn armed_step(&self) -> Option<Step> {
+        if let Some(arm) = self.editor.contact_arm() {
+            // The armed contact pick names the face it waits for (U214): the object's own surface,
+            // or an opposing host face; a click writes the one command and Escape drops the arm.
+            return Some(Step { words: arm.hint(), refusal: None });
+        }
+        if let Some(words) = self.translate_gizmo.contact_step() {
+            return Some(Step { words, refusal: None });
+        }
+        if let Some(words) = self.rotate_gizmo.contact_step() {
+            return Some(Step { words, refusal: None });
+        }
         if let Some(draft) = self.editor.drilling() {
             return Some(Step { words: draft.hint(), refusal: draft.refusal() });
         }

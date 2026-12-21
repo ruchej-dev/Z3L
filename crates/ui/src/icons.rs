@@ -418,6 +418,10 @@ icons!(Scene, "scene", Scene, scene {
     INSTANCE => "instance",
     CAMERA => "camera",
     LIGHT => "light",
+    CONTACT_PLANE => "contact-plane",
+    CONTACT_PLACE => "contact-place",
+    CONTACT_DETACH => "contact-detach",
+    CONTACT_CLEAR => "contact-clear",
 });
 
 icons!(View, "view", View, view {
@@ -1359,7 +1363,7 @@ mod tests {
                 assert!(seen.insert(icon.uri()), "duplicate icon uri {}", icon.uri());
             }
         }
-        assert_eq!(seen.len(), 156);
+        assert_eq!(seen.len(), 160);
     }
 
     #[test]

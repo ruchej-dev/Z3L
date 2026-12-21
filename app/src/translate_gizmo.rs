@@ -45,6 +45,7 @@ use engine::{NodeContactPlace, contact_place_attachment};
 use geom::DVec3;
 use model::{Capture, ContactError, Id, MoveRule, Placement, Project};
 use scene::{Camera, MAX_DISTANCE_MM};
+use text::Message;
 use units::Length;
 
 use crate::gizmo_math::{
@@ -204,7 +205,13 @@ struct Drag {
     revision: model::Revision,
     /// The host plane a carried bound item slides on, when the single target is contact-bound (H5).
     bound: Option<BoundDrag>,
-    /// The other opposing host face under the pointer, when a carried bound item would jump there.
+    /// Whether the single carried item carries a contact plane (H3, U214).
+    ///
+    /// A bound item (`bound`) slides on its host face and may jump to another; an unbound item with
+    /// a plane is free until the pointer rests on an opposing allowed host face, where it previews
+    /// the attachment and lands through one `node.contact.place`.
+    contact: bool,
+    /// The other opposing host face under the pointer, when a carried contact item would land there.
     rehost: Option<Rehost>,
     /// Whether the held handle asked to lift a bound item off its host face this frame.
     lift_attempt: bool,
@@ -320,9 +327,9 @@ impl TranslateGizmo {
     pub(crate) fn preview(&self) -> Option<Preview<'_>> {
         let drag = self.drag.as_ref()?;
         if let Some(rehost) = &drag.rehost
-            && let Some(bound) = &drag.bound
+            && let Some(from) = drag.bound.map(|bound| bound.start_world).or_else(|| start_world(drag))
         {
-            return Some(Preview::Rigid { drawables: &drag.drawables, from: bound.start_world, to: rehost.world });
+            return Some(Preview::Rigid { drawables: &drag.drawables, from, to: rehost.world });
         }
         if drag.delta == DVec3::ZERO {
             return None;
@@ -351,10 +358,32 @@ impl TranslateGizmo {
         })
     }
 
-    /// The host face a carried bound item would jump to under the pointer, for the face highlight (H5).
-    pub(crate) fn rehost_face(&self) -> Option<(Id, DVec3, DVec3)> {
-        let rehost = self.drag.as_ref()?.rehost.as_ref()?;
-        Some((rehost.host, rehost.point, rehost.normal))
+    /// The host face highlighted live while a contact-carrying piece is carried (U214).
+    ///
+    /// It is the opposing face under the pointer a drop would attach to, or the host face a bound
+    /// item slides on while the pointer stays on it; `None` when no contact is under the drag.
+    pub(crate) fn contact_face(&self) -> Option<(Id, DVec3, DVec3)> {
+        let drag = self.drag.as_ref()?;
+        if let Some(rehost) = drag.rehost.as_ref() {
+            return Some((rehost.host, rehost.point, rehost.normal));
+        }
+        let bound = drag.bound?;
+        Some((bound.host, drag.start_origin, bound.face_world))
+    }
+
+    /// The step sentence the status bar prints while a contact-carrying piece is in hand (U214).
+    pub(crate) fn contact_step(&self) -> Option<Message> {
+        let drag = self.drag.as_ref()?;
+        if !drag.hold.follows() || !drag.contact {
+            return None;
+        }
+        Some(if drag.rehost.is_some() {
+            Message::ContactStepDrop
+        } else if drag.bound.is_some() {
+            Message::ContactStepSlide
+        } else {
+            Message::ContactStepCarry
+        })
     }
 
     /// The world axis of the drag in progress, if any.
@@ -576,14 +605,14 @@ impl TranslateGizmo {
         // taken and put back without travelling is no move, and the click still ends the hold.
         if response.clicked_by(egui::PointerButton::Primary) {
             self.consumed_click = true;
-            if let Some(bound) = drag.bound
+            if drag.contact
                 && let Some(pointer) = pointer
                 && let Some(parent) = drag.targets.last().map(|target| target.parent)
-                && let Some(rehost) = probe_rehost(&target, viewport, pointer, drag.node, bound, parent)
+                && let Some(rehost) = probe_contact(&target, viewport, pointer, drag.node, drag.bound, parent)
             {
                 log::info!(
                     target: "z3l::move",
-                    "rehost node={:?} host={:?} point=({:.3},{:.3},{:.3}) delta=({:.3},{:.3},{:.3})",
+                    "contact node={:?} host={:?} point=({:.3},{:.3},{:.3}) delta=({:.3},{:.3},{:.3})",
                     drag.node,
                     rehost.host,
                     rehost.point.x,
@@ -647,15 +676,16 @@ impl TranslateGizmo {
         let rehome = !navigating && (camera_moved || self.moved_by_gesture);
         let held_now = navigating || rehome;
 
-        // A bound item carried over another opposing allowed host face previews that attachment
-        // instead of sliding on its old host; the face and ghost follow the pointer and the drop
-        // commits one `node.contact.place` (H5).
-        if let Some(bound) = drag.bound {
+        // A carried contact item previews the attachment on an opposing allowed host face under
+        // the pointer instead of sliding in free space; the face and ghost follow the pointer and
+        // the drop commits one `node.contact.place` (H5, U214). An unbound item with a plane lands
+        // the same way; a bound item keeps sliding on its own face until another would take it.
+        if drag.contact {
             let parent = drag.targets.last().map_or_else(|| target.project.root().placement(), |target| target.parent);
             drag.rehost = if held_now {
                 drag.rehost.clone()
             } else {
-                probe_rehost(&target, viewport, pointer, drag.node, bound, parent)
+                probe_contact(&target, viewport, pointer, drag.node, drag.bound, parent)
             };
         }
         if let Some(rehost) = drag.rehost.clone() {
@@ -975,6 +1005,9 @@ impl TranslateGizmo {
             // host face under the pointer (H5); its host plane replaces the class's carry plane and
             // the body rule, so the preview stays on the face and the write guard accepts it.
             let bound = if targets.len() == 1 { bound_drag(target.project, anchor.node, &targets[0]) } else { None };
+            // A single item carrying a contact plane lands on an opposing host face under the
+            // pointer when it has no host yet (U214).
+            let contact = targets.len() == 1 && target.project.contact_plane(anchor.node).is_some();
             // The rule and the snap settings are read once, when the piece is taken, exactly as a
             // held drag reads them at the press: the preview and the drop then measure one document.
             let rule = if bound.is_some() {
@@ -1044,6 +1077,7 @@ impl TranslateGizmo {
                 asked: DVec3::ZERO,
                 revision: target.project.revision(),
                 bound,
+                contact,
                 rehost: None,
                 lift_attempt: false,
             });
@@ -1072,6 +1106,7 @@ impl TranslateGizmo {
 
         let moving: Vec<Id> = targets.iter().map(|target| target.node).collect();
         let bound = if targets.len() == 1 { bound_drag(target.project, anchor.node, &targets[0]) } else { None };
+        let contact = targets.len() == 1 && target.project.contact_plane(anchor.node).is_some();
         // The free move is the maker's own hand: it snaps to nothing, it does not stop at a
         // neighbour and it does not stop on the floor, because control belongs to the object tool and
         // not to the hand that does not ask for it (X85, ADR 0180). The rule it does get is the
@@ -1112,6 +1147,7 @@ impl TranslateGizmo {
             asked: DVec3::ZERO,
             revision: target.project.revision(),
             bound,
+            contact,
             rehost: None,
             lift_attempt: false,
         });
@@ -1168,13 +1204,23 @@ fn project_onto_plane(delta: DVec3, normal: DVec3) -> DVec3 {
     delta - normal * delta.dot(normal)
 }
 
-/// The other opposing allowed host face under `pointer` that a carried bound item would jump to.
-fn probe_rehost(
+/// The world placement of the single carried node at the drag start, when there is one.
+fn start_world(drag: &Drag) -> Option<Placement> {
+    let target = drag.targets.last()?;
+    Placement::compose(target.parent, target.start_local).ok()
+}
+
+/// The opposing allowed host face under `pointer` that a carried contact item would attach to.
+///
+/// `bound` is the host a bound item slides on, when there is one: its own face is not a candidate,
+/// and a delta is measured from that host drag's start. An unbound item carrying a contact plane
+/// has none: the attachment is measured against its placement when the drag started (U214).
+fn probe_contact(
     target: &Target<'_>,
     viewport: egui::Rect,
     pointer: egui::Pos2,
     node: Id,
-    bound: BoundDrag,
+    bound: Option<BoundDrag>,
     parent: Placement,
 ) -> Option<Rehost> {
     let ray = ray_to(pointer, viewport, target.camera);
@@ -1183,7 +1229,10 @@ fn probe_rehost(
         return None;
     }
     let normal = probe.face.normal.try_normalize()?;
-    if probe.hit.id == bound.host && normal.dot(bound.face_world) > 0.99 {
+    if let Some(bound) = bound
+        && probe.hit.id == bound.host
+        && normal.dot(bound.face_world) > 0.99
+    {
         return None;
     }
     let point = [
@@ -1195,7 +1244,14 @@ fn probe_rehost(
     let attachment = contact_place_attachment(target.project, &place).ok()?;
     let placement = attachment.placement();
     let world = Placement::compose(parent, placement).ok()?;
-    let delta = world.translation() - bound.start_world.translation();
+    let start = match bound {
+        Some(bound) => bound.start_world,
+        None => {
+            let local = target.project.node(node)?.placement();
+            Placement::compose(parent, local).ok()?
+        }
+    };
+    let delta = world.translation() - start.translation();
     Some(Rehost { host: probe.hit.id, point: probe.face.point, normal, placement, world, place, delta })
 }
 
