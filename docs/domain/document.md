@@ -101,7 +101,9 @@ placement, pivot_local, panel size and material stay typed fields and are not du
 `compartment`, `prototype.kind`, `manual`, `array`, `k3.elements` and `source.name` are reserved system keys;
 user properties live in their own namespaces. The `array` key holds one validated `ArrayRecord`
 (source id, counts on x/y/z, spacing, copies or linked mode and the source snapshot) on an array
-controller container: its children are the source followed by the repeated members, `node.array.set`
+controller container: its children are the source followed by the repeated members, linked members are
+evaluated in the scene as shared-geometry instances of the source (`Drawable::geometry_source`,
+`SceneFrame::geometry_instances`, ADR 0392) while their real node ids stay in the tree, `node.array.set`
 edits the grid in one revision, linked members follow a source edit while copies do not, and
 `node.array.bake` flattens the controller into ordinary nodes without moving them (N48, ADR 0381). `source.name` is the text a K3 import records when the
 file's own name contradicted the geometry and the node took a geometry-derived name instead (I8). `cutaway` is a saved boolean flag on a

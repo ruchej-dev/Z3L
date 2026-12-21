@@ -15,8 +15,8 @@ use mesh::{CacheOwner, EvaluationCache, PanelEval};
 #[cfg(test)]
 use model::LightSpec;
 use model::{
-    CameraProjection, Container, Envelope, Id, LightKind, MaterialRef, Node, NodeQuery, Panel, Placement, Project,
-    StructuralKind,
+    ArrayMode, ArrayRecord, CameraProjection, Container, Envelope, Id, LightKind, MaterialRef, Node, NodeQuery, Panel,
+    Placement, Project, StructuralKind,
 };
 // The demonstration fixture is the only caller of these: a test build evaluates the same document
 // a maker builds, and nothing else in the shell creates cutouts, bands or a named panel size.
@@ -1550,6 +1550,27 @@ fn box_mesh(min: DVec3, max: DVec3) -> MeshData {
 /// The box is the eight corners of the cached local box turned once, so this costs nothing per
 /// vertex (X56). A frame's own extent is what *Frame all* reads and what a view culls by; the
 /// ground shadow is cast by the light from the geometry itself and needs no box (X62).
+/// Maps every node id in a source subtree to its counterpart in a linked member clone (U226).
+///
+/// Members are copied from the source in tree order, so the two trees have the same shape; a pair
+/// that no longer lines up still maps its root and leaves deeper drawables on the member id.
+fn pair_node_ids(source: &Node, member: &Node, ids: &mut std::collections::BTreeMap<Id, Id>) {
+    ids.insert(source.id(), member.id());
+    if let (Node::Container(source), Node::Container(member)) = (source, member) {
+        for (source, member) in source.children().iter().zip(member.children()) {
+            pair_node_ids(source, member, ids);
+        }
+    }
+}
+
+/// The same world box moved by one rigid instance transform.
+fn transform_bounds(bounds: Bounds, transform: DMat4) -> Bounds {
+    match bounds.extent {
+        Some(extent) => Bounds { extent: Some(extent.transformed_by(transform)) },
+        None => Bounds::empty(),
+    }
+}
+
 fn include_body(bounds: &mut Bounds, local: Option<Aabb>, transform: DMat4) {
     if let Some(local) = local {
         bounds.include_aabb(local, transform);
@@ -1799,7 +1820,18 @@ impl<'a> Evaluation<'a> {
         Ok(match child {
             Node::Container(container) => {
                 let world = Placement::compose(parent, container.placement()).map_err(describe)?;
-                let subtree = self.collect(container.children(), world);
+                let linked = self.session.project().array_record(container.id()).filter(|record| {
+                    record.mode() == ArrayMode::Linked
+                        && self.session.project().parent_of(record.source()) == Some(container.id())
+                });
+                let subtree = if let Some(record) = linked {
+                    match self.collect_linked_array(container, world, &record)? {
+                        Some(subtree) => subtree,
+                        None => self.collect(container.children(), world),
+                    }
+                } else {
+                    self.collect(container.children(), world)
+                };
                 let subtree = match container.envelope() {
                     Some(envelope) => self.collect_product(container.id(), envelope, world, subtree)?,
                     None => subtree,
@@ -1816,6 +1848,96 @@ impl<'a> Evaluation<'a> {
             Node::Camera(camera) => self.collect_camera(camera, parent)?,
             Node::Light(_) => Bounds::empty(),
         })
+    }
+
+    /// Evaluates a linked array as geometry instances of its source (U226).
+    ///
+    /// The source subtree is evaluated once through the ordinary path; every other member emits
+    /// drawables, polylines, envelopes and levels cloned from the source's output with the member's
+    /// real node ids mapped onto the source ids and the member's rigid offset composed onto every
+    /// world transform. Mesh, edge, decor and emboss `Arc`s are shared with the source, so the cache
+    /// evaluates one source geometry and the frame stores instances rather than copies; copies-mode
+    /// arrays never take this path and keep independent evaluation. Returns `None` when the record
+    /// does not name a child source, letting the ordinary walk handle a damaged tree.
+    fn collect_linked_array(
+        &mut self,
+        controller: &Container,
+        world: Placement,
+        record: &ArrayRecord,
+    ) -> Result<Option<Bounds>, String> {
+        let children = controller.children();
+        let Some(source_node) = children.iter().find(|child| child.id() == record.source()) else {
+            return Ok(None);
+        };
+        let source_world = Placement::compose(world, source_node.placement()).map_err(describe)?;
+        let draw_start = self.frame.drawables.len();
+        let line_start = self.frame.polylines.len();
+        let envelope_start = self.frame.product_envelopes.len();
+        let level_start = self.levels.len();
+        let source_bounds = self.collect_child(source_node, world)?;
+        let source_drawables = self.frame.drawables.get(draw_start..).unwrap_or_default().to_vec();
+        let source_polylines = self.frame.polylines.get(line_start..).unwrap_or_default().to_vec();
+        let source_envelopes = self.frame.product_envelopes.get(envelope_start..).unwrap_or_default().to_vec();
+        let source_levels = self.levels.get(level_start..).unwrap_or_default().to_vec();
+        let source_cut = self.cut_away(source_node.id());
+        if source_cut && self.cutaway.rule != CutawayRule::View {
+            self.cutaway_marked.push(source_node.id());
+        }
+        let source_visible =
+            !self.flags.is_hidden(source_node.id()) && !(source_cut && self.cutaway.rule == CutawayRule::View);
+        if !source_visible {
+            self.frame.drawables.truncate(draw_start);
+            self.frame.polylines.truncate(line_start);
+            self.frame.product_envelopes.truncate(envelope_start);
+            self.levels.truncate(level_start);
+        }
+        let mut total = if source_visible { source_bounds } else { Bounds::empty() };
+        let source_inverse = source_world.inverse().map_err(describe)?;
+        for member in children.iter().filter(|child| child.id() != record.source()) {
+            let member_cut = self.cut_away(member.id());
+            if self.flags.is_hidden(member.id()) || (member_cut && self.cutaway.rule == CutawayRule::View) {
+                continue;
+            }
+            if member_cut {
+                self.cutaway_marked.push(member.id());
+            }
+            let member_world = Placement::compose(world, member.placement()).map_err(describe)?;
+            let delta = Placement::compose(member_world, source_inverse).map_err(describe)?;
+            let transform = DMat4::from_rotation_translation(delta.rotation(), delta.translation());
+            let mut ids = std::collections::BTreeMap::new();
+            pair_node_ids(source_node, member, &mut ids);
+            let fallback = member.id();
+            for drawable in &source_drawables {
+                let original = drawable.id;
+                let source_id = drawable.geometry_source.unwrap_or(original);
+                let mut instance = drawable.clone();
+                instance.id = ids.get(&original).copied().unwrap_or(fallback);
+                instance.world_transform = transform * drawable.world_transform;
+                instance.geometry_source = Some(source_id);
+                self.frame.push(instance);
+            }
+            for line in &source_polylines {
+                let mut instance = line.clone();
+                instance.id = ids.get(&line.id).copied().unwrap_or(fallback);
+                instance.world_transform = transform * line.world_transform;
+                self.frame.push_polyline(instance);
+            }
+            for envelope in &source_envelopes {
+                let mut instance = envelope.clone();
+                instance.id = ids.get(&envelope.id).copied().unwrap_or(fallback);
+                instance.world_transform = transform * envelope.world_transform;
+                self.frame.push_product_envelope(instance);
+            }
+            for level in &source_levels {
+                let mut instance = *level;
+                instance.id = ids.get(&level.id).copied().unwrap_or(fallback);
+                instance.corners = level.corners.map(|corners| corners.map(|point| transform.transform_point3(point)));
+                self.levels.push(instance);
+            }
+            total.include_bounds(transform_bounds(source_bounds, transform));
+        }
+        // Source failures stay reported once on the source, never multiplied per member.
+        Ok(Some(total))
     }
 
     /// The picture of one drilling line: its axis and, when the machining is applied, a wire
@@ -2833,6 +2955,227 @@ mod tests {
             Some(expected),
             "the ray picks the member it crosses, not the controller or a neighbour"
         );
+    }
+
+    #[test]
+    fn a_linked_array_shares_one_source_mesh_and_picks_its_members() {
+        // U226: a linked array evaluates its source geometry once and emits instances with the real
+        // member ids and transforms; copies mode still evaluates independent member meshes.
+        let size = PanelNominalSize::new(
+            Length::from_millimetres(400).expect("a length"),
+            Length::from_millimetres(300).expect("a width"),
+        )
+        .expect("a panel size");
+        let make = |mode: model::ArrayMode| -> (Session, Id, Vec<Id>) {
+            let panel = Panel::new(
+                Id::new(2).expect("an id"),
+                "Chair",
+                size,
+                None,
+                Length::from_millimetres(18).expect("a thickness"),
+                Placement::IDENTITY,
+            )
+            .expect("a panel");
+            let root = Container::new(Id::new(1).expect("an id"), "Root", Placement::IDENTITY, vec![panel.into()]);
+            let mut project = Project::new(root).expect("a project");
+            let controller = project
+                .create_array(
+                    Id::new(2).expect("the panel"),
+                    [3, 2, 1],
+                    [
+                        Length::from_millimetres(500).expect("x pitch"),
+                        Length::from_millimetres(400).expect("y pitch"),
+                        Length::ZERO,
+                    ],
+                    mode,
+                )
+                .expect("the array");
+            let members: Vec<Id> =
+                project.container(controller).expect("the controller").children().iter().map(Node::id).collect();
+            (Session::with_directory(project, sample_catalog()), controller, members)
+        };
+
+        let (linked_session, linked_controller, linked_members) = make(model::ArrayMode::Linked);
+        let mut linked_cache = EvaluationCache::new();
+        let mut linked_kernel = TruckKernel::new();
+        let linked = evaluate(&mut linked_cache, &mut linked_kernel, &linked_session, &ViewFlags::default(), None)
+            .expect("the linked array evaluates");
+        let source_id = linked_members[0];
+        let source_drawable =
+            linked.frame.drawables().iter().find(|drawable| drawable.id == source_id).expect("the source draws");
+        assert_eq!(source_drawable.geometry_source(), None, "the source is ordinary geometry");
+        for member in linked_members.iter().skip(1) {
+            let drawable = linked
+                .frame
+                .drawables()
+                .iter()
+                .find(|drawable| drawable.id == *member)
+                .unwrap_or_else(|| panic!("member {member} draws"));
+            assert_eq!(drawable.geometry_source(), Some(source_id), "the member names the source geometry");
+            assert!(Arc::ptr_eq(&drawable.mesh, &source_drawable.mesh), "the member shares the source mesh allocation");
+            assert_eq!(drawable.color, source_drawable.color, "and the source material");
+        }
+        assert_eq!(linked_cache.len(), 1, "one source panel evaluation for all linked members");
+        let instances = linked.frame.geometry_instances();
+        assert_eq!(instances.len(), linked_members.len() - 1, "one instance per member, source excluded");
+        assert!(instances.iter().all(|instance| instance.source == source_id));
+        let eye = DVec3::new(700.0, 400.0, 500.0);
+        let ray = scene::Ray::new(eye, -DVec3::Z).expect("a ray through the middle member");
+        assert_eq!(
+            linked.frame.pick_surface(ray, 1_000.0),
+            linked_members.get(4).copied(),
+            "picking returns the member id"
+        );
+        assert!(!linked.bounds.is_empty(), "the instance bounds are included");
+        let local = linked_session.project().bounds_local(linked_controller).expect("model bounds");
+        assert!(local.1.x > local.0.x, "the model's real member nodes still bound the controller");
+
+        let (copies_session, _copies_controller, copies_members) = make(model::ArrayMode::Copies);
+        let mut copies_cache = EvaluationCache::new();
+        let mut copies_kernel = TruckKernel::new();
+        let copies = evaluate(&mut copies_cache, &mut copies_kernel, &copies_session, &ViewFlags::default(), None)
+            .expect("the copies array evaluates");
+        let copies_source = copies
+            .frame
+            .drawables()
+            .iter()
+            .find(|drawable| drawable.id == copies_members[0])
+            .expect("the copies source draws");
+        for member in copies_members.iter().skip(1) {
+            let drawable = copies.frame.drawables().iter().find(|drawable| drawable.id == *member).expect("copy draws");
+            assert_eq!(drawable.geometry_source(), None, "a copy is independent geometry");
+            assert!(!Arc::ptr_eq(&drawable.mesh, &copies_source.mesh), "a copy keeps its own mesh");
+        }
+        assert_eq!(copies_cache.len(), copies_members.len(), "copies evaluate every member independently");
+        assert!(copies.frame.geometry_instances().is_empty());
+
+        // A linked array saved and reopened keeps its real member nodes and shares geometry again.
+        let bytes = project::SceneFile::new(linked_session.project().clone()).to_bytes().expect("scene writes");
+        let reopened = project::SceneFile::parse(&bytes).expect("scene reads").into_document();
+        let reopened = Session::with_directory(reopened, sample_catalog());
+        let mut reopened_cache = EvaluationCache::new();
+        let mut reopened_kernel = TruckKernel::new();
+        let again = evaluate(&mut reopened_cache, &mut reopened_kernel, &reopened, &ViewFlags::default(), None)
+            .expect("the reopened array evaluates");
+        assert_eq!(again.frame.geometry_instances().len(), linked_members.len() - 1);
+    }
+
+    #[test]
+    fn a_linked_container_array_maps_every_nested_member_id_and_shares_its_meshes() {
+        // U226: a container source maps each nested node id inside a member to its real clone, not
+        // just the member root, so picking a panel inside a linked frame selects that panel.
+        let root = Container::new(Id::new(1).expect("root"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("project");
+        let root = project.root().id();
+        let frame = project.add_component(root, "Frame", Placement::IDENTITY).expect("source container");
+        let size = PanelNominalSize::new(
+            Length::from_millimetres(400).expect("a length"),
+            Length::from_millimetres(300).expect("a width"),
+        )
+        .expect("size");
+        let source_panel = project
+            .add_panel(frame, "Side", size, None, Length::from_millimetres(18).expect("t"), Placement::IDENTITY)
+            .expect("source panel");
+        let controller = project
+            .create_array(
+                frame,
+                [2, 1, 1],
+                [Length::from_millimetres(600).expect("x"), Length::ZERO, Length::ZERO],
+                model::ArrayMode::Linked,
+            )
+            .expect("array");
+        let members: Vec<Id> =
+            project.container(controller).expect("controller").children().iter().map(Node::id).collect();
+        let member_panel = project.container(members[1]).expect("member frame").children()[0].id();
+        let session = Session::with_directory(project, sample_catalog());
+        let mut cache = EvaluationCache::new();
+        let mut kernel = TruckKernel::new();
+        let evaluated = evaluate(&mut cache, &mut kernel, &session, &ViewFlags::default(), None).expect("frame");
+        let source_drawable = evaluated
+            .frame
+            .drawables()
+            .iter()
+            .find(|drawable| drawable.id == source_panel)
+            .expect("source panel draws");
+        let member_drawable = evaluated
+            .frame
+            .drawables()
+            .iter()
+            .find(|drawable| drawable.id == member_panel)
+            .expect("nested member panel draws under its cloned id");
+        assert_eq!(member_drawable.geometry_source(), Some(source_panel));
+        assert!(Arc::ptr_eq(&member_drawable.mesh, &source_drawable.mesh));
+        assert_eq!(cache.len(), 1, "the container source's one panel evaluates once");
+        let eye = DVec3::new(800.0, 150.0, 500.0);
+        let ray = scene::Ray::new(eye, -DVec3::Z).expect("ray through the second member panel");
+        assert_eq!(evaluated.frame.pick_surface(ray, 1_000.0), Some(member_panel));
+    }
+
+    #[test]
+    fn linked_array_members_follow_a_source_material_edit_while_copies_stay_independent() {
+        // U226: the proxy geometry shares the source's material as well as its mesh, and a copies
+        // array member keeps its own evaluation and material.
+        let size = PanelNominalSize::new(
+            Length::from_millimetres(400).expect("a length"),
+            Length::from_millimetres(300).expect("a width"),
+        )
+        .expect("a panel size");
+        let root = Container::new(Id::new(1).expect("root"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("a project");
+        let root = project.root().id();
+        let linked_source = project
+            .add_panel(root, "Linked source", size, None, Length::from_millimetres(18).expect("t"), Placement::IDENTITY)
+            .expect("panel");
+        let copies_source = project
+            .add_panel(
+                root,
+                "Copies source",
+                size,
+                None,
+                Length::from_millimetres(18).expect("t"),
+                Placement::new(DVec3::new(1_000.0, 0.0, 0.0), geom::DQuat::IDENTITY).expect("place"),
+            )
+            .expect("panel");
+        let library = materials::Library::new([board(1, [0.8, 0.1, 0.1], None), board(2, [0.1, 0.8, 0.1], None)])
+            .expect("library");
+        let mut session = Session::new(project).with_materials(materials::Catalog::from(library));
+        let red = material(1);
+        let green = material(2);
+        let set_material = |session: &mut Session, node: Id, colour: MaterialRef| {
+            let request = engine::NodeMaterialSet { node, material: Some(colour), finish: None };
+            session
+                .dispatch(engine::node_cmds::NODE_MATERIAL_SET_ID, &serde_json::to_value(request).expect("params"))
+                .expect("material assigned");
+        };
+        set_material(&mut session, copies_source, red);
+        set_material(&mut session, linked_source, red);
+        let spacing = [500_000, 400_000, 0];
+        let create = |session: &mut Session, node: Id, mode: &str| -> Id {
+            session
+                .dispatch(
+                    engine::NODE_ARRAY_CREATE_ID,
+                    &serde_json::json!({
+                        "node": node,
+                        "counts": [2, 1, 1],
+                        "spacing": spacing,
+                        "mode": mode,
+                    }),
+                )
+                .expect("array created")
+                .created_id()
+                .expect("controller")
+        };
+        let linked = create(&mut session, linked_source, "linked");
+        let copies = create(&mut session, copies_source, "copies");
+        let linked_member = session.project().container(linked).expect("linked").children()[1].id();
+        let copies_member = session.project().container(copies).expect("copies").children()[1].id();
+        set_material(&mut session, linked_source, green);
+        let mut cache = EvaluationCache::new();
+        let mut kernel = TruckKernel::new();
+        let evaluated = evaluate(&mut cache, &mut kernel, &session, &ViewFlags::default(), None).expect("frame");
+        let colour = |id: Id| evaluated.frame.drawables().iter().find(|d| d.id == id).expect("drawable").color;
+        assert_eq!(colour(linked_member), [0.1, 0.8, 0.1, 1.0], "the linked member follows the source material");
+        assert_eq!(colour(copies_member), [0.8, 0.1, 0.1, 1.0], "the copy keeps its own material");
     }
 
     fn panels_in<'a>(children: &'a [Node], panels: &mut Vec<&'a Panel>) {
