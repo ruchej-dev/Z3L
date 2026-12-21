@@ -292,14 +292,16 @@ pub(crate) struct Uniform {
     /// `x` the face count, `y` the node count, `z` the index of the sample being taken, `w` the light
     /// count including the key light.
     pub(crate) counts: [u32; 4],
-    /// `x` the first image row of the strip this dispatch traces, `y` its row count. An image larger
-    /// than one accumulator buffer is traced strip by strip (`gpu::MAX_STRIP_PIXELS`), and a strip is
-    /// traced wider than the rows it owns so the filter's widest tap has a neighbour.
+    /// `x` the first image row of the strip this dispatch traces, `y` its row count, `z` one when
+    /// early retirement is enabled and zero when every pixel takes every sample (Y39); `w` unused.
+    /// An image larger than one accumulator buffer is traced strip by strip
+    /// (`gpu::MAX_STRIP_PIXELS`), and a strip is traced wider than the rows it owns so the filter's
+    /// widest tap has a neighbour.
     pub(crate) strip: [u32; 4],
     /// `x` the fewest samples a pixel takes before it may retire, `y` the relative error a finished
-    /// image is held to, `z` the dimmest light a relative error is measured against. All three are
-    /// `crate::denoise`'s own numbers, so the shader's retirement test and the filter's blend are one
-    /// threshold with one source.
+    /// image is held to, `z` the dimmest light a relative error is measured against, `w` the wider
+    /// standard-error bar the retirement test compares against. All four come from `crate::denoise`,
+    /// so the shader's retirement test and the filter's blend are one source.
     pub(crate) denoise: [f32; 4],
     /// `xyz` the key light's colour as irradiance on a surface facing it, `w` one when it exists.
     pub(crate) key: [f32; 4],
@@ -901,6 +903,8 @@ pub(crate) struct Quality {
     pub(crate) spectral: bool,
     /// The fewest samples a pixel takes before early retirement (Y36).
     pub(crate) min_samples: u32,
+    /// Whether early retirement is enabled (Y39); false traces every pixel to the full request.
+    pub(crate) retire: bool,
 }
 
 impl Default for Quality {
@@ -916,6 +920,7 @@ impl Default for Quality {
             reservoir_base: 0,
             spectral: false,
             min_samples: crate::denoise::MIN_SAMPLES,
+            retire: true,
         }
     }
 }
@@ -1439,12 +1444,12 @@ pub(crate) fn uniform_quality(
         forward: [forward.x as f32, forward.y as f32, forward.z as f32, 0.0],
         view: [half_height as f32, aspect as f32, request.width() as f32, request.height() as f32],
         counts: [face_count, node_count, sample, light_count],
-        strip: [strip.0, strip.1, 0, 0],
+        strip: [strip.0, strip.1, u32::from(quality.retire), 0],
         denoise: [
             quality.min_samples.max(1) as f32,
             crate::denoise::TARGET_RELATIVE_ERROR,
             crate::denoise::LIGHT_FLOOR,
-            crate::denoise::RETIRE_RELATIVE_ERROR,
+            crate::denoise::RETIRE_ERROR_BAR,
         ],
         key: [
             if key_lit { lighting.key_color[0] } else { 0.0 },
@@ -2340,5 +2345,22 @@ mod tests {
         let packed_off =
             uniform_quality(camera, &lighting, request(), (0, 0), (0, 100), 0, off_quality).expect("a uniform");
         assert_eq!(packed_off.reservoir, [0, 0, 0, 0], "the switch off packs no active reservoir");
+    }
+
+    #[test]
+    fn the_uniform_carries_the_retirement_switch_and_the_wider_error_bar() {
+        let camera = Camera::new(DVec3::ZERO, 1000.0).expect("a camera");
+        let lighting = scene::Lighting::default();
+        let on = Quality::default();
+        let packed = uniform_quality(camera, &lighting, request(), (0, 0), (0, 100), 0, on).expect("a uniform");
+        assert_eq!(packed.strip[2], 1, "the default enables early retirement");
+        assert_eq!(packed.strip[..2], [0, 100], "the strip's own rows are untouched");
+        assert_eq!(packed.denoise[3], crate::denoise::RETIRE_ERROR_BAR, "the wider bar comes from one source");
+        const {
+            assert!(crate::denoise::RETIRE_ERROR_BAR < crate::denoise::RETIRE_RELATIVE_ERROR);
+        }
+        let off = Quality { retire: false, ..Quality::default() };
+        let packed_off = uniform_quality(camera, &lighting, request(), (0, 0), (0, 100), 0, off).expect("a uniform");
+        assert_eq!(packed_off.strip[2], 0, "the switch off tells the shader to retire no pixel");
     }
 }

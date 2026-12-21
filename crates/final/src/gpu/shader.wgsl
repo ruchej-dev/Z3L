@@ -177,11 +177,13 @@ struct Uniform {
     view: vec4<f32>,
     // x: the face count; y: the node count; z: the sample index; w: the point-light count.
     counts: vec4<u32>,
-    // x: the first image row of this strip; y: its row count; z and w: unused.
+    // x: the first image row of this strip; y: its row count; z: one when early retirement is
+    // enabled and zero when every pixel takes every sample (Y39); w: unused.
     strip: vec4<u32>,
     // x: the fewest samples a pixel takes before it may retire; y: the relative error a finished image
-    // is held to; z: the dimmest light a relative error is measured against (`crate::denoise::MIN_SAMPLES`,
-    // `TARGET_RELATIVE_ERROR` and `LIGHT_FLOOR`); w: unused.
+    // is held to; z: the dimmest light a relative error is measured against; w: the wider standard-
+    // error bar a retired pixel must fall under (`crate::denoise::MIN_SAMPLES`, `TARGET_RELATIVE_ERROR`,
+    // `LIGHT_FLOOR` and `RETIRE_ERROR_BAR`).
     denoise: vec4<f32>,
     // xyz: the key light's irradiance; w: one when it exists.
     key: vec4<f32>,
@@ -3343,8 +3345,12 @@ fn luminance_of(colour: vec3<f32>) -> f32 {
 }
 
 // Whether a pixel has taken enough samples and has a small enough error to stop being traced:
-// `crate::denoise::retires`, whose threshold arrives in `camera.denoise`.
+// `crate::denoise::retires`, whose wider bound arrives in `camera.denoise.w`. The switch-off run
+// (`camera.strip.z == 0u`, `--no-retire`, Y39) never retires a pixel before the last sample.
 fn retires(pixel: u32) -> bool {
+    if (camera.strip.z == 0u) {
+        return false;
+    }
     let count = pixels[pixel].sum.w;
     if (count < camera.denoise.x) {
         return false;

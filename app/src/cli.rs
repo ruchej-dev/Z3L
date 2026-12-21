@@ -64,7 +64,7 @@ usage: z3l                 open the editor
        z3l export <scene.z3l> --out <path> [--format bundle|single] [--no-timestamp]
                     [--price-max-age <days>]
        z3l render <scene.z3l> --out <path> [--size <w>x<h>] [--samples <n>] [--exposure <stops>]
-                    [--studio <percent>] [--global-light] [--camera scene|fit] [--no-denoise]
+                    [--studio <percent>] [--global-light] [--camera scene|fit] [--no-denoise] [--no-retire]
                     [--bounces <n>] [--clamp <radiance>] [--denoise-strength <percent>]
                     [--photon-map] [--photon-count <n>] [--photon-resolution <cells>]
                     [--reservoir] [--reservoir-lights <n>] [--spectral]
@@ -73,7 +73,8 @@ usage: z3l                 open the editor
                     [--crop x,y,w,h | --region <node>]
        z3l render-batch <scene.z3l> --out <dir> [--sweep <key>=<v1>,<v2>...]... [--manifest <json>]
                     [--size <w>x<h>] [--samples <n>] [--exposure <stops>] [--studio <percent>]
-                    [--global-light] [--camera scene|fit] [--no-denoise] [--bounces <n>]
+                    [--global-light] [--camera scene|fit] [--no-denoise] [--no-retire]
+                    [--bounces <n>]
                     [--clamp <radiance>] [--denoise-strength <percent>]
                     [--photon-map] [--photon-count <n>] [--photon-resolution <cells>]
                     [--reservoir] [--reservoir-lights <n>]
@@ -161,6 +162,9 @@ render draws the final image of a saved scene and writes it as a PNG, with no wi
                      is what a scene without a camera, or one whose camera looks elsewhere, needs
   --no-denoise       write the samples' own average and no filter over it: the picture is grainier
                      and a board's own texture stays as sharp as the sample count allows
+  --no-retire        trace every pixel to the full --samples count instead of letting a pixel stop
+                     when its error bar converges; off by default, a diagnostic switch for
+                     experiments
   --bounces <n>      the most light bounces a path takes, 1 to 2048; 24 by default, which is the
                      depth earlier renders traced
   --clamp <radiance> ceiling on one sample's linear radiance, 0 (off) to 1000000; 0 by default, and
@@ -736,6 +740,8 @@ pub struct RenderArgs {
     pub camera: CameraChoice,
     /// Whether the finished image is left unfiltered, which keeps a board's own texture sharp.
     pub no_denoise: bool,
+    /// Whether early pixel retirement is off, tracing every pixel to the full request (Y39).
+    pub no_retire: bool,
     /// How much of the filter's picture is blended in, in percent of 100 (Y23).
     pub denoise_strength: f32,
     /// Whether the learned pass refines the filtered picture (Y20).
@@ -810,6 +816,8 @@ pub struct RenderBatchArgs {
     pub camera: CameraChoice,
     /// Whether the base variant is left unfiltered.
     pub no_denoise: bool,
+    /// Whether early pixel retirement is off for the base variant (Y39).
+    pub no_retire: bool,
     /// How much of the filter's picture is blended in for the base variant, in percent of 100 (Y23).
     pub denoise_strength: f32,
     /// Whether the learned pass refines the filtered picture for the base variant (Y20).
@@ -1185,6 +1193,7 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
     let mut global_light = false;
     let mut camera = CameraChoice::Scene;
     let mut no_denoise = false;
+    let mut no_retire = false;
     let mut denoise_strength = 100.0f32;
     let mut neural_denoise = false;
     let mut time_budget = 0.0f32;
@@ -1218,6 +1227,7 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
             "--global-light" => global_light = true,
             "--camera" => camera = CameraChoice::parse(value(&mut words, "--camera")?)?,
             "--no-denoise" => no_denoise = true,
+            "--no-retire" => no_retire = true,
             "--neural-denoise" => neural_denoise = true,
             "--time-budget" => time_budget = parse_time_budget(value(&mut words, "--time-budget")?)?,
             "--bounces" => bounces = render::parse_bounces(value(&mut words, "--bounces")?)?,
@@ -1269,6 +1279,7 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
         global_light,
         camera,
         no_denoise,
+        no_retire,
         denoise_strength,
         neural_denoise,
         time_budget,
@@ -1303,6 +1314,7 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
     let mut global_light = false;
     let mut camera = CameraChoice::Scene;
     let mut no_denoise = false;
+    let mut no_retire = false;
     let mut denoise_strength = 100.0f32;
     let mut neural_denoise = false;
     let mut time_budget = 0.0f32;
@@ -1342,6 +1354,7 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
             "--global-light" => global_light = true,
             "--camera" => camera = CameraChoice::parse(value(&mut words, "--camera")?)?,
             "--no-denoise" => no_denoise = true,
+            "--no-retire" => no_retire = true,
             "--neural-denoise" => neural_denoise = true,
             "--time-budget" => time_budget = parse_time_budget(value(&mut words, "--time-budget")?)?,
             "--bounces" => bounces = render::parse_bounces(value(&mut words, "--bounces")?)?,
@@ -1398,6 +1411,7 @@ fn render_batch_args(args: &[String]) -> Result<Command, CliError> {
         global_light,
         camera,
         no_denoise,
+        no_retire,
         denoise_strength,
         neural_denoise,
         time_budget,
@@ -3907,6 +3921,22 @@ mod tests {
     }
 
     #[test]
+    fn render_and_batch_read_no_retire_and_the_help_names_the_flag() {
+        assert!(USAGE.contains("--no-retire"), "the command help names the diagnostic switch");
+        let defaults = parse(&words(&["render", "scene.z3l", "--out", "plate.png"])).expect("a render");
+        let Command::Render(defaults) = defaults else { panic!("a render") };
+        assert!(!defaults.no_retire, "early retirement stays on by default");
+        let full = parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--no-retire"])).expect("a full render");
+        let Command::Render(full) = full else { panic!("a render") };
+        assert!(full.no_retire, "--no-retire turns early retirement off");
+        let batch =
+            parse(&words(&["render-batch", "scene.z3l", "--out", "out", "--sweep", "samples=1,2", "--no-retire"]))
+                .expect("a batch");
+        let Command::RenderBatch(batch) = batch else { panic!("a batch") };
+        assert!(batch.no_retire, "and render-batch carries the same switch for its base variant");
+    }
+
+    #[test]
     fn render_reads_spectral_and_an_output_format_and_refuses_a_hostile_format() {
         let defaults = parse(&words(&["render", "scene.z3l", "--out", "plate.png"])).expect("a render");
         let Command::Render(defaults) = defaults else { panic!("a render") };
@@ -3947,6 +3977,7 @@ mod tests {
                 global_light: false,
                 camera: CameraChoice::Scene,
                 no_denoise: false,
+                no_retire: false,
                 denoise_strength: 100.0,
                 neural_denoise: false,
                 time_budget: 0.0,
@@ -3998,6 +4029,7 @@ mod tests {
                 global_light: true,
                 camera: CameraChoice::Fit,
                 no_denoise: true,
+                no_retire: false,
                 denoise_strength: 100.0,
                 neural_denoise: false,
                 time_budget: 0.0,
@@ -4033,6 +4065,7 @@ mod tests {
                 global_light: false,
                 camera: CameraChoice::Scene,
                 no_denoise: false,
+                no_retire: false,
                 denoise_strength: 100.0,
                 neural_denoise: false,
                 time_budget: 0.0,

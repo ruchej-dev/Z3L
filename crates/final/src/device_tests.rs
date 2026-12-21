@@ -541,6 +541,10 @@ fn the_shader_reads_its_bounce_limit_and_sample_clamp_from_the_uniform() {
         source.contains("if (mean_light <= camera.denoise.z && width <= 0.0)"),
         "a black pixel with no spread must not retire early in the shader either"
     );
+    assert!(
+        source.contains("if (camera.strip.z == 0u)"),
+        "the no-retire switch must reach the shader's retirement test"
+    );
 }
 
 #[test]
@@ -569,6 +573,7 @@ fn a_bounce_limit_changes_the_picture_and_a_clamp_bounds_every_sample() {
                     neural: false,
                     keep_frames: false,
                     min_samples: crate::denoise::MIN_SAMPLES,
+                    retire: true,
                     budget: None,
                     bounces,
                     sample_clamp: clamp,
@@ -1588,6 +1593,51 @@ fn a_converged_pixel_stops_at_the_floor_and_the_picture_is_still_the_room() {
     let denoised = accumulation.denoised();
     let filtered = denoised.get(16 * 32 + 16).copied().expect("the centre pixel");
     assert!((filtered[0] - centre[0]).abs() < 1.0e-4, "a converged pixel is not moved: {centre:?} became {filtered:?}");
+}
+
+#[test]
+fn a_no_retire_render_traces_every_pixel_to_the_full_requested_count() {
+    // Y39: the diagnostic switch turns early retirement off. The deterministic white room retires
+    // every pixel at the floor under the default; with `retire = false` every pixel must reach the
+    // requested sample count, and the picture must still be the room.
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to count every pixel's samples on");
+        return;
+    };
+    let mut frame = SceneFrame::default();
+    frame.push(Drawable::new(id(1), plate(-800.0, -800.0, 800.0, 800.0, 0.0), DMat4::IDENTITY, [1.0, 1.0, 1.0, 1.0]));
+    frame.lighting.key_color = [0.0; 3];
+    frame.lighting.points.clear();
+    frame.lighting.environment = [1.0, 1.0, 1.0];
+    let camera = Camera::new(DVec3::ZERO, 1500.0).expect("a camera looking at the plate");
+    let request = Request::new(32, 32, 256).expect("a small render");
+    let trace = |retire: bool| {
+        let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+        tracer.prepare(&device, &frame, 91).expect("the frame uploads");
+        let progress = Progress::new(request.samples());
+        let snapshots = Snapshots::new();
+        let mut watch = Watch::new(&progress, &snapshots);
+        watch.retire = retire;
+        tracer.render(&device, &queue, camera, &frame.lighting, request, watch).expect("the frame renders")
+    };
+    let retired = trace(true);
+    assert_eq!(retired.sample_count(16, 16), Some(crate::denoise::MIN_SAMPLES), "the default retires at the floor");
+    let full = trace(false);
+    for y in 0..request.height() {
+        for x in 0..request.width() {
+            assert_eq!(
+                full.sample_count(x, y),
+                Some(request.samples()),
+                "the no-retire render stopped pixel ({x}, {y}) early"
+            );
+        }
+    }
+    let (room, traced) = (linear_of(&retired), linear_of(&full));
+    for (index, (a, b)) in room.iter().zip(&traced).enumerate() {
+        for channel in 0..3 {
+            assert!((a[channel] - b[channel]).abs() < 1.0e-4, "pixel {index} changed: {a:?} against {b:?}");
+        }
+    }
 }
 
 /// The irradiance a Lambertian rectangle gives a point on a parallel surface, in `W/m^2` of a unit
@@ -2686,6 +2736,7 @@ fn the_learned_denoiser_beats_the_wavelet_filter_on_the_board_fixture() {
                     neural: false,
                     keep_frames: true,
                     min_samples: crate::denoise::MIN_SAMPLES,
+                    retire: true,
                     budget: None,
                     bounces: 24,
                     sample_clamp: 1.0e6,
@@ -2797,6 +2848,7 @@ fn the_learned_denoiser_leaves_every_stripe_edge_column_where_the_wavelet_filter
                 neural: false,
                 keep_frames: true,
                 min_samples: crate::denoise::MIN_SAMPLES,
+                retire: true,
                 budget: None,
                 bounces: 24,
                 sample_clamp: 1.0e6,
@@ -2891,6 +2943,7 @@ fn a_time_budget_stops_the_run_on_the_samples_it_has() {
                 neural: false,
                 keep_frames: false,
                 min_samples: crate::denoise::MIN_SAMPLES,
+                retire: true,
                 budget: Some(std::time::Duration::ZERO),
                 bounces: 24,
                 sample_clamp: 1.0e6,
@@ -3053,6 +3106,7 @@ fn the_split_filter_beats_the_single_wavelet_at_one_accumulation_on_the_board_fi
                     neural: false,
                     keep_frames: false,
                     min_samples: crate::denoise::MIN_SAMPLES,
+                    retire: true,
                     budget: Some(std::time::Duration::from_secs(3600)),
                     bounces: 24,
                     sample_clamp: 1.0e6,
@@ -3206,6 +3260,7 @@ fn render_with_photons_map(
                 neural: false,
                 keep_frames: false,
                 min_samples: crate::denoise::MIN_SAMPLES,
+                retire: true,
                 budget: None,
                 bounces: 24,
                 sample_clamp: 1.0e6,
@@ -4076,6 +4131,7 @@ fn render_with_reservoir(
                 neural: false,
                 keep_frames: false,
                 min_samples: crate::denoise::MIN_SAMPLES,
+                retire: true,
                 budget: None,
                 bounces: 24,
                 sample_clamp: 1.0e6,
