@@ -23,9 +23,7 @@ mod machining;
 mod points;
 
 pub use banding::{BandingSpec, CornerBanding, EdgeBanding, RingBanding};
-pub use bend::{
-    BendAxis, BendError, BendShape, BentForm, BentPanel, BentPanelError, BentPanelWireError, MAX_BEND_MILLIDEGREES,
-};
+pub use bend::{BendAxis, BendError, BendKind, BendShape, BentForm, MAX_BEND_MILLIDEGREES};
 pub use classify::{RING_TOLERANCE_MM, classify_outline, role_of_plane};
 pub use contour::{BakedOutline, ContourPath, PanelContourError, SegmentSource};
 pub use geometry::{
@@ -38,7 +36,10 @@ pub use machining::{
     MACHINING_DESCRIPTORS, Machining, MachiningAnchor, MachiningCapabilities, MachiningCategory, MachiningDescriptor,
     MachiningKind, MachiningParams, MachiningStage, Milling,
 };
-pub use points::{PointsBoard, PointsError, PointsPlane, PointsRing, board_from_three, ring_from_points};
+pub use points::{
+    BentBoard, PointsBoard, PointsError, PointsPlane, PointsRing, bent_board_from_ends, board_from_three,
+    ring_from_points,
+};
 
 pub(crate) use banding::validate_ring_banding;
 pub(crate) use geometry::rects_overlap;
@@ -133,6 +134,12 @@ pub struct Panel {
     kind: PanelType,
     nominal_size: PanelNominalSize,
     outline: PanelOutline,
+    /// The bend operation applied to the finished flat developed body (ADR 0387).
+    ///
+    /// Absent on a straight panel; present on a bent panel, whose body is the same straight panel
+    /// outline, material, banding and machining deformed around this form by the mesh stage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bend: Option<BentForm>,
     material: Option<ItemId>,
     /// The render appearance every surface of this panel wears: a base and an optional finish,
     /// when the shop or the catalogue named one. The frame composes it and never reads the
@@ -205,6 +212,7 @@ impl Panel {
             kind: PanelType::Shelf,
             nominal_size,
             outline: PanelOutline::default(),
+            bend: None,
             material,
             last_known_thickness,
             placement,
@@ -245,6 +253,7 @@ impl Panel {
             kind: PanelType::Shelf,
             nominal_size,
             outline: PanelOutline::Contour { contour },
+            bend: None,
             material,
             last_known_thickness,
             placement,
@@ -364,6 +373,52 @@ impl Panel {
     /// For a contour panel this is the size of the ring's bounds, which start at the panel zero.
     pub const fn nominal_size(&self) -> PanelNominalSize {
         self.nominal_size
+    }
+
+    /// The bend operation applied to this panel's developed body, when it is bent.
+    pub const fn bend(&self) -> Option<BentForm> {
+        self.bend
+    }
+
+    /// Applies or replaces the bend operation on this panel.
+    ///
+    /// The developed size follows the form. A contour panel's outline fixes its bounds, so a form
+    /// that changes those bounds is refused: its ring cannot be resized by a bend.
+    pub fn apply_bend(&mut self, form: BentForm) -> Result<(), PanelError> {
+        let nominal_size = form.nominal_size()?;
+        if self.is_contour() {
+            let contour = self.outline_contour().ok_or(PanelError::ContourWithBanding)?;
+            let contour_size = contour_nominal_size(contour)?;
+            if contour_size != nominal_size {
+                return Err(PanelError::BendResizesContour { stored: contour_size, derived: nominal_size });
+            }
+        }
+        self.nominal_size = nominal_size;
+        self.bend = Some(form);
+        Ok(())
+    }
+
+    /// Removes the bend operation, keeping the developed size as a straight panel.
+    pub fn remove_bend(&mut self) -> Option<BentForm> {
+        self.bend.take()
+    }
+
+    /// Replaces the bend field while reading a file, checking its size matches the stored one.
+    fn restore_bend(&mut self, form: BentForm) -> Result<(), PanelError> {
+        let nominal_size = form.nominal_size()?;
+        if nominal_size != self.nominal_size {
+            return Err(PanelError::BendSizeMismatch { stored: self.nominal_size, derived: nominal_size });
+        }
+        if self.is_contour()
+            && let Some(contour) = self.outline_contour()
+        {
+            let contour_size = contour_nominal_size(contour)?;
+            if contour_size != nominal_size {
+                return Err(PanelError::BendResizesContour { stored: contour_size, derived: nominal_size });
+            }
+        }
+        self.bend = Some(form);
+        Ok(())
     }
 
     /// The selected panel material, if any.
@@ -1138,6 +1193,22 @@ pub enum PanelError {
     /// A stored bend does not describe an arc of the panel's developed length.
     #[error(transparent)]
     Bend(#[from] BendError),
+    /// A panel stores a bend form whose developed size is not its stored size.
+    #[error("bent panel stores size {stored:?}, but its bend form develops to {derived:?}")]
+    BendSizeMismatch {
+        /// The size the panel stores.
+        stored: PanelNominalSize,
+        /// The size the form derives.
+        derived: PanelNominalSize,
+    },
+    /// A contour panel's ring bounds differ from the developed size a bend form would create.
+    #[error("contour panel bounds are {stored:?}, but its bend form develops to {derived:?}")]
+    BendResizesContour {
+        /// The contour bounds.
+        stored: PanelNominalSize,
+        /// The size the form derives.
+        derived: PanelNominalSize,
+    },
     /// A corner feature was stored twice for the same corner.
     #[error("panel has duplicate corner feature on corner {corner}")]
     DuplicateCornerFeature {
@@ -1328,6 +1399,8 @@ pub(crate) struct PanelWire {
     #[serde(default)]
     outline: PanelOutline,
     #[serde(default)]
+    bend: Option<BentForm>,
+    #[serde(default)]
     material: Option<ItemId>,
     #[serde(default)]
     render_material: Option<Appearance>,
@@ -1406,6 +1479,9 @@ impl TryFrom<PanelWire> for Panel {
         panel.render_material = wire.render_material;
         panel.decor = wire.decor;
         panel.decor_direction = wire.decor_direction;
+        if let Some(form) = wire.bend {
+            panel.restore_bend(form)?;
+        }
         Ok(panel)
     }
 }

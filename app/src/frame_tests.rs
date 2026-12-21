@@ -3207,7 +3207,6 @@ fn collect_panels<'a>(children: &'a [model::Node], panels: &mut Vec<&'a model::P
     for child in children {
         match child {
             model::Node::Panel(panel) => panels.push(panel),
-            model::Node::BentPanel(panel) => panels.push(panel.panel()),
             model::Node::Container(container) => collect_panels(container.children(), panels),
             model::Node::Object(_)
             | model::Node::Camera(_)

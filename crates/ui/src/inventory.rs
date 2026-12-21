@@ -639,16 +639,16 @@ pub const ROWS: &[Row] = &[
         icon: None,
     },
     Row {
-        id: "panel.bent.create",
-        label: Message::CmdCreateBentPanel,
-        places: &[Place::Ribbon, Place::Palette],
-        applies: Applies::Always,
-        icon: Some(crate::icons::scene::BENT),
+        id: "panel.bend.set",
+        label: Message::CmdSetPanelBend,
+        places: &[Place::Card, Place::Palette],
+        applies: Applies::Context(ActsOn::Panel),
+        icon: None,
     },
     Row {
-        id: "panel.bent.set",
-        label: Message::CmdSetBentPanelForm,
-        places: &[Place::Card],
+        id: "panel.bend.clear",
+        label: Message::CmdClearPanelBend,
+        places: &[Place::Card, Place::Palette],
         applies: Applies::Context(ActsOn::Panel),
         icon: None,
     },
@@ -1760,7 +1760,7 @@ mod tests {
         // surface that owns the value (rename and the material slot). The table is the record of
         // that set, so a builder that grows or shrinks has to change the column with it (U94).
         let answered = in_place(Place::Palette).count();
-        assert_eq!(answered, 22, "the palette row count moved");
+        assert_eq!(answered, 23, "the palette row count moved");
         for row in in_place(Place::Palette) {
             assert!(!row.has(Place::Api), "`{}` is not reachable from the palette", row.id);
         }

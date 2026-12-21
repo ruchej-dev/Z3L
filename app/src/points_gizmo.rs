@@ -19,7 +19,7 @@
 
 use eframe::egui::{Color32, Painter, Rect, Stroke, Ui};
 use geom::DVec3;
-use model::{PointsPlane, Project, board_from_three};
+use model::{BentForm, PointsPlane, Project, bent_board_from_ends, board_from_three};
 use scene::Camera;
 use ui::{PanelPoints, PointsDraft, PointsDraftError, theme};
 use units::Length;
@@ -176,6 +176,7 @@ impl PointsGizmo {
         match draft.method() {
             PanelPoints::Three => self.paint_rectangle(&painter, preview, placed),
             PanelPoints::Ring => self.paint_ring(&painter, preview, placed),
+            PanelPoints::Bent => self.paint_bent(&painter, preview, placed),
         }
         if let Some(hover) = self.hover {
             paint_snap_marker(&painter, hover.screen, hover.kind, hover.locked, ink);
@@ -257,6 +258,63 @@ impl PointsGizmo {
             painter.line_segment([last, first], Stroke::new(1.2, ghost));
         }
         for point in &chain {
+            if let Some(screen) = at(*point) {
+                painter.circle_filled(screen, POINT_RADIUS, ink);
+            }
+        }
+    }
+
+    /// The bent-panel method: the width end, the chord and the bulge preview follow the hand.
+    fn paint_bent(&self, painter: &Painter, preview: Preview, placed: &[[Length; 3]]) {
+        let Preview { camera, rect, ink, ghost } = preview;
+        let at = |point: [Length; 3]| screen_point(camera, rect, world_point(point));
+        for pair in placed.windows(2) {
+            if let (Some(from), Some(to)) =
+                (pair.first().and_then(|point| at(*point)), pair.get(1).and_then(|point| at(*point)))
+            {
+                painter.line_segment([from, to], Stroke::new(2.0, ink));
+            }
+        }
+        if let (3, Some(hover)) = (placed.len(), self.hover)
+            && let (Some(first), Some(second), Some(third)) = (placed.first(), placed.get(1), placed.get(2))
+            && let Ok(board) = bent_board_from_ends(*first, *second, *third, hover.point)
+            && let BentForm::Arc { chord, sagitta, width, concave, .. } = board.form
+        {
+            let c = chord.millimetres_f64();
+            let h = sagitta.millimetres_f64();
+            let w = width.millimetres_f64();
+            let radius = (c * c * 0.25 + h * h) / (2.0 * h).max(1.0e-6);
+            let sign = if concave { -1.0 } else { 1.0 };
+            let steps = 24_usize;
+            let arc: Vec<DVec3> = (0..=steps)
+                .map(|index| {
+                    let t = c * index as f64 / steps as f64;
+                    let offset = t - c * 0.5;
+                    let z = sign * (((radius * radius - offset * offset).max(0.0)).sqrt() - (radius - h));
+                    board.frame.transform_point(DVec3::new(t, 0.0, z))
+                })
+                .collect();
+            for pair in arc.windows(2) {
+                if let (Some(from), Some(to)) = (
+                    pair.first().and_then(|point| screen_point(camera, rect, *point)),
+                    pair.get(1).and_then(|point| screen_point(camera, rect, *point)),
+                ) {
+                    painter.line_segment([from, to], Stroke::new(1.2, ghost));
+                }
+            }
+            for y in [0.0, w] {
+                let a = board.frame.transform_point(DVec3::new(0.0, y, 0.0));
+                let b = board.frame.transform_point(DVec3::new(c, y, 0.0));
+                if let (Some(from), Some(to)) = (screen_point(camera, rect, a), screen_point(camera, rect, b)) {
+                    painter.line_segment([from, to], Stroke::new(1.2, ghost));
+                }
+            }
+        } else if let (Some(last), Some(hover)) = (placed.last(), self.hover)
+            && let (Some(from), Some(to)) = (at(*last), Some(hover.screen))
+        {
+            painter.line_segment([from, to], Stroke::new(1.2, ghost));
+        }
+        for point in placed {
             if let Some(screen) = at(*point) {
                 painter.circle_filled(screen, POINT_RADIUS, ink);
             }

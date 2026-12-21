@@ -3097,7 +3097,6 @@ impl App {
                     match node {
                         model::Node::Container(_)
                         | model::Node::Panel(_)
-                        | model::Node::BentPanel(_)
                         | model::Node::Object(_)
                         | model::Node::Instance(_) => {
                             Some(ui::render_page::RegionOption { id, name: node.name().to_owned() })

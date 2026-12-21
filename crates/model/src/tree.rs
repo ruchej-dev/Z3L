@@ -210,9 +210,6 @@ pub(crate) fn panel_bounds(children: &[Node], parent: Placement, depth: u32) -> 
             Node::Panel(panel) => {
                 panel_corner_box(panel, relative, &mut include);
             }
-            Node::BentPanel(panel) => {
-                panel_corner_box(panel.panel(), relative, &mut include);
-            }
             Node::Object(object) => {
                 if let Some((min, max)) = object_bounds_mm(object.geometry()) {
                     for x in [min.x, max.x] {
@@ -323,13 +320,9 @@ pub(crate) fn object_bounds_mm(geometry: &Geometry) -> Option<(DVec3, DVec3)> {
 
 pub(crate) fn node_height(node: &Node) -> u32 {
     match node {
-        Node::Panel(_)
-        | Node::BentPanel(_)
-        | Node::Object(_)
-        | Node::Camera(_)
-        | Node::Light(_)
-        | Node::Instance(_)
-        | Node::Drilling(_) => 1,
+        Node::Panel(_) | Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => {
+            1
+        }
         Node::Container(container) => container.children().iter().map(node_height).max().unwrap_or(0).saturating_add(1),
     }
 }
@@ -339,7 +332,6 @@ pub(crate) fn count_nodes(node: &Node) -> u64 {
         // A panel's machining ids are document ids too: they are scanned for uniqueness with the
         // nodes, so a copy of a milled panel needs one id per record.
         Node::Panel(panel) => 1u64.saturating_add(panel.machining().len() as u64),
-        Node::BentPanel(panel) => 1u64.saturating_add(panel.machining().len() as u64),
         Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => 1,
         Node::Container(container) => return count_container_nodes(container),
     };
@@ -366,15 +358,6 @@ pub(crate) fn assign_new_ids(
     map.insert(node.id(), id);
     match node {
         Node::Panel(panel) => {
-            panel.set_node_id(id);
-            let count = panel.machining().len();
-            let mut machining = Vec::with_capacity(count);
-            for _ in 0..count {
-                machining.push(ids.next().ok_or(ProjectError::IdSpaceExhausted)?);
-            }
-            panel.reassign_machining_ids(&machining);
-        }
-        Node::BentPanel(panel) => {
             panel.set_node_id(id);
             let count = panel.machining().len();
             let mut machining = Vec::with_capacity(count);

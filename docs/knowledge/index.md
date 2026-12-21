@@ -114,8 +114,8 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `command:object.sweep.section.set` | command | Set sweep section / Задать сечение по траектории — object.sweep.section.set | `crates/engine/src/sweep_cmds.rs` |
 | `command:object.sweep.twist.set` | command | Set station twist / Задать поворот станции — object.sweep.twist.set | `crates/engine/src/sweep_cmds.rs` |
 | `command:object.tool.set` | command | Set tool mark / Пометить как инструмент — object.tool.set | `crates/engine/src/object_cmds.rs` |
-| `command:panel.bent.create` | command | Create bent panel / Создать гнутую панель — panel.bent.create | `crates/engine/src/panel_cmds/panel.rs` |
-| `command:panel.bent.set` | command | Edit bent panel / Изменить гнутую панель — panel.bent.set | `crates/engine/src/panel_cmds/panel.rs` |
+| `command:panel.bend.clear` | command | Remove bend / Убрать изгиб — panel.bend.clear | `crates/engine/src/panel_cmds/panel.rs` |
+| `command:panel.bend.set` | command | Bend panel / Согнуть панель — panel.bend.set | `crates/engine/src/panel_cmds/panel.rs` |
 | `command:panel.bevel.clear` | command | Clear end bevel / Убрать скос торца — panel.bevel.clear | `crates/engine/src/panel_cmds/panel.rs` |
 | `command:panel.bevel.set` | command | Set end bevel / Задать скос торца — panel.bevel.set | `crates/engine/src/panel_cmds/panel.rs` |
 | `command:panel.bow.clear` | command | Clear edge bow / Убрать прогиб кромки — panel.bow.clear | `crates/engine/src/panel_cmds/banding.rs` |
@@ -825,6 +825,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0387` | adr | 0387. The Render place is a hierarchy, and a viewport leaf can be a live render pane | `docs/decisions/0387-the-render-place-is-a-hierarchy-and-a-leaf-can-be-a-live-pane.md` |
 | `adr:0388` | adr | 0388. A firefly is an uncertain spike above four times its local median | `docs/decisions/0388-a-firefly-is-an-uncertain-spike-above-four-times-its-local-median.md` |
 | `adr:0389` | adr | 0389 — A saved render carries its parameters inside the picture | `docs/decisions/0389-a-saved-render-carries-its-parameters-inside-the-picture.md` |
+| `adr:0390` | adr | 0390. A bent panel is a straight panel with a bend operation, constructed by ends | `docs/decisions/0390-a-bent-panel-is-a-straight-panel-with-a-bend-operation.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
 | `domain:basis-file#materials-the-catalogue-and-the-library-set` | domain | Materials, the catalogue and the library set | `docs/domain/basis-file.md` |

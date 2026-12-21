@@ -135,6 +135,7 @@ fn fill_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -> Result<Co
         outline: Some(plan.outline),
         bevels: plan.bevels,
         trims: plan.trims,
+        bend: None,
     };
     let id = create_panel(project, deps.catalogue, create)?;
     Ok(CommandOutcome::created(id))

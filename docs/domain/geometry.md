@@ -48,12 +48,13 @@ primitive is described in section 5.
   container, which already exists.
 - The node carries one **geometry payload**: `Mesh`, `Constructive`, `Primitive` or `Path`. There is
   no separate node kind per payload and no separate "solid" node.
-- A **panel is not an object**. A straight panel and a **bent panel** (`Node::BentPanel`, its own
-  entity with a validated `BentForm` and class `10.16`, ADR 0386) store nominal/developed size,
-  material, banding and machining and obey the panel rules; a geometry object is free-form. A board
-  drawn as an object does not become a cutting-list part. The duplication is accepted because
-  furniture rules are not generic mesh rules. A bent panel derives its curved slab from the flat
-  developed body through the param/mesh deform stage rather than through a geometry-object payload.
+- A **panel is not an object**. A panel — straight, or bent by the optional validated `BentForm`
+  operation on the same `Panel` node (class `10.16` while bent, ADR 0390) — stores nominal/developed
+  size, material, banding and machining and obeys the panel rules; a geometry object is free-form. A
+  board drawn as an object does not become a cutting-list part. The duplication is accepted because
+  furniture rules are not generic mesh rules. A bend derives its curved slab from the flat
+  developed panel body through the param/mesh deform stage rather than through a geometry-object
+  payload.
 - Camera and light nodes are their own kinds ([0036](../decisions/0036-cameras-and-lights-are-scene-objects.md)).
 
 ## 3. Mesh payload

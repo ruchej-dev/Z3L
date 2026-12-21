@@ -1107,7 +1107,6 @@ fn show_node(
     match node {
         Node::Container(container) => show_container(ui, rows, container, selection, flags, actions, depth),
         Node::Panel(panel) => show_panel(ui, rows, panel, selection, flags, actions),
-        Node::BentPanel(_) => show_leaf(ui, rows, node, Message::TreeFilterBentPanel, selection, flags, actions),
         Node::Object(object) => show_object(ui, rows, object, selection, flags, actions),
         Node::Camera(_) => show_leaf(ui, rows, node, Message::TreeBadgeCamera, selection, flags, actions),
         Node::Light(_) => show_leaf(ui, rows, node, Message::TreeBadgeLight, selection, flags, actions),
@@ -1399,7 +1398,6 @@ fn first_panel_in(children: &[Node]) -> Option<Id> {
     for child in children {
         match child {
             Node::Panel(panel) => return Some(panel.id()),
-            Node::BentPanel(panel) => return Some(panel.id()),
             Node::Container(container) => {
                 if let Some(id) = first_panel_in(container.children()) {
                     return Some(id);

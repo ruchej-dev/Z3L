@@ -28,9 +28,9 @@ use std::sync::Arc;
 use geom::{Aabb, DVec3, MeshData, triangulate_face};
 use kernel::{BodyId, KernelError, SolidKernel, TessOptions};
 use model::{
-    BandingSpec, BentForm, BentPanel, Constructive, CornerBanding, DerivedHoles, Drilling, EdgeBanding, EdgeBevel,
-    EdgeProfile, HoleError, Id, ItemId, Machining, Mesh, Object, Panel, PanelGeometry, PanelNominalSize, PanelOutline,
-    PanelTrims, Path, Placement, Primitive, ProfileMember, Revision, RingBanding, SegmentSource, derive_holes,
+    BandingSpec, BentForm, Constructive, CornerBanding, DerivedHoles, Drilling, EdgeBanding, EdgeBevel, EdgeProfile,
+    HoleError, Id, ItemId, Machining, Mesh, Object, Panel, PanelGeometry, PanelNominalSize, PanelOutline, PanelTrims,
+    Path, Placement, Primitive, ProfileMember, Revision, RingBanding, SegmentSource, derive_holes,
 };
 use param::{
     BandSource, EdgeBandProfile, ParamError, build_constructive_mesh, build_panel_parts_with,
@@ -704,8 +704,13 @@ fn constructive_mesh_with(
 pub fn panel_shape(panel: &Panel, kernel: &mut dyn SolidKernel) -> Option<geom::Shape> {
     let geometry = panel.geometry_with_fallbacks().ok()?;
     let built = param::build_panel(kernel, panel, &geometry, param::NO_CUTTERS);
-    let data = built.ok().and_then(|body| tessellate_panel(&*kernel, body, &TessOptions::default()).ok());
+    let mut data = built.ok().and_then(|body| tessellate_panel(&*kernel, body, &TessOptions::default()).ok());
     kernel.clear();
+    if let Some(bend) = panel.bend() {
+        let data = data.as_mut()?;
+        let developed = bend.developed_length().ok()?;
+        param::deform_bent_mesh(data, bend, developed, geometry.thickness()).ok()?;
+    }
     shape_from_mesh(&data?)
 }
 
@@ -773,25 +778,13 @@ impl<'a> PanelEval<'a> {
         profile: &'a dyn Fn(&BandingSpec) -> EdgeBandProfile,
         cutter: &'a dyn Fn(ItemId) -> Option<Length>,
     ) -> Self {
-        Self { panel, geometry, placement, drillings, profile, cutter, bend: None }
+        Self { panel, geometry, placement, drillings, profile, cutter, bend: panel.bend() }
     }
 
-    /// Attaches the bent-panel form whose mesh this request evaluates, when the panel is bent.
+    /// Replaces the bend form this request evaluates, for a test or a caller that previews one.
     pub const fn with_bend(mut self, bend: Option<BentForm>) -> Self {
         self.bend = bend;
         self
-    }
-
-    /// Adds one bent panel to a request built from its developed body.
-    pub fn from_bent(
-        bent: &'a BentPanel,
-        geometry: &'a PanelGeometry,
-        placement: Placement,
-        drillings: &'a [Drilling],
-        profile: &'a dyn Fn(&BandingSpec) -> EdgeBandProfile,
-        cutter: &'a dyn Fn(ItemId) -> Option<Length>,
-    ) -> Self {
-        Self::new(bent.panel(), geometry, placement, drillings, profile, cutter).with_bend(Some(bent.form()))
     }
 }
 
@@ -1809,8 +1802,9 @@ mod tests {
         let root = model::Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
         let mut project = model::Project::new(root).expect("project");
         let root_id = project.root().id();
-        let panel_id =
-            project.add_bent_panel(root_id, "Bent", wall, None, thickness, Placement::IDENTITY).expect("bent panel");
+        let panel_id = project
+            .add_panel_with_bend(root_id, "Bent", wall, None, thickness, Placement::IDENTITY)
+            .expect("bent panel");
         assert_eq!(
             project.class(panel_id).and_then(model::ClassCode::slug),
             Some("bent-panel"),
@@ -1842,12 +1836,11 @@ mod tests {
             )
             .expect("a band");
         let panel = project.panel(panel_id).expect("panel").clone();
-        let bent = project.bent_panel(panel_id).expect("bent panel").clone();
+        assert_eq!(panel.bend(), Some(wall), "the panel carries the bend operation");
         let geometry = panel.geometry_with_fallbacks().expect("geometry");
         assert_eq!(geometry.core_length(), developed, "the developed length is the flat panel's");
         cache.start();
-        let request = PanelEval::new(&panel, &geometry, Placement::IDENTITY, &[], &panel_profile, &no_cutter)
-            .with_bend(Some(bent.form()));
+        let request = PanelEval::new(&panel, &geometry, Placement::IDENTITY, &[], &panel_profile, &no_cutter);
         let node = cache.panel(Revision::ZERO, &request, &mut kernel, &TessOptions::default()).expect("bent mesh");
         cache.finish();
         let body = node.body().expect("the body mesh");
@@ -1893,13 +1886,11 @@ mod tests {
             axis: model::BendAxis::Y,
             concave: false,
         };
-        project.set_bent_form(panel_id, other).expect("a new form");
+        project.set_panel_bend(panel_id, other).expect("a new form");
         let changed = project.panel(panel_id).expect("panel").clone();
-        let changed_bent = project.bent_panel(panel_id).expect("bent panel").clone();
         let changed_geometry = changed.geometry_with_fallbacks().expect("geometry");
         let revision = project.revision();
-        let request = PanelEval::new(&changed, &changed_geometry, Placement::IDENTITY, &[], &panel_profile, &no_cutter)
-            .with_bend(Some(changed_bent.form()));
+        let request = PanelEval::new(&changed, &changed_geometry, Placement::IDENTITY, &[], &panel_profile, &no_cutter);
         let node = cache.panel(revision, &request, &mut kernel, &TessOptions::default()).expect("arc mesh");
         assert_eq!(cache.built_at(panel_id), Some(revision), "the changed form rebuilt the panel");
         let arc_bounds = node.body_bounds().expect("bounds");

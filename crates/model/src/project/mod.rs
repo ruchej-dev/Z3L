@@ -104,7 +104,7 @@ impl Project {
     /// A file with any other number is refused with one readable sentence, older and newer alike:
     /// before the first release the format has no past, so there is no migration and no alias for a
     /// field an earlier layout used (ADR 0096). Bumping this number is the whole procedure.
-    pub const CURRENT_SCHEMA_VERSION: u32 = 61;
+    pub const CURRENT_SCHEMA_VERSION: u32 = 62;
 
     /// Maximum nesting depth of containers, including the root at depth one.
     pub const MAX_ASSEMBLY_DEPTH: u32 = 64;
@@ -381,23 +381,6 @@ fn scan_tree(root: &Container, parents: &mut Parents) -> Result<u64, ProjectErro
                         max_id = max_id.max(machining.id().get());
                     }
                 }
-                Node::BentPanel(bent) => {
-                    let panel = bent.panel();
-                    if !seen.insert(panel.id().get()) {
-                        return Err(ProjectError::DuplicateId(panel.id()));
-                    }
-                    max_id = max_id.max(panel.id().get());
-                    if !panel.pivot_local().is_zero() {
-                        return Err(ProjectError::PanelPivotIsDerived { panel: panel.id() });
-                    }
-                    validate_panel_banding(panel)?;
-                    for machining in panel.machining() {
-                        if !seen.insert(machining.id().get()) {
-                            return Err(ProjectError::DuplicateId(machining.id().as_id()));
-                        }
-                        max_id = max_id.max(machining.id().get());
-                    }
-                }
                 Node::Object(object) => {
                     if !seen.insert(object.id().get()) {
                         return Err(ProjectError::DuplicateId(object.id()));
@@ -449,12 +432,7 @@ fn collect_assets<'a>(container: &'a Container, assets: &mut BTreeMap<AssetHash,
         match child {
             Node::Container(inner) => collect_assets(inner, assets, depth.saturating_add(1)),
             Node::Object(object) => collect_geometry_assets(object.geometry(), assets, 0),
-            Node::Panel(_)
-            | Node::BentPanel(_)
-            | Node::Camera(_)
-            | Node::Light(_)
-            | Node::Instance(_)
-            | Node::Drilling(_) => {}
+            Node::Panel(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => {}
         }
     }
 }

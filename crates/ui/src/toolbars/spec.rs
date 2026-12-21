@@ -59,8 +59,6 @@ pub enum ToolKind {
     ProductContour,
     /// Arms the free-outline tool whose closed ring becomes one panel cut to it.
     PanelContour,
-    /// Creates one bent panel of K3's bent forms in the open product (U218, ADR 0386).
-    BentPanel,
     /// Arms the by-points tool: the first three clicks fix the plane and the method says what the
     /// figure becomes — a standard rectangle on the third click, or a ring the maker finishes (U126).
     PanelPoints(PanelPoints),
@@ -1019,14 +1017,14 @@ const FURNITURE: [GroupSpec; 7] = [
                 method: Some(Message::PanelMethodFillNiche),
                 variants: PANEL_RECTANGLE,
             },
-            // A bent panel is its own entity, created in one press and edited only on its own form
-            // card (U218, ADR 0386).
+            // A bent panel is built by ends: four snapped points fix the two ends and the bulge,
+            // and the bend itself edits on the panel card like any other panel operation (U220).
             ToolSpec {
                 id: "furniture.panels.bent",
                 label: Message::ToolBentPanel,
                 icon: Some(icons::scene::BENT),
-                run: Some(ToolKind::BentPanel),
-                method: None,
+                run: Some(ToolKind::PanelPoints(PanelPoints::Bent)),
+                method: Some(Message::PanelPointsBent),
                 variants: &[],
             },
             // The panel is drawn, not typed: a board outside a niche has no section to fill, so its
@@ -1854,10 +1852,10 @@ mod tests {
             ToolKind::Product,
             ToolKind::ProductBox(DrawTool::Rectangle),
             ToolKind::ProductContour,
-            ToolKind::BentPanel,
             ToolKind::PanelContour,
             ToolKind::PanelPoints(PanelPoints::Three),
             ToolKind::PanelPoints(PanelPoints::Ring),
+            ToolKind::PanelPoints(PanelPoints::Bent),
             ToolKind::Fill,
             ToolKind::Assembly,
             ToolKind::Camera,

@@ -118,14 +118,14 @@ pub use object::{
     Object, ObjectDraft, ToolBody,
 };
 pub use panel::{
-    BakedOutline, BandingSpec, BendAxis, BendError, BendShape, BentForm, BentPanel, BentPanelError, BentPanelWireError,
-    ContourPath, CoreViolation, CornerBanding, Cutout, CutoutDepth, CutoutShape, DerivedHoles, Drilling, EdgeBanding,
-    EdgeRef, EntryFace, FaceSide, FastenEnd, FastenSpan, Fastening, Groove, GrooveSpan, Hole, HoleDiagnostic,
-    HoleError, MACHINING_DESCRIPTORS, MAX_BEND_MILLIDEGREES, Machining, MachiningAnchor, MachiningCapabilities,
-    MachiningCategory, MachiningDescriptor, MachiningKind, MachiningParams, MachiningStage, Milling, Panel,
-    PanelContourError, PanelDimensionError, PanelError, PanelGeometry, PanelGeometryError, PanelNominalSize,
-    PanelOutline, PanelRect, PanelRectError, PointsBoard, PointsError, PointsPlane, PointsRing, RING_TOLERANCE_MM,
-    RectCorner, RectEdge, RingBanding, SegmentSource, board_from_three, classify_outline, derive_holes,
+    BakedOutline, BandingSpec, BendAxis, BendError, BendKind, BendShape, BentBoard, BentForm, ContourPath,
+    CoreViolation, CornerBanding, Cutout, CutoutDepth, CutoutShape, DerivedHoles, Drilling, EdgeBanding, EdgeRef,
+    EntryFace, FaceSide, FastenEnd, FastenSpan, Fastening, Groove, GrooveSpan, Hole, HoleDiagnostic, HoleError,
+    MACHINING_DESCRIPTORS, MAX_BEND_MILLIDEGREES, Machining, MachiningAnchor, MachiningCapabilities, MachiningCategory,
+    MachiningDescriptor, MachiningKind, MachiningParams, MachiningStage, Milling, Panel, PanelContourError,
+    PanelDimensionError, PanelError, PanelGeometry, PanelGeometryError, PanelNominalSize, PanelOutline, PanelRect,
+    PanelRectError, PointsBoard, PointsError, PointsPlane, PointsRing, RING_TOLERANCE_MM, RectCorner, RectEdge,
+    RingBanding, SegmentSource, bent_board_from_ends, board_from_three, classify_outline, derive_holes,
     ring_from_points, role_of_plane,
 };
 pub use panel_features::{
@@ -139,7 +139,7 @@ pub use plinth::{
     DEFAULT_PLINTH_SECTION_HEIGHT_MM, DEFAULT_PLINTH_SECTION_WIDTH_MM, DEFAULT_PLINTH_THICKNESS_MM, PLINTH_CLASS,
     PLINTH_HEIGHTS_MM, PLINTH_JOIN_TOLERANCE_MM, PlinthBend, PlinthError, PlinthKind, PlinthRun, PlinthSource,
     default_plinth_section, is_plinth, panel_bend_of, panel_placement_of, plinth_class, plinth_runs, profile_guide_of,
-    run_of_bent_panel, run_of_panel, run_of_profile,
+    run_of_panel, run_of_profile,
 };
 pub use primitive::{
     Cone, DEFAULT_BANDS, DEFAULT_SEGMENTS, MAX_BANDS, MAX_PRIMITIVE_SIZE, MAX_SEGMENTS, MIN_BANDS, MIN_PRIMITIVE_SIZE,

@@ -1772,12 +1772,6 @@ impl<'a> Evaluation<'a> {
                 }
                 1
             }
-            Node::BentPanel(panel) => {
-                if let Err(message) = self.collect_bent_panel(panel, parent) {
-                    self.failures.push(SceneFailure { id: panel.id(), message });
-                }
-                1
-            }
             Node::Object(object) => {
                 if let Err(message) = self.collect_object(object, parent) {
                     self.failures.push(SceneFailure { id: object.id(), message });
@@ -1811,7 +1805,6 @@ impl<'a> Evaluation<'a> {
                 subtree
             }
             Node::Panel(panel) => self.collect_panel(panel, parent)?,
-            Node::BentPanel(panel) => self.collect_bent_panel(panel, parent)?,
             Node::Object(object) => self.collect_object(object, parent)?,
             Node::Instance(instance) => self.collect_instance(instance, parent)?,
             Node::Drilling(segment) => self.collect_drilling(segment, parent)?,
@@ -1923,10 +1916,7 @@ impl<'a> Evaluation<'a> {
                     )),
                     Err(error) => Err(describe(error)),
                 },
-                Node::Panel(panel) => self.collect_panel_in(owner, document, panel, parent, pick, None),
-                Node::BentPanel(panel) => {
-                    self.collect_panel_in(owner, document, panel.panel(), parent, pick, Some(panel.form()))
-                }
+                Node::Panel(panel) => self.collect_panel_in(owner, document, panel, parent, pick),
                 Node::Object(object) => self.collect_object_in(owner, document, object, parent, pick),
                 Node::Instance(instance) => self.collect_nested_instance(instance, pick, parent, depth),
                 Node::Camera(_) | Node::Light(_) | Node::Drilling(_) => Ok(Bounds::empty()),
@@ -2119,20 +2109,7 @@ impl<'a> Evaluation<'a> {
         chains
     }
     fn collect_panel(&mut self, panel: &Panel, parent: Placement) -> Result<Bounds, String> {
-        self.collect_panel_in(CacheOwner::Scene, self.session.project(), panel, parent, panel.id(), None)
-    }
-
-    /// Draws one bent panel: its developed flat body is remembered and handed to the mesh path with
-    /// the form that bends it.
-    fn collect_bent_panel(&mut self, panel: &model::BentPanel, parent: Placement) -> Result<Bounds, String> {
-        self.collect_panel_in(
-            CacheOwner::Scene,
-            self.session.project(),
-            panel.panel(),
-            parent,
-            panel.id(),
-            Some(panel.form()),
-        )
+        self.collect_panel_in(CacheOwner::Scene, self.session.project(), panel, parent, panel.id())
     }
 
     /// Draws one panel of `document` under `pick`, the id a person selects.
@@ -2147,7 +2124,6 @@ impl<'a> Evaluation<'a> {
         panel: &Panel,
         parent: Placement,
         pick: Id,
-        bend: Option<model::BentForm>,
     ) -> Result<Bounds, String> {
         let session = self.session;
         let frame = panel.frame_placement().map_err(describe)?;
@@ -2161,7 +2137,7 @@ impl<'a> Evaluation<'a> {
         // (technology §4): the record names the tool, the park says how wide it cuts, and a tool that
         // left the park leaves the body alone rather than guessing a radius.
         let cutter = |cutter: model::ItemId| session.cutter_radius(cutter);
-        let request = PanelEval::new(panel, &geometry, world, &[], &band_profile, &cutter).with_bend(bend);
+        let request = PanelEval::new(panel, &geometry, world, &[], &band_profile, &cutter);
         let evaluated = self.cache.panel_of(owner, revision, &request, self.kernel, &self.options).map_err(describe)?;
         let transform = DMat4::from_rotation_translation(world.rotation(), world.translation());
         let placeholder = PANEL_COLORS[self.palette_index % PANEL_COLORS.len()];
@@ -2859,7 +2835,6 @@ mod tests {
         for child in children {
             match child {
                 Node::Panel(panel) => panels.push(panel),
-                Node::BentPanel(panel) => panels.push(panel.panel()),
                 Node::Container(container) => panels_in(container.children(), panels),
                 Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => {}
             }

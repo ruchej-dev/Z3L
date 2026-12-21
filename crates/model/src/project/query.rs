@@ -82,18 +82,6 @@ impl Project {
         Some((depth, panel))
     }
 
-    /// Finds a bent panel anywhere in the tree.
-    pub fn bent_panel(&self, id: Id) -> Option<&BentPanel> {
-        self.node(id)?.as_bent_panel()
-    }
-
-    /// Finds a bent panel for mutation, with its depth.
-    pub(crate) fn bent_panel_mut(&mut self, id: Id) -> Option<(u32, &mut BentPanel)> {
-        let depth = self.depth_of(id)?;
-        let panel = self.node_mut(id)?.as_bent_panel_mut()?;
-        Some((depth, panel))
-    }
-
     /// Finds a geometry object anywhere in the tree.
     pub fn object(&self, id: Id) -> Option<&Object> {
         self.node(id)?.as_object()
@@ -222,9 +210,6 @@ impl Project {
         if let Some(Node::Panel(panel)) = last {
             world = Placement::compose(world, panel.kind().stance()).ok()?;
         }
-        if let Some(Node::BentPanel(panel)) = last {
-            world = Placement::compose(world, panel.kind().stance()).ok()?;
-        }
         Some(world)
     }
 
@@ -272,7 +257,6 @@ impl Project {
             for child in children {
                 match child {
                     Node::Panel(panel) => ids.push(panel.id()),
-                    Node::BentPanel(panel) => ids.push(panel.id()),
                     Node::Object(object) => ids.push(object.id()),
                     Node::Container(container) => collect(container.children(), ids, depth.saturating_add(1)),
                     Node::Instance(instance) => ids.push(instance.id()),
@@ -305,12 +289,7 @@ impl Project {
                 match child {
                     Node::Drilling(segment) => ids.push(segment.id()),
                     Node::Container(container) => collect(container.children(), ids, depth.saturating_add(1)),
-                    Node::Panel(_)
-                    | Node::BentPanel(_)
-                    | Node::Object(_)
-                    | Node::Instance(_)
-                    | Node::Camera(_)
-                    | Node::Light(_) => {}
+                    Node::Panel(_) | Node::Object(_) | Node::Instance(_) | Node::Camera(_) | Node::Light(_) => {}
                 }
             }
         }
@@ -337,12 +316,7 @@ impl Project {
                 match child {
                     Node::Camera(camera) => ids.push(camera.id()),
                     Node::Container(container) => collect(container.children(), ids, depth.saturating_add(1)),
-                    Node::Panel(_)
-                    | Node::BentPanel(_)
-                    | Node::Object(_)
-                    | Node::Instance(_)
-                    | Node::Light(_)
-                    | Node::Drilling(_) => {}
+                    Node::Panel(_) | Node::Object(_) | Node::Instance(_) | Node::Light(_) | Node::Drilling(_) => {}
                 }
             }
         }
@@ -366,12 +340,7 @@ impl Project {
                 match child {
                     Node::Light(light) => ids.push(light.id()),
                     Node::Container(container) => collect(container.children(), ids, depth.saturating_add(1)),
-                    Node::Panel(_)
-                    | Node::BentPanel(_)
-                    | Node::Object(_)
-                    | Node::Instance(_)
-                    | Node::Camera(_)
-                    | Node::Drilling(_) => {}
+                    Node::Panel(_) | Node::Object(_) | Node::Instance(_) | Node::Camera(_) | Node::Drilling(_) => {}
                 }
             }
         }
@@ -399,12 +368,7 @@ impl Project {
                 match child {
                     Node::Camera(camera) => ids.push(camera.id()),
                     Node::Container(container) => collect(container.children(), ids, depth.saturating_add(1)),
-                    Node::Panel(_)
-                    | Node::BentPanel(_)
-                    | Node::Object(_)
-                    | Node::Instance(_)
-                    | Node::Light(_)
-                    | Node::Drilling(_) => {}
+                    Node::Panel(_) | Node::Object(_) | Node::Instance(_) | Node::Light(_) | Node::Drilling(_) => {}
                 }
             }
         }
@@ -450,7 +414,6 @@ impl Project {
         }
         match self.node(id)? {
             Node::Panel(panel) => Some(panel.pivot_local()),
-            Node::BentPanel(panel) => Some(panel.pivot_local()),
             Node::Container(container) => Some(container.pivot_local()),
             Node::Object(object) => Some(object.pivot_local()),
             Node::Camera(camera) => Some(camera.pivot_local()),
@@ -540,7 +503,6 @@ impl Project {
         match self.node(id)? {
             Node::Container(container) => Some(container.properties()),
             Node::Panel(panel) => Some(panel.properties()),
-            Node::BentPanel(panel) => Some(panel.properties()),
             Node::Object(object) => Some(object.properties()),
             Node::Camera(camera) => Some(camera.properties()),
             Node::Light(light) => Some(light.properties()),
@@ -719,7 +681,6 @@ impl Project {
             for child in children {
                 let named = match child {
                     Node::Panel(panel) => Some((panel.id(), panel.render_appearance(), panel.name())),
-                    Node::BentPanel(panel) => Some((panel.id(), panel.render_appearance(), panel.name())),
                     Node::Object(object) => Some((object.id(), object.render_appearance(), object.name())),
                     Node::Container(container) => {
                         collect(container.children(), found, depth.saturating_add(1));
@@ -780,11 +741,6 @@ impl Project {
                         walk(container.children(), query, ids, depth.saturating_add(1));
                     }
                     Node::Panel(panel) => {
-                        if matches(panel.properties(), StructuralKind::Panel, query) {
-                            ids.push(panel.id());
-                        }
-                    }
-                    Node::BentPanel(panel) => {
                         if matches(panel.properties(), StructuralKind::Panel, query) {
                             ids.push(panel.id());
                         }
@@ -906,7 +862,6 @@ impl Project {
     pub fn node_render_material(&self, id: Id) -> Option<MaterialRef> {
         match self.node(id)? {
             Node::Panel(panel) => panel.render_material(),
-            Node::BentPanel(panel) => panel.render_material(),
             Node::Object(object) => object.render_material(),
             Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) | Node::Container(_) => None,
         }
@@ -917,7 +872,6 @@ impl Project {
     pub fn node_render_appearance(&self, id: Id) -> Option<crate::Appearance> {
         match self.node(id)? {
             Node::Panel(panel) => panel.render_appearance(),
-            Node::BentPanel(panel) => panel.render_appearance(),
             Node::Object(object) => object.render_appearance(),
             Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) | Node::Container(_) => None,
         }
@@ -925,7 +879,7 @@ impl Project {
 
     /// Whether the node is one that wears a render material: a panel or an object.
     pub fn takes_render_material(&self, id: Id) -> bool {
-        matches!(self.node(id), Some(Node::Panel(_) | Node::BentPanel(_) | Node::Object(_)))
+        matches!(self.node(id), Some(Node::Panel(_) | Node::Object(_)))
     }
 
     /// The import leftover class a node belongs to, if any (U172, U174).
@@ -981,7 +935,7 @@ impl Project {
 const fn structural_kind_of(node: &Node) -> StructuralKind {
     match node {
         Node::Container(_) => StructuralKind::Container,
-        Node::Panel(_) | Node::BentPanel(_) => StructuralKind::Panel,
+        Node::Panel(_) => StructuralKind::Panel,
         Node::Object(_) => StructuralKind::Object,
         Node::Camera(_) => StructuralKind::Camera,
         Node::Light(_) => StructuralKind::Light,

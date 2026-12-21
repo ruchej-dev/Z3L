@@ -524,12 +524,6 @@ impl Project {
                     panel.clear_property(key);
                 }
             },
-            Node::BentPanel(panel) => match value {
-                Some(value) => panel.panel_mut().set_property(key, value)?,
-                None => {
-                    panel.panel_mut().clear_property(key);
-                }
-            },
             Node::Object(object) => match value {
                 Some(value) => object.set_property(key, value)?,
                 None => {

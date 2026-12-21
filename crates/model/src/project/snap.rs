@@ -721,16 +721,6 @@ impl Project {
                 continue;
             };
             match child {
-                Node::BentPanel(bent) => {
-                    let panel = bent.panel();
-                    let size = panel.nominal_size();
-                    let max = DVec3::new(
-                        size.length().millimetres_f64(),
-                        size.width().millimetres_f64(),
-                        panel.last_known_thickness().millimetres_f64(),
-                    );
-                    scene.boxed(panel.id(), DVec3::ZERO, max, world);
-                }
                 Node::Panel(panel) => {
                     let size = panel.nominal_size();
                     let max = DVec3::new(

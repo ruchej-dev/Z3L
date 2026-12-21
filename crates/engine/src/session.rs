@@ -1016,6 +1016,7 @@ impl Session {
                 outline: outline.clone(),
                 bevels: bevels.clone(),
                 trims,
+                bend: None,
             };
             steps.push(BatchStep::new(PANEL_CREATE_ID, encoded(&create)?));
         }
@@ -1222,7 +1223,7 @@ mod tests {
         SelectorBox,
     };
     use crate::panel_cmds::{
-        EdgeRule, PanelBentCreate, PanelBentSet, PanelBowClear, PanelBowSet, PanelContourCreate,
+        EdgeRule, PanelBendClear, PanelBendSet, PanelBowClear, PanelBowSet, PanelContourCreate,
         PanelCornerBandingClear, PanelCornerBandingSet, PanelCornerClear, PanelCornerSet, PanelCreate,
         PanelEdgeBandingClear, PanelEdgeBandingSet, PanelEdgeBandingSetMany, PanelMachiningAdd, PanelMachiningUpdate,
         PanelMaterialSet, PanelOutlineSet, PanelOutlineToContour, PanelRename, PanelResize, PanelRingBandingClear,
@@ -1277,6 +1278,7 @@ mod tests {
             outline: None,
             bevels: Vec::new(),
             trims: model::PanelTrims::ZERO,
+            bend: None,
         }
     }
 
@@ -1506,6 +1508,7 @@ mod tests {
             outline: Some(PanelOutline::Contour { contour: ring.clone() }),
             bevels: Vec::new(),
             trims: model::PanelTrims::ZERO,
+            bend: None,
         };
         let params = json_params(&request);
         let before = session.project().revision();
@@ -1561,6 +1564,7 @@ mod tests {
             outline: Some(PanelOutline::Contour { contour: ring }),
             bevels: vec![bevel],
             trims: model::PanelTrims::ZERO,
+            bend: None,
         };
         let before = session.project().revision();
 
@@ -1602,6 +1606,7 @@ mod tests {
             outline: Some(PanelOutline::Rect { corner_features: vec![feature], edge_bows: Vec::new() }),
             bevels: Vec::new(),
             trims: model::PanelTrims::ZERO,
+            bend: None,
         };
         let before = session.project().revision();
         let id = session
@@ -1649,6 +1654,7 @@ mod tests {
             outline: Some(PanelOutline::Rect { corner_features: features, edge_bows: Vec::new() }),
             bevels: Vec::new(),
             trims: model::PanelTrims::ZERO,
+            bend: None,
         };
         let before = session.project().revision();
         assert!(session.dispatch("panel.create", &json_params(&request)).is_err(), "the cut leaves no edge");
@@ -3097,6 +3103,7 @@ mod tests {
             outline: Some(PanelOutline::Contour { contour: ring }),
             bevels: Vec::new(),
             trims: model::PanelTrims::ZERO,
+            bend: None,
         };
         let panel_id = session
             .dispatch("panel.create", &json_params(&create))
@@ -5397,7 +5404,7 @@ mod tests {
     }
 
     #[test]
-    fn the_bent_panel_commands_create_and_edit_one_entity_in_one_undo_each() {
+    fn the_bend_operation_applies_edits_and_clears_on_a_panel_in_one_undo_each() {
         let mut session = product_session();
         let parent = session.active_product().expect("the open product");
         let millimetres = |value: i64| Length::from_millimetres(value).expect("a length");
@@ -5412,55 +5419,63 @@ mod tests {
             concave: false,
         };
         let registry = CommandRegistry::new();
-        let create_spec = registry.get("panel.bent.create").expect("panel.bent.create is registered");
-        let create = PanelBentCreate {
+        let create_spec = registry.get("panel.create").expect("panel.create is registered");
+        let create = PanelCreate {
             parent,
             name: "Bent side".to_owned(),
+            nominal_size: wall.nominal_size().expect("size"),
             material: sample_material_id(),
-            form: wall,
+            kind: model::PanelType::Shelf,
             placement: Placement::IDENTITY,
+            class: None,
+            outline: None,
+            bevels: Vec::new(),
+            trims: model::PanelTrims::ZERO,
+            bend: Some(wall),
         };
         let before = session.project().revision();
         assert!(create_spec.enabled(&session, &json_params(&create)));
         let id = session
-            .dispatch("panel.bent.create", &json_params(&create))
+            .dispatch("panel.create", &json_params(&create))
             .expect("create the bent panel")
             .created_id()
             .expect("a created id");
         assert_eq!(session.project().revision().get(), before.get() + 1, "one revision for the create");
-        let bent = session.project().bent_panel(id).expect("a bent panel entity");
-        assert_eq!(bent.form(), wall);
-        assert_eq!(
-            session.project().panel(id).expect("developed panel").nominal_size(),
-            wall.nominal_size().expect("size")
-        );
+        let panel = session.project().panel(id).expect("the panel is one entity");
+        assert_eq!(panel.bend(), Some(wall));
+        assert_eq!(panel.nominal_size(), wall.nominal_size().expect("size"));
         assert_eq!(session.project().class(id).and_then(|class| class.slug()), Some("bent-panel"));
-        let developed = wall.developed_length().expect("developed");
-        assert_eq!(
-            session.project().panel(id).expect("panel").geometry_with_fallbacks().expect("geometry").core_length(),
-            developed
-        );
 
-        // Editing the radius is one undo entry that restores the earlier form.
+        // Editing the form is one undo entry that restores the earlier one.
         let wider = match wall {
             model::BentForm::Wall { leg_a, leg_b, angle, width, symmetric, axis, concave, .. } => {
                 model::BentForm::Wall { leg_a, leg_b, angle, radius: millimetres(180), width, symmetric, axis, concave }
             }
             other => other,
         };
-        let set_spec = registry.get("panel.bent.set").expect("panel.bent.set is registered");
-        let edit = PanelBentSet { panel: id, form: wider };
+        let set_spec = registry.get("panel.bend.set").expect("panel.bend.set is registered");
+        let edit = PanelBendSet { panel: id, form: wider };
         assert!(set_spec.enabled(&session, &json_params(&edit)));
-        session.dispatch("panel.bent.set", &json_params(&edit)).expect("edit the radius");
-        assert_eq!(session.project().bent_panel(id).expect("bent").form(), wider);
+        session.dispatch("panel.bend.set", &json_params(&edit)).expect("edit the radius");
+        assert_eq!(session.project().panel(id).expect("panel").bend(), Some(wider));
         session.undo().expect("one undo for the radius");
-        assert_eq!(session.project().bent_panel(id).expect("bent").form(), wall);
-        session.undo().expect("one undo for the create");
-        assert!(session.project().bent_panel(id).is_none(), "one undo removes the created entity");
+        assert_eq!(session.project().panel(id).expect("panel").bend(), Some(wall));
+
+        // Clearing the bend leaves the developed straight panel and is its own undo entry.
+        let clear_spec = registry.get("panel.bend.clear").expect("panel.bend.clear is registered");
+        let clear = PanelBendClear { panel: id };
+        assert!(clear_spec.enabled(&session, &json_params(&clear)));
+        session.dispatch("panel.bend.clear", &json_params(&clear)).expect("clear the bend");
+        assert!(session.project().panel(id).expect("panel").bend().is_none());
+        assert_eq!(session.project().class(id).and_then(|class| class.slug()), None, "the bent class goes too");
+        session.undo().expect("one undo restores the bend");
+        assert_eq!(session.project().panel(id).expect("panel").bend(), Some(wall));
+        session.undo().expect("one undo removes the created panel");
+        assert!(session.project().panel(id).is_none());
 
         // A hostile chord/sagitta is a named refusal that writes nothing.
         let id = session
-            .dispatch("panel.bent.create", &json_params(&create))
+            .dispatch("panel.create", &json_params(&create))
             .expect("create again")
             .created_id()
             .expect("a created id");
@@ -5473,13 +5488,13 @@ mod tests {
             concave: false,
         };
         let before = session.project().revision();
-        let hostile = PanelBentSet { panel: id, form: too_deep };
+        let hostile = PanelBendSet { panel: id, form: too_deep };
         assert!(!set_spec.enabled(&session, &json_params(&hostile)));
-        let error = session.dispatch("panel.bent.set", &json_params(&hostile)).expect_err("refused");
+        let error = session.dispatch("panel.bend.set", &json_params(&hostile)).expect_err("refused");
         let message = error.to_string();
         assert!(message.contains("too deep") && message.contains(&id.to_string()), "{message}");
         assert_eq!(session.project().revision(), before, "a refusal writes nothing");
-        assert_eq!(session.project().bent_panel(id).expect("bent").form(), wall);
+        assert_eq!(session.project().panel(id).expect("panel").bend(), Some(wall));
     }
 
     #[test]

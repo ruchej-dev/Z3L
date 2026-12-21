@@ -932,20 +932,6 @@ impl Project {
                 continue;
             }
             match child {
-                Node::BentPanel(bent) => {
-                    let panel = bent.panel();
-                    let size = panel.nominal_size();
-                    let max = DVec3::new(
-                        size.length().millimetres_f64(),
-                        size.width().millimetres_f64(),
-                        panel.last_known_thickness().millimetres_f64(),
-                    );
-                    if let Some(world) = self.world_placement(panel.id())
-                        && let Some(surface) = surface_box(panel.id(), DVec3::ZERO, max, world, SurfaceKind::Panel)
-                    {
-                        surfaces.push(Surface::boxed(surface));
-                    }
-                }
                 Node::Panel(panel) => {
                     let size = panel.nominal_size();
                     let max = DVec3::new(

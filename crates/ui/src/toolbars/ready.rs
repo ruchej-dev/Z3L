@@ -283,22 +283,6 @@ pub(super) fn ready(kind: ToolKind, tool: &ToolSpec, state: &Toolbars, context: 
             hint: tool_hint(tool.label.text(lang), tool.key()),
             action: Some(ToolAction::CreateProfile),
         },
-        ToolKind::BentPanel => {
-            let hint = if !has_panel_material {
-                Message::FillNeedsMaterial.text(lang)
-            } else if !product_open {
-                Message::CreationNeedsProduct.text(lang)
-            } else {
-                Message::BentCreateHint.text(lang)
-            };
-            let enabled = product_open && has_panel_material;
-            Ready {
-                enabled,
-                armed: false,
-                hint: tool_hint(hint, tool.key()),
-                action: enabled.then_some(ToolAction::CreateBentPanel),
-            }
-        }
         ToolKind::FrameAll => Ready {
             enabled: true,
             armed: false,

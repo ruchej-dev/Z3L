@@ -22,9 +22,13 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- A bent panel is now an ordinary panel with an optional **bend operation** applied to its developed body instead of a separate bent-panel object: the panel card keeps every family — dimensions, placement, material, shape, banding, machining, fasteners, properties and diagnostics — with a **Bend** section in Dimensions offering Flat / Bent wall / Wall arc through `panel.bend.set` and `panel.bend.clear` in one undo entry each; the Furniture Panels `furniture.panels.bent` cell builds a board by four snapped **By ends** points (start, height, opposite end, bulge) in one `panel.create` with a fitted chord-arc bend, and class `10.16` follows the bend (U220, ADR 0390).
+
 - The Render place now has a header with **Back to the scene** and the Render title, a framed letterboxed picture on a quiet backdrop, a status strip with progress and **Cancel** while rendering, Draft/Settled/Rendering badges and a readable empty state; its inspector is collapsible Output, Quality, Save, Light & environment, Materials and Look sections with units, **Draft / Preview / Final** preset cards, PNG/PNG16/TIFF16 save format, path with Browse, Open folder and Copy, and an HDRI map choice and path that stay as edited until **Apply** (U219, ADR 0387).
 
 - A viewport leaf can be switched to a **Render** pane from the view layout popover while the other leaves keep editing the scene; the pane keeps its own camera, size, quality, live draft/settle and region frame, and switching back restores the scene view with the layout and split unchanged (U219, ADR 0387).
+
+- **File format:** A `.z3l` scene or part file saved at schema 61, including the removed `Node::BentPanel` entity, no longer opens: this build reads schema 62 only; the golden scene and recipe fixtures were regenerated at schema 62 (U220, ADR 0390).
 
 - **File format:** A `.z3l` scene or part file saved at schema 60, including a straight panel carrying the removed `bend` field, no longer opens: this build reads schema 61 only, and a schema-current straight panel with `bend` is refused by name; the golden scene and recipe fixtures were regenerated at schema 61 (U218, ADR 0386).
 
