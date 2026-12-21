@@ -56,7 +56,7 @@ pub mod spectral;
 pub mod view;
 
 pub use bvh::Bvh;
-pub use denoise::{Frame, Guide, Sample};
+pub use denoise::{ErrorMetrics, Frame, Guide, Sample, error_metrics};
 pub use gpu::{Accumulation, Progress, Snapshot, Snapshots, Tracer, Watch};
 pub use image::{
     ContactCell, Format, Image, blend, compose_cells, contact_sheet, display_u16, encode_png, encode_png_with,
@@ -691,6 +691,14 @@ pub enum FinalError {
     OutputFormat {
         /// The format word the caller asked for.
         name: String,
+    },
+    /// Two pictures a metric was asked to compare that are not the same non-empty size (Y36).
+    #[error("a metric compares two pictures of one size, and {picture} met {reference} pixels")]
+    MetricLength {
+        /// How many pixels the measured picture holds.
+        picture: usize,
+        /// How many pixels the reference holds.
+        reference: usize,
     },
 }
 

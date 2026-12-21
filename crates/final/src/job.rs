@@ -534,6 +534,7 @@ pub fn run(
             neural,
             keep_frames: false,
             budget,
+            min_samples: crate::denoise::MIN_SAMPLES,
             bounces: settings.bounces,
             sample_clamp: settings.effective_sample_clamp(),
             photon_map: settings.photon_map,

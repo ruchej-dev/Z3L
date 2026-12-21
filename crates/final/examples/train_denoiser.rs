@@ -332,6 +332,7 @@ fn trace(
                 snapshots: &snapshots,
                 neural: false,
                 keep_frames,
+                min_samples: r#final::denoise::MIN_SAMPLES,
                 budget: None,
                 bounces: 24,
                 sample_clamp: 1.0e6,

@@ -899,6 +899,8 @@ pub(crate) struct Quality {
     pub(crate) reservoir_base: u32,
     /// Whether the transport samples one wavelength per path (Y35).
     pub(crate) spectral: bool,
+    /// The fewest samples a pixel takes before early retirement (Y36).
+    pub(crate) min_samples: u32,
 }
 
 impl Default for Quality {
@@ -913,6 +915,7 @@ impl Default for Quality {
             reservoir: ReservoirSetup::default(),
             reservoir_base: 0,
             spectral: false,
+            min_samples: crate::denoise::MIN_SAMPLES,
         }
     }
 }
@@ -1438,7 +1441,7 @@ pub(crate) fn uniform_quality(
         counts: [face_count, node_count, sample, light_count],
         strip: [strip.0, strip.1, 0, 0],
         denoise: [
-            crate::denoise::MIN_SAMPLES as f32,
+            quality.min_samples.max(1) as f32,
             crate::denoise::TARGET_RELATIVE_ERROR,
             crate::denoise::LIGHT_FLOOR,
             crate::denoise::RETIRE_RELATIVE_ERROR,

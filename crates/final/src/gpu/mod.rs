@@ -851,6 +851,7 @@ impl Tracer {
             reservoir,
             reservoir_base: 0,
             spectral: watch.spectral,
+            min_samples: watch.min_samples,
         };
         if photons.cells[3] == 1
             && let Some(first) = accumulators.bands.first()
@@ -1043,6 +1044,10 @@ pub struct Watch<'a> {
     /// The time budget of a run, when it has one: positive seconds after which the run stops on the
     /// samples it has (Y21). None is a fixed sample count with the picture of before.
     pub budget: Option<Duration>,
+    /// The fewest samples a pixel takes before early retirement, in samples (Y36); the default is
+    /// [`crate::denoise::MIN_SAMPLES`], and a reference run sets it to the request's count so every
+    /// pixel takes every sample and the stored reference is converged.
+    pub min_samples: u32,
     /// The most light bounces one path takes (`crate::DEFAULT_BOUNCES` is the default).
     pub bounces: u32,
     /// The radiance ceiling of one sample, in linear units (`crate::MAX_SAMPLE_CLAMP` is off).
@@ -1077,6 +1082,7 @@ impl<'a> Watch<'a> {
             neural: false,
             keep_frames: false,
             budget: None,
+            min_samples: crate::denoise::MIN_SAMPLES,
             bounces: crate::DEFAULT_BOUNCES,
             sample_clamp: crate::MAX_SAMPLE_CLAMP,
             photon_map: false,

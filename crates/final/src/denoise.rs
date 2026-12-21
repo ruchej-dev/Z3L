@@ -725,6 +725,50 @@ fn finite(colour: [f32; 3]) -> [f32; 3] {
     [channel(colour[0]), channel(colour[1]), channel(colour[2])]
 }
 
+/// The error of one linear picture against a reference, over all three channels.
+///
+/// RMSE is the root mean square of `picture - reference` and PSNR is
+/// `20 log10(peak / rmse)` with `peak` the reference's own largest channel value. The two
+/// pictures must hold the same number of pixels; an empty or mismatched pair is refused by name
+/// rather than answering a meaningless number.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ErrorMetrics {
+    /// Root mean square error in linear radiance.
+    pub rmse: f64,
+    /// Peak signal-to-noise ratio in decibels, against the reference's peak radiance.
+    pub psnr: f64,
+}
+
+/// Measures one linear picture against a reference (Y36).
+///
+/// Refuses a mismatched or empty pair with [`FinalError::MetricLength`]. A zero error is infinite
+/// PSNR when the reference has light; a black reference with zero error reports zero decibels.
+pub fn error_metrics(picture: &[[f32; 3]], reference: &[[f32; 3]]) -> Result<ErrorMetrics, FinalError> {
+    if picture.len() != reference.len() || picture.is_empty() {
+        return Err(FinalError::MetricLength { picture: picture.len(), reference: reference.len() });
+    }
+    let mut squared = 0.0f64;
+    let mut peak = 0.0f64;
+    for (picture, reference) in picture.iter().zip(reference) {
+        for channel in 0..3 {
+            let (picture, reference) = (f64::from(picture[channel]), f64::from(reference[channel]));
+            let difference = reference - picture;
+            squared += difference * difference;
+            peak = peak.max(reference.abs());
+        }
+    }
+    let count = (picture.len() as f64) * 3.0;
+    let rmse = (squared / count).sqrt();
+    let psnr = if rmse <= 0.0 {
+        if peak > 0.0 { f64::INFINITY } else { 0.0 }
+    } else if peak > 0.0 {
+        20.0 * (peak / rmse).log10()
+    } else {
+        0.0
+    };
+    Ok(ErrorMetrics { rmse, psnr })
+}
+
 #[cfg(test)]
 mod tests {
     //! The filter's own measurements: what it does to noise, and what it must never do to an edge.

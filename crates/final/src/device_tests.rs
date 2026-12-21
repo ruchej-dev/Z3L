@@ -568,6 +568,7 @@ fn a_bounce_limit_changes_the_picture_and_a_clamp_bounds_every_sample() {
                     snapshots: &snapshots,
                     neural: false,
                     keep_frames: false,
+                    min_samples: crate::denoise::MIN_SAMPLES,
                     budget: None,
                     bounces,
                     sample_clamp: clamp,
@@ -2684,6 +2685,7 @@ fn the_learned_denoiser_beats_the_wavelet_filter_on_the_board_fixture() {
                     snapshots: &snapshots,
                     neural: false,
                     keep_frames: true,
+                    min_samples: crate::denoise::MIN_SAMPLES,
                     budget: None,
                     bounces: 24,
                     sample_clamp: 1.0e6,
@@ -2794,6 +2796,7 @@ fn the_learned_denoiser_leaves_every_stripe_edge_column_where_the_wavelet_filter
                 snapshots: &snapshots,
                 neural: false,
                 keep_frames: true,
+                min_samples: crate::denoise::MIN_SAMPLES,
                 budget: None,
                 bounces: 24,
                 sample_clamp: 1.0e6,
@@ -2887,6 +2890,7 @@ fn a_time_budget_stops_the_run_on_the_samples_it_has() {
                 snapshots: &snapshots,
                 neural: false,
                 keep_frames: false,
+                min_samples: crate::denoise::MIN_SAMPLES,
                 budget: Some(std::time::Duration::ZERO),
                 bounces: 24,
                 sample_clamp: 1.0e6,
@@ -3048,6 +3052,7 @@ fn the_split_filter_beats_the_single_wavelet_at_one_accumulation_on_the_board_fi
                     snapshots: &snapshots,
                     neural: false,
                     keep_frames: false,
+                    min_samples: crate::denoise::MIN_SAMPLES,
                     budget: Some(std::time::Duration::from_secs(3600)),
                     bounces: 24,
                     sample_clamp: 1.0e6,
@@ -3200,6 +3205,7 @@ fn render_with_photons_map(
                 snapshots: &snapshots,
                 neural: false,
                 keep_frames: false,
+                min_samples: crate::denoise::MIN_SAMPLES,
                 budget: None,
                 bounces: 24,
                 sample_clamp: 1.0e6,
@@ -4069,6 +4075,7 @@ fn render_with_reservoir(
                 snapshots: &snapshots,
                 neural: false,
                 keep_frames: false,
+                min_samples: crate::denoise::MIN_SAMPLES,
                 budget: None,
                 bounces: 24,
                 sample_clamp: 1.0e6,
@@ -4689,4 +4696,418 @@ fn the_secondary_ray_offset_is_the_floor_scaled_and_clamped_below_a_thirtysecond
         !source.contains("frame.normal * SURFACE_BIAS") && !source.contains("out * SURFACE_BIAS"),
         "no secondary ray offsets along the shading normal any more"
     );
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The reference bench (Y36): small fixtures rendered at a working sample count and measured against
+// stored high-sample references. The references are linear RGB `f32` triples, row-major little-endian,
+// at `BENCH_WIDTH` by `BENCH_HEIGHT`; refresh them with `Z3L_BENCH_REFRESH=1 cargo test -p final --lib
+// refresh_bench_reference_images -- --ignored --nocapture` and verify the change with the gate.
+// ---------------------------------------------------------------------------------------------------
+
+/// The width of every reference-bench picture, in pixels.
+const BENCH_WIDTH: u32 = 32;
+/// The height of every reference-bench picture, in pixels.
+const BENCH_HEIGHT: u32 = 24;
+/// The working sample count the bench measures against its references.
+const BENCH_SAMPLES: u32 = 64;
+/// The converged sample count stored in the checked-in references.
+const BENCH_REFERENCE_SAMPLES: u32 = 2048;
+
+/// A procedural wood-grain decor (brown stripes) for the texture fixture.
+fn bench_wood_decor() -> Decor {
+    let mut texels = Vec::with_capacity(16 * 16);
+    for y in 0..16u32 {
+        for x in 0..16u32 {
+            let blotch = ((x as f32) * 0.55 + (y as f32) * 0.21).sin() * 0.5 + 0.5;
+            let grain = ((y as f32) * 1.9 + (x as f32) * 0.13).sin() * 0.5 + 0.5;
+            let shade = 0.55 + 0.28 * blotch * grain;
+            texels.push([
+                (196.0 * shade).clamp(0.0, 255.0) as u8,
+                (136.0 * shade).clamp(0.0, 255.0) as u8,
+                (74.0 * shade).clamp(0.0, 255.0) as u8,
+                255,
+            ]);
+        }
+    }
+    let image = Arc::new(DecorImage::new(16, 16, texels).expect("a wood picture"));
+    Decor::new(
+        DecorId::new(1).expect("one picture"),
+        image,
+        Length::from_millimetres(400).expect("a tile size"),
+        Turns::ALONG,
+    )
+    .expect("a wood decor")
+}
+
+/// A procedural parquet decor: alternating plank directions and a grout line every four texels.
+fn bench_parquet_decor() -> Decor {
+    let mut texels = Vec::with_capacity(16 * 16);
+    for y in 0..16u32 {
+        for x in 0..16u32 {
+            let block_x = x / 4;
+            let block_y = y / 4;
+            let across = if (block_x + block_y) % 2 == 0 { y } else { x };
+            let plank = ((across as f32) * 0.9).sin() * 0.5 + 0.5;
+            let grout = x % 4 == 0 || y % 4 == 0;
+            let shade = if grout { 0.42 } else { 0.6 + 0.3 * plank };
+            let warm = if (block_x + block_y) % 2 == 0 { 1.0 } else { 0.86 };
+            texels.push([
+                (178.0 * shade * warm).clamp(0.0, 255.0) as u8,
+                (124.0 * shade * warm).clamp(0.0, 255.0) as u8,
+                (68.0 * shade).clamp(0.0, 255.0) as u8,
+                255,
+            ]);
+        }
+    }
+    let image = Arc::new(DecorImage::new(16, 16, texels).expect("a parquet picture"));
+    Decor::new(
+        DecorId::new(2).expect("the second picture"),
+        image,
+        Length::from_millimetres(400).expect("a tile size"),
+        Turns::ALONG,
+    )
+    .expect("a parquet decor")
+}
+
+/// Interior daylight: a floor, a vertical glass pane with a slight tint, and a bright rectangular
+/// window behind it, so the camera sees the room through glazing and the light bounces off the floor.
+fn bench_interior() -> (SceneFrame, Camera) {
+    let mut frame = dark();
+    frame.push(Drawable::new(
+        id(1),
+        plate(-900.0, -900.0, 900.0, 900.0, 0.0),
+        DMat4::IDENTITY,
+        [0.68, 0.64, 0.58, 1.0],
+    ));
+    let glass = scene::Surface {
+        roughness: 0.02,
+        ior: 1.5,
+        transmission: 1.0,
+        absorption: [0.0015, 0.001, 0.0007],
+        ..scene::Surface::MATTE
+    };
+    let pane = DMat4::from_scale_rotation_translation(
+        DVec3::ONE,
+        DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2),
+        DVec3::new(-450.0, 200.0, 0.0),
+    );
+    frame.push(Drawable::new(id(2), board(900.0), pane, [0.0; 4]).with_surface(glass));
+    frame.lighting.areas.push(scene::AreaLight {
+        origin: DVec3::new(0.0, 1000.0, 450.0),
+        half_width: DVec3::new(450.0, 0.0, 0.0),
+        half_height: DVec3::new(0.0, 0.0, -300.0),
+        color: [1.0, 0.96, 0.9],
+        power: 1800.0,
+        portal: None,
+    });
+    frame.lighting.environment = [0.08; 3];
+    let camera = look_at(DVec3::new(-900.0, -1200.0, 750.0), DVec3::new(0.0, 200.0, 350.0), DVec3::Z);
+    (frame, camera)
+}
+
+/// Glossy metal and lacquer: a roughened metal sphere and a deep-red lacquered sphere on a dark floor
+/// under a warm rectangular softbox.
+fn bench_metal_lacquer() -> (SceneFrame, Camera) {
+    let mut frame = dark();
+    frame.push(Drawable::new(
+        id(1),
+        plate(-1000.0, -1000.0, 1000.0, 1000.0, 0.0),
+        DMat4::IDENTITY,
+        [0.22, 0.2, 0.18, 1.0],
+    ));
+    let metal = scene::Surface { roughness: 0.15, metallic: 1.0, ior: 1.5, transmission: 0.0, ..scene::Surface::MATTE };
+    frame.push(
+        Drawable::new(
+            id(2),
+            sphere(190.0, 32),
+            DMat4::from_translation(DVec3::new(-240.0, 0.0, 190.0)),
+            [0.95, 0.78, 0.5, 1.0],
+        )
+        .with_surface(metal),
+    );
+    let lacquer = scene::Surface {
+        roughness: 0.35,
+        metallic: 0.0,
+        coat: scene::Coat::glossed(1.0, 95.0, scene::Coat::IOR),
+        ..scene::Surface::MATTE
+    };
+    frame.push(
+        Drawable::new(
+            id(3),
+            sphere(190.0, 32),
+            DMat4::from_translation(DVec3::new(240.0, 0.0, 190.0)),
+            [0.65, 0.12, 0.08, 1.0],
+        )
+        .with_surface(lacquer),
+    );
+    frame.lighting.areas.push(scene::AreaLight {
+        origin: DVec3::new(0.0, -100.0, 900.0),
+        half_width: DVec3::new(320.0, 0.0, 0.0),
+        half_height: DVec3::new(0.0, 200.0, 0.0),
+        color: [1.0, 0.95, 0.88],
+        power: 600.0,
+        portal: None,
+    });
+    frame.lighting.environment = [0.05; 3];
+    let camera = look_at(DVec3::new(-650.0, -1500.0, 580.0), DVec3::new(0.0, -50.0, 220.0), DVec3::Z);
+    (frame, camera)
+}
+
+/// Wood and parquet: a parquet floor and a wood-grain wall panel under a warm key and dim room.
+fn bench_wood_parquet() -> (SceneFrame, Camera) {
+    let mut frame = dark();
+    frame.push(
+        Drawable::new(id(1), plate(-800.0, -800.0, 800.0, 800.0, 0.0), DMat4::IDENTITY, [1.0; 4])
+            .with_decor(bench_parquet_decor()),
+    );
+    let wall = DMat4::from_scale_rotation_translation(
+        DVec3::ONE,
+        DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2),
+        DVec3::new(-800.0, 700.0, 0.0),
+    );
+    frame.push(Drawable::new(id(2), board(1600.0), wall, [1.0; 4]).with_decor(bench_wood_decor()));
+    frame.lighting.key_direction = DVec3::new(0.0, -0.65, 0.76).try_normalize().unwrap_or(DVec3::Z);
+    frame.lighting.key_color = [1.0, 0.96, 0.9];
+    frame.lighting.environment = [0.12; 3];
+    let camera = look_at(DVec3::new(-800.0, -1400.0, 950.0), DVec3::new(0.0, 150.0, 400.0), DVec3::Z);
+    (frame, camera)
+}
+
+/// The four reference-bench fixtures in report order.
+fn bench_fixtures() -> Vec<(&'static str, SceneFrame, Camera)> {
+    let (caustic, caustic_camera) = photon_fixture();
+    let (interior, interior_camera) = bench_interior();
+    let (metal, metal_camera) = bench_metal_lacquer();
+    let (wood, wood_camera) = bench_wood_parquet();
+    vec![
+        ("interior-daylight-glass", interior, interior_camera),
+        ("glossy-metal-lacquer", metal, metal_camera),
+        ("caustic-through-pane", caustic, caustic_camera),
+        ("wood-and-parquet", wood, wood_camera),
+    ]
+}
+
+/// The raw bytes of one stored bench reference, embedded at compile time.
+fn bench_reference_bytes(name: &str) -> &'static [u8] {
+    match name {
+        "interior-daylight-glass" => include_bytes!("../assets/bench/interior-daylight-glass.f32"),
+        "glossy-metal-lacquer" => include_bytes!("../assets/bench/glossy-metal-lacquer.f32"),
+        "caustic-through-pane" => include_bytes!("../assets/bench/caustic-through-pane.f32"),
+        "wood-and-parquet" => include_bytes!("../assets/bench/wood-and-parquet.f32"),
+        _ => &[],
+    }
+}
+
+/// The high-sample photon-map reference of the caustic fixture, used by the deliberate-change test
+/// to check that the photon switch moves the picture toward its own converged estimator.
+fn bench_photon_reference() -> Vec<[f32; 3]> {
+    let bytes = include_bytes!("../assets/bench/caustic-through-pane-photon.f32");
+    let floats: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|chunk| f32::from_le_bytes(*chunk)).collect();
+    floats.as_chunks::<3>().0.iter().map(|pixel| [pixel[0], pixel[1], pixel[2]]).collect()
+}
+
+/// The stored linear reference picture of one fixture.
+fn bench_reference(name: &str) -> Vec<[f32; 3]> {
+    let bytes = bench_reference_bytes(name);
+    let floats: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|chunk| f32::from_le_bytes(*chunk)).collect();
+    floats.as_chunks::<3>().0.iter().map(|pixel| [pixel[0], pixel[1], pixel[2]]).collect()
+}
+
+fn bench_request(samples: u32) -> Request {
+    Request::new(BENCH_WIDTH, BENCH_HEIGHT, samples).expect("a small bench picture")
+}
+
+/// One bench render: returns the raw samples and the filtered picture.
+fn bench_picture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    frame: &SceneFrame,
+    camera: Camera,
+    request: Request,
+    photon_map: bool,
+) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
+    let mut tracer = Tracer::new(device).expect("the integrator compiles");
+    tracer.prepare(device, frame, 311).expect("the frame uploads");
+    let progress = Progress::new(request.samples());
+    let snapshots = Snapshots::new();
+    let mut watch = Watch::new(&progress, &snapshots);
+    watch.photon_map = photon_map;
+    if photon_map {
+        watch.photon_count = crate::DEFAULT_PHOTON_COUNT;
+        watch.photon_resolution = crate::DEFAULT_PHOTON_RESOLUTION;
+    }
+    let accumulation =
+        tracer.render(device, queue, camera, &frame.lighting, request, watch).expect("the frame renders");
+    (linear_of(&accumulation), accumulation.denoised().to_vec())
+}
+
+/// The largest RMSE each fixture is allowed at `BENCH_SAMPLES`, calibrated from the stored reference.
+fn bench_limit(name: &str) -> f64 {
+    match name {
+        "interior-daylight-glass" => 0.45,
+        "glossy-metal-lacquer" => 0.12,
+        "caustic-through-pane" => 0.03,
+        "wood-and-parquet" => 0.01,
+        _ => 0.05,
+    }
+}
+
+#[test]
+fn the_reference_bench_prints_per_fixture_error_and_passes_its_thresholds() {
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to run the reference bench on");
+        return;
+    };
+    let request = bench_request(BENCH_SAMPLES);
+    for (name, frame, camera) in bench_fixtures() {
+        let (_, picture) = bench_picture(&device, &queue, &frame, camera, request, false);
+        let reference = bench_reference(name);
+        assert_eq!(reference.len(), (BENCH_WIDTH * BENCH_HEIGHT) as usize, "reference {name} has one pixel per texel");
+        let metrics = crate::error_metrics(&picture, &reference).expect("the bench pictures match");
+        println!(
+            "bench {name}: rmse {:.6} psnr {:.2} dB at {BENCH_SAMPLES} spp (limit {:.4})",
+            metrics.rmse,
+            metrics.psnr,
+            bench_limit(name)
+        );
+        assert!(
+            metrics.rmse <= bench_limit(name),
+            "{name} at {BENCH_SAMPLES} spp has rmse {:.6}, above its limit {:.4}",
+            metrics.rmse,
+            bench_limit(name)
+        );
+        assert!(metrics.psnr.is_finite(), "{name} reference is not black");
+    }
+}
+
+#[test]
+fn the_reference_bench_responds_to_denoise_off_one_light_off_and_the_photon_map() {
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to measure deliberate changes on");
+        return;
+    };
+    let request = bench_request(BENCH_SAMPLES);
+    let fixtures = bench_fixtures();
+    let (interior_name, interior, interior_camera) = &fixtures[0];
+    let interior_reference = bench_reference(interior_name);
+    let (_, baseline_picture) = bench_picture(&device, &queue, interior, *interior_camera, request, false);
+    let baseline = crate::error_metrics(&baseline_picture, &interior_reference).expect("interior baseline");
+
+    let mut dark_room = interior.clone();
+    for area in &mut dark_room.lighting.areas {
+        area.color = [0.0; 3];
+    }
+    dark_room.lighting.environment = [0.0; 3];
+    let (_, darkened) = bench_picture(&device, &queue, &dark_room, *interior_camera, request, false);
+    let darkened_rmse = crate::error_metrics(&darkened, &interior_reference).expect("darkened interior").rmse;
+    assert!(
+        darkened_rmse > baseline.rmse * 2.0,
+        "one light off moves interior error up sharply: {:.6} against {:.6}",
+        darkened_rmse,
+        baseline.rmse
+    );
+
+    let (caustic_name, caustic, caustic_camera) = &fixtures[2];
+    let caustic_reference = bench_reference(caustic_name);
+    let (caustic_raw, caustic_filtered) = bench_picture(&device, &queue, caustic, *caustic_camera, request, false);
+    let (_, caustic_on) = bench_picture(&device, &queue, caustic, *caustic_camera, request, true);
+    let raw_metrics = crate::error_metrics(&caustic_raw, &caustic_reference).expect("caustic raw");
+    let filtered_metrics = crate::error_metrics(&caustic_filtered, &caustic_reference).expect("caustic filtered");
+    let photon_reference = bench_photon_reference();
+    assert_eq!(photon_reference.len(), (BENCH_WIDTH * BENCH_HEIGHT) as usize);
+    let off_photon = crate::error_metrics(&caustic_filtered, &photon_reference).expect("caustic off photon ref");
+    let on_photon = crate::error_metrics(&caustic_on, &photon_reference).expect("caustic on photon ref");
+    println!(
+        "bench changes: caustic denoise off {:.6} vs filtered {:.6}; interior light off {:.6} vs {:.6}; caustic photon off {:.6} on {:.6} against the photon estimate",
+        raw_metrics.rmse, filtered_metrics.rmse, darkened_rmse, baseline.rmse, off_photon.rmse, on_photon.rmse
+    );
+    assert!(
+        raw_metrics.rmse > filtered_metrics.rmse * 1.03,
+        "denoise off moves the caustic error up: raw {:.6} against filtered {:.6}",
+        raw_metrics.rmse,
+        filtered_metrics.rmse
+    );
+    assert!(
+        on_photon.rmse < off_photon.rmse * 0.75,
+        "the photon map moves the caustic picture toward its converged estimator: on {:.6} against off {:.6}",
+        on_photon.rmse,
+        off_photon.rmse
+    );
+}
+
+#[test]
+#[ignore = "writes the stored reference bench pictures; set Z3L_BENCH_REFRESH=1 and run with --ignored"]
+fn refresh_bench_reference_images() {
+    if std::env::var_os("Z3L_BENCH_REFRESH").is_none() {
+        println!("set Z3L_BENCH_REFRESH=1 to rewrite crates/final/assets/bench/*.f32");
+        return;
+    }
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to refresh the references on");
+        return;
+    };
+    let request = bench_request(BENCH_REFERENCE_SAMPLES);
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join("bench");
+    std::fs::create_dir_all(&directory).expect("the bench directory");
+    for (name, frame, camera) in bench_fixtures() {
+        let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+        tracer.prepare(&device, &frame, 311).expect("the frame uploads");
+        let progress = Progress::new(request.samples());
+        let snapshots = Snapshots::new();
+        let mut watch = Watch::new(&progress, &snapshots);
+        watch.min_samples = request.samples();
+        let accumulation =
+            tracer.render(&device, &queue, camera, &frame.lighting, request, watch).expect("the reference renders");
+        let raw = linear_of(&accumulation);
+        let mut bytes = Vec::with_capacity(raw.len() * 12);
+        for pixel in &raw {
+            for channel in pixel {
+                bytes.extend_from_slice(&channel.to_le_bytes());
+            }
+        }
+        let path = directory.join(format!("{name}.f32"));
+        std::fs::write(&path, bytes).expect("the reference writes");
+        println!("refreshed {} ({} bytes, {BENCH_REFERENCE_SAMPLES} spp)", path.display(), raw.len() * 12);
+    }
+    // The caustic fixture's photon-map estimate, at the caps and a converged sample count.
+    let (_, caustic, caustic_camera) = bench_fixtures().swap_remove(2);
+    let photon_request = bench_request(1024);
+    let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+    tracer.prepare(&device, &caustic, 311).expect("the caustic frame uploads");
+    let progress = Progress::new(photon_request.samples());
+    let snapshots = Snapshots::new();
+    let mut watch = Watch::new(&progress, &snapshots);
+    watch.photon_map = true;
+    watch.photon_count = crate::MAX_PHOTON_COUNT;
+    watch.photon_resolution = crate::MAX_PHOTON_RESOLUTION;
+    watch.min_samples = photon_request.samples();
+    let accumulation = tracer
+        .render(&device, &queue, caustic_camera, &caustic.lighting, photon_request, watch)
+        .expect("the photon reference renders");
+    let raw = linear_of(&accumulation);
+    let mut bytes = Vec::with_capacity(raw.len() * 12);
+    for pixel in &raw {
+        for channel in pixel {
+            bytes.extend_from_slice(&channel.to_le_bytes());
+        }
+    }
+    let path = directory.join("caustic-through-pane-photon.f32");
+    std::fs::write(&path, bytes).expect("the photon reference writes");
+    println!("refreshed {} ({} bytes, 1024 spp photon map at the cap)", path.display(), raw.len() * 12);
+}
+
+#[test]
+fn metrics_refuse_a_mismatched_or_empty_pair_and_report_infinite_psnr_for_exact_pictures() {
+    let reference = [[0.5f32, 0.25, 1.0], [0.0, 0.0, 0.0]];
+    let exact = crate::error_metrics(&reference, &reference).expect("identical pictures");
+    assert_eq!(exact.rmse, 0.0);
+    assert!(exact.psnr.is_infinite());
+    let off = [[1.5f32, 0.25, 1.0], [0.0, 0.0, 0.0]];
+    let wrong = crate::error_metrics(&off, &reference).expect("same length");
+    assert!(wrong.rmse > 0.0 && wrong.psnr.is_finite(), "{wrong:?}");
+    let short = crate::error_metrics(&off[..1], &reference).expect_err("mismatched lengths");
+    assert!(matches!(short, FinalError::MetricLength { .. }), "{short}");
+    let empty = crate::error_metrics(&[], &[]).expect_err("an empty pair is not a picture");
+    assert!(matches!(empty, FinalError::MetricLength { .. }), "{empty}");
 }
