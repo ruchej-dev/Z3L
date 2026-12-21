@@ -47,22 +47,23 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **U228** Camera lens presets for known cameras and phones
-  Why: The owner asks for camera presets of known camera brands and phone models so a user can
-   start from a familiar lens instead of typing numbers.
-  Shape: Add a camera preset library of recognisable camera models and phones with their
-   photographic numbers (sensor height, focal length/field of view, f-stop/aperture, focus
-   distance and optionally resolution/aspect), stored as data in the codebase without
-   third-party branding assets or copied data, exposed in the camera card as a preset
-   picker/search; choosing a preset applies its lens/projection through the existing camera
-   commands in one undo entry, keeping all values inside the model's validated bounds; allow
-   the maker's current values to remain editable and mark custom; add tests for preset
-   application, bounds, undo and unknown/empty values; document the preset source and any ADR
-   if stored as document data; update messages/map/kb.
-  Done: The camera card offers a searchable list of camera/phone presets and applies a chosen
-   preset in one undo entry; values are validated and editable afterwards; tests and both-theme
-   visual check pass; docs/map/kb updated; cargo xtask ci is green.
-  `files: crates/ui/src/camera_card.rs,crates/model/src/camera.rs,crates/engine/src/scene_cmds.rs,crates/text/src/messages.rs,app/src/ui_shots.rs`
+- `[ ]` **U229** Material window: pick an object and assign the selected material
+  Why: Assigning a material to an object currently requires selecting the object first and
+   using its node/panel card; the owner asks to adopt the 3D-application workflow where the
+   material window can pick an object and assign the selected material to it directly.
+  Shape: Add an assign-to-object action to the material window: a button/eyedropper that arms
+   object picking in the viewport (and/or accepts the current selection, whichever the audit
+   shows as the standard workflow), picks a panel/object node and dispatches the existing
+   material-assignment command in one undo entry; show feedback for the assigned node and allow
+   cancelling the pick; handle all material-assignable node kinds (panel, object, instance) and
+   read-only/missing record refusals with clear messages; follow ui-design skill (audit,
+   icon/tooltip, place-capability if a new command is added), update inventory/messages/tests
+   and add a visual check.
+  Done: From the material window a user can arm object picking, click a node in the viewport
+   and assign the selected material in one undo entry; cancelling leaves the scene untouched;
+   refusal cases are explained; tests cover assign, cancel and pick on panel/object; visual
+   check passes; cargo xtask ci is green.
+  `files: crates/ui/src/material_window.rs,app/src/main.rs,app/src/document.rs,crates/engine/src/node_cmds.rs,crates/text/src/messages.rs`
 
 ## Bugs
 
@@ -119,27 +120,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **J35** The skills teach procedural materials, banding authoring, lighting parity and the new body families
-  Why: Observation: the 2026-12-19 kitchen session found the skills cover tuning an existing
-   material, headless recipe runs, photo staging and planar panel features, but not creating
-   materials from procedural or generated textures (nor the linear-RGB and Length units of the
-   materials surface), authoring edge-banding records with render appearances and replacing a
-   panel set's bands, diagnosing viewport-versus-render lighting parity, or adding a new
-   document body family (bent panel, profile, plinth) as K3 has it; `create-command` and
-   `panel-geometry-feature` stop at commands and planar machining. The live-window MCP workflow
-   gap is dropped because the owner disabled MCP in pi.
-  Shape: Update `.pi/skills/material-authoring/SKILL.md` with procedural textures, linear RGB,
-   Length scale units and banding render appearance; update
-   `.pi/skills/visual-render-check/SKILL.md` with the viewport-versus-final parity probe and
-   when to run it; update `.pi/skills/headless-recipe-workflow/SKILL.md` or
-   `scene-clean-materialize/SKILL.md` with material-swap and bulk banding recipes; and add or
-   extend a skill for a new document body family with the model, param, kernel, mesh, engine
-   and UI steps and the K3 prior-art citations; keep every SKILL.md under 200 lines and each
-   reference under 150.
-  Done: `cargo xtask skills` is green and every updated or new skill names the commands, unit
-   conventions, file anchors and diagnosis steps it teaches; no skill depends on a disabled pi
-   MCP configuration; a new interface skill is listed in `AGENTS.md` §1.3 as the gate requires.
-  `files: .pi/skills,crates/mcp/src/skills.rs,AGENTS.md`
 - `[ ]` **Y49** Live render viewport pane: fast preview, centred minimal controls, settings button
   Why: The viewport live render pane is awkward: its current controls are a crowded overlay
    that collides with side panels and carries parameters not needed for a fast preview; the
@@ -201,23 +181,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    only a bar; intermediate frames update cleanly and are replaced by the final image; tests
    cover the publication/display path and cancellation; cargo xtask ci is green.
   `files: app/src/render_place.rs,crates/ui/src/render_page.rs,crates/final/src/lib.rs,app/src/scene_build.rs,crates/text/src/messages.rs`
-- `[ ]` **U229** Material window: pick an object and assign the selected material
-  Why: Assigning a material to an object currently requires selecting the object first and
-   using its node/panel card; the owner asks to adopt the 3D-application workflow where the
-   material window can pick an object and assign the selected material to it directly.
-  Shape: Add an assign-to-object action to the material window: a button/eyedropper that arms
-   object picking in the viewport (and/or accepts the current selection, whichever the audit
-   shows as the standard workflow), picks a panel/object node and dispatches the existing
-   material-assignment command in one undo entry; show feedback for the assigned node and allow
-   cancelling the pick; handle all material-assignable node kinds (panel, object, instance) and
-   read-only/missing record refusals with clear messages; follow ui-design skill (audit,
-   icon/tooltip, place-capability if a new command is added), update inventory/messages/tests
-   and add a visual check.
-  Done: From the material window a user can arm object picking, click a node in the viewport
-   and assign the selected material in one undo entry; cancelling leaves the scene untouched;
-   refusal cases are explained; tests cover assign, cancel and pick on panel/object; visual
-   check passes; cargo xtask ci is green.
-  `files: crates/ui/src/material_window.rs,app/src/main.rs,app/src/document.rs,crates/engine/src/node_cmds.rs,crates/text/src/messages.rs`
 - `[ ]` **U230** Material window: Scene materials filter
   Why: The material manager lists the whole library, so finding materials actually used in the
    current scene among hundreds of records is hard; the owner asks for a Scene materials
@@ -419,8 +382,70 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    timestamps, scroll affordance and clear error recovery work and are tested; shortcuts and
    focus do not steal typing; visual checks pass; cargo xtask ci is green.
   `files: app/src/chat.rs,crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,app/src/file_picker.rs,crates/text/src/messages.rs`
+- `[ ]` **Y53** Standard built-in HDRI map set in the environment picker
+  Why: The owner moved the eight standard equirectangular HDRI maps into assets/hdr and wants
+   them offered as a built-in standard set in addition to choosing a custom .hdr file; today
+   the Render place only accepts a typed or browsed file path, so the bundled maps cannot be
+   picked and a scene with a built-in map would depend on a disk path.
+  Shape: Use the committed assets/hdr set (fourteen maps in two sets: eight basic lighting, six
+   reflection/material studio maps, 2048x1024 RGBE, provenance and names in
+   assets/hdr/README.md): expose them as a standard HDRI selection in the Render place
+   environment card beside the custom path/Browse control (a named list/picker with human
+   labels for each map and clear selection, keeping rotation and intensity); make the
+   document's HDRI reference able to name a built-in map so a saved scene reloads it without
+   the external folder (embed the bytes or resolve the bundled asset table, with a stable
+   identifier and backward compatibility for ordinary file paths; record an ADR if the scene
+   schema/reference changes, otherwise keep the path-string rule documented); update
+   environment loading to decode built-in maps from the binary/bundle and keep
+   relative/absolute custom .hdr files working; ensure the file picker still filters custom
+   .hdr, selection applies in one undo entry, refusals are readable, and add tests that all
+   fourteen bundled maps decode and round-trip through save/load and picker selection.
+  Done: The Render environment card lists all eight built-in standard HDRI maps as an
+   alternative to a custom .hdr path; selecting one applies it in one undo entry and reloads
+   from the bundle regardless of the scene folder; custom files still work; every bundled map
+   decodes in tests; docs/ADR/attribution updated; cargo xtask ci is green.
+  `files: app/src/environment_load.rs,crates/ui/src/render_page.rs,crates/model/src/environment.rs,crates/text/src/messages.rs,assets/hdr`
 
 ## Done
+
+- `[x]` **U228** Camera lens presets for known cameras and phones
+  Why: The owner asks for camera presets of known camera brands and phone models so a user can
+   start from a familiar lens instead of typing numbers.
+  Shape: Add a camera preset library of recognisable camera models and phones with their
+   photographic numbers (sensor height, focal length/field of view, f-stop/aperture, focus
+   distance and optionally resolution/aspect), stored as data in the codebase without
+   third-party branding assets or copied data, exposed in the camera card as a preset
+   picker/search; choosing a preset applies its lens/projection through the existing camera
+   commands in one undo entry, keeping all values inside the model's validated bounds; allow
+   the maker's current values to remain editable and mark custom; add tests for preset
+   application, bounds, undo and unknown/empty values; document the preset source and any ADR
+   if stored as document data; update messages/map/kb.
+  Done: The camera card offers a searchable list of camera/phone presets and applies a chosen
+   preset in one undo entry; values are validated and editable afterwards; tests and both-theme
+   visual check pass; docs/map/kb updated; cargo xtask ci is green.
+  `files: crates/ui/src/camera_card.rs,crates/model/src/camera.rs,crates/engine/src/scene_cmds.rs,crates/text/src/messages.rs,app/src/ui_shots.rs` — `2c94087`
+
+- `[x]` **J35** The skills teach procedural materials, banding authoring, lighting parity and the new body families
+  Why: Observation: the 2026-12-19 kitchen session found the skills cover tuning an existing
+   material, headless recipe runs, photo staging and planar panel features, but not creating
+   materials from procedural or generated textures (nor the linear-RGB and Length units of the
+   materials surface), authoring edge-banding records with render appearances and replacing a
+   panel set's bands, diagnosing viewport-versus-render lighting parity, or adding a new
+   document body family (bent panel, profile, plinth) as K3 has it; `create-command` and
+   `panel-geometry-feature` stop at commands and planar machining. The live-window MCP workflow
+   gap is dropped because the owner disabled MCP in pi.
+  Shape: Update `.pi/skills/material-authoring/SKILL.md` with procedural textures, linear RGB,
+   Length scale units and banding render appearance; update
+   `.pi/skills/visual-render-check/SKILL.md` with the viewport-versus-final parity probe and
+   when to run it; update `.pi/skills/headless-recipe-workflow/SKILL.md` or
+   `scene-clean-materialize/SKILL.md` with material-swap and bulk banding recipes; and add or
+   extend a skill for a new document body family with the model, param, kernel, mesh, engine
+   and UI steps and the K3 prior-art citations; keep every SKILL.md under 200 lines and each
+   reference under 150.
+  Done: `cargo xtask skills` is green and every updated or new skill names the commands, unit
+   conventions, file anchors and diagnosis steps it teaches; no skill depends on a disabled pi
+   MCP configuration; a new interface skill is listed in `AGENTS.md` §1.3 as the gate requires.
+  `files: .pi/skills,crates/mcp/src/skills.rs,AGENTS.md` — `bf0ac07`
 
 - `[x]` **Y48** Array proxy instances in the final renderer
   Why: The owner asks whether arrays use proxy objects to lighten the render; final render

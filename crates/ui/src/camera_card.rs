@@ -24,7 +24,7 @@ use engine::{
     CameraAimSet, CameraLensSet, CameraProjectionSet, CameraSizeSet, EditScope, SceneActiveCameraSet, Session,
 };
 use geom::DVec3;
-use model::{CameraLens, CameraProjection, CameraSize, Id, Placement};
+use model::{CAMERA_PRESETS, CameraLens, CameraPreset, CameraProjection, CameraSize, Id, Placement};
 use text::{Lang, Message};
 use units::{Degrees, Length};
 
@@ -53,6 +53,8 @@ const AIM_LIMIT_MM: f64 = model::MAX_CONTOUR_COORDINATE.micrometres() as f64 / 1
 pub(crate) struct CameraCard {
     draft: Option<Draft>,
     error: Option<String>,
+    /// The search text of the camera preset list (U228); view state, not document data.
+    preset_search: String,
 }
 
 /// The active view's camera state, read by the camera card (U184, U227).
@@ -225,11 +227,52 @@ impl CameraCard {
             self.error = None;
             self.draft = Some(Draft::new(camera_id, project.0, project.1, project.2, project.3));
         }
+        let lang = crate::language(ui.ctx());
+        let current_preset =
+            CAMERA_PRESETS.iter().find(|preset| preset_matches_values(preset, project.0, project.1, project.2));
+        let mut preset_choice = None;
+        ui.separator();
+        section(ui, "camera.presets", Message::SectionPresets.text(lang), false, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(Message::PresetSearch.text(lang));
+                ui.add(egui::TextEdit::singleline(&mut self.preset_search).desired_width(120.0));
+            });
+            let current_name = current_preset
+                .map_or_else(|| Message::PresetCustom.text(lang).to_owned(), |preset| preset.name.to_owned());
+            ui.label(Message::PresetCurrent.with(lang, [current_name]));
+            let matched: Vec<&CameraPreset> =
+                CAMERA_PRESETS.iter().filter(|preset| preset_matches_query(preset, &self.preset_search)).collect();
+            if matched.is_empty() {
+                ui.label(Message::PresetEmpty.text(lang));
+            } else {
+                egui::ScrollArea::vertical().max_height(140.0).auto_shrink([false, true]).show(ui, |ui| {
+                    for preset in matched {
+                        let selected = current_preset.is_some_and(|current| current.id == preset.id);
+                        let focal = preset.focal_length.millimetres_f64().round() as i64;
+                        let sensor = preset.sensor_height.millimetres_f64().round() as i64;
+                        let fstop = format_fstop(preset.fstop);
+                        let summary = Message::PresetSummary.with(lang, [focal.to_string(), fstop, sensor.to_string()]);
+                        if ui.selectable_label(selected, preset.name).on_hover_text(summary).clicked() {
+                            preset_choice = Some(*preset);
+                        }
+                    }
+                });
+            }
+        });
+        if let Some(preset) = preset_choice {
+            match apply_preset(session, camera_id, &preset, lang) {
+                Ok(()) => {
+                    self.error = None;
+                    self.draft = None;
+                }
+                Err(error) => self.error = Some(error),
+            }
+            ui.ctx().request_repaint();
+            return CameraCardOutcome::default();
+        }
         let Some(draft) = self.draft.as_mut() else {
             return CameraCardOutcome::default();
         };
-
-        let lang = crate::language(ui.ctx());
         let mut switched = false;
         let mut commit = None;
         // The lens takes its own token: the two commands write two fields of one camera, and a frame
@@ -581,6 +624,55 @@ impl CameraCard {
             });
         });
         CameraCardOutcome { view: requested, focus: focus_request }
+    }
+}
+
+/// Whether the query matches a preset's name, slug or keywords; an empty query matches all.
+fn preset_matches_query(preset: &CameraPreset, query: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    query.is_empty()
+        || preset.name.to_lowercase().contains(&query)
+        || preset.id.to_lowercase().contains(&query)
+        || preset.keywords.to_lowercase().contains(&query)
+}
+
+/// Whether the camera's current projection, lens and frame equal this preset.
+fn preset_matches_values(
+    preset: &CameraPreset,
+    projection: CameraProjection,
+    lens: CameraLens,
+    size: CameraSize,
+) -> bool {
+    preset.projection() == Ok(projection) && preset.lens() == Ok(lens) && preset.size() == Ok(size)
+}
+
+/// Formats an f-number without a trailing `.0`.
+fn format_fstop(fstop: f64) -> String {
+    let text = format!("{fstop:.1}");
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// Applies one preset as projection, lens and frame in one edit scope and one undo entry.
+fn apply_preset(session: &mut Session, camera: Id, preset: &CameraPreset, lang: Lang) -> Result<(), String> {
+    let projection = preset.projection().map_err(|_| Message::PresetInvalid.text(lang).to_owned())?;
+    let lens = preset.lens().map_err(|_| Message::PresetInvalid.text(lang).to_owned())?;
+    let size = preset.size().map_err(|_| Message::PresetInvalid.text(lang).to_owned())?;
+    let scope = session.edit_scope();
+    let result = (|| -> Result<(), String> {
+        apply_projection(session, camera, projection, Some(scope))?;
+        apply_lens(session, camera, lens, Some(scope))?;
+        apply_size(session, camera, size, Some(scope))?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => {
+            session.end_edit();
+            Ok(())
+        }
+        Err(error) => {
+            session.cancel_edit(scope);
+            Err(error)
+        }
     }
 }
 
@@ -1175,5 +1267,168 @@ mod tests {
         );
         output.drop_without_applying_deltas();
         assert_eq!(session.project().revision(), before, "arming a pick writes no document field");
+    }
+
+    #[test]
+    fn a_preset_applies_projection_lens_and_size_in_one_undo_entry() {
+        let (mut session, camera) = camera_session();
+        let before = session.project().camera(camera).expect("camera").clone();
+        let revision = session.project().revision();
+        let preset = CAMERA_PRESETS.first().expect("the preset table is not empty");
+        apply_preset(&mut session, camera, preset, Lang::En).expect("the preset applies");
+        let after = session.project().camera(camera).expect("camera").clone();
+        assert_eq!(Some(after.projection()), preset.projection().ok());
+        assert_eq!(Some(after.lens()), preset.lens().ok());
+        assert_eq!(Some(after.size()), preset.size().ok());
+        assert!(preset_matches_values(preset, after.projection(), after.lens(), after.size()));
+        assert_eq!(session.project().revision().get(), revision.get() + 3, "three commands share one edit scope");
+        session.undo().expect("one undo returns the whole preset");
+        let restored = session.project().camera(camera).expect("camera").clone();
+        assert_eq!(restored.projection(), before.projection(), "the projection is back");
+        assert_eq!(restored.lens(), before.lens(), "the lens is back");
+        assert_eq!(restored.size(), before.size(), "the frame is back");
+    }
+
+    #[test]
+    fn a_preset_table_is_searchable_and_validates_before_writing() {
+        assert_eq!(
+            CAMERA_PRESETS.iter().filter(|preset| preset_matches_query(preset, "")).count(),
+            CAMERA_PRESETS.len()
+        );
+        assert!(CAMERA_PRESETS.iter().any(|preset| preset_matches_query(preset, "sony")));
+        assert!(CAMERA_PRESETS.iter().any(|preset| preset_matches_query(preset, "PHONE")));
+        assert!(!CAMERA_PRESETS.iter().any(|preset| preset_matches_query(preset, "no-such-lens")));
+        assert_eq!(model::camera_preset("no-such-lens"), None, "an unknown slug names no preset");
+
+        let (mut session, camera) = camera_session();
+        let revision = session.project().revision();
+        let malformed = CameraPreset {
+            id: "broken",
+            name: "Broken",
+            keywords: "",
+            sensor_height: Length::from_millimetres(24).expect("sensor"),
+            focal_length: Length::from_millimetres(50).expect("focal"),
+            fstop: 0.0,
+            focus: Length::from_millimetres(1_200).expect("focus"),
+            width: 1_000,
+            height: 1_000,
+        };
+        assert!(malformed.lens().is_err(), "a zero f-stop is not a lens");
+        let error = apply_preset(&mut session, camera, &malformed, Lang::En).expect_err("a broken preset is refused");
+        assert!(!error.is_empty());
+        assert_eq!(session.project().revision(), revision, "a refused preset writes nothing");
+    }
+
+    #[test]
+    fn the_card_lists_filters_and_applies_a_preset_in_one_undo_entry() {
+        use egui::{Event, Modifiers, PointerButton, RawInput, Rect, pos2, vec2};
+        fn frame(
+            ctx: &egui::Context,
+            session: &mut Session,
+            card: &mut CameraCard,
+            camera: Id,
+            screen: Rect,
+            events: Vec<Event>,
+        ) -> egui::FullOutput {
+            let mut outcome = CameraCardOutcome::default();
+            let output = ctx.run_ui(RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                ui.set_width(300.0);
+                outcome = card.show(ui, session, camera, ViewCameraState::default());
+            });
+            let _ = outcome;
+            output
+        }
+        fn label_center(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+            let update = output.platform_output.accesskit_update.as_ref()?;
+            update.nodes.iter().find_map(|(_, node)| {
+                if node.label() != Some(label) {
+                    return None;
+                }
+                let bounds = node.bounds()?;
+                Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
+            })
+        }
+        fn input_center(output: &egui::FullOutput) -> Option<egui::Pos2> {
+            let update = output.platform_output.accesskit_update.as_ref()?;
+            update.nodes.iter().find_map(|(_, node)| {
+                if node.role() != egui::accesskit::Role::TextInput {
+                    return None;
+                }
+                let bounds = node.bounds()?;
+                Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
+            })
+        }
+        let (mut session, camera) = camera_session();
+        let before = session.project().camera(camera).expect("camera").clone();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        crate::theme::install(&ctx);
+        crate::set_language(&ctx, crate::Lang::En);
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(360.0, 2000.0));
+        let mut card = CameraCard::default();
+        let opened = crate::section::opening::card(&ctx, screen, |ui| {
+            ui.set_width(300.0);
+            let _ = card.show(ui, &mut session, camera, ViewCameraState::default());
+        });
+        opened.drop_without_applying_deltas();
+        let output = frame(&ctx, &mut session, &mut card, camera, screen, Vec::new());
+        let first = CAMERA_PRESETS.first().expect("a preset");
+        let at = label_center(&output, first.name).expect("the card lists the first preset");
+        output.drop_without_applying_deltas();
+        let press = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        for events in [vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)]] {
+            let output = frame(&ctx, &mut session, &mut card, camera, screen, events);
+            output.drop_without_applying_deltas();
+        }
+        let after = session.project().camera(camera).expect("camera").clone();
+        assert_eq!(Some(after.lens()), first.lens().ok(), "the clicked preset applied its lens");
+        assert_eq!(Some(after.projection()), first.projection().ok());
+        assert_eq!(Some(after.size()), first.size().ok());
+        session.undo().expect("one undo returns the preset");
+        assert_eq!(session.project().camera(camera).expect("camera").lens(), before.lens());
+
+        // A query that matches nothing shows the empty sentence and leaves the camera untouched.
+        let output = frame(&ctx, &mut session, &mut card, camera, screen, Vec::new());
+        let field = input_center(&output).expect("the card draws the preset search field");
+        output.drop_without_applying_deltas();
+        let press_field = |pressed| Event::PointerButton {
+            pos: field,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        for events in [vec![Event::PointerMoved(field)], vec![press_field(true)], vec![press_field(false)]] {
+            let output = frame(&ctx, &mut session, &mut card, camera, screen, events);
+            output.drop_without_applying_deltas();
+        }
+        let output = frame(&ctx, &mut session, &mut card, camera, screen, vec![Event::Text("no-such-lens".to_owned())]);
+        output.drop_without_applying_deltas();
+        let output = frame(&ctx, &mut session, &mut card, camera, screen, Vec::new());
+        let mut texts = Vec::new();
+        fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &output.shapes {
+            walk(&clipped.shape, &mut texts);
+        }
+        output.drop_without_applying_deltas();
+        assert!(
+            texts.iter().any(|text| text == Message::PresetEmpty.text(crate::Lang::En)),
+            "an unknown query shows the empty sentence: {texts:?}"
+        );
     }
 }

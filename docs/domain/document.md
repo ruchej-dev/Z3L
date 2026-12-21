@@ -208,6 +208,12 @@ writes the nearest solid hit along the aim ray and *Pick focus* writes the depth
 the next viewport click. All three write the same stored `CameraLens::focus` through
 `camera.lens.set`, so no focus target is stored and free view draws no overlay (U227).
 
+The camera card's *Camera presets* section lists a built-in table of camera and phone lenses
+(`model::CAMERA_PRESETS`), each carrying its sensor height, focal length, f-stop, default focus and
+frame size as rounded public photographic facts; applying one dispatches projection, lens and frame
+in one edit scope and one undo entry, while the maker's own values stay editable and any mix that
+matches no row reads as *Custom* — no preset id is stored in the document (U228).
+
 A viewport leaf also chooses what it shows: the editable scene, or a live render pane. The pane is
 view state of the tab, keyed with its layout and leaf, keeps its own render place (camera, size,
 samples, run, picture and save format) independent of the full Render place, starts with a camera
