@@ -83,62 +83,7 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    green.
   `files: crates/model/src/panel/bend.rs,crates/model/src/panel/mod.rs,crates/param/src/bend.rs,crates/engine/src/panel_cmds/panel.rs,crates/ui/src/panel_card.rs,crates/ui/src/inventory.rs,app/src/document.rs,app/src/contour_gizmo.rs,crates/ui/src/editor/creation.rs`
 
-- `[ ]` **Y47** A saved render picture carries the render parameters as embedded metadata
-  Why: A rendered PNG/TIFF saved from the render place or z3l render has no record of how it
-   was made: resolution, samples, bounces, denoise level/applied filter, spectral mode, camera
-   and lens/projection, environment/HDRI and exposure, region/crop, seed/time and app version
-   are lost, so two saved renders cannot be compared or reproduced later.
-  Shape: When writing a render image (PNG 8/16-bit and TIFF 16-bit), embed a compact,
-   deterministic metadata block describing the render settings and the app version — e.g. PNG
-   tEXt/iTXt chunks (a named key such as z3l:render JSON plus a few human-readable text keys)
-   and the TIFF ImageDescription tag — with no new dependencies (pure Rust from the existing
-   PNG/TIFF writer); expose reading it back (a small API and, if practical, a CLI/info output
-   or --metadata dump) so a saved picture's parameters can be inspected; round-trip tests for
-   every format, stable ordering/format of the block, deterministic output (no timestamps that
-   break byte-identical goldens unless included deliberately); docs/help and CHANGELOG; cargo
-   xtask ci is green.
-  Done: PNG 8-bit, PNG 16-bit and TIFF 16-bit renders embed one deterministic render-metadata
-   block and the reader round-trips it in tests; z3l render and the render place both write it
-   and the parameters can be inspected from the command line; docs and CHANGELOG are updated
-   and cargo xtask ci is green.
-  `files: crates/final/src/image.rs,app/src/cli/render.rs,app/src/render_place.rs,crates/final/src/job.rs`
-
-- `[ ]` **Y45** Bright firefly specks in the etalon scene render are a regression since Y37
-  Why: The owner reports that the render of the etalon scene
-   (local/scenes/etalon/etalon-scene.z3l, picture /home/alx/Pictures/etalon-scene.png) shows
-   many large white firefly specks across the ceiling, walls and floor. At one stage of the
-   render tasks there were no such specks — the known-good baseline is right after Y37 (dev
-   7c7527d, stream/render 37a8d13), where none were present. We must find why they appeared and
-   fix the regression.
-  Shape: Reproduce the etalon render with the same scene and settings; bisect or compare
-   against the Y37 known-good point to find which change introduced the fireflies (suspects:
-   Y39 retirement stopping early on heavy-tailed pixels, Y41 split filter/guide
-   misclassification on glass and highlights, Y42 portal sampling weighting, Y38
-   geometric-normal ray bias); explain the root cause in plan/notes/<ID>.md with evidence
-   (crops and measurements); fix it without regressing the improvements since Y37 (glazing
-   shadows Y37, ray bias Y38, bench Y36/Y41 metrics, live render Y43); add a regression test or
-   bench threshold that catches fireflies on the etalon/kitchen reference; verify visually with
-   a screenshot; add a CHANGELOG line; cargo xtask ci is green.
-  Done: The root cause is recorded in plan/notes/<ID>.md with evidence; the etalon render no
-   longer shows firefly specks while the Y37–Y44 behaviour and benches stay green; a firefly
-   regression test or bench threshold covers the etalon/kitchen reference; the visual
-   verification screenshot is looked at; CHANGELOG.md has its line and cargo xtask ci is green.
-  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/denoise.rs,crates/final/src/job.rs,crates/final/src/gpu/layout.rs,app/src/cli/render.rs`
-
 ## Bugs
-- `[ ]` **Y46** The HDRI environment choice sticks and its path edits survive frames until Apply
-  Why: In crates/ui/src/render_page.rs environment_card the HDRI mode is not saved when chosen
-   from None or Sky with an empty path (committed=false), and the path TextEdit loses the typed
-   text every frame; a person must be able to click HDRI, type a path and press Apply.
-  Shape: Keep a changed/committed state for the HDRI choice and path (like the card's other
-   edited fields) and call response.changed() on the path TextEdit so the mode and edit survive
-   frames; keep None/Sky applying immediately; Apply sends SetEnvironment(Hdri) only with a
-   non-empty path and sends nothing for an empty path; add tests that clicking HDRI from None
-   stays selected, typing a path survives frames, Apply sends SetEnvironment(Hdri), an empty
-   path does not send, and None/Sky apply immediately.
-  Done: The five behaviours above have tests, the HDRI selection and path persist across frames
-   until Apply, and cargo xtask ci is green.
-  `files: crates/ui/src/render_page.rs,crates/text/src/messages.rs`
 
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
@@ -216,6 +161,62 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: .pi/skills,crates/mcp/src/skills.rs,AGENTS.md`
 
 ## Done
+
+- `[x]` **Y47** A saved render picture carries the render parameters as embedded metadata
+  Why: A rendered PNG/TIFF saved from the render place or z3l render has no record of how it
+   was made: resolution, samples, bounces, denoise level/applied filter, spectral mode, camera
+   and lens/projection, environment/HDRI and exposure, region/crop, seed/time and app version
+   are lost, so two saved renders cannot be compared or reproduced later.
+  Shape: When writing a render image (PNG 8/16-bit and TIFF 16-bit), embed a compact,
+   deterministic metadata block describing the render settings and the app version — e.g. PNG
+   tEXt/iTXt chunks (a named key such as z3l:render JSON plus a few human-readable text keys)
+   and the TIFF ImageDescription tag — with no new dependencies (pure Rust from the existing
+   PNG/TIFF writer); expose reading it back (a small API and, if practical, a CLI/info output
+   or --metadata dump) so a saved picture's parameters can be inspected; round-trip tests for
+   every format, stable ordering/format of the block, deterministic output (no timestamps that
+   break byte-identical goldens unless included deliberately); docs/help and CHANGELOG; cargo
+   xtask ci is green.
+  Done: PNG 8-bit, PNG 16-bit and TIFF 16-bit renders embed one deterministic render-metadata
+   block and the reader round-trips it in tests; z3l render and the render place both write it
+   and the parameters can be inspected from the command line; docs and CHANGELOG are updated
+   and cargo xtask ci is green.
+  `files: crates/final/src/image.rs,app/src/cli/render.rs,app/src/render_place.rs,crates/final/src/job.rs` — `9d37e17`
+
+- `[x]` **Y46** The HDRI environment choice sticks and its path edits survive frames until Apply
+  Why: In crates/ui/src/render_page.rs environment_card the HDRI mode is not saved when chosen
+   from None or Sky with an empty path (committed=false), and the path TextEdit loses the typed
+   text every frame; a person must be able to click HDRI, type a path and press Apply.
+  Shape: Keep a changed/committed state for the HDRI choice and path (like the card's other
+   edited fields) and call response.changed() on the path TextEdit so the mode and edit survive
+   frames; keep None/Sky applying immediately; Apply sends SetEnvironment(Hdri) only with a
+   non-empty path and sends nothing for an empty path; add tests that clicking HDRI from None
+   stays selected, typing a path survives frames, Apply sends SetEnvironment(Hdri), an empty
+   path does not send, and None/Sky apply immediately.
+  Done: The five behaviours above have tests, the HDRI selection and path persist across frames
+   until Apply, and cargo xtask ci is green.
+  `files: crates/ui/src/render_page.rs,crates/text/src/messages.rs` — `e47046a`
+
+- `[x]` **Y45** Bright firefly specks in the etalon scene render are a regression since Y37
+  Why: The owner reports that the render of the etalon scene
+   (local/scenes/etalon/etalon-scene.z3l, picture /home/alx/Pictures/etalon-scene.png) shows
+   many large white firefly specks across the ceiling, walls and floor. At one stage of the
+   render tasks there were no such specks — the known-good baseline is right after Y37 (dev
+   7c7527d, stream/render 37a8d13), where none were present. We must find why they appeared and
+   fix the regression.
+  Shape: Reproduce the etalon render with the same scene and settings; bisect or compare
+   against the Y37 known-good point to find which change introduced the fireflies (suspects:
+   Y39 retirement stopping early on heavy-tailed pixels, Y41 split filter/guide
+   misclassification on glass and highlights, Y42 portal sampling weighting, Y38
+   geometric-normal ray bias); explain the root cause in plan/notes/<ID>.md with evidence
+   (crops and measurements); fix it without regressing the improvements since Y37 (glazing
+   shadows Y37, ray bias Y38, bench Y36/Y41 metrics, live render Y43); add a regression test or
+   bench threshold that catches fireflies on the etalon/kitchen reference; verify visually with
+   a screenshot; add a CHANGELOG line; cargo xtask ci is green.
+  Done: The root cause is recorded in plan/notes/<ID>.md with evidence; the etalon render no
+   longer shows firefly specks while the Y37–Y44 behaviour and benches stay green; a firefly
+   regression test or bench threshold covers the etalon/kitchen reference; the visual
+   verification screenshot is looked at; CHANGELOG.md has its line and cargo xtask ci is green.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/denoise.rs,crates/final/src/job.rs,crates/final/src/gpu/layout.rs,app/src/cli/render.rs` — `fd1edbf`
 
 - `[x]` **U219** The Render place and its inspector card get a real hierarchy, and any viewport leaf can become a live render pane
   Why: The owner dislikes the current Render window and inspector card (z3l render place): a
