@@ -744,6 +744,8 @@ pub struct MaterialWindow {
     library_menu_open: bool,
     /// Non-refusal feedback naming the target node a library operation landed on.
     status: Option<String>,
+    /// The rectangle the window drew last frame, so the shell can highlight it (J37).
+    last_rect: Option<egui::Rect>,
 }
 
 impl MaterialWindow {
@@ -762,6 +764,11 @@ impl MaterialWindow {
     /// Whether the window is up.
     pub const fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// The rectangle the window drew last frame, when it was open (J37).
+    pub const fn last_rect(&self) -> Option<egui::Rect> {
+        self.last_rect
     }
 
     /// The tab in front.
@@ -1317,7 +1324,7 @@ pub fn show(
     }
     let mut open = true;
     let mut act = None;
-    Window::new(Message::MaterialsTitle.text(lang))
+    let shown = Window::new(Message::MaterialsTitle.text(lang))
         .id(Id::unique("material_window"))
         .order(egui::Order::Foreground)
         .open(&mut open)
@@ -1386,6 +1393,7 @@ pub fn show(
                 );
             });
         });
+    window.last_rect = shown.as_ref().map(|shown| shown.response.rect);
     window.open = open;
     if !window.open {
         window.textures.clear();

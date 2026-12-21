@@ -9537,6 +9537,179 @@ fn the_assistant_opens_the_materials_window_without_an_undo_entry() {
 }
 
 #[test]
+fn assistant_ui_actions_navigate_in_plan_mode_and_leave_the_document_untouched() {
+    // J37: view operations work in plan mode — opening surfaces, panels, tabs, selecting and
+    // finding a node, focusing and typing — and none moves a revision or leaves an undo entry.
+    let (mut harness, panel) = chat_fixture("frame-assistant-ui-plan");
+    let before = harness.revision();
+    assert_eq!(harness.app.tabs.active().session.agent_mode(), engine::AgentMode::Plan, "the tab starts in plan");
+
+    // Open and close each surface, including the assistant through the attached channel call.
+    for surface in mcp::Surface::ALL {
+        let answer = harness.app.apply_ui_action(mcp::UiRequest::Open { surface });
+        assert!(!answer.failed(), "plan may open {}: {:?}", surface.word(), answer.body());
+        harness.settle();
+        let open = match surface {
+            mcp::Surface::Materials => harness.app.material_window.is_open(),
+            mcp::Surface::Render => harness.app.tabs.active().render_open,
+            mcp::Surface::Settings => harness.app.settings_open,
+            mcp::Surface::Assistant => harness.app.assistant_open,
+        };
+        assert!(open, "{} opened", surface.word());
+        let rect = harness.app.assistant_ui.highlighted_rect().expect("the opened surface has a highlight");
+        assert!(rect.is_positive(), "{} has a visible highlight: {rect:?}", surface.word());
+        let answer = harness.app.apply_ui_action(mcp::UiRequest::Close { surface });
+        assert!(!answer.failed(), "plan may close {}", surface.word());
+        harness.settle();
+    }
+    let answer = harness.app.answer_channel(&mcp::Call::Open(mcp::OpenRequest { surface: mcp::Surface::Assistant }));
+    assert!(!answer.failed(), "the attached channel opens the assistant panel: {:?}", answer.body());
+    harness.settle();
+    assert!(harness.app.assistant_open);
+    assert_eq!(harness.revision(), before, "opening surfaces wrote nothing");
+
+    // Panels show, hide, fold and unfold; selecting and finding in the tree are view state.
+    for (panel_kind, state) in [
+        (mcp::UiPanel::Scene, mcp::UiPanelState::Hide),
+        (mcp::UiPanel::Scene, mcp::UiPanelState::Show),
+        (mcp::UiPanel::Scene, mcp::UiPanelState::Fold),
+        (mcp::UiPanel::Scene, mcp::UiPanelState::Unfold),
+        (mcp::UiPanel::Inspector, mcp::UiPanelState::Hide),
+        (mcp::UiPanel::Inspector, mcp::UiPanelState::Show),
+        (mcp::UiPanel::Inspector, mcp::UiPanelState::Fold),
+        (mcp::UiPanel::Inspector, mcp::UiPanelState::Unfold),
+    ] {
+        let answer = harness.app.apply_ui_action(mcp::UiRequest::Panel { panel: panel_kind, state });
+        assert!(!answer.failed(), "{state:?} {panel_kind:?}: {:?}", answer.body());
+    }
+    harness.settle();
+    assert!(harness.app.shell.panels.scene.visible && harness.app.shell.panels.scene.expanded);
+    assert!(harness.app.shell.panels.inspector.visible && harness.app.shell.panels.inspector.expanded);
+
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::Select { nodes: vec![panel] });
+    assert!(!answer.failed(), "selecting a node in plan is view state: {:?}", answer.body());
+    harness.settle();
+    assert_eq!(harness.selected(), vec![panel]);
+    assert_eq!(harness.revision(), before);
+
+    harness.app.shell.panels.scene.visible = false;
+    let answer =
+        harness.app.apply_ui_action(mcp::UiRequest::FindInTree { node: Some(panel), text: Some("Side".to_owned()) });
+    assert!(!answer.failed(), "finding a node reveals the tree: {:?}", answer.body());
+    harness.settle();
+    assert!(harness.app.shell.panels.scene.visible && harness.app.shell.panels.scene.expanded);
+    assert_eq!(harness.app.tabs.active().editor.tree_filter().search, "Side");
+    assert_eq!(harness.revision(), before);
+
+    // Focus and type into the assistant field: the caret and the typed text are visibly there.
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(Vec::new())));
+    let answer = harness
+        .app
+        .apply_ui_action(mcp::UiRequest::Type { field: mcp::UiField::AssistantInput, text: "make a box".to_owned() });
+    assert!(!answer.failed(), "typing into the assistant field works in plan: {:?}", answer.body());
+    harness.settle();
+    assert!(harness.app.assistant_open);
+    assert_eq!(harness.app.chat().input, "make a box");
+    assert!(harness.ctx.text_edit_focused(), "the assistant field took the keyboard focus");
+    assert!(
+        harness.drew(&Message::AssistantUiAction.with(Lang::En, ["type into assistant_input: make a box".to_owned()])),
+        "the panel/status names the typed action: {:?}",
+        harness.drawn
+    );
+    let field = harness.app.assistant_ui.highlighted_rect().expect("the typed field is highlighted");
+    assert!(field.is_positive(), "the field highlight has geometry: {field:?}");
+    assert_eq!(
+        harness.app.assistant_ui.log().last().map(|line| line.action.as_str()),
+        Some("type into assistant_input")
+    );
+
+    // Focus and type into the tree filter without opening any window to edit a document.
+    let answer =
+        harness.app.apply_ui_action(mcp::UiRequest::Type { field: mcp::UiField::TreeFilter, text: "Front".to_owned() });
+    assert!(!answer.failed(), "{:?}", answer.body());
+    harness.settle();
+    assert_eq!(harness.app.tabs.active().editor.tree_filter().search, "Front");
+    assert!(harness.app.assistant_ui.highlighted_rect().is_some_and(|rect| rect.is_positive()));
+
+    // A new tab switches back by index; an index out of range is refused, never clamped.
+    harness.app.new_tab().expect("a second scene");
+    let first = {
+        let mut ids = harness.app.tabs.iter().map(|(id, _)| id);
+        ids.next().expect("the first tab")
+    };
+    harness.settle();
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::SwitchTab { index: 0 });
+    assert!(!answer.failed(), "switching to tab 0: {:?}", answer.body());
+    assert_eq!(harness.app.tabs.active_id(), first);
+    let refused = harness.app.apply_ui_action(mcp::UiRequest::SwitchTab { index: 99 });
+    assert!(refused.failed(), "a missing tab index is refused");
+    let refused = harness.app.apply_ui_action(mcp::UiRequest::Select { nodes: vec![Id::new(999).expect("an id")] });
+    assert!(refused.failed(), "a node not in the tree is refused");
+
+    // The click controls press the existing controls: find in tree and the assistant toggle.
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::Click { control: mcp::UiControl::FindInTree });
+    assert!(!answer.failed(), "a selected node can be found in the tree: {:?}", answer.body());
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::Click { control: mcp::UiControl::AssistantToggle });
+    assert!(!answer.failed(), "the assistant toggle is a view action: {:?}", answer.body());
+    harness.settle();
+
+    assert_eq!(harness.revision(), before, "no view action moved the document");
+    // A plan-mode document command is still refused while the UI actions were allowed.
+    let report = harness
+        .app
+        .tabs
+        .active_mut()
+        .session
+        .agent_batch(&[rename_step(panel, "Left")], engine::BatchOptions::ALL_OR_NOTHING);
+    assert_eq!(report.effect(), engine::BatchEffect::Planned, "plan still refuses a document change");
+    assert_eq!(panel_name(&harness, panel).as_deref(), Some("Side"), "the name did not change");
+    // The fixture's creation is the only undo entry: every UI action left none.
+    harness.app.tabs.active_mut().session.undo().expect("the fixture creation");
+    assert!(panel_name(&harness, panel).is_none(), "the view actions left no undo entry");
+}
+
+#[test]
+fn a_chat_turns_ui_action_is_visible_and_clears_on_stop() {
+    // J37 through the real turn and frame: the model calls `ui_action`, the target is selected and
+    // highlighted, the action sentence reaches the panel/status, and Stop clears the highlight. The
+    // turn runs in build mode so both modes are exercised across the two tests.
+    let (mut harness, panel) = chat_fixture("frame-assistant-ui-build");
+    harness.app.assistant_open = true;
+    harness.app.tabs.active_mut().session.set_agent_mode(engine::AgentMode::Build);
+    let before = harness.revision();
+    harness.app.chat_mut().backend = Some(Box::new(mcp::Scripted::new(vec![
+        mcp::Reply::reading(mcp::TOOL_ACTION, serde_json::json!({"action": "select", "nodes": [panel.get()]})),
+        mcp::Reply::saying("the side is selected"),
+    ])));
+    harness.app.send_chat("select the side".to_owned(), Lang::En);
+    drive_turn(&mut harness, 24);
+    harness.frame();
+    assert_eq!(harness.selected(), vec![panel], "the view action selected the node");
+    assert_eq!(harness.revision(), before, "the view action wrote no document");
+    assert_eq!(
+        harness.app.assistant_ui.log().last().map(|line| line.action.as_str()),
+        Some("select 1 node(s)"),
+        "the event log names the action"
+    );
+    assert!(
+        harness.drew(&Message::AssistantUiAction.with(Lang::En, ["select 1 node(s)".to_owned()])),
+        "the person sees the action named in the panel/status: {:?}",
+        harness.drawn
+    );
+    assert!(harness.app.assistant_ui.highlighted_rect().is_some_and(|rect| rect.is_positive()));
+
+    let answer = harness.app.apply_ui_action(mcp::UiRequest::Click { control: mcp::UiControl::AssistantStop });
+    assert!(!answer.failed(), "{:?}", answer.body());
+    assert!(!harness.app.assistant_ui.is_live(std::time::Instant::now()), "Stop cleared the highlight");
+    harness.frame();
+    assert!(
+        !harness.drew(&Message::AssistantUiAction.with(Lang::En, ["select 1 node(s)".to_owned()])),
+        "the action sentence is gone after the clear: {:?}",
+        harness.drawn
+    );
+}
+
+#[test]
 fn the_assistant_creates_and_attaches_a_procedural_decor_through_the_materials_tool() {
     // J36: the in-app assistant has the same `materials` tool the CLI and the MCP door share, so it
     // generates a tileable decor and attaches it to a Surface in one validated request; the

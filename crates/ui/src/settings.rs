@@ -1346,7 +1346,7 @@ impl SettingsSection {
 }
 
 /// What the settings window reports back to the shell.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SettingsOutcome {
     /// A workspace value changed and has to be applied and persisted.
     pub changed: bool,
@@ -1360,6 +1360,8 @@ pub struct SettingsOutcome {
     /// takes the address, lists it off the frame and hands the rows back in [`ListedModels`]
     /// (ADR 0235).
     pub list_models: Option<String>,
+    /// The rectangle the dialog drew this frame, so the shell can highlight it (J37).
+    pub rect: Option<egui::Rect>,
 }
 
 /// The active scene's factory material defaults and the records they choose from.
@@ -1451,6 +1453,7 @@ pub fn show(
             });
         });
     });
+    outcome.rect = Some(response.response.rect);
     if response.should_close() {
         outcome.close = true;
     }

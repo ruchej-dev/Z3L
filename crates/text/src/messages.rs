@@ -2960,6 +2960,7 @@ messages! {
     AssistantCopy = ["Copy", "Копировать"],
     AssistantWorking = ["The agent is working… {} s · request {}", "Агент работает… {} с · запрос {}"],
     AssistantWorkingStep = ["now: {}", "сейчас: {}"],
+    AssistantUiAction = ["Assistant: {}", "Ассистент: {}"],
     AssistantPlaceholder = ["Ask for a change, or ask what is in the scene", "Попросите изменить изделие или спросите, что в сцене"],
     AssistantSend = ["Send", "Отправить"],
     AssistantStop = ["Stop", "Остановить"],

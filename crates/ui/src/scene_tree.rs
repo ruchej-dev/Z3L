@@ -72,6 +72,10 @@ impl Pick {
     }
 }
 
+/// The egui id of the scene tree's search field, so the shell can give it keyboard focus for an
+/// assistant `ui_action` (J37).
+pub const TREE_SEARCH_ID: &str = "scene_tree_search";
+
 /// What the scene tree's search field and filters narrow the rows to (U182).
 ///
 /// The state is the tab's view state, never document data: a search or a filter changes what the
@@ -758,6 +762,7 @@ fn search_controls(
             ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut filter.search)
+                        .id(egui::Id::unique(TREE_SEARCH_ID))
                         .hint_text(Message::TreeSearchHint.text(lang))
                         .desired_width(ui.available_width()),
                 );

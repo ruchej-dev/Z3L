@@ -91,6 +91,8 @@ struct StatusInfo {
     projection: Projection,
     /// Whether this frame evaluates the scene, which the right zone reports.
     rebuilding: bool,
+    /// The sentence naming the assistant's latest interface action while its highlight is live (J37).
+    assistant_action: Option<String>,
 }
 
 /// What an armed tool waits for, and why the last click was refused when it was.
@@ -294,6 +296,10 @@ fn status_command_ui(ui: &mut egui::Ui, info: &StatusInfo, center: f32) {
     if let Some(error) = &info.error {
         line(ui, egui::RichText::new(error).color(theme::danger(ui)), center);
         theme::divider(ui);
+    } else if let Some(action) = &info.assistant_action {
+        let sentence = Message::AssistantUiAction.with(lang, [action.clone()]);
+        hint(ui, &sentence, center);
+        theme::divider(ui);
     } else if let Some(notice) = &info.notice {
         // A workspace that fell back to its defaults is a fact, not a failure: it uses the quiet
         // text colour and keeps the rest of the bar usable.
@@ -477,8 +483,9 @@ impl App {
     pub(crate) fn status_bar(&mut self, ui: &mut egui::Ui) {
         let notice = self.settings_notice.clone();
         let lang = ui::language(ui.ctx());
-        let info =
+        let mut info =
             self.tabs.active().status_info(notice.as_ref(), self.shell.cluster.navigation, self.shell.rebuilding, lang);
+        info.assistant_action = self.assistant_ui.sentence(std::time::Instant::now()).map(str::to_owned);
         egui::Panel::bottom("status_bar").show(ui, |ui| {
             ui.set_height(theme::STATUS_HEIGHT);
             status_row_ui(ui, &info);
@@ -853,6 +860,7 @@ impl Document {
             summary: StatusSummary::of(project, self.session.catalogue(), selection, locked, lang),
             projection: self.projection(),
             rebuilding,
+            assistant_action: None,
         }
     }
 }
@@ -897,6 +905,7 @@ mod tests {
             summary: StatusSummary::default(),
             projection: Projection::Perspective { fov_y: 0.9 },
             rebuilding: false,
+            assistant_action: None,
         }
     }
 

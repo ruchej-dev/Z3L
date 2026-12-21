@@ -73,9 +73,10 @@ pub use server::{
 };
 pub use skills::{SKILLS, Skill, system_section as skills_section};
 pub use tools::{
-    Answer, BatchRequest, CommandListRequest, FindingsRequest, InspectRequest, NO_WINDOW_OPEN, OpenRequest,
-    PreviewRequest, RunRequest, StepRequest, Surface, TOOL_BATCH, TOOL_FINDINGS, TOOL_INSPECT, TOOL_LIST,
-    TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_UNDO, UndoRequest,
+    Answer, BatchRequest, CommandListRequest, FindingsRequest, InspectRequest, NO_WINDOW_ACTION, NO_WINDOW_OPEN,
+    OpenRequest, PreviewRequest, RunRequest, StepRequest, Surface, TOOL_ACTION, TOOL_BATCH, TOOL_FINDINGS,
+    TOOL_INSPECT, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_UNDO, UiControl,
+    UiField, UiPanel, UiPanelState, UiRequest, UndoRequest,
 };
 
 /// Where a served session writes the document a batch changed.

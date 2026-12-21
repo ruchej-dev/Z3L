@@ -16,8 +16,8 @@ use std::sync::{Arc, Mutex};
 
 use engine::Session;
 use mcp::{
-    CommandServer, PreviewSize, Previewer, SceneSink, TOOL_BATCH, TOOL_FINDINGS, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN,
-    TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_UNDO,
+    CommandServer, PreviewSize, Previewer, SceneSink, TOOL_ACTION, TOOL_BATCH, TOOL_FINDINGS, TOOL_LIST,
+    TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_UNDO,
 };
 use model::{ClassCode, Envelope, Id, Placement, Project};
 use rmcp::ServiceExt;
@@ -162,6 +162,7 @@ async fn a_foreign_client_lists_the_commands_and_batches_two_steps_into_one_undo
             TOOL_PREVIEW,
             mcp::TOOL_MATERIALS,
             TOOL_OPEN,
+            TOOL_ACTION,
         ]
     );
 
