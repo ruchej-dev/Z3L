@@ -47,6 +47,37 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[ ]` **U231** Settings window audit: fixed geometry, semantic collapsible layout and icon buttons
+  Why: The Settings window jumps in size when switching sections and mixes high- and
+   low-frequency controls in a chaotic order; the owner asks to audit it, fix its
+   width/geometry, reorganise by semantic grouping and user expectation, keep frequent settings
+   visible and fold rare ones at the bottom, and replace text buttons by icons with clear
+   tooltips where sensible.
+  Shape: Audit every control of crates/ui/src/settings.rs and the settings modal host in
+   app/src/main.rs (the window currently sets width 760 with a 150 nav and variable
+   min-height/scroll max-height per page, so content length/scrollbars change the modal size).
+   Fix the modal to one stable width and stable height clamped to the screen, with fixed nav
+   width, reserved scroll/gutter space and an internal scroll area so switching sections,
+   changing language or showing a scrollbar never moves or resizes the window; add geometry
+   tests that drive every section in En/Ru and assert identical outer rect. Reorganise settings
+   by semantic/frequency: General/Appearance (theme, palette, accent, language, UI scale, icon
+   display, panel visibility/opacity — most frequent, open), Viewport & snapping (display
+   style, grid, opening view, snap modes/steps/tolerance and kinds open near the top; gizmo,
+   cursor, display strengths, camera size, selection and diagnostic all-edges in lower
+   collapsed blocks), Scene & files (active scene factory material defaults, import weld
+   tolerance folded as rare), Shortcuts (searchable reference), Assistant (connection/process
+   frequent part open, consent list and advanced details collapsed); use collapsible sections
+   so only important/frequent groups start open and rare/advanced groups start closed; replace
+   text buttons with icons where the meaning is standard (Done/check, resets, copy/clear/remove
+   etc.) with hover tooltips, keep text where an icon would be ambiguous or destructive; record
+   the full audit and the before/after mapping in plan/notes/U231.md; follow ui-design skill,
+   add interaction and visual checks in both themes.
+  Done: The Settings window has a fixed width and stable height across sections, languages and
+   scrollbar appearance; controls are grouped semantically with frequent groups open at the top
+   and rare/advanced groups collapsed at the bottom; standard text buttons are icons with
+   tooltips; the audit/proposal mapping is in plan/notes/U231.md; geometry, interaction and
+   visual tests pass; cargo xtask ci is green.
+  `files: crates/ui/src/settings.rs,app/src/main.rs,crates/ui/src/section.rs,crates/ui/src/icons.rs,crates/text/src/messages.rs,app/src/frame_tests.rs`
 
 ## Bugs
 
@@ -103,37 +134,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **U231** Settings window audit: fixed geometry, semantic collapsible layout and icon buttons
-  Why: The Settings window jumps in size when switching sections and mixes high- and
-   low-frequency controls in a chaotic order; the owner asks to audit it, fix its
-   width/geometry, reorganise by semantic grouping and user expectation, keep frequent settings
-   visible and fold rare ones at the bottom, and replace text buttons by icons with clear
-   tooltips where sensible.
-  Shape: Audit every control of crates/ui/src/settings.rs and the settings modal host in
-   app/src/main.rs (the window currently sets width 760 with a 150 nav and variable
-   min-height/scroll max-height per page, so content length/scrollbars change the modal size).
-   Fix the modal to one stable width and stable height clamped to the screen, with fixed nav
-   width, reserved scroll/gutter space and an internal scroll area so switching sections,
-   changing language or showing a scrollbar never moves or resizes the window; add geometry
-   tests that drive every section in En/Ru and assert identical outer rect. Reorganise settings
-   by semantic/frequency: General/Appearance (theme, palette, accent, language, UI scale, icon
-   display, panel visibility/opacity — most frequent, open), Viewport & snapping (display
-   style, grid, opening view, snap modes/steps/tolerance and kinds open near the top; gizmo,
-   cursor, display strengths, camera size, selection and diagnostic all-edges in lower
-   collapsed blocks), Scene & files (active scene factory material defaults, import weld
-   tolerance folded as rare), Shortcuts (searchable reference), Assistant (connection/process
-   frequent part open, consent list and advanced details collapsed); use collapsible sections
-   so only important/frequent groups start open and rare/advanced groups start closed; replace
-   text buttons with icons where the meaning is standard (Done/check, resets, copy/clear/remove
-   etc.) with hover tooltips, keep text where an icon would be ambiguous or destructive; record
-   the full audit and the before/after mapping in plan/notes/U231.md; follow ui-design skill,
-   add interaction and visual checks in both themes.
-  Done: The Settings window has a fixed width and stable height across sections, languages and
-   scrollbar appearance; controls are grouped semantically with frequent groups open at the top
-   and rare/advanced groups collapsed at the bottom; standard text buttons are icons with
-   tooltips; the audit/proposal mapping is in plan/notes/U231.md; geometry, interaction and
-   visual tests pass; cargo xtask ci is green.
-  `files: crates/ui/src/settings.rs,app/src/main.rs,crates/ui/src/section.rs,crates/ui/src/icons.rs,crates/text/src/messages.rs,app/src/frame_tests.rs`
 - `[ ]` **J37** Assistant UI control with visible clicks and plan-mode navigation
   Why: The owner wants the in-app agent to work like a person at the program: open windows and
    panels, navigate and operate controls while the person sees where it clicks or types; plan
