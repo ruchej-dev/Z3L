@@ -124,20 +124,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    conventions, file anchors and diagnosis steps it teaches; no skill depends on a disabled pi
    MCP configuration; a new interface skill is listed in `AGENTS.md` §1.3 as the gate requires.
   `files: .pi/skills,crates/mcp/src/skills.rs,AGENTS.md`
-- `[ ]` **U222** Array is a standalone tool, not a section in any node card
-  Why: Array creation is drawn as a section inside every eligible node card (including the
-   frame card); the owner states that creating and editing an array is a standalone tool and
-   must not live in any node card.
-  Shape: Remove the Array section — create, edit settings and bake — from the placement card
-   for every node kind; introduce a standalone array tool in the tools/ribbon inventory with
-   its own activation, step hints, counts/spacing/mode fields and bake action, dispatching
-   node.array.create/set/bake in one undo entry per edit; update inventory rows, places,
-   icon/label messages and tests; keep array data and commands unchanged except the interface
-   location.
-  Done: No node card draws any array creation, setting or bake control; the standalone array
-   tool creates, edits and bakes an array with tests and a visual check; inventory and ui-rules
-   checks pass; cargo xtask ci is green.
-  `files: crates/ui/src/placement_card.rs,crates/ui/src/inventory.rs,crates/ui/src/toolbars.rs,crates/engine/src/array_cmds.rs,app/src/document.rs`
 - `[ ]` **U223** Panel card audit for all panel kinds and the bent-panel furtype
   Why: A flat panel card still contains controls converting the panel to a bent panel, while
    the owner requires a bent panel to have its own furnType when it becomes bent; the owner
@@ -325,6 +311,21 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/render_place.rs,crates/ui/src/render_page.rs,crates/final/src/lib.rs,app/src/scene_build.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **U222** Array is a standalone tool, not a section in any node card
+  Why: Array creation is drawn as a section inside every eligible node card (including the
+   frame card); the owner states that creating and editing an array is a standalone tool and
+   must not live in any node card.
+  Shape: Remove the Array section — create, edit settings and bake — from the placement card
+   for every node kind; introduce a standalone array tool in the tools/ribbon inventory with
+   its own activation, step hints, counts/spacing/mode fields and bake action, dispatching
+   node.array.create/set/bake in one undo entry per edit; update inventory rows, places,
+   icon/label messages and tests; keep array data and commands unchanged except the interface
+   location.
+  Done: No node card draws any array creation, setting or bake control; the standalone array
+   tool creates, edits and bakes an array with tests and a visual check; inventory and ui-rules
+   checks pass; cargo xtask ci is green.
+  `files: crates/ui/src/placement_card.rs,crates/ui/src/inventory.rs,crates/ui/src/toolbars.rs,crates/engine/src/array_cmds.rs,app/src/document.rs` — `87251a9`
 
 - `[x]` **U221** Frame card audit: dimensions, contact planes, container controls
   Why: The selected product-frame card lacks editable envelope dimensions, still shows array
