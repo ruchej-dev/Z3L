@@ -570,6 +570,9 @@ pub struct Use {
     pub named: BTreeMap<MaterialId, Vec<String>>,
     /// The ids a document names that the library does not hold.
     pub missing: Vec<MaterialId>,
+    /// The records the active scene uses: its panels/objects' bases and finishes and its resolved
+    /// catalogue instances' materials, for the Scene materials filter (U230).
+    pub scene: BTreeSet<MaterialId>,
 }
 
 impl Use {
@@ -746,6 +749,8 @@ pub struct MaterialWindow {
     status: Option<String>,
     /// The material whose viewport pick is armed, while the window is hidden for the pick (U229).
     assign_pick: Option<MaterialId>,
+    /// Whether the Materials tree shows only records used in the active scene (U230).
+    scene_only: bool,
 }
 
 impl MaterialWindow {
@@ -789,6 +794,7 @@ impl MaterialWindow {
         self.emboss_name.clear();
         self.generator_open = false;
         self.assign_pick = None;
+        self.scene_only = false;
         if let Some(editing) = self.editing.as_ref()
             && self.selection == Node::None
         {
@@ -819,6 +825,7 @@ impl MaterialWindow {
         self.emboss_name.clear();
         self.generator_open = false;
         self.assign_pick = None;
+        self.scene_only = false;
     }
 
     /// Whether the library search field holds text.
@@ -1079,6 +1086,11 @@ impl MaterialWindow {
     /// The material whose viewport pick is armed, or `None` while the window is shown normally (U229).
     pub fn assign_armed(&self) -> Option<MaterialId> {
         self.assign_pick
+    }
+
+    /// Whether the Materials tree is filtered to the active scene's used records (U230).
+    pub const fn scene_only(&self) -> bool {
+        self.scene_only
     }
 
     /// The material id the shell may arm in the active viewport: only a saved, clean library record.
@@ -1586,9 +1598,27 @@ fn tree_pane(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, used: 
         Tab::Procedural => Message::MaterialsProceduralSearch.text(lang),
     };
     ui.add(egui::TextEdit::singleline(&mut window.filter).hint_text(search_hint).desired_width(f32::INFINITY));
+    if window.tab == Tab::Materials {
+        let toggle = ui
+            .add(
+                egui::Button::new(RichText::new(Message::MaterialsSceneFilter.text(lang)).small())
+                    .selected(window.scene_only)
+                    .min_size(egui::vec2(ui.available_width(), ROW_HEIGHT)),
+            )
+            .on_hover_text(Message::MaterialsSceneFilterHint.text(lang));
+        if toggle.clicked() {
+            window.scene_only = !window.scene_only;
+            window.notice = None;
+        }
+    }
     let needle = window.filter.trim().to_lowercase();
     let matching = match window.tab {
-        Tab::Materials => library.records().filter(|record| matches_record(record, &needle)).count(),
+        Tab::Materials => library
+            .records()
+            .filter(|record| {
+                matches_record(record, &needle) && (!window.scene_only || used.scene.contains(&record.id()))
+            })
+            .count(),
         Tab::Textures => library.texture_assets().iter().filter(|asset| texture_matches(asset, &needle)).count(),
         Tab::Procedural => {
             procedural_entries(library, lang).iter().filter(|entry| procedural_matches(entry, &needle)).count()
@@ -1604,8 +1634,15 @@ fn tree_pane(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, used: 
     ui.label(RichText::new(count_line).small().color(theme::text_dim(ui)));
     if library.is_empty() && window.tab == Tab::Materials {
         ui.label(RichText::new(Message::MaterialsEmpty.text(lang)).color(theme::text_dim(ui)));
+    } else if window.tab == Tab::Materials && window.scene_only && used.scene.is_empty() {
+        ui.label(RichText::new(Message::MaterialsSceneEmpty.text(lang)).small().color(theme::text_dim(ui)));
     } else if matching == 0 {
-        ui.label(RichText::new(Message::MaterialPickerNoMatch.text(lang)).small().color(theme::text_dim(ui)));
+        let empty = if window.tab == Tab::Materials && window.scene_only {
+            Message::MaterialsSceneNoMatch
+        } else {
+            Message::MaterialPickerNoMatch
+        };
+        ui.label(RichText::new(empty.text(lang)).small().color(theme::text_dim(ui)));
     }
     if window.tab == Tab::Procedural {
         let entries = procedural_entries(library, lang);
@@ -1644,7 +1681,7 @@ fn tree_pane(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, used: 
             }
         });
         if direction != 0 {
-            let nodes = flatten_material_tree(window, library, &needle);
+            let nodes = flatten_material_tree(window, library, &needle, used);
             if !nodes.is_empty() {
                 let current = nodes.iter().position(|node| *node == window.selection);
                 let index = match current {
@@ -1693,10 +1730,13 @@ fn tree_pane(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, used: 
             let index = info.index();
             let records: Vec<&Material> = library
                 .records_of(index)
-                .filter(|record| tree_needle.is_empty() || matches_record(record, tree_needle))
+                .filter(|record| {
+                    (tree_needle.is_empty() || matches_record(record, tree_needle))
+                        && (!window.scene_only || used.scene.contains(&record.id()))
+                })
                 .collect();
-            let folders = folders_of(library, index, &records);
-            if !tree_needle.is_empty() && records.is_empty() && folders.is_empty() {
+            let folders = folders_of(library, index, &records, !window.scene_only);
+            if (!tree_needle.is_empty() || window.scene_only) && records.is_empty() && folders.is_empty() {
                 continue;
             }
             library_node(ui, window, library, info, &records, &folders, tree_needle, used, lang, act);
@@ -1711,7 +1751,7 @@ struct MaterialDrag {
 }
 
 /// The visible tree rows in drawing order, used by the keyboard arrows (U205).
-fn flatten_material_tree(window: &MaterialWindow, library: &Catalog, needle: &str) -> Vec<Node> {
+fn flatten_material_tree(window: &MaterialWindow, library: &Catalog, needle: &str, used: &Use) -> Vec<Node> {
     fn push_folder(
         out: &mut Vec<Node>,
         window: &MaterialWindow,
@@ -1741,10 +1781,13 @@ fn flatten_material_tree(window: &MaterialWindow, library: &Catalog, needle: &st
         let index = info.index();
         let records: Vec<&Material> = library
             .records_of(index)
-            .filter(|record| tree_needle.is_empty() || matches_record(record, tree_needle))
+            .filter(|record| {
+                (tree_needle.is_empty() || matches_record(record, tree_needle))
+                    && (!window.scene_only || used.scene.contains(&record.id()))
+            })
             .collect();
-        let folders = folders_of(library, index, &records);
-        if !tree_needle.is_empty() && records.is_empty() && folders.is_empty() {
+        let folders = folders_of(library, index, &records, !window.scene_only);
+        if (!tree_needle.is_empty() || window.scene_only) && records.is_empty() && folders.is_empty() {
             continue;
         }
         out.push(Node::Library(index));
@@ -2204,7 +2247,7 @@ fn matches_record(record: &Material, needle: &str) -> bool {
 }
 
 /// Every folder path of one source: the library's own list, each record's group and the parents.
-fn folders_of(library: &Catalog, index: usize, records: &[&Material]) -> Vec<String> {
+fn folders_of(library: &Catalog, index: usize, records: &[&Material], include_empty: bool) -> Vec<String> {
     let mut set: BTreeSet<String> = BTreeSet::new();
     let mut insert = |folder: &str| {
         let mut prefix = String::new();
@@ -2219,8 +2262,10 @@ fn folders_of(library: &Catalog, index: usize, records: &[&Material]) -> Vec<Str
             set.insert(prefix.clone());
         }
     };
-    for folder in library.folders_of(index) {
-        insert(folder);
+    if include_empty {
+        for folder in library.folders_of(index) {
+            insert(folder);
+        }
     }
     for record in records {
         if let Some(group) = record.group() {
@@ -9270,5 +9315,99 @@ mod tests {
         window.select(standard.records().next().expect("a standard record"));
         window.assign_pick = Some(standard_id);
         assert_eq!(window.assign_material(&standard), Some(standard_id), "read-only records assign by id");
+    }
+
+    #[test]
+    fn scene_materials_filter_combines_with_search_and_explains_both_empty_cases() {
+        let context = test_context(Lang::En);
+        let oak = material_with_group();
+        let gold = Material::of_base(id(2), "Gold", Base::matte([1.0, 0.766, 0.336]).expect("a metal"))
+            .expect("a record")
+            .with_group("Metal")
+            .expect("a group");
+        let library = Catalog::from(Library::new([oak, gold]).expect("two records"));
+        let oak_id = id(1);
+        let gold_id = id(2);
+        let used = Use { scene: BTreeSet::from([oak_id]), ..Use::default() };
+        let mut window = MaterialWindow::new();
+        window.open();
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1200.0, 900.0));
+
+        let frame = |context: &egui::Context, window: &mut MaterialWindow, events: Vec<egui::Event>| {
+            let mut act = None;
+            let output =
+                context.run_pass(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ctx| {
+                    act = show(ctx, window, &library, &used, None, None);
+                });
+            let texts = visible_text_rects(&output.shapes);
+            output.drop_without_applying_deltas();
+            (act, Shot { act: None, texts })
+        };
+        for _ in 0..2 {
+            let _ = frame(&context, &mut window, Vec::new());
+        }
+        let before = frame(&context, &mut window, Vec::new()).1;
+        assert!(before.drew("Oak") && before.drew("Gold"), "the unfiltered tree lists both: {:?}", before.texts);
+        assert!(before.drew("Wood (1)") && before.drew("Metal (1)"), "both folders are listed");
+
+        // Toggle the filter: only the scene's Oak remains, and the Metal folder is hidden.
+        let toggle = before
+            .rect(Message::MaterialsSceneFilter.text(Lang::En))
+            .expect("the tree offers the Scene materials filter")
+            .center();
+        for events in [
+            vec![egui::Event::PointerMoved(toggle)],
+            vec![egui::Event::PointerButton {
+                pos: toggle,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::PointerButton {
+                pos: toggle,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ] {
+            let _ = frame(&context, &mut window, events);
+        }
+        assert!(window.scene_only(), "the button toggles the scene filter");
+        let filtered = frame(&context, &mut window, Vec::new()).1;
+        assert!(filtered.drew("Oak"), "the scene's material is listed: {:?}", filtered.texts);
+        assert!(!filtered.drew("Gold"), "a record the scene does not use is hidden");
+        assert!(filtered.drew("Wood (1)"), "a folder with a used record stays");
+        assert!(!filtered.drew("Metal (1)"), "a folder with no used record is hidden");
+        assert!(filtered.drew("1 material"), "the count follows the filter: {:?}", filtered.texts);
+
+        // Search combines with the filter: a scene record matches, another record does not.
+        window.filter = "oak".to_owned();
+        let matched = frame(&context, &mut window, Vec::new()).1;
+        assert!(matched.drew("Oak"), "search and scene filter agree on Oak");
+        window.filter = "gold".to_owned();
+        let none = frame(&context, &mut window, Vec::new()).1;
+        assert!(!none.drew("Gold"), "Gold is outside the scene filter: {:?}", none.texts);
+        assert!(none.drew("0 materials"), "the filtered count is zero: {:?}", none.texts);
+        assert!(
+            none.drew(Message::MaterialsSceneNoMatch.text(Lang::En)),
+            "a search matching no scene record says so: {:?}",
+            none.texts
+        );
+
+        // An active scene that uses no material has its own sentence.
+        window.filter.clear();
+        window.scene_only = true;
+        let empty_used = Use::default();
+        let output = context.run_pass(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
+            let _ = show(ctx, &mut window, &library, &empty_used, None, None);
+        });
+        let texts = visible_text_rects(&output.shapes);
+        output.drop_without_applying_deltas();
+        assert!(
+            texts.iter().any(|(_, text)| text == Message::MaterialsSceneEmpty.text(Lang::En)),
+            "an empty scene explains the filter: {:?}",
+            texts.iter().map(|(_, text)| text).collect::<Vec<_>>()
+        );
+        let _ = (oak_id, gold_id);
     }
 }

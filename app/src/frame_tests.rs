@@ -12191,6 +12191,49 @@ fn the_material_window_picks_a_panel_to_assign_its_material_and_escape_cancels()
 }
 
 #[test]
+fn the_material_window_scene_filter_follows_assignments_and_removal() {
+    let mut harness = Harness::new("frame-material-scene-filter");
+    let _store = library_with_nested_folder(&mut harness);
+    let panel = Id::new(2).expect("the sample shelf");
+    let set = |harness: &mut Harness, material: Option<u32>| {
+        let params = serde_json::json!({ "node": panel, "material": material });
+        harness
+            .app
+            .tabs
+            .active_mut()
+            .session
+            .dispatch("node.material.set", &params)
+            .expect("assign the fixture material");
+    };
+    set(&mut harness, Some(1));
+    harness.settle();
+    harness.app.material_window.open();
+    harness.settle();
+    collapse_standard_library(&mut harness);
+    harness.click(material_point(&harness, Message::MaterialsSceneFilter.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.material_window.scene_only(), "the scene filter is on");
+    assert!(harness.drew("Oak"), "the panel's material is listed: {:?}", harness.drawn);
+    assert!(!harness.drew("Steel"), "an unused record is hidden");
+
+    // Assigning another record moves the revision and the filter follows without a reopen.
+    set(&mut harness, Some(2));
+    harness.settle();
+    assert!(harness.drew("Steel"), "the new assignment appears in the scene list");
+    assert!(harness.drew("1 material"), "the scene list holds the one assigned record: {:?}", harness.drawn);
+
+    // Clearing the panel's material leaves the scene using none: the empty sentence explains it.
+    set(&mut harness, None);
+    harness.settle();
+    assert!(
+        harness.drew(Message::MaterialsSceneEmpty.text(Lang::En)),
+        "the empty scene is explained: {:?}",
+        harness.drawn
+    );
+    assert!(!harness.drew("Steel"), "no record is listed in an empty scene");
+}
+
+#[test]
 fn the_material_window_saves_deletes_a_procedural_map_and_moves_a_record_with_backups() {
     let mut harness = Harness::new("frame-materials-procedural-save");
     let store = library_with_nested_folder(&mut harness);
