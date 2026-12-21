@@ -840,7 +840,7 @@ pub(crate) struct Document {
     /// The camera whose next viewport click picks the focus distance (U227), when armed.
     ///
     /// View state: it moves no revision and dies with the tab.
-    focus_pick: Option<Id>,
+    pub(crate) focus_pick: Option<Id>,
     /// The rubber band a primary drag on empty space draws, between its press and its release (U103).
     ///
     /// Only work-area paint and the selection read it: no mode owns the rectangle, and the document
@@ -939,6 +939,8 @@ pub(crate) struct Document {
     render_pane_actions: Vec<(crate::render_place::RenderSlot, ui::render_page::Action)>,
     /// Whether this tab shows its render place instead of its scene (U161).
     pub(crate) render_open: bool,
+    /// Whether the status bar should report the render save path was copied (Y50).
+    pub(crate) render_copied: bool,
     /// How many times this tab has evaluated a new scene, for the X158 kitchen probes: a gesture
     /// that previews in view state moves no revision and evaluates nothing.
     #[cfg(test)]
@@ -1240,6 +1242,7 @@ impl Document {
             render_panes: std::collections::HashMap::new(),
             render_pane_actions: Vec::new(),
             render_open: false,
+            render_copied: false,
             #[cfg(test)]
             refreshes: 0,
         };
@@ -3044,7 +3047,7 @@ impl Document {
     }
 
     /// Applies an auto-focus or pick request from the camera card (U227).
-    fn apply_camera_focus_request(&mut self, request: CameraFocusRequest, lang: Lang) {
+    pub(crate) fn apply_camera_focus_request(&mut self, request: CameraFocusRequest, lang: Lang) {
         match request {
             CameraFocusRequest::Pick { camera } => {
                 if self.session.project().camera(camera).is_none() {
@@ -3202,6 +3205,7 @@ impl Document {
         self.last_error = None;
         self.fit_notice = None;
         self.import_notice = None;
+        self.render_copied = false;
     }
 
     /// The sentence a view that moved under no hand still owes the bar, if it owes one.
@@ -8309,6 +8313,7 @@ impl Document {
                 cameras: &args.cameras,
                 lights: &args.lights,
                 regions: &args.regions,
+                camera_settings: None,
                 region_frame: args.region_frame,
                 camera_selected: args.camera_selected,
                 camera_size: args.camera_size,

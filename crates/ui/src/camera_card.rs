@@ -50,7 +50,7 @@ const AIM_LIMIT_MM: f64 = model::MAX_CONTOUR_COORDINATE.micrometres() as f64 / 1
 
 /// Persistent state of the camera card.
 #[derive(Debug, Default)]
-pub(crate) struct CameraCard {
+pub struct CameraCard {
     draft: Option<Draft>,
     error: Option<String>,
     /// The search text of the camera preset list (U228); view state, not document data.
@@ -207,7 +207,7 @@ fn aim_point(world: Placement) -> [f64; 3] {
 
 impl CameraCard {
     /// Draws the camera card and dispatches accepted edits, answering a view-camera request.
-    pub(crate) fn show(
+    pub fn show(
         &mut self,
         ui: &mut Ui,
         session: &mut Session,
