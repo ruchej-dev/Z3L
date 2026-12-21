@@ -2349,10 +2349,7 @@ mod tests {
                             continue;
                         }
                         let hit = *point + direction * t;
-                        let local = hit - portal.origin;
-                        let across = local.dot(portal.half_width) / portal.half_width.length_squared().max(1.0e-9);
-                        let down = local.dot(portal.half_height) / portal.half_height.length_squared().max(1.0e-9);
-                        if across.abs() > 1.0 || down.abs() > 1.0 {
+                        if !portal.contains(hit) {
                             continue;
                         }
                     }
@@ -2694,6 +2691,178 @@ mod tests {
             assert!(
                 split_ssim > single_ssim - 0.08,
                 "{samples} spp: split SSIM {split_ssim:.4} is within 0.08 of single {single_ssim:.4}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a GPU adapter and the owner's kitchen-photo scene; measures the portal mesh at 32 samples"]
+    fn the_kitchen_window_portal_mesh_does_not_regress_the_rectangle_at_32_samples() {
+        // Y42: on the owner's kitchen scene at 32 samples, the portal aperture mesh must beat the
+        // no-portal run in relative RMSE against a 512-sample reference and stay as good as the
+        // rectangle fallback (the kitchen opening is a rectangle, so the mesh is that rectangle).
+        let scene = std::env::var("Z3L_KITCHEN_PHOTO")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("/home/alx/Documents/Z3L/kitchen-photo.z3l"));
+        if !scene.is_file() {
+            println!("no kitchen-photo scene at {}; skipping the portal measurement", scene.display());
+            return;
+        }
+        if let Err(error) = SceneFile::read(&scene) {
+            println!(
+                "the kitchen-photo scene at {} does not load in this build ({error}); skipping the measurement",
+                scene.display()
+            );
+            return;
+        }
+        let Ok((device, queue)) = device() else {
+            println!("this machine has no GPU adapter to measure the portal mesh on");
+            return;
+        };
+        let (width, height) = (160u32, 120u32);
+        let args = RenderArgs {
+            scene,
+            out: PathBuf::from("unused"),
+            width,
+            height,
+            samples: 32,
+            exposure: 1.0,
+            studio: 30.0,
+            global_light: true,
+            camera: CameraChoice::Scene,
+            no_denoise: true,
+            no_retire: true,
+            denoise_strength: 100.0,
+            denoise_levels: 0,
+            aovs: Vec::new(),
+            neural_denoise: false,
+            time_budget: 0.0,
+            bounces: 24,
+            clamp: 0.0,
+            photon_map: false,
+            photon_count: r#final::DEFAULT_PHOTON_COUNT,
+            photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+            reservoir: false,
+            reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
+            look: r#final::Look::new(),
+            spectral: false,
+            format: Format::Png8,
+            only: None,
+            hide: Vec::new(),
+            crop: None,
+            region: None,
+        };
+        let prepared = prepare(&args, None).expect("the kitchen-photo scene evaluates");
+        let camera = camera_of(&prepared, &args);
+        let authored = prepared.evaluated.frame.lighting.clone();
+        let window =
+            authored.areas.iter().position(|area| area.portal.is_some()).expect("the kitchen window carries a portal");
+        assert!(!authored.areas[window].portal.expect("a portal").is_rectangle(), "the kitchen portal is a mesh");
+        // The portal only changes the window light's estimator, so the measurement isolates that light
+        // from the kitchen's other lamps and the studio, exactly as the pane measurement does (Y37).
+        let isolate = |lighting: &scene::Lighting| -> scene::Lighting {
+            let mut isolated = lighting.clone();
+            let light = isolated.areas[window];
+            let ies = isolated.area_ies.get(window).cloned();
+            isolated.areas = vec![light];
+            isolated.area_ies = ies.into_iter().collect();
+            isolated.points.clear();
+            isolated.point_ies.clear();
+            isolated.point_ies_frames.clear();
+            isolated.key_color = [0.0; 3];
+            isolated.environment = [0.0; 3];
+            isolated.sky = None;
+            isolated.ambient = 0.0;
+            isolated
+        };
+        let mesh_lighting = isolate(&authored);
+        let mut no_portal_lighting = mesh_lighting.clone();
+        for area in &mut no_portal_lighting.areas {
+            area.portal = None;
+        }
+        let mut rectangle_lighting = mesh_lighting.clone();
+        for area in &mut rectangle_lighting.areas {
+            if let Some(portal) = area.portal {
+                area.portal = Some(scene::Portal::rectangle(portal.origin, portal.half_width, portal.half_height));
+            }
+        }
+        let mut tracer = Tracer::new(&device).expect("the tracer compiles");
+        tracer.prepare(&device, &prepared.evaluated.frame, prepared.revision).expect("the frame uploads");
+        let render = |lighting: &scene::Lighting, samples: u32, bounces: u32| -> Vec<[f32; 3]> {
+            let progress = Progress::new(samples);
+            let snapshots = Snapshots::new();
+            let request = Request::new(width, height, samples).expect("a small request");
+            let accumulation = tracer
+                .render(
+                    &device,
+                    &queue,
+                    camera,
+                    lighting,
+                    request,
+                    r#final::Watch {
+                        progress: &progress,
+                        snapshots: &snapshots,
+                        neural: false,
+                        keep_frames: false,
+                        min_samples: r#final::denoise::MIN_SAMPLES,
+                        retire: false,
+                        budget: None,
+                        bounces,
+                        sample_clamp: 1.0e6,
+                        photon_map: false,
+                        photon_count: r#final::DEFAULT_PHOTON_COUNT,
+                        photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
+                        environment_map: None,
+                        light_mix: false,
+                        reservoir: false,
+                        reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
+                        spectral: false,
+                        denoise_levels: 0,
+                        aovs: &[],
+                        light_ids: &r#final::LightIds::default(),
+                    },
+                )
+                .expect("the scene renders");
+            accumulation.raw_image().expect("the samples average").linear().to_vec()
+        };
+        for bounces in [24u32, 1] {
+            let reference = render(&mesh_lighting, 512, bounces);
+            let relative = |picture: &[[f32; 3]]| -> f64 {
+                let mut squared = 0.0f64;
+                let mut power = 0.0f64;
+                for (pixel, truth) in picture.iter().zip(&reference) {
+                    for channel in 0..3 {
+                        let (pixel, truth) = (f64::from(pixel[channel]), f64::from(truth[channel]));
+                        squared += (pixel - truth) * (pixel - truth);
+                        power += truth * truth;
+                    }
+                }
+                (squared / power.max(1.0e-12)).sqrt()
+            };
+            let no_picture = render(&no_portal_lighting, 32, bounces);
+            let mesh_picture = render(&mesh_lighting, 32, bounces);
+            let no_portal = relative(&no_picture);
+            let rectangle = relative(&render(&rectangle_lighting, 32, bounces));
+            let mesh = relative(&mesh_picture);
+            let mut diff = 0.0f64;
+            let mut total = 0.0f64;
+            for (a, b) in no_picture.iter().zip(&mesh_picture) {
+                for channel in 0..3 {
+                    let (a, b) = (f64::from(a[channel]), f64::from(b[channel]));
+                    diff += (a - b) * (a - b);
+                    total += b * b;
+                }
+            }
+            println!(
+                "kitchen portal {bounces} bounce(s) 32 spp relative RMSE against 512 spp: no-portal {no_portal:.4}, \
+                 rectangle {rectangle:.4}, mesh {mesh:.4}; no-portal vs mesh picture diff {:.4}",
+                (diff / total.max(1.0e-12)).sqrt()
+            );
+            assert!(no_portal > 0.0 && mesh > 0.0, "the scene renders light");
+            assert!(mesh < no_portal, "the aperture mesh improves on the no-portal run: {mesh} against {no_portal}");
+            assert!(
+                mesh <= rectangle * 1.02,
+                "the aperture mesh does not regress against the rectangle: {mesh} against {rectangle}"
             );
         }
     }
