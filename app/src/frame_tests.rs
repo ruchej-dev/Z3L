@@ -1090,6 +1090,20 @@ fn the_render_button_turns_the_workspace_into_this_scene_s_render_place_and_back
 }
 
 #[test]
+fn a_live_render_pane_settings_button_opens_the_full_render_place() {
+    // Y49: the live pane's compact bar carries the gear to the full Render place instead of
+    // duplicating the full settings in the preview leaf.
+    let mut harness = Harness::new("frame-pane-settings");
+    harness.settle();
+    harness.app.tabs.active_mut().set_active_content(crate::view_layout::LeafContent::Render);
+    harness.settle();
+    assert!(!harness.app.tabs.active().render_open, "the pane is a viewport leaf, not the place");
+    harness.click(drawn_point(&harness, Message::RenderPaneSettings.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.tabs.active().render_open, "the pane's Settings button opens the full render place");
+}
+
+#[test]
 fn a_modifier_click_in_the_viewport_builds_the_selection_order() {
     // U102: a viewport click reads the same two modifiers a tree row does — Shift appends the node
     // the click resolved to and takes it back out on a second click, Ctrl removes one member, and a

@@ -1236,6 +1236,8 @@ pub enum Action {
     BrowseEnvironment,
     /// Switch a live render pane back to the scene view (U219).
     LeavePane,
+    /// Open the full render place/settings from a live render pane (Y49).
+    OpenSettings,
     /// Open the material window: the records this render draws with (Y14).
     Materials,
     /// Move the render's own camera, or report that a gesture settled.
@@ -2044,12 +2046,57 @@ fn picture_navigation(
     }
 }
 
-/// The live render pane a viewport leaf can become: the same picture, badges, status and region
-/// frame in the leaf's own rectangle, with compact camera/resolution/quality controls and the way
-/// back to the scene view (U219).
+/// The largest the pane's floating control bar grows, in points.
+pub(crate) const PANE_BAR_MAX_WIDTH: f32 = 680.0;
+
+/// Below this bar width the controls stack onto two centred rows (Y49).
+const PANE_BAR_COMPACT_WIDTH: f32 = 480.0;
+
+/// The heights of the one-row and two-row control bars, in points.
+const PANE_BAR_HEIGHT: f32 = 42.0;
+const PANE_COMPACT_BAR_HEIGHT: f32 = 78.0;
+
+/// The live render pane's two rectangles: the room the picture is fitted into and the floating
+/// control bar centred under it (Y49).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PaneLayout {
+    /// The picture, empty state and badges live here; the picture is centred and letterboxed in it.
+    pub(crate) room: egui::Rect,
+    /// The compact control bar, centred horizontally in the leaf and clear of the room.
+    pub(crate) bar: egui::Rect,
+}
+
+/// Lays out a live render pane in its leaf rectangle.
+///
+/// The bar is capped at [`PANE_BAR_MAX_WIDTH`] and centred in the leaf so side panels that cover the
+/// leaf's edges never cover the controls; it stacks into two rows under [`PANE_BAR_COMPACT_WIDTH`].
+/// The picture room takes the rest above the bar, so the floating controls never sit on the image.
+pub(crate) fn pane_layout(area: egui::Rect) -> PaneLayout {
+    let pad = theme::STEP * 2.0;
+    let inner = area.shrink(pad);
+    if !inner.is_positive() {
+        return PaneLayout { room: area, bar: area };
+    }
+    let width = inner.width().min(PANE_BAR_MAX_WIDTH);
+    let compact = width < PANE_BAR_COMPACT_WIDTH;
+    let wanted = if compact { PANE_COMPACT_BAR_HEIGHT } else { PANE_BAR_HEIGHT };
+    let height = wanted.min(inner.height() * 0.6);
+    let bar = egui::Rect::from_center_size(
+        egui::pos2(area.center().x, inner.bottom() - height * 0.5),
+        egui::vec2(width, height),
+    );
+    let room_bottom = (bar.top() - theme::STEP).max(inner.top());
+    let room = egui::Rect::from_min_max(inner.min, egui::pos2(inner.right(), room_bottom));
+    PaneLayout { room, bar }
+}
+
+/// The live render pane a viewport leaf can become: the render image fitted and letterboxed in the
+/// leaf, with only the preview-essential controls in a compact floating bar centred below it (Y49).
 ///
 /// It draws no host of its own and is clipped to `rect`; the Document calls it over the leaf's
-/// region while `Document::viewport` skips that leaf's scene pass.
+/// region while `Document::viewport` skips that leaf's scene pass. The pane keeps camera-drag
+/// interaction, draft preview and first-run behavior; the gear opens the full Render place with the
+/// complete settings, while the bar holds only camera, preset, samples, back, settings and Render/Stop.
 pub fn pane_show(ui: &mut Ui, rect: egui::Rect, id: egui::Id, active: bool, page: Page<'_>) -> Option<Action> {
     let lang = crate::language(ui.ctx());
     let mut action = None;
@@ -2079,22 +2126,12 @@ pub fn pane_show(ui: &mut Ui, rect: egui::Rect, id: egui::Id, active: bool, page
         return None;
     }
     let area = rect;
+    let layout = pane_layout(area);
+    let room = layout.room;
+    let bar = layout.bar;
     let painter = ui.painter().with_clip_rect(area);
     let panel_fill = theme::panel(ui);
     painter.rect_filled(area, egui::CornerRadius::ZERO, panel_fill);
-    let pad = theme::STEP * 2.0;
-    let inner = area.shrink(pad);
-    let top_height = 26.0;
-    let bottom_height = 78.0f32.min((inner.height() * 0.42).max(40.0));
-    let top = egui::Rect::from_min_max(inner.min, egui::pos2(inner.right(), inner.top() + top_height));
-    let bottom = egui::Rect::from_min_max(
-        egui::pos2(inner.left(), (inner.bottom() - bottom_height).max(top.bottom())),
-        inner.max,
-    );
-    let room = egui::Rect::from_min_max(
-        egui::pos2(inner.left(), top.bottom() + theme::STEP),
-        egui::pos2(inner.right(), bottom.top() - theme::STEP),
-    );
     paint_backdrop(ui, room);
     let fit_room = picture_fit_room(room);
     let camera_name = cameras
@@ -2136,12 +2173,13 @@ pub fn pane_show(ui: &mut Ui, rect: egui::Rect, id: egui::Id, active: bool, page
     } else {
         paint_empty_state(ui, &picture_painter, room, settings, &camera_name, lang);
     }
-    // Badges in the top bar: Draft preview / Rendering / Settled.
+    // Badges: Draft preview / Rendering / Settled, top-left of the picture room.
+    let badge_at = egui::pos2(room.left() + theme::STEP, room.top() + theme::STEP);
     if draft {
         paint_badge(
             ui,
             &painter,
-            egui::pos2(top.left() + 142.0, top.top() + 2.0),
+            badge_at,
             Message::RenderDraftBadge.text(lang).to_owned(),
             theme::floating(ui),
             theme::warn(ui),
@@ -2150,7 +2188,7 @@ pub fn pane_show(ui: &mut Ui, rect: egui::Rect, id: egui::Id, active: bool, page
         paint_badge(
             ui,
             &painter,
-            egui::pos2(top.left() + 142.0, top.top() + 2.0),
+            badge_at,
             Message::RenderRenderingBadge.text(lang).to_owned(),
             theme::accent_fill(ui),
             theme::accent(ui),
@@ -2159,31 +2197,12 @@ pub fn pane_show(ui: &mut Ui, rect: egui::Rect, id: egui::Id, active: bool, page
         paint_badge(
             ui,
             &painter,
-            egui::pos2(top.left() + 142.0, top.top() + 2.0),
+            badge_at,
             Message::RenderSettledBadge.text(lang).to_owned(),
             theme::floating(ui),
             theme::text(ui),
         );
     }
-    // Top bar: the title and the way back to the scene view.
-    ui.scope_builder(
-        egui::UiBuilder::new().max_rect(top).layout(egui::Layout::left_to_right(egui::Align::Center)),
-        |ui| {
-            ui.set_clip_rect(ui.clip_rect().intersect(top));
-            ui.set_width(top.width());
-            ui.spacing_mut().item_spacing.x = theme::STEP;
-            ui.label(RichText::new(Message::RenderPaneTitle.text(lang)).strong().color(theme::text(ui)));
-            let back_width = 88.0f32.min((ui.available_width() * 0.45).max(48.0));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add_sized(egui::vec2(back_width, 24.0), egui::Button::new(Message::RenderPaneBack.text(lang)))
-                    .clicked()
-                {
-                    action = Some(Action::LeavePane);
-                }
-            });
-        },
-    );
     // Picture navigation when this leaf is the active view.
     if active
         && let (Some(rendered), Some(picture)) = (picture_rect, picture)
@@ -2199,122 +2218,181 @@ pub fn pane_show(ui: &mut Ui, rect: egui::Rect, id: egui::Id, active: bool, page
     {
         action = Some(next);
     }
-    // Bottom bar: status + progress, then the compact camera/quality controls and Render action.
-    ui.scope_builder(egui::UiBuilder::new().max_rect(bottom).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
-        ui.set_clip_rect(ui.clip_rect().intersect(bottom));
-        ui.set_width(bottom.width());
-        ui.spacing_mut().item_spacing.y = theme::STEP;
-        if let Stage::Running(run) = stage {
-            ui.add_sized(
-                egui::vec2(bottom.width(), BAR_HEIGHT),
-                egui::ProgressBar::new(run.fraction()).corner_radius(theme::RADIUS),
-            );
-        }
-        let (status, colour) = if let Some(run) = stage.run() {
-            (readings(run, lang), theme::text_dim(ui))
-        } else if let Stage::Failed(reason) = stage {
-            (Message::RenderFailed.with(lang, [reason.clone()]), theme::danger(ui))
-        } else if picture.is_none() {
-            (Message::RenderPaneEmpty.text(lang).to_owned(), theme::text_dim(ui))
-        } else {
-            let summary = Message::RenderSizeSummary
-                .with(lang, [settings.width.to_string(), settings.height.to_string(), settings.samples.to_string()]);
-            (summary, theme::text_dim(ui))
-        };
-        ui.horizontal(|ui| {
-            let width = ui.available_width().max(0.0);
-            ui.add(egui::Label::new(RichText::new(status.clone()).small().color(colour)).truncate())
-                .on_hover_text(status);
-            if stage.is_running() {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let _ = width;
-                    if ui
-                        .add_sized(
-                            egui::vec2(64.0, 22.0),
-                            egui::Button::new(
-                                RichText::new(Message::RenderPaneStop.text(lang)).color(theme::danger(ui)),
-                            ),
-                        )
-                        .clicked()
-                    {
-                        action = Some(Action::Cancel);
-                    }
-                });
+    // The compact floating control bar, centred clear of side panels and the picture.
+    painter.rect_filled(bar, egui::CornerRadius::same(theme::RADIUS), theme::floating(ui));
+    painter.rect_stroke(
+        bar,
+        egui::CornerRadius::same(theme::RADIUS),
+        egui::Stroke::new(1.0, theme::line(ui)),
+        egui::StrokeKind::Inside,
+    );
+    if let Stage::Running(run) = stage {
+        let track = egui::Rect::from_min_max(
+            egui::pos2(bar.left() + theme::STEP, bar.bottom() - theme::STEP * 0.5),
+            egui::pos2(bar.right() - theme::STEP, bar.bottom() - 1.0),
+        );
+        painter.rect_filled(track, egui::CornerRadius::ZERO, theme::line(ui));
+        let fraction = run.fraction().clamp(0.0, 1.0);
+        let filled =
+            egui::Rect::from_min_max(track.min, egui::pos2(track.left() + track.width() * fraction, track.bottom()));
+        painter.rect_filled(filled, egui::CornerRadius::ZERO, theme::accent(ui));
+    }
+    let inner_pad = egui::vec2(theme::STEP, theme::STEP * 0.5);
+    let controls = bar.shrink2(inner_pad);
+    let compact = bar.width() < PANE_BAR_COMPACT_WIDTH;
+    ui.scope_builder(
+        egui::UiBuilder::new().max_rect(controls).layout(egui::Layout::top_down(egui::Align::Center)),
+        |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(bar));
+            ui.set_width(controls.width().max(0.0));
+            ui.spacing_mut().item_spacing = egui::vec2(theme::STEP, theme::STEP * 0.5);
+            if compact {
+                let row = (controls.width().max(0.0), (controls.height() * 0.5).max(20.0));
+                ui.allocate_ui_with_layout(
+                    egui::vec2(row.0, row.1),
+                    egui::Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::Center),
+                    |ui| {
+                        pane_back_control(ui, lang, &mut action);
+                        pane_settings_control(ui, true, lang, &mut action);
+                        pane_render_control(ui, stage, lang, &mut action);
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    egui::vec2(row.0, row.1),
+                    egui::Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::Center),
+                    |ui| {
+                        pane_camera_control(ui, id, cameras, camera_selected, &camera_name, &mut action);
+                        pane_preset_control(ui, id, settings, lang, &mut action);
+                        pane_samples_control(ui, settings, bounds, lang);
+                    },
+                );
+            } else {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(controls.width().max(0.0), controls.height().max(20.0)),
+                    egui::Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::Center),
+                    |ui| {
+                        pane_camera_control(ui, id, cameras, camera_selected, &camera_name, &mut action);
+                        pane_preset_control(ui, id, settings, lang, &mut action);
+                        pane_samples_control(ui, settings, bounds, lang);
+                        pane_back_control(ui, lang, &mut action);
+                        pane_settings_control(ui, false, lang, &mut action);
+                        pane_render_control(ui, stage, lang, &mut action);
+                    },
+                );
             }
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = theme::STEP;
-            for (mode_value, label) in [
-                (PictureMode::View, Message::RenderModeView),
-                (PictureMode::Camera, Message::RenderModeCamera),
-                (PictureMode::Region, Message::RenderModeRegion),
-            ] {
-                let button = egui::Button::new(label.text(lang)).selected(mode == mode_value);
-                if ui.add_enabled(picture.is_some(), button).clicked() {
-                    action = Some(Action::SetMode(mode_value));
-                }
-            }
-            let camera_text = short_label(&camera_name, 12);
-            egui::ComboBox::from_id_salt(("render.pane.camera", id))
-                .width(94.0)
-                .selected_text(RichText::new(camera_text).color(theme::text(ui)))
-                .show_ui(ui, |ui| {
-                    for option in cameras {
-                        let row = ui
-                            .add(
-                                egui::Button::new(RichText::new(option.name.clone()).color(theme::text(ui)))
-                                    .selected(option.choice == camera_selected)
-                                    .min_size(egui::vec2(ui.available_width().max(0.0), 24.0)),
-                            )
-                            .on_hover_text(option.name.clone());
-                        if row.clicked() {
-                            action = Some(Action::ChooseCamera(option.choice));
-                            ui.close();
-                        }
-                    }
-                });
-            let preset_text = Preset::matching(settings)
-                .map(|preset| preset.label().text(lang).to_owned())
-                .unwrap_or_else(|| Message::RenderPresetCustom.text(lang).to_owned());
-            egui::ComboBox::from_id_salt(("render.pane.preset", id))
-                .width(86.0)
-                .selected_text(RichText::new(short_label(&preset_text, 10)).color(theme::text(ui)))
-                .show_ui(ui, |ui| {
-                    for preset in Preset::ALL {
-                        let row = ui
-                            .add(
-                                egui::Button::new(RichText::new(preset.label().text(lang)).color(theme::text(ui)))
-                                    .selected(Preset::matching(settings) == Some(preset))
-                                    .min_size(egui::vec2(ui.available_width().max(0.0), 24.0)),
-                            )
-                            .on_hover_text(preset.headline(lang));
-                        if row.clicked() {
-                            settings.apply(preset);
-                            ui.close();
-                        }
-                    }
-                });
-            ui.label(RichText::new(Message::RenderPaneSamples.text(lang)).small().color(theme::text_dim(ui)));
-            Scrub::new(&mut settings.samples)
-                .decimals(0)
-                .speed(1.0)
-                .range(bounds.min_samples..=bounds.max_samples)
-                .policy(CommitPolicy::Live)
-                .show(ui);
-            let running = stage.is_running();
-            let label = if running { Message::RenderPaneStop } else { Message::RenderPaneRenderAction };
-            let button = egui::Button::new(RichText::new(label.text(lang)).strong().color(theme::text(ui)))
-                .fill(theme::accent_fill(ui))
-                .stroke(egui::Stroke::new(1.0, theme::accent(ui)));
-            if ui.add_enabled(!running, button).clicked() {
-                action = Some(if running { Action::Cancel } else { Action::Render });
-            }
-        });
-    });
+        },
+    );
     if stage.is_running() {
         ui.ctx().request_repaint_after(Duration::from_millis(120));
     }
     action
+}
+
+fn pane_camera_control(
+    ui: &mut Ui,
+    id: egui::Id,
+    cameras: &[CameraOption],
+    selected: CameraChoice,
+    camera_name: &str,
+    action: &mut Option<Action>,
+) {
+    let camera_text = short_label(camera_name, 12);
+    egui::ComboBox::from_id_salt(("render.pane.camera", id))
+        .width(86.0)
+        .selected_text(RichText::new(camera_text).color(theme::text(ui)))
+        .show_ui(ui, |ui| {
+            for option in cameras {
+                let row = ui
+                    .add(
+                        egui::Button::new(RichText::new(option.name.clone()).color(theme::text(ui)))
+                            .selected(option.choice == selected)
+                            .min_size(egui::vec2(ui.available_width().max(0.0), 24.0)),
+                    )
+                    .on_hover_text(option.name.clone());
+                if row.clicked() {
+                    *action = Some(Action::ChooseCamera(option.choice));
+                    ui.close();
+                }
+            }
+        });
+}
+
+fn pane_preset_control(
+    ui: &mut Ui,
+    id: egui::Id,
+    settings: &mut Settings,
+    lang: text::Lang,
+    action: &mut Option<Action>,
+) {
+    let _ = action;
+    let preset_text = Preset::matching(settings)
+        .map(|preset| preset.label().text(lang).to_owned())
+        .unwrap_or_else(|| Message::RenderPresetCustom.text(lang).to_owned());
+    egui::ComboBox::from_id_salt(("render.pane.preset", id))
+        .width(78.0)
+        .selected_text(RichText::new(short_label(&preset_text, 10)).color(theme::text(ui)))
+        .show_ui(ui, |ui| {
+            for preset in Preset::ALL {
+                let row = ui
+                    .add(
+                        egui::Button::new(RichText::new(preset.label().text(lang)).color(theme::text(ui)))
+                            .selected(Preset::matching(settings) == Some(preset))
+                            .min_size(egui::vec2(ui.available_width().max(0.0), 24.0)),
+                    )
+                    .on_hover_text(preset.headline(lang));
+                if row.clicked() {
+                    settings.apply(preset);
+                    ui.close();
+                }
+            }
+        });
+}
+
+fn pane_samples_control(ui: &mut Ui, settings: &mut Settings, bounds: Bounds, lang: text::Lang) {
+    ui.label(RichText::new(Message::RenderPaneSamples.text(lang)).small().color(theme::text_dim(ui)));
+    Scrub::new(&mut settings.samples)
+        .decimals(0)
+        .speed(1.0)
+        .range(bounds.min_samples..=bounds.max_samples)
+        .policy(CommitPolicy::Live)
+        .show(ui);
+}
+
+fn pane_back_control(ui: &mut Ui, lang: text::Lang, action: &mut Option<Action>) {
+    let label = Message::RenderPaneBack.text(lang);
+    if ui.add_sized(egui::vec2(78.0, 24.0), egui::Button::new(label)).on_hover_text(label).clicked() {
+        *action = Some(Action::LeavePane);
+    }
+}
+
+fn pane_settings_control(ui: &mut Ui, compact: bool, lang: text::Lang, action: &mut Option<Action>) {
+    let label = Message::RenderPaneSettings.text(lang);
+    let clicked = if compact {
+        crate::icons::icon_button_sized(ui, crate::icons::actions::SETTINGS, 24.0, 16.0, label, true, false).clicked()
+    } else if let Some(image) = crate::icons::icon_image(ui, crate::icons::actions::SETTINGS, 16.0) {
+        ui.add(egui::Button::image_and_text(image, RichText::new(label).color(theme::text(ui))))
+            .on_hover_text(label)
+            .clicked()
+    } else {
+        ui.button(label).clicked()
+    };
+    if clicked {
+        *action = Some(Action::OpenSettings);
+    }
+}
+
+fn pane_render_control(ui: &mut Ui, stage: &Stage, lang: text::Lang, action: &mut Option<Action>) {
+    let running = stage.is_running();
+    let label = if running { Message::RenderPaneStop } else { Message::RenderPaneRenderAction };
+    let ink = if running { theme::danger(ui) } else { theme::text(ui) };
+    let fill = if running { theme::panel(ui) } else { theme::accent_fill(ui) };
+    let stroke = if running { theme::danger(ui) } else { theme::accent(ui) };
+    let button = egui::Button::new(RichText::new(label.text(lang)).strong().color(ink))
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0, stroke));
+    if ui.add_sized(egui::vec2(64.0, 24.0), button).clicked() {
+        *action = Some(if running { Action::Cancel } else { Action::Render });
+    }
 }
 
 /// The row under the picture: the bar while a run is in flight, or the draft's own note, and the
@@ -5441,57 +5519,151 @@ mod tests {
     }
 
     #[test]
-    fn a_live_render_pane_draws_its_controls_and_asks_to_return_to_the_scene() {
-        // U219: the pane draws the title, the way back, the camera/preset/samples controls, the
-        // Render action and the state badge inside its leaf rectangle.
-        let texture = egui::TextureId::Managed(9);
-        let mut settings = Settings::draft();
-        let mut view = PictureView::default();
-        let stage = Stage::Done(run(4, 4));
-        let cameras = [CameraOption {
-            choice: CameraChoice::View,
-            name: Message::RenderViewCameraName.text(text::Lang::En).to_owned(),
-        }];
-        let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 620.0));
-        let input = egui::RawInput { screen_rect: Some(area), ..Default::default() };
-        let ctx = egui::Context::default();
-        let mut output = ctx.run_ui(input, |ui| {
-            pane_show(
-                ui,
-                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 520.0)),
-                egui::Id::unique("test.pane"),
-                true,
-                Page {
-                    scene: "Cabinet",
-                    cameras: &cameras,
-                    lights: &[],
-                    regions: &[],
-                    region_frame: None,
-                    camera_selected: CameraChoice::View,
-                    camera_size: None,
-                    camera_free: false,
-                    environment: &model::Environment::None,
-                    settings: &mut settings,
-                    bounds: bounds(),
-                    stage: &stage,
-                    picture: Some(Picture { texture, width: 320, height: 200, frame: PictureFrame::full(320, 200) }),
-                    has_image: true,
-                    saved: None,
-                    mode: PictureMode::Camera,
-                    view: &mut view,
-                    draft: false,
-                },
-            );
-        });
-        output.textures_delta.clear();
+    fn the_live_render_pane_centres_its_picture_room_and_floating_bar() {
+        for area in [
+            egui::Rect::from_min_size(egui::pos2(40.0, 30.0), egui::vec2(320.0, 240.0)),
+            egui::Rect::from_min_size(egui::pos2(40.0, 30.0), egui::vec2(900.0, 620.0)),
+            egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(140.0, 600.0)),
+        ] {
+            let layout = pane_layout(area);
+            assert!(layout.room.is_positive(), "a positive picture room at {area:?}");
+            assert!(layout.bar.is_positive(), "a positive control bar at {area:?}");
+            assert!((layout.bar.center().x - area.center().x).abs() < 1.0e-3, "the bar is centred at {area:?}");
+            assert!(area.contains_rect(layout.room), "the room stays inside the leaf at {area:?}");
+            assert!(area.contains_rect(layout.bar), "the bar stays inside the leaf at {area:?}");
+            assert!(layout.bar.width() <= PANE_BAR_MAX_WIDTH + 1.0e-3, "the bar is capped at {area:?}");
+            assert!(layout.room.bottom() <= layout.bar.top() + 1.0e-3, "the bar never covers the room at {area:?}");
+        }
+        let wide = pane_layout(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 620.0)));
+        let narrow = pane_layout(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 240.0)));
+        assert!(wide.bar.width() > narrow.bar.width(), "a wide leaf gets the capped bar, a narrow one shrinks");
+        assert!(
+            pane_layout(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 620.0))).bar.height()
+                < narrow.bar.height(),
+            "the narrow bar stacks two rows"
+        );
+    }
+
+    /// One live render pane driven frame by frame for the interaction tests.
+    struct PaneRun {
+        ctx: egui::Context,
+        id: egui::Id,
+        leaf: egui::Rect,
+        settings: Settings,
+        view: PictureView,
+        stage: Stage,
+        cameras: Vec<CameraOption>,
+    }
+
+    impl PaneRun {
+        fn new(stage: Stage) -> Self {
+            Self {
+                ctx: egui::Context::default(),
+                id: egui::Id::unique("test.pane"),
+                leaf: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 620.0)),
+                settings: Settings::draft(),
+                view: PictureView::default(),
+                stage,
+                cameras: vec![CameraOption {
+                    choice: CameraChoice::View,
+                    name: Message::RenderViewCameraName.text(text::Lang::En).to_owned(),
+                }],
+            }
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> (Option<Action>, egui::FullOutput) {
+            let input = egui::RawInput { screen_rect: Some(self.leaf), events, ..Default::default() };
+            let mut action = None;
+            let mut output = self.ctx.run_ui(input, |ui| {
+                action = pane_show(
+                    ui,
+                    self.leaf,
+                    self.id,
+                    true,
+                    Page {
+                        scene: "Cabinet",
+                        cameras: &self.cameras,
+                        lights: &[],
+                        regions: &[],
+                        region_frame: None,
+                        camera_selected: CameraChoice::View,
+                        camera_size: None,
+                        camera_free: false,
+                        environment: &model::Environment::None,
+                        settings: &mut self.settings,
+                        bounds: bounds(),
+                        stage: &self.stage,
+                        picture: Some(Picture {
+                            texture: egui::TextureId::Managed(9),
+                            width: 320,
+                            height: 200,
+                            frame: PictureFrame::full(320, 200),
+                        }),
+                        has_image: true,
+                        saved: None,
+                        mode: PictureMode::Camera,
+                        view: &mut self.view,
+                        draft: false,
+                    },
+                );
+            });
+            std::mem::take(&mut output.textures_delta).clear();
+            (action, output)
+        }
+
+        fn click(&mut self, needle: &str) -> Option<Action> {
+            let (_, output) = self.frame(Vec::new());
+            let at = text_center_where(&output, |text| text == needle)
+                .or_else(|| text_center(&output, needle))
+                .unwrap_or_else(|| panic!("`{needle}` is not drawn"));
+            let press = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            self.frame(vec![egui::Event::PointerMoved(at)]);
+            self.frame(vec![press(true)]);
+            self.frame(vec![press(false)]).0
+        }
+    }
+
+    #[test]
+    fn a_live_render_pane_draws_its_compact_controls_and_asks_to_open_settings() {
+        let mut run = PaneRun::new(Stage::Done(run(4, 4)));
+        let (_, output) = run.frame(Vec::new());
         for label in [
-            Message::RenderPaneTitle.text(text::Lang::En),
             Message::RenderPaneBack.text(text::Lang::En),
             Message::RenderPaneRenderAction.text(text::Lang::En),
+            Message::RenderPaneSettings.text(text::Lang::En),
             Message::RenderSettledBadge.text(text::Lang::En),
             Message::RenderPaneSamples.text(text::Lang::En),
         ] {
             assert!(text_center_where(&output, |text| text == label).is_some(), "the pane draws `{label}`");
         }
+        for removed in [
+            Message::RenderModeView.text(text::Lang::En),
+            Message::RenderModeCamera.text(text::Lang::En),
+            Message::RenderModeRegion.text(text::Lang::En),
+            Message::RenderPaneTitle.text(text::Lang::En),
+        ] {
+            assert!(
+                text_center_where(&output, |text| text == removed).is_none(),
+                "the preview pane does not draw `{removed}`"
+            );
+        }
+        assert_eq!(run.click(Message::RenderPaneRenderAction.text(text::Lang::En)), Some(Action::Render));
+        assert_eq!(run.click(Message::RenderPaneBack.text(text::Lang::En)), Some(Action::LeavePane));
+        assert_eq!(run.click(Message::RenderPaneSettings.text(text::Lang::En)), Some(Action::OpenSettings));
+    }
+
+    #[test]
+    fn a_running_live_render_pane_offers_stop_as_cancel() {
+        let mut run = PaneRun::new(Stage::Running(run(2, 8)));
+        let (_, output) = run.frame(Vec::new());
+        assert!(
+            text_center_where(&output, |text| text == Message::RenderRenderingBadge.text(text::Lang::En)).is_some()
+        );
+        assert_eq!(run.click(Message::RenderPaneStop.text(text::Lang::En)), Some(Action::Cancel));
     }
 }
