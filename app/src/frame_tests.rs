@@ -12127,6 +12127,70 @@ fn a_schema_five_workshop_library_offers_its_upgrade_when_the_window_opens() {
 }
 
 #[test]
+fn the_material_window_picks_a_panel_to_assign_its_material_and_escape_cancels() {
+    let mut harness = Harness::new("frame-material-pick");
+    let _store = library_with_nested_folder(&mut harness);
+    harness.app.material_window.open();
+    harness.settle();
+    collapse_standard_library(&mut harness);
+    harness.click(material_point(&harness, "Oak"), egui::PointerButton::Primary);
+    harness.settle();
+    let material = harness.app.material_window.editing().expect("Oak is open");
+    let panel = Id::new(2).expect("the sample shelf");
+    let before = harness.revision();
+
+    // Arm the pick: the window steps aside for the viewport and the hint strip says what to click.
+    harness.click(material_control(&harness, Message::MaterialAssign.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(harness.app.material_window.assign_armed(), Some(material), "the button arms the open record");
+    assert_eq!(harness.app.shell.material_pick, Some(material), "the shell mirrors the armed record into the viewport");
+    assert!(
+        harness.drew(&Message::MaterialAssignArmed.with(Lang::En, ["Oak"])),
+        "the hint strip names the material: {:?}",
+        harness.drawn
+    );
+    assert!(!harness.drew(Message::MaterialAssign.text(Lang::En)), "the material window is hidden while picking");
+
+    // Click the shelf in the viewport: one node.material.set and one undo entry.
+    let point = harness.node_point(panel);
+    harness.click(point, egui::PointerButton::Primary);
+    let reference = model::MaterialRef::new(material.get()).expect("a material reference");
+    assert_eq!(
+        harness.app.tabs.active().session.project().panel(panel).expect("panel").render_material(),
+        Some(reference),
+        "the clicked panel wears the open material"
+    );
+    assert_eq!(harness.revision().get(), before.get() + 1, "one assignment is one revision");
+    assert_eq!(harness.selected(), vec![panel], "the assigned node is selected for feedback");
+    assert_eq!(harness.app.material_window.assign_armed(), None, "a successful pick disarms");
+    assert!(harness.app.material_window.is_open(), "the material window returns after the pick");
+    let node_name =
+        harness.app.tabs.active().session.project().node(panel).expect("the picked panel").name().to_owned();
+    let status = harness.app.material_window.status().expect("the window reports the assigned node");
+    assert!(status.contains("Oak") && status.contains(&node_name), "{status}");
+    harness.app.tabs.active_mut().session.undo().expect("one undo entry");
+    assert_eq!(
+        harness.app.tabs.active().session.project().panel(panel).expect("panel").render_material(),
+        None,
+        "undo restores the previous appearance"
+    );
+
+    // Arm again and cancel with Escape: the window returns and the scene keeps its revision.
+    harness.app.material_window.open();
+    harness.settle();
+    harness.click(material_control(&harness, Message::MaterialAssign.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(harness.app.material_window.assign_armed(), Some(material));
+    let revision = harness.revision();
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert_eq!(harness.app.material_window.assign_armed(), None, "Escape cancels the pick first");
+    assert_eq!(harness.app.shell.material_pick, None, "the viewport pick is cleared");
+    assert!(harness.app.material_window.is_open(), "Escape cancels the pick, not the window");
+    assert!(harness.drew(Message::MaterialAssign.text(Lang::En)), "the material window is back");
+    assert_eq!(harness.revision(), revision, "cancelling the pick writes nothing");
+}
+
+#[test]
 fn the_material_window_saves_deletes_a_procedural_map_and_moves_a_record_with_backups() {
     let mut harness = Harness::new("frame-materials-procedural-save");
     let store = library_with_nested_folder(&mut harness);

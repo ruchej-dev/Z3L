@@ -1994,6 +1994,36 @@ messages! {
         "A folder is names separated by / without empty parts, at most 60 characters.",
         "Папка — это имена через / без пустых частей, не длиннее 60 символов."
     ],
+    MaterialAssign = ["Assign to object", "Назначить объекту"],
+    MaterialAssignHint = [
+        "Click a panel or object in the viewport to assign this material. Esc cancels.",
+        "Щёлкните панель или объект во вьюпорте, чтобы назначить этот материал. Esc — отмена."
+    ],
+    MaterialAssignCancelHint = [
+        "Cancel assigning and return to the material window.",
+        "Отменить назначение и вернуться к окну материалов."
+    ],
+    MaterialAssignArmed = [
+        "Assign «{}»: click a panel or object in the viewport · Esc cancels",
+        "Назначить «{}»: щёлкните панель или объект во вьюпорте · Esc — отмена"
+    ],
+    MaterialAssignDone = ["Assigned «{}» to {}.", "Материал «{}» назначен: {}."],
+    MaterialAssignNoNode = [
+        "Click a panel or object in the viewport.",
+        "Щёлкните панель или объект во вьюпорте."
+    ],
+    MaterialAssignUnsupported = [
+        "This node cannot wear a material; click a panel or object.",
+        "Этой ноде нельзя назначить материал; щёлкните панель или объект."
+    ],
+    MaterialAssignInstance = [
+        "A catalogue instance wears the materials its model states; click a panel or object.",
+        "Каталожный экземпляр носит материалы своей модели; щёлкните панель или объект."
+    ],
+    MaterialAssignMissing = [
+        "The selected material is no longer in the library.",
+        "Выбранного материала больше нет в библиотеке."
+    ],
     MaterialsTabProcedural = ["Procedural maps", "Процедурные карты"],
     MaterialsTextureRoleAll = ["All", "Все"],
     MaterialsTextureRoleBase = ["Base", "Основные"],
