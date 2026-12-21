@@ -35,6 +35,14 @@ replaces it.
 
 Answering the next step has its own procedure (§1.1); it never re-derives the state from the code.
 
+**Ask the knowledge base before building.** `cargo xtask kb <words…>` is a deterministic lexical
+lookup over the generated index at `docs/knowledge/index.md`: every registered command id, class
+row, plan map row, ADR, domain chapter and skill carries a stable anchor, a source path and the
+paths it cites. It answers where a mechanism lives and which decision explains it before code is
+read or invented, and `.pi/skills/project-knowledge/SKILL.md` is its procedure. Regenerate the index
+with `cargo xtask kb --write` whenever a command, class row, map row, ADR, domain section or skill
+is added or renamed; `cargo xtask kb --check` runs in `cargo xtask ci` and refuses a missing entry.
+
 **Prior art is one command.** K3-Mebel is the program whose behaviour our domain follows, and its
 documentation answers what the tree cannot: what a groove is in a workshop, which operation stores a
 tool, what an end treatment's numbers mean. `cargo xtask k3 <words…>` searches that documentation,

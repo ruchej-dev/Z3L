@@ -52,9 +52,10 @@ struct Binding {
 }
 
 /// One registered command, as the registry names it.
-struct Command {
-    what: String,
-    label: String,
+pub(crate) struct Command {
+    pub(crate) what: String,
+    pub(crate) label: String,
+    pub(crate) file: String,
 }
 
 /// Checks the inventory against the registry and the ribbon map; returns how many files it read.
@@ -494,7 +495,7 @@ fn last_segment(path: &str) -> &str {
 }
 
 /// Every command the engine registers: its id, the const that defines it and the message it prints.
-fn registered(root: &Path) -> Result<BTreeMap<String, Command>, String> {
+pub(crate) fn registered(root: &Path) -> Result<BTreeMap<String, Command>, String> {
     let path = root.join(REGISTRY);
     let source = std::fs::read_to_string(&path).map_err(|error| format!("cannot read `{REGISTRY}`: {error}"))?;
     let file = syn::parse_file(&source).map_err(|error| format!("`{REGISTRY}` does not parse as Rust: {error}"))?;
@@ -512,8 +513,8 @@ fn registered(root: &Path) -> Result<BTreeMap<String, Command>, String> {
             let Some((module, name)) = path.split_once("::") else {
                 return Err(format!("`{REGISTRY}`: `{path}` does not name a `module::CONST`"));
             };
-            let (id, label) = resolve(root, module, name)?;
-            commands.insert(id, Command { what: path, label });
+            let (id, label, file) = resolve(root, module, name)?;
+            commands.insert(id, Command { what: path, label, file });
         }
     }
     if commands.is_empty() {
@@ -523,9 +524,10 @@ fn registered(root: &Path) -> Result<BTreeMap<String, Command>, String> {
 }
 
 /// Resolves one `module::CONST` registry entry to the id and label its `CommandSpec::new` names.
-fn resolve(root: &Path, module: &str, name: &str) -> Result<(String, String), String> {
+fn resolve(root: &Path, module: &str, name: &str) -> Result<(String, String, String), String> {
     for file in module_files(root, module)? {
         let shown = file.to_string_lossy().replace('\\', "/");
+        let relative = file.strip_prefix(root).unwrap_or(&file).to_string_lossy().replace('\\', "/");
         let Ok(source) = std::fs::read_to_string(&file) else { continue };
         let Ok(parsed) = syn::parse_file(&source) else { continue };
         let Some((id_const, label_const)) = spec(&parsed, name) else { continue };
@@ -534,7 +536,7 @@ fn resolve(root: &Path, module: &str, name: &str) -> Result<(String, String), St
         };
         // The spec names its label const; the row has to agree with the message that const holds.
         let label = const_path(&parsed, &label_const).unwrap_or(label_const);
-        return Ok((id, label));
+        return Ok((id, label, relative));
     }
     Err(format!(
         "`{REGISTRY}` names `{module}::{name}`, and `{ENGINE_TREE}/{module}` does not define it as a \
