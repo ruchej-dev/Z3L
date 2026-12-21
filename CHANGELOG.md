@@ -22,6 +22,7 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The Settings window keeps one fixed size across every section, language and scrollbar, groups its controls into collapsible frequent-open and rare-collapsed sections under five navigation entries, and uses icon buttons with tooltips for Done, resets and remembered-endpoint actions (U231).
 - The material window tree gains a **Scene materials** filter that shows only the render materials the active scene uses, combines with the search field and folder tree, and follows assignments and removals live; empty scenes and searches with no scene match explain themselves (U230).
 - Starting a render no longer leaves a blocky camera draft as the first frame and finished renders no longer show a Settled/Готово badge over the picture; the picture transitions cleanly from progressive results to the final image (Y52).
 - While a render runs the picture area now shows progressive intermediate results for full renders (including repeat renders) and evolving camera drafts, replaced cleanly by the finished denoised picture when complete; Cancel stops further updates (Y51).
