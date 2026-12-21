@@ -877,6 +877,13 @@ pub const ROWS: &[Row] = &[
         icon: None,
     },
     Row {
+        id: "node.reparent",
+        label: Message::CmdReparent,
+        places: &[Place::ContextMenu],
+        applies: Applies::Context(ActsOn::Container),
+        icon: None,
+    },
+    Row {
         id: "node.contact_plane.set",
         label: Message::CmdSetContactPlane,
         places: &[Place::Ribbon],

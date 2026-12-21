@@ -705,7 +705,8 @@ table, not from our digits.
 - Whether an object may carry more than one class (hardware that is also a fitting family) is still
   open; a second class would need a rule for which one an algorithm reads.
 - `host` is written as a code prefix, so `10.2` means every facade and `10.01` every cabinet form.
-  The mounting gate (T4) decides by prefix (`ClassCode::is_hosted_in`): a hinge sits on any facade
+  The mounting gate (T4) decides by prefix (`ClassCode::is_hosted_in`), on class assignment, on
+  `node.reparent` and when a container is flattened or converted: a hinge sits on any facade
   and a runner under any drawer box, and a row that must not accept a sibling narrows its prefix
   (`10.30` is the made drawer box alone) rather than gaining a second field. A prefix has proven
   enough; no rule needs an exact class yet.

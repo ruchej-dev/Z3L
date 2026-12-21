@@ -635,9 +635,10 @@ All changes are `engine` commands with stable ids and typed parameters. The UI n
 - `node.duplicate` — panel, group or nested assembly. The whole subtree receives fresh ids, keeps its placements and is inserted after the original.
 - `node.group` — two or more sibling nodes and a non-blank name. Wraps them in a new group with an identity placement; order and world transforms are preserved.
 - `node.ungroup` — a group. Replaces it with its children, composing each child placement with the removed group so nothing moves. Panels are atomic leaves and assemblies are components; both are rejected.
+- `node.reparent` — one or more nodes, a target container and an optional order index. Converts each node's placement into the target container's frame so no world transform moves, keeps the listed order, refuses the root, a container moved into itself or its descendant, a depth overflow, a product inside a product, and a class that may not sit in the target container's class. One undo entry for the whole batch.
 - `node.placement.set` — panel, group or nested assembly, and a rigid placement relative to the parent. The root is rejected.
 
-A panel owns its cutouts, banding and machining; the scene tree never splits it into child nodes. Panels and assemblies can be grouped, but only groups can be ungrouped: an assembly is a furniture component with its own identity, and dismantling it is a separate operation. Grouping is sibling-only: nodes under different parents need an explicit reparent operation, which is not part of this stage.
+A panel owns its cutouts, banding and machining; the scene tree never splits it into child nodes. Panels and assemblies can be grouped, but only groups can be ungrouped: an assembly is a furniture component with its own identity, and dismantling it is a separate operation. Grouping is sibling-only; moving nodes between containers is `node.reparent`, which preserves every world transform and the target's order.
 
 An outline command is closed over its variant. A contour panel rejects `panel.resize`, `panel.corner.*`,
 `panel.bow.*`, `panel.edge_banding.set`, `panel.edge_banding.clear` and `panel.corner_banding.*`;

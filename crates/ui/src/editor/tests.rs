@@ -2221,6 +2221,40 @@ fn a_locked_container_refuses_a_group_and_an_ungroup() {
 }
 
 #[test]
+fn a_reparent_action_dispatches_the_command_and_a_locked_source_refuses_it() {
+    let mut session = Session::with_directory(sample_project(), sample_catalog());
+    let shelf = Id::new(2).expect("shelf");
+    let drawer = Id::new(3).expect("drawer");
+    let before = session.project().world_placement(shelf).expect("shelf world");
+    let mut editor = Editor::new();
+    editor.select_node(Some(shelf));
+
+    editor.set_locked(shelf, true);
+    let revision = session.project().revision();
+    assert!(
+        editor
+            .apply_node_action(
+                &mut session,
+                NodeAction::Reparent { nodes: vec![shelf], parent: drawer },
+                crate::Lang::En,
+            )
+            .is_err(),
+        "a locked node refuses to be reparented"
+    );
+    assert_eq!(session.project().revision(), revision, "the refusal writes nothing");
+
+    editor.set_locked(shelf, false);
+    editor
+        .apply_node_action(&mut session, NodeAction::Reparent { nodes: vec![shelf], parent: drawer }, crate::Lang::En)
+        .expect("the tree action dispatches node.reparent");
+    assert_eq!(session.project().parent_of(shelf), Some(drawer));
+    let after = session.project().world_placement(shelf).expect("shelf world after");
+    assert!(after.same_transform(before), "the tree action keeps the world placement");
+    session.undo().expect("one undo returns the node to its old group");
+    assert_eq!(session.project().parent_of(shelf), Some(session.project().root().id()));
+}
+
+#[test]
 fn a_deleted_node_drops_its_flags_and_an_undo_starts_clean() {
     let (project, panel) = contour_panel_project();
     let mut session = Session::with_directory(project, sample_catalog());

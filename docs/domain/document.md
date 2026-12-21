@@ -76,8 +76,10 @@ A node id is unique across both kinds and is never reused after a delete or an u
 
 A container is a **component** when it carries a non-zero `class`, a `prototype.id` or an explicit
 `component = true`; otherwise it is an ordinary group. `node.ungroup` flattens an ordinary container
-into its parent and refuses a component. `node.component.convert_to_group` clears the component
-marker and the prototype keys and then flattens the container into its parent. A **class** is a
+into its parent and refuses a component. `node.reparent` moves nodes into another container without
+moving their world transforms, keeping the listed order and checking the host class and product
+nesting rules. `node.component.convert_to_group` clears the component marker and the prototype keys
+and then flattens the container into its parent. A **class** is a
 six-digit `GG.TT.VV` code stored in `class`; `000000` means unclassified and is the default. The
 registry, the traits and the query rules live in [Semantic classes](classes.md).
 

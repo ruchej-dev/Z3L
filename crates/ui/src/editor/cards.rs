@@ -13,9 +13,10 @@
 use egui::Ui;
 
 use engine::node_cmds::{
-    NODE_COMPONENT_CONVERT_TO_GROUP_ID, NODE_DELETE_ID, NODE_DUPLICATE_ID, NODE_GROUP_ID, NODE_UNGROUP_ID,
+    NODE_COMPONENT_CONVERT_TO_GROUP_ID, NODE_DELETE_ID, NODE_DUPLICATE_ID, NODE_GROUP_ID, NODE_REPARENT_ID,
+    NODE_UNGROUP_ID,
 };
-use engine::{NodeComponentConvertToGroup, NodeDelete, NodeDuplicate, NodeGroup, NodeUngroup, Session};
+use engine::{NodeComponentConvertToGroup, NodeDelete, NodeDuplicate, NodeGroup, NodeReparent, NodeUngroup, Session};
 use model::{Id, Placement, Project};
 use text::Message;
 
@@ -351,12 +352,18 @@ impl Editor {
                 std::slice::from_ref(node)
             }
             NodeAction::Group { nodes } => nodes,
+            NodeAction::Reparent { nodes, .. } => nodes,
             _ => &[],
         };
         for node in targets {
             if let Some(refusal) = self.locked_refusal(session.project(), *node, lang) {
                 return Err(refusal);
             }
+        }
+        if let NodeAction::Reparent { parent, .. } = &action
+            && let Some(refusal) = self.locked_refusal(session.project(), *parent, lang)
+        {
+            return Err(refusal);
         }
         match action {
             NodeAction::AddChild { parent } => {
@@ -421,6 +428,10 @@ impl Editor {
                 let params = json(&NodeComponentConvertToGroup { node })?;
                 dispatch(session, NODE_COMPONENT_CONVERT_TO_GROUP_ID, &params)?;
                 self.after_node_removed(session, parent);
+            }
+            NodeAction::Reparent { nodes, parent } => {
+                let params = json(&NodeReparent { nodes, parent, index: None })?;
+                dispatch(session, NODE_REPARENT_ID, &params)?;
             }
             NodeAction::SetHidden { node, hidden } => {
                 self.flags.set_hidden(node, hidden);

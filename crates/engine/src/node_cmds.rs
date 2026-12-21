@@ -617,6 +617,47 @@ fn node_group_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Re
     Ok(CommandOutcome::created(id))
 }
 
+/// Stable id of the reparenting command.
+pub const NODE_REPARENT_ID: &str = "node.reparent";
+
+/// User-facing label of the reparenting command.
+pub const NODE_REPARENT_LABEL: Message = Message::CmdReparent;
+
+/// Parameters for `node.reparent`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeReparent {
+    /// Nodes to move; each keeps its world placement and its own subtree.
+    pub nodes: Vec<Id>,
+    /// Container that receives them.
+    pub parent: Id,
+    /// Position among the target's children after the moved nodes leave; `None` appends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
+}
+
+/// The `node.reparent` command.
+pub(crate) const NODE_REPARENT: CommandSpec =
+    CommandSpec::new::<NodeReparent>(NODE_REPARENT_ID, NODE_REPARENT_LABEL, node_reparent_enabled, node_reparent_run);
+
+fn node_reparent_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<NodeReparent>(params, NODE_REPARENT_ID) else {
+        return false;
+    };
+    let project = session.project();
+    project.validate_reparent(&params.nodes, params.parent, params.index).is_ok()
+        && reparent_allowed(project, params.parent, &params.nodes).is_ok()
+}
+
+fn node_reparent_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<NodeReparent>(params, NODE_REPARENT_ID)?;
+    project.validate_reparent(&params.nodes, params.parent, params.index)?;
+    reparent_allowed(project, params.parent, &params.nodes)
+        .map_err(|refusal| CommandError::class(NODE_REPARENT_ID, refusal))?;
+    project.reparent_nodes(&params.nodes, params.parent, params.index)?;
+    Ok(CommandOutcome::changed())
+}
+
 /// Stable id of the ungrouping command.
 pub const NODE_UNGROUP_ID: &str = "node.ungroup";
 
@@ -642,30 +683,36 @@ fn node_ungroup_enabled(session: &Session, params: &Value) -> bool {
     let project = session.project();
     params.node != project.root().id()
         && project.container(params.node).is_some_and(|c| !c.is_component())
-        && reparent_allowed(project, params.node).is_ok()
+        && flatten_allowed(project, params.node).is_ok()
 }
 
 fn node_ungroup_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = parse::<NodeUngroup>(params, NODE_UNGROUP_ID)?;
-    reparent_allowed(project, params.node).map_err(|refusal| CommandError::class(NODE_UNGROUP_ID, refusal))?;
+    flatten_allowed(project, params.node).map_err(|refusal| CommandError::class(NODE_UNGROUP_ID, refusal))?;
     project.ungroup_group(params.node)?;
     Ok(CommandOutcome::changed())
 }
 
-/// Why flattening `container` into its parent would put a child somewhere its class may not sit
+/// Why moving these nodes into `parent` would put one somewhere its class may not sit
 /// (T22, ADR 0361): reparenting reads the same host rule the class assignment does.
-fn reparent_allowed(project: &Project, container: Id) -> Result<(), crate::ClassRefusal> {
+fn reparent_allowed(project: &Project, parent: Id, nodes: &[Id]) -> Result<(), crate::ClassRefusal> {
+    let host = project.class(parent).unwrap_or(ClassCode::UNCLASSIFIED);
+    for node in project.top_most_nodes(nodes) {
+        NodeRules::of(project, node).allow_host(host)?;
+    }
+    Ok(())
+}
+
+/// Why flattening `container` into its parent would put a child somewhere its class may not sit.
+fn flatten_allowed(project: &Project, container: Id) -> Result<(), crate::ClassRefusal> {
     let Some(parent) = project.parent_of(container) else {
         return Ok(());
     };
-    let host = project.class(parent).unwrap_or(ClassCode::UNCLASSIFIED);
     let Some(container) = project.container(container) else {
         return Ok(());
     };
-    for child in container.children() {
-        NodeRules::of(project, child.id()).allow_host(host)?;
-    }
-    Ok(())
+    let children: Vec<Id> = container.children().iter().map(Node::id).collect();
+    reparent_allowed(project, parent, &children)
 }
 
 /// Stable id of the contact-plane set command.
@@ -1661,7 +1708,7 @@ fn component_convert_to_group_enabled(session: &Session, params: &Value) -> bool
     let project = session.project();
     params.node != project.root().id()
         && project.is_component(params.node)
-        && reparent_allowed(project, params.node).is_ok()
+        && flatten_allowed(project, params.node).is_ok()
 }
 
 fn component_convert_to_group_run(
@@ -1670,7 +1717,7 @@ fn component_convert_to_group_run(
     params: &Value,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<NodeComponentConvertToGroup>(params, NODE_COMPONENT_CONVERT_TO_GROUP_ID)?;
-    reparent_allowed(project, params.node)
+    flatten_allowed(project, params.node)
         .map_err(|refusal| CommandError::class(NODE_COMPONENT_CONVERT_TO_GROUP_ID, refusal))?;
     project.convert_to_group(params.node)?;
     Ok(CommandOutcome::changed())
@@ -1833,5 +1880,148 @@ mod contact_tests {
         let forbidden =
             NodeContactPlace { node: pendant, host: worktop, point: point(0, 0, 900), normal: [0.0, 0.0, -1.0] };
         assert!(!place.enabled(&session, &serde_json::to_value(&forbidden).expect("params")));
+    }
+}
+
+#[cfg(test)]
+mod reparent_tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+    use crate::commands::CommandRegistry;
+    use geom::DQuat;
+    use model::{Envelope, Geometry, PropertyValue, SYSTEM_CLASS};
+    use testkit::{millimetres, sample_catalog, sample_project};
+
+    fn value(node: Vec<Id>, parent: Id, index: Option<usize>) -> Value {
+        serde_json::to_value(NodeReparent { nodes: node, parent, index }).expect("params json")
+    }
+
+    #[test]
+    fn node_reparent_moves_panels_preserving_world_bounds_and_undo_order() {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let shelf = Id::new(2).expect("shelf");
+        let drawer = Id::new(3).expect("drawer");
+        let front = Id::new(4).expect("front");
+        let target_placement =
+            Placement::new(DVec3::new(120.0, -40.0, 30.0), DQuat::from_rotation_z(0.6)).expect("target frame");
+        let target = project.add_component(root, "Target", target_placement).expect("target group");
+        let source_placement =
+            Placement::new(DVec3::new(15.0, 25.0, 35.0), DQuat::from_rotation_x(0.25)).expect("source frame");
+        project.set_node_placement(drawer, source_placement).expect("turn the source group");
+        let shelf_before = project.bounds_world(shelf).expect("shelf bounds before");
+        let front_before = project.bounds_world(front).expect("front bounds before");
+        let old_parents = (project.parent_of(shelf), project.parent_of(front));
+        let old_order: Vec<Id> = project.container(drawer).expect("drawer").children().iter().map(Node::id).collect();
+
+        let mut session = Session::with_directory(project, sample_catalog());
+        let registry = CommandRegistry::new();
+        let spec = registry.get(NODE_REPARENT_ID).expect("node.reparent is registered");
+        let params = value(vec![shelf, front], target, None);
+        assert!(spec.enabled(&session, &params), "the reparent is valid");
+        let revision = session.project().revision();
+
+        session.dispatch(NODE_REPARENT_ID, &params).expect("dispatch node.reparent");
+        assert_eq!(session.project().revision().get(), revision.get() + 1, "one undo entry, one revision");
+        assert_eq!(session.project().parent_of(shelf), Some(target));
+        assert_eq!(session.project().parent_of(front), Some(target));
+        let moved: Vec<Id> =
+            session.project().container(target).expect("target").children().iter().map(Node::id).collect();
+        assert_eq!(moved, vec![shelf, front], "input order is kept when appended");
+
+        let same_box = |after: Option<(DVec3, DVec3)>, before: (DVec3, DVec3), what: &str| {
+            let (min, max) = after.expect("bounds after");
+            assert!((min - before.0).length() < 1.1e-3, "{what}: min {min:?} against {:?}", before.0);
+            assert!((max - before.1).length() < 1.1e-3, "{what}: max {max:?} against {:?}", before.1);
+        };
+        same_box(session.project().bounds_world(shelf), shelf_before, "shelf");
+        same_box(session.project().bounds_world(front), front_before, "front");
+
+        session.undo().expect("one undo restores the old parents and order");
+        assert_eq!((session.project().parent_of(shelf), session.project().parent_of(front)), old_parents);
+        let order: Vec<Id> =
+            session.project().container(drawer).expect("drawer").children().iter().map(Node::id).collect();
+        assert_eq!(order, old_order);
+        same_box(session.project().bounds_world(shelf), shelf_before, "shelf after undo");
+        same_box(session.project().bounds_world(front), front_before, "front after undo");
+        session.redo().expect("redo restores the move");
+        assert_eq!(session.project().parent_of(front), Some(target));
+    }
+
+    #[test]
+    fn node_reparent_refuses_root_descendant_and_a_host_class_and_writes_nothing() {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let shelf = Id::new(2).expect("shelf");
+        let drawer = Id::new(3).expect("drawer");
+        let front = Id::new(4).expect("front");
+        let nested = project.add_component(drawer, "Inner", Placement::IDENTITY).expect("nested group");
+        let envelope = Envelope::new(millimetres(600), millimetres(500), millimetres(720)).expect("envelope");
+        let product = project
+            .add_product(root, "Cabinet", ClassCode::GENERAL_PRODUCT, envelope, Placement::IDENTITY)
+            .expect("product");
+        let sink = project
+            .add_object(
+                root,
+                "Sink",
+                Placement::IDENTITY,
+                Geometry::mesh(
+                    model::Mesh::cuboid([millimetres(0); 3], [millimetres(500), millimetres(400), millimetres(200)])
+                        .expect("box"),
+                ),
+            )
+            .expect("object");
+        project
+            .set_property(sink, SYSTEM_CLASS, PropertyValue::class("60.01".parse().expect("sink class")))
+            .expect("a sink class on the root child");
+
+        let mut session = Session::with_directory(project, sample_catalog());
+        let registry = CommandRegistry::new();
+        let spec = registry.get(NODE_REPARENT_ID).expect("node.reparent is registered");
+        let revision = session.project().revision();
+
+        for (bad, what) in [
+            (value(vec![root], drawer, None), "root"),
+            (value(vec![drawer], nested, None), "own descendant"),
+            (value(vec![drawer], drawer, None), "itself"),
+            (value(vec![shelf], Id::new(999).expect("missing"), None), "missing target"),
+        ] {
+            assert!(!spec.enabled(&session, &bad), "{what} is refused by enabled");
+            assert!(session.dispatch(NODE_REPARENT_ID, &bad).is_err(), "{what} is refused by run");
+        }
+        let host_refusal = value(vec![sink], product, None);
+        assert!(!spec.enabled(&session, &host_refusal), "the class host gate refuses a sink in a cabinet");
+        let error = session.dispatch(NODE_REPARENT_ID, &host_refusal).expect_err("the host gate is in run too");
+        assert!(matches!(error, CommandError::ClassRefused { .. }), "the refusal carries the class reason: {error:?}");
+        assert_eq!(session.project().revision(), revision, "a refused reparent writes nothing");
+        assert_eq!(session.project().parent_of(front), Some(drawer));
+        assert_eq!(session.project().parent_of(sink), Some(root));
+
+        // A missing container or empty list is refused with a readable error, not a panic.
+        assert!(session.dispatch(NODE_REPARENT_ID, &value(vec![shelf], Id::new(999).expect("missing"), None)).is_err());
+        assert!(session.dispatch(NODE_REPARENT_ID, &value(Vec::new(), drawer, None)).is_err());
+        assert!(
+            session
+                .dispatch(NODE_REPARENT_ID, &serde_json::json!({"nodes": [shelf], "parent": drawer, "bogus": 1}))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_reparent_parameter_round_trips_with_and_without_index() {
+        let shelf = Id::new(2).expect("shelf");
+        let drawer = Id::new(3).expect("drawer");
+        for params in [
+            NodeReparent { nodes: vec![shelf], parent: drawer, index: None },
+            NodeReparent { nodes: vec![shelf], parent: drawer, index: Some(2) },
+        ] {
+            let json = serde_json::to_string(&params).expect("serialize");
+            assert_eq!(serde_json::from_str::<NodeReparent>(&json).expect("deserialize"), params);
+        }
+        // A plain id list without the optional index parses as append.
+        let parsed: NodeReparent =
+            serde_json::from_value(serde_json::json!({"nodes": [2], "parent": 3})).expect("default index");
+        assert_eq!(parsed.index, None);
     }
 }
