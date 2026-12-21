@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=cd7959dbc6ef33d3f6c956c3c7e81c2e05811524 updated=2026-12-21
+STATE: milestone=M7 phase=T task=- state=idle base=181738fa69f74fa8104409396e10a6811aa08a95 updated=2026-12-21
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I core=A,B,C,D,E,F,G,H,K,M,N,P,R,S,T,U,V,W,X
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -44,11 +44,14 @@ two files it owns, and the primary folds its marker into the backlog after the m
 shown picture and the next Save without tracing a sample, and `--denoise-strength` names the same
 share on the command line (Y23). One command bands a matched panel set from one catalogue record —
 all rectangle edges, a named edge or existing bands, chamfered corners and contour ring segments —
-in one revision and one undo entry (`panel.edge_banding.set_many`, N41). A panel can be bent as K3's
-bent wall or wall arc: the finished flat body deforms around the arc with its cutouts and bands
-while the developed size stays the flat size (`panel.bend.set`/`panel.bend.clear`, the Shape
-category's Bend section, D9, ADR 0346). A photon map behind `--photon-map` gathers diffuse indirect
-light and glass and metal caustics at low samples, off by default (Y26, ADR 0348).
+in one revision and one undo entry (`panel.edge_banding.set_many`, N41). A bent panel is its own
+entity with a validated bent-wall or chord-arc form wrapping the developed flat body (U218, ADR
+0386). The Render place is a hierarchy with collapsible Output, Quality, Save, Light & environment,
+Materials and Look sections, a framed picture on a backdrop, status-strip progress,
+Draft/Rendering/Settled badges and an empty state, and any viewport leaf can be switched to an
+independent live Render pane while the other leaves keep editing (U219, ADR 0387). A photon map
+behind `--photon-map` gathers diffuse indirect light and glass and metal caustics at low samples,
+off by default (Y26, ADR 0348).
 
 ## Next
 
