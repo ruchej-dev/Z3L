@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- **File format:** A `.z3l` scene or part file saved at schema 60, including a straight panel carrying the removed `bend` field, no longer opens: this build reads schema 61 only, and a schema-current straight panel with `bend` is refused by name; the golden scene and recipe fixtures were regenerated at schema 61 (U218, ADR 0386).
+
 - **File format:** A scene or part `.z3l` file written before this build (schema 59) and an interior asset library at version 1 no longer open; this build reads schema 60 and interior library version 2 only, and the checked-in golden and recipe fixtures were regenerated (U215, ADR 0383).
 
 - Box and Cylinder are presented as primitive aliases over ordinary constructive bodies and gain `object.cylinder.create` (radius, height and segments) beside `object.cuboid.create`, while the ribbon cells keep their drawing gestures; the cone pull now takes its base circle, then height (`H`), then top radius (`R`) with a cone-specific apex phantom, Enter or click advancing between steps and Escape cancelling in one scope (V7, ADR 0141 amended).
@@ -37,6 +39,8 @@ already says what happened; history before this file is `git log --oneline`.
 - Deleting a node that carries a contact host also detaches every surviving item bound to that host in the same revision, keeping each placement; before the fix a removed host left its bound items dangling and their next move failed with a non-finite host error (H5, ADR 0369).
 
 ### Added
+
+- A bent panel is now its own node entity, class `10.16`, with a validated K3 bend form — bent wall (two straight legs joined by an arc: L1/L2, angle A, radius R, width W, symmetric, bend axis, concave) or chord-arc (chord C, sagitta H, width W, shift T, bend axis, concave) — wrapping the developed flat panel body so thickness, faces and edges, material, banding, cutouts and order counts remain panel properties; the straight panel loses its bend field and toggle, and the Furniture Panels group gains a Bent panel ribbon cell with the `scene/bent` icon, palette command `panel.bent.create`, and a bent-only card editing the form through `panel.bent.set` (U218, ADR 0386, supersedes ADR 0346).
 
 - Contact planes now catch a moving piece through scored candidate pairs: the Move and Rotate tools gain `Consider contact planes` switches (in the floating tool line and Settings › View), the active source/target pair is highlighted as quiet depth-tested planes within a 48 pt catch radius and a 28 % hysteresis, Tab/Shift+Tab or marker clicks cycle rivals, a tie waits for the pointer, and a drop writes one `node.contact.place` in one undo; Rotate keeps a bound item spinning only about its normal and magnetically snaps an unbound piece to a nearby opposing plane within 15°, while the Furniture ribbon gains a *Mate by contact* cell (`contact.mate`, `scene/contact-mate`) that picks a source then target plane with deterministic same-direction flip or minimal arc (U217, ADR 0385).
 
