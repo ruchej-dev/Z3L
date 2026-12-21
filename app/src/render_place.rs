@@ -1036,7 +1036,7 @@ impl RenderPlace {
             changed |= self.take_finished_draft(None);
             changed |= self.take_finished(None);
         }
-        if self.draft.is_some() || self.has_pending_draft() || self.pending.is_some() {
+        if self.draft.is_some() || self.job.is_some() || self.has_pending_draft() || self.pending.is_some() {
             ctx.request_repaint_after(Duration::from_millis(30));
         }
         changed
@@ -1172,23 +1172,27 @@ impl RenderPlace {
         }
     }
 
-    /// Drains the running full run's mailbox: its raw checkpoints show only on the first run, when
-    /// there is nothing cleaner to keep. A draft preview's checkpoints stay in its mailbox until the
-    /// draft finishes, because a one-sample raw checkpoint is noise a person cannot orient by; the
-    /// finished draft is denoised and shown from [`Self::take_finished_draft`] (U167).
+    /// Drains the running runs' mailboxes so the picture area shows progressive intermediate results
+    /// (Y51): a full run's snapshots update the shown picture as they arrive (including a later run
+    /// over a previous kept picture), and a draft run's snapshots update the camera preview. A
+    /// cancelled run publishes nothing further, so Cancel stops the updates; the finished denoised
+    /// picture replaces the last intermediate picture when the worker joins (Y52).
     fn take_running_snapshots(&mut self, state: &egui_wgpu::RenderState) -> bool {
         let mut changed = false;
+        let draft = self
+            .draft
+            .as_ref()
+            .filter(|job| !job.progress.cancelled() && job.inner.is_none())
+            .and_then(|job| job.snapshots.take().map(|snapshot| (snapshot, job.frame)));
+        if let Some((snapshot, frame)) = draft {
+            changed |= self.show_preview(&snapshot, state, frame);
+        }
         let full = self
             .job
             .as_ref()
             .filter(|job| !job.progress.cancelled() && job.inner.is_none())
             .and_then(|job| job.snapshots.take().map(|snapshot| (snapshot, job.frame)));
-        if let Some((snapshot, frame)) = full
-            && self.kept.is_none()
-            && !self.preview_active
-        {
-            // A finished picture or a draft preview is cleaner than a raw checkpoint of the new
-            // camera, so it stays until the final denoised picture arrives (U164, U167).
+        if let Some((snapshot, frame)) = full {
             changed |= self.show(&snapshot, state, frame);
         }
         changed
@@ -1360,6 +1364,9 @@ impl RenderPlace {
         if let Some(draft) = &self.draft {
             draft.progress.cancel();
         }
+        // A running full render shows its own progressive pictures; the upscaled camera draft must
+        // not stay on screen as a blocky first frame while it starts (Y51, Y52).
+        self.preview_active = false;
         let Some(render_state) = render_state else {
             return Err("this machine has no device to render with".to_owned());
         };
