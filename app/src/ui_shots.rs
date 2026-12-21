@@ -650,7 +650,7 @@ fn the_camera_card_is_painted_offscreen_in_both_themes() {
                     return None;
                 }
                 let label = node.label()?;
-                if !matches!(label, "Projection" | "Lens" | "Frame size" | "Aim" | "Render view")
+                if !matches!(label, "Camera presets" | "Projection" | "Lens" | "Frame size" | "Aim" | "Render view")
                     || pressed.iter().any(|done| done == label)
                 {
                     return None;
