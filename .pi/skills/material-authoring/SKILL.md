@@ -18,6 +18,13 @@ IOR, tint). The workshop library is `~/.config/z3l/library.json` with its pictur
 `textures/`; the embedded standard set is `crates/materials/assets/standard/library.json` and is
 edited through workspace overrides in the material window (`crates/ui/src/material_window.rs`).
 
+**Units:** every colour channel (`colour`, `absorption`, `emission`, `sheen_tint`, `coat_tint`,
+palette stops) is **linear RGB 0..1**, never sRGB hex or 0..255; a white scan is `[1, 1, 1]` and a
+mid-grey paint is about `0.21`. Every physical size is `units::Length` (integer micrometres in
+JSON/MCP fields; CLI `-mm` flags take millimetres). Tile width and height are the real sheet size,
+not a resolution: a 1300 x 2800 mm scan is `1300000` x `2800000` in JSON or
+`--decor-width-mm 1300 --decor-height-mm 2800` on the CLI.
+
 Use this skill with `.pi/skills/render-photo-staging/references/material-finish.md` for staging the
 picture around the material. The numbers here are physical starting points, not a license to copy a
 vendor's texture or a CAD program's UI (AGENTS.md §4.6).
@@ -77,9 +84,24 @@ worked starting points are in `references/recipes.md`.
 - Prefer the workshop's own scan or the vendor's published decor sample; record the source and its
   licence in the task note. A vendor scan is used only where its licence permits; never copy a
   picture from another CAD program or a paid library.
-- Generate a tileable procedural picture when no scan exists: noise for paint/stone, directional
-  fibres for wood, woven lines for cloth, patterns for wallpaper. Keep it seamless at the tile edge;
-  a visible seam repeats across every panel.
+- Generate a tileable procedural decor through the shared library layer when no scan exists:
+  `z3l materials texture generate --family wood|parquet|laminate|marble|ceramic|fruit` (also the
+  render material window's Textures tab → Generate texture…, and MCP `materials` action
+  `texture_generate`). The generator is `crates/materials/src/generator.rs`; it draws a periodic
+  8-bit sRGB RGBA PNG whose opposite edges meet seamlessly.
+  - Families: `wood` (bands, fibres, knots), `parquet`/`laminate` (unique boards and grain),
+    `marble` (veined), `ceramic` (tiles with continuous grout), `fruit` (organic skin with pores).
+  - Ranges: `--width`/`--height` 32..=2048 texels (default 512), `--tile-width-mm`/`--tile-height-mm`
+    10..=6000 mm (default 600, the real sheet the picture spans), `--repeat` 1..=8, `--seed`,
+    `--palette "r,g,b;r,g,b"` 2..=4 linear RGB stops; family controls `--knot-frequency` 0..=64,
+    `--knot-scatter` 0..=1, `--knot-size-mm` 2..=500, `--plank-angle` 0..<360 degrees,
+    `--plank-width-mm` 10..=1000, `--plank-length-mm` 50..=6000, `--grout-mm` 0.5..=20. MCP JSON
+    lengths are micrometres and angles millidegrees; the same seed and numbers give the same sheet.
+  - `--as <folder/name.png>` names the destination under `textures/`; `--material <id>` attaches the
+    picture as that Surface record's decor in the same operation and `--direction <deg>` sets its
+    grain direction. `--replace` keeps a `.bak`; always `--dry-run` first, verify with `materials
+    read` and a render. A Light refuses a decor; a bad value or a palette outside 2..=4 stops is refused by
+    field name before any write. Match fibre axis like a scan: a horizontal-grain picture has `fibre = width`.
 - PNG only, eight-bit RGBA, longest side at most 4096 texels (`materials::MAX_PICTURE_SIDE`). Keep
   the scan at a resolution that gives about 0.3–1 mm per texel at the real tile size.
 - The material window's Picture button copies the chosen file into `textures/` under the library
@@ -124,16 +146,49 @@ same JSON body. Never edit `library.json`, `libraries.json` or `textures/` direc
   `folder_create`, `folder_rename`, `texture_import`, `texture_replace`, `texture_rename`,
   `texture_duplicate`, `texture_delete`, `library_connect`, `library_disconnect`,
   `library_rename`, `package_save`, `archive_export`, `archive_import`, `package_import`,
-  `upgrade` and `preview`. Name `command_list` for `node.material.set` when a node must wear the
-  record; the materials tool never edits the scene.
+  `texture_generate`, `upgrade` and `preview`. Name `command_list` for `node.material.set` when a
+  node must wear the record; the materials tool never edits the scene.
 - An asset's `kind` (`surface` or `light`) is chosen at creation and never switched. A Light has
   `light` controls (colour or temperature, intensity, mask, spread, near fade, two-sided) and no
   base, coat or emboss; a Surface carries the base, coat, decor, normal map, roughness noise and
   emboss. Refusals name the record when the wrong kind's channel is asked for.
 - Every mutation accepts `dry_run`; an invalid name, id, range, missing picture, duplicate name,
-  read-only external library or in-use texture is refused before any file changes.
+  read-only external library or in-use texture is refused before any file changes. A generated
+  texture attaches to an existing Surface (`material` plus optional `direction`, or the CLI
+  `--material <id> --direction <deg>`) in the same validated operation; a missing material or a
+  Light target is refused naming it.
 
-## 7. Reference values and further reading
+## 7. Banding records and their render appearance
+
+Edge banding is a catalogue record of kind `edge-banding`, with `thickness` and `width` properties
+(CLI `--thickness <mm> --width <mm>`) and a render appearance that is **two references into the
+render library**, base plus optional finish — never a colour or picture written into the catalogue
+(`docs/domain/nomenclature.md` §7). Author or edit it through the same validated writer as the
+window card (`crates/catalog/src/author.rs`), never by editing package JSON:
+
+```sh
+z3l catalogue list --kind edge-banding
+z3l catalogue read <item-id>
+z3l catalogue create --kind edge-banding --package <package> --name "Oak ABS edge" \
+  --thickness 2 --width 22 --decor oak --render-material <render-id> --render-finish <finish-id>
+z3l catalogue edit <item-id> --render-material <render-id> --render-finish <finish-id>
+z3l catalogue edit <item-id> --clear-finish          # base only
+z3l catalogue edit <item-id> --clear-appearance      # unset both references
+```
+
+- `--render-material` is the base record's integer id in the **render library** (`z3l materials
+  list`), `--render-finish` an optional coat record's id over it; a base or finish the library does
+  not carry is refused by name and role, and a finish without a base is refused. An edit keeps every
+  field it does not name (kind is never changed under the same id). `--decor` sets the record's
+  `color` text property, not its render appearance; `--root <folder>` selects another catalogue.
+- On a panel, banding stores the **catalogue `ItemId`** (a string such as `1-101`, not the render id)
+  and takes thickness/width from that record. Apply one with `panel.edge_banding.set`; apply a panel
+  set in one undo entry with `panel.edge_banding.set_many` (see `.pi/skills/headless-recipe-workflow/SKILL.md`).
+  A missing render id stays the recorded gap; a missing catalogue record is a named diagnostic.
+- Verify: `z3l catalogue read <item-id>` shows the appearance ids; `z3l query <scene.z3l> diagnostics`
+  reports a missing band record; render a small picture and check the band against the board.
+
+## 8. Reference values and further reading
 
 - `references/values.md` — measured ranges by family: F0 metal colours, dielectric IOR, roughness,
   absorption, sheen and tile sizes.

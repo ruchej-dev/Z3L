@@ -119,6 +119,45 @@ with node ids.
   sole verification: it frames one subtree and can hide failures elsewhere; it is a diagnostic.
 - A geometry failure is fixed in the scene, not hidden by deleting the node from the check.
 
+## 5.1 Material-swap and bulk banding recipes
+
+Two ids must not be confused: `node.material.set` takes a **render library id** (an integer such as
+`1000040` from `query <scene> render_materials`), while `panel.edge_banding.set` takes a **catalogue
+`ItemId`** (a string such as `1-101` from `query <scene> materials`). The band's own render
+appearance is edited on the catalogue record (`z3l catalogue edit <id> --render-material <render-id>
+--render-finish <finish-id>`), never through the panel command.
+
+Swap a whole set's material in one command and one undo entry with `node.material.set_many`; its
+selector uses the same criteria as the bulk tools (`kind` = `panel|object|container|…`, `geometry`,
+`group`, `bounds` min/max in micrometres, `size_under` in micrometres, `material`, `missing_material`,
+`name` substring without case). Name at least one criterion and expect a refusal when nothing
+matches; containers are skipped.
+
+```jsonl
+{"command":"node.material.set_many","params":{"selector":{"kind":"panel","missing_material":true},"material":1000040}}
+{"command":"node.material.set_many","params":{"selector":{"group":12,"name":"front"},"material":1000033,"finish":1000061}}
+{"command":"node.decor_direction.set","params":{"node":41,"direction":"along_width"}}
+```
+
+Replace the banding of a matched panel set with `panel.edge_banding.set_many`, which needs one
+selector, a catalogue banding id, `included_in_size`, and an `edges` rule. `all` bands every
+rectangle edge, every corner that has a corner feature, or every ring segment of a contour panel;
+`existing` replaces only the segments that already carry a band (the usual way to migrate a panel
+set to a new banding record without adding bands to bare edges); `edge` bands one rectangle edge id
+1..=4 and never a contour ring.
+
+```jsonl
+{"command":"panel.edge_banding.set_many","params":{"selector":{"kind":"panel","group":12,"name":"side"},"material":"1-101","included_in_size":true,"edges":{"kind":"existing"}}}
+{"command":"panel.edge_banding.set_many","params":{"selector":{"kind":"panel","missing_material":false},"material":"1-101","included_in_size":true,"edges":{"kind":"all"}}}
+{"command":"panel.edge_banding.clear","params":{"panel":41,"edge":2}}
+```
+
+The bulk banding command validates every matched panel with all its records applied before writing:
+a band that would empty a panel's core, or land on a beveled or profiled segment, refuses the whole
+command naming the panel and the segment, so nothing is half-banded. Use `z3l query <scene> node
+--id <id> --full` to read the current banding and render material, and dry-run both bulk recipes on
+a copy before writing the output.
+
 ## 6. Layer recipes for repeated looks
 
 Keep stage recipes under a scratch folder (`work/` or the session's studio folder) and keep every

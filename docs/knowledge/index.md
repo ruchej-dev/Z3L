@@ -1117,6 +1117,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `domain:technology#7-what-a-report-a-drawing-and-a-program-see` | domain | 7. What a report, a drawing and a program see | `docs/domain/technology.md` |
 | `domain:technology#8-open-questions` | domain | 8. Open questions | `docs/domain/technology.md` |
 | `domain:technology#9-tests` | domain | 9. Tests | `docs/domain/technology.md` |
+| `skill:body-family/SKILL.md` | skill | A body family is one entity through every layer | `.pi/skills/body-family/SKILL.md` |
 | `skill:create-command/SKILL.md` | skill | Add a command to Z3L | `.pi/skills/create-command/SKILL.md` |
 | `skill:design-operation/SKILL.md` | skill | Design one operation | `.pi/skills/design-operation/SKILL.md` |
 | `skill:drafting/SKILL.md` | skill | Read and draw a drawing | `.pi/skills/drafting/SKILL.md` |

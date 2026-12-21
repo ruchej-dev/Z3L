@@ -87,6 +87,40 @@ ls -l out.png
   authored camera sees what the scene camera sees. Check its eye/target and `fov_y`, and make sure
   `scene.active_camera.set` was dispatched.
 
+## Viewport versus final render parity
+
+Since ADR 0347 the viewport and the final tracer share one light scale and film curve: Lambertian
+diffuse is divided by PI, point/area falloff uses `scene::LIGHT_EXPOSURE`, a rectangular light is
+shaded from its face with the cosine and one-sidedness, and shaded output passes through the same
+ACES fit and sRGB transfer at exposure 1 (`crates/render/src/scene.wgsl`, `crates/scene/src/lib.rs`,
+`app/src/scene_build.rs`). The viewport's ambient is still a fixed 32 % white-room fill and its
+area lights are centre proxies, so it is an approximation of indirect light, not a path trace.
+
+Run the headless parity probe whenever a change touches the viewport shader, frame lighting or
+material composition, or when the owner reports a washed-out, flat or differently coloured viewport:
+
+```sh
+cargo test -p app --lib preview::tests::the_viewport_preview_and_the_final_render_agree_on_one_matte_board
+cargo test -p app --lib preview::tests::a_materials_decor_picture_reaches_the_offscreen_preview
+```
+
+The first draws one matte board through the offscreen preview and the final tracer with the same
+camera, sun and environment and requires the middle patch within 14 of 255 levels per channel; the
+second proves a decor picture (white base, coloured scan) reaches the preview instead of drawing
+white. Both print a skip sentence on a machine with no GPU adapter, so read the output — a skipped
+test is not a pass. For a live comparison, render the same scene through both paths at one size
+and camera (`z3l viewport <scene.z3l> --out view.png --size 800x550` and `z3l render <scene.z3l>
+--out final.png --size 800x550 --samples 64 --camera scene`) and compare the same crop:
+
+- A large global brightness difference means a light-scale or film-curve regression, not a
+  material bug; check `crates/render/src/scene.wgsl` against `crates/final/src/bsdf.rs` and ADR 0347.
+- A white or flat board in the viewport only is a missing decor source in `app/src/preview.rs`
+  (`FrameMaterials` needs the session's `PictureSource`), not a broken scan.
+- A difference only in open shadow or under an area light is the documented approximation: the
+  viewport uses the 32 % ambient fill and area centre proxies; trust the final render for the look.
+- A speckled or black patch present in both paths is geometry or material noise, not parity; follow
+  the noise and coplanar checks above.
+
 ## Inspect a suspect area without rewriting the scene
 
 Crop and high-sample checks while the batch/crop render (U192) is not built: render a small
