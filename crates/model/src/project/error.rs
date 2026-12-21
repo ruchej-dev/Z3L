@@ -437,6 +437,17 @@ pub enum ProjectError {
         /// The number of nodes supplied.
         found: usize,
     },
+    /// A reparent batch named no node.
+    #[error("no nodes were given to move")]
+    NoNodesToReparent,
+    /// A node cannot be moved into itself or into one of its descendants.
+    #[error("node {node} cannot be moved into itself or its descendant {parent}")]
+    ReparentIntoDescendant {
+        /// The node being moved.
+        node: Id,
+        /// The target container, which is `node` or hangs below it.
+        parent: Id,
+    },
     /// A placement could not be composed while a container was ungrouped.
     #[error("container {id} has a placement that cannot be composed with a child")]
     PlacementCompose {

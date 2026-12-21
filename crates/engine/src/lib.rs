@@ -98,8 +98,8 @@ pub use node_cmds::{
     NodeContactPlaneClear, NodeContactPlaneSet, NodeCutawaySet, NodeDecorDirectionSet, NodeDecorSet, NodeDelete,
     NodeDeleteMany, NodeDuplicate, NodeGroup, NodeMaterialSet, NodeMaterialSetMany, NodeNameAuto, NodePivotCenter,
     NodePivotSet, NodePlacement, NodePlacementSet, NodePlacementSetMany, NodePlacementWorldZero, NodeProperty,
-    NodePropertyClear, NodePropertySet, NodePropertySetMany, NodeRename, NodeSelector, NodeUngroup, SelectorBox,
-    contact_place_attachment,
+    NodePropertyClear, NodePropertySet, NodePropertySetMany, NodeRename, NodeReparent, NodeSelector, NodeUngroup,
+    SelectorBox, contact_place_attachment,
 };
 pub use object_cmds::{
     ConstructiveStep, ConstructiveTool, OBJECT_BOOLEAN_REMOVE_ID, OBJECT_BOOLEAN_SET_ID, OBJECT_CONSTRUCTIVE_CREATE_ID,

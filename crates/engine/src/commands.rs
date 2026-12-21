@@ -359,6 +359,7 @@ static COMMANDS: &[CommandSpec] = &[
     node_cmds::NODE_DELETE_MANY,
     node_cmds::NODE_DUPLICATE,
     node_cmds::NODE_GROUP,
+    node_cmds::NODE_REPARENT,
     node_cmds::NODE_UNGROUP,
     node_cmds::NODE_CONTACT_PLANE_SET,
     node_cmds::NODE_CONTACT_PLANE_CLEAR,
@@ -953,6 +954,9 @@ mod tests {
         let group = registry.get("node.group").expect("node.group is registered");
         assert_eq!(group.id(), "node.group");
         assert_eq!(group.label().text(Lang::En), "Group");
+        let reparent = registry.get("node.reparent").expect("node.reparent is registered");
+        assert_eq!(reparent.id(), "node.reparent");
+        assert_eq!(reparent.label().text(Lang::En), "Move to group");
         let ungroup = registry.get("node.ungroup").expect("node.ungroup is registered");
         assert_eq!(ungroup.id(), "node.ungroup");
         assert_eq!(ungroup.label().text(Lang::En), "Ungroup");
@@ -1114,7 +1118,7 @@ mod tests {
         // Relinking a promoted interior asset moves the scene's instances to the commodity (N45).
         let relink = registry.get("catalogue.relink").expect("catalogue.relink is registered");
         assert_eq!(relink.label().text(Lang::En), "Use the catalogue item");
-        assert_eq!(registry.specs().len(), 137);
+        assert_eq!(registry.specs().len(), 138);
     }
 
     #[test]

@@ -910,6 +910,106 @@ fn role_of(rows: &Rows<'_>, selection: &Selection, id: Id) -> Role {
     Role { picked: selection.contains(id), base: rows.base == Some(id) }
 }
 
+/// The nodes one tree row drags into another container: the selection when the row is part of it,
+/// otherwise the row alone.
+#[derive(Clone, Debug)]
+struct ReparentDrag {
+    nodes: Vec<Id>,
+}
+
+/// The payload a node row drags, when no member of the gesture is locked or the root.
+fn reparent_payload(rows: &Rows<'_>, selection: &Selection, flags: &ViewFlags, id: Id) -> Option<ReparentDrag> {
+    if flags.is_locked(id) {
+        return None;
+    }
+    let nodes = if selection.contains(id) { selection.ids().to_vec() } else { vec![id] };
+    let root = rows.project.root().id();
+    if nodes.iter().any(|node| *node == root || flags.is_locked(*node)) {
+        return None;
+    }
+    let nodes = rows.project.top_most_nodes(&nodes);
+    (!nodes.is_empty()).then_some(ReparentDrag { nodes })
+}
+
+/// What a drag that started on a tree row is doing: scrolling the wide list or reparenting.
+const DRAG_HORIZONTAL: u8 = 1;
+const DRAG_VERTICAL: u8 = 2;
+
+/// Starts a reparent drag or scrolls the wide tree list on one node row.
+///
+/// A row claims its drags so the reparent gesture can start anywhere on it; a horizontal drag
+/// belongs to the long-name list (U157) and moves its scroll offset directly, while a vertical
+/// drag puts the row or selection into the drag-and-drop payload (N47).
+fn set_reparent_drag(
+    ui: &Ui,
+    rows: &Rows<'_>,
+    selection: &Selection,
+    flags: &ViewFlags,
+    id: Id,
+    response: &egui::Response,
+) {
+    let key = ui.make_persistent_id(("scene_tree_drag_axis", id.get()));
+    if !response.dragged() {
+        if response.drag_stopped() || !ui.ctx().input(|input| input.pointer.primary_down()) {
+            ui.ctx().data_mut(|data| data.remove_temp::<u8>(key));
+        }
+        return;
+    }
+    let delta = response.drag_delta();
+    let total = response.total_drag_delta().unwrap_or(delta);
+    let stored = ui.ctx().data(|data| data.get_temp::<u8>(key));
+    let axis = stored.unwrap_or(if total.x.abs() > total.y.abs() { DRAG_HORIZONTAL } else { DRAG_VERTICAL });
+    if stored != Some(axis) {
+        ui.ctx().data_mut(|data| data.insert_temp(key, axis));
+    }
+    if axis == DRAG_HORIZONTAL {
+        egui::DragAndDrop::clear_payload(ui.ctx());
+        if delta.x != 0.0 {
+            ui.scroll_with_delta_animation(Vec2::new(delta.x, 0.0), egui::style::ScrollAnimation::none());
+        }
+    } else if let Some(payload) = reparent_payload(rows, selection, flags, id) {
+        egui::DragAndDrop::set_payload(ui.ctx(), payload);
+    }
+}
+
+/// Whether dragging `drag` onto `container` changes the tree and the document accepts it.
+fn can_reparent_into(project: &Project, container: Id, drag: &ReparentDrag) -> bool {
+    !drag.nodes.is_empty()
+        && project.validate_reparent(&drag.nodes, container, None).is_ok()
+        && project.top_most_nodes(&drag.nodes).iter().any(|node| project.parent_of(*node) != Some(container))
+}
+
+/// Accepts a dragged node row on a container row and highlights the target under the pointer.
+fn accept_reparent_drop(
+    ui: &Ui,
+    rows: &Rows<'_>,
+    flags: &ViewFlags,
+    container: Id,
+    response: &egui::Response,
+    actions: &mut Vec<NodeAction>,
+) {
+    if flags.is_locked(container) {
+        return;
+    }
+    if let Some(drag) = response.dnd_release_payload::<ReparentDrag>() {
+        if can_reparent_into(rows.project, container, &drag) {
+            actions.push(NodeAction::Reparent { nodes: drag.nodes.clone(), parent: container });
+        }
+        return;
+    }
+    if let Some(drag) = response.dnd_hover_payload::<ReparentDrag>()
+        && can_reparent_into(rows.project, container, &drag)
+    {
+        let rect = response.rect.shrink(1.0);
+        ui.painter_at(rect).rect_stroke(
+            rect,
+            theme::RADIUS,
+            egui::Stroke::new(1.0, theme::accent(ui)),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
 fn container_label(
     ui: &Ui,
     project: &Project,
@@ -971,6 +1071,8 @@ fn show_container(
             }
         });
     let mut header = header.inner;
+    set_reparent_drag(ui, rows, selection, flags, id, &header);
+    accept_reparent_drop(ui, rows, flags, id, &header, actions);
     if rows.reveal == Some(id) {
         header.scroll_to_me_animation(Some(Align::Center), egui::style::ScrollAnimation::none());
     }
@@ -1028,6 +1130,7 @@ fn show_leaf(
     let role = role_of(rows, selection, id);
     rows.seen.borrow_mut().push(id);
     let response = row(ui, RowKey::Node(id), label, role, flags, true);
+    set_reparent_drag(ui, rows, selection, flags, id, &response);
     if rows.reveal == Some(id) {
         response.scroll_to_me_animation(Some(Align::Center), egui::style::ScrollAnimation::none());
     }
@@ -1062,6 +1165,7 @@ fn show_object(
     let role = role_of(rows, selection, id);
     rows.seen.borrow_mut().push(id);
     let response = row(ui, RowKey::Node(id), label, role, flags, true);
+    set_reparent_drag(ui, rows, selection, flags, id, &response);
     if rows.reveal == Some(id) {
         response.scroll_to_me_animation(Some(Align::Center), egui::style::ScrollAnimation::none());
     }
@@ -1110,6 +1214,7 @@ fn show_panel(
     let role = role_of(rows, selection, id);
     rows.seen.borrow_mut().push(id);
     let response = row(ui, RowKey::Node(id), RichText::new(panel.name()), role, flags, true);
+    set_reparent_drag(ui, rows, selection, flags, id, &response);
     if rows.reveal == Some(id) {
         response.scroll_to_me_animation(Some(Align::Center), egui::style::ScrollAnimation::none());
     }
@@ -1194,11 +1299,11 @@ fn row(ui: &mut Ui, key: RowKey, label: RichText, role: Role, flags: &mut ViewFl
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
     let row_id = key.row_id(ui);
     if !ui.is_rect_visible(rect) {
-        return ui.interact(rect, row_id, Sense::click());
+        return ui.interact(rect, row_id, Sense::click_and_drag());
     }
     let label_right = (rect.right() - reserved).max(rect.left());
     let label_rect = egui::Rect::from_min_max(rect.min, egui::pos2(label_right, rect.bottom()));
-    let response = ui.interact(label_rect, row_id, Sense::click());
+    let response = ui.interact(label_rect, row_id, Sense::click_and_drag());
     let hovered = ui.rect_contains_pointer(rect);
     let visuals = ui.style().interact_selectable(&response, role.picked);
     // The wash covers the toggles' cells too, so a hovered row reads as one row rather than as a
@@ -1875,6 +1980,92 @@ mod tests {
         );
         assert_eq!(session.project().revision(), revision, "revealing writes no revision");
         assert!(filter.is_empty(), "a direct reveal leaves the filter empty");
+    }
+
+    #[test]
+    fn dragging_a_row_onto_a_container_dispatches_reparent() {
+        let session = Session::with_directory(sample_project(), sample_catalog());
+        let shelf = Id::new(2).expect("shelf id");
+        let drawer = Id::new(3).expect("drawer id");
+        let root = session.project().root().id();
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        crate::set_language(&ctx, crate::Lang::En);
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 600.0));
+        let mut flags = ViewFlags::default();
+        let mut filter = Filter::default();
+        let mut selection = Selection::default();
+        selection.replace(shelf);
+        let mut frame = |events: Vec<egui::Event>| -> (Vec<NodeAction>, Vec<(String, egui::Rect)>) {
+            let mut actions = Vec::new();
+            let output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                actions = show(
+                    ui,
+                    &session,
+                    &mut selection,
+                    &mut flags,
+                    &mut filter,
+                    TreeView::default(),
+                    TreeExtras { assets: &mut AssetPanel::default(), packages: &[] },
+                )
+                .actions;
+            });
+            let mut texts = Vec::new();
+            fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+                match shape {
+                    egui::Shape::Text(text) => out
+                        .push((text.galley.text().to_owned(), egui::Rect::from_min_size(text.pos, text.galley.size()))),
+                    egui::Shape::Vec(shapes) => {
+                        for shape in shapes {
+                            walk(shape, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for clipped in &output.shapes {
+                walk(&clipped.shape, &mut texts);
+            }
+            output.drop_without_applying_deltas();
+            (actions, texts)
+        };
+        let (_, texts) = frame(Vec::new());
+        let shelf_rect = texts
+            .iter()
+            .find(|(text, _)| text.starts_with("Shelf"))
+            .map(|(_, rect)| *rect)
+            .expect("the tree draws the shelf row");
+        let drawer_rect = texts
+            .iter()
+            .find(|(text, _)| text.starts_with("Drawer"))
+            .map(|(_, rect)| *rect)
+            .expect("the tree draws the drawer row");
+        let from = egui::pos2(shelf_rect.left() + 4.0, shelf_rect.center().y);
+        let to = egui::pos2(drawer_rect.left() + 4.0, drawer_rect.center().y);
+        let press = |pressed: bool, pos: egui::Pos2| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut actions = Vec::new();
+        for events in [
+            vec![egui::Event::PointerMoved(from)],
+            vec![press(true, from)],
+            vec![egui::Event::PointerMoved(egui::pos2((from.x + to.x) * 0.5, (from.y + to.y) * 0.5))],
+            vec![egui::Event::PointerMoved(to)],
+            vec![press(false, to)],
+        ] {
+            let (next, _) = frame(events);
+            actions.extend(next);
+        }
+        assert!(
+            actions.contains(&NodeAction::Reparent { nodes: vec![shelf], parent: drawer }),
+            "dropping the row onto the container dispatches the target action: {actions:?}"
+        );
+        assert_eq!(session.project().parent_of(shelf), Some(root), "the tree only returns the action");
+        assert_eq!(session.project().revision(), model::Revision::ZERO, "the tree writes no document");
     }
 
     #[test]

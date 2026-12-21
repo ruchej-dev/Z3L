@@ -3084,6 +3084,7 @@ messages! {
     CmdDuplicate = ["Duplicate", "Дублировать"],
     CmdGroup = ["Group", "Сгруппировать"],
     CmdUngroup = ["Ungroup", "Разгруппировать"],
+    CmdReparent = ["Move to group", "Переместить в группу"],
     CmdDetach = ["Detach from the catalogue", "Отделить от каталога"],
     CmdInsertRecord = ["Insert from the catalogue", "Вставить из каталога"],
     CmdRelinkAsset = ["Use the catalogue item", "Использовать запись каталога"],
