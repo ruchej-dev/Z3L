@@ -20,7 +20,7 @@ use std::sync::Arc;
 use catalog::{Catalogue, ContentHash, InteriorLibrary, PartPath, PartRef};
 use geom::{DQuat, DVec3};
 use model::{
-    Bore, BoreDepth, Bounds, ContactPlane, Drilling, DrillingAt, DrillingSegment, EdgeRef, FastenSpan, Id, ItemId,
+    Bore, BoreDepth, Bounds, ContactPlanes, Drilling, DrillingAt, DrillingSegment, EdgeRef, FastenSpan, Id, ItemId,
     MachiningAnchor, Node, Panel, Placement, Project, RectEdge, Revision,
 };
 use units::Length;
@@ -349,21 +349,21 @@ impl InstanceResolve {
         self.cache.len()
     }
 
-    /// The contact plane record a record's part document root carries, when it can be read.
+    /// The contact plane set a record's part document root carries, when it can be read.
     ///
     /// This serves the insertion arm before an instance exists: the catalogue cache gives the same
     /// document the resolver would read for a placed instance.
-    pub fn contact_plane_of(
+    pub fn contact_planes_of(
         &mut self,
         item: ItemId,
         catalogue: &Catalogue,
         interior: &InteriorLibrary,
-    ) -> Option<ContactPlane> {
-        if let Some(plane) = interior.contact_plane_of(item) {
-            return Some(plane.clone());
+    ) -> Option<ContactPlanes> {
+        if let Some(planes) = interior.contact_planes_of(item) {
+            return Some(planes.clone());
         }
         if let Some(document) = self.answer.document_of(item) {
-            return document.contact_plane(document.root().id());
+            return document.contact_planes(document.root().id());
         }
         let part = if item.is_interior_asset() {
             interior.part_of(item)?.clone()
@@ -371,7 +371,7 @@ impl InstanceResolve {
             catalogue.item(item)?.part()?.clone()
         };
         match self.cache.read(item, &part, &*self.source) {
-            PartRead::Document { document, .. } => document.contact_plane(document.root().id()),
+            PartRead::Document { document, .. } => document.contact_planes(document.root().id()),
             _ => None,
         }
     }

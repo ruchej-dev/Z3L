@@ -118,7 +118,8 @@ impl ContactGizmo {
                 let Some(local_normal) = inverse.transform_vector(probe.face.normal).try_normalize() else {
                     return Ok(None);
                 };
-                let Ok(plane) = ContactPlane::new(origin, local_normal) else { return Ok(None) };
+                let Some(id) = project.next_contact_plane_id(arm.node) else { return Ok(None) };
+                let Ok(plane) = ContactPlane::new(id, origin, local_normal) else { return Ok(None) };
                 self.preview =
                     Some(ContactPreview::Plane { world_origin: probe.face.point, world_normal: probe.face.normal });
                 if clicked {
@@ -132,13 +133,26 @@ impl ContactGizmo {
                     }
                     return Ok(None);
                 };
-                let Some(point) = point_lengths(probe.face.point) else { return Ok(None) };
                 let Some(normal) = probe.face.normal.try_normalize() else { return Ok(None) };
+                let Some(source) = project.primary_contact_plane(arm.node).map(|plane| plane.id()) else {
+                    if clicked {
+                        return Err(Message::ContactAttachNeedsPlane.text(lang).to_owned());
+                    }
+                    return Ok(None);
+                };
+                let Some((target_plane, slide)) = project.face_target(probe.hit.id, probe.face.point, normal) else {
+                    if clicked {
+                        return Err(Message::ContactHostPickRefused.text(lang).to_owned());
+                    }
+                    return Ok(None);
+                };
                 let place = engine::NodeContactPlace {
                     node: arm.node,
+                    plane: source,
                     host: probe.hit.id,
-                    point,
-                    normal: [normal.x, normal.y, normal.z],
+                    target_plane,
+                    slide,
+                    spin: units::Degrees::default(),
                 };
                 match engine::contact_place_attachment(project, &place) {
                     Ok(attachment) => {

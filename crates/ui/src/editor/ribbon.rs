@@ -97,7 +97,9 @@ impl Editor {
             draft,
             build: self.panel_build(),
             contact_eligible: selected.is_some_and(|id| session.project().parent_of(id).is_some()),
-            contact_plane: selected.is_some_and(|id| session.project().contact_plane(id).is_some()),
+            contact_plane: selected
+                .and_then(|id| session.project().contact_planes(id))
+                .is_some_and(|set| !set.is_empty()),
             contact_bound: selected.is_some_and(|id| session.project().contact_host(id).is_some()),
         };
         let mut actions = Vec::new();

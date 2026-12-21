@@ -29,8 +29,8 @@ use engine::node_cmds::{
     NODE_CONTACT_PLACE_ID, NODE_CONTACT_PLANE_SET_ID, NODE_DELETE_MANY_ID, NODE_PLACEMENT_SET_MANY_ID,
 };
 use engine::{
-    CATALOGUE_INSERT_ID, CatalogueInsert, MeshVertexMove, MeshVerticesMove, NodeContactPlace, NodeContactPlaneSet,
-    NodeDeleteMany, NodePlacement, NodePlacementSetMany, OnMissingModel, Session,
+    CATALOGUE_INSERT_ID, CatalogueInsert, MeshVertexMove, MeshVerticesMove, NodeContactPlaneSet, NodeDeleteMany,
+    NodePlacement, NodePlacementSetMany, OnMissingModel, Session,
 };
 use geom::{DMat4, DQuat, DVec2, DVec3, MeshData};
 use kernel_truck::TruckKernel;
@@ -4701,8 +4701,9 @@ impl Document {
         let class = asset.and_then(|asset| asset.class()).or_else(|| record.and_then(|record| record.class()));
         let missing_model =
             arm.item.is_some() && asset.is_none() && record.is_some_and(|record| record.part().is_none());
-        // The part document's contact plane, when it carries one, decides the opposing face (H3).
-        let plane = arm.item.and_then(|item| self.session.part_contact_plane(item));
+        // The part document's contact plane set, when it carries one, decides the opposing face (H3, U215).
+        let contact_planes = arm.item.and_then(|item| self.session.part_contact_planes(item));
+        let plane = contact_planes.as_ref().and_then(|set| set.primary_or_first().cloned());
         self.editor.set_insert_class(class);
         self.editor.set_insert_plane(plane);
         // A record whose library holds no model warns before the click (O33).
@@ -4740,14 +4741,10 @@ impl Document {
         }
         // A record whose model the library does not hold is stood in for by the box its own numbers
         // describe: a workshop hangs the hinge it bought and says so when the model is missing.
-        let contact_plane = self.editor.insert_plane().cloned();
-        let contact_host = ghost.contact.map(|(host, point, normal)| {
-            let length = |value: f64| units::Length::from_millimetres_f64(value).unwrap_or(units::Length::ZERO);
-            engine::CatalogueContact {
-                host,
-                point: [length(point.x), length(point.y), length(point.z)],
-                normal: [normal.x, normal.y, normal.z],
-            }
+        let contact_host = ghost.contact.and_then(|(host, point, normal)| {
+            let source_plane = self.editor.insert_plane()?.id();
+            let (target_plane, slide) = self.session.project().face_target(host, point, normal)?;
+            Some(engine::CatalogueContact { host, source_plane, target_plane, slide, spin: units::Degrees::default() })
         });
         let params = CatalogueInsert {
             parent,
@@ -4755,7 +4752,7 @@ impl Document {
             placement: ghost.placement,
             on_missing_model: arm.on_missing_model,
             name: None,
-            contact_plane,
+            contact_planes,
             contact_host,
         };
         let Ok(params) = serde_json::to_value(&params) else {
@@ -4829,11 +4826,27 @@ impl Document {
             }
         };
         let result = match pick {
-            ContactPick::Plane { node, plane } => serde_json::to_value(NodeContactPlaneSet { node, plane })
-                .map_err(|error| error.to_string())
-                .and_then(|params| {
-                    self.session.dispatch(NODE_CONTACT_PLANE_SET_ID, &params).map(|_| ()).map_err(|e| e.to_string())
-                }),
+            ContactPick::Plane { node, plane } => {
+                if self.session.project().contact_plane(node, plane.id()).is_some() {
+                    serde_json::to_value(NodeContactPlaneSet { node, plane })
+                        .map_err(|error| error.to_string())
+                        .and_then(|params| {
+                            self.session
+                                .dispatch(NODE_CONTACT_PLANE_SET_ID, &params)
+                                .map(|_| ())
+                                .map_err(|e| e.to_string())
+                        })
+                } else {
+                    serde_json::to_value(engine::NodeContactPlaneAdd { node, plane })
+                        .map_err(|error| error.to_string())
+                        .and_then(|params| {
+                            self.session
+                                .dispatch(engine::NODE_CONTACT_PLANE_ADD_ID, &params)
+                                .map(|_| ())
+                                .map_err(|e| e.to_string())
+                        })
+                }
+            }
             ContactPick::Host { place } => {
                 serde_json::to_value(place).map_err(|error| error.to_string()).and_then(|params| {
                     self.session.dispatch(NODE_CONTACT_PLACE_ID, &params).map(|_| ()).map_err(|e| e.to_string())
@@ -5904,12 +5917,7 @@ impl Document {
             return Err(format!("{name} is locked. Unlock it in the scene tree to move it."));
         }
         if let Some(contact) = commit.contact {
-            let request = NodeContactPlace {
-                node: contact.node,
-                host: contact.host,
-                point: contact.point,
-                normal: contact.normal,
-            };
+            let request = contact.place;
             let params = serde_json::to_value(request)
                 .map_err(|error| format!("could not encode the contact placement: {error}"))?;
             self.session.dispatch(NODE_CONTACT_PLACE_ID, &params).map_err(|error| error.to_string())?;

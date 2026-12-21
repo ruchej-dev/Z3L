@@ -475,16 +475,10 @@ pub(crate) struct PlacementChange {
 ///
 /// The shell dispatches one `node.contact.place` from this, so the moved placement and the new
 /// binding are written in one revision and one undo entry.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ContactPlaceCommit {
-    /// The item that is attached.
-    pub(crate) node: Id,
-    /// The host face that takes it.
-    pub(crate) host: Id,
-    /// The world contact point in micrometres.
-    pub(crate) point: [Length; 3],
-    /// The host face outward normal.
-    pub(crate) normal: [f64; 3],
+    /// The one contact-place request the release dispatches.
+    pub(crate) place: engine::NodeContactPlace,
 }
 
 /// The placements a finished drag asks the shell to dispatch.

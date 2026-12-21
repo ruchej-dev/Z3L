@@ -1007,7 +1007,8 @@ impl TranslateGizmo {
             let bound = if targets.len() == 1 { bound_drag(target.project, anchor.node, &targets[0]) } else { None };
             // A single item carrying a contact plane lands on an opposing host face under the
             // pointer when it has no host yet (U214).
-            let contact = targets.len() == 1 && target.project.contact_plane(anchor.node).is_some();
+            let contact =
+                targets.len() == 1 && target.project.contact_planes(anchor.node).is_some_and(|set| !set.is_empty());
             // The rule and the snap settings are read once, when the piece is taken, exactly as a
             // held drag reads them at the press: the preview and the drop then measure one document.
             let rule = if bound.is_some() {
@@ -1106,7 +1107,8 @@ impl TranslateGizmo {
 
         let moving: Vec<Id> = targets.iter().map(|target| target.node).collect();
         let bound = if targets.len() == 1 { bound_drag(target.project, anchor.node, &targets[0]) } else { None };
-        let contact = targets.len() == 1 && target.project.contact_plane(anchor.node).is_some();
+        let contact =
+            targets.len() == 1 && target.project.contact_planes(anchor.node).is_some_and(|set| !set.is_empty());
         // The free move is the maker's own hand: it snaps to nothing, it does not stop at a
         // neighbour and it does not stop on the floor, because control belongs to the object tool and
         // not to the hand that does not ask for it (X85, ADR 0180). The rule it does get is the
@@ -1192,7 +1194,7 @@ impl TranslateGizmo {
 /// The host drag state of a single contact-bound target, or `None` for a free or multi-node drag.
 fn bound_drag(project: &Project, node: Id, target: &MoveTarget) -> Option<BoundDrag> {
     let binding = project.contact_host(node)?;
-    let _plane = project.contact_plane(node)?;
+    let _plane = project.contact_plane(node, binding.source_plane())?;
     let host_world = project.world_placement(binding.host())?;
     let face_world = (host_world.rotation() * binding.face()).try_normalize()?;
     let start_world = Placement::compose(target.parent, target.start_local).ok()?;
@@ -1235,12 +1237,19 @@ fn probe_contact(
     {
         return None;
     }
-    let point = [
-        Length::from_millimetres_f64(probe.face.point.x)?,
-        Length::from_millimetres_f64(probe.face.point.y)?,
-        Length::from_millimetres_f64(probe.face.point.z)?,
-    ];
-    let place = NodeContactPlace { node, host: probe.hit.id, point, normal: [normal.x, normal.y, normal.z] };
+    let source_plane = match bound {
+        Some(_) => target.project.contact_host(node)?.source_plane(),
+        None => target.project.primary_contact_plane(node)?.id(),
+    };
+    let (target_plane, slide) = target.project.face_target(probe.hit.id, probe.face.point, normal)?;
+    let place = NodeContactPlace {
+        node,
+        plane: source_plane,
+        host: probe.hit.id,
+        target_plane,
+        slide,
+        spin: units::Degrees::default(),
+    };
     let attachment = contact_place_attachment(target.project, &place).ok()?;
     let placement = attachment.placement();
     let world = Placement::compose(parent, placement).ok()?;
@@ -1258,16 +1267,7 @@ fn probe_contact(
 /// Packs a rehost preview into the one `node.contact.place` commit the shell dispatches.
 fn rehost_commit(drag: &Drag, rehost: Rehost) -> Result<Option<PlacementCommit>, String> {
     let changes = vec![PlacementChange { node: drag.node, placement: rehost.placement }];
-    Ok(Some(PlacementCommit {
-        changes,
-        measured: true,
-        contact: Some(ContactPlaceCommit {
-            node: drag.node,
-            host: rehost.host,
-            point: rehost.place.point,
-            normal: rehost.place.normal,
-        }),
-    }))
+    Ok(Some(PlacementCommit { changes, measured: true, contact: Some(ContactPlaceCommit { place: rehost.place }) }))
 }
 
 /// How much further than the hand the rule's answer may move before the carry calls it a jump, in

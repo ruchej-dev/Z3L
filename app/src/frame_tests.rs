@@ -13774,6 +13774,10 @@ fn box_object(project: &mut model::Project, name: &str, edge: i64, placement: mo
     project.add_object(root, name, placement, model::Geometry::mesh(mesh)).expect("a box object")
 }
 
+fn pid(value: u32) -> model::ContactPlaneId {
+    model::ContactPlaneId::new(value).expect("plane id")
+}
+
 /// A session with the real contact and shape adapters around `project`, for the frame's probes.
 fn probe_session(project: model::Project) -> engine::Session {
     engine::Session::with_directory(project, testkit::sample_catalog())
@@ -13900,7 +13904,7 @@ fn the_contact_plane_is_picked_on_the_object_surface_in_one_undo() {
     harness.click(at, egui::PointerButton::Primary);
 
     let project = harness.app.tabs.active().session.project();
-    let plane = project.contact_plane(prop).expect("the click wrote the plane");
+    let plane = project.primary_contact_plane(prop).expect("the click wrote the plane");
     let inverse = world.inverse().expect("rigid frame inverse");
     let expected_origin = inverse.transform_point(probe.face.point);
     let expected_normal =
@@ -13916,7 +13920,7 @@ fn the_contact_plane_is_picked_on_the_object_surface_in_one_undo() {
     assert_eq!(harness.revision().get(), revision.get() + 1, "one plane pick is one revision");
     assert!(harness.app.tabs.active().editor.contact_arm().is_none(), "the pick ends with its click");
     harness.app.tabs.active_mut().session.undo().expect("one undo clears the plane");
-    assert!(harness.app.tabs.active().session.project().contact_plane(prop).is_none());
+    assert!(harness.app.tabs.active().session.project().contact_planes(prop).is_none());
     assert!(!harness.app.tabs.active().can_undo(), "one undo restores the node without a plane");
 
     // Arming again from the ribbon and picking the face writes the plane back.
@@ -13926,7 +13930,7 @@ fn the_contact_plane_is_picked_on_the_object_surface_in_one_undo() {
     harness.settle();
     harness.hover(at);
     harness.click(at, egui::PointerButton::Primary);
-    let plane = harness.app.tabs.active().session.project().contact_plane(prop).expect("the picked plane");
+    let plane = harness.app.tabs.active().session.project().primary_contact_plane(prop).expect("the picked plane");
     assert!(plane.normal().dot(expected_normal) > 0.999_999, "the outward face normal is the plane's");
 
     // The ribbon's clear cell writes the clear command, and one undo restores the plane.
@@ -13935,10 +13939,10 @@ fn the_contact_plane_is_picked_on_the_object_surface_in_one_undo() {
     let clear =
         harness.face(Message::CmdClearContactPlane.text(Lang::En)).expect("the ribbon draws Clear contact plane");
     harness.click(clear, egui::PointerButton::Primary);
-    assert!(harness.app.tabs.active().session.project().contact_plane(prop).is_none(), "clear removes the plane");
+    assert!(harness.app.tabs.active().session.project().contact_planes(prop).is_none(), "clear removes the plane");
     assert_eq!(harness.revision().get(), before_clear.get() + 1, "one clear is one revision");
     harness.app.tabs.active_mut().session.undo().expect("one undo restores the plane");
-    let restored = harness.app.tabs.active().session.project().contact_plane(prop).expect("restored plane");
+    let restored = harness.app.tabs.active().session.project().primary_contact_plane(prop).expect("restored plane");
     assert_eq!(restored, plane, "the plane comes back bit for bit");
 
     // Escape leaves an armed pick without writing anything.
@@ -13962,12 +13966,27 @@ fn the_contact_attach_picks_an_opposing_host_face_and_writes_one_binding() {
     ))
     .expect("an empty project");
     let host = box_object(&mut project, "Worktop", 200, model::Placement::IDENTITY);
+    project
+        .add_contact_plane(
+            host,
+            model::ContactPlane::new(
+                pid(1),
+                [
+                    units::Length::from_millimetres(0).expect("0"),
+                    units::Length::from_millimetres(0).expect("0"),
+                    units::Length::from_millimetres(100).expect("100"),
+                ],
+                geom::DVec3::Z,
+            )
+            .expect("host target plane"),
+        )
+        .expect("host target plane");
     let far = model::Placement::new(geom::DVec3::new(-350.0, -250.0, 280.0), geom::DQuat::IDENTITY).expect("place");
     let prop = box_object(&mut project, "Prop", 40, far);
     project
-        .set_contact_plane(
+        .add_contact_plane(
             prop,
-            Some(model::ContactPlane::new([units::Length::ZERO; 3], -geom::DVec3::Z).expect("plane")),
+            model::ContactPlane::new(pid(1), [units::Length::ZERO; 3], -geom::DVec3::Z).expect("plane"),
         )
         .expect("the prop's plane");
     let mut harness = Harness::with_session("contact-host-pick", probe_session(project));
@@ -14024,7 +14043,7 @@ fn the_contact_attach_picks_an_opposing_host_face_and_writes_one_binding() {
     harness.click(detach_cell, egui::PointerButton::Primary);
     let project = harness.app.tabs.active().session.project();
     assert!(project.contact_host(prop).is_none(), "detach clears the binding");
-    assert!(project.contact_plane(prop).is_some(), "the plane stays on the item");
+    assert!(project.primary_contact_plane(prop).is_some(), "the plane stays on the item");
     assert_eq!(project.world_placement(prop), Some(bound_world), "detach keeps the placement");
     assert_eq!(harness.revision().get(), revision.get() + 1, "one detach is one revision");
     harness.app.tabs.active_mut().session.undo().expect("one undo restores the binding");
@@ -14064,6 +14083,7 @@ fn a_bound_item_slides_on_its_host_jumps_to_another_and_refuses_a_lift() {
     let item_place = model::Placement::new(geom::DVec3::new(0.0, 0.0, 120.0), geom::DQuat::IDENTITY).expect("item");
     let item = box_object(&mut project, "Handle", 40, item_place);
     let plane = model::ContactPlane::new(
+        pid(1),
         [
             units::Length::from_millimetres(0).expect("0"),
             units::Length::from_millimetres(0).expect("0"),
@@ -14072,8 +14092,36 @@ fn a_bound_item_slides_on_its_host_jumps_to_another_and_refuses_a_lift() {
         -geom::DVec3::Z,
     )
     .expect("the item's bottom plane");
-    project.set_contact_plane(item, Some(plane)).expect("set the plane");
-    project.attach_contact(item, host_one, geom::DVec3::new(0.0, 0.0, 100.0), geom::DVec3::Z).expect("attach");
+    project.add_contact_plane(item, plane).expect("set the plane");
+    project
+        .add_contact_plane(
+            host_one,
+            model::ContactPlane::new(
+                pid(1),
+                [units::Length::ZERO, units::Length::ZERO, units::Length::from_millimetres(100).expect("100")],
+                geom::DVec3::Z,
+            )
+            .expect("host one top plane"),
+        )
+        .expect("host one target");
+    project
+        .add_contact_plane(
+            host_two,
+            model::ContactPlane::new(
+                pid(1),
+                [
+                    units::Length::from_millimetres(400).expect("400"),
+                    units::Length::ZERO,
+                    units::Length::from_millimetres(100).expect("100"),
+                ],
+                geom::DVec3::Z,
+            )
+            .expect("host two top plane"),
+        )
+        .expect("host two target");
+    project
+        .attach_contact(item, pid(1), host_one, pid(1), [units::Length::ZERO; 2], units::Degrees::from_millidegrees(0))
+        .expect("attach");
     let mut harness = Harness::with_session("contact-bound-drag", probe_session(project));
     harness.settle();
     harness.app.tabs.active_mut().frame_all();
@@ -14176,15 +14224,27 @@ fn an_object_carry_lands_on_an_opposing_host_face_by_contact() {
     ))
     .expect("an empty project");
     let host = box_object(&mut project, "Host", 200, model::Placement::IDENTITY);
+    project
+        .add_contact_plane(
+            host,
+            model::ContactPlane::new(
+                pid(1),
+                [units::Length::ZERO, units::Length::ZERO, units::Length::from_millimetres(100).expect("100")],
+                geom::DVec3::Z,
+            )
+            .expect("host top plane"),
+        )
+        .expect("host target");
     let item_place =
         model::Placement::new(geom::DVec3::new(-300.0, -260.0, 150.0), geom::DQuat::IDENTITY).expect("item");
     let item = box_object(&mut project, "Handle", 40, item_place);
     let plane = model::ContactPlane::new(
+        pid(1),
         [units::Length::ZERO, units::Length::ZERO, units::Length::from_millimetres(-20).expect("-20")],
         -geom::DVec3::Z,
     )
     .expect("the item's bottom plane");
-    project.set_contact_plane(item, Some(plane)).expect("set the plane");
+    project.add_contact_plane(item, plane).expect("set the plane");
 
     let mut harness = Harness::with_session("contact-carry-land", probe_session(project));
     harness.settle();
@@ -14253,15 +14313,29 @@ fn a_bound_item_turns_only_about_its_contact_normal_with_the_host_face_highlight
     ))
     .expect("an empty project");
     let host = box_object(&mut project, "Host", 200, model::Placement::IDENTITY);
+    project
+        .add_contact_plane(
+            host,
+            model::ContactPlane::new(
+                pid(1),
+                [units::Length::ZERO, units::Length::ZERO, units::Length::from_millimetres(100).expect("100")],
+                geom::DVec3::Z,
+            )
+            .expect("host top plane"),
+        )
+        .expect("host target");
     let item_place = model::Placement::new(geom::DVec3::new(0.0, 0.0, 120.0), geom::DQuat::IDENTITY).expect("item");
     let item = box_object(&mut project, "Handle", 40, item_place);
     let plane = model::ContactPlane::new(
+        pid(1),
         [units::Length::ZERO, units::Length::ZERO, units::Length::from_millimetres(-20).expect("-20")],
         -geom::DVec3::Z,
     )
     .expect("the item's bottom plane");
-    project.set_contact_plane(item, Some(plane)).expect("set the plane");
-    project.attach_contact(item, host, geom::DVec3::new(0.0, 0.0, 100.0), geom::DVec3::Z).expect("attach the item");
+    project.add_contact_plane(item, plane).expect("set the plane");
+    project
+        .attach_contact(item, pid(1), host, pid(1), [units::Length::ZERO; 2], units::Degrees::from_millidegrees(0))
+        .expect("attach the item");
 
     let mut harness = Harness::with_session("contact-turn", probe_session(project));
     harness.settle();

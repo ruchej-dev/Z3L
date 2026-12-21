@@ -13,7 +13,7 @@
 //! through [`Deps`] and never opens a file itself. One act is one undo entry, which the session
 //! takes around the dispatch.
 
-use model::{ContactPlane, Id, ItemId, Placement, Project, ProjectError, PropertyValue, SYSTEM_CLASS};
+use model::{ContactPlaneId, ContactPlanes, Id, ItemId, Placement, Project, ProjectError, PropertyValue, SYSTEM_CLASS};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -51,24 +51,30 @@ pub struct CatalogueInsert {
     /// The name the tree shows for the new node; absent uses the record's own name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// The contact plane the record's asset carries, when it has one (H3).
+    /// The contact plane set the record's asset carries, when it has one (H3, U215).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub contact_plane: Option<ContactPlane>,
+    pub contact_planes: Option<ContactPlanes>,
     /// The host face the inserted asset is contacted on, when the pointer met a real host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contact_host: Option<CatalogueContact>,
 }
 
-/// One contact host face an inserted asset attaches to.
+/// One contact target plane an inserted asset mates to on a host.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CatalogueContact {
-    /// The host node whose face receives the asset.
+    /// The host node whose target plane receives the asset.
     pub host: Id,
-    /// The world contact point on the host face, in micrometres.
-    pub point: [Length; 3],
-    /// The host face outward normal, unit direction.
-    pub normal: [f64; 3],
+    /// Stable id of the source plane on the inserted node.
+    pub source_plane: ContactPlaneId,
+    /// Stable id of the target plane on the host node.
+    pub target_plane: ContactPlaneId,
+    /// In-plane slide along the target plane's `u`/`v` axes.
+    #[serde(default)]
+    pub slide: [Length; 2],
+    /// Spin about the mated normal.
+    #[serde(default)]
+    pub spin: units::Degrees,
 }
 
 /// What an insertion does when the record names a model the library does not hold.
@@ -157,23 +163,19 @@ fn insert_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -> Result<
     if let Some(class) = class {
         project.set_property(id, SYSTEM_CLASS, PropertyValue::class(class))?;
     }
-    let plane = params.contact_plane.clone().or_else(|| asset.and_then(|asset| asset.contact_plane().cloned()));
-    if let Some(plane) = plane.clone() {
-        project.set_contact_plane(id, Some(plane))?;
+    let planes = params.contact_planes.clone().or_else(|| asset.and_then(|asset| asset.contact_planes().cloned()));
+    if let Some(planes) = planes {
+        project.set_contact_planes(id, planes)?;
     }
     if let Some(contact) = &params.contact_host {
-        if plane.is_none() {
-            return Err(CommandError::InvalidParams {
-                command: CATALOGUE_INSERT_ID,
-                message: "a contact host needs the record's contact plane".to_owned(),
-            });
-        }
-        let point = model::world_point_mm(contact.point);
-        let normal = model::world_normal(contact.normal).map_err(|error| CommandError::InvalidParams {
-            command: CATALOGUE_INSERT_ID,
-            message: error.to_string(),
-        })?;
-        project.attach_contact(id, contact.host, point, normal)?;
+        project.attach_contact(
+            id,
+            contact.source_plane,
+            contact.host,
+            contact.target_plane,
+            contact.slide,
+            contact.spin,
+        )?;
     }
     Ok(CommandOutcome::created(id))
 }

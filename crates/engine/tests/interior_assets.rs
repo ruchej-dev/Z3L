@@ -8,7 +8,10 @@ use std::sync::Arc;
 use catalog::{ContentHash, InteriorAsset, InteriorLibrary, PartPath, PartRef, Slug, default_folders};
 use engine::{CATALOGUE_INSERT_ID, CATALOGUE_RELINK_ID, CatalogueInsert, CatalogueRelink, Session};
 use engine::{PartRead, PartSource};
-use model::{Bounds, ClassCode, ContactPlane, Container, Geometry, Id, ItemId, Mesh, Placement, Project};
+use model::{
+    Bounds, ClassCode, ContactPlane, ContactPlaneId, ContactPlanes, Container, Geometry, Id, ItemId, Mesh, Placement,
+    Project,
+};
 use units::Length;
 
 fn mm(value: i64) -> Length {
@@ -49,7 +52,8 @@ fn asset_library() -> (InteriorLibrary, ItemId, PartRef, ContactPlane) {
         hash,
         Bounds::of_micrometres([0, 0, 0], [420_000, 420_000, 450_000]).ok(),
     );
-    let plane = ContactPlane::new([mm(210), mm(210), Length::ZERO], -geom::DVec3::Z).expect("a plane");
+    let plane_id = ContactPlaneId::new(1).expect("plane id");
+    let plane = ContactPlane::new(plane_id, [mm(210), mm(210), Length::ZERO], -geom::DVec3::Z).expect("a plane");
     let asset_id = ItemId::new(ItemId::INTERIOR_PACKAGE, 1).expect("an asset id");
     let class: ClassCode = "80.01".parse().expect("a chair class");
     let asset = InteriorAsset::new(
@@ -57,7 +61,7 @@ fn asset_library() -> (InteriorLibrary, ItemId, PartRef, ContactPlane) {
         "Chair",
         Slug::new("seating").expect("a folder"),
         Some(class),
-        Some(plane.clone()),
+        Some(ContactPlanes::new(vec![plane.clone()]).expect("plane set")),
         None,
         None,
         part.clone(),
@@ -88,7 +92,7 @@ fn four_instances_of_one_asset_share_one_geometry_and_carry_its_class_and_plane(
             placement,
             on_missing_model: engine::OnMissingModel::Phantom,
             name: None,
-            contact_plane: None,
+            contact_planes: None,
             contact_host: None,
         };
         let value = serde_json::to_value(&params).expect("params");
@@ -97,7 +101,7 @@ fn four_instances_of_one_asset_share_one_geometry_and_carry_its_class_and_plane(
         placed.push(id);
         assert_eq!(session.project().instance(id).map(model::Instance::item), Some(asset_id));
         assert_eq!(session.project().class(id), Some("80.01".parse().expect("class")));
-        assert_eq!(session.project().contact_plane(id), Some(plane.clone()));
+        assert_eq!(session.project().primary_contact_plane(id).map(|p| p.normal()), Some(plane.normal()));
     }
     session.resolve_instances();
     let answer = session.instances();
@@ -125,7 +129,7 @@ fn promoting_an_asset_relinks_its_scene_instances_in_one_undo_entry() {
         placement: Placement::IDENTITY,
         on_missing_model: engine::OnMissingModel::Phantom,
         name: None,
-        contact_plane: None,
+        contact_planes: None,
         contact_host: None,
     };
     let value = serde_json::to_value(&params).expect("params");

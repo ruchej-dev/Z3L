@@ -604,34 +604,49 @@ that horizontal plane when the move tool drags it, while a wall, face, edge or n
 all three axes free. The insertion arm reads the same contact set and host list, so a faucet is
 accepted only on a worktop and a handle only on a facade face.
 
-An asset may carry a `ContactPlane` record (H3, ADR 0362): its local contact point, an outward unit
-normal, an optional support outline and an optional cutline contour, stored in the `contact.plane`
-property and valid on a part document root too. Attaching (`node.contact.place`) accepts only a host
-face whose outward normal opposes the plane normal within 15° and whose class passes the row's `host`
-prefixes, preserves yaw around the normal, and persists the host node, host-local face normal, face
-offset, 2D contact coordinates and item rotation in `contact.host`. A bound item may slide on that
-face plane or turn about its normal but never lift off it; moving the host re-derives every bound
-item's placement in the same revision. The ribbon's `furniture.contact` group on the Furniture tab
-authors and maintains the contact surface: *Set contact plane* arms a click on the object surface
-with a plane preview (writing `node.contact_plane.set` with the picked face's outward normal),
-*Place on contact* arms an opposing host-face pick with a face and ghost preview (writing
-`node.contact.place`), *Detach from host* writes `node.contact.detach` and *Clear contact plane*
-writes `node.contact_plane.clear`; the status bar names each armed step and Escape drops an arm with
-no write. The insertion arm reads the asset's plane from its part document and writes the binding
-with the instance. A bound item dragged by the translate tool slides in its host face plane and
-jumps to another opposing allowed host face under the pointer (one `node.contact.place`, one undo);
-an unbound item that carries a contact plane lands the same way when carried onto an opposing allowed
+A body or a part document may carry a set of `ContactPlane` records in the `contact.planes`
+property (H3, U215, ADR 0383): each plane has a stable `ContactPlaneId`, a local `origin`, an outward
+unit `normal`, a right-handed tangent frame `(u, v)` (`v = normal × u`), an optional support outline,
+an optional cutline contour and an optional `primary` flag. The commands `node.contact_plane.add`,
+`.set`, `.remove` and `.primary` edit one plane each in one revision and one undo entry;
+`node.contact_plane.clear` removes the whole set. A part document root may carry the set, and
+extracting a selection lifts every selected plane onto the part root.
+
+Attaching (`node.contact.place`) names a source plane id on the item and a target plane id on the
+host. A mating pair turns the source normal anti-parallel to the target normal (`n_source ->
+-n_target`): a same-direction pair flips half a turn about the source plane's `u` axis, any other
+pair takes the shortest arc; the source origin coincides the target origin plus an optional slide
+along the target `u`/`v` axes, and an optional spin turns the body about its mated normal. The host's
+class must pass the row's `host` prefixes, and the host may not be the item or inside its subtree.
+The binding in `contact.host` records the host node, the source plane id, the target plane id, the
+host-local face normal, the face offset, the 2D contact coordinates and the item rotation in the
+host frame. A bound item may slide on that face plane or turn about its normal but never lift off
+it; moving the host re-derives every bound item's placement in the same revision. Removing the host
+detaches every surviving bound item, and removing a target plane detaches only the items bound to
+that plane while the other planes and bindings of the host stay distinct (U215). The ribbon's
+`furniture.contact` group on the Furniture tab authors and maintains the surface: *Set contact
+plane* arms a click on the object surface with a plane preview (writing `node.contact_plane.add`
+with the picked face's outward normal), *Place on contact* arms a host-face pick that names the
+matching target plane on the host and writes `node.contact.place`, *Detach from host* writes
+`node.contact.detach` and *Clear contact plane* writes `node.contact_plane.clear`; the status bar
+names each armed step and Escape drops an arm with no write. The insertion arm reads the asset's
+plane set from its part document, hangs the item by its primary plane and writes the binding with
+the instance. A bound item dragged by the translate tool slides in its host face plane and jumps to
+another opposing allowed target face under the pointer (one `node.contact.place`, one undo); an
+unbound item that carries a contact plane lands the same way when carried onto an opposing allowed
 host face, with the host face highlighted live while the pointer is on it; an item moved away from a
 valid face keeps a plain placement move. A bound item refuses a lift with the `OffPlane` sentence,
 and in the object rotate tool turns only about its host face normal (any other ring is held at zero)
 while the host face is highlighted. Deleting a host detaches its surviving bound items in the same
-revision keeping their placement (H5, U214, ADR 0369, ADR 0378).
+revision keeping their placement (H5, U214, ADR 0369, ADR 0378). Scene schema 60 carries the plane
+set; the singular `contact.plane` property and its loader are gone (ADR 0096).
 
 A contact plane's `cutline` is a closed contour in the plane's 2D `(u, v)` coordinates (origin at
-`origin`, axes from the plane normal). While the item is mounted on a panel's large face, the cutline
+`origin`, axes the stored tangent frame). While the item is mounted on a panel's large face, the cutline
 derives an ordinary through cutout on that host panel and the item stores the `contact.cutout` link
 (`DerivedCutout { host, machining }`); the cutout follows a slide or turn, moves on a rehost and is
-removed by detach, each in the same undo entry (H4, ADR 0365). A cutline on a non-panel host or a
+removed by detach, each in the same undo entry (H4, ADR 0365); the cutout is derived against the
+named target plane and follows its removal (U215). A cutline on a non-panel host or a
 non-large face is refused by name. The panel's Machining section also exposes the manual *Cut by
 contour* tool and `panel.cutout.cut` command for a closed contour drawn on a panel face, which
 writes one ordinary cutout record.

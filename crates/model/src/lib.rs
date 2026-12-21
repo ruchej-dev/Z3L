@@ -75,8 +75,8 @@ pub use connection::{
     check_joints,
 };
 pub use contact::{
-    CONTACT_PLANE_TOLERANCE_MM, ContactAttachment, ContactError, ContactHost, ContactPlane, DerivedCutout,
-    MAX_CONTACT_TILT_MILLIDEGREES, world_normal, world_point_mm,
+    CONTACT_PLANE_TOLERANCE_MM, ContactAttachment, ContactError, ContactHost, ContactPlane, ContactPlanes,
+    DerivedCutout, MAX_CONTACT_PLANES, MAX_CONTACT_TILT_MILLIDEGREES, mate_planes, world_normal, world_point_mm,
 };
 pub use container::{Container, Envelope, EnvelopeError};
 pub use contour::{
@@ -98,7 +98,9 @@ pub use environment::{
 };
 pub use footprint::{Footprint, FootprintError};
 pub use frame::{Anchored, FrameAnchor, FrameError, Rebased, rebase_origin_at};
-pub use ids::{ContourSegmentId, EdgeId, Id, ItemId, ItemIdError, MachiningId, MaterialRef, Revision, VertexId};
+pub use ids::{
+    ContactPlaneId, ContourSegmentId, EdgeId, Id, ItemId, ItemIdError, MachiningId, MaterialRef, Revision, VertexId,
+};
 pub use ies::{
     IesError, IesProfile, MAX_IES_BYTES, MAX_IES_CANDELA, MAX_IES_HORIZONTAL_ANGLES, MAX_IES_VALUES,
     MAX_IES_VERTICAL_ANGLES,
@@ -163,7 +165,7 @@ pub use project::{
 pub use properties::{
     K3_ELEMENTS, Properties, PropertyChange, PropertyError, PropertyValue, PrototypeKind, SOURCE_NAME, SYSTEM_ARRAY,
     SYSTEM_CLASS, SYSTEM_COMPARTMENT, SYSTEM_COMPONENT, SYSTEM_CONTACT_CUTOUT, SYSTEM_CONTACT_HOST,
-    SYSTEM_CONTACT_PLANE, SYSTEM_CUTAWAY, SYSTEM_MANUAL, SYSTEM_MATERIAL_NAME, SYSTEM_PROTOTYPE_ID,
+    SYSTEM_CONTACT_PLANES, SYSTEM_CUTAWAY, SYSTEM_MANUAL, SYSTEM_MATERIAL_NAME, SYSTEM_PROTOTYPE_ID,
     SYSTEM_PROTOTYPE_KIND, SYSTEM_PROTOTYPE_PARAMETERS, SYSTEM_PROTOTYPE_VERSION,
 };
 pub use query::{NodeQuery, PropertyPredicate, StructuralKind};

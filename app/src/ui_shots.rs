@@ -3811,11 +3811,23 @@ fn the_contact_carry_highlights_the_host_face_offscreen() {
         .add_object(root, "Handle", item_place, model::Geometry::mesh(testkit::cube_mesh(testkit::millimetres(40))))
         .expect("an item object");
     let plane = model::ContactPlane::new(
+        model::ContactPlaneId::new(1).expect("plane id"),
         [units::Length::ZERO, units::Length::ZERO, units::Length::from_millimetres(-20).expect("-20")],
         -geom::DVec3::Z,
     )
     .expect("the item's contact plane");
-    project.set_contact_plane(item, Some(plane)).expect("set the contact plane");
+    project.add_contact_plane(item, plane).expect("set the contact plane");
+    project
+        .add_contact_plane(
+            host,
+            model::ContactPlane::new(
+                model::ContactPlaneId::new(1).expect("plane id"),
+                [units::Length::ZERO, units::Length::ZERO, units::Length::from_millimetres(100).expect("100")],
+                geom::DVec3::Z,
+            )
+            .expect("the host's contact plane"),
+        )
+        .expect("set the host contact plane");
     let session = engine::Session::with_directory(project, testkit::sample_catalog())
         .with_contact(crate::scene_build::contact_engine())
         .with_shapes(crate::contact_shapes::contact_shapes_engine());

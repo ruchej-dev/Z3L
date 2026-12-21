@@ -55,28 +55,42 @@ impl Project {
             }
         }
         let anchor = bounds.map(|(min, _)| min).unwrap_or(worlds[0].1.translation());
-        // The asset's contact plane is lifted from the first selected node that carries one and
-        // turned into the part's own frame (the selection's anchor is the root origin). The class
-        // travels on the library record, not on the part root: a product class on a root container
-        // would read as an envelope-less product.
-        let mut lifted_plane: Option<(Id, ContactPlane)> = None;
+        // The asset's contact plane set is lifted from the selected nodes that carry one and turned
+        // into the part's own frame (the selection's anchor is the root origin). The class travels
+        // on the library record, not on the part root: a product class on a root container would read
+        // as an envelope-less product.
+        let mut lifted_planes: Vec<ContactPlane> = Vec::new();
+        let mut lifted_origins: Vec<Id> = Vec::new();
         for (id, world) in &worlds {
-            if let Some(plane) = self.contact_plane(*id) {
-                let relative = Placement::new(world.translation() - anchor, world.rotation())
-                    .map_err(|_| ProjectError::NodeNotFound { id: *id })?;
-                let origin_mm = relative.transform_point(plane.origin_mm());
-                let length = |value: f64| {
-                    Length::from_millimetres_f64(value).ok_or(ProjectError::Contact(ContactError::CoordinateOutOfRange))
-                };
-                let origin = [length(origin_mm.x)?, length(origin_mm.y)?, length(origin_mm.z)?];
-                let normal = relative.rotation() * plane.normal();
-                let support = plane.support().map(<[[Length; 2]]>::to_vec);
-                let cutline = plane.cutline().cloned();
-                let transformed = ContactPlane::with_parts(origin, normal, support, cutline)?;
-                lifted_plane = Some((*id, transformed));
-                break;
+            let Some(planes) = self.contact_planes(*id) else { continue };
+            let relative = Placement::new(world.translation() - anchor, world.rotation())
+                .map_err(|_| ProjectError::NodeNotFound { id: *id })?;
+            for plane in planes.planes() {
+                let mut transformed = plane.transformed(relative)?;
+                if lifted_planes.iter().any(|existing| existing.id() == transformed.id()) {
+                    let next = lifted_planes
+                        .iter()
+                        .map(|existing| existing.id().get())
+                        .max()
+                        .unwrap_or(0)
+                        .checked_add(1)
+                        .and_then(ContactPlaneId::new)
+                        .ok_or(ProjectError::IdSpaceExhausted)?;
+                    transformed = ContactPlane::with_frame(
+                        next,
+                        transformed.origin(),
+                        transformed.normal(),
+                        transformed.u(),
+                        transformed.support().map(<[[Length; 2]]>::to_vec),
+                        transformed.cutline().cloned(),
+                    )?
+                    .with_primary(transformed.primary());
+                }
+                lifted_planes.push(transformed);
             }
+            lifted_origins.push(*id);
         }
+        let lifted_set = if lifted_planes.is_empty() { None } else { Some(ContactPlanes::new(lifted_planes)?) };
         let total: u64 =
             worlds.iter().filter_map(|(id, _)| self.node(*id)).map(count_nodes).fold(0u64, u64::saturating_add);
         let mut ids = (0..total)
@@ -85,14 +99,12 @@ impl Project {
             .into_iter();
         let mut map = BTreeMap::new();
         let mut children = Vec::with_capacity(worlds.len());
-        let mut lifted_from = lifted_plane.as_ref().map(|(id, _)| *id);
         for (id, world) in worlds {
             let mut node = self.node(id).ok_or(ProjectError::NodeNotFound { id })?.clone();
             assign_new_ids(&mut node, &mut ids, &mut map)?;
             strip_contact_cutout_links(&mut node);
-            if lifted_from == Some(id) {
-                node.properties_mut().remove(SYSTEM_CONTACT_PLANE);
-                lifted_from = None;
+            if lifted_origins.contains(&id) {
+                node.properties_mut().remove(SYSTEM_CONTACT_PLANES);
             }
             let placed = Placement::new(world.translation() - anchor, world.rotation())
                 .map_err(|_| ProjectError::NodeNotFound { id })?;
@@ -104,9 +116,9 @@ impl Project {
         }
         let root_id = Id::new(1).ok_or(ProjectError::IdSpaceExhausted)?;
         let mut root = Container::new(root_id, name, Placement::IDENTITY, children);
-        if let Some((_, plane)) = lifted_plane {
-            let value = serde_json::to_value(&plane).map_err(|_| ProjectError::Contact(ContactError::NonFinite))?;
-            root.set_property(SYSTEM_CONTACT_PLANE, PropertyValue::structured(value))?;
+        if let Some(set) = lifted_set {
+            let value = serde_json::to_value(&set).map_err(|_| ProjectError::Contact(ContactError::NonFinite))?;
+            root.set_property(SYSTEM_CONTACT_PLANES, PropertyValue::structured(value))?;
         }
         Project::new(root)
     }

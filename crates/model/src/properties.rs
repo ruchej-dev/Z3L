@@ -17,7 +17,7 @@ use serde_json::Value;
 use thiserror::Error;
 use units::{Degrees, Length};
 
-use crate::{ArrayRecord, ClassCode, ContactHost, ContactPlane, DerivedCutout, Id, ItemId};
+use crate::{ArrayRecord, ClassCode, ContactHost, ContactPlanes, DerivedCutout, Id, ItemId};
 
 /// The reserved system property keys of a node (ADR 0034).
 pub const SYSTEM_COMPONENT: &str = "component";
@@ -61,11 +61,11 @@ pub const SYSTEM_MANUAL: &str = "manual";
 /// session's hidden flag stays view state and is never written (ADR 0065).
 pub const SYSTEM_CUTAWAY: &str = "cutaway";
 
-/// The optional node-local contact plane an asset or part document carries (H3, ADR 0362).
+/// The set of node-local contact planes an asset, body or part document carries (H3, U215).
 ///
-/// Stored as a structured [`PropertyValue`] validated as a [`ContactPlane`]; absent on an asset
-/// without one.
-pub const SYSTEM_CONTACT_PLANE: &str = "contact.plane";
+/// Stored as a structured [`PropertyValue`] validated as a [`ContactPlanes`] set; absent on a node
+/// without a plane.
+pub const SYSTEM_CONTACT_PLANES: &str = "contact.planes";
 /// The optional binding of a scene node to a host face (H3, ADR 0362).
 ///
 /// Stored as a structured [`PropertyValue`] validated as a [`ContactHost`]; absent on a free node.
@@ -439,13 +439,17 @@ pub(crate) fn validate_property_value(key: &str, value: &PropertyValue) -> Resul
             PropertyValue::Class { .. } => Ok(()),
             _ => Err(PropertyError::Invalid { key: key.to_owned(), message: "must be a class code".to_owned() }),
         },
-        SYSTEM_CONTACT_PLANE => match value {
-            PropertyValue::Structured { value } if serde_json::from_value::<ContactPlane>(value.clone()).is_ok() => {
+        "contact.plane" => Err(PropertyError::Invalid {
+            key: key.to_owned(),
+            message: "the singular contact plane property was replaced by contact.planes".to_owned(),
+        }),
+        SYSTEM_CONTACT_PLANES => match value {
+            PropertyValue::Structured { value } if serde_json::from_value::<ContactPlanes>(value.clone()).is_ok() => {
                 Ok(())
             }
             _ => Err(PropertyError::Invalid {
                 key: key.to_owned(),
-                message: "must be a contact plane record".to_owned(),
+                message: "must be a set of contact plane records".to_owned(),
             }),
         },
         SYSTEM_CONTACT_HOST => match value {

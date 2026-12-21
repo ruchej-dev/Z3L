@@ -45,8 +45,11 @@ a `ContactPlane`:
 | `support` | optional 2D support outline in the local contact plane (`Length` pairs) |
 | `cutline` | optional closed `Path` cutline contour in the local contact plane |
 
-Write it with `node.contact_plane.set` (`{"node": id, "plane": {...}}`) and clear it with
-`node.contact_plane.clear`; clearing also drops any host binding. On the Furniture tab's
+Write one plane with `node.contact_plane.add` (`{"node": id, "plane": { "id", "origin", "normal", "u", ... }}`),
+replace it with `node.contact_plane.set`, remove it with `node.contact_plane.remove`, flag it with
+`node.contact_plane.primary`, and clear the whole set with `node.contact_plane.clear`; removing or
+clearing drops any host binding that named the plane as source or target. A host binding names both
+the source plane id and the target plane id (`node.contact.place`). On the Furniture tab's
 `furniture.contact` ribbon group, *Set contact plane* arms a click on the object surface: it picks
 the local origin and outward normal, the plane previews under the pointer, the status bar names the
 step, and the click writes the record in one undo entry; *Clear contact plane* clears it in one undo

@@ -365,7 +365,10 @@ static COMMANDS: &[CommandSpec] = &[
     node_cmds::NODE_GROUP,
     node_cmds::NODE_REPARENT,
     node_cmds::NODE_UNGROUP,
+    node_cmds::NODE_CONTACT_PLANE_ADD,
     node_cmds::NODE_CONTACT_PLANE_SET,
+    node_cmds::NODE_CONTACT_PLANE_REMOVE,
+    node_cmds::NODE_CONTACT_PLANE_PRIMARY,
     node_cmds::NODE_CONTACT_PLANE_CLEAR,
     node_cmds::NODE_CONTACT_PLACE,
     node_cmds::NODE_CONTACT_DETACH,
@@ -1126,7 +1129,7 @@ mod tests {
         // V7 adds the parameterised cylinder alias beside the box alias.
         let cylinder = registry.get("object.cylinder.create").expect("object.cylinder.create is registered");
         assert_eq!(cylinder.label().text(Lang::En), "Cylinder");
-        assert_eq!(registry.specs().len(), 142);
+        assert_eq!(registry.specs().len(), 145);
     }
 
     #[test]

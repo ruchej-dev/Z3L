@@ -47,7 +47,10 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `command:node.component.convert_to_group` | command | Convert to group / Преобразовать в группу — node.component.convert_to_group | `crates/engine/src/node_cmds.rs` |
 | `command:node.contact.detach` | command | Detach from host / Открепить от хоста — node.contact.detach | `crates/engine/src/node_cmds.rs` |
 | `command:node.contact.place` | command | Place on contact / Поставить на контактную поверхность — node.contact.place | `crates/engine/src/node_cmds.rs` |
+| `command:node.contact_plane.add` | command | Add contact plane / Добавить контактную плоскость — node.contact_plane.add | `crates/engine/src/node_cmds.rs` |
 | `command:node.contact_plane.clear` | command | Clear contact plane / Убрать контактную плоскость — node.contact_plane.clear | `crates/engine/src/node_cmds.rs` |
+| `command:node.contact_plane.primary` | command | Make contact plane primary / Сделать контактную плоскость основной — node.contact_plane.primary | `crates/engine/src/node_cmds.rs` |
+| `command:node.contact_plane.remove` | command | Remove contact plane / Удалить контактную плоскость — node.contact_plane.remove | `crates/engine/src/node_cmds.rs` |
 | `command:node.contact_plane.set` | command | Set contact plane / Задать контактную плоскость — node.contact_plane.set | `crates/engine/src/node_cmds.rs` |
 | `command:node.cutaway.set` | command | Cut away from the camera / Убирать со стороны камеры — node.cutaway.set | `crates/engine/src/node_cmds.rs` |
 | `command:node.decor.set` | command | Place the material's picture / Задать раскладку декора — node.decor.set | `crates/engine/src/node_cmds.rs` |
@@ -813,6 +816,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0380` | adr | 0380. A live render uses a cheap raw draft, a one-second settle, and a warmed tracer | `docs/decisions/0380-a-live-render-uses-a-cheap-raw-draft-and-a-one-second-settle.md` |
 | `adr:0381` | adr | 0381. An array is a container with a typed record and real members | `docs/decisions/0381-an-array-is-a-container-with-a-typed-record-and-real-members.md` |
 | `adr:0382` | adr | 0382. The project knowledge index is generated and searched lexically | `docs/decisions/0382-the-project-knowledge-index-is-generated-and-searched-lexically.md` |
+| `adr:0383` | adr | 0383. Contact planes are a per-body frame set and a pair mate | `docs/decisions/0383-contact-planes-are-a-per-body-frame-set-and-a-pair-mate.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
 | `domain:basis-file#materials-the-catalogue-and-the-library-set` | domain | Materials, the catalogue and the library set | `docs/domain/basis-file.md` |
