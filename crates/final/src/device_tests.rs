@@ -501,6 +501,24 @@ fn trace_linear(
         .expect("the frame renders")
 }
 
+/// The same trace as `trace_linear`, with the spectral switch set on the watch (Y35).
+fn trace_linear_spectral(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    frame: &SceneFrame,
+    camera: Camera,
+    request: Request,
+    spectral: bool,
+) -> crate::Accumulation {
+    let mut tracer = Tracer::new(device).expect("the integrator compiles");
+    tracer.prepare(device, frame, 91).expect("the frame uploads");
+    let progress = Progress::new(request.samples());
+    let snapshots = Snapshots::new();
+    let mut watch = Watch::new(&progress, &snapshots);
+    watch.spectral = spectral;
+    tracer.render(device, queue, camera, &frame.lighting, request, watch).expect("the frame renders")
+}
+
 #[test]
 fn the_pixel_scramble_is_constant_across_its_samples() {
     // A scramble that changes with `sample` moves every Sobol point independently and destroys the
@@ -560,6 +578,7 @@ fn a_bounce_limit_changes_the_picture_and_a_clamp_bounds_every_sample() {
                     light_mix: false,
                     reservoir: false,
                     reservoir_lights: crate::DEFAULT_RESERVOIR_LIGHTS,
+                    spectral: false,
                     light_ids: &crate::LightIds::default(),
                 },
             )
@@ -2675,6 +2694,7 @@ fn the_learned_denoiser_beats_the_wavelet_filter_on_the_board_fixture() {
                     light_mix: false,
                     reservoir: false,
                     reservoir_lights: crate::DEFAULT_RESERVOIR_LIGHTS,
+                    spectral: false,
                     light_ids: &crate::LightIds::default(),
                 },
             )
@@ -2784,6 +2804,7 @@ fn the_learned_denoiser_leaves_every_stripe_edge_column_where_the_wavelet_filter
                 light_mix: false,
                 reservoir: false,
                 reservoir_lights: crate::DEFAULT_RESERVOIR_LIGHTS,
+                spectral: false,
                 light_ids: &crate::LightIds::default(),
             },
         )
@@ -2876,6 +2897,7 @@ fn a_time_budget_stops_the_run_on_the_samples_it_has() {
                 light_mix: false,
                 reservoir: false,
                 reservoir_lights: crate::DEFAULT_RESERVOIR_LIGHTS,
+                spectral: false,
                 light_ids: &crate::LightIds::default(),
             },
         )
@@ -3036,6 +3058,7 @@ fn the_split_filter_beats_the_single_wavelet_at_one_accumulation_on_the_board_fi
                     light_mix: false,
                     reservoir: false,
                     reservoir_lights: crate::DEFAULT_RESERVOIR_LIGHTS,
+                    spectral: false,
                     light_ids: &crate::LightIds::default(),
                 },
             )
@@ -3187,6 +3210,7 @@ fn render_with_photons_map(
                 light_mix: false,
                 reservoir: false,
                 reservoir_lights: crate::DEFAULT_RESERVOIR_LIGHTS,
+                spectral: false,
                 light_ids: &crate::LightIds::default(),
             },
         )
@@ -4055,6 +4079,7 @@ fn render_with_reservoir(
                 light_mix: false,
                 reservoir: reservoir.reservoir,
                 reservoir_lights: reservoir.reservoir_lights,
+                spectral: false,
                 light_ids: &crate::LightIds::default(),
             },
         )
@@ -4389,6 +4414,97 @@ fn dispersion_spreads_a_bright_edge_into_an_ordered_spectrum() {
     let blue = channel_edge_column(&linear, width, height, 2).expect("the blue edge");
     assert!(red < green && green < blue, "the channels are ordered red {red} < green {green} < blue {blue}");
     assert!(blue - red >= 2, "the spectrum is at least two columns wide: {red}..{blue}");
+}
+
+#[test]
+fn spectral_mode_agrees_with_rgb_on_a_neutral_fixture_within_stated_tolerance() {
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to compare spectral and RGB transport on");
+        return;
+    };
+    let (frame, camera) = fixture();
+    let request = Request::new(64, 48, 256).expect("a small render");
+    let rgb = linear_of(&trace_linear_spectral(&device, &queue, &frame, camera, request, false));
+    let spectral = linear_of(&trace_linear_spectral(&device, &queue, &frame, camera, request, true));
+    let mean = |pixels: &[[f32; 3]]| -> [f32; 3] {
+        let mut sum = [0.0f64; 3];
+        for pixel in pixels {
+            for channel in 0..3 {
+                sum[channel] += f64::from(pixel[channel]);
+            }
+        }
+        let n = pixels.len().max(1) as f64;
+        [sum[0] as f32 / n as f32, sum[1] as f32 / n as f32, sum[2] as f32 / n as f32]
+    };
+    let rgb_mean = mean(&rgb);
+    let spectral_mean = mean(&spectral);
+    // The stated tolerance at the mode switch: each channel's mean over the fixture stays within 12 %
+    // of the RGB tracer's mean at 256 samples per pixel.
+    for channel in 0..3 {
+        let relative = (spectral_mean[channel] - rgb_mean[channel]).abs() / rgb_mean[channel].max(1.0e-6);
+        assert!(
+            relative < 0.12,
+            "channel {channel} mean differs by {:.1}%: RGB {:?}, spectral {:?}",
+            relative * 100.0,
+            rgb_mean,
+            spectral_mean
+        );
+    }
+    assert!(spectral_mean.iter().all(|value| value.is_finite() && *value > 0.0));
+}
+
+#[test]
+fn spectral_dispersion_produces_ordered_fringes_that_without_dispersion_or_in_rgb_do_not() {
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to look through a dispersive pane spectrally");
+        return;
+    };
+    let (camera, _incidence) = pane_camera();
+    let request = Request::new(64, 48, 128).expect("a small render");
+    let frame_with = |dispersion: f32| {
+        let mut frame = two_tone_floor();
+        let surface = scene::Surface {
+            roughness: 0.0,
+            ior: 1.6,
+            transmission: 1.0,
+            dispersion,
+            absorption: [0.0; 3],
+            ..scene::Surface::MATTE
+        };
+        for drawable in slab(100.0, 400.0, surface) {
+            frame.push(drawable);
+        }
+        frame
+    };
+    let (width, height) = (request.width(), request.height());
+    let edges = |accumulation: &crate::Accumulation| {
+        let linear = linear_of(accumulation);
+        (
+            channel_edge_column(&linear, width, height, 0).expect("the red edge"),
+            channel_edge_column(&linear, width, height, 1).expect("the green edge"),
+            channel_edge_column(&linear, width, height, 2).expect("the blue edge"),
+        )
+    };
+    let dispersed = edges(&trace_linear_spectral(&device, &queue, &frame_with(0.3), camera, request, true));
+    assert!(
+        dispersed.0 < dispersed.1 && dispersed.1 < dispersed.2,
+        "the spectral channels are ordered red {} < green {} < blue {}",
+        dispersed.0,
+        dispersed.1,
+        dispersed.2
+    );
+    assert!(dispersed.2 - dispersed.0 >= 2, "the spectral fringe is visible: {dispersed:?}");
+
+    let clear_spectral = edges(&trace_linear_spectral(&device, &queue, &frame_with(0.0), camera, request, true));
+    assert!(
+        clear_spectral.0.abs_diff(clear_spectral.1) <= 1 && clear_spectral.1.abs_diff(clear_spectral.2) <= 1,
+        "without dispersion spectral mode has one edge: {clear_spectral:?}"
+    );
+    let clear_rgb = edges(&trace_linear_spectral(&device, &queue, &frame_with(0.0), camera, request, false));
+    assert!(
+        clear_rgb.0.abs_diff(clear_rgb.1) <= 1 && clear_rgb.1.abs_diff(clear_rgb.2) <= 1,
+        "without dispersion RGB mode has one edge: {clear_rgb:?}"
+    );
 }
 
 /// A 16 mm panel face with a steep checker bump map: the top face of a 200 mm square panel, its

@@ -46,7 +46,7 @@ use eframe::wgpu;
 // The crate is named `final`, which Rust reserves, so every path into it is written raw. The package
 // keeps the bare name the layer map and the plan use (ADR 0135, ADR 0210).
 use engine::Session;
-use r#final::{FinalError, Image, Input, Progress, Settings, Snapshots, Tracer, run, save_with};
+use r#final::{FinalError, Format, Image, Input, Progress, Settings, Snapshots, Tracer, run, save_with_format};
 use kernel_truck::TruckKernel;
 use materials::Store;
 use mesh::EvaluationCache;
@@ -257,6 +257,7 @@ fn render_one(
         .and_then(|settings| settings.with_photon_resolution(args.photon_resolution))
         .map(|settings| settings.with_reservoir(args.reservoir))
         .and_then(|settings| settings.with_reservoir_lights(args.reservoir_lights))
+        .map(|settings| settings.with_spectral(args.spectral))
         .map_err(describe)?;
     let environment =
         crate::environment_load::load_environment_map(Some(&args.scene), prepared.session.project().environment())
@@ -314,7 +315,7 @@ fn perform_with(args: &RenderArgs, store: Option<&Store>) -> Result<Vec<String>,
     let (image, samples) = render_one(&prepared, args, &device, &queue, &mut tracer)?;
     // The run draws the picture; writing it is this command's own act, because a headless render has
     // nobody to ask where the file goes (Y12).
-    save_with(&image, args.exposure, &args.look, &args.out).map_err(describe)?;
+    save_with_format(&image, args.exposure, &args.look, args.format, &args.out).map_err(describe)?;
     let mut lines = Vec::new();
     if let Some(refusal) = prepared.refusal {
         // Not a refusal of the run: the scene is still one image, and every board in it wears the
@@ -368,7 +369,8 @@ fn perform_batch_with(args: &RenderBatchArgs, store: Option<&Store>) -> Result<V
         variant_args.out = out_path.clone();
         let (image, samples) = render_one(&prepared, &variant_args, &device, &queue, &mut tracer)
             .map_err(|error| CliError::Render(format!("variant {index} ({}): {error}", variant.label)))?;
-        save_with(&image, variant_args.exposure, &variant_args.look, &out_path).map_err(describe)?;
+        save_with_format(&image, variant_args.exposure, &variant_args.look, variant_args.format, &out_path)
+            .map_err(describe)?;
         let cell =
             r#final::fit_cell_with(&image, variant_args.exposure, &variant_args.look, CONTACT_CELL.0, CONTACT_CELL.1)
                 .map_err(describe)?;
@@ -767,6 +769,8 @@ fn expand_batch(batch: &RenderBatchArgs) -> Result<Vec<Variant>, CliError> {
         photon_resolution: batch.photon_resolution,
         reservoir: batch.reservoir,
         reservoir_lights: batch.reservoir_lights,
+        spectral: false,
+        format: Format::Png8,
         look: batch.look,
         only: batch.only,
         hide: batch.hide.clone(),
@@ -1108,6 +1112,8 @@ mod tests {
             reservoir: false,
             reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
             look: r#final::Look::new(),
+            spectral: false,
+            format: Format::Png8,
             only: None,
             hide: vec![missing],
             crop: None,
@@ -1188,6 +1194,8 @@ mod tests {
                 photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
                 reservoir: false,
                 reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
+                spectral: false,
+                format: Format::Png8,
                 look: r#final::Look::new(),
                 only,
                 hide: Vec::new(),
@@ -1246,6 +1254,8 @@ mod tests {
             reservoir: false,
             reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
             look: r#final::Look::new(),
+            spectral: false,
+            format: Format::Png8,
             only: None,
             hide: Vec::new(),
             crop: None,
@@ -1354,6 +1364,8 @@ mod tests {
             reservoir: false,
             reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
             look: r#final::Look::new(),
+            spectral: false,
+            format: Format::Png8,
             only: None,
             hide: Vec::new(),
             crop: None,
@@ -1481,6 +1493,8 @@ mod tests {
             reservoir: false,
             reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
             look: r#final::Look::new(),
+            spectral: false,
+            format: Format::Png8,
             only: None,
             hide: Vec::new(),
             crop: None,
@@ -1534,6 +1548,8 @@ mod tests {
             reservoir: false,
             reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
             look: r#final::Look::new(),
+            spectral: false,
+            format: Format::Png8,
             only: None,
             hide: Vec::new(),
             crop: None,
@@ -1835,6 +1851,8 @@ mod tests {
             reservoir: false,
             reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
             look: r#final::Look::new(),
+            spectral: false,
+            format: Format::Png8,
             only: None,
             hide: Vec::new(),
             crop: None,
@@ -1873,6 +1891,7 @@ mod tests {
                         light_mix: false,
                         reservoir: false,
                         reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
+                        spectral: false,
                         light_ids: &r#final::LightIds::default(),
                     },
                 )
@@ -1994,6 +2013,8 @@ mod tests {
             reservoir: false,
             reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
             look: r#final::Look::new(),
+            spectral: false,
+            format: Format::Png8,
             only: None,
             hide: Vec::new(),
             crop: None,
@@ -2269,6 +2290,8 @@ mod tests {
             reservoir: false,
             reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
             look: r#final::Look::new(),
+            spectral: false,
+            format: Format::Png8,
             only: None,
             hide: Vec::new(),
             crop: None,
@@ -2306,6 +2329,7 @@ mod tests {
                         light_mix: false,
                         reservoir: false,
                         reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
+                        spectral: false,
                         light_ids: &r#final::LightIds::default(),
                     },
                 )
@@ -2400,6 +2424,7 @@ mod tests {
                         light_mix: false,
                         reservoir: false,
                         reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
+                        spectral: false,
                         light_ids: &r#final::LightIds::default(),
                     },
                 )

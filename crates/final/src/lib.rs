@@ -52,14 +52,16 @@ pub mod neural;
 pub mod ray;
 pub mod sampler;
 pub mod soup;
+pub mod spectral;
 pub mod view;
 
 pub use bvh::Bvh;
 pub use denoise::{Frame, Guide, Sample};
 pub use gpu::{Accumulation, Progress, Snapshot, Snapshots, Tracer, Watch};
 pub use image::{
-    ContactCell, Image, blend, compose_cells, contact_sheet, encode_png, encode_png_with, encode_rgba8, fit_cell,
-    fit_cell_with, save, save_rgba8, save_with,
+    ContactCell, Format, Image, blend, compose_cells, contact_sheet, display_u16, encode_png, encode_png_with,
+    encode_png16, encode_rgba8, encode_tiff16, encode_with, fit_cell, fit_cell_with, save, save_rgba8, save_with,
+    save_with_format,
 };
 pub use job::{Input, LightIds, MixFactor, Pictures, RENDER_FINAL_ID, Settings, run};
 
@@ -677,6 +679,18 @@ pub enum FinalError {
     ReservoirIncompatible {
         /// The setting that has no per-light or per-lane channel for the reservoir.
         feature: &'static str,
+    },
+    /// A spectral render that cannot share a run with another render setting (Y35).
+    #[error("a spectral render cannot run with {feature}: the spectral path samples one wavelength per path")]
+    SpectralIncompatible {
+        /// The setting that has no wavelength channel.
+        feature: &'static str,
+    },
+    /// A file format name the image writer does not know (Y35).
+    #[error("a final render writes png, png16 or tiff16, and `{name}` was asked for")]
+    OutputFormat {
+        /// The format word the caller asked for.
+        name: String,
     },
 }
 

@@ -67,7 +67,8 @@ usage: z3l                 open the editor
                     [--studio <percent>] [--global-light] [--camera scene|fit] [--no-denoise]
                     [--bounces <n>] [--clamp <radiance>] [--denoise-strength <percent>]
                     [--photon-map] [--photon-count <n>] [--photon-resolution <cells>]
-                    [--reservoir] [--reservoir-lights <n>]
+                    [--reservoir] [--reservoir-lights <n>] [--spectral]
+                    [--format png|png16|tiff16]
                     [--only <node>] [--hide <node>]...
                     [--crop x,y,w,h | --region <node>]
        z3l render-batch <scene.z3l> --out <dir> [--sweep <key>=<v1>,<v2>...]... [--manifest <json>]
@@ -176,6 +177,11 @@ render draws the final image of a saved scene and writes it as a PNG, with no wi
                      byte for byte
   --reservoir-lights <n>
                      fresh light samples one reservoir vertex draws per sample, 1 to 16; 1 by default
+  --spectral         sample one wavelength per path, convert through CIE XYZ to linear sRGB, and
+                     evaluate glass absorption and dispersion at that wavelength; off by default,
+                     which keeps the RGB tracer byte for byte
+  --format <form>    output file: `png` (the default), `png16` (sixteen-bit RGBA PNG) or `tiff16`
+                     (sixteen-bit RGB TIFF); the sixteen-bit forms carry the same toned picture
   --neural-denoise   refine the filtered picture with the learned network (off by default; keeps the
                      wavelet filter as the fallback)
   --time-budget <seconds>
@@ -750,6 +756,10 @@ pub struct RenderArgs {
     pub reservoir: bool,
     /// How many fresh light candidates one reservoir vertex draws per sample (Y29).
     pub reservoir_lights: u32,
+    /// Whether the transport samples one wavelength per path (Y35).
+    pub spectral: bool,
+    /// The file format the finished image is written in (Y35).
+    pub format: r#final::Format,
     /// The look the finished picture is toned with (Y22).
     pub look: Look,
     /// Show only this node and its descendants, framing its bounds (U179).
@@ -1185,6 +1195,8 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
     let mut photon_resolution = r#final::DEFAULT_PHOTON_RESOLUTION;
     let mut reservoir = false;
     let mut reservoir_lights = r#final::DEFAULT_RESERVOIR_LIGHTS;
+    let mut spectral = false;
+    let mut format = r#final::Format::Png8;
     let mut look = Look::new();
     let mut only = None;
     let mut hide = Vec::new();
@@ -1218,6 +1230,11 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
             "--reservoir" => reservoir = true,
             "--reservoir-lights" => {
                 reservoir_lights = parse_reservoir_lights(value(&mut words, "--reservoir-lights")?)?;
+            }
+            "--spectral" => spectral = true,
+            "--format" => {
+                format = r#final::Format::parse(value(&mut words, "--format")?)
+                    .map_err(|error| CliError::Usage(error.to_string()))?;
             }
             "--denoise-strength" => {
                 denoise_strength = denoise_percent(value(&mut words, "--denoise-strength")?)?;
@@ -1262,6 +1279,8 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
         photon_resolution,
         reservoir,
         reservoir_lights,
+        spectral,
+        format,
         look,
         only,
         hide,
@@ -3888,6 +3907,31 @@ mod tests {
     }
 
     #[test]
+    fn render_reads_spectral_and_an_output_format_and_refuses_a_hostile_format() {
+        let defaults = parse(&words(&["render", "scene.z3l", "--out", "plate.png"])).expect("a render");
+        let Command::Render(defaults) = defaults else { panic!("a render") };
+        assert!(!defaults.spectral, "the RGB tracer is the default");
+        assert_eq!(defaults.format, r#final::Format::Png8);
+
+        let chosen = parse(&words(&["render", "scene.z3l", "--out", "plate.tiff", "--spectral", "--format", "tiff16"]))
+            .expect("spectral and a sixteen-bit TIFF");
+        let Command::Render(chosen) = chosen else { panic!("a render") };
+        assert!(chosen.spectral, "--spectral turns the spectral transport on");
+        assert_eq!(chosen.format, r#final::Format::Tiff16);
+        let png16 = parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--format", "png16"]))
+            .expect("a sixteen-bit PNG");
+        let Command::Render(png16) = png16 else { panic!("a render") };
+        assert_eq!(png16.format, r#final::Format::Png16);
+
+        for hostile in ["exr", "jpg", "PNG", "tiff32"] {
+            let error = parse(&words(&["render", "scene.z3l", "--out", "plate.png", "--format", hostile]))
+                .expect_err("a hostile format is refused");
+            assert!(error.to_string().contains(hostile), "the refusal names the word: {error}");
+            assert!(error.to_string().contains("png16") && error.to_string().contains("tiff16"), "{error}");
+        }
+    }
+
+    #[test]
     fn render_reads_a_size_a_count_a_stop_and_a_camera_or_the_defaults() {
         let defaults = parse(&words(&["render", "scene.z3l", "--out", "plate.png"])).expect("a render");
         assert_eq!(
@@ -3914,6 +3958,8 @@ mod tests {
                 reservoir: false,
                 reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
                 look: r#final::Look::new(),
+                spectral: false,
+                format: r#final::Format::Png8,
                 only: None,
                 hide: Vec::new(),
                 crop: None,
@@ -3963,6 +4009,8 @@ mod tests {
                 reservoir: false,
                 reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
                 look: r#final::Look::new(),
+                spectral: false,
+                format: r#final::Format::Png8,
                 only: None,
                 hide: Vec::new(),
                 crop: None,
@@ -3995,6 +4043,8 @@ mod tests {
                 photon_resolution: r#final::DEFAULT_PHOTON_RESOLUTION,
                 reservoir: false,
                 reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
+                spectral: false,
+                format: r#final::Format::Png8,
                 look: r#final::Look::new(),
                 only: Some(Id::new(5).expect("an id")),
                 hide: vec![Id::new(7).expect("an id"), Id::new(8).expect("an id")],

@@ -410,6 +410,8 @@ pub(crate) struct Uniform {
     pub(crate) reservoir: [u32; 4],
     /// `x` the point lights' class share of a draw, `y` the rectangles', `z` and `w` unused.
     pub(crate) reservoir_share: [f32; 4],
+    /// Spectral transport (Y35): `x` one when the path samples a wavelength, the rest unused.
+    pub(crate) spectral: [u32; 4],
 }
 
 /// The light-mix channel of every scene light the frame carries (Y27).
@@ -895,6 +897,8 @@ pub(crate) struct Quality {
     pub(crate) reservoir: ReservoirSetup,
     /// The `vec4` index in `light_mix` where this band's reservoir records start.
     pub(crate) reservoir_base: u32,
+    /// Whether the transport samples one wavelength per path (Y35).
+    pub(crate) spectral: bool,
 }
 
 impl Default for Quality {
@@ -908,6 +912,7 @@ impl Default for Quality {
             mix: MixLayout::default(),
             reservoir: ReservoirSetup::default(),
             reservoir_base: 0,
+            spectral: false,
         }
     }
 }
@@ -1517,6 +1522,7 @@ pub(crate) fn uniform_quality(
             if quality.reservoir.active { crate::RESERVOIR_SLOTS } else { 0 },
         ],
         reservoir_share: quality.reservoir.share,
+        spectral: [if quality.spectral { 1 } else { 0 }, 0, 0, 0],
     })
 }
 

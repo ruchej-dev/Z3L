@@ -342,6 +342,7 @@ fn trace(
                 light_mix: false,
                 reservoir: false,
                 reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
+                spectral: false,
                 light_ids: &r#final::LightIds::default(),
             },
         )

@@ -850,6 +850,7 @@ impl Tracer {
             mix,
             reservoir,
             reservoir_base: 0,
+            spectral: watch.spectral,
         };
         if photons.cells[3] == 1
             && let Some(first) = accumulators.bands.first()
@@ -1061,6 +1062,8 @@ pub struct Watch<'a> {
     pub reservoir: bool,
     /// How many fresh light candidates one reservoir vertex draws per sample (Y29).
     pub reservoir_lights: u32,
+    /// Whether the transport samples one wavelength per path (Y35).
+    pub spectral: bool,
     /// The caller's identity for each light the frame carries, for a mixed run (Y27).
     pub light_ids: &'a crate::job::LightIds,
 }
@@ -1083,6 +1086,7 @@ impl<'a> Watch<'a> {
             light_mix: false,
             reservoir: false,
             reservoir_lights: crate::DEFAULT_RESERVOIR_LIGHTS,
+            spectral: false,
             light_ids: &NO_LIGHT_IDS,
         }
     }
