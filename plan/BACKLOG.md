@@ -387,7 +387,8 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    them offered as a built-in standard set in addition to choosing a custom .hdr file; today
    the Render place only accepts a typed or browsed file path, so the bundled maps cannot be
    picked and a scene with a built-in map would depend on a disk path.
-  Shape: Use the committed assets/hdr set (eight maps, 2048x1024 RGBE, provenance in
+  Shape: Use the committed assets/hdr set (fourteen maps in two sets: eight basic lighting, six
+   reflection/material studio maps, 2048x1024 RGBE, provenance and names in
    assets/hdr/README.md): expose them as a standard HDRI selection in the Render place
    environment card beside the custom path/Browse control (a named list/picker with human
    labels for each map and clear selection, keeping rotation and intensity); make the
@@ -398,7 +399,7 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    environment loading to decode built-in maps from the binary/bundle and keep
    relative/absolute custom .hdr files working; ensure the file picker still filters custom
    .hdr, selection applies in one undo entry, refusals are readable, and add tests that all
-   eight bundled maps decode and round-trip through save/load and picker selection.
+   fourteen bundled maps decode and round-trip through save/load and picker selection.
   Done: The Render environment card lists all eight built-in standard HDRI maps as an
    alternative to a custom .hdr path; selecting one applies it in one undo entry and reloads
    from the bundle regardless of the scene folder; custom files still work; every bundled map
