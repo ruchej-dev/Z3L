@@ -66,7 +66,10 @@ mod tree;
 pub use appearance::Appearance;
 pub use array::{ArrayError, ArrayMode, ArrayRecord, MAX_ARRAY_MEMBERS, MAX_ARRAY_SPACING};
 pub use asset::{ASSET_HASH_BYTES, ASSET_HASH_CHARS, AssetHash, AssetHashError};
-pub use camera::{CameraError, CameraLens, CameraNode, CameraProjection, CameraSize};
+pub use camera::{
+    CameraError, CameraLens, CameraNode, CameraPreset, CameraProjection, CameraSize, PRESETS as CAMERA_PRESETS,
+    preset as camera_preset,
+};
 pub use class::{
     Attach, CLASS_MAX_CODE, ClassCode, ClassCodeError, ClassPrefix, ClassRow, Contact, ContactSet, Extent, Fill, Level,
     Measure, Mount, Nesting, Opening, Operation, OperationSet, Supply, TraitSet, registry,
