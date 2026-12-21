@@ -4390,3 +4390,187 @@ fn dispersion_spreads_a_bright_edge_into_an_ordered_spectrum() {
     assert!(red < green && green < blue, "the channels are ordered red {red} < green {green} < blue {blue}");
     assert!(blue - red >= 2, "the spectrum is at least two columns wide: {red}..{blue}");
 }
+
+/// A 16 mm panel face with a steep checker bump map: the top face of a 200 mm square panel, its
+/// highest edge at `z = 16`, its decor a 64-texel checker covering 100 mm so the bump bends the
+/// shading normal almost to the geometric plane (Y38). `bump = 0` keeps the same decor and albedo
+/// with the shading normal left geometric, so the A/B differs only by the normal.
+fn bumped_panel(bump: f32) -> SceneFrame {
+    let mut frame = SceneFrame::default();
+    let side = 200.0f32;
+    let surface = scene::Surface {
+        roughness: 1.0,
+        metallic: 0.0,
+        transmission: 0.0,
+        specular: 0.0,
+        bump,
+        ..scene::Surface::MATTE
+    };
+    let columns = 64u32;
+    let mut texels = Vec::new();
+    for y in 0..columns {
+        for x in 0..columns {
+            let value = if (x + y) % 2 == 0 { 255u8 } else { 0u8 };
+            texels.push([value, value, value, 255]);
+        }
+    }
+    let image = Arc::new(DecorImage::new(columns, columns, texels).expect("the checker picture"));
+    let decor = Decor::new(
+        DecorId::new(1).expect("one picture"),
+        image,
+        Length::from_millimetres(100).expect("a size"),
+        Turns::ALONG,
+    )
+    .expect("a decor");
+    frame.push(
+        Drawable::new(id(1), plate(-side / 2.0, -side / 2.0, side / 2.0, side / 2.0, 16.0), DMat4::IDENTITY, [1.0; 4])
+            .with_surface(surface)
+            .with_decor(decor),
+    );
+    frame
+}
+
+/// The straight-down orthographic camera of the bump panel tests, `height` millimetres across.
+fn panel_camera(height: f64) -> Camera {
+    Camera::default()
+        .looked_from(DVec3::new(0.0, 0.0, 1000.0), DVec3::X, DVec3::Y, -DVec3::Z)
+        .with_projection(scene::Projection::Orthographic { height })
+}
+
+/// One render of `frame` with the camera and the chosen bounce limit, its linear pixels.
+fn linear_camera(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    frame: &SceneFrame,
+    camera: Camera,
+    request: Request,
+    bounces: u32,
+) -> Vec<[f32; 3]> {
+    let mut tracer = Tracer::new(device).expect("the integrator compiles");
+    tracer.prepare(device, frame, 91).expect("the frame uploads");
+    let progress = Progress::new(request.samples());
+    let snapshots = Snapshots::new();
+    let mut watch = Watch::new(&progress, &snapshots);
+    watch.bounces = bounces;
+    let accumulation =
+        tracer.render(device, queue, camera, &frame.lighting, request, watch).expect("the frame renders");
+    linear_of(&accumulation)
+}
+
+/// What one linear picture's red channel reads: its mean, lowest and highest pixel.
+fn picture_range(linear: &[[f32; 3]]) -> (f64, f64, f64) {
+    let values: Vec<f64> = linear.iter().map(|pixel| f64::from(pixel[0])).collect();
+    let mean = values.iter().sum::<f64>() / values.len().max(1) as f64;
+    let low = values.iter().copied().fold(f64::INFINITY, f64::min);
+    let high = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    (mean, low, high)
+}
+
+#[test]
+fn a_bumped_panel_at_16_mm_shows_no_leak_or_dot_against_the_no_bump_render() {
+    // Y38: a single 16 mm panel face with a steep checker bump, under a uniform room and two
+    // bounces so the only light is the environment the BSDF ray escapes to. A flat diffuse face
+    // returns its albedo; a bump that tilts the shading normal near the geometric plane must still
+    // be clipped by the geometric face, never leaked through it (the defect let the below-plane
+    // directions escape and read 0.50 instead of the clipped 0.31), and must have no dark dots.
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to trace a bumped 16 mm panel");
+        return;
+    };
+    let request = Request::new(16, 16, 4096).expect("a tiny converged render");
+    let camera = panel_camera(200.0);
+    let flat = linear_camera(&device, &queue, &bumped_uniform(0.0), camera, request, 2);
+    let bump = linear_camera(&device, &queue, &bumped_uniform(1.0), camera, request, 2);
+    let (flat_mean, flat_low, flat_high) = picture_range(&flat);
+    let (bump_mean, bump_low, bump_high) = picture_range(&bump);
+    println!(
+        "flat mean {flat_mean:.4} range {flat_low:.4}..{flat_high:.4}; bump mean {bump_mean:.4} range {bump_low:.4}..{bump_high:.4}"
+    );
+    assert!(flat_mean > 0.45 && flat_mean < 0.55, "a flat diffuse face returns its decor's albedo: {flat_mean}");
+    // A/B: the bumped face is darker by the clipped below-plane hemisphere, never brighter (leak),
+    // and no pixel is a black dot below its own mean.
+    assert!(
+        bump_mean < flat_mean * 0.8,
+        "the bumped face clips its below-plane directions instead of leaking: bump {bump_mean:.4} against flat {flat_mean:.4}"
+    );
+    assert!(
+        bump_high <= flat_high * 1.02,
+        "no bumped pixel leaks above the no-bump render: {bump_high:.4} against {flat_high:.4}"
+    );
+    assert!(
+        bump_low >= bump_mean * 0.5,
+        "the bumped panel shows no dark dot: lowest {bump_low:.4} against mean {bump_mean:.4}"
+    );
+}
+
+/// The uniform-room bumped panel at `bump` strength with the key off, ready to trace.
+fn bumped_uniform(bump: f32) -> SceneFrame {
+    let mut frame = bumped_panel(bump);
+    frame.lighting.key_color = [0.0; 3];
+    frame.lighting.points.clear();
+    frame.lighting.environment = [1.0; 3];
+    frame
+}
+
+#[test]
+fn a_grazing_shadow_ray_does_not_leak_through_a_bumped_panel() {
+    // Y38's reproduced leak: the key light lies just below the face plane, within the tilted
+    // hemisphere of a steep bump normal, so next-event estimation tries a grazing shadow ray into
+    // the panel. The old offset along the shading normal was almost tangent and missed the face
+    // (its perpendicular gap fell under `T_MIN`), letting the light below leak through; the offset
+    // along the geometric normal hits the face and blocks it, so the picture is black.
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to trace a grazing bumped shadow ray");
+        return;
+    };
+    let mut frame = bumped_panel(1.0);
+    frame.lighting.key_color = [1.0; 3];
+    frame.lighting.points.clear();
+    frame.lighting.environment = [0.0; 3];
+    let grazing_below = 25.0f64.to_radians();
+    frame.lighting.key_direction =
+        DVec3::new(grazing_below.cos(), 0.0, -grazing_below.sin()).try_normalize().unwrap_or(DVec3::X);
+    let request = Request::new(16, 16, 256).expect("a tiny render");
+    let linear = linear_camera(&device, &queue, &frame, panel_camera(100.0), request, 1);
+    let (mean, low, high) = picture_range(&linear);
+    println!("grazing below: mean {mean:.6} range {low:.6}..{high:.6}");
+    assert!(
+        high < 1.0e-4,
+        "a light below the 16 mm panel does not leak through its bumped face: mean {mean:.6}, highest {high:.6}"
+    );
+}
+
+#[test]
+fn the_secondary_ray_offset_is_the_floor_scaled_and_clamped_below_a_thirtysecond() {
+    // Y38's bounded number: the floor is 0.1 mm, the scale is 1e-4 of the incoming hit distance,
+    // and the ceiling is 0.5 mm, a thirty-second of a 16 mm panel's shortest edge.
+    let source = include_str!("gpu/shader.wgsl");
+    let value = |name: &str| -> f32 {
+        let prefix = format!("const {name}: f32 = ");
+        let line = source
+            .lines()
+            .find(|line| line.trim_start().starts_with(&prefix))
+            .expect("the shader names the offset constant");
+        line.trim()
+            .strip_prefix(&prefix)
+            .and_then(|rest| rest.strip_suffix(';'))
+            .and_then(|number| number.parse::<f32>().ok())
+            .expect("the offset constant is a number")
+    };
+    let floor = value("SURFACE_BIAS");
+    let scale = value("SURFACE_BIAS_SCALE");
+    let ceiling = value("SURFACE_BIAS_MAX");
+    assert!((floor - 0.1).abs() < 1.0e-9, "the floor is 0.1 mm: {floor}");
+    assert!(scale > 0.0 && scale < 1.0e-2, "the scale is a small fraction of the hit distance: {scale}");
+    assert!(ceiling >= floor, "the ceiling is at least the floor: {ceiling} against {floor}");
+    assert!(ceiling <= 16.0 / 32.0, "the offset is at most a thirty-second of a 16 mm panel edge: {ceiling}");
+    assert!(
+        source.contains("let distance = clamp(hit_distance * SURFACE_BIAS_SCALE, SURFACE_BIAS, SURFACE_BIAS_MAX);"),
+        "the shader clamps the offset between the floor and the ceiling"
+    );
+    assert!(source.contains("return geometric * distance;"), "the offset follows the geometric normal");
+    assert!(
+        !source.contains("frame.normal * SURFACE_BIAS") && !source.contains("out * SURFACE_BIAS"),
+        "no secondary ray offsets along the shading normal any more"
+    );
+}

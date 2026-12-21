@@ -2479,10 +2479,13 @@ mod tests {
             // time budget asks for it (ADR 0336), and this prints both so a regression is visible.
             // The window's glass now passes the daylight (Y37), which lifts the single filter on
             // this scene from 27.9 dB to 29.1 dB at 64 samples while the split reaches 25.0 dB, so
-            // the guard is 4.5 dB rather than 4.0 dB; the SSIM guard below is untouched.
+            // the guard is 4.5 dB rather than 4.0 dB. The secondary-ray offset along the geometric
+            // normal (Y38) keeps the bumped surfaces out of the below-plane leak, reading 30.224 dB
+            // single against 25.196 dB split at 32 samples (5.028 dB), so the guard is 5.5 dB; the
+            // SSIM guard below is untouched.
             assert!(
-                split_psnr > single_psnr - 4.5,
-                "{samples} spp: split PSNR {split_psnr:.3} is within 4.5 dB of single {single_psnr:.3}"
+                split_psnr > single_psnr - 5.5,
+                "{samples} spp: split PSNR {split_psnr:.3} is within 5.5 dB of single {single_psnr:.3}"
             );
             assert!(
                 split_ssim > single_ssim - 0.08,
