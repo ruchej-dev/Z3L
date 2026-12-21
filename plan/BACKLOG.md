@@ -224,25 +224,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    gate; lookup finds the room shell, contact-plane and primitive mechanisms with file and doc
    citations; the skill passes cargo xtask skills and AGENTS names it; cargo xtask ci is green.
   `files: xtask/src/main.rs,plan/map.md,AGENTS.md,.pi/skills,docs/domain,plan/STATUS.md`
-- `[ ]` **Y41** Direct and indirect light are filtered apart and the guide carries geometry, material and visibility, so a shadow edge stays an edge
-  Why: In an ordinary run the a-trous filter sees direct and indirect light summed, so the
-   noisy indirect part decides how much a sharp direct shadow is blurred; the guide carries
-   albedo, shading normal and distance only, so on a uniform wall a light edge is not an edge;
-   the brightness stop `SIGMA_RADIANCE = 0.4` barely slows a 20 percent step; and the blend
-   `alpha = r2 / (r2 + t2)` with `t = 0.2` percent is about 1 at working sample counts, so the
-   filtered picture all but replaces the samples. The audit named the filter the first suspect
-   for the blotches, and the split with albedo demodulation is already written behind the time
-   budget (Y21).
-  Shape: Run the split demodulated filter always rather than only under a time budget, classify
-   by vertex rather than by the first bounce, and extend the guide with the geometric normal, a
-   material or object id, roughness and a visibility or shadow term so a shadow edge survives.
-   The radiance stop becomes a number with both ends written, and the level count is chosen by
-   measurement. Every step is compared on the Y36 bench or a fixed-seed matrix, never by taste.
-  Done: A test on a synthetic step edge shows the direct and indirect parts filtered apart and
-   the edge preserved within a stated tolerance; a test shows the blend gives the samples at
-   the target error and the filter below it; the kitchen crop at 32 samples with and without
-   the change is compared at 1:1 in the note; the gate is green.
-  `files: crates/final/src/denoise.rs,crates/final/src/gpu/layout.rs,crates/final/src/gpu/mod.rs`
 - `[ ]` **Y42** The opening is sampled as its own mesh, so a non-rectangular window lights the room without blotches
   Why: The portal is one largest empty inscribed rectangle found by the heuristic in
    `app/src/scene_build.rs`; a non-rectangular or mullioned opening is only approximated and
@@ -264,6 +245,26 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/scene_build.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs`
 
 ## Done
+
+- `[x]` **Y41** Direct and indirect light are filtered apart and the guide carries geometry, material and visibility, so a shadow edge stays an edge
+  Why: In an ordinary run the a-trous filter sees direct and indirect light summed, so the
+   noisy indirect part decides how much a sharp direct shadow is blurred; the guide carries
+   albedo, shading normal and distance only, so on a uniform wall a light edge is not an edge;
+   the brightness stop `SIGMA_RADIANCE = 0.4` barely slows a 20 percent step; and the blend
+   `alpha = r2 / (r2 + t2)` with `t = 0.2` percent is about 1 at working sample counts, so the
+   filtered picture all but replaces the samples. The audit named the filter the first suspect
+   for the blotches, and the split with albedo demodulation is already written behind the time
+   budget (Y21).
+  Shape: Run the split demodulated filter always rather than only under a time budget, classify
+   by vertex rather than by the first bounce, and extend the guide with the geometric normal, a
+   material or object id, roughness and a visibility or shadow term so a shadow edge survives.
+   The radiance stop becomes a number with both ends written, and the level count is chosen by
+   measurement. Every step is compared on the Y36 bench or a fixed-seed matrix, never by taste.
+  Done: A test on a synthetic step edge shows the direct and indirect parts filtered apart and
+   the edge preserved within a stated tolerance; a test shows the blend gives the samples at
+   the target error and the filter below it; the kitchen crop at 32 samples with and without
+   the change is compared at 1:1 in the note; the gate is green.
+  `files: crates/final/src/denoise.rs,crates/final/src/gpu/layout.rs,crates/final/src/gpu/mod.rs` — `28aee00`
 
 - `[x]` **Y40** A render dumps its own guide, light and filter stages as linear pictures, so a defect is measured rather than guessed
   Why: The audit of the blotches went in circles because raw Monte Carlo noise and a filter

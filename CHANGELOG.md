@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- A final render now always runs the split direct/indirect denoise filter with a guide of geometric normal, roughness, material and primary visibility, so a shadow edge on a uniform wall survives the filter while indirect noise averages out; the demodulated indirect frame is filtered separately and the blend follows the pixel error against a 2 % target, the default filter depth becomes 2 levels (3 remains the diagnostic ceiling), and the Y36 bench RMSE improves on all four fixtures (Y41, ADR 0376).
+
 - A pixel now stops sampling only when its error bar passes a wider 1.5-sigma confidence bound, so a heavy-tailed pixel over a window or through glass takes longer to retire instead of settling on a wrong mean while a smooth pixel still retires at 32 samples; `z3l render` and `z3l render-batch` gain `--no-retire` (and the batch manifest `no_retire`) to trace every pixel to the full requested sample count for an experiment (Y39, ADR 0373).
 
 - A wall, floor or ceiling marked cut away now hides only from the viewport camera on its outer side and stays solid in the final render, casting its shadow and lighting secondary bounces; a room shell marks every piece and points its floor frame outward (U211, ADR 0370).
