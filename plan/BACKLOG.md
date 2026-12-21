@@ -124,23 +124,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    conventions, file anchors and diagnosis steps it teaches; no skill depends on a disabled pi
    MCP configuration; a new interface skill is listed in `AGENTS.md` §1.3 as the gate requires.
   `files: .pi/skills,crates/mcp/src/skills.rs,AGENTS.md`
-- `[ ]` **U223** Panel card audit for all panel kinds and the bent-panel furtype
-  Why: A flat panel card still contains controls converting the panel to a bent panel, while
-   the owner requires a bent panel to have its own furnType when it becomes bent; the owner
-   also asks for a full audit of the cards of every panel type and kind, moving tool-like or
-   rare functions out of the card or into collapsed sections at the bottom.
-  Shape: Audit the cards of all panel types and kinds (straight, contour, bent, facade, plinth
-   and the rest the tree has) and record the findings in plan/notes/U223.md; remove the
-   make-bent conversion from the flat panel card and ensure a bent panel created by the bent
-   tool carries the bent furnType (if any conversion command remains it must set the bent
-   furnType in the same undo entry); order each card's sections by importance and frequency,
-   fold secondary and rare sections at the bottom in a collapsed state, and move controls that
-   are separate tools out of the card; add tests for the furtype change and card contents, and
-   a both-theme visual check.
-  Done: The audit note covers every panel kind; a flat panel card has no bent-conversion
-   control; a bent panel has the bent furnType; secondary sections are folded at the bottom of
-   panel cards; tests and visual check pass; cargo xtask ci is green.
-  `files: crates/ui/src/panel_card.rs,crates/ui/src/toolbars.rs,crates/model/src/panel_type.rs,crates/model/src/panel,app/src/document.rs`
 - `[ ]` **U224** Bent-panel tool hints, tool-switch selection, frame-snap resize and status-bar refresh
   Why: Activating the bent-panel tool (labelled By ends / «по торцам») gives no step hints;
    choosing a new tool leaves the previously selected post selected; snapping to frame corners
@@ -311,6 +294,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/render_place.rs,crates/ui/src/render_page.rs,crates/final/src/lib.rs,app/src/scene_build.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **U223** Panel card audit for all panel kinds and the bent-panel furtype
+  Why: A flat panel card still contains controls converting the panel to a bent panel, while
+   the owner requires a bent panel to have its own furnType when it becomes bent; the owner
+   also asks for a full audit of the cards of every panel type and kind, moving tool-like or
+   rare functions out of the card or into collapsed sections at the bottom.
+  Shape: Audit the cards of all panel types and kinds (straight, contour, bent, facade, plinth
+   and the rest the tree has) and record the findings in plan/notes/U223.md; remove the
+   make-bent conversion from the flat panel card and ensure a bent panel created by the bent
+   tool carries the bent furnType (if any conversion command remains it must set the bent
+   furnType in the same undo entry); order each card's sections by importance and frequency,
+   fold secondary and rare sections at the bottom in a collapsed state, and move controls that
+   are separate tools out of the card; add tests for the furtype change and card contents, and
+   a both-theme visual check.
+  Done: The audit note covers every panel kind; a flat panel card has no bent-conversion
+   control; a bent panel has the bent furnType; secondary sections are folded at the bottom of
+   panel cards; tests and visual check pass; cargo xtask ci is green.
+  `files: crates/ui/src/panel_card.rs,crates/ui/src/toolbars.rs,crates/model/src/panel_type.rs,crates/model/src/panel,app/src/document.rs` — `b02c804`
 
 - `[x]` **U222** Array is a standalone tool, not a section in any node card
   Why: Array creation is drawn as a section inside every eligible node card (including the
