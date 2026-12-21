@@ -124,6 +124,125 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    conventions, file anchors and diagnosis steps it teaches; no skill depends on a disabled pi
    MCP configuration; a new interface skill is listed in `AGENTS.md` §1.3 as the gate requires.
   `files: .pi/skills,crates/mcp/src/skills.rs,AGENTS.md`
+- `[ ]` **U221** Frame card audit: dimensions, contact planes, container controls
+  Why: The selected product-frame card lacks editable envelope dimensions, still shows array
+   creation and a container/Create inside section of unclear purpose, and its contact-plane
+   (КТ) face pick sees only the inner side of the frame; the owner asks for an audit of the
+   frame functions and its card and whether a frame needs contact planes at all.
+  Shape: Audit every frame-card control against the frame's functions; show the frame envelope
+   dimensions (width, height, depth) as editable card fields through the existing product
+   commands in one undo entry per edit; remove the Array section from the frame card (U222
+   removes it from all cards); remove or relocate the container summary and Create inside
+   section where they do not serve frame-specific work, recording the decision in the note;
+   decide in the note whether a frame carries contact planes: if yes, fix the face pick so it
+   can name the outer side of the frame envelope as well as the inner side, if no, remove the
+   contact-plane controls for the frame and keep the shared panel for bodies that need it;
+   follow the ui-design skill audit and cover the card with tests.
+  Done: The frame card shows and edits its envelope dimensions, carries no Array section and no
+   confusing container/Create inside control without a stated purpose; the contact-plane
+   decision is recorded and works on both outer and inner faces when retained; tests cover the
+   card and the face pick; visual check in both themes; cargo xtask ci is green.
+  `files: crates/ui/src/container_card.rs,crates/ui/src/contact_card.rs,crates/ui/src/product_card.rs,app/src/document.rs,app/src/contact_gizmo.rs`
+- `[ ]` **U222** Array is a standalone tool, not a section in any node card
+  Why: Array creation is drawn as a section inside every eligible node card (including the
+   frame card); the owner states that creating and editing an array is a standalone tool and
+   must not live in any node card.
+  Shape: Remove the Array section — create, edit settings and bake — from the placement card
+   for every node kind; introduce a standalone array tool in the tools/ribbon inventory with
+   its own activation, step hints, counts/spacing/mode fields and bake action, dispatching
+   node.array.create/set/bake in one undo entry per edit; update inventory rows, places,
+   icon/label messages and tests; keep array data and commands unchanged except the interface
+   location.
+  Done: No node card draws any array creation, setting or bake control; the standalone array
+   tool creates, edits and bakes an array with tests and a visual check; inventory and ui-rules
+   checks pass; cargo xtask ci is green.
+  `files: crates/ui/src/placement_card.rs,crates/ui/src/inventory.rs,crates/ui/src/toolbars.rs,crates/engine/src/array_cmds.rs,app/src/document.rs`
+- `[ ]` **U223** Panel card audit for all panel kinds and the bent-panel furtype
+  Why: A flat panel card still contains controls converting the panel to a bent panel, while
+   the owner requires a bent panel to have its own furnType when it becomes bent; the owner
+   also asks for a full audit of the cards of every panel type and kind, moving tool-like or
+   rare functions out of the card or into collapsed sections at the bottom.
+  Shape: Audit the cards of all panel types and kinds (straight, contour, bent, facade, plinth
+   and the rest the tree has) and record the findings in plan/notes/U223.md; remove the
+   make-bent conversion from the flat panel card and ensure a bent panel created by the bent
+   tool carries the bent furnType (if any conversion command remains it must set the bent
+   furnType in the same undo entry); order each card's sections by importance and frequency,
+   fold secondary and rare sections at the bottom in a collapsed state, and move controls that
+   are separate tools out of the card; add tests for the furtype change and card contents, and
+   a both-theme visual check.
+  Done: The audit note covers every panel kind; a flat panel card has no bent-conversion
+   control; a bent panel has the bent furnType; secondary sections are folded at the bottom of
+   panel cards; tests and visual check pass; cargo xtask ci is green.
+  `files: crates/ui/src/panel_card.rs,crates/ui/src/toolbars.rs,crates/model/src/panel_type.rs,crates/model/src/panel,app/src/document.rs`
+- `[ ]` **U224** Bent-panel tool hints, tool-switch selection, frame-snap resize and status-bar refresh
+  Why: Activating the bent-panel tool (labelled By ends / «по торцам») gives no step hints;
+   choosing a new tool leaves the previously selected post selected; snapping to frame corners
+   while building a bent panel resized the frame as if its grip nodes were dragged; and the
+   status bar keeps old errors after later actions instead of changing after every action.
+  Shape: Give every active point/draw tool a clear step-hint sequence (what the next click
+   names, how many points remain, how to cancel) for the bent-panel By ends method and
+   siblings; define and implement the selection policy when a tool is chosen — a new tool
+   deactivates the previous object selection where the tool needs a fresh pick, and add a
+   regression test; make frame corner snapping during point picking win over frame resize
+   grips/node handles so the frame is never resized by a bent-panel pick, with a regression
+   test; make the status bar replace its message after every action and clear stale
+   errors/notices when a new action starts, with tests.
+  Done: Each of the four behaviours has a regression test or interaction test; step hints are
+   visible for the armed tool; selecting a tool deactivates the stale selection as specified;
+   snapping to a frame corner does not move or resize the frame; the status bar shows only the
+   current action's message; cargo xtask ci is green.
+  `files: app/src/points_gizmo.rs,app/src/status_bar.rs,crates/ui/src/toolbars.rs,crates/ui/src/panel_points.rs,app/src/document.rs`
+- `[ ]` **U225** Deterministic panel materials, array material bug and factory default materials
+  Why: Created panels take an arbitrary/default material (observed as random and as a panel in
+   another frame changing material when an array was made), and the owner asks for factory
+   parameters that choose default materials from which panel creation takes its material.
+  Shape: Reproduce and fix the material mutation: creating or arraying a panel must never
+   change the material of any unrelated panel, with a regression test that arrays a panel and
+   asserts another frame's panel material is unchanged; make panel creation take a
+   deterministic material — never an arbitrary HashMap/first-order pick; add factory
+   default-material parameters (default board/edge/finish material selections per panel
+   kind/type as the domain needs) to the scene's factory settings or workshop standards, expose
+   them for editing in the appropriate settings surface, validate stale record ids with
+   readable fallbacks, and have panel creation read those defaults; document the shape in an
+   ADR if it changes data schema.
+  Done: A regression test proves arraying a panel leaves other panels' materials untouched;
+   newly created panels take the configured factory default deterministically; factory default
+   material parameters persist with the scene and are editable; schema/docs/tests cover the
+   change; cargo xtask ci is green.
+  `files: crates/ui/src/editor/creation.rs,crates/model/src/project/array_cmds.rs,crates/model/src/array.rs,crates/project/src/lib.rs,crates/ui/src/panel_card.rs,crates/ui/src/settings.rs`
+- `[ ]` **U226** Array proxy objects: share source geometry and instances in scene and evaluation
+  Why: The owner asks whether arrays use proxy-object technology to lighten the scene and the
+   render; today an array clones every member's full node tree, geometry and primitive data
+   into the document and scene frame, so memory and evaluation grow with the member count.
+  Shape: Audit the array representation and scene expansion in plan/notes/U226.md; for the
+   linked mode replace or augment full member clones with a proxy/instance reference to the
+   source plus per-member placement (keeping copies mode as independent content and preserving
+   stable ids, picking, bounds, undo and save compatibility as required by the schema rules);
+   let evaluation/scene building share one mesh/geometry per source instance and transform it
+   per member; define the scene-frame contract render can consume for shared geometry
+   instances; add tests for linked vs copies material edits, bounds, picking, round-trip and
+   mesh sharing.
+  Done: The audit records the current cost and chosen proxy design; linked array members share
+   source geometry via instances instead of duplicated full trees/meshes in scene and
+   evaluation; copies mode still keeps independent content; tests cover memory/geometry reuse
+   and round-trip; docs/map/kb updated; cargo xtask ci is green.
+  `files: crates/model/src/array.rs,crates/model/src/project/array_cmds.rs,crates/engine/src/array_cmds.rs,app/src/scene_build.rs,crates/scene/src/lib.rs`
+- `[ ]` **Y48** Array proxy instances in the final renderer
+  Why: The owner asks whether arrays use proxy objects to lighten the render; final render
+   currently expands each array member into its own soup/BVH work even when members share the
+   source geometry, so a large array multiplies memory and build time by its member count.
+  Shape: Coordinate with core U226's array proxy/instance contract in the scene frame; make the
+   final renderer accept shared-geometry instances (one unique mesh/soup structure plus
+   per-instance transforms and material overrides) so BVH/memory scales with unique geometry
+   and instance count rather than copied vertex data; audit the current cost in
+   plan/notes/Y48.md and record measurements; keep a fallback for copies mode and non-instanced
+   scenes; add tests comparing instanced and expanded renders for identical output and shared
+   geometry/memory.
+  Done: Final render consumes instance/proxy geometry from the scene frame with identical
+   pixels to the expanded path and without duplicating source geometry per member; measurements
+   recorded in plan/notes/Y48.md; tests cover instanced arrays and fallbacks; cargo xtask ci is
+   green.
+  `files: crates/final/src/bvh.rs,crates/final/src/soup.rs,crates/final/src/lib.rs`
 
 ## Done
 
