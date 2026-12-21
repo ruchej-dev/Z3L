@@ -48,6 +48,26 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
+- `[ ]` **Y47** A saved render picture carries the render parameters as embedded metadata
+  Why: A rendered PNG/TIFF saved from the render place or z3l render has no record of how it
+   was made: resolution, samples, bounces, denoise level/applied filter, spectral mode, camera
+   and lens/projection, environment/HDRI and exposure, region/crop, seed/time and app version
+   are lost, so two saved renders cannot be compared or reproduced later.
+  Shape: When writing a render image (PNG 8/16-bit and TIFF 16-bit), embed a compact,
+   deterministic metadata block describing the render settings and the app version — e.g. PNG
+   tEXt/iTXt chunks (a named key such as z3l:render JSON plus a few human-readable text keys)
+   and the TIFF ImageDescription tag — with no new dependencies (pure Rust from the existing
+   PNG/TIFF writer); expose reading it back (a small API and, if practical, a CLI/info output
+   or --metadata dump) so a saved picture's parameters can be inspected; round-trip tests for
+   every format, stable ordering/format of the block, deterministic output (no timestamps that
+   break byte-identical goldens unless included deliberately); docs/help and CHANGELOG; cargo
+   xtask ci is green.
+  Done: PNG 8-bit, PNG 16-bit and TIFF 16-bit renders embed one deterministic render-metadata
+   block and the reader round-trips it in tests; z3l render and the render place both write it
+   and the parameters can be inspected from the command line; docs and CHANGELOG are updated
+   and cargo xtask ci is green.
+  `files: crates/final/src/image.rs,app/src/cli/render.rs,app/src/render_place.rs,crates/final/src/job.rs`
+
 - `[ ]` **Y45** Bright firefly specks in the etalon scene render are a regression since Y37
   Why: The owner reports that the render of the etalon scene
    (local/scenes/etalon/etalon-scene.z3l, picture /home/alx/Pictures/etalon-scene.png) shows
