@@ -905,11 +905,32 @@ pub const ROWS: &[Row] = &[
         icon: None,
     },
     Row {
+        id: "node.contact_plane.add",
+        label: Message::CmdAddContactPlane,
+        places: &[Place::Api],
+        applies: Applies::Context(ActsOn::Node),
+        icon: None,
+    },
+    Row {
         id: "node.contact_plane.set",
         label: Message::CmdSetContactPlane,
         places: &[Place::Ribbon],
         applies: Applies::Context(ActsOn::Node),
         icon: Some(crate::icons::scene::CONTACT_PLANE),
+    },
+    Row {
+        id: "node.contact_plane.remove",
+        label: Message::CmdRemoveContactPlane,
+        places: &[Place::Api],
+        applies: Applies::Context(ActsOn::Node),
+        icon: None,
+    },
+    Row {
+        id: "node.contact_plane.primary",
+        label: Message::CmdPrimaryContactPlane,
+        places: &[Place::Api],
+        applies: Applies::Context(ActsOn::Node),
+        icon: None,
     },
     Row {
         id: "node.contact_plane.clear",

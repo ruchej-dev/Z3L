@@ -1,31 +1,49 @@
-//! Contact planes, host bindings and the placement guard that keeps an attached item on its host
-//! (H3, ADR 0362).
+//! Contact planes, plane sets, host bindings and the placement guard that keeps an attached item on
+//! its host (H3, ADR 0362; U215, ADR 0383).
 //!
-//! A node may carry a [`ContactPlane`] property naming the local point and outward normal where it
-//! touches a host, plus an optional support outline and cutline. Attaching computes the placement
-//! that opposes the host face normal within the class host rule and stores a [`ContactHost`] binding
-//! with the host node, its local face normal, the 2D contact coordinates and the item's rotation in
-//! the host frame. Moving the host re-derives every bound item's placement in the same revision;
-//! moving a bound item is allowed only while its contact point stays on the host plane and its
-//! normal keeps opposing the face.
+//! A node may carry a [`ContactPlanes`] set: every [`ContactPlane`] has a stable
+//! [`ContactPlaneId`], a local origin, an outward unit normal, a tangent frame `(u, v)`, an optional
+//! support outline, an optional cutline and an optional primary flag. A plane is added, replaced,
+//! removed or made primary through validated commands, each one revision and one undo entry.
+//! Attaching picks one source plane on the item and one target plane on the host, mates their frames
+//! through [`mate_planes`] and stores a [`ContactHost`] binding naming both plane ids, the host-local
+//! face normal, the 2D contact coordinates and the item's rotation in the host frame. Moving the host
+//! re-derives every bound item's placement in the same revision; moving a bound item is allowed only
+//! while its contact point stays on the host plane and its normal keeps opposing the face.
 
 use geom::DVec3;
-use units::Length;
+use units::{Degrees, Length};
 
 use super::contact_cutline::ContactCutoutPlan;
 use crate::contact::{
-    ContactAttachment, ContactError, ContactHost, ContactPlane, align_normal, face_basis, opposes, unit,
+    ContactAttachment, ContactError, ContactHost, ContactPlane, ContactPlanes, face_basis, length_mm, mate_planes,
+    opposes, unit,
 };
-use crate::properties::{SYSTEM_CONTACT_HOST, SYSTEM_CONTACT_PLANE};
+use crate::properties::{SYSTEM_CONTACT_CUTOUT, SYSTEM_CONTACT_HOST, SYSTEM_CONTACT_PLANES};
 use crate::*;
 
 impl Project {
-    /// The contact plane property of `id`, when the node carries one.
-    pub fn contact_plane(&self, id: Id) -> Option<ContactPlane> {
-        match self.properties(id)?.get(SYSTEM_CONTACT_PLANE) {
+    /// The contact planes of `id`, when the node carries a non-empty set.
+    pub fn contact_planes(&self, id: Id) -> Option<ContactPlanes> {
+        match self.properties(id)?.get(SYSTEM_CONTACT_PLANES) {
             Some(PropertyValue::Structured { value }) => serde_json::from_value(value.clone()).ok(),
             _ => None,
         }
+    }
+
+    /// The contact plane `plane` of `id`, when the node carries that id.
+    pub fn contact_plane(&self, id: Id, plane: ContactPlaneId) -> Option<ContactPlane> {
+        self.contact_planes(id)?.get(plane).cloned()
+    }
+
+    /// The primary contact plane of `id`, or the first plane when none is flagged primary.
+    pub fn primary_contact_plane(&self, id: Id) -> Option<ContactPlane> {
+        self.contact_planes(id)?.primary_or_first().cloned()
+    }
+
+    /// The next stable plane id the set of `id` has not used.
+    pub fn next_contact_plane_id(&self, id: Id) -> Option<ContactPlaneId> {
+        self.contact_planes(id).and_then(|set| set.next_id()).or_else(|| ContactPlaneId::new(1))
     }
 
     /// The contact host binding of `id`, when the node is attached to a host.
@@ -36,33 +54,131 @@ impl Project {
         }
     }
 
-    /// Sets or clears the contact plane of `id`, bumping the revision once.
+    /// Replaces the whole contact plane set of `id` in one revision.
     ///
-    /// Clearing a plane also clears its host binding, because an asset without a contact plane has
-    /// no contact to keep. The root of a part document may carry a plane: a part document is the
-    /// asset itself, so its root is the one node whose properties are written directly.
-    pub fn set_contact_plane(&mut self, id: Id, plane: Option<ContactPlane>) -> Result<Revision, ProjectError> {
+    /// This is the construction and catalogue path: an asset's set or an extracted part writes its
+    /// planes at once, while the editing commands add, replace, remove and flag one plane each.
+    pub fn set_contact_planes(&mut self, id: Id, planes: ContactPlanes) -> Result<Revision, ProjectError> {
         if self.properties(id).is_none() {
             return Err(ProjectError::NodeNotFound { id });
         }
         let next_revision = self.next_revision()?;
-        let old_cutout = self.contact_cutout(id);
-        let mut plan = match (&plane, self.contact_host(id)) {
-            (Some(new_plane), Some(binding)) => self.plan_contact_cutout(new_plane, &binding, old_cutout)?,
-            _ => ContactCutoutPlan::removal(old_cutout),
-        };
-        let plane_value = match &plane {
-            Some(plane) => {
-                Some(PropertyValue::structured(serde_json::to_value(plane).map_err(|_| ContactError::NonFinite)?))
-            }
-            None => None,
-        };
-        self.reserve_contact_cutout_ids(std::slice::from_mut(&mut plan))?;
-        self.write_property_direct(id, SYSTEM_CONTACT_PLANE, plane_value)?;
-        if plane.is_none() {
-            self.write_property_direct(id, SYSTEM_CONTACT_HOST, None)?;
+        let value = if planes.is_empty() { None } else { Some(&planes) };
+        self.write_contact_planes(id, value)?;
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
+    /// Adds one contact plane to `id`, bumping the revision once.
+    ///
+    /// The first plane of a body becomes primary; adding a second primary plane is refused.
+    pub fn add_contact_plane(&mut self, id: Id, plane: ContactPlane) -> Result<Revision, ProjectError> {
+        if self.properties(id).is_none() {
+            return Err(ProjectError::NodeNotFound { id });
         }
-        self.apply_contact_cutout(id, &plan)?;
+        let next_revision = self.next_revision()?;
+        let current = self.contact_planes(id).unwrap_or_default();
+        let updated = current.with_added(plane)?;
+        self.write_contact_planes(id, Some(&updated))?;
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
+    /// Replaces the contact plane carrying `plane.id()` on `id`, bumping the revision once.
+    ///
+    /// When the replaced plane is the item's bound source plane, the derived cutout is rewritten in
+    /// the same revision and the item follows the new plane geometry.
+    pub fn set_contact_plane(&mut self, id: Id, plane: ContactPlane) -> Result<Revision, ProjectError> {
+        if self.properties(id).is_none() {
+            return Err(ProjectError::NodeNotFound { id });
+        }
+        let current = self.contact_planes(id).ok_or(ContactError::PlaneNotFound { node: id, plane: plane.id() })?;
+        let updated = current.with_replaced(id, plane.clone())?;
+        let next_revision = self.next_revision()?;
+        let mut plan = match self.contact_host(id) {
+            Some(binding) if binding.source_plane() == plane.id() => {
+                self.plan_contact_cutout(&plane, &binding, self.contact_cutout(id))?
+            }
+            _ => ContactCutoutPlan::removal(self.contact_cutout(id)),
+        };
+        let has_binding = self.contact_host(id).is_some();
+        if has_binding {
+            self.reserve_contact_cutout_ids(std::slice::from_mut(&mut plan))?;
+        }
+        self.write_contact_planes(id, Some(&updated))?;
+        if has_binding {
+            self.apply_contact_cutout(id, &plan)?;
+        }
+        self.revision = next_revision;
+        self.propagate_contact_hosts(&[]);
+        Ok(next_revision)
+    }
+
+    /// Removes one contact plane from `id`, detaching every binding that named it as source or
+    /// target in the same revision, bumping the revision once.
+    ///
+    /// A binding whose host is `id` and whose target plane is the removed plane is detached and its
+    /// derived cutout removed; the item keeps its placement. A binding of `id` whose source plane is
+    /// the removed plane is detached the same way. Other planes and their bindings stay distinct.
+    pub fn remove_contact_plane(&mut self, id: Id, plane: ContactPlaneId) -> Result<Revision, ProjectError> {
+        let current = self.contact_planes(id).ok_or(ContactError::PlaneNotFound { node: id, plane })?;
+        let updated = current.with_removed(plane).ok_or(ContactError::PlaneNotFound { node: id, plane })?;
+        let next_revision = self.next_revision()?;
+        let mut items: Vec<Id> = Vec::new();
+        if self.contact_host(id).is_some_and(|binding| binding.source_plane() == plane) {
+            items.push(id);
+        }
+        for entry in self.node_entries() {
+            if entry.id == id {
+                continue;
+            }
+            if let Some(binding) = self.contact_host(entry.id)
+                && binding.host() == id
+                && binding.target_plane() == plane
+            {
+                items.push(entry.id);
+            }
+        }
+        let plans: Vec<(Id, ContactCutoutPlan)> =
+            items.iter().map(|item| (*item, ContactCutoutPlan::removal(self.contact_cutout(*item)))).collect();
+        let value = if updated.is_empty() { None } else { Some(&updated) };
+        self.write_contact_planes(id, value)?;
+        self.detach_items(&plans)?;
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
+    /// Flags one contact plane of `id` as primary, clearing every other flag, in one revision.
+    pub fn set_primary_contact_plane(&mut self, id: Id, plane: ContactPlaneId) -> Result<Revision, ProjectError> {
+        let current = self.contact_planes(id).ok_or(ContactError::PlaneNotFound { node: id, plane })?;
+        let updated = current.with_primary(id, plane)?;
+        let next_revision = self.next_revision()?;
+        self.write_contact_planes(id, Some(&updated))?;
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
+    /// Clears every contact plane of `id`, detaching every binding that named one in the same
+    /// revision, bumping the revision once.
+    pub fn clear_contact_planes(&mut self, id: Id) -> Result<Revision, ProjectError> {
+        let current = self.contact_planes(id).ok_or(ContactError::NoContactPlane { node: id })?;
+        if current.is_empty() {
+            return Err(ContactError::NoContactPlane { node: id }.into());
+        }
+        let next_revision = self.next_revision()?;
+        let mut items: Vec<Id> = Vec::new();
+        if self.contact_host(id).is_some() {
+            items.push(id);
+        }
+        for entry in self.node_entries() {
+            if entry.id != id && self.contact_host(entry.id).is_some_and(|binding| binding.host() == id) {
+                items.push(entry.id);
+            }
+        }
+        let plans: Vec<(Id, ContactCutoutPlan)> =
+            items.iter().map(|item| (*item, ContactCutoutPlan::removal(self.contact_cutout(*item)))).collect();
+        self.write_contact_planes(id, None)?;
+        self.detach_items(&plans)?;
         self.revision = next_revision;
         Ok(next_revision)
     }
@@ -80,17 +196,56 @@ impl Project {
         Ok(next_revision)
     }
 
-    /// Computes the placement and binding of `node` attached to `host` at `point_world` on a host
-    /// face whose outward normal is `normal_world`, without changing the document.
+    /// The target plane of `node` lying on the face at `point_world` with outward `normal_world`,
+    /// and the in-plane slide that moves that plane's origin to the picked point.
     ///
-    /// The item's contact normal must oppose the host face normal within the contact tilt tolerance,
-    /// the item's class must accept the host's class, and the host may not be the item or inside it.
+    /// A face pick names a point, while a binding names a stored target plane; this is the one bridge
+    /// between the two, shared by the contact gizmo and the insertion arm.
+    pub fn face_target(
+        &self,
+        node: Id,
+        point_world: DVec3,
+        normal_world: DVec3,
+    ) -> Option<(ContactPlaneId, [Length; 2])> {
+        let normal_world = unit(normal_world)?;
+        let world = self.world_placement(node)?;
+        let planes = self.contact_planes(node)?;
+        let mut best: Option<(f64, ContactPlaneId, [Length; 2])> = None;
+        for plane in planes.planes() {
+            let plane_normal = unit(world.rotation() * plane.normal())?;
+            if plane_normal.dot(normal_world) < 0.99 {
+                continue;
+            }
+            let origin = world.transform_point(plane.origin_mm());
+            let u = world.rotation() * plane.u();
+            let v = world.rotation() * plane.v();
+            let delta = point_world - origin;
+            if delta.dot(plane_normal).abs() > crate::contact::CONTACT_PLANE_TOLERANCE_MM {
+                continue;
+            }
+            let su = length_mm(delta.dot(u)).ok()?;
+            let sv = length_mm(delta.dot(v)).ok()?;
+            let distance = delta.length();
+            if best.as_ref().is_none_or(|(nearest, _, _)| distance < *nearest) {
+                best = Some((distance, plane.id(), [su, sv]));
+            }
+        }
+        best.map(|(_, id, slide)| (id, slide))
+    }
+
+    /// Computes the placement and binding of `node` attached to `host`, mating `node_plane` on the
+    /// item to `host_plane` on the host, with an in-plane slide and spin about the mated normal.
+    ///
+    /// The item's class must accept the host's class, and the host may not be the item or inside it.
+    /// The source and target planes must both exist; a missing plane is a named refusal.
     pub fn contact_attachment(
         &self,
         node: Id,
+        node_plane: ContactPlaneId,
         host: Id,
-        point_world: DVec3,
-        normal_world: DVec3,
+        host_plane: ContactPlaneId,
+        slide: [Length; 2],
+        spin: Degrees,
     ) -> Result<ContactAttachment, ContactError> {
         if self.properties(node).is_none() {
             return Err(ContactError::NoContactPlane { node });
@@ -104,8 +259,11 @@ impl Project {
         if is_ancestor_of(self, node, host) {
             return Err(ContactError::HostInsideItem { host });
         }
-        let plane = self.contact_plane(node).ok_or(ContactError::NoContactPlane { node })?;
-        let host_normal = unit(normal_world).ok_or(ContactError::InvalidFace)?;
+        let plane =
+            self.contact_plane(node, node_plane).ok_or(ContactError::PlaneNotFound { node, plane: node_plane })?;
+        let target = self
+            .contact_plane(host, host_plane)
+            .ok_or(ContactError::PlaneNotFound { node: host, plane: host_plane })?;
         let host_class = self.class(host).unwrap_or(ClassCode::UNCLASSIFIED);
         let item_class = self.class(node).unwrap_or(ClassCode::UNCLASSIFIED);
         if !item_class.is_unclassified()
@@ -116,40 +274,42 @@ impl Project {
             return Err(ContactError::HostNotAllowed { host: host_class });
         }
         let host_world = self.world_placement(host).ok_or(ContactError::NonFinite)?;
+        let node_world = self.world_placement(node).ok_or(ContactError::NonFinite)?;
+        let world = mate_planes(node_world, &plane, host_world, &target, slide, spin)?;
+        let contact_world = world.transform_point(plane.origin_mm());
         let host_inverse = host_world.inverse().map_err(|_| ContactError::NonFinite)?;
-        let item_world = self.world_placement(node).ok_or(ContactError::NonFinite)?;
-        let current_rotation = item_world.rotation();
-        let item_normal = unit(current_rotation * plane.normal()).ok_or(ContactError::InvalidNormal)?;
-        let target = -host_normal;
-        if !opposes(item_normal, target) {
-            return Err(ContactError::NonOpposing);
-        }
-        let turn = align_normal(item_normal, target).ok_or(ContactError::InvalidNormal)?;
-        let rotation = (turn * current_rotation).normalize();
-        let face = unit(host_inverse.transform_vector(host_normal)).ok_or(ContactError::InvalidFace)?;
+        let local_point = host_inverse.transform_point(contact_world);
+        let face = unit(target.normal()).ok_or(ContactError::InvalidFace)?;
         let (e1, e2) = face_basis(face);
-        let local_point = host_inverse.transform_point(point_world);
         let offset = length_mm(local_point.dot(face))?;
         let u = length_mm(local_point.dot(e1))?;
         let v = length_mm(local_point.dot(e2))?;
-        let local_rotation = (host_world.rotation().conjugate() * rotation).normalize();
-        let binding = ContactHost::new(host, face, offset, u, v, local_rotation)?;
-        let placement = self.placement_of_binding(node, &plane, &binding)?;
+        let local_rotation = (host_world.rotation().conjugate() * world.rotation()).normalize();
+        let binding = ContactHost::new(host, node_plane, host_plane, face, offset, u, v, local_rotation)?;
+        let parent_world = self
+            .parent_of(node)
+            .and_then(|parent| self.world_placement(parent))
+            .unwrap_or_else(|| self.root().placement());
+        let parent_inverse = parent_world.inverse().map_err(|_| ContactError::NonFinite)?;
+        let placement = Placement::compose(parent_inverse, world).map_err(|_| ContactError::NonFinite)?;
         Ok(ContactAttachment::new(placement, binding))
     }
 
-    /// Attaches `node` to `host` at the world contact point and host face normal in one revision.
+    /// Attaches `node` to `host` on the named plane pair in one revision.
     ///
     /// The placement and the host binding are written together, so one undo entry restores both.
     pub fn attach_contact(
         &mut self,
         node: Id,
+        node_plane: ContactPlaneId,
         host: Id,
-        point_world: DVec3,
-        normal_world: DVec3,
+        host_plane: ContactPlaneId,
+        slide: [Length; 2],
+        spin: Degrees,
     ) -> Result<Revision, ProjectError> {
-        let attachment = self.contact_attachment(node, host, point_world, normal_world)?;
-        let plane = self.contact_plane(node).ok_or(ContactError::NoContactPlane { node })?;
+        let attachment = self.contact_attachment(node, node_plane, host, host_plane, slide, spin)?;
+        let plane =
+            self.contact_plane(node, node_plane).ok_or(ContactError::PlaneNotFound { node, plane: node_plane })?;
         let mut plan = self.plan_contact_cutout(&plane, attachment.host(), self.contact_cutout(node))?;
         let next_revision = self.next_revision()?;
         self.reserve_contact_cutout_ids(std::slice::from_mut(&mut plan))?;
@@ -167,8 +327,8 @@ impl Project {
 
     /// The placement an item bound to its host would have now, relative to its parent.
     pub fn contact_bound_placement(&self, node: Id) -> Option<Placement> {
-        let plane = self.contact_plane(node)?;
         let binding = self.contact_host(node)?;
+        let plane = self.contact_plane(node, binding.source_plane())?;
         self.placement_of_binding(node, &plane, &binding).ok()
     }
 
@@ -205,8 +365,8 @@ impl Project {
                 if explicit.contains(&entry.id) || entry.id == self.root.id() {
                     continue;
                 }
-                let Some(plane) = self.contact_plane(entry.id) else { continue };
                 let Some(binding) = self.contact_host(entry.id) else { continue };
+                let Some(plane) = self.contact_plane(entry.id, binding.source_plane()) else { continue };
                 let Ok(derived) = self.placement_of_binding(entry.id, &plane, &binding) else { continue };
                 let current = self.node(entry.id).map(Node::placement);
                 if current.is_some_and(|placement| !placement.same_transform(derived)) {
@@ -234,7 +394,12 @@ impl Project {
         let Some(binding) = self.contact_host(node) else {
             return Ok(None);
         };
-        let plane = self.contact_plane(node).ok_or(ContactError::NoContactPlane { node })?;
+        let plane = self
+            .contact_plane(node, binding.source_plane())
+            .ok_or(ContactError::PlaneNotFound { node, plane: binding.source_plane() })?;
+        if self.contact_plane(binding.host(), binding.target_plane()).is_none() {
+            return Err(ContactError::PlaneNotFound { node: binding.host(), plane: binding.target_plane() });
+        }
         let host_world = self.world_placement_with(binding.host(), placements).ok_or(ContactError::NonFinite)?;
         let item_world = self.world_placement_with(node, placements).ok_or(ContactError::NonFinite)?;
         let host_class = self.class(binding.host()).unwrap_or(ClassCode::UNCLASSIFIED);
@@ -263,7 +428,17 @@ impl Project {
         let u = length_mm(local_point.dot(e1))?;
         let v = length_mm(local_point.dot(e2))?;
         let local_rotation = (host_world.rotation().conjugate() * proposed.rotation()).normalize();
-        ContactHost::new(binding.host(), binding.face(), binding.offset(), u, v, local_rotation).map(Some)
+        ContactHost::new(
+            binding.host(),
+            binding.source_plane(),
+            binding.target_plane(),
+            binding.face(),
+            binding.offset(),
+            u,
+            v,
+            local_rotation,
+        )
+        .map(Some)
     }
 
     /// Detaches every surviving item bound to a node that is about to leave the tree, keeping its
@@ -291,8 +466,30 @@ impl Project {
         }
         for item in items {
             let _ = self.write_property_direct(item, SYSTEM_CONTACT_HOST, None);
-            let _ = self.write_property_direct(item, crate::properties::SYSTEM_CONTACT_CUTOUT, None);
+            let _ = self.write_property_direct(item, SYSTEM_CONTACT_CUTOUT, None);
         }
+    }
+
+    /// Writes the plane set property of `id`, or clears it when `set` is absent or empty.
+    fn write_contact_planes(&mut self, id: Id, set: Option<&ContactPlanes>) -> Result<(), ProjectError> {
+        let value = match set {
+            Some(set) if !set.is_empty() => {
+                Some(PropertyValue::structured(serde_json::to_value(set).map_err(|_| ContactError::NonFinite)?))
+            }
+            _ => None,
+        };
+        self.write_property_direct(id, SYSTEM_CONTACT_PLANES, value)
+    }
+
+    /// Clears each item's binding and applies its prepared cutout plan in the same revision.
+    fn detach_items(&mut self, plans: &[(Id, ContactCutoutPlan)]) -> Result<(), ProjectError> {
+        for (item, _) in plans {
+            self.write_property_direct(*item, SYSTEM_CONTACT_HOST, None)?;
+        }
+        for (item, plan) in plans {
+            self.apply_contact_cutout(*item, plan)?;
+        }
+        Ok(())
     }
 
     /// Writes one property on any node, root included, without bumping the revision.
@@ -375,17 +572,12 @@ fn is_ancestor_of(project: &Project, ancestor: Id, node: Id) -> bool {
     false
 }
 
-/// A finite millimetre coordinate as a document length.
-fn length_mm(value: f64) -> Result<Length, ContactError> {
-    Length::from_millimetres_f64(value).ok_or(ContactError::CoordinateOutOfRange)
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
 
     use geom::DVec3;
-    use units::Length;
+    use units::{Degrees, Length};
 
     use crate::*;
 
@@ -442,8 +634,16 @@ mod tests {
         Length::from_millimetres(x).expect("mm")
     }
 
-    fn plane(origin: [Length; 3], normal: DVec3) -> ContactPlane {
-        ContactPlane::new(origin, normal).expect("a contact plane")
+    fn pid(value: u32) -> ContactPlaneId {
+        ContactPlaneId::new(value).expect("plane id")
+    }
+
+    fn plane(id: u32, origin: [Length; 3], normal: DVec3) -> ContactPlane {
+        ContactPlane::new(pid(id), origin, normal).expect("a contact plane")
+    }
+
+    fn zero_spin() -> Degrees {
+        Degrees::from_millidegrees(0)
     }
 
     #[test]
@@ -452,38 +652,53 @@ mod tests {
         let ceiling = box_node(&mut project, "Ceiling", None);
         let panel = box_node(&mut project, "Cabinet", Some("10.11"));
         let pendant = box_node(&mut project, "Pendant", Some("85.01"));
-        project.set_contact_plane(pendant, Some(plane([Length::ZERO; 3], DVec3::Z))).expect("set the contact plane");
+        project.add_contact_plane(pendant, plane(1, [Length::ZERO; 3], DVec3::Z)).expect("set the contact plane");
+        let ceiling_plane = plane(1, [mm(100), mm(100), mm(100)], -DVec3::Z);
+        project.add_contact_plane(ceiling, ceiling_plane).expect("ceiling target plane");
+        let panel_plane = plane(2, [mm(50), mm(25), mm(100)], -DVec3::Z);
+        project.add_contact_plane(panel, panel_plane).expect("panel target plane");
 
-        // A ceiling underside at z = 2400 has outward normal -Z; the pendant's +Z plane opposes it.
-        let on_ceiling =
-            project.contact_attachment(pendant, ceiling, DVec3::new(100.0, 200.0, 2400.0), -DVec3::Z).expect("ceiling");
-        assert!((on_ceiling.placement().translation() - DVec3::new(100.0, 200.0, 2400.0)).length() < 1.0e-6);
+        // A ceiling underside has outward normal -Z; the pendant's +Z plane mates anti-parallel.
+        let on_ceiling = project
+            .contact_attachment(pendant, pid(1), ceiling, pid(1), [mm(0); 2], zero_spin())
+            .expect("ceiling mate");
+        assert!((on_ceiling.placement().translation() - DVec3::new(100.0, 100.0, 100.0)).length() < 1.0e-6);
         assert_eq!(on_ceiling.placement().rotation(), Placement::IDENTITY.rotation());
         assert_eq!(on_ceiling.host().host(), ceiling);
+        assert_eq!(on_ceiling.host().source_plane(), pid(1));
+        assert_eq!(on_ceiling.host().target_plane(), pid(1));
         assert_eq!(on_ceiling.host().face(), -DVec3::Z);
 
-        // Under a permitted panel underside at z = 2000 works the same way.
-        let under_panel =
-            project.contact_attachment(pendant, panel, DVec3::new(50.0, 25.0, 2000.0), -DVec3::Z).expect("underside");
-        assert!((under_panel.placement().translation() - DVec3::new(50.0, 25.0, 2000.0)).length() < 1.0e-6);
+        // Under a permitted panel underside works the same way.
+        let under_panel = project
+            .contact_attachment(pendant, pid(1), panel, pid(2), [mm(0); 2], zero_spin())
+            .expect("underside mate");
+        assert!((under_panel.placement().translation() - DVec3::new(50.0, 25.0, 100.0)).length() < 1.0e-6);
 
-        // A vertical face does not oppose the pendant's +Z normal.
-        assert_eq!(
-            project.contact_attachment(pendant, ceiling, DVec3::new(100.0, 0.0, 1000.0), DVec3::X),
-            Err(ContactError::NonOpposing)
-        );
+        // A vertical target plane mates by the shortest turn, ending anti-parallel to the item.
+        let vertical = box_node(&mut project, "Wall", None);
+        project.add_contact_plane(vertical, plane(1, [mm(0), mm(0), mm(0)], DVec3::X)).expect("wall plane");
+        let turned = project
+            .contact_attachment(pendant, pid(1), vertical, pid(1), [mm(0); 2], zero_spin())
+            .expect("shortest-arc mate");
+        let world_normal =
+            turned.placement().rotation() * project.contact_plane(pendant, pid(1)).expect("plane").normal();
+        assert!(world_normal.dot(-DVec3::X) > 0.999_999, "the normal is anti-parallel: {world_normal:?}");
 
-        // An attaching command writes placement and binding as one revision.
+        // A binding names the exact target plane and writes placement + binding in one revision.
         let before = project.revision();
-        let next =
-            project.attach_contact(pendant, ceiling, DVec3::new(100.0, 200.0, 2400.0), -DVec3::Z).expect("attach");
+        let next = project.attach_contact(pendant, pid(1), ceiling, pid(1), [mm(0); 2], zero_spin()).expect("attach");
         assert_eq!(next, before.checked_next().expect("next revision"));
-        assert_eq!(project.contact_host(pendant).map(|binding| binding.host()), Some(ceiling));
+        let binding = project.contact_host(pendant).expect("binding");
+        assert_eq!(binding.host(), ceiling);
+        assert_eq!(binding.source_plane(), pid(1));
+        assert_eq!(binding.target_plane(), pid(1));
 
         // A worktop class is not a permitted host for a pendant.
         let worktop = box_node(&mut project, "Worktop", Some("20.01"));
+        project.add_contact_plane(worktop, plane(1, [Length::ZERO; 3], -DVec3::Z)).expect("worktop plane");
         assert_eq!(
-            project.contact_attachment(pendant, worktop, DVec3::new(0.0, 0.0, 900.0), -DVec3::Z),
+            project.contact_attachment(pendant, pid(1), worktop, pid(1), [mm(0); 2], zero_spin()),
             Err(ContactError::HostNotAllowed { host: "20.01".parse().expect("worktop") })
         );
     }
@@ -493,22 +708,21 @@ mod tests {
         let mut project = empty_project();
         let facade = box_node(&mut project, "Door", Some("10.20"));
         let handle = box_node(&mut project, "Handle", Some("50.04"));
-        project.set_contact_plane(handle, Some(plane([Length::ZERO; 3], -DVec3::Y))).expect("set the plane");
-        // The facade face at y = 100 has outward normal +Y; handle contact normal -Y opposes it.
-        let point = DVec3::new(50.0, 100.0, 100.0);
-        project.attach_contact(handle, facade, point, DVec3::Y).expect("attach the handle");
+        project.add_contact_plane(handle, plane(1, [Length::ZERO; 3], -DVec3::Y)).expect("set the plane");
+        // The facade face at x = 100 has outward normal +Y; the handle plane -Y opposes it.
+        project.add_contact_plane(facade, plane(1, [mm(50), mm(100), mm(50)], DVec3::Y)).expect("facade plane");
+        let point = DVec3::new(50.0, 100.0, 50.0);
+        project.attach_contact(handle, pid(1), facade, pid(1), [mm(0); 2], zero_spin()).expect("attach the handle");
         let placed = project.contact_bound_placement(handle).expect("bound placement");
         assert!((placed.translation() - point).length() < 1.0e-6);
 
         // Slide 40 mm along the face: accepted and the binding's local coordinate moves with it.
-        let slid = placed.with_translation(mm(90), mm(100), mm(100)).expect("slid placement");
+        let slid = placed.with_translation(mm(90), mm(100), mm(50)).expect("slid placement");
         project.set_node_placement(handle, slid).expect("slide along the face");
-        let binding = project.contact_host(handle).expect("still bound");
         let moved = project.contact_bound_placement(handle).expect("slid bound placement");
-        assert!((moved.translation() - DVec3::new(90.0, 100.0, 100.0)).length() < 1.0e-4);
-        let _ = binding;
+        assert!((moved.translation() - DVec3::new(90.0, 100.0, 50.0)).length() < 1.0e-4);
         // Lifting 20 mm off the face is refused and writes nothing.
-        let lifted = placed.with_translation(mm(90), mm(120), mm(100)).expect("lifted placement");
+        let lifted = placed.with_translation(mm(90), mm(120), mm(50)).expect("lifted placement");
         let revision = project.revision();
         assert_eq!(project.set_node_placement(handle, lifted), Err(ProjectError::Contact(ContactError::OffPlane)));
         assert_eq!(project.revision(), revision);
@@ -526,9 +740,11 @@ mod tests {
         let mut project = empty_project();
         let panel = box_node(&mut project, "Panel", Some("10.11"));
         let pendant = box_node(&mut project, "Pendant", Some("85.01"));
-        project.set_contact_plane(pendant, Some(plane([Length::ZERO; 3], DVec3::Z))).expect("set the plane");
-        project.attach_contact(pendant, panel, DVec3::new(10.0, 20.0, 100.0), -DVec3::Z).expect("attach");
+        project.add_contact_plane(pendant, plane(1, [Length::ZERO; 3], DVec3::Z)).expect("set the plane");
+        project.add_contact_plane(panel, plane(1, [mm(10), mm(20), mm(100)], -DVec3::Z)).expect("target plane");
+        project.attach_contact(pendant, pid(1), panel, pid(1), [mm(0); 2], zero_spin()).expect("attach");
         let before = project.world_placement(pendant).expect("world placement");
+        let before_bounds = project.bounds_world(pendant).expect("bound bounds");
 
         let moved = Placement::new(DVec3::new(200.0, 0.0, 500.0), geom::DQuat::IDENTITY).expect("host move");
         let revision = project.revision();
@@ -541,6 +757,11 @@ mod tests {
             before.translation(),
             after.translation()
         );
+        let after_bounds = project.bounds_world(pendant).expect("moved bounds");
+        assert!(
+            (after_bounds.0 - (before_bounds.0 + DVec3::new(200.0, 0.0, 500.0))).length() < 1.0e-3,
+            "the world bounds travel identically with the host"
+        );
         assert_eq!(project.revision(), next, "the carried move is the same revision");
     }
 
@@ -550,27 +771,29 @@ mod tests {
         let worktop = box_node(&mut project, "Worktop", Some("20.01"));
         let cabinet = box_node(&mut project, "Cabinet", Some("10.11"));
         let sink = box_node(&mut project, "Sink", Some("60.01"));
-        project.set_contact_plane(sink, Some(plane([Length::ZERO; 3], -DVec3::Z))).expect("sink plane");
+        project.add_contact_plane(sink, plane(1, [Length::ZERO; 3], -DVec3::Z)).expect("sink plane");
+        project.add_contact_plane(worktop, plane(1, [mm(100), mm(100), mm(100)], DVec3::Z)).expect("top plane");
+        project.add_contact_plane(cabinet, plane(1, [mm(100), mm(100), mm(100)], DVec3::Z)).expect("cabinet plane");
         // Sink bottom normal -Z opposes a worktop top face +Z.
-        project.attach_contact(sink, worktop, DVec3::new(100.0, 100.0, 900.0), DVec3::Z).expect("sink on worktop");
+        project.attach_contact(sink, pid(1), worktop, pid(1), [mm(0); 2], zero_spin()).expect("sink on worktop");
         let before = project.world_placement(sink).expect("sink world");
         // Lifting the sink off the worktop is refused.
-        let lifted = before.with_translation(mm(100), mm(100), mm(960)).expect("lifted sink");
+        let lifted = before.with_translation(mm(100), mm(100), mm(160)).expect("lifted sink");
         assert_eq!(project.set_node_placement(sink, lifted), Err(ProjectError::Contact(ContactError::OffPlane)));
         // The sink's class does not accept a cabinet host.
         let sink2 = box_node(&mut project, "Sink 2", Some("60.01"));
-        project.set_contact_plane(sink2, Some(plane([Length::ZERO; 3], -DVec3::Z))).expect("sink plane");
+        project.add_contact_plane(sink2, plane(1, [Length::ZERO; 3], -DVec3::Z)).expect("sink plane");
         assert!(matches!(
-            project.attach_contact(sink2, cabinet, DVec3::new(100.0, 100.0, 720.0), DVec3::Z),
+            project.attach_contact(sink2, pid(1), cabinet, pid(1), [mm(0); 2], zero_spin()),
             Err(ProjectError::Contact(ContactError::HostNotAllowed { .. }))
         ));
-        // A chair class keeps its height on the move rule (T22); a free/unmatched host is refused
-        // by the same host check for a handle on a shelf.
+        // A handle class is refused by the same host check on a shelf.
         let shelf = box_node(&mut project, "Shelf", Some("10.11"));
         let handle = box_node(&mut project, "Handle", Some("50.04"));
-        project.set_contact_plane(handle, Some(plane([Length::ZERO; 3], -DVec3::Y))).expect("handle plane");
+        project.add_contact_plane(handle, plane(1, [Length::ZERO; 3], -DVec3::Y)).expect("handle plane");
+        project.add_contact_plane(shelf, plane(1, [mm(0), mm(50), mm(50)], DVec3::Y)).expect("shelf plane");
         assert!(matches!(
-            project.attach_contact(handle, shelf, DVec3::new(0.0, 50.0, 100.0), DVec3::Y),
+            project.attach_contact(handle, pid(1), shelf, pid(1), [mm(0); 2], zero_spin()),
             Err(ProjectError::Contact(ContactError::HostNotAllowed { .. }))
         ));
     }
@@ -582,14 +805,15 @@ mod tests {
         let mut project = empty_project();
         let host = box_node(&mut project, "Panel", Some("10.11"));
         let pendant = box_node(&mut project, "Pendant", Some("85.01"));
-        project.set_contact_plane(pendant, Some(plane([Length::ZERO; 3], DVec3::Z))).expect("pendant plane");
-        project.attach_contact(pendant, host, DVec3::new(50.0, 60.0, 100.0), -DVec3::Z).expect("attach");
+        project.add_contact_plane(pendant, plane(1, [Length::ZERO; 3], DVec3::Z)).expect("pendant plane");
+        project.add_contact_plane(host, plane(1, [mm(50), mm(60), mm(100)], -DVec3::Z)).expect("host plane");
+        project.attach_contact(pendant, pid(1), host, pid(1), [mm(0); 2], zero_spin()).expect("attach");
         let before = project.world_placement(pendant).expect("bound placement");
         let revision = project.revision();
         let next = project.remove_node(host).expect("remove the host");
         assert_eq!(next, revision.checked_next().expect("one revision"));
         assert!(project.contact_host(pendant).is_none(), "the dangling binding is gone");
-        assert!(project.contact_plane(pendant).is_some(), "the plane stays on the item");
+        assert!(project.primary_contact_plane(pendant).is_some(), "the plane stays on the item");
         assert_eq!(project.world_placement(pendant), Some(before), "the placement is kept");
         // The item is free again instead of refusing to move against a missing host.
         let moved = before.with_translation(mm(90), mm(60), mm(140)).expect("free move after detach");
@@ -597,22 +821,201 @@ mod tests {
     }
 
     #[test]
-    fn a_plane_record_round_trips_with_support_and_cutline_and_is_validated() {
+    fn a_plane_set_round_trips_support_cutline_and_primary_and_refuses_hostile_frames() {
         let cutline = Path::rectangle([Length::ZERO, Length::ZERO], [mm(20), mm(10)]).expect("cutline");
         let support = vec![[mm(0), mm(0)], [mm(20), mm(0)], [mm(20), mm(10)]];
-        let plane =
-            ContactPlane::with_parts([mm(1), mm(2), mm(3)], DVec3::new(0.0, 0.0, 2.0), Some(support), Some(cutline))
-                .expect("plane");
-        assert!((plane.normal().length() - 1.0).abs() < 1.0e-9, "the normal is normalised");
-        let text = serde_json::to_string(&plane).expect("serialize");
-        let decoded: ContactPlane = serde_json::from_str(&text).expect("deserialize");
-        assert_eq!(decoded, plane);
-        assert!(ContactPlane::new([Length::ZERO; 3], DVec3::ZERO).is_err());
+        let first = ContactPlane::with_parts(
+            pid(1),
+            [mm(1), mm(2), mm(3)],
+            DVec3::new(0.0, 0.0, 2.0),
+            Some(support.clone()),
+            Some(cutline.clone()),
+        )
+        .expect("plane")
+        .with_primary(true);
+        assert!((first.normal().length() - 1.0).abs() < 1.0e-9, "the normal is normalised");
+        let second = ContactPlane::with_frame(pid(2), [mm(10), mm(20), mm(30)], DVec3::X, DVec3::Y, None, None)
+            .expect("explicit tangent frame");
+        assert_eq!(second.v(), DVec3::Z, "v closes the right-handed frame");
+        let set = ContactPlanes::new(vec![first.clone(), second.clone()]).expect("set");
+        let text = serde_json::to_string(&set).expect("serialize");
+        let decoded: ContactPlanes = serde_json::from_str(&text).expect("deserialize");
+        assert_eq!(decoded, set);
+
+        // Hostile frames and duplicate ids/primaries are named refusals.
+        assert_eq!(
+            ContactPlane::with_frame(pid(3), [Length::ZERO; 3], DVec3::Z, DVec3::Z, None, None).err(),
+            Some(ContactError::InvalidTangent),
+            "a tangent must be perpendicular to the normal"
+        );
+        assert_eq!(
+            serde_json::from_str::<ContactPlane>(r#"{"id":4,"origin":[0,0,0],"normal":[0,0,1],"u":[0,0,1]}"#)
+                .err()
+                .map(|_| ()),
+            Some(()),
+            "a non-perpendicular tangent refuses at load"
+        );
+        assert!(ContactPlane::new(pid(3), [Length::ZERO; 3], DVec3::ZERO).is_err());
+        assert!(ContactPlanes::new(vec![first.clone(), first.clone()]).is_err(), "duplicate ids refuse");
+        let other_primary = second.clone().with_primary(true);
+        assert_eq!(ContactPlanes::new(vec![first.clone(), other_primary]).err(), Some(ContactError::MultiplePrimary));
+        let open = Path::polyline(vec![[Length::ZERO, Length::ZERO], [mm(10), Length::ZERO]], false).expect("open");
+        assert!(ContactPlane::with_parts(pid(3), [Length::ZERO; 3], DVec3::Z, None, Some(open)).is_err());
+
+        // A part root stores the set through save and load.
         let mut project = empty_project();
         let root = project.root().id();
-        project.set_contact_plane(root, Some(plane)).expect("a part document root carries a plane");
-        assert!(project.contact_plane(root).is_some());
-        let open = Path::polyline(vec![[Length::ZERO, Length::ZERO], [mm(10), Length::ZERO]], false).expect("open");
-        assert!(ContactPlane::with_parts([Length::ZERO; 3], DVec3::Z, None, Some(open)).is_err());
+        project.add_contact_plane(root, first).expect("first root plane");
+        project.add_contact_plane(root, second.with_primary(false)).expect("second root plane");
+        let saved = serde_json::to_string(&project).expect("serialize project");
+        let loaded: Project = serde_json::from_str(&saved).expect("load project");
+        let planes = loaded.contact_planes(root).expect("the root set survives");
+        assert_eq!(planes.len(), 2);
+        assert_eq!(planes.primary().map(ContactPlane::id), Some(pid(1)));
+        assert_eq!(planes.get(pid(2)).map(ContactPlane::support), Some(None));
+    }
+
+    #[test]
+    fn components_of_a_body_mate_each_target_plane_with_deterministic_flip_and_spin() {
+        let mut project = empty_project();
+        let cube = box_node(&mut project, "Cube", None);
+        let host = box_node(&mut project, "Host", None);
+        // The cube carries three planes with explicit stable ids.
+        project.add_contact_plane(cube, plane(1, [mm(0), mm(0), mm(-50)], -DVec3::Z)).expect("bottom");
+        project.add_contact_plane(cube, plane(2, [mm(0), mm(0), mm(50)], DVec3::Z)).expect("top");
+        project.add_contact_plane(cube, plane(3, [mm(50), mm(0), mm(0)], DVec3::X)).expect("side");
+        // The host carries a top target and a side target.
+        project.add_contact_plane(host, plane(10, [mm(0), mm(0), mm(100)], DVec3::Z)).expect("top target");
+        project.add_contact_plane(host, plane(11, [mm(100), mm(0), mm(50)], DVec3::X)).expect("side target");
+
+        // Same-direction normals: source +Z and target +Z flip half a turn about the source u axis.
+        let source = project.contact_plane(cube, pid(1)).expect("source");
+        let target = project.contact_plane(host, pid(10)).expect("target");
+        let flipped = mate_planes(Placement::IDENTITY, &source, Placement::IDENTITY, &target, [mm(0); 2], zero_spin())
+            .expect("mate");
+        let rotated_normal = flipped.rotation() * source.normal();
+        assert!(rotated_normal.dot(-target.normal()) > 0.999_999, "normals oppose after the flip");
+        let axis = flipped.rotation() * source.u();
+        assert!(axis.dot(source.u()) > 0.999_999, "the same-direction flip keeps u and turns about it");
+        let contact = flipped.transform_point(source.origin_mm());
+        assert!((contact - DVec3::new(0.0, 0.0, 100.0)).length() < 1.0e-6, "the source origin meets the target origin");
+
+        // Minimal rotation for a source facing another way: the side plane mates the side target.
+        let side_source = project.contact_plane(cube, pid(3)).expect("side source");
+        let side_target = project.contact_plane(host, pid(11)).expect("side target");
+        let minimal = mate_planes(
+            Placement::IDENTITY,
+            &side_source,
+            Placement::IDENTITY,
+            &side_target,
+            [mm(10), mm(20)],
+            Degrees::from_millidegrees(90_000),
+        )
+        .expect("minimal mate");
+        let rotated = minimal.rotation() * side_source.normal();
+        assert!(rotated.dot(-side_target.normal()) > 0.999_999, "minimal rotation aligns anti-parallel");
+        let expected_origin = DVec3::new(100.0, 0.0, 50.0) + side_target.u() * 10.0 + side_target.v() * 20.0
+            - minimal.rotation() * side_source.origin_mm();
+        assert!(
+            (minimal.translation() - expected_origin).length() < 1.0e-4,
+            "slide moves along the target frame: {:?} against {expected_origin:?}",
+            minimal.translation()
+        );
+        // The spin turns about the mated normal and keeps the source origin on the target point.
+        let origin_before = minimal.transform_point(side_source.origin_mm());
+        let spun = mate_planes(
+            Placement::IDENTITY,
+            &side_source,
+            Placement::IDENTITY,
+            &side_target,
+            [mm(10), mm(20)],
+            Degrees::from_millidegrees(90_000),
+        )
+        .expect("spin");
+        assert_eq!(spun, minimal, "mate is deterministic frame for frame");
+        let origin_after = spun.transform_point(side_source.origin_mm());
+        assert!((origin_after - origin_before).length() < 1.0e-6, "spin keeps the contact point");
+
+        // Each target plane on one host stays distinct through attach, cutout, target removal and undo.
+        project.attach_contact(cube, pid(3), host, pid(11), [mm(0); 2], zero_spin()).expect("bind side target");
+        let binding = project.contact_host(cube).expect("bound");
+        assert_eq!(binding.target_plane(), pid(11));
+        let second = box_node(&mut project, "Second cube", None);
+        project.add_contact_plane(second, plane(1, [mm(0), mm(0), mm(-50)], -DVec3::Z)).expect("second plane");
+        project.attach_contact(second, pid(1), host, pid(10), [mm(0); 2], zero_spin()).expect("bind top target");
+        assert_eq!(project.contact_host(second).expect("second bound").target_plane(), pid(10));
+
+        // Removing the side target plane detaches only the cube bound to it, in one revision.
+        let revision = project.revision();
+        let next = project.remove_contact_plane(host, pid(11)).expect("remove side target");
+        assert_eq!(next, revision.checked_next().expect("one revision"));
+        assert!(project.contact_host(cube).is_none(), "the binding to the removed plane detaches");
+        assert_eq!(project.contact_host(second).expect("the other binding stays").target_plane(), pid(10));
+        assert!(project.contact_plane(host, pid(10)).is_some(), "the other target plane stays");
+        // Removing the other target plane detaches the second item and leaves the first alone.
+        project.remove_contact_plane(host, pid(10)).expect("remove top target");
+        assert!(project.contact_host(second).is_none());
+    }
+
+    #[test]
+    fn old_singular_properties_missing_planes_and_bad_schema_are_named_refusals() {
+        let mut project = empty_project();
+        let node = box_node(&mut project, "Body", None);
+        let stale = PropertyValue::structured(serde_json::json!({
+            "origin": [0i64, 0, 0],
+            "normal": [0.0, 0.0, 1.0]
+        }));
+        let error =
+            project.set_property(node, "contact.plane", stale).expect_err("the singular property is not accepted");
+        assert!(error.to_string().contains("contact.planes"), "the refusal names the new property: {error}");
+        let host = box_node(&mut project, "Host", None);
+        let error = project
+            .contact_attachment(node, pid(1), host, pid(1), [mm(0); 2], zero_spin())
+            .expect_err("a missing source plane is named");
+        assert_eq!(error, ContactError::PlaneNotFound { node, plane: pid(1) });
+        let text = serde_json::to_string(&project).expect("serialize");
+        let older = text.replacen(
+            &format!("\"schema_version\":{}", Project::CURRENT_SCHEMA_VERSION),
+            &format!("\"schema_version\":{}", Project::CURRENT_SCHEMA_VERSION - 1),
+            1,
+        );
+        let refused = serde_json::from_str::<Project>(&older).expect_err("the older schema is refused");
+        assert!(refused.to_string().contains("schema"), "the schema refusal names the number: {refused}");
+    }
+
+    #[test]
+    fn add_set_remove_primary_and_clear_commands_keep_one_revision_each() {
+        let mut project = empty_project();
+        let node = box_node(&mut project, "Body", None);
+        let plane1 = plane(1, [Length::ZERO; 3], DVec3::Z);
+        let plane2 = plane(2, [mm(10), mm(0), mm(0)], DVec3::X);
+        let revision = project.revision();
+        let next = project.add_contact_plane(node, plane1).expect("add first");
+        assert_eq!(next, revision.checked_next().expect("one revision"));
+        let next = project.add_contact_plane(node, plane2).expect("add second");
+        assert_eq!(next.get(), revision.get() + 2);
+        let set = project.contact_planes(node).expect("set");
+        assert_eq!(set.len(), 2);
+        assert_eq!(set.primary().map(ContactPlane::id), Some(pid(1)), "the first plane is primary");
+
+        // Primary moves in one revision.
+        let revision = project.revision();
+        project.set_primary_contact_plane(node, pid(2)).expect("primary second");
+        assert_eq!(project.revision(), revision.checked_next().expect("one"));
+        assert_eq!(project.primary_contact_plane(node).map(|p| p.id()), Some(pid(2)));
+
+        // Set replaces by stable id and keeps the id.
+        let replaced =
+            ContactPlane::new(pid(2), [mm(20), mm(0), mm(0)], DVec3::X).expect("replacement").with_primary(true);
+        project.set_contact_plane(node, replaced.clone()).expect("set");
+        assert_eq!(project.contact_plane(node, pid(2)), Some(replaced));
+        // Removing only one plane keeps the other.
+        project.remove_contact_plane(node, pid(1)).expect("remove first");
+        let set = project.contact_planes(node).expect("still has second");
+        assert_eq!(set.len(), 1);
+        assert_eq!(set.primary().map(ContactPlane::id), Some(pid(2)));
+        // Clearing removes the set.
+        project.clear_contact_planes(node).expect("clear");
+        assert!(project.contact_planes(node).is_none());
     }
 }

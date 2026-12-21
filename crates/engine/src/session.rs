@@ -357,10 +357,10 @@ impl Session {
         )
     }
 
-    /// The contact plane a catalogue record's part document root carries, or the one an interior
+    /// The contact plane set a catalogue record's part document root carries, or the one an interior
     /// asset's record states, when it is readable.
-    pub fn part_contact_plane(&mut self, item: model::ItemId) -> Option<model::ContactPlane> {
-        self.instances.contact_plane_of(item, &self.catalogue, &self.interior)
+    pub fn part_contact_planes(&mut self, item: model::ItemId) -> Option<model::ContactPlanes> {
+        self.instances.contact_planes_of(item, &self.catalogue, &self.interior)
     }
 
     /// The workspace's interior asset library, as the last reload left it.

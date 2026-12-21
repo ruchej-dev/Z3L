@@ -3765,7 +3765,8 @@ fn the_insertion_arm_reads_a_contact_plane_and_refuses_a_non_opposing_face() {
     editor.arm_insertion();
     editor.set_insert_item(model::ItemId::new(2, 7).expect("a record"));
     editor.set_insert_class(Some("85.01".parse().expect("the pendant class")));
-    let plane = model::ContactPlane::new([Length::ZERO; 3], DVec3::Z).expect("contact plane");
+    let plane = model::ContactPlane::new(model::ContactPlaneId::new(1).expect("plane id"), [Length::ZERO; 3], DVec3::Z)
+        .expect("contact plane");
     editor.set_insert_plane(Some(plane));
     let ceiling = crate::InsertSurface {
         attach: model::Attach::Free,

@@ -356,7 +356,9 @@ impl Project {
         let mut cutouts: Vec<(Id, ContactCutoutPlan)> = Vec::new();
         for (id, placement) in placements {
             if let Some(updated) = self.slide_contact_binding(*id, *placement, placements)? {
-                let plane = self.contact_plane(*id).ok_or(ContactError::NoContactPlane { node: *id })?;
+                let plane = self
+                    .contact_plane(*id, updated.source_plane())
+                    .ok_or(ContactError::PlaneNotFound { node: *id, plane: updated.source_plane() })?;
                 let plan = self.plan_contact_cutout(&plane, &updated, self.contact_cutout(*id))?;
                 bindings.push((*id, updated));
                 cutouts.push((*id, plan));

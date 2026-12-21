@@ -276,7 +276,7 @@ impl RotateGizmo {
         let contact = if targets.len() == 1 {
             let node = anchor.node;
             target.project.contact_host(node).and_then(|binding| {
-                target.project.contact_plane(node)?;
+                target.project.contact_plane(node, binding.source_plane())?;
                 let host_world = target.project.world_placement(binding.host())?;
                 let face_world = (host_world.rotation() * binding.face()).try_normalize()?;
                 Some(ContactBound { host: binding.host(), face_world })

@@ -15,8 +15,8 @@
 //! ```
 //!
 //! The record carries the metadata an instance and a card read: the semantic folder the asset is
-//! filed in, its class, its contact plane (with its cutline), its render material and an optional
-//! thumbnail. The part document itself also carries the class and the contact plane on its root, so
+//! filed in, its class, its contact planes (with their cutlines), its render material and an optional
+//! thumbnail. The part document itself also carries the class and the contact planes on its root, so
 //! a record promoted into a nomenclature package keeps the same geometry and meaning.
 //!
 //! An asset id is an [`ItemId`] in the reserved [`ItemId::INTERIOR_PACKAGE`]: a scene stores it on
@@ -32,7 +32,7 @@ use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
-use model::{Appearance, ClassCode, ContactPlane, ItemId};
+use model::{Appearance, ClassCode, ContactPlanes, ItemId};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -41,7 +41,7 @@ use crate::part::{ContentHash, PartError, PartPath, PartRef};
 use crate::slug::Slug;
 
 /// The schema `library.json` declares, and the only one this build reads.
-pub const INTERIOR_VERSION: u32 = 1;
+pub const INTERIOR_VERSION: u32 = 2;
 /// The library's own file.
 pub const LIBRARY_FILE: &str = "library.json";
 /// The folder the part documents live in.
@@ -326,7 +326,7 @@ pub struct InteriorAsset {
     name: String,
     folder: Slug,
     class: Option<ClassCode>,
-    contact_plane: Option<ContactPlane>,
+    contact_planes: Option<ContactPlanes>,
     render_material: Option<Appearance>,
     thumbnail: Option<PartPath>,
     part: PartRef,
@@ -343,7 +343,7 @@ struct AssetWire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     class: Option<ClassCode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    contact_plane: Option<ContactPlane>,
+    contact_planes: Option<ContactPlanes>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     render_material: Option<Appearance>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -388,7 +388,7 @@ impl TryFrom<AssetWire> for InteriorAsset {
             name: wire.name,
             folder: wire.folder,
             class: wire.class,
-            contact_plane: wire.contact_plane,
+            contact_planes: wire.contact_planes,
             render_material: wire.render_material,
             thumbnail: wire.thumbnail,
             part: wire.part,
@@ -404,7 +404,7 @@ impl From<&InteriorAsset> for AssetWire {
             name: asset.name.clone(),
             folder: asset.folder.clone(),
             class: asset.class,
-            contact_plane: asset.contact_plane.clone(),
+            contact_planes: asset.contact_planes.clone(),
             render_material: asset.render_material,
             thumbnail: asset.thumbnail.clone(),
             part: asset.part.clone(),
@@ -421,7 +421,7 @@ impl InteriorAsset {
         name: impl Into<String>,
         folder: Slug,
         class: Option<ClassCode>,
-        contact_plane: Option<ContactPlane>,
+        contact_planes: Option<ContactPlanes>,
         render_material: Option<Appearance>,
         thumbnail: Option<PartPath>,
         part: PartRef,
@@ -432,7 +432,7 @@ impl InteriorAsset {
             name: name.into(),
             folder,
             class,
-            contact_plane,
+            contact_planes,
             render_material,
             thumbnail,
             part,
@@ -461,9 +461,9 @@ impl InteriorAsset {
         self.class
     }
 
-    /// The contact plane, with its cutline, the asset brings when it is placed (H3, H4).
-    pub const fn contact_plane(&self) -> Option<&ContactPlane> {
-        self.contact_plane.as_ref()
+    /// The contact planes, with their cutlines, the asset brings when it is placed (H3, H4, U215).
+    pub const fn contact_planes(&self) -> Option<&ContactPlanes> {
+        self.contact_planes.as_ref()
     }
 
     /// The render appearance the asset is made of.
@@ -580,9 +580,9 @@ impl InteriorLibrary {
         self.assets.get(&id).map(InteriorAsset::part)
     }
 
-    /// The contact plane of the asset `id`.
-    pub fn contact_plane_of(&self, id: ItemId) -> Option<&ContactPlane> {
-        self.assets.get(&id).and_then(InteriorAsset::contact_plane)
+    /// The contact planes of the asset `id`.
+    pub fn contact_planes_of(&self, id: ItemId) -> Option<&ContactPlanes> {
+        self.assets.get(&id).and_then(InteriorAsset::contact_planes)
     }
 
     /// The class of the asset `id`.
@@ -637,8 +637,8 @@ pub struct AssetDraft {
     pub folder: Slug,
     /// The class the instances carry.
     pub class: Option<ClassCode>,
-    /// The contact plane and cutline the asset brings.
-    pub contact_plane: Option<ContactPlane>,
+    /// The contact planes and cutlines the asset brings.
+    pub contact_planes: Option<ContactPlanes>,
     /// The render appearance the asset is made of.
     pub render_material: Option<Appearance>,
     /// The measured box of the part document, kept as the instance fallback.
@@ -838,7 +838,7 @@ impl InteriorStore {
             draft.name.clone(),
             draft.folder.clone(),
             draft.class,
-            draft.contact_plane.clone(),
+            draft.contact_planes.clone(),
             draft.render_material,
             thumbnail,
             part,
@@ -1101,7 +1101,7 @@ mod tests {
             name: name.to_owned(),
             folder: Slug::new(folder).expect("a slug"),
             class: None,
-            contact_plane: None,
+            contact_planes: None,
             render_material: None,
             bounds: None,
             part: part_bytes(name),

@@ -196,6 +196,14 @@ stable_id!(
     "edge id"
 );
 stable_id!(
+    /// A stable id of one contact plane inside a body's plane set.
+    ///
+    /// Ids are unique inside the set and stable across edits, so a host binding or a command can
+    /// name one plane of a body while the body carries several.
+    ContactPlaneId,
+    "contact plane id"
+);
+stable_id!(
     /// A stable id of one segment of a constructive contour.
     ///
     /// Ids are unique inside their ring and never reused, so a command can name a segment while the

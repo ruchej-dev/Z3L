@@ -37,7 +37,7 @@ pub(crate) fn save_selection(
     project::check_part(&part, Path::new("part.z3l")).map_err(|error| error.to_string())?;
     let class = top.iter().find_map(|id| project.class(*id));
     let appearance = top.iter().find_map(|id| project.node_render_appearance(*id));
-    let plane = part.contact_plane(part.root().id());
+    let planes = part.contact_planes(part.root().id());
     let bounds = part.bounds_local(part.root().id()).and_then(|(min, max)| {
         let corner = |point: geom::DVec3| -> Option<[i64; 3]> {
             Some([
@@ -54,7 +54,7 @@ pub(crate) fn save_selection(
         name: name.to_owned(),
         folder: Slug::new(folder).map_err(|error| error.to_string())?,
         class,
-        contact_plane: plane,
+        contact_planes: planes,
         render_material: appearance,
         bounds,
         part: bytes,
@@ -109,8 +109,13 @@ mod tests {
         project
             .set_property(chair, SYSTEM_CLASS, PropertyValue::class("85.03".parse().expect("a class")))
             .expect("classed");
-        let plane = ContactPlane::new([mm(210), mm(210), Length::ZERO], -geom::DVec3::Z).expect("a plane");
-        project.set_contact_plane(chair, Some(plane)).expect("a plane");
+        let plane = ContactPlane::new(
+            model::ContactPlaneId::new(1).expect("plane id"),
+            [mm(210), mm(210), Length::ZERO],
+            -geom::DVec3::Z,
+        )
+        .expect("a plane");
+        project.add_contact_plane(chair, plane).expect("a plane");
         (project, chair)
     }
 
@@ -136,7 +141,7 @@ mod tests {
         assert_eq!(library.asset(asset).map(|a| a.name()), Some("Chair"));
         assert_eq!(library.asset(asset).map(|a| a.folder().as_str()), Some("seating"));
         assert_eq!(library.asset(asset).and_then(|a| a.class()), Some("85.03".parse().expect("class")));
-        assert!(library.asset(asset).and_then(|a| a.contact_plane()).is_some());
+        assert!(library.asset(asset).and_then(|a| a.contact_planes()).is_some());
         // A second asset in another semantic folder: the tree is by meaning and both reload.
         let (_, decor) = save_selection(&project, &[chair], "Vase", "decor", &store).expect("saved");
         let reloaded = store.read().expect("reload");
@@ -152,7 +157,11 @@ mod tests {
         let document = scene.document();
         let (min, _) = document.bounds_local(document.root().id()).expect("the part has bounds");
         assert!(min.x.abs() < 1.0e-6 && min.y.abs() < 1.0e-6 && min.z.abs() < 1.0e-6, "{min:?}");
-        assert!(document.contact_plane(document.root().id()).is_some(), "the plane travels on the root");
+        assert_eq!(
+            document.contact_planes(document.root().id()).map(|set| set.len()),
+            Some(1),
+            "the plane travels on the root"
+        );
     }
 
     #[test]

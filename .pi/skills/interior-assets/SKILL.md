@@ -44,7 +44,7 @@ Select the node or nodes in the scene, name the asset and choose a semantic fold
    `InteriorStore::save_asset`.
 
 The record carries the metadata a card and an instance read: `folder`, `class`,
-`contact_plane` (including its `cutline`), `render_material`, optional `thumbnail`, the `part`
+`contact_planes` (each including its `cutline`), `render_material`, optional `thumbnail`, the `part`
 (`PartRef`: relative path, content hash, fallback bounds) and an optional `linked_item`.
 
 The starter semantic folders are `seating`, `tables`, `lighting`, `fixtures`, `appliances`,

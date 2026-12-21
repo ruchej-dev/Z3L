@@ -78,6 +78,9 @@ impl Project {
         let Some(panel) = self.panel(host) else {
             return Err(ContactError::CutlineNotOnPanel { host }.into());
         };
+        if self.contact_plane(host, binding.target_plane()).is_none() {
+            return Err(ContactError::PlaneNotFound { node: host, plane: binding.target_plane() }.into());
+        }
         let face = binding.face();
         let side = if face.z > 0.999 {
             FaceSide::A
@@ -254,7 +257,10 @@ fn cutline_map(plane: &ContactPlane, binding: &ContactHost, host: Id) -> Result<
     let contact = binding.face() * binding.offset().millimetres_f64()
         + fe1 * binding.u().millimetres_f64()
         + fe2 * binding.v().millimetres_f64();
-    let (pe1, pe2) = face_basis(plane.normal());
+    let (pe1, pe2) = (plane.u(), plane.v());
+    if !pe1.is_finite() || !pe2.is_finite() {
+        return Err(ContactError::InvalidTangent);
+    }
     let rotation = binding.rotation();
     let he1 = rotation * pe1;
     let he2 = rotation * pe2;
@@ -310,12 +316,25 @@ mod tests {
         panel
     }
 
+    fn pid(value: u32) -> ContactPlaneId {
+        ContactPlaneId::new(value).expect("plane id")
+    }
+
+    fn zero() -> units::Degrees {
+        units::Degrees::from_millidegrees(0)
+    }
+
     fn sink_with_cutline(project: &mut Project, cutline: Path) -> Id {
         let sink = box_node(project, "Sink", "60.01");
-        let plane =
-            ContactPlane::with_parts([Length::ZERO; 3], -geom::DVec3::Z, None, Some(cutline)).expect("contact plane");
-        project.set_contact_plane(sink, Some(plane)).expect("set plane");
+        let plane = ContactPlane::with_parts(pid(1), [Length::ZERO; 3], -geom::DVec3::Z, None, Some(cutline))
+            .expect("contact plane");
+        project.add_contact_plane(sink, plane).expect("set plane");
         sink
+    }
+
+    fn panel_target(project: &mut Project, panel: Id, x: i64, y: i64) {
+        let plane = ContactPlane::new(pid(1), [mm(x), mm(y), mm(18)], geom::DVec3::Z).expect("panel target plane");
+        project.add_contact_plane(panel, plane).expect("panel target plane");
     }
 
     fn cutout_bounds(project: &Project, panel: Id) -> ([i64; 2], [i64; 2]) {
@@ -334,10 +353,9 @@ mod tests {
         let panel = worktop(&mut project, "Worktop");
         let cutline = Path::rectangle([mm(-100), mm(-50)], [mm(100), mm(50)]).expect("cutline");
         let sink = sink_with_cutline(&mut project, cutline);
+        panel_target(&mut project, panel, 400, 300);
         let revision = project.revision();
-        let next = project
-            .attach_contact(sink, panel, geom::DVec3::new(400.0, 300.0, 18.0), geom::DVec3::Z)
-            .expect("attach the sink");
+        let next = project.attach_contact(sink, pid(1), panel, pid(1), [mm(0); 2], zero()).expect("attach the sink");
         assert_eq!(next, revision.checked_next().expect("next"));
         let bounds = cutout_bounds(&project, panel);
         assert_eq!(bounds, ([300_000, 250_000], [500_000, 350_000]));
@@ -386,9 +404,10 @@ mod tests {
         let panel = worktop(&mut project, "Worktop");
         let outside = Path::rectangle([mm(900), mm(100)], [mm(1000), mm(200)]).expect("outside cutline");
         let sink = sink_with_cutline(&mut project, outside);
+        panel_target(&mut project, panel, 400, 300);
         let revision = project.revision();
         let error = project
-            .attach_contact(sink, panel, geom::DVec3::new(400.0, 300.0, 18.0), geom::DVec3::Z)
+            .attach_contact(sink, pid(1), panel, pid(1), [mm(0); 2], zero())
             .expect_err("an outside cutline is refused");
         assert_eq!(error, ProjectError::CutoutOutsidePanel { panel });
         assert_eq!(project.revision(), revision);
@@ -404,7 +423,7 @@ mod tests {
         let sink2 = sink_with_cutline(&mut project, overlap);
         let revision = project.revision();
         let error = project
-            .attach_contact(sink2, panel, geom::DVec3::new(400.0, 300.0, 18.0), geom::DVec3::Z)
+            .attach_contact(sink2, pid(1), panel, pid(1), [mm(0); 2], zero())
             .expect_err("an overlapping cutout is refused");
         assert!(matches!(error, ProjectError::CutoutOverlap { panel: host, .. } if host == panel));
         assert_eq!(project.revision(), revision);
@@ -418,12 +437,12 @@ mod tests {
         let second = worktop(&mut project, "Worktop Two");
         let cutline = Path::rectangle([mm(-100), mm(-50)], [mm(100), mm(50)]).expect("cutline");
         let sink = sink_with_cutline(&mut project, cutline);
-        project
-            .attach_contact(sink, first, geom::DVec3::new(400.0, 300.0, 18.0), geom::DVec3::Z)
-            .expect("attach to the first worktop");
+        panel_target(&mut project, first, 400, 300);
+        panel_target(&mut project, second, 300, 200);
+        project.attach_contact(sink, pid(1), first, pid(1), [mm(0); 2], zero()).expect("attach to the first worktop");
         let revision = project.revision();
         let next = project
-            .attach_contact(sink, second, geom::DVec3::new(300.0, 200.0, 18.0), geom::DVec3::Z)
+            .attach_contact(sink, pid(1), second, pid(1), [mm(0); 2], zero())
             .expect("rehost to the second worktop");
         assert_eq!(next, revision.checked_next().expect("next"));
         assert!(project.panel(first).expect("first").machining().is_empty(), "the old host loses the cutout");
@@ -431,7 +450,7 @@ mod tests {
         assert_eq!(project.contact_cutout(sink).map(|link| link.host()), Some(second));
 
         let revision = project.revision();
-        let next = project.set_contact_plane(sink, None).expect("clear the plane");
+        let next = project.clear_contact_planes(sink).expect("clear the planes");
         assert_eq!(next, revision.checked_next().expect("next"));
         assert!(project.panel(second).expect("second").machining().is_empty(), "clearing the plane removes it");
         assert!(project.contact_host(sink).is_none());
@@ -442,24 +461,36 @@ mod tests {
     fn a_cutline_on_a_non_panel_or_panel_edge_is_refused_by_name() {
         let mut project = empty_project();
         let box_host = box_node(&mut project, "Box", "20.01");
+        project
+            .add_contact_plane(
+                box_host,
+                ContactPlane::new(pid(1), [mm(50), mm(50), mm(100)], geom::DVec3::Z).expect("box plane"),
+            )
+            .expect("box target");
         let cutline = Path::rectangle([mm(-100), mm(-50)], [mm(100), mm(50)]).expect("cutline");
         let sink = sink_with_cutline(&mut project, cutline);
         let revision = project.revision();
         let error = project
-            .attach_contact(sink, box_host, geom::DVec3::new(50.0, 50.0, 100.0), geom::DVec3::Z)
+            .attach_contact(sink, pid(1), box_host, pid(1), [mm(0); 2], zero())
             .expect_err("a non-panel host cannot carry a cutline");
         assert_eq!(error, ProjectError::Contact(ContactError::CutlineNotOnPanel { host: box_host }));
         assert_eq!(project.revision(), revision);
 
         let panel = worktop(&mut project, "Worktop");
+        project
+            .add_contact_plane(
+                panel,
+                ContactPlane::new(pid(10), [Length::ZERO, mm(300), mm(9)], geom::DVec3::X).expect("edge target"),
+            )
+            .expect("edge target");
         let edge_sink = box_node(&mut project, "Edge Sink", "60.01");
         let edge_cutline = Path::rectangle([mm(-30), mm(-20)], [mm(30), mm(20)]).expect("edge cutline");
-        let edge_plane = ContactPlane::with_parts([Length::ZERO; 3], -geom::DVec3::X, None, Some(edge_cutline))
+        let edge_plane = ContactPlane::with_parts(pid(1), [Length::ZERO; 3], -geom::DVec3::X, None, Some(edge_cutline))
             .expect("contact plane");
-        project.set_contact_plane(edge_sink, Some(edge_plane)).expect("set plane");
+        project.add_contact_plane(edge_sink, edge_plane).expect("set plane");
         let revision = project.revision();
         let error = project
-            .attach_contact(edge_sink, panel, geom::DVec3::new(0.0, 300.0, 9.0), geom::DVec3::X)
+            .attach_contact(edge_sink, pid(1), panel, pid(10), [mm(0); 2], zero())
             .expect_err("the panel edge is not a large face");
         assert_eq!(error, ProjectError::Contact(ContactError::CutlineNotOnFace { host: panel }));
         assert_eq!(project.revision(), revision);

@@ -98,13 +98,15 @@ pub use no_contact::NoContact;
 pub use no_shapes::NoShapes;
 pub use node_cmds::{
     AssemblyCreate, NODE_CONTACT_DETACH_ID, NODE_CONTACT_DETACH_LABEL, NODE_CONTACT_PLACE_ID, NODE_CONTACT_PLACE_LABEL,
-    NODE_CONTACT_PLANE_CLEAR_ID, NODE_CONTACT_PLANE_CLEAR_LABEL, NODE_CONTACT_PLANE_SET_ID,
+    NODE_CONTACT_PLANE_ADD_ID, NODE_CONTACT_PLANE_ADD_LABEL, NODE_CONTACT_PLANE_CLEAR_ID,
+    NODE_CONTACT_PLANE_CLEAR_LABEL, NODE_CONTACT_PLANE_PRIMARY_ID, NODE_CONTACT_PLANE_PRIMARY_LABEL,
+    NODE_CONTACT_PLANE_REMOVE_ID, NODE_CONTACT_PLANE_REMOVE_LABEL, NODE_CONTACT_PLANE_SET_ID,
     NODE_CONTACT_PLANE_SET_LABEL, NodeComponentConvertToGroup, NodeContactDetach, NodeContactPlace,
-    NodeContactPlaneClear, NodeContactPlaneSet, NodeCutawaySet, NodeDecorDirectionSet, NodeDecorSet, NodeDelete,
-    NodeDeleteMany, NodeDuplicate, NodeGroup, NodeMaterialSet, NodeMaterialSetMany, NodeNameAuto, NodePivotCenter,
-    NodePivotSet, NodePlacement, NodePlacementSet, NodePlacementSetMany, NodePlacementWorldZero, NodeProperty,
-    NodePropertyClear, NodePropertySet, NodePropertySetMany, NodeRename, NodeReparent, NodeSelector, NodeUngroup,
-    SelectorBox, contact_place_attachment,
+    NodeContactPlaneAdd, NodeContactPlaneClear, NodeContactPlanePrimary, NodeContactPlaneRemove, NodeContactPlaneSet,
+    NodeCutawaySet, NodeDecorDirectionSet, NodeDecorSet, NodeDelete, NodeDeleteMany, NodeDuplicate, NodeGroup,
+    NodeMaterialSet, NodeMaterialSetMany, NodeNameAuto, NodePivotCenter, NodePivotSet, NodePlacement, NodePlacementSet,
+    NodePlacementSetMany, NodePlacementWorldZero, NodeProperty, NodePropertyClear, NodePropertySet,
+    NodePropertySetMany, NodeRename, NodeReparent, NodeSelector, NodeUngroup, SelectorBox, contact_place_attachment,
 };
 pub use object_cmds::{
     ConstructiveStep, ConstructiveTool, OBJECT_BOOLEAN_REMOVE_ID, OBJECT_BOOLEAN_SET_ID, OBJECT_CONSTRUCTIVE_CREATE_ID,

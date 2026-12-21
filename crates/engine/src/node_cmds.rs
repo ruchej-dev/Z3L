@@ -8,7 +8,7 @@
 //! in world space. `node.ungroup` refuses a component; `node.component.convert_to_group` clears the
 //! marker first.
 
-use geom::{Contact, DVec3};
+use geom::Contact;
 use std::collections::HashSet;
 
 use model::{
@@ -715,6 +715,50 @@ fn flatten_allowed(project: &Project, container: Id) -> Result<(), crate::ClassR
     reparent_allowed(project, parent, &children)
 }
 
+/// Stable id of the contact-plane add command.
+pub const NODE_CONTACT_PLANE_ADD_ID: &str = "node.contact_plane.add";
+
+/// User-facing label of the contact-plane add command.
+pub const NODE_CONTACT_PLANE_ADD_LABEL: Message = Message::CmdAddContactPlane;
+
+/// Parameters for `node.contact_plane.add`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeContactPlaneAdd {
+    /// Node whose set receives the contact plane.
+    pub node: Id,
+    /// The local contact plane record with its stable id.
+    pub plane: ContactPlane,
+}
+
+/// The `node.contact_plane.add` command.
+pub(crate) const NODE_CONTACT_PLANE_ADD: CommandSpec = CommandSpec::new::<NodeContactPlaneAdd>(
+    NODE_CONTACT_PLANE_ADD_ID,
+    NODE_CONTACT_PLANE_ADD_LABEL,
+    node_contact_plane_add_enabled,
+    node_contact_plane_add_run,
+);
+
+fn node_contact_plane_add_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<NodeContactPlaneAdd>(params, NODE_CONTACT_PLANE_ADD_ID) else {
+        return false;
+    };
+    let Some(set) = session.project().contact_planes(params.node) else {
+        return session.project().properties(params.node).is_some();
+    };
+    set.get(params.plane.id()).is_none() && set.len() < model::MAX_CONTACT_PLANES
+}
+
+fn node_contact_plane_add_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<NodeContactPlaneAdd>(params, NODE_CONTACT_PLANE_ADD_ID)?;
+    project.add_contact_plane(params.node, params.plane)?;
+    Ok(CommandOutcome::changed())
+}
+
 /// Stable id of the contact-plane set command.
 pub const NODE_CONTACT_PLANE_SET_ID: &str = "node.contact_plane.set";
 
@@ -725,9 +769,9 @@ pub const NODE_CONTACT_PLANE_SET_LABEL: Message = Message::CmdSetContactPlane;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NodeContactPlaneSet {
-    /// Node whose asset or part document carries the contact plane.
+    /// Node whose contact plane set is edited.
     pub node: Id,
-    /// The local contact plane record.
+    /// The replacement contact plane record, named by its stable id.
     pub plane: ContactPlane,
 }
 
@@ -743,7 +787,7 @@ fn node_contact_plane_set_enabled(session: &Session, params: &Value) -> bool {
     let Ok(params) = parse::<NodeContactPlaneSet>(params, NODE_CONTACT_PLANE_SET_ID) else {
         return false;
     };
-    session.project().properties(params.node).is_some()
+    session.project().contact_plane(params.node, params.plane.id()).is_some()
 }
 
 fn node_contact_plane_set_run(
@@ -752,7 +796,89 @@ fn node_contact_plane_set_run(
     params: &Value,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<NodeContactPlaneSet>(params, NODE_CONTACT_PLANE_SET_ID)?;
-    project.set_contact_plane(params.node, Some(params.plane))?;
+    project.set_contact_plane(params.node, params.plane)?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the contact-plane remove command.
+pub const NODE_CONTACT_PLANE_REMOVE_ID: &str = "node.contact_plane.remove";
+
+/// User-facing label of the contact-plane remove command.
+pub const NODE_CONTACT_PLANE_REMOVE_LABEL: Message = Message::CmdRemoveContactPlane;
+
+/// Parameters for `node.contact_plane.remove`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeContactPlaneRemove {
+    /// Node whose plane set is edited.
+    pub node: Id,
+    /// Stable id of the removed plane.
+    pub plane: model::ContactPlaneId,
+}
+
+/// The `node.contact_plane.remove` command.
+pub(crate) const NODE_CONTACT_PLANE_REMOVE: CommandSpec = CommandSpec::new::<NodeContactPlaneRemove>(
+    NODE_CONTACT_PLANE_REMOVE_ID,
+    NODE_CONTACT_PLANE_REMOVE_LABEL,
+    node_contact_plane_remove_enabled,
+    node_contact_plane_remove_run,
+);
+
+fn node_contact_plane_remove_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<NodeContactPlaneRemove>(params, NODE_CONTACT_PLANE_REMOVE_ID) else {
+        return false;
+    };
+    session.project().contact_plane(params.node, params.plane).is_some()
+}
+
+fn node_contact_plane_remove_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<NodeContactPlaneRemove>(params, NODE_CONTACT_PLANE_REMOVE_ID)?;
+    project.remove_contact_plane(params.node, params.plane)?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the contact-plane primary command.
+pub const NODE_CONTACT_PLANE_PRIMARY_ID: &str = "node.contact_plane.primary";
+
+/// User-facing label of the contact-plane primary command.
+pub const NODE_CONTACT_PLANE_PRIMARY_LABEL: Message = Message::CmdPrimaryContactPlane;
+
+/// Parameters for `node.contact_plane.primary`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeContactPlanePrimary {
+    /// Node whose plane set is edited.
+    pub node: Id,
+    /// Stable id of the plane to flag primary.
+    pub plane: model::ContactPlaneId,
+}
+
+/// The `node.contact_plane.primary` command.
+pub(crate) const NODE_CONTACT_PLANE_PRIMARY: CommandSpec = CommandSpec::new::<NodeContactPlanePrimary>(
+    NODE_CONTACT_PLANE_PRIMARY_ID,
+    NODE_CONTACT_PLANE_PRIMARY_LABEL,
+    node_contact_plane_primary_enabled,
+    node_contact_plane_primary_run,
+);
+
+fn node_contact_plane_primary_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<NodeContactPlanePrimary>(params, NODE_CONTACT_PLANE_PRIMARY_ID) else {
+        return false;
+    };
+    session.project().contact_plane(params.node, params.plane).is_some()
+}
+
+fn node_contact_plane_primary_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<NodeContactPlanePrimary>(params, NODE_CONTACT_PLANE_PRIMARY_ID)?;
+    project.set_primary_contact_plane(params.node, params.plane)?;
     Ok(CommandOutcome::changed())
 }
 
@@ -766,7 +892,7 @@ pub const NODE_CONTACT_PLANE_CLEAR_LABEL: Message = Message::CmdClearContactPlan
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NodeContactPlaneClear {
-    /// Node whose contact plane is cleared.
+    /// Node whose contact planes are cleared.
     pub node: Id,
 }
 
@@ -782,7 +908,7 @@ fn node_contact_plane_clear_enabled(session: &Session, params: &Value) -> bool {
     let Ok(params) = parse::<NodeContactPlaneClear>(params, NODE_CONTACT_PLANE_CLEAR_ID) else {
         return false;
     };
-    session.project().contact_plane(params.node).is_some()
+    session.project().contact_planes(params.node).is_some_and(|set| !set.is_empty())
 }
 
 fn node_contact_plane_clear_run(
@@ -791,7 +917,7 @@ fn node_contact_plane_clear_run(
     params: &Value,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<NodeContactPlaneClear>(params, NODE_CONTACT_PLANE_CLEAR_ID)?;
-    project.set_contact_plane(params.node, None)?;
+    project.clear_contact_planes(params.node)?;
     Ok(CommandOutcome::changed())
 }
 
@@ -805,14 +931,25 @@ pub const NODE_CONTACT_PLACE_LABEL: Message = Message::CmdPlaceOnContact;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NodeContactPlace {
-    /// Node carrying the contact plane to attach.
+    /// Node carrying the source contact plane to attach.
     pub node: Id,
-    /// Host node whose face takes the item.
+    /// Stable id of the source contact plane on `node`.
+    pub plane: model::ContactPlaneId,
+    /// Host node carrying the target contact plane.
     pub host: Id,
-    /// Contact point on the host face, in world micrometres.
-    pub point: [Length; 3],
-    /// Outward normal of the host face, unit direction.
-    pub normal: [f64; 3],
+    /// Stable id of the target contact plane on `host`.
+    pub target_plane: model::ContactPlaneId,
+    /// In-plane slide along the target plane's `u`/`v` axes; zero when omitted.
+    #[serde(default, skip_serializing_if = "slide_is_zero")]
+    pub slide: [Length; 2],
+    /// Spin about the mated normal; zero when omitted.
+    #[serde(default)]
+    pub spin: units::Degrees,
+}
+
+/// Whether a slide pair is the zero length, so the wire omits it.
+fn slide_is_zero(slide: &[Length; 2]) -> bool {
+    slide.iter().all(|value| value.is_zero())
 }
 
 /// The `node.contact.place` command.
@@ -828,13 +965,7 @@ pub fn contact_place_attachment(
     project: &Project,
     params: &NodeContactPlace,
 ) -> Result<ContactAttachment, ContactError> {
-    let point = DVec3::new(
-        params.point[0].millimetres_f64(),
-        params.point[1].millimetres_f64(),
-        params.point[2].millimetres_f64(),
-    );
-    let normal = DVec3::from_array(params.normal);
-    project.contact_attachment(params.node, params.host, point, normal)
+    project.contact_attachment(params.node, params.plane, params.host, params.target_plane, params.slide, params.spin)
 }
 
 fn node_contact_place_enabled(session: &Session, params: &Value) -> bool {
@@ -850,13 +981,7 @@ fn node_contact_place_run(
     params: &Value,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<NodeContactPlace>(params, NODE_CONTACT_PLACE_ID)?;
-    let point = DVec3::new(
-        params.point[0].millimetres_f64(),
-        params.point[1].millimetres_f64(),
-        params.point[2].millimetres_f64(),
-    );
-    let normal = DVec3::from_array(params.normal);
-    project.attach_contact(params.node, params.host, point, normal)?;
+    project.attach_contact(params.node, params.plane, params.host, params.target_plane, params.slide, params.spin)?;
     Ok(CommandOutcome::changed())
 }
 
@@ -1772,7 +1897,7 @@ mod contact_tests {
     use super::*;
     use crate::commands::CommandRegistry;
     use geom::DVec3;
-    use model::{ContactPlane, Geometry, Mesh, Placement, Project, PropertyValue, SYSTEM_CLASS};
+    use model::{ContactPlaneId, ContactPlanes, Geometry, Mesh, Placement, Project, PropertyValue, SYSTEM_CLASS};
     use testkit::{millimetres, sample_catalog, sample_project};
     use units::Length;
 
@@ -1811,6 +1936,10 @@ mod contact_tests {
         [millimetres(x), millimetres(y), millimetres(z)]
     }
 
+    fn pid(value: u32) -> ContactPlaneId {
+        ContactPlaneId::new(value).expect("plane id")
+    }
+
     #[test]
     fn a_contact_place_command_previews_then_writes_one_undo_entry_and_rehosts_once() {
         let mut project = sample_project();
@@ -1818,27 +1947,41 @@ mod contact_tests {
         let host_two = box_node(&mut project, "Panel Two", "10.11");
         let worktop = box_node(&mut project, "Worktop", "20.01");
         let pendant = box_node(&mut project, "Pendant", "85.01");
-        let plane = ContactPlane::new([Length::ZERO; 3], DVec3::Z).expect("plane");
+        let plane = ContactPlane::new(pid(1), [Length::ZERO; 3], DVec3::Z).expect("plane");
+        let host_one_plane = ContactPlane::new(pid(1), point(10, 20, 100), -DVec3::Z).expect("host one plane");
+        let host_two_plane = ContactPlane::new(pid(1), point(40, 50, 100), -DVec3::Z).expect("host two plane");
+        let worktop_plane = ContactPlane::new(pid(1), point(0, 0, 900), -DVec3::Z).expect("worktop plane");
         let mut session = Session::with_directory(project, sample_catalog());
         let registry = CommandRegistry::new();
 
-        let set_plane = registry.get(NODE_CONTACT_PLANE_SET_ID).expect("plane set registered");
-        let plane_params =
-            serde_json::to_value(NodeContactPlaneSet { node: pendant, plane: plane.clone() }).expect("params");
-        assert!(set_plane.enabled(&session, &plane_params));
-        session.dispatch(NODE_CONTACT_PLANE_SET_ID, &plane_params).expect("set the plane by command");
-        assert_eq!(session.project().contact_plane(pendant), Some(plane.clone()));
+        let add_plane = registry.get(NODE_CONTACT_PLANE_ADD_ID).expect("plane add registered");
+        let add_params =
+            serde_json::to_value(NodeContactPlaneAdd { node: pendant, plane: plane.clone() }).expect("params");
+        assert!(add_plane.enabled(&session, &add_params));
+        session.dispatch(NODE_CONTACT_PLANE_ADD_ID, &add_params).expect("add the plane by command");
+        assert_eq!(session.project().contact_plane(pendant, pid(1)), Some(plane.clone().with_primary(true)));
         session.undo().expect("one undo clears the command's plane");
-        assert!(session.project().contact_plane(pendant).is_none());
+        assert!(session.project().contact_planes(pendant).is_none());
         session.redo().expect("redo restores the plane");
         let clear = registry.get(NODE_CONTACT_PLANE_CLEAR_ID).expect("plane clear registered");
         session.dispatch(NODE_CONTACT_PLANE_CLEAR_ID, &serde_json::json!({"node": pendant})).expect("clear");
-        assert!(session.project().contact_plane(pendant).is_none());
+        assert!(session.project().contact_planes(pendant).is_none());
         session.undo().expect("undo restores the plane");
         assert!(clear.enabled(&session, &serde_json::json!({"node": pendant})));
+        // Re-add the target planes on the hosts (the earlier undo only touched the pendant).
+        for (host, target) in [(host_one, host_one_plane), (host_two, host_two_plane), (worktop, worktop_plane)] {
+            let params = serde_json::to_value(NodeContactPlaneAdd { node: host, plane: target }).expect("params");
+            session.dispatch(NODE_CONTACT_PLANE_ADD_ID, &params).expect("add host target plane");
+        }
 
-        let first =
-            NodeContactPlace { node: pendant, host: host_one, point: point(10, 20, 100), normal: [0.0, 0.0, -1.0] };
+        let first = NodeContactPlace {
+            node: pendant,
+            plane: pid(1),
+            host: host_one,
+            target_plane: pid(1),
+            slide: [Length::ZERO; 2],
+            spin: units::Degrees::from_millidegrees(0),
+        };
         let first_value = serde_json::to_value(&first).expect("params");
         let place = registry.get(NODE_CONTACT_PLACE_ID).expect("contact place registered");
         assert!(place.enabled(&session, &first_value));
@@ -1852,16 +1995,24 @@ mod contact_tests {
 
         // The command stores placement and binding in one undo entry.
         session.dispatch(NODE_CONTACT_PLACE_ID, &first_value).expect("place on the host");
-        assert_eq!(session.project().contact_host(pendant).map(|binding| binding.host()), Some(host_one));
-        assert_eq!(session.project().contact_host(pendant).map(|binding| binding.face()), Some(-DVec3::Z));
+        let binding = session.project().contact_host(pendant).expect("bound");
+        assert_eq!(binding.host(), host_one);
+        assert_eq!(binding.target_plane(), pid(1));
+        assert_eq!(binding.face(), -DVec3::Z);
         session.undo().expect("one undo removes the binding");
         assert!(session.project().contact_host(pendant).is_none());
         session.redo().expect("redo restores the binding");
         assert_eq!(session.project().contact_host(pendant).map(|binding| binding.host()), Some(host_one));
 
         // A second valid host produces a preview, then one command moves the item; one undo returns it.
-        let second =
-            NodeContactPlace { node: pendant, host: host_two, point: point(40, 50, 100), normal: [0.0, 0.0, -1.0] };
+        let second = NodeContactPlace {
+            node: pendant,
+            plane: pid(1),
+            host: host_two,
+            target_plane: pid(1),
+            slide: [Length::ZERO; 2],
+            spin: units::Degrees::from_millidegrees(0),
+        };
         let second_value = serde_json::to_value(&second).expect("params");
         assert!(place.enabled(&session, &second_value));
         let revision = session.project().revision();
@@ -1873,13 +2024,26 @@ mod contact_tests {
         session.undo().expect("one undo returns to the first host");
         assert_eq!(session.project().contact_host(pendant).map(|binding| binding.host()), Some(host_one));
 
-        // A non-opposing face and a forbidden host class are refused by name.
-        let vertical =
-            NodeContactPlace { node: pendant, host: host_one, point: point(10, 20, 100), normal: [1.0, 0.0, 0.0] };
-        assert!(!place.enabled(&session, &serde_json::to_value(&vertical).expect("params")));
-        let forbidden =
-            NodeContactPlace { node: pendant, host: worktop, point: point(0, 0, 900), normal: [0.0, 0.0, -1.0] };
+        // A forbidden host class and a missing target plane are refused by name.
+        let forbidden = NodeContactPlace {
+            node: pendant,
+            plane: pid(1),
+            host: worktop,
+            target_plane: pid(1),
+            slide: [Length::ZERO; 2],
+            spin: units::Degrees::from_millidegrees(0),
+        };
         assert!(!place.enabled(&session, &serde_json::to_value(&forbidden).expect("params")));
+        let missing = NodeContactPlace {
+            node: pendant,
+            plane: pid(1),
+            host: host_one,
+            target_plane: pid(9),
+            slide: [Length::ZERO; 2],
+            spin: units::Degrees::from_millidegrees(0),
+        };
+        assert!(!place.enabled(&session, &serde_json::to_value(&missing).expect("params")));
+        let _ = ContactPlanes::new(Vec::new()).expect("empty set");
     }
 }
 
@@ -1889,7 +2053,7 @@ mod reparent_tests {
 
     use super::*;
     use crate::commands::CommandRegistry;
-    use geom::DQuat;
+    use geom::{DQuat, DVec3};
     use model::{Envelope, Geometry, PropertyValue, SYSTEM_CLASS};
     use testkit::{millimetres, sample_catalog, sample_project};
 
