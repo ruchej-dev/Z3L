@@ -52,6 +52,10 @@ struct StatusInfo {
     contour: Option<(usize, bool, bool)>,
     /// The live draft: its tool, its point count and whether the next segment is an arc.
     drawing: Option<(DrawTool, usize, bool)>,
+    /// The live drawing draft's step sentence (U224).
+    drawing_hint: Option<String>,
+    /// The live by-points draft and its step sentence (U224).
+    points: Option<ui::PointsDraft>,
     /// Why the pointer cannot extend the live draft, if it cannot.
     preview_error: Option<String>,
     /// The step an armed tool of the viewport waits for, as its own draft states it (U133).
@@ -356,9 +360,16 @@ fn status_command_ui(ui: &mut egui::Ui, info: &StatusInfo, center: f32) {
         ui.label(Message::DrawStatus.with(lang, [tool.label().text(lang), &points_suffix, kind_suffix]));
         // The draft's own *Close*, *Finish* and *Cancel* are the ribbon's Draft group and the card's
         // one row: a second set of buttons here competed with the count beside them (U115).
-        hint(ui, Message::DrawHint.text(lang), center);
+        hint(ui, info.drawing_hint.as_deref().unwrap_or(Message::DrawHint.text(lang)), center);
         if let Some(reason) = &info.preview_error {
             hint(ui, reason, center);
+        }
+        return;
+    }
+    if let Some(draft) = &info.points {
+        ui.label(draft.step_hint(lang));
+        if let Some(refusal) = draft.refusal() {
+            hint(ui, refusal.text(lang), center);
         }
         return;
     }
@@ -792,6 +803,8 @@ impl Document {
                 .contour_edit()
                 .map(|edit| (edit.draft().segment_count(), edit.is_dirty(), self.contour_gizmo.along())),
             drawing: self.editor.drawing().map(|draft| (draft.tool(), draft.len(), draft.arc_mode())),
+            drawing_hint: self.editor.drawing().map(|draft| draft.step_hint(lang)),
+            points: self.editor.points().cloned(),
             preview_error: self.draw_gizmo.preview_error().map(str::to_owned),
             step: self.armed_step(lang),
             hidden_contact_planes: self.occluded_contact_planes(lang),
@@ -865,6 +878,8 @@ mod tests {
             importing: None,
             contour: None,
             drawing: None,
+            drawing_hint: None,
+            points: None,
             preview_error: None,
             step: None,
             hidden_contact_planes: Vec::new(),

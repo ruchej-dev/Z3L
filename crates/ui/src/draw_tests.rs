@@ -851,3 +851,19 @@ fn every_sphere_method_builds_one_round_from_its_own_clicks() {
         "the radius is the circumradius of the three points"
     );
 }
+
+#[test]
+fn a_draw_tool_names_the_next_point_its_count_and_cancel() {
+    let mut draft = DrawDraft::new(DrawTool::Rectangle);
+    let hint = draft.step_hint(Lang::En);
+    assert!(hint.contains("Click point 1 of 2"), "{hint}");
+    assert!(hint.contains("Esc cancels"), "{hint}");
+    draft.push([units::Length::ZERO, units::Length::ZERO]).expect("first corner");
+    let hint = draft.step_hint(Lang::En);
+    assert!(hint.contains("Click point 2 of 2"), "{hint}");
+    let polyline = DrawDraft::new(DrawTool::Polyline);
+    let hint = polyline.step_hint(Lang::En);
+    assert!(hint.contains("click the next point"), "{hint}");
+    assert!(hint.contains("Enter finishes"), "{hint}");
+    assert!(hint.contains("Esc cancels"), "{hint}");
+}

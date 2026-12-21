@@ -165,6 +165,39 @@ impl PointsDraft {
         self.refusal
     }
 
+    /// The step sentence the status bar prints while this draft collects points (U224): what the
+    /// next click names, how many points remain, and how to cancel.
+    pub fn step_hint(&self, lang: crate::Lang) -> String {
+        let placed = self.points.len();
+        let step = match self.method {
+            PanelPoints::Bent => match placed {
+                0 => Message::BentStepStart,
+                1 => Message::BentStepHeight,
+                2 => Message::BentStepFarEnd,
+                _ => Message::BentStepBulge,
+            },
+            PanelPoints::Three => match placed {
+                0 => Message::PointsThreeFirst,
+                1 => Message::PointsThreeEdge,
+                _ => Message::PointsThreeWidth,
+            },
+            PanelPoints::Ring => match placed {
+                0 => Message::PointsRingFirst,
+                1 => Message::PointsRingSecond,
+                2 => Message::PointsRingThird,
+                _ => Message::PointsRingNext,
+            },
+        };
+        let remaining = self.method.points_needed().saturating_sub(placed);
+        let words = step.text(lang);
+        if remaining > 0 {
+            let left = Message::PointsLeftCount.with(lang, [remaining.to_string()]);
+            Message::StepPointsHint.with(lang, [words, left.as_str()])
+        } else {
+            Message::StepPointsReady.with(lang, [words])
+        }
+    }
+
     /// Whether the draft holds enough points for its method to commit.
     pub fn is_finished(&self) -> bool {
         self.points.len() >= self.method.points_needed()
@@ -338,5 +371,39 @@ mod tests {
             PointsDraft::new(PanelPoints::Ring).figure(),
             Err(PointsDraftError::Points(PointsError::NotEnoughPoints { got: 0 }))
         );
+    }
+
+    #[test]
+    fn every_click_step_names_the_next_point_the_remaining_count_and_cancel() {
+        use crate::Lang;
+        // Bent by ends: four named clicks, each with the points left and Escape.
+        let mut bent = PointsDraft::new(PanelPoints::Bent);
+        for (placed, step) in [
+            (0, Message::BentStepStart),
+            (1, Message::BentStepHeight),
+            (2, Message::BentStepFarEnd),
+            (3, Message::BentStepBulge),
+        ] {
+            let hint = bent.step_hint(Lang::En);
+            assert!(hint.contains(step.text(Lang::En)), "step {placed}: {hint}");
+            assert!(hint.contains(&format!("Points left: {}", 4 - placed)), "points left: {hint}");
+            assert!(hint.contains("Esc cancels"), "cancel: {hint}");
+            if placed < 3 {
+                bent.push([Length::from_millimetres(placed as i64 * 100).unwrap_or_default(); 3]).expect("a point");
+            }
+        }
+        // Three-point rectangle and the open ring name their own next clicks.
+        let mut three = PointsDraft::new(PanelPoints::Three);
+        assert!(three.step_hint(Lang::En).contains(Message::PointsThreeFirst.text(Lang::En)));
+        three.push([Length::from_millimetres(0).unwrap_or_default(); 3]).expect("first");
+        three.push([Length::from_millimetres(100).unwrap_or_default(), Length::ZERO, Length::ZERO]).expect("second");
+        assert!(three.step_hint(Lang::En).contains(Message::PointsThreeWidth.text(Lang::En)));
+        let mut ring = PointsDraft::new(PanelPoints::Ring);
+        ring.push([Length::ZERO; 3]).expect("first");
+        ring.push([Length::from_millimetres(100).unwrap_or_default(), Length::ZERO, Length::ZERO]).expect("second");
+        ring.push([Length::ZERO, Length::from_millimetres(100).unwrap_or_default(), Length::ZERO]).expect("third");
+        let hint = ring.step_hint(Lang::En);
+        assert!(hint.contains(Message::PointsRingNext.text(Lang::En)), "{hint}");
+        assert!(hint.contains("Esc cancels"), "{hint}");
     }
 }

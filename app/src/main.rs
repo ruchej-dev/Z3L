@@ -3428,7 +3428,21 @@ impl App {
         // A scene open answers at the frame boundary, before anything this frame derives: the tab
         // lands ready to draw, or its refusal takes the opening surface's sentence (X156).
         self.poll_opening();
-        if self.opening.as_ref().is_some_and(crate::opening::Opening::is_loading) {
+        // A pointer press or a key starts a new action: the status bar drops the previous action's
+        // error and notices now, so a successful action replaces them instead of keeping a stale
+        // sentence on the row (U224).
+        let new_action = ui.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::PointerButton { pressed: true, .. } | egui::Event::Key { pressed: true, .. }
+                )
+            })
+        });
+        if new_action {
+            self.tabs.active_mut().begin_action();
+        }
+        if self.opening.as_ref().is_some_and(|opening| opening.is_loading()) {
             ui.ctx().request_repaint();
         }
         // An agent's call is answered here, between frames, before anything this frame derives: a
