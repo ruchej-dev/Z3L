@@ -41,7 +41,8 @@ use eframe::wgpu;
 use r#final::{Curve, Image, Input, Look as Grade, Progress, Settings as RenderSettings, Snapshot, Snapshots, Tracer};
 
 use ui::render_page::{
-    Bounds, CameraChoice, LookCurve, Picture, PictureMode, PictureView, Run, Saved, Settings, Stage,
+    Bounds, CameraChoice, FrameRect, LookCurve, Picture, PictureFrame, PictureMode, PictureView, Run, Saved, Settings,
+    Stage,
 };
 
 /// What a worker hands back: its result and, when it still holds one, the tracer to reuse.
@@ -64,6 +65,8 @@ struct Job {
     started: Instant,
     /// The crop inside the traced window, when the run renders a crop or region (Y28).
     inner: Option<[u32; 4]>,
+    /// Which rectangle of the render frame this run's output covers (Y44).
+    frame: PictureFrame,
 }
 
 /// One worker's setup, passed as one value so the spawn call stays readable.
@@ -97,6 +100,8 @@ struct Shown {
     noise: NoiseLook,
     /// The grade the texture was last toned with (Y22).
     grade: Grade,
+    /// Where these pixels sit inside the render frame (Y44).
+    frame: PictureFrame,
 }
 
 /// How the kept pair is blended into the shown picture (Y23): whether Denoise is ticked, and how
@@ -121,6 +126,8 @@ struct Kept {
     pictures: r#final::Pictures,
     display_raw: Image,
     display_filtered: Image,
+    /// Where the picture's pixels sit inside the render frame (Y44).
+    frame: PictureFrame,
 }
 
 /// One scene light's kept-mix state (Y27): whether it contributes, its strength as a multiplier
@@ -319,6 +326,25 @@ impl RenderPlace {
         crate::render_plan::from_settings(&self.settings, camera, project)
     }
 
+    /// The frame-pixel rectangle the chosen region node projects to, when Region is the area
+    /// (Y44): the page draws it as the viewport frame while the camera or node changes.
+    pub(crate) fn region_frame(&self, camera: scene::Camera, project: Option<&model::Project>) -> Option<FrameRect> {
+        if self.settings.area != ui::render_page::RenderArea::Region {
+            return None;
+        }
+        let id = self.settings.region?;
+        let project = project?;
+        let rect = crate::render_plan::region_rect(
+            project,
+            id,
+            camera,
+            self.settings.width.max(1),
+            self.settings.height.max(1),
+        )
+        .ok()?;
+        Some(FrameRect { x: rect.x, y: rect.y, width: rect.width, height: rect.height })
+    }
+
     /// Hands the next start the plan the shell computed with the scene in hand (Y28).
     pub(crate) fn set_plan(&mut self, plan: Result<crate::render_plan::WindowPlan, String>) {
         self.pending_plan = Some(plan);
@@ -383,7 +409,8 @@ impl RenderPlace {
             return false;
         };
         let (display_raw, display_filtered) = (raw.image().clone(), filtered.image().clone());
-        self.kept = Some(Kept { pictures, display_raw, display_filtered });
+        let frame = kept.frame;
+        self.kept = Some(Kept { pictures, display_raw, display_filtered, frame });
         self.saved = None;
         if let Some(state) = render_state {
             self.show_finished(state);
@@ -455,8 +482,11 @@ impl RenderPlace {
         if self.mode == mode {
             return;
         }
+        if mode != PictureMode::Region {
+            self.view.clear_region_drag(&mut self.settings);
+        }
         self.mode = mode;
-        if mode == PictureMode::View {
+        if mode != PictureMode::Camera {
             self.draft_due = None;
             self.draft_pending = false;
             if let Some(draft) = &self.draft {
@@ -731,7 +761,12 @@ impl RenderPlace {
     pub(crate) fn picture(&self) -> Option<Picture> {
         let shown =
             if self.preview_active { self.preview.as_ref().or(self.shown.as_ref()) } else { self.shown.as_ref() };
-        shown.map(|shown| Picture { texture: shown.id, width: shown.size[0], height: shown.size[1] })
+        shown.map(|shown| Picture {
+            texture: shown.id,
+            width: shown.size[0],
+            height: shown.size[1],
+            frame: shown.frame,
+        })
     }
 
     /// Where the place stands this frame: the run's own counter while it moves, else what the last
@@ -817,6 +852,7 @@ impl RenderPlace {
         }
         let Some(job) = self.draft.take() else { return false };
         let cancelled = job.progress.cancelled();
+        let frame = job.frame;
         if let Ok((_, tracer)) = job.thread.join() {
             self.adopt_tracer(tracer);
         }
@@ -825,7 +861,7 @@ impl RenderPlace {
             && let Some(snapshot) = job.snapshots.take()
             && let Some(state) = state
         {
-            changed |= self.show_preview(&snapshot, state);
+            changed |= self.show_preview(&snapshot, state, frame);
         }
         if self.draft_pending && self.mode == PictureMode::Camera {
             self.draft_pending = false;
@@ -843,6 +879,7 @@ impl RenderPlace {
         }
         let Some(job) = self.job.take() else { return false };
         let cancelled = Self::run_of(&job);
+        let frame = job.frame;
         let was_cancelled = job.progress.cancelled();
         let mut changed = false;
         match job.thread.join() {
@@ -886,7 +923,7 @@ impl RenderPlace {
                                 // one so the Scene lights rows return to the scene's own lamps (Y27).
                                 self.mix =
                                     pictures.has_mix().then(|| MixState::new(pictures.mix_ids(), &self.light_bases));
-                                self.kept = Some(Kept { pictures, display_raw, display_filtered });
+                                self.kept = Some(Kept { pictures, display_raw, display_filtered, frame });
                                 self.saved = None;
                                 self.finished = Stage::Done(run);
                                 if let Some(state) = state {
@@ -936,14 +973,14 @@ impl RenderPlace {
             .job
             .as_ref()
             .filter(|job| !job.progress.cancelled() && job.inner.is_none())
-            .and_then(|job| job.snapshots.take());
-        if let Some(snapshot) = full
+            .and_then(|job| job.snapshots.take().map(|snapshot| (snapshot, job.frame)));
+        if let Some((snapshot, frame)) = full
             && self.kept.is_none()
             && !self.preview_active
         {
             // A finished picture or a draft preview is cleaner than a raw checkpoint of the new
             // camera, so it stays until the final denoised picture arrives (U164, U167).
-            changed |= self.show(&snapshot, state);
+            changed |= self.show(&snapshot, state, frame);
         }
         changed
     }
@@ -963,27 +1000,28 @@ impl RenderPlace {
     }
 
     /// Puts `snapshot` on the finished picture and returns whether the screen changed.
-    fn show(&mut self, snapshot: &Snapshot, state: &egui_wgpu::RenderState) -> bool {
+    fn show(&mut self, snapshot: &Snapshot, state: &egui_wgpu::RenderState, frame: PictureFrame) -> bool {
         let exposure = self.settings.exposure;
         let noise = self.noise_look();
         let grade = self.grade();
-        put_picture(&mut self.shown, snapshot.image(), state, exposure, noise, grade)
+        put_picture(&mut self.shown, snapshot.image(), state, exposure, noise, grade, frame)
     }
 
     /// Puts the finished picture the current look asks for on the page, blended from the kept pair.
     fn show_finished(&mut self, state: &egui_wgpu::RenderState) -> bool {
         let (exposure, noise, grade) = (self.settings.exposure, self.noise_look(), self.grade());
         let Some(kept) = self.kept.as_ref() else { return false };
+        let frame = kept.frame;
         let Ok(image) = r#final::blend(&kept.display_raw, &kept.display_filtered, noise.blend()) else {
             return false;
         };
-        put_picture(&mut self.shown, &image, state, exposure, noise, grade)
+        put_picture(&mut self.shown, &image, state, exposure, noise, grade, frame)
     }
 
     /// Puts `snapshot` on the draft preview and makes it the picture the page shows.
-    fn show_preview(&mut self, snapshot: &Snapshot, state: &egui_wgpu::RenderState) -> bool {
+    fn show_preview(&mut self, snapshot: &Snapshot, state: &egui_wgpu::RenderState, frame: PictureFrame) -> bool {
         let (exposure, noise, grade) = (self.settings.exposure, self.noise_look(), self.grade());
-        let changed = put_picture(&mut self.preview, snapshot.image(), state, exposure, noise, grade);
+        let changed = put_picture(&mut self.preview, snapshot.image(), state, exposure, noise, grade, frame);
         if changed {
             self.preview_active = true;
         }
@@ -1112,6 +1150,17 @@ impl RenderPlace {
         let request = plan.request;
         let (output_width, output_height) = plan.output_size();
         let inner = plan.inner.map(|(x, y, rect)| [x, y, rect.width, rect.height]);
+        let picture_frame = match plan.inner {
+            Some((_, _, rect)) => PictureFrame {
+                x: rect.x,
+                y: rect.y,
+                width: rect.width,
+                height: rect.height,
+                frame_width: request.frame_width(),
+                frame_height: request.frame_height(),
+            },
+            None => PictureFrame::full(request.frame_width(), request.frame_height()),
+        };
         // The page speaks percent of a white room and the render speaks linear radiance: the one
         // place the two vocabularies meet is here.
         let settings = self.render_settings(request)?;
@@ -1143,6 +1192,7 @@ impl RenderPlace {
                     total: request.samples(),
                     started: Instant::now(),
                     inner,
+                    frame: picture_frame,
                 });
                 Ok(())
             }
@@ -1174,6 +1224,7 @@ impl RenderPlace {
             return Err("this machine has no device to preview with".to_owned());
         };
         let (width, height) = draft_size(self.settings.width, self.settings.height);
+        let picture_frame = PictureFrame::full(self.settings.width.max(1), self.settings.height.max(1));
         let request = r#final::Request::new(width, height, DRAFT_SAMPLES).map_err(|error| error.to_string())?;
         let settings = self.draft_settings(request)?;
         let progress = Arc::new(Progress::new(request.samples()));
@@ -1202,6 +1253,7 @@ impl RenderPlace {
                     total: request.samples(),
                     started: Instant::now(),
                     inner: None,
+                    frame: picture_frame,
                 });
                 Ok(())
             }
@@ -1295,6 +1347,7 @@ fn picture_texture(state: &egui_wgpu::RenderState, width: u32, height: u32) -> w
 
 /// Puts `snapshot` into `slot`, reusing the texture when the size is unchanged, and returns whether
 /// the slot now holds a picture.
+#[allow(clippy::too_many_arguments)]
 fn put_picture(
     slot: &mut Option<Shown>,
     image: &Image,
@@ -1302,6 +1355,7 @@ fn put_picture(
     exposure: f32,
     noise: NoiseLook,
     grade: Grade,
+    frame: PictureFrame,
 ) -> bool {
     let size = [image.width(), image.height()];
     if size[0] == 0 || size[1] == 0 {
@@ -1314,12 +1368,13 @@ fn put_picture(
         let texture = picture_texture(state, size[0], size[1]);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let id = state.renderer.write().register_native_texture(&state.device, &view, wgpu::FilterMode::Linear);
-        *slot = Some(Shown { image: image.clone(), texture, id, size, exposure, noise, grade });
+        *slot = Some(Shown { image: image.clone(), texture, id, size, exposure, noise, grade, frame });
     } else if let Some(shown) = slot.as_mut() {
         shown.image = image.clone();
         shown.exposure = exposure;
         shown.noise = noise;
         shown.grade = grade;
+        shown.frame = frame;
     }
     if let Some(shown) = slot.as_ref() {
         write_picture(state, shown);
@@ -1456,6 +1511,7 @@ mod tests {
             pictures: r#final::Pictures::new(image.clone(), image.clone(), 1).expect("one size"),
             display_raw: image.clone(),
             display_filtered: image,
+            frame: PictureFrame::full(8, 8),
         });
     }
 
@@ -1904,6 +1960,7 @@ mod tests {
             total: 512,
             started: Instant::now(),
             inner: None,
+            frame: PictureFrame::full(8, 8),
         });
         while place.job.as_ref().is_some_and(|job| !job.thread.is_finished()) {
             std::thread::sleep(Duration::from_millis(1));
@@ -2215,10 +2272,16 @@ mod tests {
         let rect = crate::render_plan::region_rect(&project, region, camera, 256, 192).expect("the region rect");
         assert_eq!(plan.output_size(), (rect.width, rect.height), "the output is the node's region");
         assert!(plan.request.window().width >= rect.width);
+        assert_eq!(
+            place.region_frame(camera, Some(&project)),
+            Some(ui::render_page::FrameRect { x: rect.x, y: rect.y, width: rect.width, height: rect.height }),
+            "the shell hands the page the same projected rectangle the plan frames (Y44)"
+        );
         // A region with no node chosen is a sentence, not the whole frame by accident.
         place.settings.region = None;
         let error = place.plan(camera, Some(&project)).expect_err("a region needs a node");
         assert!(error.contains("node"), "{error}");
+        assert_eq!(place.region_frame(camera, Some(&project)), None, "and no frame is drawn for it");
     }
 
     #[test]
@@ -2290,6 +2353,18 @@ mod tests {
             cropped.picture().map(|picture| (picture.width, picture.height)),
             Some((24, 16)),
             "the page draws the crop at the rectangle's own size"
+        );
+        assert_eq!(
+            cropped.picture().map(|picture| picture.frame),
+            Some(ui::render_page::PictureFrame {
+                x: 16,
+                y: 16,
+                width: 24,
+                height: 16,
+                frame_width: 64,
+                frame_height: 48,
+            }),
+            "and reports the frame rectangle those pixels cover (Y44)"
         );
         full.release(&state);
         cropped.release(&state);

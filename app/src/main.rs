@@ -2887,7 +2887,18 @@ impl App {
     /// image under it (ADR 0210, ADR 0211).
     fn render_page(&mut self, ui: &mut egui::Ui) {
         let lang = ui::language(ui.ctx());
-        let (scene, camera_free, cameras, camera_selected, camera_size, camera_base, lights, regions, environment) = {
+        let (
+            scene,
+            camera_free,
+            cameras,
+            camera_selected,
+            camera_size,
+            camera_base,
+            lights,
+            regions,
+            region_frame,
+            environment,
+        ) = {
             let document = self.tabs.active();
             let project = document.session.project();
             let mut cameras: Vec<ui::render_page::CameraOption> = project
@@ -2912,6 +2923,10 @@ impl App {
                 ui::render_page::CameraChoice::View => None,
             };
             let camera_base = render_camera_base(project, document.camera(), camera_selected);
+            // Y44: the Region area's box projected by the camera the render uses, for the frame the
+            // Render place draws around the chosen node.
+            let region_camera = document.render_place.camera_for(camera_base);
+            let region_frame = document.render_place.region_frame(region_camera, Some(project));
             let flags = document.editor.flags();
             let lights: Vec<ui::render_page::LightOption> = project
                 .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Light))
@@ -2968,6 +2983,7 @@ impl App {
                 camera_base,
                 lights,
                 regions,
+                region_frame,
                 project.environment().clone(),
             )
         };
@@ -2986,6 +3002,7 @@ impl App {
                 cameras: &cameras,
                 lights: &lights,
                 regions: &regions,
+                region_frame,
                 camera_selected,
                 camera_size,
                 camera_free,

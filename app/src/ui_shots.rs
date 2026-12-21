@@ -3254,6 +3254,74 @@ fn a_picked_open_frame_is_painted_offscreen_with_its_outline_alone() {
 /// The camera is born 1920 x 1080 while the window is 1280 x 840, so the film is pillarboxed: the
 /// dashed frame runs full width with bands above and below it, exactly as Blender's camera frame in
 /// camera view. The picture is for the eye, not for a pixel comparison.
+/// Draws the Render place with a finished picture and a dragged render region: the chosen crop
+/// rectangle is outlined in guide ink with the outside dimmed, and the toolbar shows the Region
+/// tool active (Y44). The picture is for the eye, not for a pixel comparison.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/render-region-frame.png"]
+fn the_render_place_draws_the_dragged_region_frame() {
+    for (variant, name) in
+        [(ThemeChoice::Dark, "render-region-frame.png"), (ThemeChoice::Light, "render-region-frame-light.png")]
+    {
+        let render_state = match render_state() {
+            Ok(render_state) => render_state,
+            Err(reason) => {
+                println!("{reason}");
+                return;
+            }
+        };
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let workspace = testkit::scratch_dir("ui-shots").join(name.replace(".png", ".json"));
+        let session = crate::scene_build::demo_session().expect("the demo session builds");
+        let mut settings = Settings::default();
+        settings.appearance.panel_opacity = 0;
+        settings.appearance.theme = variant;
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        let document = app.tabs.active_mut();
+        document.render_open = true;
+        let frame = document.render_frame().expect("the demo scene has a frame");
+        let camera = document.camera();
+        let revision = document.session.project().revision().get();
+        {
+            let (render, _, _, _) = document.render_place.page_parts();
+            render.width = 320;
+            render.height = 200;
+            render.samples = 4;
+            render.auto_size = false;
+            render.global_light = true;
+            render.studio = 40.0;
+            render.denoise = false;
+        }
+        document
+            .render_place
+            .start(&ctx, Some(&render_state), frame, camera, revision)
+            .expect("the preview render starts");
+        document.render_place.wait(&ctx, Some(&render_state));
+        {
+            let (render, _, _, _) = document.render_place.page_parts();
+            render.set_crop_rect(ui::render_page::FrameRect { x: 60, y: 35, width: 180, height: 120 });
+        }
+        document.render_place.set_mode(ui::render_page::PictureMode::Region);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the render place paints");
+        let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+        let path = directory.join(name);
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the render place's region frame is in {}", path.display());
+    }
+}
+
 #[test]
 #[ignore = "needs a GPU adapter; writes target/ui-shots/camera-view-passepartout.png"]
 fn the_camera_view_draws_the_render_field_as_a_dashed_frame() {
