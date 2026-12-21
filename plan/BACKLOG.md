@@ -124,25 +124,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    conventions, file anchors and diagnosis steps it teaches; no skill depends on a disabled pi
    MCP configuration; a new interface skill is listed in `AGENTS.md` §1.3 as the gate requires.
   `files: .pi/skills,crates/mcp/src/skills.rs,AGENTS.md`
-- `[ ]` **U221** Frame card audit: dimensions, contact planes, container controls
-  Why: The selected product-frame card lacks editable envelope dimensions, still shows array
-   creation and a container/Create inside section of unclear purpose, and its contact-plane
-   (КТ) face pick sees only the inner side of the frame; the owner asks for an audit of the
-   frame functions and its card and whether a frame needs contact planes at all.
-  Shape: Audit every frame-card control against the frame's functions; show the frame envelope
-   dimensions (width, height, depth) as editable card fields through the existing product
-   commands in one undo entry per edit; remove the Array section from the frame card (U222
-   removes it from all cards); remove or relocate the container summary and Create inside
-   section where they do not serve frame-specific work, recording the decision in the note;
-   decide in the note whether a frame carries contact planes: if yes, fix the face pick so it
-   can name the outer side of the frame envelope as well as the inner side, if no, remove the
-   contact-plane controls for the frame and keep the shared panel for bodies that need it;
-   follow the ui-design skill audit and cover the card with tests.
-  Done: The frame card shows and edits its envelope dimensions, carries no Array section and no
-   confusing container/Create inside control without a stated purpose; the contact-plane
-   decision is recorded and works on both outer and inner faces when retained; tests cover the
-   card and the face pick; visual check in both themes; cargo xtask ci is green.
-  `files: crates/ui/src/container_card.rs,crates/ui/src/contact_card.rs,crates/ui/src/product_card.rs,app/src/document.rs,app/src/contact_gizmo.rs`
 - `[ ]` **U222** Array is a standalone tool, not a section in any node card
   Why: Array creation is drawn as a section inside every eligible node card (including the
    frame card); the owner states that creating and editing an array is a standalone tool and
@@ -245,6 +226,26 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/final/src/bvh.rs,crates/final/src/soup.rs,crates/final/src/lib.rs`
 
 ## Done
+
+- `[x]` **U221** Frame card audit: dimensions, contact planes, container controls
+  Why: The selected product-frame card lacks editable envelope dimensions, still shows array
+   creation and a container/Create inside section of unclear purpose, and its contact-plane
+   (КТ) face pick sees only the inner side of the frame; the owner asks for an audit of the
+   frame functions and its card and whether a frame needs contact planes at all.
+  Shape: Audit every frame-card control against the frame's functions; show the frame envelope
+   dimensions (width, height, depth) as editable card fields through the existing product
+   commands in one undo entry per edit; remove the Array section from the frame card (U222
+   removes it from all cards); remove or relocate the container summary and Create inside
+   section where they do not serve frame-specific work, recording the decision in the note;
+   decide in the note whether a frame carries contact planes: if yes, fix the face pick so it
+   can name the outer side of the frame envelope as well as the inner side, if no, remove the
+   contact-plane controls for the frame and keep the shared panel for bodies that need it;
+   follow the ui-design skill audit and cover the card with tests.
+  Done: The frame card shows and edits its envelope dimensions, carries no Array section and no
+   confusing container/Create inside control without a stated purpose; the contact-plane
+   decision is recorded and works on both outer and inner faces when retained; tests cover the
+   card and the face pick; visual check in both themes; cargo xtask ci is green.
+  `files: crates/ui/src/container_card.rs,crates/ui/src/contact_card.rs,crates/ui/src/product_card.rs,app/src/document.rs,app/src/contact_gizmo.rs` — `e4dd0ba`
 
 - `[x]` **U220** A bent panel is a built straight panel plus a bend operation, with the full panel functionality the shape allows
   Why: U218 introduced Node::BentPanel as a ready-made object created only whole; the owner
