@@ -275,6 +275,12 @@ pub(crate) fn object_bounds_mm(geometry: &Geometry) -> Option<(DVec3, DVec3)> {
             Some((to_point(min), to_point(max)))
         }
         Geometry::Constructive(constructive) => {
+            if let Some(loft) = constructive.loft_feature() {
+                return loft.bounds_mm();
+            }
+            if let Some(sweep) = constructive.sweep_feature() {
+                return sweep.bounds_mm(constructive.path());
+            }
             let (min, max) = constructive.path().bounds_micrometres();
             let height = constructive.height()?.micrometres();
             Some((
@@ -303,6 +309,7 @@ pub(crate) fn object_bounds_mm(geometry: &Geometry) -> Option<(DVec3, DVec3)> {
                 DVec3::new(max[0] as f64 / 1000.0, max[1] as f64 / 1000.0, 0.0),
             ))
         }
+        Geometry::Profile(member) => member.bounds_mm(),
     }
 }
 

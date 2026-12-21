@@ -108,6 +108,19 @@ pub enum ToolKind {
     /// Turns the tiling grid of the active view on or off: the picture's own repeat drawn over a
     /// decorated board, so its scale and its seam are read before a render (Y16).
     DecorGrid,
+    /// Creates one profile linear member at the creation target: a 40 × 20 mm section swept 600 mm
+    /// along a straight guide, editable on the object card afterwards (N42, X169).
+    Profile,
+    /// Arms the sweep tool: the default flame-like teardrop is placed on the work plane by the
+    /// pointer, its angle is edited on the tool card and Enter or a click commits it in one undo
+    /// entry (F1, ADR 0353).
+    Sweep,
+    /// Arms the loft mode: closed section drawings are collected in click order and Enter or ✓
+    /// commits one lofted body in one undo entry (F2, ADR 0360).
+    Loft,
+    /// Creates one automatic plinth across every floor-standing product's facade lower edges: a
+    /// 100 mm panel plinth, or the profile kind chosen on the card (N43, ADR 0355).
+    Plinth,
     /// Arms one contour boolean over the selected closed rings: the operation the ✓ will store, with
     /// the base ring and every further picked ring as its operands (G3, ADR 0194).
     ContourBoolean(ContourOp),
@@ -860,6 +873,14 @@ const MODEL: [GroupSpec; 5] = [
         label: Message::GroupCreate,
         tools: &[
             ToolSpec {
+                id: "model.create.profile",
+                label: Message::ToolProfile,
+                icon: Some(icons::bodies::PROFILE),
+                run: Some(ToolKind::Profile),
+                method: None,
+                variants: &[],
+            },
+            ToolSpec {
                 id: "model.create.extrude",
                 label: Message::ToolExtrude,
                 icon: Some(icons::bodies::EXTRUDE),
@@ -868,8 +889,22 @@ const MODEL: [GroupSpec; 5] = [
                 variants: EXTRUDE_AREA,
             },
             planned("model.create.revolve", Message::ToolRevolve),
-            planned("model.create.loft", Message::ToolLoft),
-            planned("model.create.sweep", Message::ToolSweep),
+            ToolSpec {
+                id: "model.create.loft",
+                label: Message::ToolLoft,
+                icon: Some(icons::bodies::LOFT),
+                run: Some(ToolKind::Loft),
+                method: None,
+                variants: &[],
+            },
+            ToolSpec {
+                id: "model.create.sweep",
+                label: Message::ToolSweep,
+                icon: Some(icons::bodies::SWEEP),
+                run: Some(ToolKind::Sweep),
+                method: None,
+                variants: &[],
+            },
         ],
     },
     GroupSpec {
@@ -991,6 +1026,16 @@ const FURNITURE: [GroupSpec; 6] = [
                 run: Some(ToolKind::PanelPoints(PanelPoints::Three)),
                 method: Some(Message::PanelPointsThree),
                 variants: PANEL_POINTS_RING,
+            },
+            // K3's plinth: one press builds the 100 mm panel plinth along every floor-standing
+            // product's facade lower edges; the card changes its kind (N43, ADR 0355).
+            ToolSpec {
+                id: "furniture.panels.plinth",
+                label: Message::ToolPlinth,
+                icon: Some(icons::scene::PLINTH),
+                run: Some(ToolKind::Plinth),
+                method: None,
+                variants: &[],
             },
         ],
     },
@@ -1448,6 +1493,9 @@ mod tests {
                 "model.booleans.subtract",
                 "model.booleans.union",
                 "model.create.extrude",
+                "model.create.loft",
+                "model.create.profile",
+                "model.create.sweep",
                 "model.primitives.cone",
                 "model.primitives.cuboid",
                 "model.primitives.cylinder",
@@ -1464,6 +1512,7 @@ mod tests {
                 "furniture.machining.remove",
                 "furniture.panels.contour",
                 "furniture.panels.panel",
+                "furniture.panels.plinth",
                 "furniture.panels.points",
                 "furniture.product.frame",
             ],
@@ -1702,6 +1751,10 @@ mod tests {
             ToolKind::CloseDraft,
             ToolKind::CancelDraft,
             ToolKind::Extrude,
+            ToolKind::Profile,
+            ToolKind::Sweep,
+            ToolKind::Loft,
+            ToolKind::Plinth,
             ToolKind::AreaPull,
             ToolKind::Product,
             ToolKind::ProductBox(DrawTool::Rectangle),
@@ -1794,12 +1847,12 @@ mod tests {
         let sketch = tab("sketch").expect("sketch");
         // Six creation tools, the ruler, the draft pair and the three contour booleans.
         assert_eq!(sketch.columns(), 12);
-        // The planned groups draw nothing, so the Model tab is the four primitives, the extrusion and
-        // the three body booleans (W1).
-        assert_eq!(tab("model").expect("model").columns(), 8);
-        // The Products group's one cell, the Panels group's three live ones (U123, U126) and the
-        // machining group's three: the drill and its two common-panel buttons (K10, U131).
-        assert_eq!(tab("furniture").expect("furniture").columns(), 7);
+        // The planned groups draw nothing, so the Model tab is the four primitives, the profile
+        // member, the extrusion, the loft, the sweep and the three body booleans (W1, N42, F1, F2).
+        assert_eq!(tab("model").expect("model").columns(), 11);
+        // The Products group's one cell, the Panels group's four live ones (U123, U126, N43) and
+        // the machining group's three: the drill and its two common-panel buttons (K10, U131).
+        assert_eq!(tab("furniture").expect("furniture").columns(), 8);
         assert_eq!(tab("scene").expect("scene").columns(), 3);
         // The View tab's four cells beside the groups are the projection pair and the two display
         // switches: the Snaps group of twelve cells is the second row.

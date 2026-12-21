@@ -29,6 +29,7 @@ pub struct Plan {
     refused: Vec<String>,
     banding: Option<u32>,
     connections: Vec<PlannedConnection>,
+    corrected_names: usize,
 }
 
 impl Plan {
@@ -82,6 +83,21 @@ impl Plan {
         self
     }
 
+    /// How many nodes took a name from their geometry because the source's own name was empty,
+    /// machine-like or contradicted the geometry (I8).
+    ///
+    /// The source string of each is kept beside the node as the `source.name` property, so the
+    /// count is what the import report says and the alias keeps the shop's own word.
+    pub const fn corrected_names(&self) -> usize {
+        self.corrected_names
+    }
+
+    /// Records how many source names the reader replaced with a geometry-derived one.
+    pub(crate) fn with_corrected_names(mut self, corrected_names: usize) -> Self {
+        self.corrected_names = corrected_names;
+        self
+    }
+
     /// A plan built by a reader: its nodes, its typed counts, its named kinds and the banding number.
     pub(crate) fn new(
         nodes: Vec<Planned>,
@@ -90,7 +106,47 @@ impl Plan {
         refused: Vec<String>,
         banding: Option<u32>,
     ) -> Self {
-        Self { nodes, skipped, kinds, refused, banding, connections: Vec::new() }
+        Self { nodes, skipped, kinds, refused, banding, connections: Vec::new(), corrected_names: 0 }
+    }
+}
+
+/// What a container's subtree holds, counted by geometry, for a name derived from it (I8).
+///
+/// The counts are taken from the plan's own nodes below the container: boards, placed parts (a mesh,
+/// a primitive or a constructive body), drilling lines and guide lines. Nesting is flattened, so a
+/// group of groups reports the panels and parts of all of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Contents {
+    /// Boards and panels below the container.
+    pub panels: usize,
+    /// Placed parts below the container.
+    pub parts: usize,
+    /// Drilling lines below the container.
+    pub drillings: usize,
+    /// Guide lines below the container.
+    pub guides: usize,
+}
+
+impl Contents {
+    /// Adds another subtree's counts into these.
+    pub fn add(&mut self, other: Self) {
+        self.panels = self.panels.saturating_add(other.panels);
+        self.parts = self.parts.saturating_add(other.parts);
+        self.drillings = self.drillings.saturating_add(other.drillings);
+        self.guides = self.guides.saturating_add(other.guides);
+    }
+
+    /// What one node itself contributes to its container's counts.
+    pub fn of(node: &Planned) -> Self {
+        match &node.kind {
+            PlannedKind::Panel { .. } => Self { panels: 1, ..Self::default() },
+            PlannedKind::Body { .. } | PlannedKind::Primitive { .. } | PlannedKind::Constructive { .. } => {
+                Self { parts: 1, ..Self::default() }
+            }
+            PlannedKind::Drilling { .. } => Self { drillings: 1, ..Self::default() },
+            PlannedKind::Guide { .. } => Self { guides: 1, ..Self::default() },
+            PlannedKind::Product { .. } | PlannedKind::Component => Self::default(),
+        }
     }
 }
 
@@ -245,14 +301,86 @@ pub struct Planned {
     pub offset: usize,
     /// What it is created in: the document's root when this is the product.
     pub parent: Option<usize>,
-    /// What the file calls it, or `None` when the file states no name for it.
+    /// The name the node is created with, or `None` when the shell's geometry fallback names it.
     pub name: Option<String>,
+    /// The file's own name for the node when geometry contradicted it (I8), kept as the
+    /// `source.name` property the shell writes beside the geometry-derived name.
+    pub source_name: Option<String>,
     /// The class the file states, when it states one this build knows.
     pub class: Option<ClassCode>,
     /// Where it stands, relative to the container it is created in.
     pub placement: Placement,
     /// What it is.
     pub kind: PlannedKind,
+}
+
+impl Planned {
+    /// The name this node is created with: what the file calls it when it states a readable name,
+    /// otherwise [`Planned::fallback_name`] (U182).
+    pub fn resolved_name(&self, file: &str) -> String {
+        match self.name.as_deref().map(str::trim).filter(|name| !name.is_empty()) {
+            Some(name) => name.to_owned(),
+            None => self.fallback_name(file),
+        }
+    }
+
+    /// The name this node takes when the source named it with no readable name (U182): what its
+    /// geometry is and the size that tells two of them apart. The words stay geometric — never a
+    /// brand or an appliance guess — and a name the file states is kept because the source named
+    /// it. A product or a top-level group with no name answers `file`, the name of the file it
+    /// came from.
+    pub fn fallback_name(&self, file: &str) -> String {
+        // A top-level node with no source name is the document or the solid the file is about, so
+        // it takes the file's own name; everything under it takes its geometry's.
+        if self.parent.is_none() {
+            return file.to_owned();
+        }
+        self.geometry_name(&Contents::default())
+    }
+
+    /// The file's own name for this node when its geometry contradicted it, or `None`.
+    pub fn source_name(&self) -> Option<&str> {
+        self.source_name.as_deref()
+    }
+
+    /// The name this node takes from its own geometry (I8), with the counts of what it holds.
+    ///
+    /// A panel is its nominal size and thickness, a part the shape its surface states, a guide its
+    /// length and a container the counts of the geometry below it ([`Contents`]). No word comes
+    /// from a brand or an appliance.
+    pub fn geometry_name(&self, contents: &Contents) -> String {
+        match &self.kind {
+            PlannedKind::Product { .. } => {
+                model::naming::product(contents.panels, contents.parts, contents.drillings, contents.guides)
+            }
+            PlannedKind::Component => {
+                model::naming::group(contents.panels, contents.parts, contents.drillings, contents.guides)
+            }
+            PlannedKind::Panel { size, thickness, .. } => model::naming::panel(*size, *thickness),
+            PlannedKind::Body { mesh, .. } => model::naming::mesh(mesh),
+            PlannedKind::Primitive { solid } => match solid {
+                PlannedSolid::Cuboid { width, depth, height } => {
+                    format!("Board {}", model::naming::size3(*width, *depth, *height))
+                }
+                PlannedSolid::Sphere { radius } => {
+                    format!("Sphere Ø{} mm", model::naming::millimetres(model::naming::diameter(*radius)))
+                }
+                PlannedSolid::Cone { base_radius, height, .. } => format!(
+                    "Cone Ø{} × {} mm",
+                    model::naming::millimetres(model::naming::diameter(*base_radius)),
+                    model::naming::millimetres(*height)
+                ),
+            },
+            PlannedKind::Guide { from, to } => model::naming::guide(*from, *to),
+            PlannedKind::Drilling { .. } => "Drilling".to_owned(),
+            PlannedKind::Constructive { profile, .. } => {
+                let (min, max) = profile.path.bounds_micrometres();
+                let width = Length::from_micrometres(max[0].saturating_sub(min[0]));
+                let depth = Length::from_micrometres(max[1].saturating_sub(min[1]));
+                model::naming::extruded(width, depth, profile.height)
+            }
+        }
+    }
 }
 
 /// What a planned node is.
@@ -304,6 +432,8 @@ pub enum PlannedKind {
         machining: Vec<PlannedMachining>,
         /// The board's material as the file names it, when it names one.
         material: Option<Material>,
+        /// The texture direction the file states for the board, when it states one.
+        decor_direction: Option<model::DecorDirection>,
     },
     /// A guide line, in the frame of the container it is created in.
     Guide {
@@ -456,4 +586,103 @@ pub enum StepShape {
     Swept(Swept),
     /// A baked surface: a revolution this document has no feature for, so it is triangles.
     Mesh(Mesh),
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+    use model::{Contour, ContourSegment, Envelope, Mesh, PanelNominalSize, Placement};
+
+    fn mm(value: i64) -> Length {
+        Length::from_millimetres(value).expect("a length")
+    }
+
+    fn planned(name: Option<&str>, parent: Option<usize>, kind: PlannedKind) -> Planned {
+        Planned {
+            offset: 0,
+            parent,
+            name: name.map(str::to_owned),
+            source_name: None,
+            class: None,
+            placement: Placement::IDENTITY,
+            kind,
+        }
+    }
+
+    /// A mesh of one triangle with three different sides: no box, ball, cylinder or cone fits it.
+    fn irregular_mesh() -> Mesh {
+        Mesh::new(vec![[mm(0), mm(0), mm(0)], [mm(300), mm(0), mm(0)], [mm(0), mm(200), mm(0)]], vec![vec![0, 1, 2]])
+            .expect("a mesh")
+    }
+
+    #[test]
+    fn an_unnamed_panel_a_profile_and_a_mesh_take_readable_names_while_a_named_node_keeps_its_own() {
+        // U182: the shell's fallback names come from what the geometry is, never a `Part N` index
+        // and never an invented brand or appliance; a name the source states is kept.
+        let size = PanelNominalSize::new(mm(600), mm(400)).expect("a size");
+        let panel = planned(
+            None,
+            Some(0),
+            PlannedKind::Panel {
+                outline: None,
+                bands: Vec::new(),
+                outline_bands: Vec::new(),
+                size,
+                thickness: mm(18),
+                holes: Vec::new(),
+                machining: Vec::new(),
+                material: None,
+                decor_direction: None,
+            },
+        );
+        assert_eq!(panel.fallback_name("kitchen.k3"), "Panel 600 × 400 × 18 mm");
+
+        let profile = planned(None, Some(0), PlannedKind::Guide { from: [0.0; 3], to: [300.0, 400.0, 0.0] });
+        assert_eq!(profile.fallback_name("kitchen.k3"), "Profile 500 mm");
+
+        let mesh =
+            planned(None, Some(0), PlannedKind::Body { mesh: irregular_mesh(), mirrored: false, material: None });
+        assert_eq!(mesh.fallback_name("kitchen.k3"), "Mesh 300 × 200 × 0 mm");
+
+        let boxed = planned(
+            None,
+            Some(0),
+            PlannedKind::Primitive { solid: PlannedSolid::Cuboid { width: mm(600), depth: mm(400), height: mm(18) } },
+        );
+        assert_eq!(boxed.fallback_name("kitchen.k3"), "Board 600 × 400 × 18 mm");
+
+        let named = planned(
+            Some("Холодильник"),
+            Some(0),
+            PlannedKind::Body { mesh: irregular_mesh(), mirrored: false, material: None },
+        );
+        assert_eq!(named.resolved_name("kitchen.k3"), "Холодильник", "the source's own name is kept");
+
+        let product = planned(
+            None,
+            None,
+            PlannedKind::Product { envelope: Envelope::new(mm(600), mm(560), mm(720)).expect("a box") },
+        );
+        assert_eq!(product.fallback_name("kitchen.k3"), "kitchen.k3", "a product is named after the file");
+    }
+
+    #[test]
+    fn an_unnamed_extrusion_names_its_profile_and_height() {
+        let contour = Contour::new(vec![
+            ContourSegment::line([mm(0), mm(0)], [mm(500), mm(0)]).expect("a line"),
+            ContourSegment::line([mm(500), mm(0)], [mm(500), mm(300)]).expect("a line"),
+            ContourSegment::line([mm(500), mm(300)], [mm(0), mm(300)]).expect("a line"),
+            ContourSegment::line([mm(0), mm(300)], [mm(0), mm(0)]).expect("a line"),
+        ])
+        .expect("a ring");
+        let swept = Swept { path: contour, holes: Vec::new(), height: mm(18) };
+        let node = planned(
+            None,
+            Some(0),
+            PlannedKind::Constructive { profile: swept, steps: Vec::new(), material: None, mirrored: false },
+        );
+        assert_eq!(node.fallback_name("part.f3d"), "Profile 500 × 300 × 18 mm");
+    }
 }

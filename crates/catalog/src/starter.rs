@@ -83,8 +83,11 @@ pub const GROUP_SLUG: &str = "group";
 /// The property naming the price of one purchase unit.
 pub const PRICE_SLUG: &str = "price";
 
-/// The smallest board, band or sheet side a package may declare, in millimetres.
-pub const MIN_SIZE_MM: i64 = 1;
+/// The smallest physical side a package may declare, in micrometres.
+///
+/// Edge banding is bought from 0.4 mm (0.45 mm PVC, 0.5 mm ABS) and the thickness property is shared
+/// by every kind, so the range starts below a millimetre.
+pub const MIN_SIZE_UM: i64 = 400;
 /// The largest thickness or width a package may declare, in millimetres.
 ///
 /// One metre, the document's own ceiling for a board's thickness: the row is shared by every kind
@@ -614,7 +617,7 @@ const ASSEMBLIES: u16 = 5;
 const TOOLS: u16 = 6;
 
 fn millimetre_range(max_mm: i64) -> PropertyType {
-    PropertyType::Length { min: millimetres(MIN_SIZE_MM), max: millimetres(max_mm) }
+    PropertyType::Length { min: Length::from_micrometres(MIN_SIZE_UM), max: millimetres(max_mm) }
 }
 
 /// The property rows every kind above draws its schema from.
@@ -1532,6 +1535,24 @@ mod tests {
             .expect_err("no such kind");
         let sentence = refusal.to_string();
         assert!(sentence.contains("acrylic"), "{sentence}");
+    }
+
+    #[test]
+    fn an_edge_band_is_a_record_from_four_tenths_of_a_millimetre() {
+        let half = Length::from_micrometres(500);
+        let directory = Starter::new()
+            .banding(101, "Half millimetre edge", "abs", half, millimetres(22))
+            .decor("white")
+            .catalogue()
+            .expect("a 0.5 mm edge band is a record a workshop stocks");
+        let band = directory.banding(ItemId::new(STARTER_PACKAGE, 101).expect("an item id")).expect("the band");
+        assert_eq!(band.thickness, half);
+        let refusal = Starter::new()
+            .banding(101, "Too thin", "abs", Length::from_micrometres(300), millimetres(22))
+            .decor("white")
+            .catalogue()
+            .expect_err("three tenths of a millimetre is below the range");
+        assert!(refusal.to_string().contains("outside"), "{refusal}");
     }
 
     #[test]

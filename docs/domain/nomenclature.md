@@ -319,7 +319,9 @@ The frame merges the two records into one `Surface` before the tracer sees it: t
 base channels and the finish supplies the coat, never a second drawable and never a second lobe, so
 30 veneers and 5 lacquers are 35 library records and 150 composed surfaces rather than 150 records.
 The scene stores the same two ids (`model::Appearance`): a part naming a base alone reaches the frame
-with no coat, and a library edit reaches every part that names it without a document revision.
+with the base record's own coat when that record carries one and with no coat otherwise; a named
+finish supplies the coat over the base in place of the base record's own. A library edit reaches
+every part that names it without a document revision.
 
 A finish named without a base is a refusal naming the finish: a coat has nothing to be seen through.
 A base that is itself a finish (a record with no base group) and a finish whose record carries no
@@ -331,6 +333,54 @@ The workshop's two lists — sheet materials and decorative coatings — are two
 fields: a record's kind says which list it stands in, and both name their material the same way. A
 board, an edge band and a hardware item therefore speak alike; what differs between them is their
 kind, never how they speak about a material (`view::material`).
+
+A material's decor record names which axis of its picture the board's fibre runs along —
+`"fibre": "width"` (the picture's `U`, the default for a file written before the field) or
+`"height"` (its `V`, for a portrait scan) — and may name a default texture direction for an
+anisotropic picture — along the surface's length, along its width or at an angle in `0°..360°` —
+which a panel's own direction overrides and clearing returns to (ADR 0307, ADR 0314, U183, U185).
+
+A record may also name a folder in its optional `group` field; the material window groups each
+library into collapsible folders and searches by name, id or folder, and an ungrouped record is
+listed under *No folder*. The standard library files its records under Metal, Glass, Wood, Plastic,
+Laminate, Paint, Wallpaper and Lacquer. A standard record is edited as a workspace override under
+the standard id: the merged catalog shows the override, the list marks it with `*` and keeps it in
+the standard library, `Catalog::standard_record` keeps the embedded default, and Reset returns the
+embedded record by removing the override; a workspace record in the reserved standard id range that
+names no embedded record is refused, and an external folder stays read-only (ADR 0317, U197).
+
+`z3l materials` and the `render_materials` read question list the merged library: each record's
+global id, name, group when it has one, library origin (`standard`, `workspace` or `external`),
+read-only flag, base channels and compact decor and roughness summaries. Optional filters select one
+library origin, a name substring without case or one global id; a library that cannot be read is
+reported as the sentence naming its file, never an empty list (U178).
+
+`z3l materials set <id>` edits one record of the workshop's own library from the line: roughness,
+colour, metallic, ior, specular, bump, coat weight and gloss (`--coat`, `--finish`), coat ior and
+tint, the decor's fibre axis and the name, each validated by the same ranges the material window
+uses. `--dry-run` validates and prints the record it would write; a write keeps the old
+`library.json` byte for byte in the first free sibling `library.json.bak`, `library.json.2.bak` and
+so on before the atomic write, and prints the record read back from disk. The embedded standard set
+stays read-only, while a standard record is written as a workspace override under its standard id
+(ADR 0317). `z3l materials preview <id> --out <path>` traces one record to a PNG with the material
+window's own preview scene (U194).
+
+A scene may carry its own material records in its envelope's `materials` section, written by a
+recipe's `{"material": {…}}` line; a render and a viewport stand them in front of the workshop
+library in memory and the `render_materials` question lists them with the origin `scene`. The
+workshop's file is never touched by a scene override (U194).
+
+A workshop `library.json` declaring another schema is refused with its file and both schema numbers;
+when it declares an older schema the current reader still accepts (schema 2 → 3 added one optional
+field, schema 4 the optional decor direction, schema 5 the decor fibre axis and schema 6 the optional
+folder), the refusal also
+names the backup sibling an explicit upgrade would keep the old bytes as
+(`library.json.v<schema>.bak`). `z3l materials --upgrade` and the material window's *Upgrade library*
+button rewrite the file explicitly: the old schema is validated through the current reader, the old
+bytes are copied byte for byte to the first free backup name, and the records are written in the
+current schema; a current, newer or unconvertible file is refused and written nowhere, and a
+declined offer leaves the file as it was. A connected external library is its owner's file and is
+never offered the upgrade (ADR 0306, U181).
 
 A record that names no material is complete — a workshop may know a plate it does not draw yet. A
 record that names a base or a finish the library no longer carries **still resolves**: it keeps its
@@ -405,6 +455,21 @@ each reported by name rather than guessed at. The package is authored and connec
 a reader sees one revision, and a package installed beside a shop package takes codes and slugs the
 shop's registry does not already claim (`SetBatch::plan_with`). A `.config` descriptor's numbers
 still stay in the file's table until a hardware rule table has fields that can hold them.
+
+### 8.1 Interior assets and promotion
+
+A prop or fixture a scene *places* rather than buys lives in the workspace's own interior asset
+library (`interior/`, beside the nomenclature directory), not in a package (N45, ADR 0367). Its
+geometry is one origin-zero part document under the same contract; its record carries a semantic
+folder, class, optional contact plane with its cutline, render appearance, optional thumbnail and
+the part reference. A scene places it as an ordinary instance whose id is an `ItemId` in the
+reserved interior package, so every instance shares one resolved part document.
+
+Any asset may be promoted to a nomenclature item or linked to an existing one. The item shares the
+same part document (the bytes are copied into the package's `parts/` and reused by content hash when
+identical), the asset records the item id, and `catalogue.relink` points the scene's instances at
+the commodity in one undo entry. A pure interior asset is a node row and adds no order line; a
+promoted commodity whose class buys by the piece is counted in the `fittings` table.
 
 ## 9. Instances in the scene
 

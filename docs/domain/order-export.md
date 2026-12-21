@@ -40,6 +40,7 @@ cabinet-2026-11-12.fcpkg/
   fittings.jsonl
   joints.jsonl
   machining.jsonl
+  profiles.jsonl
   materials.jsonl
   sheets.jsonl
   classes.jsonl
@@ -179,9 +180,9 @@ nothing), `banding_total_um`, `price_minor` (the part's share of one sheet's pri
 nearest minor unit; zero when the material has no price), `material` (the board's name as a person
 reads it: the catalogue record's own name, the name the maker typed when the board was authored by
 thickness, or `Plain <n> mm board` when it has neither — the field that says why a part with an
-empty `material_id` is **unpriced** rather than free). Version 1 writes `grain = none` because the
-document does not store a grain direction yet; the column is present so a later document can fill it
-without a new table.
+empty `material_id` is **unpriced** rather than free). `grain` is the panel's own texture direction:
+`length` or `width` when it names one of those two axes, and `none` when it names none or an angle,
+which the version-1 three-value column does not carry (ADR 0307, ADR 0314, U185).
 
 The price share is the part's core area over the nominal sheet area, with no nesting efficiency
 applied: how many parts a sheet really holds is the reader's layout, and a guessed efficiency would
@@ -268,6 +269,15 @@ contour cutout carries its `segments` in the same shape as the `contours` table.
 `width_um`, `offset_um` and its `span`; a milling carries its `cutter` (`package`, `serial`) and
 `offset_um`; a fastener row carries its `fastener` (`package`, `serial`) and its `span` (`whole`, or
 `bounded`/`cleared` with `from`, `inset_um` and a `length_um` or a `clearance_um`).
+
+### `profiles`
+
+One row per panel end profile, ordered by `node_id+seq`. `target` is the `ProfileTarget` JSON (an
+outline edge, the whole contour or a cutout), `kind` is `roundover`, `top_radius_um` and
+`bottom_radius_um` are the face-A and face-B radii, `shift` is K3's thickness coefficient in
+ten-thousandths (0 at face A, 10000 at face B), `offset_um` and `length_um` are the signed span along
+the edge (zero length reaches the end), and `finish` is the finish section slug or empty when none is
+named.
 
 ### `materials`
 

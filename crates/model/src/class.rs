@@ -182,6 +182,12 @@ impl ClassCode {
         self.traits().map(TraitSet::attach).unwrap_or(Attach::Free)
     }
 
+    /// Every contact surface the class admits: its declared set plus the surfaces its legacy mount
+    /// and attach traits imply. Empty for an unclassified or free class.
+    pub fn contact(self) -> ContactSet {
+        self.traits().map(TraitSet::contact).unwrap_or(ContactSet::NONE)
+    }
+
     /// Whether the class plays the product role: `level = Product` (ADR 0097).
     ///
     /// The role is a trait and not a code range, so an export reader asks this question without
@@ -604,6 +610,150 @@ impl Attach {
     }
 }
 
+/// One contact surface an object or fitting may stand on or cling to (T22, ADR 0361).
+///
+/// A class names the surfaces it may rest against: a chair stands on the floor, a pendant hangs
+/// from the ceiling or a permitted panel underside, a sink sits on a worktop, a handle clings to a
+/// facade face. A class whose contact set is empty is placed freely.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Contact {
+    /// The floor plane, or a product standing on it.
+    Floor,
+    /// A wall plane.
+    Wall,
+    /// A ceiling plane, or a piece hanging from one.
+    Ceiling,
+    /// The underside of a panel, for a runner or a pendant.
+    Underside,
+    /// The top of a horizontal support: a worktop, a shelf, a table.
+    Surface,
+    /// A panel's face, for a fitting clinging to it.
+    Face,
+    /// A panel's edge.
+    Edge,
+    /// A niche between two walls.
+    Niche,
+}
+
+impl Contact {
+    /// Every surface, in the order the documentation lists them.
+    pub const ALL: [Self; 8] =
+        [Self::Floor, Self::Wall, Self::Ceiling, Self::Underside, Self::Surface, Self::Face, Self::Edge, Self::Niche];
+
+    const fn bit(self) -> u8 {
+        1 << (self as u8)
+    }
+
+    /// The word a refusal uses for this surface.
+    pub const fn label(self) -> Message {
+        match self {
+            Self::Floor => Message::ContactFloor,
+            Self::Wall => Message::ContactWall,
+            Self::Ceiling => Message::ContactCeiling,
+            Self::Underside => Message::AttachUnderside,
+            Self::Surface => Message::ContactSurface,
+            Self::Face => Message::AttachFace,
+            Self::Edge => Message::AttachEdge,
+            Self::Niche => Message::AttachNiche,
+        }
+    }
+}
+
+/// The set of contact surfaces a class admits, as one byte.
+///
+/// The set is a set and not one value: a pendant may hang from the ceiling **or** a permitted panel
+/// underside, and a vase may stand on a floor or a tabletop. An empty set is a class with no
+/// placement rule, which stays free everywhere.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ContactSet(u8);
+
+impl ContactSet {
+    /// No contact rule: the class is placed freely.
+    pub const NONE: Self = Self(0);
+    /// The floor plane.
+    pub const FLOOR: Self = Self(Contact::Floor.bit());
+    /// A wall plane.
+    pub const WALL: Self = Self(Contact::Wall.bit());
+    /// A ceiling plane.
+    pub const CEILING: Self = Self(Contact::Ceiling.bit());
+    /// A panel's underside.
+    pub const UNDERSIDE: Self = Self(Contact::Underside.bit());
+    /// The top of a horizontal support.
+    pub const SURFACE: Self = Self(Contact::Surface.bit());
+    /// A panel's face.
+    pub const FACE: Self = Self(Contact::Face.bit());
+    /// A panel's edge.
+    pub const EDGE: Self = Self(Contact::Edge.bit());
+    /// A niche between two walls.
+    pub const NICHE: Self = Self(Contact::Niche.bit());
+
+    /// Builds a set from the surfaces it contains.
+    pub const fn of(contacts: &[Contact]) -> Self {
+        let mut bits = 0u8;
+        let mut index = 0;
+        while index < contacts.len() {
+            bits |= contacts[index].bit();
+            index += 1;
+        }
+        Self(bits)
+    }
+
+    /// Whether the set admits `contact`.
+    pub const fn contains(self, contact: Contact) -> bool {
+        self.0 & contact.bit() != 0
+    }
+
+    /// The union of two sets.
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Whether the set names no surface: a free class.
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// How many surfaces the set admits.
+    pub const fn len(self) -> usize {
+        self.0.count_ones() as usize
+    }
+
+    /// The admitted surfaces, in [`Contact::ALL`] order.
+    pub fn iter(self) -> impl Iterator<Item = Contact> {
+        Contact::ALL.into_iter().filter(move |contact| self.contains(*contact))
+    }
+
+    /// The surfaces a mount trait implies.
+    pub const fn of_mount(mount: Option<Mount>) -> Self {
+        match mount {
+            Some(Mount::Floor) => Self::FLOOR,
+            Some(Mount::Wall) => Self::WALL,
+            None => Self::NONE,
+        }
+    }
+
+    /// The surface an attach trait implies.
+    pub const fn of_attach(attach: Attach) -> Self {
+        match attach {
+            Attach::Face => Self::FACE,
+            Attach::Edge => Self::EDGE,
+            Attach::Niche => Self::NICHE,
+            Attach::Underside => Self::UNDERSIDE,
+            Attach::Free => Self::NONE,
+        }
+    }
+
+    /// Whether the contact keeps the object in its horizontal plane and refuses vertical travel.
+    ///
+    /// A class whose whole contact set stands on horizontal supports — the floor, a ceiling, an
+    /// underside, a tabletop — slides in that plane and keeps its height. A wall-hung piece, a
+    /// fitting on a face or a free class travels on all three axes.
+    pub const fn keeps_height(self) -> bool {
+        let horizontal = Self::FLOOR.0 | Self::CEILING.0 | Self::UNDERSIDE.0 | Self::SURFACE.0;
+        self.0 != 0 && (self.0 & !horizontal) == 0
+    }
+}
+
 /// One kind of machining a class admits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Operation {
@@ -761,6 +911,8 @@ const FILL_SHIFT: u32 = 12;
 const OPERATIONS_SHIFT: u32 = 14;
 /// Where the attachment surface occupies the mask.
 const ATTACH_SHIFT: u32 = 21;
+/// Where the contact-surface set occupies the mask (eight bits, one per [`Contact`]).
+const CONTACT_SHIFT: u32 = 24;
 
 impl TraitSet {
     /// Builds a trait set from its values.
@@ -859,6 +1011,28 @@ impl TraitSet {
     /// Where a fitting attaches; [`Attach::Free`] when the class names none.
     pub const fn attach(self) -> Attach {
         Attach::from_bits(self.field(ATTACH_SHIFT, 0b111))
+    }
+
+    /// The same traits with the contact surfaces a class admits.
+    pub const fn contacting(self, contacts: ContactSet) -> Self {
+        let cleared = self.0 & !(0xFF << CONTACT_SHIFT);
+        Self(cleared | ((contacts.0 as u32) << CONTACT_SHIFT))
+    }
+
+    /// The contact surfaces the row itself declares, before the legacy mount and attach traits are
+    /// folded in.
+    pub const fn declared_contact(self) -> ContactSet {
+        ContactSet(((self.0 >> CONTACT_SHIFT) & 0xFF) as u8)
+    }
+
+    /// Every surface the class may stand on or cling to: the declared contact set together with
+    /// the surfaces its legacy `mount` and `attach` traits imply. Empty when it is placed freely.
+    pub fn contact(self) -> ContactSet {
+        let mut contacts = self.declared_contact();
+        if let Some(mount) = self.mount() {
+            contacts = contacts.union(ContactSet::of_mount(Some(mount)));
+        }
+        contacts.union(ContactSet::of_attach(self.attach()))
     }
 
     /// One packed field, masked to its width.
@@ -1483,6 +1657,23 @@ const REGISTRY: &[ClassRow] = &[
         ),
         &[ClassPrefix::of(100101, 6), ClassPrefix::of(100102, 6), ClassPrefix::of(100103, 6)],
     ),
+    ClassRow::class(
+        200_800,
+        "sliding-door-profile",
+        Message::ClassSlidingDoorProfile,
+        traits(
+            Level::Part,
+            Supply::MadeFromLinear,
+            Measure::Length,
+            Nesting::Never,
+            Extent::LengthOnly,
+            &[Operation::Contour],
+            None,
+            None,
+            None,
+        ),
+        &[],
+    ),
     // 30 — surfaces
     ClassRow::family(300_000, "surfaces", Message::ClassFamilySurfaces),
     ClassRow::class(
@@ -1903,6 +2094,61 @@ const REGISTRY: &[ClassRow] = &[
         ),
         &[],
     ),
+    // 85 — interior objects and fixtures: bought whole, placed by their contact surface (T22).
+    ClassRow::family(850_000, "interior", Message::ClassFamilyInterior),
+    ClassRow::class(
+        850_100,
+        "pendant",
+        Message::ClassPendant,
+        traits(Level::Component, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None)
+            .contacting(ContactSet::CEILING.union(ContactSet::UNDERSIDE)),
+        &[ClassPrefix::of(1011, 4), ClassPrefix::of(1001, 4)],
+    )
+    .with_aliases(&["lamp", "chandelier", "ceiling light", "светильник", "люстра"]),
+    ClassRow::class(
+        850_200,
+        "faucet",
+        Message::ClassFaucet,
+        traits(Level::Component, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None)
+            .contacting(ContactSet::SURFACE),
+        &[ClassPrefix::of(2001, 4)],
+    )
+    .with_aliases(&["tap", "mixer", "кран", "смеситель"]),
+    ClassRow::class(
+        850_300,
+        "vase",
+        Message::ClassVase,
+        traits(Level::Component, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None)
+            .contacting(ContactSet::SURFACE.union(ContactSet::FLOOR)),
+        &[ClassPrefix::of(2001, 4), ClassPrefix::of(1011, 4), ClassPrefix::of(3001, 4)],
+    ),
+    ClassRow::class(
+        850_400,
+        "plant",
+        Message::ClassPlant,
+        traits(Level::Component, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None)
+            .contacting(ContactSet::FLOOR.union(ContactSet::SURFACE)),
+        &[ClassPrefix::of(2001, 4), ClassPrefix::of(1011, 4), ClassPrefix::of(3001, 4)],
+    )
+    .with_aliases(&["potted plant", "flower", "растение", "цветок"]),
+    ClassRow::class(
+        850_500,
+        "fruit-bowl",
+        Message::ClassFruitBowl,
+        traits(Level::Component, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None)
+            .contacting(ContactSet::SURFACE),
+        &[ClassPrefix::of(3001, 4), ClassPrefix::of(2001, 4)],
+    )
+    .with_aliases(&["bowl", "fruit bowl", "чаша", "фруктовница"]),
+    ClassRow::class(
+        850_600,
+        "books",
+        Message::ClassBooks,
+        traits(Level::Component, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None)
+            .contacting(ContactSet::SURFACE),
+        &[ClassPrefix::of(1011, 4), ClassPrefix::of(3001, 4), ClassPrefix::of(2001, 4)],
+    )
+    .with_aliases(&["book", "book stack", "книги", "книга"]),
 ];
 
 /// Every registry row, families and classes together, ascending by code.
@@ -1979,6 +2225,7 @@ mod tests {
                 (60, "appliances"),
                 (70, "general"),
                 (80, "seating"),
+                (85, "interior"),
             ],
             "the group digits carry the order of the work (ADR 0145)"
         );
@@ -2319,7 +2566,11 @@ mod tests {
             }
             without.push(row.slug());
         }
-        assert_eq!(without, ["edge-profile", "hanging-rail"], "every other part is a board and takes a cutout");
+        assert_eq!(
+            without,
+            ["edge-profile", "hanging-rail", "sliding-door-profile"],
+            "every other part is a board and takes a cutout"
+        );
     }
 
     #[test]
@@ -2354,8 +2605,12 @@ mod tests {
             assert_eq!(traits.opening(), parse_opening(&cells[10]), "{code_text} opening");
             assert_eq!(traits.mount(), parse_mount(&cells[11]), "{code_text} mount");
             assert_eq!(traits.fill(), parse_fill(&cells[12]), "{code_text} fill");
-            let attach = if cells.len() == 14 { parse_attach(&cells[13]) } else { Attach::Free };
+            let attach = if cells.len() >= 14 { parse_attach(&cells[13]) } else { Attach::Free };
             assert_eq!(traits.attach(), attach, "{code_text} attach");
+            let declared = if cells.len() == 15 { parse_contact(&cells[14]) } else { ContactSet::NONE };
+            let expected = ContactSet::of_mount(traits.mount()).union(ContactSet::of_attach(attach)).union(declared);
+            assert_eq!(traits.declared_contact(), declared, "{code_text} declared contact");
+            assert_eq!(traits.contact(), expected, "{code_text} contact");
         }
     }
 
@@ -2411,7 +2666,7 @@ mod tests {
             .lines()
             .filter(|line| line.starts_with("| `"))
             .map(|line| line.trim().trim_matches('|').split('|').map(|cell| cell.trim().to_owned()).collect::<Vec<_>>())
-            .filter(|cells| cells.len() == 13 || cells.len() == 14)
+            .filter(|cells| cells.len() == 13 || cells.len() == 14 || cells.len() == 15)
             .collect()
     }
 
@@ -2635,6 +2890,28 @@ mod tests {
         }
     }
 
+    fn parse_contact(text: &str) -> ContactSet {
+        let text = text.trim_matches('`');
+        if text == "—" {
+            return ContactSet::NONE;
+        }
+        let contacts = text
+            .split_whitespace()
+            .map(|word| match word {
+                "floor" => Contact::Floor,
+                "wall" => Contact::Wall,
+                "ceiling" => Contact::Ceiling,
+                "underside" => Contact::Underside,
+                "surface" => Contact::Surface,
+                "face" => Contact::Face,
+                "edge" => Contact::Edge,
+                "niche" => Contact::Niche,
+                other => panic!("unknown contact surface {other}"),
+            })
+            .collect::<Vec<_>>();
+        ContactSet::of(&contacts)
+    }
+
     fn parse_fill(text: &str) -> Option<Fill> {
         match text {
             "w+d" => Some(Fill::WidthAndDepth),
@@ -2660,5 +2937,50 @@ mod tests {
         let cabinet = "10.01".parse::<ClassCode>().expect("a class");
         assert_eq!(cabinet.attach(), Attach::Free, "a class naming none stays free");
         assert_eq!(ClassCode::UNCLASSIFIED.attach(), Attach::Free);
+    }
+    #[test]
+    fn the_interior_rows_carry_their_contact_surfaces_and_hosts() {
+        let exterior = ["85.01", "85.02", "85.03", "85.04", "85.05", "85.06"];
+        for text in exterior {
+            let code = class(text);
+            let row = code.row().unwrap_or_else(|| panic!("{text} is a registry row"));
+            assert_eq!(row.parent().map(|parent| parent.to_string()).as_deref(), Some("85"), "{text} parent");
+            assert!(code.is_assignable(), "{text} is assignable");
+            assert!(!row.label().text(Lang::En).trim().is_empty(), "{text} English label");
+            assert!(!row.label().text(Lang::Ru).trim().is_empty(), "{text} Russian label");
+            let traits = code.traits().expect("interior rows are classes");
+            assert_eq!(traits.level(), Level::Component);
+            assert_eq!(traits.supply(), Supply::BuyPiece);
+            assert!(!traits.contact().is_empty(), "{text} names at least one contact surface");
+        }
+        assert!(class("20.01.09").row().is_none(), "an unknown class is still refused");
+
+        let pendant = class("85.01");
+        let contacts = pendant.contact();
+        assert!(contacts.contains(Contact::Ceiling), "a pendant hangs from the ceiling");
+        assert!(contacts.contains(Contact::Underside), "and under a permitted panel");
+        assert!(pendant.is_hosted_in(class("10.11")), "a horizontal panel underside carries it");
+        assert!(pendant.is_hosted_in(class("10.01")), "a cabinet underside carries it");
+        assert!(!pendant.is_hosted_in(class("20.01")), "a worktop does not carry a pendant");
+        assert!(contacts.keeps_height(), "a ceiling or underside contact keeps the height");
+
+        let faucet = class("85.02");
+        assert!(faucet.contact().contains(Contact::Surface));
+        assert!(faucet.is_hosted_in(class("20.01")));
+        assert!(!faucet.is_hosted_in(class("10.01.01")));
+
+        let chair = class("80.01");
+        assert_eq!(chair.contact(), ContactSet::FLOOR);
+        assert!(chair.contact().keeps_height(), "a chair stays in the floor plane");
+
+        let sink = class("60.01");
+        assert!(sink.is_hosted_in(class("20.01")), "a sink accepts a worktop host");
+        assert!(!sink.is_hosted_in(class("20.02")), "and no other host");
+        assert!(!sink.is_hosted_in(class("10.01.01")));
+
+        let handle = class("50.04");
+        assert!(handle.contact().contains(Contact::Face), "a handle clings to a face");
+        assert!(handle.is_hosted_in(class("10.20")), "a facade carries a handle");
+        assert!(!handle.is_hosted_in(class("10.11")), "a shelf does not");
     }
 }

@@ -1,6 +1,6 @@
 # AGENTS.md: guide for AI agents and contributors
 
-Z3L is a free, open-source, native 3D editor for **cabinet furniture**, written in **Rust only**. The user sets dimensions, panels, materials and hardware; the editor builds a parametric 3D model and, later, drawings and CNC programs. The quality bar for interaction is Blender: smooth, native, predictable. Read `BRIEF.md` for the owner's goals and constraints, and `PROJECT.md` for the product and the crate map.
+Z3L is a free, source-available, native 3D editor for **cabinet furniture**, written in **Rust only**. The user sets dimensions, panels, materials and hardware; the editor builds a parametric 3D model and, later, drawings and CNC programs. The quality bar for interaction is Blender: smooth, native, predictable. Read `BRIEF.md` for the owner's goals and constraints, and `PROJECT.md` for the product and the crate map.
 
 The application is a native binary: `wgpu` for graphics, `egui`/`eframe` for UI. **No Electron, Tauri, webview, JavaScript or TypeScript — never**, not as a dependency, build step or packaging target. The product name is always **Z3L** in user-facing text, and it is read from one constant per surface rather than written into a sentence twice (`docs/philosophy.md`, ADR 0135).
 
@@ -76,12 +76,13 @@ The contract is a template, not prose duplicated here: read
 `STATE` and `## Now` decide the answer, an interrupted session resumes at `now:` instead of starting
 over, and a broken plan is repaired with the tool (`--repair` on a write) rather than answered around
 or edited by hand. The plan declares the streams beside the state line (`STREAMS: agent=J catalog=O
-prototypes=Q`), with `cargo xtask state streams <key>=<letters> …` as the line's only writer: `state=`
-and `task=` are the `app` stream's — this checkout's — and each declared
-stream is read from its own `[~]` entry, its own `plan/SESSION.<key>.md` and its row in
-`cargo xtask status` (ADR 0176). A question about the current or next tasks is answered for the stream
-this checkout serves — the branch names it — and opens with that stream's name; never as five lists
-merged into one, and never for another stream's entries.
+prototypes=Q render=Y,L import=I core=A,B,C,D,E,F,G,H,K,M,N,P,R,S,T,U,V,W,X`), with `cargo xtask state
+streams <key>=<letters> …` as the line's only writer: `state=` and `task=` are the `app` stream's —
+the primary checkout's on `dev`, which is the merge center and works no task (ADR 0359) — and each
+declared stream is read from its own `[~]` entry, its own `plan/SESSION.<key>.md` and its row in
+`cargo xtask status` (ADR 0176). A question about the current or next tasks is answered for the
+stream this checkout serves — the branch names it — and opens with that stream's name; never as six
+lists merged into one, and never for another stream's entries.
 
 ### 1.2 Reading code with the language server
 
@@ -97,12 +98,32 @@ where a feature lives.
 
 Before changing anything under `crates/ui/` or the app chrome in `app/src`, read
 `.pi/skills/ui-design/SKILL.md`: it carries the procedure, the invariants and the review form. Its
-`references/checklist.md` is the rubric and `/ui-review` runs it over a diff. Two parts of that work
-have their own procedure: read `.pi/skills/place-capability/SKILL.md` when a command id or a place is
-added, renamed or removed — the inventory row, the places, the context, the key, the icon and the
-atoms it consumes — and `.pi/skills/design-operation/SKILL.md` when a gesture or a mode appears —
-the state machine, the preview, the typed number, the cancel, the one undo entry, the feedback
-budget and the cursor. Naming another program
+`references/checklist.md` is the rubric and `/ui-review` runs it over a diff. The interface audit in
+`.pi/skills/ui-design/references/audit.md` is mandatory before and after adding or changing any
+panel, card, form, dialog, menu (a context-menu row above all), button, field or shortcut: the
+pre-flight audit goes in the task note before the first edit, the post-flight audit before the task
+is called done. A context menu carries only the actions the object under the pointer owns and an
+engineer expects there; a new form, button or menu row that was not audited is not finished.
+**A new kind of object ships with its creation control.** A feature that introduces a new body, part
+or document entity is not finished until the interface has a control that creates one — a ribbon
+cell, a creation gesture or a card button that dispatches the create command in one undo entry — in
+the same change. A create command reachable only through the API, a raw parameter form, or an
+`Api`-only inventory row with a debt note is not delivered; the control gets its inventory row, its
+icon when it is a ribbon cell and its interface audit like any other surface. Two
+parts of that work have their own procedure: read `.pi/skills/place-capability/SKILL.md` when a
+command id or a place is added, renamed or removed — the inventory row, the places, the context,
+the key, the icon and the atoms it consumes — and `.pi/skills/design-operation/SKILL.md` when a
+gesture or a mode appears — the state machine, the preview, the typed number, the cancel, the one
+undo entry, the feedback budget and the cursor. Scene work has its own procedures: read
+`.pi/skills/render-photo-staging/SKILL.md` before staging or iterating a photographic render,
+`.pi/skills/headless-recipe-workflow/SKILL.md` before editing a scene through `z3l run` or any
+headless recipe, `.pi/skills/panel-geometry-feature/SKILL.md` before adding or changing a
+kernel-backed panel feature, `.pi/skills/visual-render-check/SKILL.md` before judging a render, a
+viewport picture or a suspected image defect, and `.pi/skills/scene-clean-materialize/SKILL.md`
+before cleaning an imported or messy scene. Read `.pi/skills/material-authoring/SKILL.md` when authoring or tuning a render material: the
+family ranges, the decor scale and fibre axis, the coat and normal choices, and the preview/render
+check; read `.pi/skills/material-library/SKILL.md` for the asset, texture, emboss, external-library
+and package operations through the `z3l materials` command line and the MCP `materials` tool. Naming another program
 — Blender included — states a quality bar, never a specification: decompose the borrowed behaviour
 into the button, the modifier, the feedback, the cancel and the awkward case, decide them in our
 words, and record an ADR when the decision is not reversible. A UI change is verified silently by
@@ -193,6 +214,7 @@ xtask                  the host's rules and the ci gate; no plan logic
 - `render` must not depend on `egui`: the renderer is a library, the shell wires it into `egui_wgpu`. Symmetrically, `ui` must not depend on `wgpu`, and `testkit` is reachable only through `[dev-dependencies]`. `cargo xtask layers` enforces all three.
 - `ui` never mutates the document directly: it dispatches commands and renders session state.
 - `scene` is data about a frame (what to draw), `render` is the driver that draws it. The document stores placements; cameras and viewports belong to the session or the shell.
+- **The renderer core and the material library stay independent of the application** (ADR 0351): `final`, `render`, `scene` and `materials` are meant to be lifted into a standalone renderer application or another program. No new dependency from them on `model`, `project`, `catalog`, `engine`, `ui`, `mcp` or `app`; renderer-facing types (camera, lights, environment, sky, IES, textures, surfaces, geometry) live in `scene` or `materials`, and document-to-frame conversion stays in the shell or a dedicated bridge crate. The existing `scene -> model` id leak and the material-to-surface mapping in `app` are debt to remove, never a licence to add another.
 
 The assistant track (ADR 0028) adds `agent` at a new layer between `engine` and `ui`; `ui`, the shell and `testkit` move up one number in the same change. Do not create those crates or edit the layer map before the code lands.
 
@@ -375,6 +397,7 @@ Then check by hand:
 - [ ] Every question the task raised was asked before the first edit and answered in the note or
       `plan/questions.md`; nothing ambiguous was decided by the session (§8).
 - [ ] New behaviour has tests; a fixed bug has a regression test.
+- [ ] A new kind of object has its creation control in the interface, not only a command.
 - [ ] No new `unwrap`/`expect`/panic path (tests in the same file may use them).
 - [ ] No floating-point physical sizes outside the geometry/render boundary.
 - [ ] No document mutation outside a command.
@@ -444,29 +467,33 @@ must not lose more than the current sub-step — and close the task with
 `plan/SESSION.md`. The research note under `plan/notes/` stays: it says what a session measured and
 ruled out, and the next one reads it through `cargo xtask task <ID>`.
 
-### 6.2 Branch workflow: five streams, five worktrees
+### 6.2 Branch workflow: six streams, six worktrees and the merge center
 
-The tree is split into five streams, each in its own git worktree, so two sessions never edit the same
-checkout — which is how a plan line and a source file were lost once.
+The tree is split into six streams, each in its own git worktree, so two sessions never edit the same
+checkout — which is how a plan line and a source file were lost once. The primary checkout on `dev`
+is the merge center: it is not one of the six, it holds `plan/`'s shared files and integrates what
+the streams deliver (ADR 0359).
 
 | Stream | Branch | Where it is checked out | Task letters |
 |---|---|---|---|
-| the application: shell, engine, render, the editor's own UI | dev | the primary checkout | the area letters, A–V |
+| the merge center: `plan/`, integration, `CHANGELOG.md` | dev | the primary checkout, z3l | none |
+| the application: shell, engine, render, the editor's own UI | stream/core | a sibling checkout, z3l-wt/core | A,B,C,D,E,F,G,H,K,M,N,P,R,S,T,U,V,W,X |
 | MCP and the assistant | stream/agent | a sibling checkout, z3l-wt/agent | J |
 | the materials catalogue and the workshop standards | stream/catalog | z3l-wt/catalog | O |
 | the prototype mechanism | stream/prototypes | z3l-wt/prototypes | Q |
 | the final render: the tracer, its BVH and the image it writes | stream/render | z3l-wt/render | Y |
+| importing another program's formats: the Basis-Mebelshchik hardware sets, its scenes and the mounting information a fragment carries | stream/import | z3l-wt/import | I |
 
 - `main` holds only verified, merge-ready work and moves forward only through a `--no-ff` merge of `dev`, so the merge point is explicit. Nothing is committed directly to `main`.
 - A stream branches from `dev` and merges back into `dev` when its task is finished and `cargo xtask ci` is green there. It merges `dev` in often and never merges into another stream. A hot-fix follows the same path: fix, gate, merge.
-- **The primary checkout collects.** A stream pulls `dev` in from its own worktree; the primary pulls a stream back, because git will not move a branch another worktree has checked out and only this checkout writes `plan/`. The integration session merges every finished stream before it takes the next task, and closes the entry with the merged hash. The `base` freshness rule is therefore judged here alone: a stream worktree's own commits leave its copy of `plan/` stale by design, so `cargo xtask status` and `cargo xtask plan` say which checkout the rule belongs to instead of refusing to print the state.
-- The stream's letter is the phase of its tasks: `J`, `O`, `Q` and `Y` are declared by `cargo xtask task phase`, and the application stream keeps the area letters because the order may not be renumbered. A stream is declared in one place, the `STREAMS:` line of `plan/STATUS.md`, with the line's only writer: `cargo xtask state streams agent=J catalog=O prototypes=Q render=Y,L` (an undeclared checkout cannot mark its own task, because its letters still belong to `app`). A task runs in the checkout of its letter's stream.
-- **`plan/` has one writer for its shared files: the primary checkout on `dev`.** Filing, `take`, `defer`, `state`, `phase` and the reference files (`map`, `debt`, `questions`, `CHANGELOG`) happen there and nowhere else, so five branches do not fight over one order. A stream commits code and never those files.
+- **The primary checkout collects.** The merge center on `dev` works no task: its letters belong to the `core` stream, its `STATE:` stays `state=idle task=-` and its `## Next` opens with `Nothing is scheduled`. It takes a task from `## Next` into `## Now` for the streams (`task take <ID>`), folds their close markers into the backlog after the merge, and indexes their ADR rows. A stream pulls `dev` in from its own worktree; the primary pulls a stream back, because git will not move a branch another worktree has checked out and only this checkout writes `plan/`. The integration session merges every finished stream before it takes the next task, and closes the entry with the merged hash. The `base` freshness rule is therefore judged here alone: a stream worktree's own commits leave its copy of `plan/` stale by design, so `cargo xtask status` and `cargo xtask plan` say which checkout the rule belongs to instead of refusing to print the state.
+- The stream's letter is the phase of its tasks: `J`, `O`, `Q` and `Y` are declared by `cargo xtask task phase`, and the application stream keeps the area letters because the order may not be renumbered. A stream is declared in one place, the `STREAMS:` line of `plan/STATUS.md`, with the line's only writer: `cargo xtask state streams agent=J catalog=O prototypes=Q render=Y,L import=I core=A,B,C,D,E,F,G,H,K,M,N,P,R,S,T,U,V,W,X` (an undeclared checkout cannot mark its own task, because its letters still belong to `app`). A task runs in the checkout of its letter's stream.
+- **`plan/` has one writer for its shared files: the primary checkout on `dev`.** Filing, `take`, `defer`, `state`, `phase` and the reference files (`map`, `debt`, `questions`, `CHANGELOG`) happen there and nowhere else, so six branches do not fight over one order. A stream commits code and never those files.
 - **A stream's task's state lives in the two files it owns** (ADR 0285): `plan/SESSION.<key>.md` and `plan/notes/<ID>.md`. In its own checkout it runs `cargo xtask task start <ID>` (writes the session note and nothing else), `task step` and `task note` (keep the note true and record what was measured), and `cargo xtask task close <ID> --commit <hash>` (appends `<!-- z3l-closed <hash> <date> -->` to the note and deletes the session). None of them touches the shared plan, so a session begins and ends its task without waiting for the primary; the gate reads a declared stream's live task from its note and a closed one from the marker.
 - **The primary folds a close in after the merge:** `cargo xtask task close <ID>` without `--commit` takes the hash the marker names, marks the entry `[x]`, moves it to `## Done` and takes the marker out of the note, so at rest the backlog is the one home of the state. A close the integration session annotates with the merged commit passes `--commit` and that hash wins.
 - **A tool's root is the checkout the command runs in**, resolved at run time as the nearest directory above the working one that holds both `plan/STATUS.md` and `Cargo.toml`. A worktree and the primary may share a build directory; neither writes the other's plan.
 - The lock file lives inside a checkout; what holds the one-writer rule across worktrees is the tool: in a checkout whose branch is a declared `stream/<key>` it refuses every plan write except the stream's own files, its own task's `start`/`close`/`unstart`, and the two notes it keeps (`task step`, `task note`), and says which checkout to run the verb in (P26, ADR 0285).
-- A stream's live task is written down even before the primary knows about it: the stream's own `task start J1` writes its `plan/SESSION.<key>.md`, so three checkouts do not hide behind an idle state line (P17, ADR 0176), and the primary may still run `task start J1` itself, which writes the `[~]` marker beside the note it does not own. The note, not the marker, is what a declared stream's tree reads.
+- A stream's live task is written down even before the primary knows about it: the stream's own `task start J1` writes its `plan/SESSION.<key>.md`, so several checkouts do not hide behind an idle state line (P17, ADR 0176), and the primary may still run `task start J1` itself, which writes the `[~]` marker beside the note it does not own. The note, not the marker, is what a declared stream's tree reads. The application stream runs its tasks in `z3l-wt/core` the same way, under its stream key `core` (ADR 0359).
 
 ### 6.3 The changelog is written with the change
 
@@ -494,11 +521,16 @@ line in the commit that closes the task after the merge.
 - `f32`/`f64` millimetres travelling through the domain; unit conversions scattered across crates.
 - Deriving meshes every frame, or storing render data in the document.
 - `unwrap()` on file data, user input, GPU results or locks; "it cannot be None here" assumptions.
+- A feature that creates a new kind of object with no creation control in the interface (an
+  API-only create is not delivered).
 - Adding Tauri, Electron, a web server, a JS runtime, a second GUI toolkit or a second GPU API.
 - Adding a dependency that compiles or vendors C/C++/Objective-C code just to save some Rust work.
 - Inventing document fields, file formats or CNC code "for later".
 - Copying code, shaders or assets from proprietary CAD or from unrelated projects.
 - Silent data loss on load/save (dropping unknown fields, ignoring malformed values).
+- Prefixing shell commands with a `cd` to an absolute home path: the bash tool already starts in
+  the checkout's working directory, and a guessed or remembered home path is an external-directory
+  read the permission gate refuses.
 - Adding a dependency to save ten lines of safe code.
 
 ## 8. Working with the owner

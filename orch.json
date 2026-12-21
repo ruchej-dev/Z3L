@@ -1,0 +1,84 @@
+{
+  "streams": [
+    {
+      "key": "dev",
+      "workdir": "/home/alx/projects/vibe-pro/z3l",
+      "label": "dev",
+      "backend": "pi",
+      "model": {
+        "provider": "opencode-go-2",
+        "model": "deepseek-v4.1-flash"
+      }
+    },
+    {
+      "key": "stream-agent",
+      "workdir": "/home/alx/projects/vibe-pro/z3l-wt/agent",
+      "label": "stream/agent",
+      "backend": "pi",
+      "model": {
+        "provider": "opencode-go-2",
+        "model": "deepseek-v4.1-flash"
+      }
+    },
+    {
+      "key": "stream-catalog",
+      "workdir": "/home/alx/projects/vibe-pro/z3l-wt/catalog",
+      "label": "stream/catalog",
+      "backend": "pi",
+      "model": {
+        "provider": "opencode-go-2",
+        "model": "deepseek-v4.1-flash"
+      }
+    },
+    {
+      "key": "stream-core",
+      "workdir": "/home/alx/projects/vibe-pro/z3l-wt/core",
+      "label": "stream/core",
+      "backend": "pi",
+      "model": {
+        "provider": "opencode-go-2",
+        "model": "deepseek-v4.1-flash"
+      }
+    },
+    {
+      "key": "stream-import",
+      "workdir": "/home/alx/projects/vibe-pro/z3l-wt/import",
+      "label": "stream/import",
+      "backend": "pi",
+      "model": {
+        "provider": "opencode-go-2",
+        "model": "deepseek-v4.1-flash"
+      }
+    },
+    {
+      "key": "stream-prototypes",
+      "workdir": "/home/alx/projects/vibe-pro/z3l-wt/prototypes",
+      "label": "stream/prototypes",
+      "backend": "pi",
+      "model": {
+        "provider": "opencode-go-2",
+        "model": "deepseek-v4.1-flash"
+      }
+    },
+    {
+      "key": "stream-render",
+      "workdir": "/home/alx/projects/vibe-pro/z3l-wt/render",
+      "label": "stream/render",
+      "backend": "pi",
+      "model": {
+        "provider": "opencode-go-2",
+        "model": "deepseek-v4.1-flash"
+      }
+    }
+  ],
+  "chief": {
+    "stream": "chief",
+    "permission_policy": "auto",
+    "permission_rules": [
+      "не разрешать чтение ~/.ssh, приватных ключей, .env, токенов и паролей",
+      "не разрешать удаление важных данных, git reset --hard и force push вне задачи",
+      "не разрешать отправку данных наружу и повышение прав"
+    ],
+    "instructions": "В этом проекте потоков много: dev — основной поток (мерж-центр) и потоки задач (сейчас stream-core, stream-render и др., новые могут появляться со своим ключом/label). Работа с любым потоком задач одинаковая:\n\n1. Если я говорю «запусти задачи потока X» — сначала обнули контекст потока X (new_session), затем отправь ему промпт «бери в работу следующую задачу своего потока».\n2. Если поток пишет, что задач нет, или задаёт вопрос — уведоми меня через notify_owner и жди ответа.\n3. Когда поток задач закончил задачу и просит влить её — отправь dev задание влить изменения и закрыть задачу (основной поток по умолчанию — dev).\n4. После того как dev влил и закрыл задачу, прежде чем давать тому же потоку следующую задачу — обнули его контекст (new_session), затем отправь промпт «бери в работу следующую задачу своего потока». Делай это, если я явно не просил выполнить только одну задачу или N задач; в этом случае после N-й задачи поток останавливается.\n\nЦикл «поток закрыл задачу → dev влил → new_session потока → поток взял следующую» продолжается, пока я не остановлю его или в потоке не закончатся задачи."
+  }
+}

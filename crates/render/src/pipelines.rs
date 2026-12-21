@@ -26,6 +26,16 @@ use crate::{
     geometry::{FaceVertex, MeshVertex},
 };
 
+/// The multisample state of every pipeline that draws into the scene target.
+///
+/// The target carries [`crate::SCENE_SAMPLES`] samples and resolves into the single-sample colour
+/// texture egui samples; a pipeline whose count disagrees with the attachment is rejected by wgpu,
+/// so the count is read from one place. The shadow map and the ground mask target textures of their
+/// own and keep [`wgpu::MultisampleState::default`] (sample count one).
+pub(crate) fn scene_multisample() -> wgpu::MultisampleState {
+    wgpu::MultisampleState { count: crate::SCENE_SAMPLES, ..wgpu::MultisampleState::default() }
+}
+
 /// One pipeline layout: the groups a pass binds, in order.
 pub(crate) fn pipeline_layout(
     device: &wgpu::Device,
@@ -51,14 +61,15 @@ pub(crate) fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     }
 }
 
-const FACE_VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 4] =
-    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x2];
+const FACE_VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+    0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x4, 4 => Float32x2
+];
 
-/// The vertex layout of a shaded triangle: [`vertex_layout`] and the decor's coordinate.
+/// The vertex layout of a shaded triangle: [`vertex_layout`], emission and the decor's coordinate.
 ///
 /// Only the face pipelines — the two triangle ones and the shadow map — read it, because only a
-/// face is sampled: the eight bytes a coordinate costs are not spent on an edge line, which is the
-/// largest buffer a dense frame holds.
+/// face is sampled: the bytes emission and a coordinate cost are not spent on an edge line, which
+/// is the largest buffer a dense frame holds.
 pub(crate) fn face_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<FaceVertex>() as u64,
@@ -126,7 +137,7 @@ pub(crate) fn create_triangle_pipeline(
             conservative: false,
         },
         depth_stencil: Some(face_depth_state(style)),
-        multisample: wgpu::MultisampleState::default(),
+        multisample: scene_multisample(),
         fragment: Some(wgpu::FragmentState {
             module: shader,
             entry_point: Some(fragment_entry),
@@ -224,7 +235,7 @@ pub(crate) fn create_line_pipeline(
             conservative: false,
         },
         depth_stencil: Some(depth),
-        multisample: wgpu::MultisampleState::default(),
+        multisample: scene_multisample(),
         fragment: Some(wgpu::FragmentState {
             module: shader,
             entry_point: Some("fs_line"),
@@ -402,7 +413,7 @@ pub(crate) fn create_floor_pipeline(
             conservative: false,
         },
         depth_stencil: Some(floor_depth_state()),
-        multisample: wgpu::MultisampleState::default(),
+        multisample: scene_multisample(),
         fragment: Some(wgpu::FragmentState {
             module: shader,
             entry_point: Some("fs_floor"),

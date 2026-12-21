@@ -11,6 +11,63 @@ use geom::Region;
 use super::scan_tree;
 use crate::*;
 
+/// Trims the banding a profile covers, in the same revision the profile is written.
+fn trim_profile_band(panel: &mut Panel, target: ProfileTarget) -> Result<(), ProjectError> {
+    match target {
+        ProfileTarget::Edge { source: EdgeRef::Rect { edge } } => {
+            if panel.has_band_on(EdgeRef::Rect { edge }) {
+                panel.clear_edge_banding_path(edge)?;
+                panel.remove_band_source(SegmentSource::Edge(edge));
+            }
+        }
+        ProfileTarget::Edge { source: EdgeRef::Ring { segment } } => {
+            if panel.has_band_on(EdgeRef::Ring { segment }) {
+                let removed = panel.remove_ring_banding(segment);
+                if removed {
+                    panel.remove_band_source(SegmentSource::Ring(segment));
+                }
+            }
+        }
+        ProfileTarget::WholeContour => panel.clear_all_banding(),
+        ProfileTarget::Cutout { .. } => {}
+    }
+    Ok(())
+}
+
+/// One panel and the banding records a bulk write sets on it (`panel.edge_banding.set_many`).
+///
+/// Every record replaces the one on its own segment. The engine builds one entry per matched
+/// panel, and [`Project::set_panel_banding_many`] validates every entry before writing any.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PanelBandingSet {
+    /// The panel that receives the records.
+    pub panel: Id,
+    /// Edge-banding records to set, each replacing the record on its edge.
+    pub edges: Vec<EdgeBanding>,
+    /// Corner-banding records to set, each needing a corner feature on its corner.
+    pub corners: Vec<CornerBanding>,
+    /// Ring-banding records to set, each needing a segment of the stored contour ring.
+    pub rings: Vec<RingBanding>,
+}
+
+impl PanelBandingSet {
+    /// Whether the entry sets no record at all.
+    pub fn is_empty(&self) -> bool {
+        self.edges.is_empty() && self.corners.is_empty() && self.rings.is_empty()
+    }
+}
+
+/// Checks that a band may share its segment with the bevel and profile records already stored.
+fn validate_band_placement(panel: &Panel, id: Id, on: EdgeRef) -> Result<(), ProjectError> {
+    if panel.bevel_at(on).is_some() {
+        return Err(ProjectError::BandOnBeveledEdge { panel: id, on });
+    }
+    if panel.profile_covers_edge(on) {
+        return Err(ProjectError::BandOnProfiledEdge { panel: id, on });
+    }
+    Ok(())
+}
+
 impl Project {
     /// Checks whether a panel can take a new nominal size without invalidating its machining.
     pub fn validate_panel_resize(&self, id: Id, nominal_size: PanelNominalSize) -> Result<(), ProjectError> {
@@ -20,7 +77,35 @@ impl Project {
         if panel.bevel_violation(nominal_size, &geometry)?.is_some() {
             return Err(ProjectError::BevelRemovesBody { panel: id });
         }
+        if let Some(bend) = panel.bend() {
+            bend.shape(nominal_size.length()).map_err(|error| ProjectError::Bend { panel: id, error })?;
+        }
         Ok(())
+    }
+
+    /// Checks whether a panel can take this bend record, or none to stay flat.
+    ///
+    /// The panel's nominal length is the developed length, so the record is checked against it:
+    /// an arc that leaves no second straight run or a sagitta deeper than a semicircle refuses
+    /// with the panel and the bend error named (ADR 0346).
+    pub fn validate_panel_bend(&self, id: Id, bend: Option<PanelBend>) -> Result<(), ProjectError> {
+        let panel = self.panel(id).ok_or(ProjectError::PanelNotFound { id })?;
+        if let Some(bend) = bend {
+            bend.shape(panel.nominal_size().length()).map_err(|error| ProjectError::Bend { panel: id, error })?;
+        }
+        Ok(())
+    }
+
+    /// Sets or clears the bend on a panel and bumps the revision once.
+    pub fn set_panel_bend(&mut self, id: Id, bend: Option<PanelBend>) -> Result<Revision, ProjectError> {
+        self.validate_panel_bend(id, bend)?;
+        let next_revision = self.next_revision()?;
+        let Some((_depth, panel)) = self.panel_mut(id) else {
+            return Err(ProjectError::PanelNotFound { id });
+        };
+        panel.set_bend(bend);
+        self.revision = next_revision;
+        Ok(next_revision)
     }
 
     /// Replaces a panel's nominal size and bumps the revision once.
@@ -118,6 +203,10 @@ impl Project {
         let mut candidate = panel.clone();
         candidate.set_outline(PanelOutline::Contour { contour: anchored });
         candidate.validate_bevels()?;
+        candidate.validate_profiles()?;
+        if let Some(bend) = panel.bend() {
+            bend.shape(candidate.nominal_size().length()).map_err(|error| ProjectError::Bend { panel: id, error })?;
+        }
         Ok(())
     }
 
@@ -175,6 +264,7 @@ impl Project {
         // holds the board they describe.
         candidate.set_trims(trims);
         candidate.validate_bevels()?;
+        candidate.validate_profiles()?;
         let geometry = candidate.geometry_for(nominal_size, candidate.last_known_thickness())?;
         validate_panel_machining(&candidate, &geometry)?;
         if !bevels.is_empty() && candidate.bevel_violation(nominal_size, &geometry)?.is_some() {
@@ -234,6 +324,8 @@ impl Project {
         candidate.set_trims(PanelTrims::ZERO);
         candidate.set_contour_banding(baked.banding().to_vec(), baked.order().to_vec());
         candidate.set_bevels(baked.bevels().to_vec());
+        candidate.set_profiles(baked.profiles().to_vec());
+        candidate.validate_profiles()?;
         candidate.geometry_with_fallbacks()?;
         Ok(candidate)
     }
@@ -330,9 +422,7 @@ impl Project {
     pub fn validate_edge_banding(&self, id: Id, band: EdgeBanding) -> Result<(), ProjectError> {
         let panel = self.panel(id).ok_or(ProjectError::PanelNotFound { id })?;
         let on = EdgeRef::Rect { edge: band.edge() };
-        if panel.bevel_at(on).is_some() {
-            return Err(ProjectError::BandOnBeveledEdge { panel: id, on });
-        }
+        validate_band_placement(panel, id, on)?;
         let mut candidate = panel.clone();
         candidate.apply_edge_banding(band)?;
         candidate.geometry_with_fallbacks()?;
@@ -510,9 +600,13 @@ impl Project {
         if panel.bevel_at(on).is_none() && panel.has_band_on(on) {
             return Err(ProjectError::BevelOnBandedEdge { panel: id, on });
         }
+        if panel.profile_covers_edge(on) {
+            return Err(ProjectError::BevelOnProfiledEdge { panel: id, on });
+        }
         let mut candidate = panel.clone();
         candidate.upsert_bevel(bevel);
         candidate.validate_bevels()?;
+        candidate.validate_profiles()?;
         let geometry = candidate.geometry_with_fallbacks()?;
         if candidate.bevel_violation(candidate.nominal_size(), &geometry)?.is_some() {
             return Err(ProjectError::BevelRemovesBody { panel: id });
@@ -547,13 +641,76 @@ impl Project {
         Ok(next_revision)
     }
 
+    /// Checks whether an end profile can be applied without invalidating the panel.
+    ///
+    /// The profile names a real target of the outline; its radii together must fit the resolved
+    /// panel thickness; a band on a profiled edge is trimmed rather than refused (X159).
+    pub fn validate_panel_profile(&self, id: Id, profile: EdgeProfile) -> Result<(), ProjectError> {
+        let panel = self.panel(id).ok_or(ProjectError::PanelNotFound { id })?;
+        let target = profile.target();
+        if let Some(on) = target.edge()
+            && panel.bevel_at(on).is_some()
+        {
+            return Err(ProjectError::ProfileOnBeveledEdge { panel: id, on });
+        }
+        let mut candidate = panel.clone();
+        // Setting a profile on a banded edge trims that band: the command writes the profile and
+        // drops the band from the same edge in one revision (X159).
+        trim_profile_band(&mut candidate, target)?;
+        candidate.upsert_profile(profile);
+        if let Err(error) = candidate.validate_profiles() {
+            if let PanelError::ProfileRadiusTooLarge { on, radius, thickness } = error {
+                return Err(ProjectError::ProfileRadiusTooLarge { panel: id, on, radius, thickness });
+            }
+            return Err(ProjectError::Panel(error));
+        }
+        let geometry = candidate.geometry_with_fallbacks()?;
+        let thickness = geometry.thickness();
+        let radius = profile.total_radius().ok_or(ProjectError::ProfileRadiusTooLarge {
+            panel: id,
+            on: target,
+            radius: profile.top_radius(),
+            thickness,
+        })?;
+        if radius > thickness {
+            return Err(ProjectError::ProfileRadiusTooLarge { panel: id, on: target, radius, thickness });
+        }
+        Ok(())
+    }
+
+    /// Adds or replaces the end profile on one target and bumps the revision once.
+    pub fn set_panel_profile(&mut self, id: Id, profile: EdgeProfile) -> Result<Revision, ProjectError> {
+        self.validate_panel_profile(id, profile)?;
+        let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
+        let Some((_depth, panel)) = self.panel_mut(id) else {
+            return Err(ProjectError::PanelNotFound { id });
+        };
+        trim_profile_band(panel, profile.target())?;
+        panel.upsert_profile(profile);
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
+    /// Removes the end profile on one target and bumps the revision once.
+    pub fn clear_panel_profile(&mut self, id: Id, target: ProfileTarget) -> Result<Revision, ProjectError> {
+        let panel = self.panel(id).ok_or(ProjectError::PanelNotFound { id })?;
+        if panel.profile_on(target).is_none() {
+            return Err(ProjectError::ProfileNotFound { panel: id, on: target });
+        }
+        let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
+        let Some((_depth, panel)) = self.panel_mut(id) else {
+            return Err(ProjectError::PanelNotFound { id });
+        };
+        panel.remove_profile(target);
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
     /// Checks whether ring banding can be set without invalidating the panel.
     pub fn validate_ring_banding(&self, id: Id, band: RingBanding) -> Result<(), ProjectError> {
         let panel = self.panel(id).ok_or(ProjectError::PanelNotFound { id })?;
         let on = EdgeRef::Ring { segment: band.segment() };
-        if panel.bevel_at(on).is_some() {
-            return Err(ProjectError::BandOnBeveledEdge { panel: id, on });
-        }
+        validate_band_placement(panel, id, on)?;
         let mut candidate = panel.clone();
         candidate.apply_ring_banding(band)?;
         candidate.geometry_with_fallbacks()?;
@@ -588,6 +745,160 @@ impl Project {
         panel.remove_band_source(SegmentSource::Ring(segment));
         self.revision = next_revision;
         Ok(next_revision)
+    }
+
+    /// Checks a bulk banding write without changing the document.
+    ///
+    /// Every record is validated against its panel with all of that panel's records applied at
+    /// once, because banding thicknesses that are included in the size add up: four bands that are
+    /// each fine alone may empty the core together. A refusal names the panel and the segment,
+    /// corner or ring segment that failed.
+    pub fn validate_panel_banding_many(&self, batches: &[PanelBandingSet]) -> Result<(), ProjectError> {
+        let mut seen = HashSet::new();
+        for batch in batches {
+            if !seen.insert(batch.panel) {
+                return Err(ProjectError::DuplicateNode { id: batch.panel });
+            }
+            self.validate_panel_banding_set(batch)?;
+        }
+        Ok(())
+    }
+
+    /// Sets edge, corner and ring banding on many panels in one revision.
+    ///
+    /// Every entry is validated before any record is written, so a band that a segment cannot
+    /// take (a beveled or profiled edge, a corner without its feature, a ring segment outside the
+    /// ring) or one that would leave a panel's core non-positive refuses the whole call and leaves
+    /// the document, its revision and its history unchanged. One call bumps the revision once, so
+    /// a whole matched panel set is one undo entry.
+    pub fn set_panel_banding_many(&mut self, batches: &[PanelBandingSet]) -> Result<Revision, ProjectError> {
+        if batches.is_empty() {
+            return Ok(self.revision);
+        }
+        self.validate_panel_banding_many(batches)?;
+        let next_revision = self.next_revision()?;
+        for batch in batches {
+            let Some((_depth, panel)) = self.panel_mut(batch.panel) else {
+                return Err(ProjectError::PanelNotFound { id: batch.panel });
+            };
+            for band in &batch.edges {
+                let edge = band.edge();
+                panel.apply_edge_banding(band.clone())?;
+                panel.add_band_source(SegmentSource::Edge(edge));
+            }
+            for band in &batch.corners {
+                let corner = band.corner();
+                panel.upsert_corner_banding(band.clone());
+                panel.add_band_source(SegmentSource::Corner(corner));
+            }
+            for band in &batch.rings {
+                let segment = band.segment();
+                panel.apply_ring_banding(band.clone())?;
+                panel.add_band_source(SegmentSource::Ring(segment));
+            }
+        }
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
+    fn validate_panel_banding_set(&self, batch: &PanelBandingSet) -> Result<(), ProjectError> {
+        let id = batch.panel;
+        let panel = self.panel(id).ok_or(ProjectError::PanelNotFound { id })?;
+        let mut candidate = panel.clone();
+        for band in &batch.edges {
+            validate_band_placement(panel, id, EdgeRef::Rect { edge: band.edge() })?;
+            candidate.apply_edge_banding(band.clone())?;
+        }
+        for band in &batch.corners {
+            let corner = band.corner();
+            if !(1..=4).contains(&corner.get()) {
+                return Err(ProjectError::UnsupportedCornerBanding { panel: id, corner });
+            }
+            if panel.corner_feature(corner).is_none() {
+                return Err(ProjectError::CornerFeatureNotFound { panel: id, corner });
+            }
+            candidate.upsert_corner_banding(band.clone());
+        }
+        for band in &batch.rings {
+            validate_band_placement(panel, id, EdgeRef::Ring { segment: band.segment() })?;
+            candidate.apply_ring_banding(band.clone())?;
+        }
+        if let Some(error) = banded_core_error(&candidate) {
+            return Err(banding_geometry_refusal(panel, batch, error));
+        }
+        Ok(())
+    }
+
+    /// Cuts a panel by a closed contour in one face-anchored cutout record and bumps the revision
+    /// once (H4, ADR 0365).
+    ///
+    /// The path is in nominal panel-local coordinates, the same frame a cutout stores. An open or
+    /// self-crossing chain is a named [`ProjectError::CutoutPath`], a cutout that reaches no material
+    /// or leaves the core a [`ProjectError::CutoutOutsidePanel`], and a cutout that overlaps an
+    /// existing one a [`ProjectError::CutoutOverlap`]; the same validation runs as `panel.machining.add`.
+    pub fn cut_panel_by_contour(
+        &mut self,
+        panel: Id,
+        anchor: MachiningAnchor,
+        depth: CutoutDepth,
+        contour: &Path,
+    ) -> Result<MachiningId, ProjectError> {
+        let ring = contour.to_contour()?;
+        self.add_machining(panel, anchor, MachiningParams::Cutout(Cutout::new(CutoutShape::Contour(ring), depth)))
+    }
+
+    /// Checks a cutout a mounted contact cutline would write on `panel` without changing the
+    /// document. `existing` is the derived record a slide or turn updates, excluded from the
+    /// overlap and core checks (H4, ADR 0365).
+    pub(crate) fn validate_derived_cutout(
+        &self,
+        panel: Id,
+        existing: Option<MachiningId>,
+        anchor: MachiningAnchor,
+        params: &MachiningParams,
+    ) -> Result<(), ProjectError> {
+        let panel_node = self.panel(panel).ok_or(ProjectError::PanelNotFound { id: panel })?;
+        match existing.filter(|id| panel_node.machining_by_id(*id).is_some()) {
+            Some(id) => self.validate_machining_update(panel, id, anchor, params),
+            None => self.validate_machining(panel, anchor, params),
+        }
+    }
+
+    /// Writes a validated derived cutout on a host panel without bumping the revision, so the
+    /// enclosing attach, slide, turn or detach spends one undo entry.
+    pub(crate) fn write_derived_cutout(
+        &mut self,
+        panel: Id,
+        existing: Option<MachiningId>,
+        id: Id,
+        anchor: MachiningAnchor,
+        params: MachiningParams,
+    ) -> Result<MachiningId, ProjectError> {
+        let has_existing =
+            existing.is_some_and(|id| self.panel(panel).is_some_and(|p| p.machining_by_id(id).is_some()));
+        let Some((_depth, panel_node)) = self.panel_mut(panel) else {
+            return Err(ProjectError::PanelNotFound { id: panel });
+        };
+        if let Some(existing) = existing.filter(|_| has_existing)
+            && let Some((index, _)) = panel_node.machining_at(existing)
+        {
+            panel_node.replace_machining_at(index, Machining::new(existing, anchor, params));
+            return Ok(existing);
+        }
+        let machining = MachiningId::from_id(id);
+        panel_node.push_machining(Machining::new(machining, anchor, params));
+        Ok(machining)
+    }
+
+    /// Removes a derived cutout record from its host panel without bumping the revision; a missing
+    /// panel or record is a no-op, because the enclosing command is already taking the link away.
+    pub(crate) fn remove_derived_cutout(&mut self, panel: Id, machining: MachiningId) {
+        let Some((_depth, panel_node)) = self.panel_mut(panel) else {
+            return;
+        };
+        if let Some((index, _)) = panel_node.machining_at(machining) {
+            panel_node.remove_machining_at(index);
+        }
     }
 
     /// Adds a face-anchored cutout and bumps the revision once.
@@ -1012,6 +1323,65 @@ pub(super) fn validate_panel_banding(panel: &Panel) -> Result<(), ProjectError> 
         }
     }
     Ok(())
+}
+
+/// The geometry error of a panel whose bands are applied, when the core is gone.
+///
+/// Opposing included bands that meet do not always make the offset contour error: the offset
+/// lines cross and the joined polygon can come out inverted with positive bounds, so the core's
+/// signed area is checked too (a valid core of the counter-clockwise outline stays positive).
+fn banded_core_error(panel: &Panel) -> Option<PanelGeometryError> {
+    if let Err(error) = panel.geometry_with_fallbacks() {
+        return Some(error);
+    }
+    let core = panel.core_contour_for_with(panel.nominal_size(), |spec| spec.last_known_thickness());
+    match core {
+        Ok(contour) if contour.signed_area().is_some_and(|area| area > 0.0) => None,
+        Ok(_) | Err(_) => Some(PanelGeometryError::Contour),
+    }
+}
+
+/// Names the record that left a panel without a positive core, replaying the batch one record at
+/// a time only after the whole batch already failed its core check.
+fn banding_geometry_refusal(panel: &Panel, batch: &PanelBandingSet, error: PanelGeometryError) -> ProjectError {
+    let id = panel.id();
+    let mut candidate = panel.clone();
+    for band in &batch.edges {
+        let segment = SegmentSource::Edge(band.edge());
+        if let Err(apply_error) = candidate.apply_edge_banding(band.clone()) {
+            return ProjectError::from(apply_error);
+        }
+        if let Some(error) = banded_core_error(&candidate) {
+            return named_banding_refusal(id, segment, error);
+        }
+    }
+    for band in &batch.corners {
+        let segment = SegmentSource::Corner(band.corner());
+        candidate.upsert_corner_banding(band.clone());
+        if let Some(error) = banded_core_error(&candidate) {
+            return named_banding_refusal(id, segment, error);
+        }
+    }
+    for band in &batch.rings {
+        let segment = SegmentSource::Ring(band.segment());
+        if let Err(apply_error) = candidate.apply_ring_banding(band.clone()) {
+            return ProjectError::from(apply_error);
+        }
+        if let Some(error) = banded_core_error(&candidate) {
+            return named_banding_refusal(id, segment, error);
+        }
+    }
+    ProjectError::PanelGeometry(error)
+}
+
+/// A core that is gone names the segment whose band crossed it; any other geometry error passes on.
+fn named_banding_refusal(panel: Id, segment: SegmentSource, error: PanelGeometryError) -> ProjectError {
+    match error {
+        PanelGeometryError::NonPositive { .. } | PanelGeometryError::Contour => {
+            ProjectError::BandingEmptiesCore { panel, segment }
+        }
+        other => ProjectError::PanelGeometry(other),
+    }
 }
 
 fn validate_panel_machining(panel: &Panel, geometry: &PanelGeometry) -> Result<(), ProjectError> {
@@ -2721,5 +3091,190 @@ mod tests {
         panel
             .bevel_violation(panel.nominal_size(), &panel.geometry_with_fallbacks().expect("geometry"))
             .expect("the baked body holds");
+    }
+    fn profile(edge: RectEdge, radius_mm: i64) -> EdgeProfile {
+        EdgeProfile::roundover(EdgeRef::Rect { edge: edge.id() }, millimetres(radius_mm)).expect("a profile")
+    }
+
+    #[test]
+    fn a_panel_end_takes_a_roundover_profile_and_one_clear_removes_it() {
+        let mut project = sample_project();
+        let id = small_panel(&mut project);
+        let revision = project.revision();
+        let bottom = profile(RectEdge::Bottom, 3);
+
+        project.set_panel_profile(id, bottom).expect("set the profile");
+        assert_eq!(project.revision(), revision.checked_next().expect("one revision"));
+        let panel = project.panel(id).expect("panel");
+        assert_eq!(panel.profile_at(bottom.source().expect("edge")), Some(bottom));
+        assert_eq!(panel.edge_profiles(), &[bottom]);
+        assert_eq!(panel.nominal_size(), PanelNominalSize::new(millimetres(100), millimetres(50)).expect("size"));
+
+        let top = profile(RectEdge::Top, 4);
+        project.set_panel_profile(id, top).expect("opposite edge takes a second profile");
+        assert_eq!(project.panel(id).expect("panel").edge_profiles().len(), 2);
+
+        let changed = profile(RectEdge::Bottom, 2);
+        project.set_panel_profile(id, changed).expect("replace the radius on the same edge");
+        assert_eq!(project.panel(id).expect("panel").profile_at(bottom.source().expect("edge")), Some(changed));
+
+        project.clear_panel_profile(id, bottom.target()).expect("clear bottom");
+        assert_eq!(project.panel(id).expect("panel").profile_at(bottom.source().expect("edge")), None);
+        assert_eq!(
+            project.clear_panel_profile(id, bottom.target()),
+            Err(ProjectError::ProfileNotFound { panel: id, on: bottom.target() })
+        );
+        assert_eq!(project.panel(id).expect("panel").profile_at(top.source().expect("edge")), Some(top));
+    }
+
+    #[test]
+    fn a_profile_refuses_a_large_radius_and_a_bevel_and_trims_a_band_and_adjacent_edge() {
+        let mut project = sample_project();
+        let id = small_panel(&mut project);
+        let bottom = profile(RectEdge::Bottom, 3);
+
+        // The thickness is 18 mm, so two 10 mm radii (20 mm) do not fit; 9 mm does.
+        let large = EdgeProfile::postform(
+            ProfileTarget::Edge { source: EdgeRef::Rect { edge: RectEdge::Bottom.id() } },
+            millimetres(10),
+            millimetres(10),
+            ThicknessShift::ZERO,
+        )
+        .expect("a postform profile");
+        assert_eq!(
+            project.validate_panel_profile(id, large),
+            Err(ProjectError::ProfileRadiusTooLarge {
+                panel: id,
+                on: large.target(),
+                radius: millimetres(20),
+                thickness: millimetres(18),
+            })
+        );
+        assert!(project.set_panel_profile(id, profile(RectEdge::Bottom, 9)).is_ok(), "half the thickness is allowed");
+        project
+            .clear_panel_profile(id, ProfileTarget::Edge { source: EdgeRef::Rect { edge: RectEdge::Bottom.id() } })
+            .expect("clear bottom");
+
+        // A profile trims the band on its own edge in the same command, and the reverse direction
+        // still refuses a band added on a profiled edge.
+        let left = RectEdge::Left;
+        project
+            .set_edge_banding(
+                id,
+                EdgeBanding::new(left.id(), sample_material(), false, millimetres(2), millimetres(22)).expect("band"),
+            )
+            .expect("band left");
+        project.set_panel_profile(id, profile(left, 3)).expect("the profile trims the band");
+        assert!(
+            !project.panel(id).expect("panel").has_band_on(EdgeRef::Rect { edge: left.id() }),
+            "the profiled edge loses its band"
+        );
+        project.set_panel_profile(id, profile(RectEdge::Right, 3)).expect("profile right");
+        let band = EdgeBanding::new(RectEdge::Right.id(), sample_material(), false, millimetres(2), millimetres(22))
+            .expect("band");
+        assert_eq!(
+            project.validate_edge_banding(id, band),
+            Err(ProjectError::BandOnProfiledEdge { panel: id, on: EdgeRef::Rect { edge: RectEdge::Right.id() } })
+        );
+
+        // A bevel and a profile exclude each other on one edge, in both directions.
+        let top_bevel = bevel(RectEdge::Top, 45_000);
+        project.set_panel_bevel(id, top_bevel).expect("bevel top");
+        assert_eq!(
+            project.validate_panel_profile(id, profile(RectEdge::Top, 3)),
+            Err(ProjectError::ProfileOnBeveledEdge { panel: id, on: top_bevel.source() })
+        );
+        assert_eq!(
+            project.validate_panel_bevel(id, bevel(RectEdge::Right, 45_000)),
+            Err(ProjectError::BevelOnProfiledEdge { panel: id, on: EdgeRef::Rect { edge: RectEdge::Right.id() } })
+        );
+
+        // Adjacent edges now take profiles together, up to all four rectangle edges.
+        project
+            .clear_panel_profile(id, ProfileTarget::Edge { source: EdgeRef::Rect { edge: RectEdge::Right.id() } })
+            .expect("clear right");
+        project.set_panel_profile(id, bottom).expect("profile bottom");
+        project.validate_panel_profile(id, profile(RectEdge::Right, 3)).expect("adjacent profile allowed");
+        for (edge, radius) in [(RectEdge::Right, 3), (RectEdge::Top, 3), (RectEdge::Left, 3)] {
+            if edge == RectEdge::Top {
+                project.clear_panel_bevel(id, bevel(RectEdge::Top, 45_000).source()).expect("clear bevel");
+            }
+            project.set_panel_profile(id, profile(edge, radius)).expect("every rectangle edge takes a profile");
+        }
+        assert_eq!(project.panel(id).expect("panel").edge_profiles().len(), 4);
+    }
+
+    #[test]
+    fn a_cutout_profile_round_trips_through_the_panel_wire() {
+        let mut project = sample_project();
+        let id = small_panel(&mut project);
+        let machining = project
+            .add_cutout(
+                id,
+                CutoutShape::Rectangle(
+                    PanelRect::new(millimetres(20), millimetres(15), millimetres(30), millimetres(10)).expect("rect"),
+                ),
+                CutoutDepth::Through,
+                FaceSide::A,
+            )
+            .expect("cutout");
+        let target = ProfileTarget::Cutout { machining };
+        let profile = EdgeProfile::postform(target, millimetres(3), millimetres(1), ThicknessShift::HALF)
+            .expect("postform")
+            .with_finish(FinishSection::Addition1);
+        project.set_panel_profile(id, profile).expect("a cutout profile is recorded");
+        let panel = project.panel(id).expect("panel").clone();
+        let value = serde_json::to_value(&panel).expect("serialize panel");
+        let decoded: Panel = serde_json::from_value(value).expect("deserialize panel");
+        assert_eq!(decoded.profile_on(target), Some(profile));
+        assert_eq!(decoded.edge_profiles().len(), 1);
+
+        let missing = ProfileTarget::Cutout { machining: MachiningId::new(99).expect("id") };
+        let absent = EdgeProfile::new(
+            missing,
+            EdgeProfileKind::Roundover { top_radius: millimetres(2), bottom_radius: Length::ZERO },
+        )
+        .expect("profile");
+        let error = project.validate_panel_profile(id, absent).expect_err("no such cutout");
+        assert!(error.to_string().contains("which is not a cutout"), "{error}");
+    }
+
+    #[test]
+    fn a_profile_moves_onto_the_ring_when_a_rectangle_bakes_and_a_ring_segment_takes_one() {
+        let mut project = sample_project();
+        let id = small_panel(&mut project);
+        project.set_panel_profile(id, profile(RectEdge::Bottom, 3)).expect("profile bottom");
+        project.validate_panel_contour_conversion(id).expect("a profiled rectangle bakes into a ring");
+        project.convert_panel_to_contour(id).expect("convert");
+        let panel = project.panel(id).expect("panel");
+        assert_eq!(panel.edge_profiles().len(), 1);
+        let converted = panel.edge_profiles()[0];
+        let EdgeRef::Ring { segment } = converted.source().expect("an edge profile") else {
+            panic!("the baked profile names a ring segment");
+        };
+        assert!(panel.outline_contour().expect("ring").segment(segment).is_some());
+        assert_eq!(converted.top_radius(), millimetres(3));
+
+        let contour = rounded_ring();
+        let contour_id = project
+            .add_panel_contour(project.root().id(), "Ring", &contour, None, sample_thickness(), Placement::IDENTITY)
+            .expect("contour panel");
+        let profile = EdgeProfile::roundover(EdgeRef::Ring { segment: contour.entries()[0].id() }, millimetres(3))
+            .expect("profile");
+        project.validate_panel_profile(contour_id, profile).expect("a ring segment takes a profile");
+        project.set_panel_profile(contour_id, profile).expect("set ring profile");
+        let whole =
+            EdgeProfile::postform(ProfileTarget::WholeContour, millimetres(4), millimetres(0), ThicknessShift::ZERO)
+                .expect("whole profile");
+        let error = project.validate_panel_profile(contour_id, whole).expect_err("whole overlaps an edge profile");
+        assert!(matches!(error, ProjectError::Panel(PanelError::ProfileOverlapsWholeContour { .. })), "{error:?}");
+        project
+            .clear_panel_profile(
+                contour_id,
+                ProfileTarget::Edge { source: EdgeRef::Ring { segment: contour.entries()[0].id() } },
+            )
+            .expect("clear edge");
+        project.set_panel_profile(contour_id, whole).expect("whole contour profile");
+        assert!(project.panel(contour_id).expect("panel").profile_on(ProfileTarget::WholeContour).is_some());
     }
 }

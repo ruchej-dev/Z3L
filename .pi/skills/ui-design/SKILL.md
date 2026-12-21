@@ -1,6 +1,6 @@
 ---
 name: ui-design
-description: "Design and review Z3L's interface: a panel, dialog, toolbar cell, ribbon, popover, tool card, palette, icon, colour, spacing, wording, cursor, drag or keyboard behaviour. Use before changing anything under crates/ui or the app chrome in app/src, and when judging whether a screen works for a furniture maker."
+description: "Design, audit and review Z3L's interface: a panel, card, form, dialog, toolbar cell, ribbon, popover, context menu, tool card, palette, icon, colour, spacing, wording, cursor, drag or keyboard behaviour. Use before and after adding or changing any panel, form, button, field, menu or shortcut under crates/ui or the app chrome in app/src, and when judging whether a screen works for a furniture maker."
 license: MIT
 compatibility: pi
 metadata:
@@ -22,35 +22,40 @@ professional 3D editor and nothing about our decisions — which button, which m
 drag threshold is, what a grip means here. Any borrowed behaviour is decomposed before it is used:
 
 ```text
-intent:      what the person is trying to achieve
-input:       which button, modifier, click or drag, and what cancels it
-feedback:    what changes on screen, in which order, within which budget
-recovery:    what undo, Esc or a second click restores
-edge:        the awkward case — no selection, two objects, a locked node
+intent / input / feedback / recovery / edge
 ```
 
 Four or five of these become our decision, written in our words, and recorded in an ADR when it is
 not reversible. "As in X" on its own is refused: it is a guess wearing a citation.
 
 ## Procedures this one calls
-
 This skill owns the brief, the rubric and the invariants. Three parts of the work have their own
 procedure, and the brief names which one it needs:
 
-- **Where the capability lives** — `place-capability` when an id or a place is added, renamed or
-  removed: the inventory row, the places, the context, the key, the icon and the atoms it consumes
-  (ADR 0117, 0118). A surface that offers an action without a row is not designed, it is improvised.
-- **How the operation behaves** — `design-operation` when a gesture or a mode appears: the state
-  machine, the preview, the typed number, the cancel, the one undo entry, the feedback budget and the
-  cursor. The five-line decomposition is the same one; that skill fills it in.
-- **What the drawing says** — `drafting` when a dimension, a view, a section, a drawing surface or an
-  icon that names one appears: the GOST/ISO grammar, the six dimension types and the icon rules that
-  follow them. A dimension icon that invents its own order is a drawing defect, not a style choice.
+- **Where the capability lives** — `place-capability` for an id or place added, renamed or removed:
+  the inventory row, places, context, key, icon and atoms (ADR 0117, 0118); an action without a row
+  is improvised.
+- **How the operation behaves** — `design-operation` for a gesture or mode: state machine, preview,
+  typed number, cancel, one undo entry, feedback budget, cursor; it fills the same five-line form.
+- **What the drawing says** — `drafting` for a dimension, view, section, drawing surface or icon:
+  the GOST/ISO grammar, six dimension types and icon rules; a drawing icon invents no order.
 
 Each ends at a gate command; a change that needs none of them is a layout or a wording change.
 
-## Sources of truth
+## Audit is part of the work, before and after
 
+This audit is not left to a review someone runs at the end. Before the first edit of any new panel,
+card, form, dialog, popup, button, field, ribbon cell, menu row (a context-menu row above all),
+palette row or shortcut, run the **pre-flight audit** in `references/audit.md`: inventory the
+existing controls, name the subject and context, write the engineer's access path, the control and
+form logic and the context-menu admission table. After the last edit, run the **post-flight audit**:
+diff walk, rubric with evidence, a **visual layout pass over rendered pixels** (native-size crops,
+measured gaps, label and number alignment, filled stages, no dead gutters, toggles before/after,
+every new control pressed), worst case in every state, context-menu set, search and verification
+actually used. Both live in the task note; a UI change whose audits are unanswered is not done.
+`/ui-review` runs the same form over a diff on demand.
+
+## Sources of truth
 Read the row and only the row you need; never re-derive a rule that is already written.
 
 | What | Where |
@@ -67,9 +72,8 @@ When a document and the code disagree, the code is the evidence and the document
 fix the document in the same change (AGENTS §1, "if the hint is wrong, fix the hint").
 
 ## Invariants that are not a matter of taste
-
 - Every document change is a command dispatched by id; the UI never writes a placement, a panel or
-  a property (AGENTS §4.1, §4.10). A new surface that needs a mutation needs a command first.
+  a property (AGENTS §4.1, §4.10). A new surface that needs a mutation needs a command first; a new kind of object ships with its creation control — ribbon cell, creation gesture or card button — not only an API row (AGENTS §1.3).
 - `ui` does not see `wgpu`; the shell wires the renderer. State that is not document data — camera,
   selection, hover, armed tool, open containers, layout — lives in the session or the shell (§4.10).
 - Colours, radii, heights and gaps come from `theme.rs`; a literal colour in a feature module is a
@@ -79,8 +83,13 @@ fix the document in the same change (AGENTS §1, "if the hint is wrong, fix the 
   unit outside the box; a bespoke drag arithmetic is a second field, and we have one.
 - **A state switch changes controls in place**: one row per fact, the same rows in the same order on
   both sides of a mode, so neither the width nor the height of the surface moves when it flips. No
-  row exceeds its column, and a user string is truncated or wrapped, never allowed to widen the
-  layout: a record named `White melamine chipboard 18 mm` is the case, not `Chipboard`.
+  row exceeds its column; user strings truncate or wrap, never widen the layout. A toggle never
+  moves a sibling column: one measured label column aligned to one edge, right-aligned numbers,
+  the theme gap between buttons and between label and field, one row for controls that fit one row,
+  visible segmented choices instead of a cycling button. No stage floats in a dead gutter; empty
+  space is owned by a preview, an explanation or a panel spanning the column. Every field must be
+  explainable to a maker: a magic number becomes a labelled visual picker, preset or removed. Every
+  `?` help button and icon action answers a click visibly, and a picture change refreshes its chip.
 - Every user-facing string is a message with a stable id (`crates/text`), not a literal: a missing
   translation must be a compile error, not an English word in a Russian screen.
 - A floating surface is an `egui::Area` on `Order::Middle` over the scene, declared to `Chrome::covers`,
@@ -91,6 +100,14 @@ fix the document in the same change (AGENTS §1, "if the hint is wrong, fix the 
   confirmed action commits it (ADR 0093).
 - Nothing is available only by hovering, and nothing destructive is confirmed by a dialog when undo
   would do.
+- **A resizable window's content never asks for available width or height as its minimum.** egui windows
+  follow their content (`desired_size.max(last_content_size)`), so available-plus-siblings, a stroke or a
+  reserve ratchets them (X108, X131, X164): measure from constants, let a bounded `ScrollArea` take the
+  rest, check each column's `min_rect` in both languages, truncate it and run the resize test + live sweep.
+- A context menu is the grammar of the object under the pointer, not a menu of the program: only
+  subject-owned entries an engineer expects there, related rows in one section, destructive last,
+  disabled with a reason (ADR 0115, 0117). Filler, document-wide and view commands, inline text
+  entry and batch-only actions stay out; a menu that needs scrolling is a finding.
 
 ## The product in one screen
 
@@ -109,11 +126,13 @@ fix the document in the same change (AGENTS §1, "if the hint is wrong, fix the 
 
 ## Procedure
 
-1. **Brief in five lines** before any code: the screen and its owner, the person's goal, the one
-   primary action, the density (toolbar / inspector / transient), and what is removed. A surface
-   with two primary actions has not been briefed. A surface with states or modes adds their **row
-   inventory** before the first edit: which rows each state draws, which fact each row edits, and
-   which rows are the same on both sides — a mode is not two independent lists that happen to
+1. **Pre-flight audit and five-line brief** before any code: run `references/audit.md` — read the
+   inventory, name the subject and context, write the access path, the control and form logic and
+   the context-menu admission table. Then the brief: the screen and its owner, the person's goal,
+   the one primary action, the density (toolbar / inspector / transient), and what is removed. A
+   surface with two primary actions has not been briefed. A surface with states or modes adds its
+   **row inventory** before the first edit: which rows each state draws, which fact each row edits,
+   and which rows are the same on both sides — a mode is not two independent lists that happen to
    look alike.
 2. **Options**: two or three, each with its cost in code and in learned conventions. One option is
    not a design, three is a debate; write the trade-off in a line each.
@@ -124,7 +143,10 @@ fix the document in the same change (AGENTS §1, "if the hint is wrong, fix the 
    box keeps the old behaviour behind a setting, or the owner approves the break.
 5. **Implement through the tokens and the shared widgets**, not beside them. If a widget is missing,
    the shared one grows; the feature does not grow a private copy.
-6. **Verify**, then move on. The default check is headless; the eye check is named explicitly.
+6. **Post-flight audit and verify**, then move on. Walk the diff, answer `references/checklist.md`
+   line by line with evidence, check the worst case in every state and the exact context-menu set,
+   then verify: the default check is headless, the eye check is named explicitly. Both audits live
+   in the task note; a UI change without them is not done.
 
 ## Human factors
 
@@ -141,10 +163,12 @@ Silent by default, so a session never takes the user's screen:
 - pixels (colour, contrast, translucency, the 55 % panel over the model, the light theme) are not
   covered headlessly: they need an offscreen render to PNG or a live run, and the task says which
   one was used.
-- **The content is the worst case, not the fixture's.** The longest string a person can store (a
-  material's full name, a node name, a translated sentence), the narrowest panel, the largest scale,
-  in every state of the surface: a picture of `Chipboard` proves nothing about
-  `White melamine chipboard 18 mm`, and a row that grows the surface shows only with the long one.
+- **The content is the worst case, not the fixture's.** The longest string a person can store, the
+  narrowest panel, the largest scale, in every state: a picture of `Chipboard` proves nothing about
+  `White melamine chipboard 18 mm`.
+- **A layout change is judged by its pixels, not by its rectangles.** Render the worst case in
+  both themes, inspect native-size crops, write one line per gap/alignment/jump, press every new
+  control and toggle each switch before and after. A thumbnail view is not a verification.
 
 A UI change is not done when it compiles. It is done when the result was looked at (AGENTS §4.7).
 
@@ -166,6 +190,8 @@ skill, or it will be wrong within a release and quietly outvote the code.
 
 ## References
 
+- `references/audit.md` — the mandatory pre-flight and post-flight audit, the CAD engineer's lens
+  and the verdict block.
 - `references/human-factors.md` — Fitts, Hick, feedback budgets, target sizes, contrast, motor rules.
 - `references/surfaces.md` — every surface, its file and its ADR; the place of a capability is the
   inventory in `crates/ui/src/inventory.rs`.

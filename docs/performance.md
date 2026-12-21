@@ -262,6 +262,72 @@ scene twice per pointer move; the press is still the one shot that carries `meas
 scans of the kitchen's surfaces and the drop the one guarded document copy plus the resting guard,
 both paid once per gesture and not per pointer move.
 
+### 1.7 Opening a large scene
+
+Release, headless, 2026-12-16, the owner's `kitchen.z3l` (13 MB, 3 631 nodes), probe
+`opening_a_large_scene_paints_first_and_keeps_the_window_drawing` (`app/src/frame_tests.rs`), which
+drives the real `App::frame` with the disk reader and the opening worker; run with
+`Z3L_SCENE=/path/kitchen.z3l cargo test --release -p app --bin z3l opening_a_large_scene -- --ignored --nocapture`.
+Three runs:
+
+| cost (release) | |
+|---|---|
+| the first frame that paints the opening state | **1.3 ms** |
+| the whole open, until the tab lands | **701.8–707.3 ms** |
+
+Before X156 the read, decode and first evaluation all ran inside `Document::open` before eframe
+could paint a frame, so the window showed nothing for the whole wait. The open now runs on its own
+worker: bytes arrive from `project::SceneFile::read_reporting` in 256 KiB chunks with a determinate
+bar and a stage sentence (reading, decoding, preparing), cancellation is one flag checked at every
+chunk and stage boundary, and the prepared scene returns without a GPU handle so the window finishes
+and installs the tab on the frame it lands. The first painting frame is the second pass of the modal
+surface — 1.3 ms after Open — against 0.7 s of work the worker does while the window keeps drawing.
+
+### 1.8 Editing the imported kitchen
+
+Release, headless, 2026-12-16, the owner's `kitchen.z3l` (13 MB, 3 631 nodes, 927 drawables), probes
+`a_kitchen_parameter_scrub_evaluates_once_on_release_and_not_per_frame` and
+`a_drag_of_one_part_in_the_imported_kitchen_holds_the_frame_budget` (`app/src/frame_tests.rs`),
+`a_rebuild_reads_and_decodes_no_decor_it_already_holds` and
+`a_kitchen_edit_uploads_changed_drawables_and_not_the_scene` (`app/src/scene_build.rs`), all run
+with `Z3L_SCENE` naming the kitchen; the upload probe needs a GPU adapter.
+
+The report was a freeze on moving an object, shifting a panel or changing a parameter. Measured
+before the fix, one edit frame paid two full costs: `FrameMaterials::decor_of` asked the picture
+source and decoded the PNG for every drawable on every rebuild even when `Decors` already held it,
+and every document-bound scrub field committed with `CommitPolicy::Live`, so each pointer frame
+dispatched a command and `Document::refresh` re-evaluated and re-uploaded the scene. Release
+headless, one placement edit took 14.7–16.9 ms (evaluate 11.9–14.9 ms, drilling shapes 0.6–0.8 ms,
+upload 0.25–0.46 ms) and the drag's drop frame 16.6 ms; in the debug daily build the same edit cost
+20–23 ms.
+
+After the fix: the decor picture is read and decoded once per library revision (the counting test
+asserts one read across two evaluations), document-bound scrub fields — placement, panel length and
+width and thickness, camera and light numbers, pivot and typed properties — use
+`CommitPolicy::OnRelease`, and the evaluation cache still returns the same mesh `Arc` for every
+unchanged node.
+
+| kitchen cost (release, headless) | before | after |
+|---|---|---|
+| idle frame | 1.3 ms | 1.3 ms |
+| a scrub's press / pointer-move frames | 15–17 ms per frame (live commit) | **2.9 / 1.4–1.6 ms** |
+| the scrub's release frame and its one evaluation | — | **2.9 / 7.5 ms** |
+| a panel drag frame (best–worst of eight) | 1.7–2.3 ms | **1.8–2.2 ms** |
+| the drag's drop frame | 16.6 ms | **8.0 ms** |
+| full scene refreshes per pointer frame | 1 (scrub) / 0 (drag preview) | **0 / 0** |
+
+The scrub probe asserts the revision and the refresh counter do not move during the eight pointer
+steps, that release is one command and one revision, and that the first frame afterwards evaluates
+once. The drag probe asserts no revision and no refresh during the eight drag frames, one refresh on
+the release, one revision and one undo entry that restores the placement.
+
+Upload probe on the real adapter: 927 drawables cold-upload in 61.8 ms, an unchanged frame in
+0.50 ms, one panel placement edit in 1.05 ms (it rebuilds that panel's face and edge slots and keeps
+the other 926), and a preview moving the 64 drawables of the 635-node group `1250` in 4.77 ms.
+`an_edit_uploads_one_drawable_and_not_the_scene` in `scene_build` proves the same ratio on the
+sphere field; the renderer's `SlotCache` keys unchanged buffers by mesh, transform and colour
+(X57), and a group preview rebuilds only the drawables whose transforms changed.
+
 ## 2. Memory layout and alignment
 
 ### 2.1 The four mechanisms, and what each is good for
@@ -298,16 +364,16 @@ Measured with `size_of` on the shipped crates, 2026-11-24:
 | `model::Container` | 280 | 8 | ≤ 7 |
 | `model::CameraNode` | 152 | 8 | — |
 | `model::Project` | 360 | 8 | — |
-| `scene::Drawable` | 312 | 8 | 0 |
-| `scene::SceneFrame` | 584 | 8 | — |
+| `scene::Drawable` | 664 | 8 | 0 |
+| `scene::SceneFrame` | 720 | 8 | — |
 | `geom::Aabb` | 48 | 8 | 0 |
 | `geom::MeshData` (three `Vec`s) | 72 | 8 | 0 |
 | `final::ray::Triangle` / `Hit` | 72 / 48 | 8 | 0 |
-| `final::soup::Face` | 144 | 8 | 0 |
+| `final::soup::Face` | 384 | 8 | 0 |
 | `final::bvh::Node` | 72 | 8 | **7** |
 | `render::MeshVertex` / `FaceVertex` | 40 / 48 | 4 | 0 |
 | `final::gpu::layout::GpuNode` | 48 | 4 | 0 |
-| `final::gpu::layout::GpuFace` | 144 | 4 | 0 |
+| `final::gpu::layout::GpuFace` | 336 | 4 | 0 |
 
 ### 2.3 Verdicts
 
@@ -388,14 +454,15 @@ beside the display-sized snapshot the page draws (`SNAPSHOT_LONG_SIDE`, at most 
 long side, 16 MB read back). It is the price of writing the picture the person looked at; a second
 run to save would cost minutes, not megabytes.
 
-**The denoiser — the host, threaded, measured on one picture.** `denoise::Frame::filtered` runs three
-à-trous levels over the traced picture, one pass per level, its rows shared between threads. A
-1280 × 960 frame — 1.2 megapixels, every pixel's guide and mean — took **243 ms** on this machine's
-sixteen cores, i.e. 0.2 s per megapixel: 1.8 s for an A4 at 300 dpi against the ~15 s the same page
-extrapolates to at 256 samples from Y1's 2.2 s for 1 280 × 960. The first version, one core and an index computed per tap, took
-1.64 s for the same frame; sharing the rows out and clamping each tap's row and column once is what
-made the difference (Y4, ADR 0246). It is worth a compute pass the day a render is shorter than its
-own filter — at 16 samples a small image nearly is.
+**The denoiser — the host, threaded, measured on one picture.** `denoise::Frame::filtered` runs the
+configured à-trous levels over the traced picture, one pass per level, its rows shared between
+threads; since Y41 the default is two levels and a render filters the direct and demodulated indirect
+frames apart, so two frames each take that pass. The earlier three-level single-frame measurement
+was **243 ms** for a 1280 × 960 frame on this machine's sixteen cores (0.2 s per megapixel), the
+first version with one core and an index computed per tap taking 1.64 s; sharing the rows out and
+clamping each tap's row and column once is what made the difference (Y4, ADR 0246). It is worth a
+compute pass the day a render is shorter than its own filter — at 16 samples a small image nearly
+is.
 
 ## 4. What to do next, in this order
 

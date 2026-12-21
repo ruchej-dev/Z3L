@@ -106,6 +106,14 @@ impl Panels {
         self.scene.expanded = false;
     }
 
+    /// Shows and unfolds the scene tree, so *Find in tree* has a visible panel to reveal a row in (U187).
+    pub(crate) fn reveal_scene(&mut self) {
+        let was = self.scene;
+        self.scene.visible = true;
+        self.scene.expanded = true;
+        self.note_scene_opening(was);
+    }
+
     /// Unfolds the scene tree from its strip, opening its list at the leftmost level again.
     pub(crate) fn unfold_scene(&mut self) {
         let was = self.scene;
@@ -299,6 +307,8 @@ pub(crate) struct Chrome {
     /// The picker floats over the middle of the scene, so a press on its families, search field, row
     /// or preview is chrome and never a pick or a camera gesture (ADR 0080).
     pub(crate) picker: Option<egui::Rect>,
+    /// The rectangle of the product-frame card when it is open.
+    pub(crate) product: Option<egui::Rect>,
 }
 
 impl Chrome {
@@ -315,6 +325,7 @@ impl Chrome {
             tool: None,
             operation: None,
             picker: None,
+            product: None,
         }
     }
 
@@ -326,6 +337,7 @@ impl Chrome {
             || self.tool.is_some_and(|tool| tool.contains(point))
             || self.operation.is_some_and(|card| card.contains(point))
             || self.picker.is_some_and(|picker| picker.contains(point))
+            || self.product.is_some_and(|card| card.contains(point))
             || self.panels.panels().any(|rect| rect.contains(point))
     }
 
@@ -444,43 +456,66 @@ pub(crate) fn show(
         return PanelEvent::None;
     }
     let mut event = PanelEvent::None;
-    egui::Area::new(egui::Id::unique(id)).order(egui::Order::Middle).fixed_pos(rect.min).show(ctx, |ui| {
-        let sizing = ui.is_sizing_pass();
-        let fill = panel_fill(ui, opacity);
-        let frame = egui::Frame::new().fill(fill).corner_radius(egui::CornerRadius::same(RADIUS));
-        frame.show(ui, |ui| {
-            ui.set_min_size(rect.size());
-            ui.set_max_size(rect.size());
-            // The whole panel is chrome: a click on a gap or a margin belongs to the panel, not to
-            // the view behind it. It senses a drag as well as a click because the viewport does, so
-            // a hover-sensing gap cannot let a drawing gesture start underneath.
-            if !sizing {
-                ui.interact(
-                    egui::Rect::from_min_size(ui.min_rect().min, rect.size()),
-                    egui::Id::unique((id, "chrome")),
-                    egui::Sense::click_and_drag(),
-                );
-            }
-            // A fold animates the width, so the strip appears only when the panel has reached it;
-            // while the rectangle is still wider than a strip the body keeps drawing.
-            if rect.width() > STRIP_WIDTH + 0.5 {
-                if panel_header(ui, side, &head, opacity) {
-                    event = PanelEvent::Fold;
+    // The rectangle is the contract `Chrome` and the orientation widget read. A body row that
+    // asks for more width than the panel has must clip against it, never move or widen the area
+    // (a free `Area` otherwise follows its content and slides left to stay on screen).
+    egui::Area::new(egui::Id::unique(id)).order(egui::Order::Middle).fixed_pos(rect.min).constrain(false).show(
+        ctx,
+        |ui| {
+            let sizing = ui.is_sizing_pass();
+            let fill = panel_fill(ui, opacity);
+            let frame = egui::Frame::new().fill(fill).corner_radius(egui::CornerRadius::same(RADIUS));
+            frame.show(ui, |ui| {
+                ui.set_min_size(rect.size());
+                ui.set_max_size(rect.size());
+                // The whole panel is chrome: a click on a gap or a margin belongs to the panel, not to
+                // the view behind it. It senses a drag as well as a click because the viewport does, so
+                // a hover-sensing gap cannot let a drawing gesture start underneath.
+                if !sizing {
+                    ui.interact(
+                        egui::Rect::from_min_size(ui.min_rect().min, rect.size()),
+                        egui::Id::unique((id, "chrome")),
+                        egui::Sense::click_and_drag(),
+                    );
                 }
-                rule(ui);
-                egui::Frame::new()
-                    .inner_margin(egui::Margin {
+                // A fold animates the width, so the strip appears only when the panel has reached it;
+                // while the rectangle is still wider than a strip the body keeps drawing.
+                if rect.width() > STRIP_WIDTH + 0.5 {
+                    if panel_header(ui, side, &head, opacity) {
+                        event = PanelEvent::Fold;
+                    }
+                    rule(ui);
+                    let area = ui.available_rect_before_wrap();
+                    let margin = egui::Margin {
                         left: (theme::STEP * 2.0) as i8,
                         right: theme::STEP as i8,
                         top: theme::STEP as i8,
                         bottom: theme::STEP as i8,
-                    })
-                    .show(ui, |ui| body(ui));
-            } else if collapsed_strip(ui, side, &head) {
-                event = PanelEvent::Restore;
-            }
-        });
-    });
+                    };
+                    let content = egui::Rect::from_min_max(
+                        egui::pos2(area.left() + f32::from(margin.left), area.top() + f32::from(margin.top)),
+                        egui::pos2(area.right() - f32::from(margin.right), area.bottom() - f32::from(margin.bottom)),
+                    );
+                    let content =
+                        if content.width() > 0.0 && content.height() > 0.0 { content } else { egui::Rect::NOTHING };
+                    // Reserve the fixed remaining body and draw into a clipped child. A widget wider
+                    // than the column is clipped here; it can never report a larger minimum width back
+                    // to the panel frame and move the panel sideways.
+                    ui.advance_cursor_after_rect(area);
+                    let mut body_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .id_salt((id, "body"))
+                            .max_rect(content)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                    );
+                    body_ui.set_clip_rect(content.intersect(body_ui.clip_rect()));
+                    body(&mut body_ui);
+                } else if collapsed_strip(ui, side, &head) {
+                    event = PanelEvent::Restore;
+                }
+            });
+        },
+    );
     event
 }
 
@@ -637,6 +672,7 @@ mod tests {
             tool: None,
             operation: None,
             picker: None,
+            product: None,
         }
     }
 

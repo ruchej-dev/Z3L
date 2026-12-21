@@ -14,6 +14,7 @@ use thiserror::Error;
 use units::Length;
 
 mod banding;
+mod bend;
 mod classify;
 mod contour;
 mod geometry;
@@ -22,6 +23,7 @@ mod machining;
 mod points;
 
 pub use banding::{BandingSpec, CornerBanding, EdgeBanding, RingBanding};
+pub use bend::{BendError, BendShape, MAX_BEND_MILLIDEGREES, PanelBend};
 pub use classify::{RING_TOLERANCE_MM, classify_outline, role_of_plane};
 pub use contour::{BakedOutline, ContourPath, PanelContourError, SegmentSource};
 pub use geometry::{
@@ -42,11 +44,14 @@ pub(crate) use machining::core_violation_of;
 
 use crate::panel::banding::{normalize_band_order, validate_corner_banding};
 use crate::panel::geometry::validate_dimension;
-use crate::panel_features::{CornerFeature, EdgeBevel, EdgeBow, PanelTrims, validate_contour_features};
+use crate::panel_features::{
+    CornerFeature, EdgeBevel, EdgeBow, EdgeProfile, MAX_PANEL_PROFILES, PanelTrims, ProfileTarget,
+    validate_contour_features,
+};
 use crate::{
-    Appearance, Contour, ContourError, ContourSegmentError, ContourSegmentId, DecorMapping, EdgeId, Id, ItemId,
-    MachiningId, MaterialRef, PanelType, PivotLocal, Placement, ProjectError, Properties, PropertyError, PropertyValue,
-    VertexId,
+    Appearance, Contour, ContourError, ContourSegmentError, ContourSegmentId, DecorDirection, DecorMapping, EdgeId, Id,
+    ItemId, MachiningId, MaterialRef, PanelType, PivotLocal, Placement, ProjectError, Properties, PropertyError,
+    PropertyValue, VertexId,
 };
 
 /// Where a panel's outline comes from: one source for the whole panel.
@@ -138,6 +143,13 @@ pub struct Panel {
     /// field existed; present, it overrides them for this board alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     decor: Option<DecorMapping>,
+    /// How this panel orients its material's picture: along its length, along its width or at an
+    /// angle in its own plane (U183).
+    ///
+    /// Absent means the record's default direction when the record names one, and otherwise the
+    /// quarter-turn mapping; present, it replaces the turns as one rotation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    decor_direction: Option<DecorDirection>,
     last_known_thickness: Length,
     placement: Placement,
     pivot_local: PivotLocal,
@@ -148,6 +160,12 @@ pub struct Panel {
     /// Banded segments in application order; the last one is drawn on top.
     band_order: Vec<SegmentSource>,
     bevels: Vec<EdgeBevel>,
+    /// End profiles keyed by outline edge, in application order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    edge_profiles: Option<Box<[EdgeProfile]>>,
+    /// The bend applied to the finished flat body, when the panel is bent (ADR 0346).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bend: Option<PanelBend>,
     /// The end trims, one signed number per nominal edge (ADR 0240).
     ///
     /// The field is written on every panel, zeros included: it is one of the four numbers that
@@ -198,10 +216,13 @@ impl Panel {
             ring_banding: Vec::new(),
             band_order: Vec::new(),
             bevels: Vec::new(),
+            edge_profiles: None,
+            bend: None,
             trims: PanelTrims::ZERO,
             properties: Properties::new(),
             render_material: None,
             decor: None,
+            decor_direction: None,
         })
     }
 
@@ -236,10 +257,13 @@ impl Panel {
             ring_banding: Vec::new(),
             band_order: Vec::new(),
             bevels: Vec::new(),
+            edge_profiles: None,
+            bend: None,
             trims: PanelTrims::ZERO,
             properties: Properties::new(),
             render_material: None,
             decor: None,
+            decor_direction: None,
         })
     }
 
@@ -303,6 +327,14 @@ impl Panel {
     /// The stable panel id.
     pub const fn id(&self) -> Id {
         self.id
+    }
+
+    /// Whether the panel is a saved cutaway wall (U175).
+    ///
+    /// The flag is the reserved `cutaway` property: the frame omits the panel when the active
+    /// camera stands on its outer side — its local `+Z`, beyond its own box.
+    pub fn cutaway(&self) -> bool {
+        self.properties.cutaway()
     }
 
     /// The user-visible name.
@@ -370,6 +402,11 @@ impl Panel {
     /// numbers (Y15).
     pub const fn decor(&self) -> Option<DecorMapping> {
         self.decor
+    }
+
+    /// How this panel orients its material's picture, or `None` for the record's default (U183).
+    pub const fn decor_direction(&self) -> Option<DecorDirection> {
+        self.decor_direction
     }
 
     /// The fallback thickness used when the material is absent.
@@ -462,6 +499,11 @@ impl Panel {
     /// Assigns or clears this panel's own placement of its material's picture.
     pub(crate) fn set_decor(&mut self, decor: Option<DecorMapping>) {
         self.decor = decor;
+    }
+
+    /// Assigns or clears how this panel orients its material's picture.
+    pub(crate) fn set_decor_direction(&mut self, direction: Option<DecorDirection>) {
+        self.decor_direction = direction;
     }
 
     /// Replaces the fallback thickness used when the catalogue has no entry.
@@ -601,6 +643,17 @@ impl Panel {
         self.trims = trims;
     }
 
+    /// The bend applied to the finished flat body, when the panel is bent (ADR 0346).
+    pub const fn bend(&self) -> Option<PanelBend> {
+        self.bend
+    }
+
+    /// Stores or clears the bend record; the caller has already validated it against the nominal
+    /// length.
+    pub(crate) fn set_bend(&mut self, bend: Option<PanelBend>) {
+        self.bend = bend;
+    }
+
     /// End bevels in application order, one per outline edge.
     pub fn bevels(&self) -> &[EdgeBevel] {
         &self.bevels
@@ -627,6 +680,164 @@ impl Panel {
     /// Replaces every bevel, used when a rectangle outline bakes into a ring.
     pub(crate) fn set_bevels(&mut self, bevels: Vec<EdgeBevel>) {
         self.bevels = bevels;
+    }
+
+    /// End profiles in application order, one per profiled outline edge.
+    pub fn edge_profiles(&self) -> &[EdgeProfile] {
+        self.edge_profiles.as_deref().unwrap_or(&[])
+    }
+
+    /// The end profile on one outline edge, if present.
+    pub fn profile_at(&self, source: EdgeRef) -> Option<EdgeProfile> {
+        self.profile_on(ProfileTarget::Edge { source })
+    }
+
+    /// The end profile on one target, if present.
+    pub fn profile_on(&self, target: ProfileTarget) -> Option<EdgeProfile> {
+        self.edge_profiles().iter().copied().find(|profile| profile.target() == target)
+    }
+
+    /// Whether an edge of the main contour is covered by a profile, either its own or a
+    /// whole-contour treatment.
+    pub fn profile_covers_edge(&self, source: EdgeRef) -> bool {
+        self.profile_at(source).is_some() || self.profile_on(ProfileTarget::WholeContour).is_some()
+    }
+
+    /// Replaces the profile on its target, keeping the rest in application order.
+    pub(crate) fn upsert_profile(&mut self, profile: EdgeProfile) {
+        let mut profiles = self.edge_profiles.take().map(|stored| stored.into_vec()).unwrap_or_default();
+        profiles.retain(|existing| existing.target() != profile.target());
+        profiles.push(profile);
+        self.edge_profiles = Some(profiles.into_boxed_slice());
+    }
+
+    /// Replaces every profile, used when a rectangle outline bakes into a ring.
+    pub(crate) fn set_profiles(&mut self, profiles: Vec<EdgeProfile>) {
+        self.edge_profiles = (!profiles.is_empty()).then(|| profiles.into_boxed_slice());
+    }
+
+    /// Removes the profile on one target; returns whether it was there.
+    pub(crate) fn remove_profile(&mut self, target: ProfileTarget) -> bool {
+        let Some(stored) = self.edge_profiles.take() else {
+            return false;
+        };
+        let mut profiles = stored.into_vec();
+        let before = profiles.len();
+        profiles.retain(|existing| existing.target() != target);
+        let removed = profiles.len() != before;
+        if !profiles.is_empty() {
+            self.edge_profiles = Some(profiles.into_boxed_slice());
+        }
+        removed
+    }
+
+    /// Clears every banding record and its order, used when a whole-contour profile trims them all.
+    pub(crate) fn clear_all_banding(&mut self) {
+        self.edge_banding.clear();
+        self.corner_banding.clear();
+        self.ring_banding.clear();
+        self.band_order.clear();
+    }
+
+    /// Checks that every stored profile names a real target of this panel's own outline and that
+    /// its section and span fit.
+    pub(crate) fn validate_profiles(&self) -> Result<(), PanelError> {
+        let profiles = self.edge_profiles();
+        if profiles.len() > MAX_PANEL_PROFILES {
+            return Err(PanelError::TooManyEdgeProfiles { found: profiles.len(), max: MAX_PANEL_PROFILES });
+        }
+        let ring = self.outline.contour();
+        let segments = self.nominal_segments().ok();
+        let mut seen = HashSet::new();
+        let mut whole_contour = false;
+        let mut main_edges = 0usize;
+        for profile in profiles {
+            let target = profile.target();
+            if !seen.insert(target) {
+                return Err(PanelError::DuplicateEdgeProfile { on: target });
+            }
+            let thickness = self.last_known_thickness;
+            let Some(total) = profile.total_radius() else {
+                return Err(PanelError::ProfileRadiusTooLarge { on: target, radius: profile.top_radius(), thickness });
+            };
+            if total > thickness {
+                return Err(PanelError::ProfileRadiusTooLarge { on: target, radius: total, thickness });
+            }
+            match target {
+                ProfileTarget::Edge { source } => match source {
+                    EdgeRef::Rect { edge } => {
+                        if ring.is_some() || !(1..=4).contains(&edge.get()) {
+                            return Err(PanelError::UnsupportedEdgeProfile { on: target });
+                        }
+                    }
+                    EdgeRef::Ring { segment } => {
+                        let Some(ring) = ring else {
+                            return Err(PanelError::UnsupportedEdgeProfile { on: target });
+                        };
+                        if ring.segment(segment).is_none() {
+                            return Err(PanelError::UnsupportedEdgeProfile { on: target });
+                        }
+                    }
+                },
+                ProfileTarget::WholeContour => {
+                    if profile.is_partial() {
+                        return Err(PanelError::ProfileSpanOnWholeContour { on: target });
+                    }
+                }
+                ProfileTarget::Cutout { machining } => {
+                    let cutout = self.machining_by_id(machining).is_some_and(|entry| entry.cutout().is_some());
+                    if !cutout {
+                        return Err(PanelError::ProfileCutoutNotFound { machining });
+                    }
+                }
+            }
+            if let Some(source) = target.edge() {
+                main_edges = main_edges.saturating_add(1);
+                // A band on a profiled edge is trimmed away by evaluation rather than refused: a
+                // worktop's banded ends take the postform profile and lose that band (X159).
+                if self.bevel_at(source).is_some() {
+                    return Err(PanelError::ProfileOnBeveledEdge { on: source });
+                }
+                if let (Some(segments), Some(edge_length)) = (
+                    segments.as_ref(),
+                    segments.as_ref().and_then(|segments| {
+                        segments
+                            .iter()
+                            .find(|(_, source_of)| {
+                                *source_of
+                                    == match source {
+                                        EdgeRef::Rect { edge } => SegmentSource::Edge(edge),
+                                        EdgeRef::Ring { segment } => SegmentSource::Ring(segment),
+                                    }
+                            })
+                            .map(|(segment, _)| Length::from_millimetres_f64(segment.length()))
+                    }),
+                ) {
+                    let _ = segments;
+                    let Some(edge_length) = edge_length else {
+                        return Err(PanelError::ProfileSpanOutOfRange { on: target });
+                    };
+                    if profile.span_along(edge_length).is_err() {
+                        return Err(PanelError::ProfileSpanOutOfRange { on: target });
+                    }
+                } else {
+                    return Err(PanelError::ProfileSpanOutOfRange { on: target });
+                }
+            }
+            if target == ProfileTarget::WholeContour {
+                whole_contour = true;
+            }
+        }
+        if whole_contour && main_edges > 0 {
+            return Err(PanelError::ProfileOverlapsWholeContour { on: ProfileTarget::WholeContour });
+        }
+        if let Some(profile) = profiles.iter().find(|profile| profile.target() == ProfileTarget::WholeContour)
+            && let Some(bevel) = self.bevels.first()
+        {
+            let _ = profile;
+            return Err(PanelError::ProfileOnBeveledEdge { on: bevel.source() });
+        }
+        Ok(())
     }
 
     /// Checks that every stored bevel names a straight, unbanded edge of this panel's own outline.
@@ -665,6 +876,9 @@ impl Panel {
             }
             if self.has_band_on(source) {
                 return Err(PanelError::BandedBevel { on: source });
+            }
+            if self.profile_covers_edge(source) {
+                return Err(PanelError::BevelOnProfiledEdge { on: source });
             }
         }
         Ok(())
@@ -935,6 +1149,9 @@ pub enum PanelError {
     /// A stored dimension is not usable.
     #[error(transparent)]
     Dimension(#[from] PanelDimensionError),
+    /// A stored bend does not describe an arc of the panel's developed length.
+    #[error(transparent)]
+    Bend(#[from] BendError),
     /// A corner feature was stored twice for the same corner.
     #[error("panel has duplicate corner feature on corner {corner}")]
     DuplicateCornerFeature {
@@ -1046,6 +1263,72 @@ pub enum PanelError {
         /// The outline edge that carries both records.
         on: EdgeRef,
     },
+    /// Two end profiles name the same target.
+    #[error("panel has duplicate end profile on {on}")]
+    DuplicateEdgeProfile {
+        /// The duplicated target.
+        on: ProfileTarget,
+    },
+    /// An end profile names a target this panel's outline does not have, or one not yet evaluated.
+    #[error("panel end profile uses unsupported {on}")]
+    UnsupportedEdgeProfile {
+        /// The rejected target.
+        on: ProfileTarget,
+    },
+    /// An edge profile and a bevel name the same outline edge.
+    #[error("panel end profile on {on} is refused while the edge is beveled")]
+    ProfileOnBeveledEdge {
+        /// The outline edge that carries both records.
+        on: EdgeRef,
+    },
+    /// A bevel names an edge that already carries an end profile.
+    #[error("panel bevel on {on} is refused while the edge carries an end profile")]
+    BevelOnProfiledEdge {
+        /// The outline edge that carries both records.
+        on: EdgeRef,
+    },
+    /// A profile section is thicker than the panel.
+    #[error("panel end profile on {on} has radius {radius} over the panel thickness {thickness}")]
+    ProfileRadiusTooLarge {
+        /// The target that carries the profile.
+        on: ProfileTarget,
+        /// The radii together.
+        radius: Length,
+        /// The panel thickness.
+        thickness: Length,
+    },
+    /// A profile's partial span does not fit the edge it names.
+    #[error("panel end profile on {on} does not fit its edge")]
+    ProfileSpanOutOfRange {
+        /// The target whose span is refused.
+        on: ProfileTarget,
+    },
+    /// A whole-contour profile was given an offset or length.
+    #[error("panel whole-contour profile on {on} cannot be partial")]
+    ProfileSpanOnWholeContour {
+        /// The whole-contour target.
+        on: ProfileTarget,
+    },
+    /// A edge profile and a whole-contour profile cover the same main contour.
+    #[error("panel end profile on {on} overlaps edge profiles")]
+    ProfileOverlapsWholeContour {
+        /// The whole-contour target.
+        on: ProfileTarget,
+    },
+    /// A cutout profile names a machining record that is not a cutout.
+    #[error("panel end profile names cutout {machining}, which is not a cutout")]
+    ProfileCutoutNotFound {
+        /// The missing or foreign machining id.
+        machining: MachiningId,
+    },
+    /// A panel stores more end profiles than the cap allows.
+    #[error("panel carries {found} end profiles; at most {max} are supported")]
+    TooManyEdgeProfiles {
+        /// How many records the panel stores.
+        found: usize,
+        /// The largest supported number.
+        max: usize,
+    },
 }
 
 /// Serialized form of [`Panel`]: the current layout, and nothing else.
@@ -1064,6 +1347,8 @@ pub(crate) struct PanelWire {
     render_material: Option<Appearance>,
     #[serde(default)]
     decor: Option<DecorMapping>,
+    #[serde(default)]
+    decor_direction: Option<DecorDirection>,
     last_known_thickness: Length,
     placement: Placement,
     #[serde(default)]
@@ -1080,6 +1365,10 @@ pub(crate) struct PanelWire {
     band_order: Vec<SegmentSource>,
     #[serde(default)]
     bevels: Vec<EdgeBevel>,
+    #[serde(default)]
+    edge_profiles: Vec<EdgeProfile>,
+    #[serde(default)]
+    bend: Option<PanelBend>,
     trims: PanelTrims,
     #[serde(default)]
     properties: Properties,
@@ -1125,11 +1414,18 @@ impl TryFrom<PanelWire> for Panel {
         panel.band_order =
             normalize_band_order(wire.band_order, &panel.edge_banding, &panel.corner_banding, &panel.ring_banding);
         panel.bevels = wire.bevels;
+        panel.edge_profiles = (!wire.edge_profiles.is_empty()).then(|| wire.edge_profiles.into_boxed_slice());
         panel.validate_bevels()?;
+        panel.validate_profiles()?;
+        if let Some(bend) = wire.bend {
+            bend.shape(wire.nominal_size.length()).map_err(PanelError::Bend)?;
+        }
+        panel.bend = wire.bend;
         panel.trims = wire.trims;
         panel.properties = wire.properties;
         panel.render_material = wire.render_material;
         panel.decor = wire.decor;
+        panel.decor_direction = wire.decor_direction;
         Ok(panel)
     }
 }
@@ -1638,5 +1934,64 @@ mod tests {
         }]);
         let error = serde_json::from_value::<Panel>(value).expect_err("a cutout cannot follow an edge");
         assert!(error.to_string().contains("cannot be anchored"), "{error}");
+    }
+    #[test]
+    fn a_panels_texture_direction_round_trips_and_clearing_writes_no_field() {
+        // U183: the direction is panel data and survives a save; a panel with no direction writes
+        // no `decor_direction` key, so a scene without it loads as the record default.
+        let mm = |value: i64| Length::from_millimetres(value).expect("a length");
+        let mut panel = Panel::new(
+            Id::new(2).expect("an id"),
+            "Shelf",
+            PanelNominalSize::new(mm(600), mm(400)).expect("a size"),
+            None,
+            mm(18),
+            Placement::IDENTITY,
+        )
+        .expect("a panel");
+        let direction = DecorDirection::angle(units::Degrees::from_millidegrees(30_500)).expect("30.5 degrees");
+        panel.set_decor_direction(Some(direction));
+        let text = serde_json::to_string(&panel).expect("the panel serializes");
+        assert!(text.contains("\"decor_direction\":{\"angle\":30500}"), "{text}");
+        let read: Panel = serde_json::from_str(&text).expect("the panel reads back");
+        assert_eq!(read.decor_direction(), Some(direction));
+        panel.set_decor_direction(None);
+        let cleared = serde_json::to_string(&panel).expect("the panel serializes");
+        assert!(!cleared.contains("decor_direction"), "a cleared direction writes no key: {cleared}");
+        let read: Panel = serde_json::from_str(&cleared).expect("the cleared panel reads back");
+        assert_eq!(read.decor_direction(), None);
+        let bad = panel_text_with_direction("{\"angle\":360000}");
+        assert!(serde_json::from_str::<Panel>(&bad).is_err(), "a full turn is refused by the file");
+    }
+
+    /// The serialized panel with one direction literal, for the wire refusal test.
+    fn panel_text_with_direction(direction: &str) -> String {
+        let mm = |value: i64| Length::from_millimetres(value).expect("a length");
+        let panel = Panel::new(
+            Id::new(2).expect("an id"),
+            "Shelf",
+            PanelNominalSize::new(mm(600), mm(400)).expect("a size"),
+            None,
+            mm(18),
+            Placement::IDENTITY,
+        )
+        .expect("a panel");
+        let text = serde_json::to_string(&panel).expect("the panel serializes");
+        text.replacen('}', &format!(",\"decor_direction\":{direction}}}"), 1)
+    }
+    #[test]
+    fn a_panel_with_more_profiles_than_the_cap_is_refused() {
+        let panel = sample_panel(Id::new(2).expect("id"), "Shelf");
+        let mut value = serde_json::to_value(&panel).expect("serialize panel");
+        let mut profiles = Vec::new();
+        for index in 0..=MAX_PANEL_PROFILES {
+            profiles.push(serde_json::json!({
+                "target": {"kind": "cutout", "machining": index as u64 + 10},
+                "kind": {"kind": "roundover", "top_radius": 1000, "bottom_radius": 0}
+            }));
+        }
+        value["edge_profiles"] = serde_json::Value::Array(profiles);
+        let error = serde_json::from_value::<Panel>(value).expect_err("past the cap is refused");
+        assert!(error.to_string().contains(&format!("at most {MAX_PANEL_PROFILES}")), "the count is refused: {error}");
     }
 }

@@ -87,6 +87,11 @@ The `scene.json` entry is the envelope:
   does not move for it. A file written before the section existed answers the build's default
   ([`DEFAULT_OVERLAY_LAP`](../../crates/project/src/lib.rs)), which is the gap the workshop's
   standards file (O2) closes.
+- `materials` holds the scene's own render-material records, when it carries any: a JSON list of
+  records in the shape `library.json` writes, which stand in front of the workshop library for that
+  scene alone (U194). The key is additive and preserved by a build that does not know it, so
+  `format_version` does not move for it; a scene without the section wears the workshop library as
+  before, and a recipe writes the section from a `{"material": {…}}` line.
 - `document` holds the document exactly as the model defines it. It is the only document payload the
   file has; cameras and lights are nodes inside it, not a second section
   ([0036](../decisions/0036-cameras-and-lights-are-scene-objects.md)).

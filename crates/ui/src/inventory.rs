@@ -192,6 +192,8 @@ pub const EDIT_REDO: &str = "edit.redo";
 pub const PALETTE_OPEN: &str = "palette.open";
 /// The id that opens the assistant panel, where a person talks to an agent (J7).
 pub const ASSISTANT_OPEN: &str = "assistant.open";
+/// The id that opens the render place and starts a run of the active scene (F12).
+pub const RENDER_IMAGE: &str = "render.image";
 /// The id that hides both side panels, or shows the pair the last press put away.
 pub const PANELS_HIDE: &str = "view.panels.hide";
 /// The id that folds both side panels to strips, or unfolds them again.
@@ -211,6 +213,8 @@ pub const TRANSFORM_OBJECT_ROTATE: &str = "view.transform.object-rotate";
 /// One id for both values, because the key toggles one fact: the picker and the node menu list the
 /// values, and a value is not a capability of its own.
 pub const ORIENTATION: &str = "view.transform.orientation";
+/// The id of *Find in tree*: view state only, so no engine command answers for it (U187).
+pub const FIND_IN_TREE: &str = "view.tree.find";
 
 /// Every interface action the shell runs from a key, with no command behind it.
 pub const ACTIONS: &[Action] = &[
@@ -221,6 +225,7 @@ pub const ACTIONS: &[Action] = &[
     Action { id: EDIT_REDO, words: Message::ShortcutRedo },
     Action { id: PALETTE_OPEN, words: Message::ShortcutPalette },
     Action { id: ASSISTANT_OPEN, words: Message::ShortcutAssistant },
+    Action { id: RENDER_IMAGE, words: Message::ShortcutRenderImage },
     Action { id: PANELS_HIDE, words: Message::ShortcutHidePanels },
     Action { id: PANELS_COLLAPSE, words: Message::ShortcutCollapsePanels },
     // The five gestures the viewport offers are one band and five keys (U113, X88), and the band is
@@ -252,6 +257,7 @@ pub const KEYS: &[Binding] = &[
     Binding { id: EDIT_REDO, key: egui::Key::Y, chord: Chord::Ctrl, label: "Ctrl+Y" },
     Binding { id: PALETTE_OPEN, key: egui::Key::K, chord: Chord::Command, label: "Ctrl+K" },
     Binding { id: ASSISTANT_OPEN, key: egui::Key::J, chord: Chord::Ctrl, label: "Ctrl+J" },
+    Binding { id: RENDER_IMAGE, key: egui::Key::F12, chord: Chord::Plain, label: "F12" },
     Binding { id: PANELS_HIDE, key: egui::Key::Num0, chord: Chord::Ctrl, label: "Ctrl+0" },
     Binding { id: PANELS_COLLAPSE, key: egui::Key::Num0, chord: Chord::CtrlShift, label: "Ctrl+Shift+0" },
     Binding { id: "view.layout.maximize", key: egui::Key::W, chord: Chord::Alt, label: "Alt+W" },
@@ -269,6 +275,8 @@ pub const KEYS: &[Binding] = &[
     // hand makes while transforming — which gesture, and in which frame — are one reach apart (U152).
     Binding { id: ORIENTATION, key: egui::Key::Q, chord: Chord::Shift, label: "Shift+Q" },
     Binding { id: "node.delete", key: egui::Key::Delete, chord: Chord::Plain, label: "Delete" },
+    // Find in tree: the shell clears the tree filter and asks the tree to reveal the selected row (U187).
+    Binding { id: FIND_IN_TREE, key: egui::Key::F, chord: Chord::Ctrl, label: "Ctrl+F" },
     Binding { id: "view.projection.toggle", key: egui::Key::O, chord: Chord::Plain, label: "O" },
     Binding { id: "view.projection.frame-all", key: egui::Key::F, chord: Chord::Plain, label: "F" },
     Binding { id: "view.snaps.grid", key: egui::Key::G, chord: Chord::Plain, label: "G" },
@@ -500,12 +508,19 @@ pub const ROWS: &[Row] = &[
         applies: Applies::Context(ActsOn::Node),
         icon: None,
     },
+    Row {
+        id: "node.name.auto",
+        label: Message::CmdNameByGeometry,
+        places: &[Place::ContextMenu, Place::Palette],
+        applies: Applies::Context(ActsOn::Node),
+        icon: None,
+    },
     // The build a part was made with is the one property its own menu rewrites; the row it draws is
     // named after the build it makes, so the table answers those words through `live_words` (U123).
     Row {
         id: "panel.build.set",
         label: Message::CmdSetPanelBuild,
-        places: &[Place::ContextMenu],
+        places: &[Place::ContextMenu, Place::Palette],
         applies: Applies::Context(ActsOn::Panel),
         icon: None,
     },
@@ -544,6 +559,13 @@ pub const ROWS: &[Row] = &[
         label: Message::CmdSetEdgeBanding,
         places: &[Place::Card],
         applies: Applies::Context(ActsOn::Panel),
+        icon: None,
+    },
+    Row {
+        id: "panel.edge_banding.set_many",
+        label: Message::CmdSetEdgeBandingSelection,
+        places: &[Place::Api],
+        applies: Applies::Always,
         icon: None,
     },
     Row {
@@ -617,8 +639,36 @@ pub const ROWS: &[Row] = &[
         icon: None,
     },
     Row {
+        id: "panel.bend.set",
+        label: Message::CmdSetPanelBend,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Panel),
+        icon: None,
+    },
+    Row {
+        id: "panel.bend.clear",
+        label: Message::CmdClearPanelBend,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Panel),
+        icon: None,
+    },
+    Row {
         id: "panel.bevel.clear",
         label: Message::CmdClearBevel,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Panel),
+        icon: None,
+    },
+    Row {
+        id: "panel.edge_profile.set",
+        label: Message::CmdSetEdgeProfile,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Panel),
+        icon: None,
+    },
+    Row {
+        id: "panel.edge_profile.clear",
+        label: Message::CmdClearEdgeProfile,
         places: &[Place::Card],
         applies: Applies::Context(ActsOn::Panel),
         icon: None,
@@ -633,6 +683,13 @@ pub const ROWS: &[Row] = &[
     Row {
         id: "panel.machining.add",
         label: Message::CmdAddMachining,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Panel),
+        icon: None,
+    },
+    Row {
+        id: "panel.cutout.cut",
+        label: Message::CmdCutPanelByContour,
         places: &[Place::Card],
         applies: Applies::Context(ActsOn::Panel),
         icon: None,
@@ -820,6 +877,34 @@ pub const ROWS: &[Row] = &[
         icon: None,
     },
     Row {
+        id: "node.contact_plane.set",
+        label: Message::CmdSetContactPlane,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Node),
+        icon: None,
+    },
+    Row {
+        id: "node.contact_plane.clear",
+        label: Message::CmdClearContactPlane,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Node),
+        icon: None,
+    },
+    Row {
+        id: "node.contact.place",
+        label: Message::CmdPlaceOnContact,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Node),
+        icon: None,
+    },
+    Row {
+        id: "node.contact.detach",
+        label: Message::CmdDetachContact,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Node),
+        icon: None,
+    },
+    Row {
         id: "node.placement.set",
         label: Message::CmdPlace,
         places: &[Place::Card],
@@ -843,7 +928,21 @@ pub const ROWS: &[Row] = &[
     Row {
         id: "node.decor.set",
         label: Message::CmdSetDecor,
-        places: &[Place::Api],
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Node),
+        icon: None,
+    },
+    Row {
+        id: "node.decor_direction.set",
+        label: Message::CmdSetTextureDirection,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Panel),
+        icon: None,
+    },
+    Row {
+        id: "node.cutaway.set",
+        label: Message::CmdSetCutaway,
+        places: &[Place::Card],
         applies: Applies::Context(ActsOn::Node),
         icon: None,
     },
@@ -853,6 +952,13 @@ pub const ROWS: &[Row] = &[
         places: &[Place::Card, Place::Palette],
         applies: Applies::Context(ActsOn::Node),
         icon: Some(crate::icons::actions::MATERIAL),
+    },
+    Row {
+        id: "node.material.set_many",
+        label: Message::CmdSetMaterialSelection,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
     },
     Row {
         id: "node.pivot.set",
@@ -913,6 +1019,172 @@ pub const ROWS: &[Row] = &[
     Row {
         id: "object.primitive.replace",
         label: Message::CmdReplacePrimitive,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.profile.create",
+        label: Message::CmdCreateProfile,
+        places: &[Place::Ribbon, Place::Palette],
+        applies: Applies::Always,
+        icon: Some(crate::icons::bodies::PROFILE),
+    },
+    Row {
+        id: "object.profile.guide.set",
+        label: Message::CmdSetProfileGuide,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.profile.section.set",
+        label: Message::CmdSetProfileSection,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.profile.contour.set",
+        label: Message::CmdSetProfileContour,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.profile.ends.set",
+        label: Message::CmdSetProfileEnds,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.profile.orientation.set",
+        label: Message::CmdSetProfileOrientation,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.plinth.create",
+        label: Message::CmdCreatePlinth,
+        places: &[Place::Ribbon, Place::Palette],
+        applies: Applies::Always,
+        icon: Some(crate::icons::scene::PLINTH),
+    },
+    Row {
+        id: "object.plinth.type.set",
+        label: Message::CmdSetPlinthType,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.sweep.from_paths",
+        label: Message::CmdSweepFromPaths,
+        places: &[Place::Ribbon, Place::ToolCard, Place::Palette],
+        applies: Applies::Always,
+        icon: Some(crate::icons::bodies::SWEEP),
+    },
+    Row {
+        id: "object.sweep.create",
+        // The explicit-data form of the same body: the armed mode drives
+        // `object.sweep.from_paths`, and a caller that already holds the section and the stations
+        // reaches this one by id (F3; `plan/debt.md`).
+        label: Message::CmdCreateSweep,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
+    Row {
+        id: "object.sweep.section.set",
+        label: Message::CmdSetSweepSection,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.sweep.guide.set",
+        label: Message::CmdSetSweepGuide,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.sweep.scale.set",
+        label: Message::CmdSetSweepScale,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.sweep.twist.set",
+        label: Message::CmdSetSweepTwist,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.sweep.orientation.set",
+        label: Message::CmdSetSweepOrientation,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.sweep.ends.set",
+        label: Message::CmdSetSweepEnds,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.loft.from_paths",
+        label: Message::CmdLoftFromPaths,
+        places: &[Place::Ribbon, Place::ToolCard, Place::Palette],
+        applies: Applies::Always,
+        icon: Some(crate::icons::bodies::LOFT),
+    },
+    Row {
+        id: "object.loft.create",
+        // The explicit-data form of the same body: the armed mode drives `object.loft.from_paths`,
+        // and a caller that already holds the sections reaches this one by id (F2, ADR 0360).
+        label: Message::CmdCreateLoft,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
+    Row {
+        id: "object.loft.section.add",
+        label: Message::CmdAddLoftSection,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.loft.section.remove",
+        label: Message::CmdRemoveLoftSection,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.loft.section.reorder",
+        label: Message::CmdReorderLoftSections,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.loft.section.set",
+        label: Message::CmdSetLoftSection,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Object),
+        icon: None,
+    },
+    Row {
+        id: "object.loft.ends.set",
+        label: Message::CmdSetLoftEnds,
         places: &[Place::Card],
         applies: Applies::Context(ActsOn::Object),
         icon: None,
@@ -1083,6 +1355,34 @@ pub const ROWS: &[Row] = &[
         icon: Some(crate::icons::scene::LIGHT),
     },
     Row {
+        id: "camera.aim.set",
+        label: Message::CmdSetCameraAim,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Camera),
+        icon: None,
+    },
+    Row {
+        id: "light.aim.set",
+        label: Message::CmdSetLightAim,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Light),
+        icon: None,
+    },
+    Row {
+        id: "light.rig.create",
+        label: Message::CmdCreateLightRig,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
+    Row {
+        id: "scene.room.create",
+        label: Message::CmdCreateRoom,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
+    Row {
         id: "scene.active_camera.set",
         label: Message::CmdSetActiveCamera,
         places: &[Place::Palette, Place::Card],
@@ -1097,10 +1397,18 @@ pub const ROWS: &[Row] = &[
         icon: None,
     },
     // A camera's lens is an inspector field like its projection, and its numbers are the camera's own
-    // (Y11, ADR 0249).
+    // (Y11, ADR 0249). Its frame size is the same kind of field: the render place resets the picture
+    // size to it (U167).
     Row {
         id: "camera.lens.set",
         label: Message::CmdSetCameraLens,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Camera),
+        icon: None,
+    },
+    Row {
+        id: "camera.size.set",
+        label: Message::CmdSetCameraSize,
         places: &[Place::Card],
         applies: Applies::Context(ActsOn::Camera),
         icon: None,
@@ -1110,6 +1418,20 @@ pub const ROWS: &[Row] = &[
         label: Message::CmdSetLightParameters,
         places: &[Place::Card],
         applies: Applies::Context(ActsOn::Light),
+        icon: None,
+    },
+    Row {
+        id: "light.ies.set",
+        label: Message::CmdSetLightIes,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Light),
+        icon: None,
+    },
+    Row {
+        id: "scene.environment.set",
+        label: Message::CmdSetSceneEnvironment,
+        places: &[Place::Card],
+        applies: Applies::Always,
         icon: None,
     },
     // The atoms: the last rows are the mechanisms a surface draws with no command behind them, so
@@ -1181,6 +1503,25 @@ pub const ROWS: &[Row] = &[
         applies: Applies::Context(ActsOn::Node),
         icon: None,
     },
+    // Promoting an interior asset to a commodity relinks the scene's instances from the asset id to
+    // the catalogue item (N45): a shell promotion writes the package and then dispatches this one
+    // command, so the scene moves in one undo entry.
+    Row {
+        id: "catalogue.relink",
+        label: Message::CmdRelinkAsset,
+        places: &[Place::Api],
+        applies: Applies::Context(ActsOn::Instance),
+        icon: None,
+    },
+    // Find in tree is view state: it clears the tree filter, opens the ancestors and scrolls to the
+    // selected row without writing a revision. The row is an atom because no command answers for it.
+    Row {
+        id: "view.tree.find",
+        label: Message::FindInTree,
+        places: &[Place::ContextMenu],
+        applies: Applies::Context(ActsOn::Node),
+        icon: None,
+    },
 ];
 
 /// The row a command id names, if the inventory knows it.
@@ -1196,6 +1537,7 @@ pub fn row(id: &str) -> Option<&'static Row> {
 pub const ATOMS: &[&str] = &[
     "sketch.measure.length",
     "probe.void",
+    "view.tree.find",
     "snap.scene",
     "view.display.shadows",
     "view.display.decor_grid",
@@ -1252,6 +1594,16 @@ mod tests {
             } else {
                 assert!(row.on_a_surface(), "`{}` has a place list with no surface", row.id);
             }
+        }
+    }
+
+    #[test]
+    fn the_contact_commands_are_drawn_by_the_placement_card() {
+        // H5: the plane pick, the clear button and the attach gesture live on the placement card.
+        for id in ["node.contact_plane.set", "node.contact_plane.clear", "node.contact.place", "node.contact.detach"] {
+            let row = row(id).unwrap_or_else(|| panic!("`{id}` has no row"));
+            assert!(row.has(Place::Card), "`{id}` is drawn by the placement card");
+            assert!(!row.has(Place::Api), "`{id}` is no longer API-only");
         }
     }
 
@@ -1327,12 +1679,12 @@ mod tests {
 
     #[test]
     fn the_palette_runs_exactly_the_commands_it_builds_parameters_for() {
-        // The fourteen ids `Palette::params_for` answers for — thirteen with parameters and the two
-        // that refuse by naming the surface that owns the value (rename and the material slot). The
-        // table is the record of that set, so a builder that grows or shrinks has to change the
-        // column with it (U94).
+        // The twenty ids `Palette::params_for` answers for — with parameters or with a sentence
+        // naming the surface that owns the value (rename and the material slot). The table is the
+        // record of that set, so a builder that grows or shrinks has to change the column with it
+        // (U94).
         let answered = in_place(Place::Palette).count();
-        assert_eq!(answered, 14, "the palette row count moved");
+        assert_eq!(answered, 20, "the palette row count moved");
         for row in in_place(Place::Palette) {
             assert!(!row.has(Place::Api), "`{}` is not reachable from the palette", row.id);
         }

@@ -64,6 +64,7 @@ use std::sync::{Arc, OnceLock};
 use geom::{Contact, DQuat, DVec3, Pose, Shared, overlap as overlaps};
 
 use super::contact_shape;
+use super::contact_shape::ShapeProvider;
 use super::surface::{CONTACT_MM, Span, SurfaceBox, SurfaceKind, extent, separating_axes, surface_box};
 use crate::project::Project;
 use crate::tree::{object_bounds_mm, panel_bounds};
@@ -325,12 +326,24 @@ impl Project {
     /// the node: a furniture piece keeps its class rules and the world-box reading, any other solid
     /// body is free in all three axes and is measured by its own faces.
     pub fn move_rule(&self, moving: &[Id], settings: MoveSettings, contact: Option<&dyn Contact>) -> Option<MoveRule> {
+        self.move_rule_with(moving, settings, contact, None)
+    }
+
+    /// [`Project::move_rule`] with the shape provider that measures panel and constructive bodies
+    /// by their real surface (H4, ADR 0365).
+    pub fn move_rule_with(
+        &self,
+        moving: &[Id],
+        settings: MoveSettings,
+        contact: Option<&dyn Contact>,
+        shapes: Option<&dyn ShapeProvider>,
+    ) -> Option<MoveRule> {
         let targets = self.moved_targets(moving);
         let axes = match settings.axes {
             MoveAxes::Document => self.axes_of(&targets),
             MoveAxes::Every => ALL_MOVE_AXES,
         };
-        self.rule_of(&targets, axes, settings, contact)
+        self.rule_of(&targets, axes, settings, contact, shapes)
     }
 
     /// The rule that measures a turn of `moving` about the anchor's pivot, or `None` when nothing
@@ -342,8 +355,19 @@ impl Project {
     /// placement before it is cut. Nothing is prepared here beyond the boxes: a body's shape is built
     /// when a probe first reaches for it (X88, X90).
     pub fn rotate_rule(&self, moving: &[Id], contact: Option<&dyn Contact>) -> Option<RotateRule> {
+        self.rotate_rule_with(moving, contact, None)
+    }
+
+    /// [`Project::rotate_rule`] with the shape provider that measures panel and constructive bodies
+    /// by their real surface (H4, ADR 0365).
+    pub fn rotate_rule_with(
+        &self,
+        moving: &[Id],
+        contact: Option<&dyn Contact>,
+        shapes: Option<&dyn ShapeProvider>,
+    ) -> Option<RotateRule> {
         let targets = self.moved_targets(moving);
-        let movers = self.movers(&targets, contact);
+        let movers = self.movers(&targets, contact, shapes);
         if movers.is_empty() {
             return None;
         }
@@ -356,6 +380,7 @@ impl Project {
             movers,
             obstacles: self.obstacles_outside_a_tool(&targets),
             contact: contact.map(Contact::handle),
+            shapes: shapes.map(ShapeProvider::handle),
         })
     }
 
@@ -370,11 +395,12 @@ impl Project {
         axes: [bool; 3],
         settings: MoveSettings,
         contact: Option<&dyn Contact>,
+        shapes: Option<&dyn ShapeProvider>,
     ) -> Option<MoveRule> {
         if targets.is_empty() {
             return None;
         }
-        let movers = self.movers(targets, contact);
+        let movers = self.movers(targets, contact, shapes);
         if movers.is_empty() {
             return None;
         }
@@ -382,7 +408,15 @@ impl Project {
         // A drag the document does not measure carries no obstacles at all: the free move goes where
         // the hand puts it and only the pointer's own distance reaches the placement (ADR 0180).
         let obstacles = if settings.measured { self.obstacles_outside_a_tool(targets) } else { Vec::new() };
-        Some(MoveRule { axes, obstacles, floor, movers, snaps: settings.snaps, contact: contact.map(Contact::handle) })
+        Some(MoveRule {
+            axes,
+            obstacles,
+            floor,
+            movers,
+            snaps: settings.snaps,
+            contact: contact.map(Contact::handle),
+            shapes: shapes.map(ShapeProvider::handle),
+        })
     }
 
     /// The part a proposed placement change would put inside another part, if any.
@@ -401,6 +435,17 @@ impl Project {
     /// every way out is granted. A file written before this rule still opens and is repaired by hand
     /// (X86, ADR 0178).
     pub fn resting_conflict(&self, placements: &[(Id, Placement)], contact: Option<&dyn Contact>) -> Option<Resting> {
+        self.resting_conflict_with(placements, contact, None)
+    }
+
+    /// [`Project::resting_conflict`] with the shape provider that measures panel and constructive
+    /// bodies by their real surface (H4, ADR 0365).
+    pub fn resting_conflict_with(
+        &self,
+        placements: &[(Id, Placement)],
+        contact: Option<&dyn Contact>,
+        shapes: Option<&dyn ShapeProvider>,
+    ) -> Option<Resting> {
         let asked: Vec<Id> = placements.iter().map(|(id, _)| *id).collect();
         let targets = self.moved_targets(&asked);
         if targets.is_empty() {
@@ -418,11 +463,12 @@ impl Project {
             // The guard reads what the drag reads: a solid body by its own faces when the port can
             // describe it, a furniture piece by the world box it has always been measured by.
             let faces = !self.is_furniture(*moved);
-            let landed = Measured::new(lands, faces.then(|| self.solid_of(lands, contact)).flatten());
-            let held = stood.map(|box_| Measured::new(box_, faces.then(|| self.solid_of(box_, contact)).flatten()));
-            let found = obstacles
-                .iter()
-                .position(|obstacle| resting_inside(held.clone(), &landed, &obstacle.measured(contact), product));
+            let landed = Measured::new(lands, faces.then(|| self.solid_of(lands, contact, shapes)).flatten());
+            let held =
+                stood.map(|box_| Measured::new(box_, faces.then(|| self.solid_of(box_, contact, shapes)).flatten()));
+            let found = obstacles.iter().position(|obstacle| {
+                resting_inside(held.clone(), &landed, &obstacle.measured(contact, shapes), product)
+            });
             if let Some(index) = found {
                 return Some(Resting { moved: *moved, standing: obstacles.get(index)?.box_.id });
             }
@@ -439,6 +485,18 @@ impl Project {
     /// in a product, which is why it is public: a second reading of "two bodies intersect" would be
     /// a rule the write and the report could disagree about.
     pub fn parts_overlap(&self, first: Id, second: Id, contact: Option<&dyn Contact>) -> bool {
+        self.parts_overlap_with(first, second, contact, None)
+    }
+
+    /// [`Project::parts_overlap`] with the shape provider that measures panel and constructive
+    /// bodies by their real surface (H4, ADR 0365).
+    pub fn parts_overlap_with(
+        &self,
+        first: Id,
+        second: Id,
+        contact: Option<&dyn Contact>,
+        shapes: Option<&dyn ShapeProvider>,
+    ) -> bool {
         if first == second {
             return false;
         }
@@ -452,7 +510,7 @@ impl Project {
         }
         let measure = |id: Id, box_: SurfaceBox| {
             let faces = !self.is_furniture(id);
-            Measured::new(box_, faces.then(|| self.solid_of(box_, contact)).flatten())
+            Measured::new(box_, faces.then(|| self.solid_of(box_, contact, shapes)).flatten())
         };
         measure(first, first_box).meets(&measure(second, second_box))
     }
@@ -554,10 +612,13 @@ impl Project {
         (widest > 0.0).then_some(best)
     }
 
-    /// Whether `id` is a product whose class mounts on the floor, and so keeps its height.
+    /// Whether `id`'s class names a horizontal contact surface, and so keeps its height.
+    ///
+    /// The rule is the class's `contact` trait: a chair on the floor, a pendant hanging from the
+    /// ceiling or an object standing on a tabletop stays in its plane, while a wall-hung cabinet,
+    /// a fitting on a facade or a free class travels on all three axes (T22, ADR 0361).
     fn keeps_height(&self, id: Id) -> bool {
-        self.container(id).is_some_and(Container::is_product)
-            && self.class(id).and_then(|class| class.traits()).and_then(|traits| traits.mount()) == Some(Mount::Floor)
+        self.class(id).is_some_and(|class| class.contact().keeps_height())
     }
 
     /// Whether `id` is furniture: a product, or a node inside a product.
@@ -567,7 +628,7 @@ impl Project {
 
     /// The world box each moved node carries, whether its contact is measured by its own faces, and
     /// the body the contact port measures when a drag has one.
-    fn movers(&self, targets: &[Id], contact: Option<&dyn Contact>) -> Vec<Mover> {
+    fn movers(&self, targets: &[Id], contact: Option<&dyn Contact>, shapes: Option<&dyn ShapeProvider>) -> Vec<Mover> {
         targets
             .iter()
             .filter_map(|id| {
@@ -578,7 +639,7 @@ impl Project {
                         faces,
                         // Only a body measured by its own faces is handed to the port: a furniture
                         // piece keeps the world-box reading the trade has always used (ADR 0165).
-                        solid: faces.then(|| self.solid_of(box_, contact)).flatten(),
+                        solid: faces.then(|| self.solid_of(box_, contact, shapes)).flatten(),
                         product: self.product_of(*id),
                     }
                 })
@@ -595,6 +656,7 @@ impl Project {
             .into_iter()
             .map(|box_| Obstacle {
                 box_,
+                panel: self.panel(box_.id).cloned(),
                 geometry: self.object(box_.id).map(|object| object.geometry().clone()),
                 solid: Rc::new(OnceLock::new()),
             })
@@ -603,9 +665,14 @@ impl Project {
 
     /// One surface's own body, prepared by the contact adapter, or `None` when the document cannot
     /// describe its shape or no adapter is installed and the box reading stays.
-    fn solid_of(&self, surface: SurfaceBox, contact: Option<&dyn Contact>) -> Option<Shared> {
+    fn solid_of(
+        &self,
+        surface: SurfaceBox,
+        contact: Option<&dyn Contact>,
+        shapes: Option<&dyn ShapeProvider>,
+    ) -> Option<Shared> {
         let contact = contact?;
-        let shape = contact_shape::node_shape(self, surface.id, surface.local_min, surface.local_max)
+        let shape = contact_shape::node_shape(self, surface.id, surface.local_min, surface.local_max, shapes)
             .or_else(|| contact_shape::box_between(surface.local_min, surface.local_max))?;
         contact.prepare(&shape, Pose::new(surface.world.translation(), surface.world.rotation()))
     }
@@ -835,6 +902,8 @@ struct Mover {
 #[derive(Clone, Debug)]
 struct Obstacle {
     box_: SurfaceBox,
+    /// The panel whose body the provider builds, when this obstacle is a panel (H4).
+    panel: Option<Panel>,
     /// The geometry the body's own shape is built from, when the document describes it.
     geometry: Option<Geometry>,
     /// The body, once a pair has needed it: prepared on the first ask and shared by every clone.
@@ -845,20 +914,24 @@ impl Obstacle {
     /// The body the adapter measures this surface as, prepared now when nothing has asked yet.
     ///
     /// `None` is the world-box reading: no adapter, or a shape the document cannot describe.
-    fn body(&self, contact: Option<&dyn Contact>) -> Option<Shared> {
+    fn body(&self, contact: Option<&dyn Contact>, shapes: Option<&dyn ShapeProvider>) -> Option<Shared> {
         let contact = contact?;
         self.solid
             .get_or_init(|| {
-                let geometry = self.geometry.as_ref()?;
-                let shape = contact_shape::body_shape(geometry, self.box_.local_min, self.box_.local_max)?;
+                let shape = if let Some(panel) = &self.panel {
+                    contact_shape::panel_shape(panel, self.box_.local_min, self.box_.local_max, shapes)?
+                } else {
+                    let geometry = self.geometry.as_ref()?;
+                    contact_shape::body_shape(geometry, self.box_.local_min, self.box_.local_max, shapes)?
+                };
                 contact.prepare(&shape, Pose::new(self.box_.world.translation(), self.box_.world.rotation()))
             })
             .clone()
     }
 
     /// The surface with the body the adapter measures it as, or the box reading when it cannot.
-    fn measured(&self, contact: Option<&dyn Contact>) -> Measured {
-        Measured::new(self.box_, self.body(contact))
+    fn measured(&self, contact: Option<&dyn Contact>, shapes: Option<&dyn ShapeProvider>) -> Measured {
+        Measured::new(self.box_, self.body(contact, shapes))
     }
 }
 
@@ -896,6 +969,8 @@ pub struct MoveRule {
     /// The adapter that measures a body by its own faces, kept because the obstacles are prepared on
     /// demand and a drag asks the same rule every frame (X90, ADR 0181).
     contact: Option<Arc<dyn Contact>>,
+    /// The provider that measures panel and constructive bodies by their real surface (H4, ADR 0365).
+    shapes: Option<Arc<dyn ShapeProvider>>,
 }
 
 impl MoveRule {
@@ -1055,8 +1130,14 @@ impl MoveRule {
                     })
                     .collect();
                 // The travel still to make from where the piece stands, and the face that stops it.
-                let limit =
-                    stop_at_contact(axis, ask - delta[index], &standing, &self.obstacles, self.contact.as_deref());
+                let limit = stop_at_contact(
+                    axis,
+                    ask - delta[index],
+                    &standing,
+                    &self.obstacles,
+                    self.contact.as_deref(),
+                    self.shapes.as_deref(),
+                );
                 let mut contact = limit.contact;
                 let mut cut = delta[index] + limit.distance_mm;
                 // The workspace's floor is a lower bound on the whole carry, so it cuts the vertical
@@ -1151,7 +1232,7 @@ impl MoveRule {
                 // and is cut at one when it straddles it (ADR 0102).
                 let landed = Measured::new(moved, carried.clone());
                 let stood = Measured::new(mover.box_, mover.solid.clone());
-                let standing = obstacle.measured(self.contact.as_deref());
+                let standing = obstacle.measured(self.contact.as_deref(), self.shapes.as_deref());
                 if !nested(mover.box_, obstacle.box_, mover.product)
                     && landed.sunk(&standing) <= stood.sunk(&standing) + CONTACT_MM
                 {
@@ -1276,6 +1357,8 @@ pub struct RotateRule {
     obstacles: Vec<Obstacle>,
     /// The adapter the shapes are built by, kept for the pairs a frame actually reaches (X90).
     contact: Option<Arc<dyn Contact>>,
+    /// The provider that measures panel and constructive bodies by their real surface (H4, ADR 0365).
+    shapes: Option<Arc<dyn ShapeProvider>>,
 }
 
 impl RotateRule {
@@ -1349,7 +1432,7 @@ impl RotateRule {
                     continue;
                 }
                 let stood = Measured::new(mover.box_, mover.solid.clone());
-                let standing = obstacle.measured(self.contact.as_deref());
+                let standing = obstacle.measured(self.contact.as_deref(), self.shapes.as_deref());
                 let landed = Measured::new(turned, carried.clone());
                 // The place the piece stands in is the deepest one it may keep, exactly as a carry
                 // reads it: a pair the document already holds overlapping is the maker's to repair
@@ -1496,6 +1579,7 @@ fn stop_at_contact(
     movers: &[Mover],
     obstacles: &[Obstacle],
     contact: Option<&dyn Contact>,
+    shapes: Option<&dyn ShapeProvider>,
 ) -> MoveLimit {
     let sign = if distance < 0.0 { -1.0 } else { 1.0 };
     if distance == 0.0 {
@@ -1513,7 +1597,7 @@ fn stop_at_contact(
             if !swept_across(axis, &mover.box_, obstacle) {
                 continue;
             }
-            let faces = match (mover.solid.as_ref(), obstacle.body(contact).as_deref()) {
+            let faces = match (mover.solid.as_ref(), obstacle.body(contact, shapes).as_deref()) {
                 (Some(moving), Some(standing)) => moving.travel(standing, axis.direction() * sign),
                 _ => blocking_faces(axis, sign, &mover.box_, obstacle),
             };
@@ -2565,6 +2649,30 @@ mod tests {
         assert_eq!(rule.limit(MoveAxis::Z, -40.0).contact, Some(Stop::Floor));
         assert_eq!(rule.limit(MoveAxis::Z, 200.0), moved(200.0), "and it is lifted out by hand");
         assert_eq!(rule.limit(MoveAxis::X, 120.0), moved(120.0), "a sideways drag is untouched");
+    }
+
+    #[test]
+    fn a_chair_moves_only_in_the_floor_plane_and_a_pendant_keeps_its_contact_plane() {
+        // T22, ADR 0361: the move tool reads the class's contact surface, so a chair slides on the
+        // floor and a pendant hanging from a ceiling or a panel underside keeps its height too.
+        let (chair, chair_id) = product_project("80.01");
+        let chair_rule = rule(&chair, &[chair_id]);
+        assert_eq!(chair_rule.axes(), [true, true, false], "a chair moves only in the floor plane");
+        assert_eq!(limit(&chair, &[chair_id], MoveAxis::Z, 120.0), moved(0.0), "and cannot be lifted");
+        assert_eq!(limit(&chair, &[chair_id], MoveAxis::X, 80.0), moved(80.0), "X slides along the floor");
+        assert_eq!(limit(&chair, &[chair_id], MoveAxis::Y, 50.0), moved(50.0), "and Y too");
+
+        let mut project = empty_project();
+        let root = project.root().id();
+        let pendant = solid_box(&mut project, root, "Pendant", (40, 40, 30), place((0.0, 0.0, 2400.0)));
+        project.set_property(pendant, SYSTEM_CLASS, PropertyValue::class(class("85.01"))).expect("class the pendant");
+        let pendant_rule = rule(&project, &[pendant]);
+        assert_eq!(
+            pendant_rule.axes(),
+            [true, true, false],
+            "a ceiling or underside contact keeps the pendant in its plane"
+        );
+        assert_eq!(limit(&project, &[pendant], MoveAxis::Z, -80.0), moved(0.0), "free Z is refused");
     }
 
     #[test]

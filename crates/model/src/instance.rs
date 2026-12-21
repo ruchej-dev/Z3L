@@ -234,6 +234,11 @@ impl Instance {
         self.item
     }
 
+    /// Points the instance at another record, in the same placement and with the same properties.
+    pub(crate) fn set_item(&mut self, item: ItemId) {
+        self.item = item;
+    }
+
     /// Whether the model's lines of drilling drill the panels they cross (O39).
     ///
     /// Defaults to true, because a model whose line is there is the ordinary case; a placement turns

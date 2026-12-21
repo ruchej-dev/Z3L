@@ -23,7 +23,7 @@ use crate::theme;
 const WIDTH: f32 = 300.0;
 
 /// The height of one class row, in points.
-const ROW_HEIGHT: f32 = 22.0;
+const ROW_HEIGHT: f32 = 24.0;
 
 /// How far one tree level indents its row, in points.
 const INDENT: f32 = 12.0;
@@ -163,6 +163,13 @@ fn class_row(ui: &mut Ui, depth: u8, text: &str, code: ClassCode, current: Class
                 .truncate()
                 .min_size(Vec2::new(width, ROW_HEIGHT)),
         );
+        if code == current {
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(response.rect.min, egui::vec2(2.0, response.rect.height())),
+                1,
+                theme::accent(ui),
+            );
+        }
         if *scroll && code == current {
             response.scroll_to_me(Some(Align::Center));
             *scroll = false;
@@ -355,7 +362,12 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(families.first(), Some(&"case"), "the case a shop builds is family 10: {families:?}");
         assert_eq!(families.get(1), Some(&"boards-trim"), "the trim of that case follows it: {families:?}");
-        assert_eq!(families.last(), Some(&"seating"), "a chair belongs to a scene, so seating is last: {families:?}");
+        assert_eq!(
+            families.last(),
+            Some(&"interior"),
+            "interior props follow the seating, before the workshop's reserved group: {families:?}"
+        );
+        assert!(families.contains(&"seating"), "seating precedes the interior family: {families:?}");
     }
 
     #[test]
@@ -504,5 +516,22 @@ mod tests {
             walk(&clipped.shape, &mut out);
         }
         out
+    }
+    #[test]
+    fn the_interior_classes_render_their_labels_in_both_languages() {
+        for query in ["pendant", "faucet", "vase", "plant", "fruit-bowl", "books"] {
+            let row = model::registry()
+                .iter()
+                .find(|row| row.slug() == query)
+                .unwrap_or_else(|| panic!("the registry holds {query}"));
+            assert!(!row.label().text(Lang::En).trim().is_empty(), "{query} has English words");
+            assert!(!row.label().text(Lang::Ru).trim().is_empty(), "{query} has Russian words");
+            assert!(listed(model::registry(), query, Lang::En).iter().any(|held| held.code() == row.code()));
+        }
+        let russian = listed(model::registry(), "Смеситель", Lang::Ru);
+        assert!(russian.iter().any(|row| row.slug() == "faucet"), "the Russian label finds the faucet");
+        let family = visible_rows(model::registry(), "Интерьер", Lang::Ru);
+        assert_eq!(family.first().map(|family| family.family.slug()), Some("interior"));
+        assert_eq!(family.first().map(|family| family.classes.len()), Some(6), "six interior classes");
     }
 }

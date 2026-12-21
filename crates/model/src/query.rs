@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::{ClassCode, PropertyValue};
 
 /// The structural kind a [`NodeQuery`] filters on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum StructuralKind {
     /// A flat panel leaf.
@@ -25,6 +25,30 @@ pub enum StructuralKind {
     Instance,
     /// A drilling segment: a placed axis and the bores it drills.
     Drilling,
+}
+
+impl StructuralKind {
+    /// Every structural kind, in the order a refusal and a help text list them.
+    pub const ALL: [Self; 7] =
+        [Self::Panel, Self::Container, Self::Object, Self::Camera, Self::Light, Self::Instance, Self::Drilling];
+
+    /// The stable word a report prints and a selector filter takes.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Panel => "panel",
+            Self::Container => "container",
+            Self::Object => "object",
+            Self::Camera => "camera",
+            Self::Light => "light",
+            Self::Instance => "instance",
+            Self::Drilling => "drilling",
+        }
+    }
+
+    /// Reads the word back, without case.
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.word().eq_ignore_ascii_case(text))
+    }
 }
 
 /// A property predicate: the named property must equal the given value.

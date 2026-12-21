@@ -41,8 +41,8 @@ use std::sync::Arc;
 use bytemuck::{Pod, Zeroable};
 use geom::{Aabb, DMat4, DVec3, MeshData};
 use scene::{
-    Camera, ContactShadows, DecorId, FaceShading, Faced, Frustum, Grid, Lighting, MAX_POINT_LIGHTS, Polyline,
-    ProductEnvelope, SceneFrame, ShadingStyle,
+    Camera, ContactShadows, DecorId, FaceShading, Faced, Frustum, Grid, Lighting, MAX_AREA_LIGHTS, MAX_POINT_LIGHTS,
+    Polyline, ProductEnvelope, SceneFrame, ShadingStyle,
 };
 use thiserror::Error;
 use wgpu::util::DeviceExt as _;
@@ -76,6 +76,14 @@ pub(crate) const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm
 /// `Depth32Float` is the one depth format every backend can both render to and compare against; the
 /// comparison sampler reads it as `texture_depth_2d`, and the map is 16 MB.
 pub(crate) const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// The sample count of the scene target: every face, edge, line and plate the viewport draws.
+///
+/// Four is the count every backend gives the colour and depth-stencil formats the target uses, and
+/// it is what turns a panel's slanted edge and its ink line into blended pixels instead of a
+/// staircase. The shadow map and the ground mask stay single-sampled: they are world-space buffers
+/// the shader reads, not a picture on the screen.
+pub(crate) const SCENE_SAMPLES: u32 = 4;
 
 /// The most views one frame may split into; the camera uniform holds one slot per view.
 pub const MAX_VIEWS: usize = 4;
@@ -202,9 +210,18 @@ struct CameraUniform {
     light_direction: [f32; 4],
     light_color: [f32; 4],
     point_count: [u32; 4],
+    /// `xyz` world position, `w` one for an area light's viewport proxy and zero for a real point.
     point_position: [[f32; 4]; MAX_POINT_LIGHTS],
     /// Linear RGB and, in `a`, the radiant power in watts.
     point_color: [[f32; 4]; MAX_POINT_LIGHTS],
+    /// `x` the number of rectangular emitters the viewport shades from their centres.
+    area_count: [u32; 4],
+    /// `xyz` the centre of a rectangular emitter, `w` its radiant power in watts.
+    area_position: [[f32; 4]; MAX_AREA_LIGHTS],
+    /// `xyz` the unit normal of the face the emitter shows the room; `w` unused.
+    area_normal: [[f32; 4]; MAX_AREA_LIGHTS],
+    /// Linear RGB of the emitter in `xyz`; `w` unused.
+    area_color: [[f32; 4]; MAX_AREA_LIGHTS],
     /// Gamma-space RGB and, in `a`, the shadow strength: the ground's plate and the faces' occlusion.
     shadow: [f32; 4],
     /// `x` the floor plate's half-size in millimetres, `y` and `z` one mask texel, `w` the penumbra
@@ -225,6 +242,9 @@ struct CameraUniform {
 struct RenderTargets {
     color_texture: wgpu::Texture,
     color_view: wgpu::TextureView,
+    /// The multisampled colour the scene passes draw into, resolved into [`Self::color_view`].
+    _msaa_color_texture: wgpu::Texture,
+    msaa_color_view: wgpu::TextureView,
     _depth_texture: wgpu::Texture,
     depth_view: wgpu::TextureView,
 }
@@ -247,19 +267,39 @@ impl RenderTargets {
                 | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
+        // The scene draws into this one and resolves into `color`, which is the plain texture egui
+        // samples and a read-back copies: a multisampled texture cannot be sampled or copied.
+        let msaa_color = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Z3L viewport multisampled colour"),
+            size,
+            mip_level_count: 1,
+            sample_count: SCENE_SAMPLES,
+            dimension: wgpu::TextureDimension::D2,
+            format: COLOR_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
         let depth = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Z3L viewport depth"),
             size,
             mip_level_count: 1,
-            sample_count: 1,
+            sample_count: SCENE_SAMPLES,
             dimension: wgpu::TextureDimension::D2,
             format: DEPTH_FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
         let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
+        let msaa_color_view = msaa_color.create_view(&wgpu::TextureViewDescriptor::default());
         let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
-        Self { color_texture: color, color_view, _depth_texture: depth, depth_view }
+        Self {
+            color_texture: color,
+            color_view,
+            _msaa_color_texture: msaa_color,
+            msaa_color_view,
+            _depth_texture: depth,
+            depth_view,
+        }
     }
 }
 
@@ -804,8 +844,15 @@ impl ViewportRenderer {
                     .slot(decor.id(), || Ok(DecorGroup::of(device, queue, &decor_layout, &decor_sampler, decor)))?,
                 None => Arc::clone(&white),
             };
+            let emission = [
+                drawable.surface.emission[0],
+                drawable.surface.emission[1],
+                drawable.surface.emission[2],
+                drawable.surface.emission_strength,
+            ];
             let faces = self.faces.slot(
-                FaceKey::new(&drawable.mesh, drawable.world_transform, drawable.color, drawable.faced()),
+                FaceKey::new(&drawable.mesh, drawable.world_transform, drawable.color, drawable.faced())
+                    .with_emission(emission),
                 || {
                     build_mesh(
                         device,
@@ -813,6 +860,7 @@ impl ViewportRenderer {
                         &drawable.mesh,
                         drawable.world_transform,
                         drawable.color,
+                        emission,
                         drawable.faced(),
                     )
                 },
@@ -1009,9 +1057,9 @@ impl ViewportRenderer {
         // edge leaves the background there instead of the previous frame's image.
         {
             let color_attachment = Some(wgpu::RenderPassColorAttachment {
-                view: &self.targets.color_view,
+                view: &self.targets.msaa_color_view,
                 depth_slice: None,
-                resolve_target: None,
+                resolve_target: Some(&self.targets.color_view),
                 ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store },
             });
             let depth_attachment = wgpu::RenderPassDepthStencilAttachment {
@@ -1039,9 +1087,9 @@ impl ViewportRenderer {
             let passes = view.passes();
             let (x, y, width, height) = region.scissor(self.size[0], self.size[1]);
             let color_attachment = Some(wgpu::RenderPassColorAttachment {
-                view: &self.targets.color_view,
+                view: &self.targets.msaa_color_view,
                 depth_slice: None,
-                resolve_target: None,
+                resolve_target: Some(&self.targets.color_view),
                 ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
             });
             let depth_attachment = wgpu::RenderPassDepthStencilAttachment {
@@ -1232,6 +1280,7 @@ fn camera_uniform(
     let eye = camera.eye();
     let light = lighting.key_direction.try_normalize().unwrap_or(DVec3::Z);
     let (point_count, point_position, point_color) = point_uniforms(lighting);
+    let (area_count, area_position, area_normal, area_color) = area_uniforms(lighting);
     CameraUniform {
         view_projection: camera.view_projection(aspect).as_mat4().to_cols_array_2d(),
         camera_position: [eye.x as f32, eye.y as f32, eye.z as f32, 1.0],
@@ -1245,6 +1294,10 @@ fn camera_uniform(
         point_count,
         point_position,
         point_color,
+        area_count,
+        area_position,
+        area_normal,
+        area_color,
         shadow: shadow_uniform(shadows, light),
         shadow_plane: [
             extent_mm as f32,
@@ -1276,9 +1329,10 @@ fn build_mesh(
     mesh: &MeshData,
     transform: DMat4,
     color: [f32; 4],
+    emission: [f32; 4],
     faced: Option<Faced<'_>>,
 ) -> Result<GpuMesh, RenderError> {
-    let (vertices, indices) = world_vertices(index, mesh, transform, color, faced)?;
+    let (vertices, indices) = world_vertices(index, mesh, transform, color, emission, faced)?;
     let index_count = u32::try_from(indices.len()).map_err(|_| RenderError::MeshTooLarge { index })?;
     let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("Z3L drawable vertices"),
@@ -1318,11 +1372,45 @@ fn point_uniforms(lighting: &Lighting) -> ([u32; 4], [[f32; 4]; MAX_POINT_LIGHTS
         let position = if point.position.is_finite() { point.position } else { DVec3::ZERO };
         let color = if point.color.iter().all(|component| component.is_finite()) { point.color } else { [1.0; 3] };
         let power = if point.power.is_finite() && point.power >= 0.0 { point.power } else { 0.0 };
-        positions[index] = [position.x as f32, position.y as f32, position.z as f32, 0.0];
+        positions[index] =
+            [position.x as f32, position.y as f32, position.z as f32, if point.proxy { 1.0 } else { 0.0 }];
         colors[index] = [color[0], color[1], color[2], power];
         count += 1;
     }
     ([count as u32, 0, 0, 0], positions, colors)
+}
+
+/// Packs the rectangular emitters for the viewport's centre approximation.
+///
+/// A viewport shades a rectangle from its middle with the face's own normal and watts, so the
+/// diffuse irradiance it gives a surface follows the same cosine the final tracer samples. A
+/// non-finite value is replaced by a dark or unit value rather than allowed to poison a frame.
+/// One row per rectangular emitter in the viewport's uniform: position, face normal or colour.
+type AreaRow = [f32; 4];
+/// The four rows the scene shader reads for a rectangular emitter array.
+type AreaRows = [AreaRow; MAX_AREA_LIGHTS];
+
+fn area_uniforms(lighting: &Lighting) -> ([u32; 4], AreaRows, AreaRows, AreaRows) {
+    let mut positions = [[0.0; 4]; MAX_AREA_LIGHTS];
+    let mut normals = [[0.0; 4]; MAX_AREA_LIGHTS];
+    let mut colors = [[0.0; 4]; MAX_AREA_LIGHTS];
+    let mut count = 0usize;
+    for light in lighting.areas.iter().take(MAX_AREA_LIGHTS) {
+        let finite = light.origin.is_finite()
+            && light.half_width.is_finite()
+            && light.half_height.is_finite()
+            && light.color.iter().all(|channel| channel.is_finite())
+            && light.power.is_finite();
+        if !finite || light.power <= 0.0 || light.area_mm2() <= 0.0 {
+            continue;
+        }
+        let normal = light.normal();
+        positions[count] = [light.origin.x as f32, light.origin.y as f32, light.origin.z as f32, light.power];
+        normals[count] = [normal.x as f32, normal.y as f32, normal.z as f32, 0.0];
+        colors[count] = [light.color[0], light.color[1], light.color[2], 0.0];
+        count += 1;
+    }
+    ([count as u32, 0, 0, 0], positions, normals, colors)
 }
 
 #[cfg(test)]
@@ -1335,10 +1423,38 @@ mod tests {
     use crate::geometry::{EDGE_INK, MAX_GRID_DIVISIONS, MAX_VERTICES, edge_ink};
     use crate::geometry::{floor_indices, floor_vertices};
     use crate::ground::{GroundKey, penumbra_texels};
-    use crate::pipelines::{FACE_DEPTH_BIAS, MAX_STENCIL_OWNERS, STENCIL_MASK, face_depth_state, floor_depth_state};
+    use crate::pipelines::{
+        FACE_DEPTH_BIAS, MAX_STENCIL_OWNERS, STENCIL_MASK, face_depth_state, floor_depth_state, scene_multisample,
+    };
     use geom::{DMat4, DVec2, MeshData};
     use model::Id;
     use scene::{Decor, Drawable, Grid, Polyline, ProductEnvelope, ProductEnvelopeState, SceneColors};
+
+    #[test]
+    fn the_light_exposure_in_the_shader_is_the_scenes_own() {
+        // The two shaders read one exposure constant, and this crate cannot import it: the value is
+        // written into WGSL beside `scene::LIGHT_EXPOSURE`, so a drift is a sentence here rather than
+        // a viewport and a final render that disagree about how bright a lamp is (U161).
+        let source = include_str!("scene.wgsl");
+        let line = source
+            .lines()
+            .find(|line| line.trim_start().starts_with("const POINT_EXPOSURE"))
+            .expect("the shader names its exposure");
+        let value: f32 = line
+            .split('=')
+            .nth(1)
+            .and_then(|value| value.trim().trim_end_matches(';').trim().parse().ok())
+            .expect("the exposure is a number");
+        assert!((value - scene::LIGHT_EXPOSURE).abs() < f32::EPSILON, "{value} is not `scene::LIGHT_EXPOSURE`");
+        assert!(source.contains("metres_squared"), "a lamp's falloff is in the unit watts are defined in");
+    }
+
+    #[test]
+    fn the_viewport_shader_adds_emission_to_the_shaded_colour() {
+        let source = include_str!("scene.wgsl");
+        assert!(source.contains("fn emission_of"), "the viewport maps emission into the display range");
+        assert!(source.contains("areas.specular + emission_of(emission)"), "the shaded face adds its surface emission");
+    }
 
     fn triangle() -> MeshData {
         MeshData {
@@ -1467,7 +1583,8 @@ mod tests {
     fn vertices_are_transformed_into_world_space() {
         let mesh = triangle();
         let transform = DMat4::from_translation(DVec3::new(100.0, 20.0, 5.0));
-        let (vertices, indices) = world_vertices(0, &mesh, transform, [1.0, 0.5, 0.25, 1.0], None).expect("valid mesh");
+        let (vertices, indices) =
+            world_vertices(0, &mesh, transform, [1.0, 0.5, 0.25, 1.0], [0.0; 4], None).expect("valid mesh");
 
         assert_eq!(indices, vec![0, 1, 2]);
         assert_eq!(vertices.len(), 3);
@@ -1478,13 +1595,26 @@ mod tests {
     }
 
     #[test]
+    fn emission_reaches_the_face_vertices_and_hostile_values_are_clamped() {
+        let mesh = triangle();
+        let emission = [0.05, 0.22, 1.0, 5.0];
+        let (vertices, _) =
+            world_vertices(0, &mesh, DMat4::IDENTITY, [0.0, 0.0, 0.0, 1.0], emission, None).expect("valid mesh");
+        assert_eq!(vertices[0].emission, emission, "a Light material's colour reaches the viewport vertex");
+        let hostile = [f32::NAN, -1.0, 2.0, f32::INFINITY];
+        let (vertices, _) = world_vertices(0, &mesh, DMat4::IDENTITY, [0.0; 4], hostile, None).expect("valid mesh");
+        assert_eq!(vertices[0].emission, [0.0, 0.0, 1.0, 0.0], "a non-finite emission cannot poison the shader");
+    }
+
+    #[test]
     fn meshes_without_normals_are_expanded_for_flat_shading() {
         let mesh = MeshData {
             positions: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]],
             normals: Vec::new(),
             indices: vec![0, 1, 2],
         };
-        let (vertices, indices) = world_vertices(0, &mesh, DMat4::IDENTITY, [1.0; 4], None).expect("valid mesh");
+        let (vertices, indices) =
+            world_vertices(0, &mesh, DMat4::IDENTITY, [1.0; 4], [0.0; 4], None).expect("valid mesh");
         assert_eq!(vertices.len(), 3);
         assert_eq!(indices, vec![0, 1, 2]);
         assert!((vertices[0].normal[2] - 1.0).abs() < 1.0e-6);
@@ -1547,13 +1677,24 @@ mod tests {
         let active = SceneColors::DARK.product_envelope_active;
         let inactive = SceneColors::DARK.product_envelope_inactive;
         let open = product_envelope(1, DVec3::new(600.0, 400.0, 700.0), ProductEnvelopeState::Open);
-        let vertices = product_envelope_vertices(&[open], active, inactive).expect("a valid envelope");
+        let vertices =
+            product_envelope_vertices(std::slice::from_ref(&open), active, inactive).expect("a valid envelope");
 
         // Twelve edges, each at most one dash cycle per 1/24 of the longest side.
         assert_eq!(vertices.len() % 2, 0, "a line list is drawn in pairs");
         assert!(vertices.len() > 12, "twelve edges need more than one dash each");
         assert!(vertices.len() <= 12 * 2 * 26, "the dash cycle bounds the vertex count: {}", vertices.len());
         assert!(vertices.iter().all(|vertex| vertex.color == active), "an open product draws in the active ink");
+
+        // A picked envelope takes the ink the frame gave it instead of its state's ink (X162).
+        let chosen = [0.9, 0.2, 0.3, 1.0];
+        let mut picked = open;
+        picked.color = Some(chosen);
+        let picked_vertices = product_envelope_vertices(&[picked], active, inactive).expect("a valid envelope");
+        assert!(
+            picked_vertices.iter().all(|vertex| vertex.color == chosen),
+            "the picked envelope draws in its own ink"
+        );
 
         // The first edge runs along X from the zero corner; the first dash is painted and the next
         // one starts after a gap, so the edge is visibly not a solid line.
@@ -1595,6 +1736,7 @@ mod tests {
             height: 100.0,
             world_transform: DMat4::IDENTITY,
             state: ProductEnvelopeState::Open,
+            color: None,
         };
         let vertices = product_envelope_vertices(&[envelope], active, inactive).expect("a valid envelope");
         assert!(vertices.len().is_multiple_of(2), "a line list is drawn in pairs");
@@ -1672,20 +1814,20 @@ mod tests {
         let mut mesh = triangle();
         mesh.indices[2] = 3;
         assert_eq!(
-            world_vertices(4, &mesh, DMat4::IDENTITY, [1.0; 4], None),
+            world_vertices(4, &mesh, DMat4::IDENTITY, [1.0; 4], [0.0; 4], None),
             Err(RenderError::InvalidMesh { index: 4 })
         );
 
         let mut mesh = triangle();
         mesh.normals.pop();
         assert_eq!(
-            world_vertices(0, &mesh, DMat4::IDENTITY, [1.0; 4], None),
+            world_vertices(0, &mesh, DMat4::IDENTITY, [1.0; 4], [0.0; 4], None),
             Err(RenderError::InvalidMesh { index: 0 })
         );
 
         let empty = MeshData::default();
         assert_eq!(
-            world_vertices(0, &empty, DMat4::IDENTITY, [1.0; 4], None),
+            world_vertices(0, &empty, DMat4::IDENTITY, [1.0; 4], [0.0; 4], None),
             Err(RenderError::EmptyMesh { index: 0 })
         );
     }
@@ -1883,6 +2025,35 @@ mod tests {
     }
 
     #[test]
+    fn an_area_light_reaches_the_uniform_with_its_face_and_its_proxy_is_flagged() {
+        let mut lighting = Lighting::default();
+        lighting.areas.push(scene::AreaLight {
+            origin: DVec3::new(0.0, 500.0, 2_000.0),
+            half_width: DVec3::new(500.0, 0.0, 0.0),
+            half_height: DVec3::new(0.0, 650.0, 0.0),
+            color: [0.9, 0.8, 0.7],
+            power: 40.0,
+            portal: None,
+        });
+        let normal = lighting.areas[0].normal();
+        lighting.points.push(scene::PointLight {
+            position: DVec3::new(0.0, 500.0, 2_000.0),
+            color: [0.9, 0.8, 0.7],
+            power: 40.0,
+            proxy: true,
+        });
+
+        let (count, position, _color) = point_uniforms(&lighting);
+        assert_eq!(count[0], 1);
+        assert_eq!(position[0][3], 1.0, "a proxy point is flagged for the viewport shader to skip");
+        let (areas, origin, face, tint) = area_uniforms(&lighting);
+        assert_eq!(areas[0], 1);
+        assert_eq!(origin[0], [0.0, 500.0, 2_000.0, 40.0]);
+        assert_eq!(face[0], [normal.x as f32, normal.y as f32, normal.z as f32, 0.0]);
+        assert_eq!(tint[0], [0.9, 0.8, 0.7, 0.0]);
+    }
+
+    #[test]
     fn point_lights_fill_the_uniform_and_stop_at_the_budget() {
         let mut lighting = Lighting::default();
         for index in 0..MAX_POINT_LIGHTS + 2 {
@@ -1890,6 +2061,7 @@ mod tests {
                 position: DVec3::new(index as f64, 0.0, 0.0),
                 color: [0.25, 0.5, 0.75],
                 power: 1000.0,
+                proxy: false,
             });
         }
 
@@ -1991,6 +2163,16 @@ mod tests {
     }
 
     #[test]
+    fn the_scene_target_is_multisampled_and_the_offline_masks_are_not() {
+        // Every tariff of the scene pass draws into one multisampled attachment, so one count is
+        // shared by the face, line and plate pipelines; the shadow map and the ground mask render
+        // into single-sample textures of their own.
+        assert_eq!(crate::SCENE_SAMPLES, 4);
+        assert_eq!(scene_multisample().count, crate::SCENE_SAMPLES);
+        assert_eq!(wgpu::MultisampleState::default().count, 1);
+    }
+
+    #[test]
     fn a_translucent_face_pass_writes_no_depth() {
         let ghost = face_depth_state(ShadingStyle::Translucent);
         assert_eq!(ghost.depth_write_enabled, Some(false), "a ghost must not occlude the next object");
@@ -2062,7 +2244,7 @@ mod tests {
     #[test]
     fn a_drawable_centre_is_the_world_space_centre_of_its_bounds() {
         let transform = DMat4::from_translation(DVec3::new(100.0, 20.0, 5.0));
-        let (vertices, _) = world_vertices(0, &triangle(), transform, [1.0; 4], None).expect("a valid mesh");
+        let (vertices, _) = world_vertices(0, &triangle(), transform, [1.0; 4], [0.0; 4], None).expect("a valid mesh");
         let centre = faces_centre(&vertices);
         assert!((centre - DVec3::new(105.0, 25.0, 5.0)).length() < 1.0e-9);
         assert_eq!(faces_centre(&[]), DVec3::ZERO, "a drawable with no vertex sorts at the origin");
@@ -2228,6 +2410,28 @@ mod tests {
         assert_eq!(renderer.edge_slots.len(), 1);
     }
 
+    #[test]
+    fn the_edge_ink_is_part_of_the_edge_buffer_key() {
+        // The line buffer carries the frame's edge ink and display strength; a strength switch
+        // rebuilds the lines and leaves the faces alone.
+        let Some((device, queue)) = noop_device() else {
+            println!("this build has no noop backend to upload geometry with");
+            return;
+        };
+        let id = Id::new(1).expect("id");
+        let mesh = Arc::new(triangle());
+        let edges: Arc<[u32]> = Arc::from(vec![0, 1, 1, 2]);
+        let mut frame = SceneFrame::default();
+        frame.push(Drawable::new(id, Arc::clone(&mesh), DMat4::IDENTITY, [1.0; 4]).with_edges(Arc::clone(&edges)));
+        let mut renderer = ViewportRenderer::new(&device, 320, 240);
+        renderer.upload(&device, &queue, &frame).expect("the frame uploads");
+        let plain = Arc::clone(renderer.drawables[0].edges.as_ref().expect("the lines"));
+        frame.edge_strength = 0.4;
+        renderer.upload(&device, &queue, &frame).expect("the faded frame uploads");
+        let faded = Arc::clone(renderer.drawables[0].edges.as_ref().expect("the lines"));
+        assert!(!Arc::ptr_eq(&plain, &faded), "a different ink builds its own line buffer");
+    }
+
     /// Copies the renderer's colour target back, which is what the preview will do (J10).
     fn read_pixels(renderer: &ViewportRenderer, device: &wgpu::Device, queue: &wgpu::Queue) -> Vec<u8> {
         renderer.read_color(device, queue).expect("the picture can be read back")
@@ -2282,13 +2486,81 @@ mod tests {
         renderer.upload(&device, &queue, &frame).expect("the frame uploads");
         renderer.render(&device, &queue, &frame);
         let pixels = read_pixels(&renderer, &device, &queue);
-        let ink = crate::geometry::edge_ink(frame.edge_strength);
+        // The scene target is multisampled, so a slanted line is a run of blended pixels instead of
+        // exact ink: a pixel counts as drawn when it differs from the clear colour it stands on.
+        let background = frame.background.map(|channel| (channel * 255.0).round() as i32);
+        let drawn = |pixels: &[u8]| {
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|pixel| {
+                    pixel.iter().enumerate().any(|(channel, value)| (i32::from(*value) - background[channel]).abs() > 1)
+                })
+                .count()
+        };
         let half = pixels.len() / 2;
-        let upper = pixels_of(&pixels[..half], ink);
-        let lower = pixels_of(&pixels[half..], ink);
+        let upper = drawn(&pixels[..half]);
+        let lower = drawn(&pixels[half..]);
         assert_eq!(renderer.edge_slots.len(), 2, "each drawable owns one edge buffer");
         assert!(upper > 20, "the upper drawable's own line buffer is drawn, {upper} pixels");
         assert!(lower > 20, "and the lower drawable's is drawn too, from its own buffer: {lower} pixels");
+    }
+
+    #[test]
+    #[ignore = "needs a GPU adapter; reads a slanted panel back and counts its blended edge pixels"]
+    fn a_slanted_panel_edge_is_blended_pixels_and_not_a_staircase() {
+        let Some((device, queue)) = gpu_device() else {
+            println!("this machine has no GPU adapter to read a slanted panel back with");
+            return;
+        };
+        let side = 600.0;
+        let id = Id::new(1).expect("id");
+        let mesh = Arc::new(board(side));
+        // A board turned inside its own plane, so all four of its silhouette edges cross the pixel
+        // grid at a slant: without multisampling every edge pixel is either background or face, and
+        // with it the boundary carries the blends of the samples it covers.
+        let camera = Camera::default().looked_from(DVec3::new(0.0, 0.0, 2000.0), DVec3::X, DVec3::Y, -DVec3::Z);
+        let mut frame = SceneFrame {
+            camera,
+            shading: ShadingStyle::Shaded,
+            grid: Grid { visible: false, ..Grid::default() },
+            floor_opacity: 0.0,
+            ..SceneFrame::default()
+        };
+        frame.lighting.key_direction = DVec3::new(0.0, 0.0, 1.0);
+        frame.lighting.key_color = [1.0, 1.0, 1.0];
+        frame.lighting.ambient = 0.0;
+        let centre = DVec3::new(side * 0.5, side * 0.5, 0.0);
+        let rotation = DMat4::from_rotation_z(0.45);
+        let turn = DMat4::from_translation(-rotation.transform_point3(centre)) * rotation;
+        frame.push(Drawable::new(id, Arc::clone(&mesh), turn, [0.5, 0.5, 0.5, 1.0]));
+        let region = ViewRegion { x: 0, y: 0, width: 200, height: 200 };
+        let view = ViewSpec {
+            camera,
+            region,
+            shading: ShadingStyle::Shaded,
+            shadows: ContactShadows { visible: false, ..ContactShadows::default() },
+            decor_grid: None,
+        };
+        let mut renderer = ViewportRenderer::new(&device, 200, 200);
+        renderer.upload(&device, &queue, &frame).expect("the frame uploads");
+        renderer.render_views(&device, &queue, &frame, &frame.lighting, &[view]);
+        let pixels = read_pixels(&renderer, &device, &queue);
+        let red = |x: usize, y: usize| pixels[(y * 200 + x) * 4];
+        let background = red(0, 0);
+        let face = red(100, 100);
+        assert!(face > background + 50, "the panel covers the middle: {face} over {background}");
+        let mut blended = 0usize;
+        for y in 0..200 {
+            for x in 0..200 {
+                let value = red(x, y);
+                if value > background + 8 && value < face - 8 {
+                    blended += 1;
+                }
+            }
+        }
+        assert!(blended > 50, "the turned edge is a run of blended pixels, not a staircase: {blended}");
     }
 
     /// A square board `side` millimetres across, facing `+Z`, with its zero corner at the minimum.

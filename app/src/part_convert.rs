@@ -36,13 +36,7 @@ pub(crate) fn convert_basis_part(document: &import::basis::Document, fallback: &
     let mut ids: Vec<Option<Id>> = vec![None; plan.nodes().len()];
     for (index, node) in plan.nodes().iter().enumerate() {
         let parent = node.parent.and_then(|parent| ids.get(parent).copied().flatten()).unwrap_or(root);
-        let name = match node.name.as_deref().map(str::trim).filter(|name| !name.is_empty()) {
-            Some(name) => name.to_owned(),
-            None => match node.kind {
-                PlannedKind::Product { .. } | PlannedKind::Component => fallback.to_owned(),
-                _ => format!("Part {}", index.saturating_add(1)),
-            },
-        };
+        let name = node.resolved_name(fallback);
         let id = create_node(&mut project, parent, name, node)?;
         if let Some(id) = id
             && let Some(class) = node.class
@@ -76,7 +70,7 @@ fn create_node(project: &mut Project, parent: Id, name: String, node: &Planned) 
             .add_object(parent, name, node.placement, Geometry::mesh(mesh.clone()))
             .map_err(|error| error.to_string())?,
         PlannedKind::Primitive { solid } => create_primitive(project, parent, name, node.placement, *solid)?,
-        PlannedKind::Panel { outline, size, thickness, holes, machining, .. } => {
+        PlannedKind::Panel { outline, size, thickness, holes, machining, decor_direction, .. } => {
             let panel = match outline {
                 Some(outline) => project
                     .add_panel_with_outline(parent, name, *size, outline.clone(), &[], None, *thickness, node.placement)
@@ -96,6 +90,9 @@ fn create_node(project: &mut Project, parent: Id, name: String, node: &Planned) 
             }
             for operation in machining {
                 add_machining(project, panel, operation)?;
+            }
+            if let Some(direction) = decor_direction {
+                project.set_node_decor_direction(panel, Some(*direction)).map_err(|error| error.to_string())?;
             }
             panel
         }

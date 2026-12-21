@@ -33,12 +33,14 @@ use std::sync::Arc;
 
 use geom::{Aabb, DMat4, DQuat, DVec2, DVec3, DVec4, MeshData};
 use model::Id;
+use units::Length;
 
-use crate::ray::{ray_hit_drawable, ray_hit_polyline, ray_hit_product_envelope};
+use crate::ray::{ray_hit_drawable, ray_hit_polyline, ray_hit_product_envelope, ray_hit_product_envelope_edges};
 
 pub mod band;
 pub mod camera;
 pub mod decor;
+pub mod environment;
 pub mod ray;
 
 pub use band::{BandCoverage, NdcRect};
@@ -46,7 +48,14 @@ pub use camera::{
     Camera, CameraError, DEFAULT_FOV_Y, MAX_DISTANCE_MM, MAX_PITCH, MIN_DISTANCE_MM, MIN_PITCH, POLE_TOLERANCE,
     Projection, ProjectionToggle, canonical_up,
 };
-pub use decor::{Decor, DecorError, DecorId, DecorImage, DecorMapping, Faced, MAX_DECOR_SIDE, Turns};
+pub use decor::{
+    Decor, DecorDirection, DecorError, DecorId, DecorImage, DecorMapping, DecorProjection, Faced, FibreAxis,
+    MAX_DECOR_SIDE, NormalMap, Turns,
+};
+pub use environment::{
+    EnvironmentMap, HdriError, HdriImage, IesProfile, IesProfileError, MAX_HDRI_PIXELS, MAX_HDRI_RADIANCE,
+    MAX_HDRI_SIDE, Sky, SkyError, parse_hdr,
+};
 pub use ray::{LINE_PICK_RADIUS_POINTS, Ray, ray_segment, ray_triangle};
 
 /// Gamma-space colour of a selected line chain.
@@ -300,6 +309,20 @@ impl Default for ContactShadows {
 /// the viewport.
 pub const MAX_POINT_LIGHTS: usize = 8;
 
+/// The exposure that turns a lamp's watts into the key light's own units.
+///
+/// The viewport and the final render both read a world in millimetres and a lamp's power in watts,
+/// while the key light is an irradiance multiplier with no physical unit. This constant is the one
+/// bridge between them: a thousand-watt point light one metre from a surface gives about `0.48` of a
+/// key light of intensity one, and the same number is written into `crates/render/src/scene.wgsl`
+/// and `crates/final/src/gpu/shader.wgsl`. Without it a lamp would be a millionth of the key light in
+/// the viewport and a rival of the sun in the tracer, which is what made every authored light look
+/// broken (`plan/notes/U161.md`).
+///
+/// A test in `crates/render` and `crates/final` reads the shader source and fails when one of the two
+/// copies drifts from this value.
+pub const LIGHT_EXPOSURE: f32 = 0.006;
+
 /// A point light in world space.
 ///
 /// The power is in watts, following Blender's point-light unit: a light of 1000 W at one metre
@@ -315,6 +338,13 @@ pub struct PointLight {
     pub color: [f32; 3],
     /// Radiant power in watts.
     pub power: f32,
+    /// Whether this is the viewport's centre proxy for an area light rather than an authored point
+    /// light.
+    ///
+    /// The viewport has no area shading and shades a window or a strip from the middle of its face;
+    /// the final tracer samples the area itself and skips every proxy, so one lamp is never counted
+    /// twice and a proxy never becomes a hard delta light in a plate.
+    pub proxy: bool,
 }
 
 /// The largest number of rectangular emitters one frame carries.
@@ -323,6 +353,217 @@ pub struct PointLight {
 /// and a fifth is a scene that does not fit rather than an image that silently loses a source. The
 /// document holds as many as a maker authors, and only the first four in tree order reach a frame.
 pub const MAX_AREA_LIGHTS: usize = 4;
+
+/// The most triangles one portal aperture carries (Y42).
+///
+/// An aperture is a small set of axis-aligned rectangles from the occluders' own edges, so eight
+/// triangles (four rectangles) cover an L-shaped opening and a mullioned window; a finer aperture
+/// refuses the triangulation and falls back to the inscribed rectangle.
+pub const MAX_PORTAL_TRIANGLES: usize = 8;
+
+/// One triangle of a portal aperture, in world millimetres.
+///
+/// The triangle is the unit of the aperture's cumulative area table: a point is drawn uniformly over
+/// the whole opening by picking a triangle by its area and a barycentric point inside it (Y42).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PortalTriangle {
+    /// The first vertex, in world millimetres.
+    pub a: DVec3,
+    /// The second vertex, in world millimetres.
+    pub b: DVec3,
+    /// The third vertex, in world millimetres.
+    pub c: DVec3,
+}
+
+impl PortalTriangle {
+    /// A triangle with no extent, used to fill the fixed portal array.
+    pub const ZERO: Self = Self { a: DVec3::ZERO, b: DVec3::ZERO, c: DVec3::ZERO };
+
+    /// A triangle from its three world-space vertices.
+    pub fn new(a: DVec3, b: DVec3, c: DVec3) -> Self {
+        Self { a, b, c }
+    }
+
+    /// The area of the triangle in square millimetres, or 0 for a degenerate one.
+    pub fn area_mm2(&self) -> f64 {
+        let area = 0.5 * (self.b - self.a).cross(self.c - self.a).length();
+        if area.is_finite() && area > 0.0 { area } else { 0.0 }
+    }
+
+    /// Whether `point` lies inside the triangle projected onto its plane.
+    pub fn contains(&self, point: DVec3) -> bool {
+        let e0 = self.b - self.a;
+        let e1 = self.c - self.a;
+        let v = point - self.a;
+        let d00 = e0.dot(e0);
+        let d01 = e0.dot(e1);
+        let d11 = e1.dot(e1);
+        let denom = d00 * d11 - d01 * d01;
+        if !denom.is_finite() || denom.abs() <= 1.0e-12 {
+            return false;
+        }
+        let d20 = v.dot(e0);
+        let d21 = v.dot(e1);
+        let beta = (d11 * d20 - d01 * d21) / denom;
+        let gamma = (d00 * d21 - d01 * d20) / denom;
+        let alpha = 1.0 - beta - gamma;
+        let epsilon = -1.0e-9;
+        alpha >= epsilon && beta >= epsilon && gamma >= epsilon
+    }
+}
+
+/// An opening through an occluder between a light and the room (Y24, Y42).
+///
+/// The portal is an aperture, not a body. Its plane carries the same winding convention as
+/// [`AreaLight`] — the height edge into the width edge — and its aperture is either a triangulated
+/// mesh (`with_triangles`) or the inscribed rectangle `origin ± half_width ± half_height`. The
+/// sampler draws a point uniformly over the aperture's triangles and connects it to the emitter
+/// behind it; the light itself keeps its own face and its own density.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Portal {
+    /// The centre of the opening's plane rectangle, in world millimetres.
+    pub origin: DVec3,
+    /// The half-edge along the opening's `X`, in world millimetres.
+    pub half_width: DVec3,
+    /// The half-edge along the opening's `Y`, in world millimetres.
+    pub half_height: DVec3,
+    /// The aperture triangles when the opening is not a single rectangle.
+    triangles: [PortalTriangle; MAX_PORTAL_TRIANGLES],
+    /// How many of `triangles` are live; zero means the rectangle is the aperture.
+    triangle_count: usize,
+}
+
+impl Portal {
+    /// A rectangular portal from its centre and two half-edges.
+    pub fn rectangle(origin: DVec3, half_width: DVec3, half_height: DVec3) -> Self {
+        Self {
+            origin,
+            half_width,
+            half_height,
+            triangles: [PortalTriangle::ZERO; MAX_PORTAL_TRIANGLES],
+            triangle_count: 0,
+        }
+    }
+
+    /// A portal whose aperture is the triangulated mesh `triangles`.
+    ///
+    /// Answers `None` when the mesh is empty, longer than [`MAX_PORTAL_TRIANGLES`] or carries a
+    /// non-finite vertex: the builder then keeps the inscribed rectangle instead of an aperture the
+    /// sampler cannot price.
+    pub fn with_triangles(
+        origin: DVec3,
+        half_width: DVec3,
+        half_height: DVec3,
+        triangles: &[PortalTriangle],
+    ) -> Option<Self> {
+        if triangles.is_empty() || triangles.len() > MAX_PORTAL_TRIANGLES {
+            return None;
+        }
+        if triangles
+            .iter()
+            .any(|triangle| !triangle.a.is_finite() || !triangle.b.is_finite() || !triangle.c.is_finite())
+        {
+            return None;
+        }
+        let mut array = [PortalTriangle::ZERO; MAX_PORTAL_TRIANGLES];
+        for (slot, triangle) in array.iter_mut().zip(triangles) {
+            *slot = *triangle;
+        }
+        Some(Self { origin, half_width, half_height, triangles: array, triangle_count: triangles.len() })
+    }
+
+    /// The unit normal of the opening, pointing the way the samples are taken.
+    ///
+    /// The order is the one [`AreaLight::normal`] uses — height edge into width edge — so a portal
+    /// recognised parallel to a light faces the same way as that light.
+    pub fn normal(&self) -> DVec3 {
+        self.half_height.cross(self.half_width).try_normalize().unwrap_or(DVec3::Z)
+    }
+
+    /// How many triangles the effective aperture has: the explicit mesh, or the rectangle's two.
+    pub fn triangle_count(&self) -> usize {
+        if self.triangle_count > 0 { self.triangle_count } else { 2 }
+    }
+
+    /// Triangle `index` of the effective aperture, in world millimetres.
+    pub fn triangle(&self, index: usize) -> Option<PortalTriangle> {
+        if self.triangle_count > 0 {
+            return (index < self.triangle_count).then(|| self.triangles.get(index).copied()).flatten();
+        }
+        let corners = self.corners();
+        match index {
+            0 => Some(PortalTriangle::new(corners[0], corners[1], corners[2])),
+            1 => Some(PortalTriangle::new(corners[0], corners[2], corners[3])),
+            _ => None,
+        }
+    }
+
+    /// Whether the aperture is the fallback rectangle rather than an explicit mesh.
+    pub fn is_rectangle(&self) -> bool {
+        self.triangle_count == 0
+    }
+
+    /// The area of the aperture in square millimetres, or 0 for a degenerate one.
+    pub fn area_mm2(&self) -> f64 {
+        let mut total = 0.0;
+        for index in 0..self.triangle_count() {
+            if let Some(triangle) = self.triangle(index) {
+                total += triangle.area_mm2();
+            }
+        }
+        if total.is_finite() && total > 0.0 { total } else { 0.0 }
+    }
+
+    /// The four corners of the portal's plane rectangle in world millimetres.
+    pub fn corners(&self) -> [DVec3; 4] {
+        [
+            self.origin - self.half_width - self.half_height,
+            self.origin - self.half_width + self.half_height,
+            self.origin + self.half_width + self.half_height,
+            self.origin + self.half_width - self.half_height,
+        ]
+    }
+
+    /// Whether `point` lies in the aperture, projected onto its plane.
+    pub fn contains(&self, point: DVec3) -> bool {
+        (0..self.triangle_count()).filter_map(|index| self.triangle(index)).any(|triangle| triangle.contains(point))
+    }
+
+    /// One point of the aperture drawn uniformly by area: `pick` chooses the triangle through the
+    /// cumulative area table and `u` is the barycentric pair inside it (Y42).
+    pub fn sample_point(&self, pick: f64, u: [f64; 2]) -> Option<DVec3> {
+        let total = self.area_mm2();
+        if !total.is_finite() || total <= 0.0 {
+            return None;
+        }
+        let target = pick.clamp(0.0, 0.999_999_999_999) * total;
+        let mut cumulative = 0.0;
+        let mut chosen = None;
+        for index in 0..self.triangle_count() {
+            let triangle = self.triangle(index)?;
+            cumulative += triangle.area_mm2();
+            if cumulative > target {
+                chosen = Some(triangle);
+                break;
+            }
+        }
+        let triangle = chosen?;
+        let root = u[0].clamp(0.0, 1.0).sqrt();
+        let beta = root * u[1].clamp(0.0, 1.0);
+        let alpha = 1.0 - root;
+        let gamma = 1.0 - alpha - beta;
+        Some(triangle.a * alpha + triangle.b * beta + triangle.c * gamma)
+    }
+
+    /// The area density of a point on the aperture: `1 / area` inside it and zero outside.
+    pub fn area_pdf(&self, point: DVec3) -> f64 {
+        let total = self.area_mm2();
+        if !total.is_finite() || total <= 0.0 || !self.contains(point) {
+            return 0.0;
+        }
+        1.0 / total
+    }
+}
 
 /// A rectangular emitter in world space: its face, its colour and its watts.
 ///
@@ -346,6 +587,12 @@ pub struct AreaLight {
     pub color: [f32; 3],
     /// Radiant power in watts, the unit a point light already uses (ADR 0039).
     pub power: f32,
+    /// The aperture this light is seen through, when an occluder in front of it has one (Y24).
+    ///
+    /// An absent portal leaves the rectangle's sampling exactly as it was: a scene with no aperture
+    /// in front of its lights is the picture it always was. The frame's builder recognises an
+    /// opening in parallel opaque geometry and fills this; only the final tracer reads it.
+    pub portal: Option<Portal>,
 }
 
 impl AreaLight {
@@ -404,6 +651,13 @@ pub struct Lighting {
     pub key_direction: DVec3,
     /// Linear RGB intensity of the key light.
     pub key_color: [f32; 3],
+    /// Whether the key light is the built-in default rather than an authored sun.
+    ///
+    /// A final render treats the built-in key as global light: the render place can switch it off
+    /// along with the studio environment while every authored light stays as it is. An authored sun
+    /// sets this to `false`; a scene with no sun keeps the built-in key for the viewport and for a
+    /// render that asks for global light.
+    pub key_is_default: bool,
     /// Fraction of the surface colour visible without direct light.
     pub ambient: f32,
     /// Point lights in tree order, at most [`MAX_POINT_LIGHTS`] of them when built from a scene.
@@ -422,6 +676,19 @@ pub struct Lighting {
     /// black. It is not the viewport's background colour — that is view state (ADR 0029) and never a
     /// radiance — and a frame that says nothing is black, which is what every view drew before.
     pub environment: [f32; 3],
+    /// The physical sky when the scene chooses one (Y32); the uniform `environment` still applies
+    /// where the sky gives no light below its horizon.
+    pub sky: Option<Sky>,
+    /// Photometric tables aligned with [`Lighting::points`]: `point_ies[i]` shapes `points[i]`.
+    ///
+    /// A shorter list or a `None` entry leaves that point light a bare emitter, which is what every
+    /// frame before Y32 was.
+    pub point_ies: Vec<Option<environment::IesProfile>>,
+    /// Photometric tables aligned with [`Lighting::areas`]: `area_ies[i]` shapes `areas[i]`.
+    pub area_ies: Vec<Option<environment::IesProfile>>,
+    /// Each point light's local-to-world orientation, aligned with [`Lighting::points`], so its
+    /// IES profile is read in the lamp's own frame (Y32).
+    pub point_ies_frames: Vec<Option<DQuat>>,
 }
 
 impl Default for Lighting {
@@ -429,12 +696,47 @@ impl Default for Lighting {
         Self {
             key_direction: DVec3::new(-0.35, 0.55, 0.75).try_normalize().unwrap_or(DVec3::Z),
             key_color: [1.0, 0.97, 0.92],
+            key_is_default: true,
             ambient: 0.32,
             points: Vec::new(),
             areas: Vec::new(),
             environment: [0.0; 3],
+            sky: None,
+            point_ies: Vec::new(),
+            area_ies: Vec::new(),
+            point_ies_frames: Vec::new(),
         }
     }
+}
+
+/// Which procedural pattern a surface's roughness variation is built from.
+///
+/// The same five shapes the material library names; the tracer evaluates a value noise in the
+/// shading frame from the surface's world position, so no picture is carried for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum RoughnessPattern {
+    /// Fine isotropic grain: paint, plastic, lacquer.
+    #[default]
+    Fine,
+    /// Long parallel lines: brushed or anodised metal.
+    Brushed,
+    /// Elongated strands along a board's grain.
+    Grain,
+    /// Small round pores: paper or wallpaper.
+    Pores,
+    /// Broad soft patches: matte paint, a ceiling, frosted glass.
+    Cloud,
+}
+
+/// The procedural variation of a surface's roughness: how it is shaped and how strongly it moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoughnessNoise {
+    /// The shape of the noise.
+    pub pattern: RoughnessPattern,
+    /// The share of the base roughness the noise moves it by, `0..=1`.
+    pub strength: f32,
+    /// The physical size of one noise cell, in millimetres.
+    pub scale_mm: f32,
 }
 
 /// The physical surface a drawable is made of: what a tracer needs and a viewport ignores.
@@ -462,14 +764,163 @@ pub struct Surface {
     pub transmission: f32,
     /// Beer-Lambert extinction inside the material, per millimetre, linear RGB.
     pub absorption: [f32; 3],
+    /// Dielectric specular level, `0..=1`; zero keeps the diffuse board the older frames drew.
+    pub specular: f32,
+    /// Linear RGB emission colour.
+    pub emission: [f32; 3],
+    /// Emission multiplier, `0..=1000`.
+    pub emission_strength: f32,
+    /// Sheen layer weight, `0..=1`.
+    pub sheen: f32,
+    /// Sheen layer roughness, `0..=1`.
+    pub sheen_roughness: f32,
+    /// Sheen layer tint, linear RGB.
+    pub sheen_tint: [f32; 3],
+    /// Bump strength read from the decor's luminance, `0..=1`.
+    pub bump: f32,
+    /// The procedural variation of the roughness, when the material names one.
+    pub roughness_noise: Option<RoughnessNoise>,
     /// The clear layer over the base, or [`Coat::NONE`] for a surface that is its base alone.
     pub coat: Coat,
+    /// How directional the emitted light is, `0..=1`: `0` an even diffuser, `1` a column (Y18).
+    ///
+    /// The emitted radiance toward a direction is `((n+2)/2)·cos^n` of the angle from the face
+    /// normal with `n = 4·spread/(1−spread)` capped at `4000`, so the total emitted power stays the
+    /// same as the beam narrows (`materials::Light::beam_exponent`).
+    pub emission_spread: f32,
+    /// The emitter's near fade in millimetres: at or below `start` the face casts nothing, past
+    /// `end` its illumination is untouched and between them a smooth ramp applies; `[0, 0]` is no
+    /// fade (Y18). The far inverse-square falloff is never changed.
+    pub emission_near_fade: [f32; 2],
+    /// Whether the face emits from both sides instead of only the side its winding normal faces.
+    pub emission_two_sided: bool,
+    /// Subsurface scattering weight of the non-metal base, `0..=1` (Y34).
+    pub subsurface: f32,
+    /// The mean penetration depth of subsurface scattering, in millimetres (Y34).
+    pub subsurface_radius_mm: f32,
+    /// GGX metal anisotropy, `0..=1`, along the drawable's grain (Y34).
+    pub anisotropy: f32,
+    /// Per-channel index offset of a glass pane, `0..=0.5` (Y34).
+    pub dispersion: f32,
 }
 
 impl Surface {
     /// Painted or veneered board: diffuse, opaque, dielectric, no finish over it.
-    pub const MATTE: Self =
-        Self { roughness: 1.0, metallic: 0.0, ior: 1.5, transmission: 0.0, absorption: [0.0; 3], coat: Coat::NONE };
+    pub const MATTE: Self = Self {
+        roughness: 1.0,
+        metallic: 0.0,
+        ior: 1.5,
+        transmission: 0.0,
+        absorption: [0.0; 3],
+        specular: 0.0,
+        emission: [0.0; 3],
+        emission_strength: 0.0,
+        sheen: 0.0,
+        sheen_roughness: 0.5,
+        sheen_tint: [1.0; 3],
+        bump: 0.0,
+        roughness_noise: None,
+        coat: Coat::NONE,
+        emission_spread: 0.0,
+        emission_near_fade: [0.0; 2],
+        emission_two_sided: false,
+        subsurface: 0.0,
+        subsurface_radius_mm: 1.0,
+        anisotropy: 0.0,
+        dispersion: 0.0,
+    };
+}
+
+/// The map an emitting face is masked by: white emits, black hides, its colour multiplies the
+/// emission (Y18).
+///
+/// The generated relief picture an embossed face carries: RGB is the tangent-space normal encoded
+/// as `0.5 + 0.5·n` and A is the generated roughness `0..1` (Y19, ADR 0320).
+///
+/// The map is the product of the material's procedural emboss; one board rectangle of `length` by
+/// `width` millimetres carries the whole picture, so the frame carries the picture and its board
+/// size together and every surface reads the same relief at the same physical scale.
+#[derive(Clone, Debug)]
+pub struct EmbossMap {
+    id: DecorId,
+    image: Arc<DecorImage>,
+    length: Length,
+    width: Length,
+}
+
+impl EmbossMap {
+    /// The relief map `id` drawn from `image` over a board `length` by `width` millimetres.
+    ///
+    /// A side that covers nothing is refused, so a hostile record cannot divide a coordinate by
+    /// zero; the frame keeps a default board instead.
+    pub fn new(id: DecorId, image: Arc<DecorImage>, length: Length, width: Length) -> Self {
+        let length = if length.micrometres() > 0 { length } else { Length::from_micrometres(2_800_000) };
+        let width = if width.micrometres() > 0 { width } else { Length::from_micrometres(1_200_000) };
+        Self { id, image, length, width }
+    }
+
+    /// The map's stable name.
+    pub const fn id(&self) -> DecorId {
+        self.id
+    }
+
+    /// The map's texels: RGBA, normal in RGB and roughness in A.
+    pub fn image(&self) -> &Arc<DecorImage> {
+        &self.image
+    }
+
+    /// The board length along the grain the map covers.
+    pub const fn length(&self) -> Length {
+        self.length
+    }
+
+    /// The board width across the grain the map covers.
+    pub const fn width(&self) -> Length {
+        self.width
+    }
+
+    /// The relief coordinate of `local` in the surface's own frame, in boards.
+    pub fn uv(&self, local: DVec3, normal: DVec3) -> [f32; 2] {
+        decor::board_uv(local, normal, self.length.millimetres_f64(), self.width.millimetres_f64())
+    }
+}
+
+impl PartialEq for EmbossMap {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+/// A picture the frame carries beside the face, the way a decor or a normal map is: the mask is
+/// sampled at the face's own decor coordinate, so a printed emblem on a glass front stops its
+/// emission where the print is.
+#[derive(Clone, Debug)]
+pub struct EmissionMask {
+    id: DecorId,
+    image: Arc<DecorImage>,
+}
+
+impl EmissionMask {
+    /// The mask `id` drawn from `image`, whose id keeps a device cache from re-uploading it.
+    pub fn new(id: DecorId, image: Arc<DecorImage>) -> Self {
+        Self { id, image }
+    }
+
+    /// The mask's stable name.
+    pub const fn id(&self) -> DecorId {
+        self.id
+    }
+
+    /// The mask's picture.
+    pub fn image(&self) -> &Arc<DecorImage> {
+        &self.image
+    }
+}
+
+impl PartialEq for EmissionMask {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
 }
 
 /// The clear dielectric layer over a base: a lacquer, a melamine face, a gloss acrylic front.
@@ -489,6 +940,10 @@ pub struct Coat {
     pub alpha: f32,
     /// The layer's own index of refraction.
     pub ior: f32,
+    /// The layer's linear RGB tint.
+    pub tint: [f32; 3],
+    /// GGX anisotropy of the layer along the drawable's grain, `0..=1` (Y34).
+    pub anisotropy: f32,
 }
 
 impl Coat {
@@ -496,7 +951,7 @@ impl Coat {
     pub const IOR: f32 = 1.5;
 
     /// No layer: the surface is its base alone, which is exactly a picture without a coat.
-    pub const NONE: Self = Self { weight: 0.0, alpha: 1.0, ior: Self::IOR };
+    pub const NONE: Self = Self { weight: 0.0, alpha: 1.0, ior: Self::IOR, tint: [1.0; 3], anisotropy: 0.0 };
 
     /// A layer covering `weight` of the surface, glossed `gloss` percent, with its own `ior`.
     ///
@@ -509,7 +964,19 @@ impl Coat {
         let gloss = if gloss.is_finite() { gloss.clamp(0.0, 100.0) } else { 0.0 };
         let ior = if ior.is_finite() { ior.max(1.0) } else { Self::IOR };
         let roughness = 1.0 - gloss / 100.0;
-        Self { weight, alpha: roughness * roughness, ior }
+        Self { weight, alpha: roughness * roughness, ior, tint: [1.0; 3], anisotropy: 0.0 }
+    }
+
+    /// The same layer with its tint in linear RGB.
+    pub fn tinted(mut self, tint: [f32; 3]) -> Self {
+        self.tint = tint.map(|channel| if channel.is_finite() { channel.clamp(0.0, 1.0) } else { 1.0 });
+        self
+    }
+
+    /// The same layer with its GGX anisotropy, `0..=1`.
+    pub fn with_anisotropy(mut self, anisotropy: f32) -> Self {
+        self.anisotropy = if anisotropy.is_finite() { anisotropy.clamp(0.0, 1.0) } else { 0.0 };
+        self
     }
 }
 
@@ -569,12 +1036,21 @@ pub struct Drawable {
     /// value — the viewport samples it in its fragment and the tracer carries it into its own
     /// shader — because a material the two disagree about is two materials.
     pub decor: Option<Decor>,
+    /// The tangent-space normal map sampled at the same decor coordinate, or `None`.
+    pub normal_map: Option<NormalMap>,
+    /// The picture an emitting face's radiance is multiplied by, or `None` for an even emitter (Y18).
+    pub emission_mask: Option<EmissionMask>,
+    /// The generated normal-and-roughness relief map of a Surface emboss, or `None` (Y19).
+    pub emboss: Option<EmbossMap>,
     /// Where this drawable puts that picture on itself, or `None` for the record's own numbers.
     ///
     /// The document's mapping, carried beside the picture so the coordinate is computed once by
     /// [`Decor::uv`] for both frames: a scale, an offset and a quarter turn (Y15). It changes the
     /// vertices and never the texture, so a cabinet's boards still share one picture.
     pub decor_mapping: Option<DecorMapping>,
+    /// How the node orients its material's picture, or `None` for the record's default direction
+    /// and then its quarter turns (U183).
+    pub decor_direction: Option<DecorDirection>,
     /// The box around the mesh in its own frame, as the mesh cache measured it (X56).
     ///
     /// `None` means the box was never measured, not that the drawable is empty: a view keeps a
@@ -583,6 +1059,19 @@ pub struct Drawable {
     pub local_bounds: Option<Aabb>,
     /// How the viewport draws the faces: lit like a body, or as a source.
     pub faces: FaceShading,
+    /// True when a primary camera ray of the final render passes straight through this shell face.
+    ///
+    /// A room shell surface the viewport hides from its outer side keeps its faces for shadows and
+    /// secondary bounces; only the tracer's own camera rays decline them (U211). The viewport frame
+    /// never carries it: a viewport cut omits the branch from the frame entirely.
+    pub hidden_from_camera: bool,
+    /// The ink the shell draws this picked drawable's silhouette in, or `None` when it is not
+    /// picked.
+    ///
+    /// The renderer leaves the form edges in the frame's own ink: a pick is marked by the outer
+    /// contour of the shape, never by painting every edge of it (X168). The shell derives that
+    /// silhouette from the mesh, the camera and this ink.
+    pub outline_color: Option<[f32; 4]>,
 }
 
 impl Drawable {
@@ -617,9 +1106,15 @@ impl Drawable {
             color,
             surface: Surface::MATTE,
             decor: None,
+            normal_map: None,
+            emission_mask: None,
+            emboss: None,
             decor_mapping: None,
+            decor_direction: None,
             local_bounds,
             faces: FaceShading::Lit,
+            hidden_from_camera: false,
+            outline_color: None,
         }
     }
 
@@ -637,9 +1132,35 @@ impl Drawable {
         self
     }
 
+    /// The same drawable whose shell faces the tracer's primary camera rays pass straight through
+    /// instead of shading (U211): a room shell surface the viewport hides from its outer side keeps its faces
+    /// for shadows and secondary bounces, and only a camera ray declines them.
+    pub fn with_hidden_from_camera(mut self) -> Self {
+        self.hidden_from_camera = true;
+        self
+    }
+
     /// The same drawable faced with `decor`, which is the board a panel is cut from.
     pub fn with_decor(mut self, decor: Decor) -> Self {
         self.decor = Some(decor);
+        self
+    }
+
+    /// The same drawable with a tangent-space normal map sampled at its decor coordinate.
+    pub fn with_normal_map(mut self, normal_map: NormalMap) -> Self {
+        self.normal_map = Some(normal_map);
+        self
+    }
+
+    /// The same drawable whose emission is masked by `mask` (Y18).
+    pub fn with_emission_mask(mut self, mask: EmissionMask) -> Self {
+        self.emission_mask = Some(mask);
+        self
+    }
+
+    /// The same drawable wearing the generated relief map `emboss` (Y19).
+    pub fn with_emboss(mut self, emboss: EmbossMap) -> Self {
+        self.emboss = Some(emboss);
         self
     }
 
@@ -652,13 +1173,43 @@ impl Drawable {
         self
     }
 
+    /// The same drawable whose picture is oriented by the node's own direction (U183).
+    pub fn with_decor_direction(mut self, direction: DecorDirection) -> Self {
+        self.decor_direction = Some(direction);
+        self
+    }
+
     /// The picture and the node's placement of it, or `None` for a surfaced drawable with no decor.
     ///
     /// This is what a vertex builder reads: one value, so the viewport and the tracer cannot take
     /// the picture without the placement that belongs to it.
     pub fn faced(&self) -> Option<Faced<'_>> {
         let decor = self.decor.as_ref()?;
-        Some(Faced::new(decor, self.decor_mapping))
+        Some(Faced::new(decor, self.decor_mapping).with_direction(self.decor_direction))
+    }
+
+    /// The local tangent direction of the drawable's grain at a face with `local_normal`.
+    ///
+    /// A decor's direction, fibre axis and quarter turns orient its picture; this is the same
+    /// rotation expressed as a direction in the drawable's own frame, which is the axis a GGX
+    /// anisotropy stretches along (Y34). A normal map without a decor uses its own direction, and
+    /// a drawable that names neither uses its local `+X`. The vector is projected onto the face's
+    /// tangent plane and unit length, falling back to local `+Z` only for a degenerate normal.
+    pub fn grain_axis(&self, local_normal: DVec3) -> DVec3 {
+        let normal = if local_normal.is_finite() && local_normal.length_squared() > 1.0e-18 {
+            local_normal.normalize()
+        } else {
+            DVec3::Z
+        };
+        let raw = if let Some(decor) = &self.decor {
+            decor.grain_axis(local_normal, self.decor_mapping, self.decor_direction)
+        } else if let Some(map) = &self.normal_map {
+            map.grain_axis(local_normal)
+        } else {
+            DVec3::X
+        };
+        let tangent = raw - normal * raw.dot(normal);
+        tangent.try_normalize().or_else(|| (DVec3::Y - normal * normal.y).try_normalize()).unwrap_or(DVec3::Z)
     }
 
     /// The texture coordinate of `local`, a point in the drawable's own frame in millimetres.
@@ -670,6 +1221,32 @@ impl Drawable {
         match self.faced() {
             Some(faced) => faced.uv(local),
             None => [0.0, 0.0],
+        }
+    }
+
+    /// The texture coordinate of a local point with the face normal, so a box projection chooses the
+    /// two axes perpendicular to the face.
+    pub fn uv3(&self, local: DVec3, normal: DVec3) -> [f32; 2] {
+        match self.faced() {
+            Some(faced) => faced.uv3(local, normal),
+            None => [0.0, 0.0],
+        }
+    }
+
+    /// The coordinate a normal map reads at `local`, from its own placement (U205).
+    pub fn normal_uv3(&self, local: DVec3, normal: DVec3) -> [f32; 2] {
+        match self.normal_map.as_ref() {
+            Some(map) => map.uv3(local, normal),
+            None => [0.0, 0.0],
+        }
+    }
+
+    /// The coordinate an emission mask reads at `local`: the decor's own when the surface is faced
+    /// with one, else the planar projection of the surface's own frame in one-metre tiles (Y18).
+    pub fn mask_uv3(&self, local: DVec3, normal: DVec3) -> [f32; 2] {
+        match self.faced() {
+            Some(faced) => faced.uv3(local, normal),
+            None => decor::mask_uv(local, normal),
         }
     }
 
@@ -687,6 +1264,15 @@ impl Drawable {
     /// Attaches the full triangulation edge list derived from `mesh`.
     pub fn with_all_edges(mut self, all_edges: Arc<[u32]>) -> Self {
         self.all_edges = Some(all_edges);
+        self
+    }
+
+    /// Marks this drawable as picked, with `color` as the ink of its silhouette outline.
+    ///
+    /// The colour is gamma-space, like every ink in the frame; a frame whose picks are applied by
+    /// [`SceneFrame::apply_picks`] sets it to the selection ink or the boolean base ink.
+    pub fn with_outline_color(mut self, color: [f32; 4]) -> Self {
+        self.outline_color = Some(color);
         self
     }
 }
@@ -855,11 +1441,12 @@ impl ProductEnvelopeState {
 ///
 /// The document stores the footprint and the height in the product's own frame (ADR 0097, ADR 0159),
 /// so the scene carries the footprint as a **base outline** in local millimetres plus the rigid
-/// local-to-world transform: the renderer dashes the two rings and a vertical at each corner, and
-/// picking casts the ray into the product frame and tests the outline's prism. The outline is the
-/// shape the frame really reserves — a rectangle, a rectangle with a cut corner or a drawn ring —
-/// and `x`/`y` are only its bounds. The envelope is picked even when its lines are hidden, which is
-/// how a closed product with parts stays reachable (ADR 0100).
+/// local-to-world transform: the renderer dashes the two rings and a vertical at each corner. The
+/// outline is the shape the frame really reserves — a rectangle, a rectangle with a cut corner or a
+/// drawn ring — and `x`/`y` are only its bounds. A closed product is picked by its whole prism and
+/// is picked even when its lines are hidden, which is how it stays reachable with parts inside
+/// (ADR 0100); an open frame is transparent for picking and only its drawn edges answer (X162,
+/// ADR 0316).
 ///
 /// The points are the outline's own polyline in its travel order and are closed implicitly; a caller
 /// that has a contour samples it and says which of the samples are corners.
@@ -880,6 +1467,11 @@ pub struct ProductEnvelope {
     pub world_transform: DMat4,
     /// Open, closed and empty, or closed with parts.
     pub state: ProductEnvelopeState,
+    /// The ink a pick gave the envelope's dashes, or `None` for the state's own ink.
+    ///
+    /// An open frame picked by its edges takes the selection ink on its lines and is shown alone,
+    /// without its parts (X162); after the pick is cleared the frame is back to its state's ink.
+    pub color: Option<[f32; 4]>,
 }
 
 impl ProductEnvelope {
@@ -890,7 +1482,15 @@ impl ProductEnvelope {
     pub fn rectangular(id: Id, size: DVec3, world_transform: DMat4, state: ProductEnvelopeState) -> Self {
         let outline =
             [DVec2::new(0.0, 0.0), DVec2::new(size.x, 0.0), DVec2::new(size.x, size.y), DVec2::new(0.0, size.y)];
-        Self { id, outline: Arc::from(outline), corners: Arc::from(outline), height: size.z, world_transform, state }
+        Self {
+            id,
+            outline: Arc::from(outline),
+            corners: Arc::from(outline),
+            height: size.z,
+            world_transform,
+            state,
+            color: None,
+        }
     }
 
     /// The volume of the reserved space in cubic millimetres, or `None` when it is not usable.
@@ -997,6 +1597,13 @@ pub struct SceneFrame {
     /// The ink of the base an armed boolean is born in, in gamma space (see
     /// [`SceneColors::boolean_base`]).
     pub boolean_base: [f32; 4],
+    /// The ink a picked shape takes, in gamma space; [`SELECTION_LINE_COLOR`] unless the workspace
+    /// chose its own (U196).
+    ///
+    /// The pick pass tints a body and paints its edges and chains in this ink, and the shell repeats
+    /// the outline and the rubber band in it, so one value says what is picked in the renderer and
+    /// in the chrome at once. Workspace presentation, never document data.
+    pub selection_color: [f32; 4],
     /// Shaded meshes in world space.
     pub drawables: Vec<Drawable>,
     /// Unlit line chains in world space.
@@ -1024,6 +1631,7 @@ impl Default for SceneFrame {
             product_envelope_inactive: colors.product_envelope_inactive,
             helper: colors.helper,
             boolean_base: colors.boolean_base,
+            selection_color: SELECTION_LINE_COLOR,
             drawables: Vec::new(),
             polylines: Vec::new(),
             product_envelopes: Vec::new(),
@@ -1099,12 +1707,17 @@ impl SceneFrame {
     /// non-positive or non-finite one accepts only an exact crossing. A path wins a tie with a
     /// solid it lies on, so a contour drawn on a face stays selectable.
     ///
-    /// A product envelope is picked by its whole box, not only by its lines: a click on empty space
-    /// inside the piece selects the piece. It loses to every solid and every line chain, so a click
-    /// through the box still reaches the panel behind it, and the tightest box wins when several
-    /// envelopes contain the point, which is how a product standing in the void of another stays
-    /// reachable (ADR 0100). Two equally tight boxes tie to the nearer one; a closed product with
-    /// parts draws no lines but is still picked by its interior.
+    /// A product envelope is picked by its state (X162, ADR 0316). A **closed** product is one
+    /// object: its whole reserved space is the target, so a click on empty space inside the piece
+    /// selects the piece together with its parts. An **open** frame is transparent for picking: its
+    /// empty space is empty space, and only its drawn edges — the two outline rings and the corner
+    /// verticals — answer, the way a line chain does; picking it selects the frame alone. Both lose
+    /// to every solid and every line chain, so a click through the box still reaches the panel
+    /// behind it. When several closed envelopes contain the point the tightest box wins, which is
+    /// how a product standing in the void of another stays reachable (ADR 0100); two equally tight
+    /// boxes tie to the nearer one, and an open frame's edge loses to a closed box that starts
+    /// nearer along the ray. A closed product with parts draws no lines but is still picked by its
+    /// interior.
     ///
     /// Malformed vertices, indices, transforms and envelopes are skipped. Picking returns a document
     /// id, never a mesh index or a pointer: the caller can select it or send it to a command.
@@ -1112,25 +1725,50 @@ impl SceneFrame {
         if let Some(id) = self.pick_surface(ray, viewport_height) {
             return Some(id);
         }
-        // Only an unoccluded click reaches an envelope, and then the innermost product wins: the
-        // smallest box containing the point is the piece the maker is pointing at. Two equally
-        // tight boxes tie to the nearer one, so the answer never depends on tree order.
-        let mut innermost: Option<(f64, f64, Id)> = None;
+        // Only an unoccluded click reaches an envelope. A closed one answers by its volume, the
+        // innermost product winning, and an open one answers by its edges alone — the innermost-box
+        // and tie rules stay exactly as ADR 0100 wrote them for a closed piece.
+        let mut closed: Option<(f64, f64, Id)> = None;
+        let mut open_edge: Option<(f64, Id)> = None;
         for envelope in &self.product_envelopes {
-            let Some(volume) = envelope.volume() else {
-                continue;
-            };
-            let Some(entry) = ray_hit_product_envelope(ray, envelope) else {
-                continue;
-            };
-            let nearer = innermost.is_none_or(|(best_volume, best_entry, _)| {
-                volume < best_volume || (volume == best_volume && entry < best_entry)
-            });
-            if nearer {
-                innermost = Some((volume, entry, envelope.id));
+            match envelope.state {
+                ProductEnvelopeState::Open => {
+                    let Some(along) = ray_hit_product_envelope_edges(ray, envelope, self.camera, viewport_height)
+                    else {
+                        continue;
+                    };
+                    if open_edge.is_none_or(|(best, _)| along < best) {
+                        open_edge = Some((along, envelope.id));
+                    }
+                }
+                ProductEnvelopeState::ClosedEmpty | ProductEnvelopeState::ClosedWithParts => {
+                    let Some(volume) = envelope.volume() else {
+                        continue;
+                    };
+                    let Some(entry) = ray_hit_product_envelope(ray, envelope) else {
+                        continue;
+                    };
+                    let nearer = closed.is_none_or(|(best_volume, best_entry, _)| {
+                        volume < best_volume || (volume == best_volume && entry < best_entry)
+                    });
+                    if nearer {
+                        closed = Some((volume, entry, envelope.id));
+                    }
+                }
             }
         }
-        innermost.map(|(_, _, id)| id)
+        match (closed, open_edge) {
+            (Some((_, entry, closed_id)), Some((along, open_id))) => {
+                if along < entry {
+                    Some(open_id)
+                } else {
+                    Some(closed_id)
+                }
+            }
+            (_, Some((_, open_id))) => Some(open_id),
+            (Some((_, _, closed_id)), None) => Some(closed_id),
+            (None, None) => None,
+        }
     }
 
     /// The document id of the nearest drawable or line chain hit by `ray`, product envelopes aside.
@@ -1147,10 +1785,14 @@ impl SceneFrame {
     /// A drawable is cast only when the ray reaches the box its mesh cache measured, and not at all
     /// when that box begins behind a nearer hit, so a click costs a small multiple of the frame's
     /// objects rather than of its triangles (X59). A drawable whose box was never measured is cast
-    /// regardless.
+    /// regardless. A light's pane is a [source](FaceShading::Source) and not a body, so it is drawn
+    /// over the scene but neither answers a click nor hides what stands behind it (X157).
     pub fn pick_surface(&self, ray: Ray, viewport_height: f64) -> Option<Id> {
         let mut nearest: Option<(f64, Id)> = None;
         for drawable in &self.drawables {
+            if drawable.faces == FaceShading::Source {
+                continue;
+            }
             let limit = nearest.map_or(f64::INFINITY, |(best, _)| best);
             let Some(distance) = ray_hit_drawable(ray, drawable, limit) else {
                 continue;
@@ -1168,6 +1810,27 @@ impl SceneFrame {
             }
         }
         nearest.map(|(_, id)| id)
+    }
+
+    /// How far along `ray` the nearest solid surface stands, or `None` when no body crosses it.
+    ///
+    /// A light's pane is a [source](FaceShading::Source), not a surface: it is drawn over the scene
+    /// and neither answers a click nor hides what stands behind it (X157). Picking a drilling's
+    /// projected line asks this to tell a line visible in front of or on the material from one
+    /// hidden behind it: a ray that crosses a body before the line must select the body.
+    pub fn solid_hit_distance(&self, ray: Ray) -> Option<f64> {
+        let mut nearest = f64::INFINITY;
+        for drawable in &self.drawables {
+            if drawable.faces == FaceShading::Source {
+                continue;
+            }
+            if let Some(distance) = ray_hit_drawable(ray, drawable, nearest)
+                && distance < nearest
+            {
+                nearest = distance;
+            }
+        }
+        nearest.is_finite().then_some(nearest)
     }
 
     /// A copy of the frame with every selected drawable and line chain highlighted for picking
@@ -1195,23 +1858,52 @@ impl SceneFrame {
     }
 
     /// Applies the picks to this frame in place, for the shell that already holds a working copy.
+    ///
+    /// A picked body is tinted and marked for a silhouette outline in the selection ink; the base
+    /// of an armed boolean takes the base ink on both, whether or not it is still selected (X99,
+    /// X168). The form edges keep the frame's own ink, so a pick never colours every edge of a box.
     pub fn apply_picks(&mut self, selected: &[Id], base: Option<Id>) {
         if selected.is_empty() && base.is_none() {
             return;
         }
         let boolean_base = self.boolean_base;
+        let selection = safe_selection(self.selection_color);
         for drawable in &mut self.drawables {
             if Some(drawable.id) == base {
                 tint(&mut drawable.color, boolean_base, SELECTION_MIX);
+                drawable.outline_color = Some(boolean_base);
             } else if selected.contains(&drawable.id) {
-                tint(&mut drawable.color, SELECTION_TINT, SELECTION_MIX);
+                tint(&mut drawable.color, selection, SELECTION_MIX);
+                drawable.outline_color = Some(selection);
             }
         }
         for polyline in &mut self.polylines {
             if Some(polyline.id) == base {
                 polyline.color = Some(boolean_base);
             } else if selected.contains(&polyline.id) {
-                polyline.color = Some(SELECTION_LINE_COLOR);
+                polyline.color = Some(selection);
+            }
+        }
+        for envelope in &mut self.product_envelopes {
+            if selected.contains(&envelope.id) {
+                envelope.color = Some(selection);
+            }
+        }
+    }
+
+    /// Marks the product envelopes of the nodes in `selected` with the frame's selection ink.
+    ///
+    /// The shell applies picks to the geometry ids under a selected container, while an envelope's
+    /// id is the product node's own — so a picked frame, which is a node and not a body, takes its
+    /// ink through this call (X162). The base of an armed boolean never paints an envelope.
+    pub fn apply_envelope_picks(&mut self, selected: &[Id]) {
+        if selected.is_empty() {
+            return;
+        }
+        let selection = safe_selection(self.selection_color);
+        for envelope in &mut self.product_envelopes {
+            if selected.contains(&envelope.id) {
+                envelope.color = Some(selection);
             }
         }
     }
@@ -1287,6 +1979,36 @@ impl SceneFrame {
         }
     }
 
+    /// Applies a rigid world-space placement change to the listed drawables: the transform from
+    /// `from` to `to` as one left-composed matrix.
+    ///
+    /// This is a drag preview for a contact rehost, where the item moves and turns onto another
+    /// host face in one gesture without touching the document. The placements are the node's world
+    /// frame before and after; a non-finite or non-invertible placement leaves the frame unchanged.
+    pub fn apply_world_placement(&mut self, ids: &[Id], from: model::Placement, to: model::Placement) {
+        if ids.is_empty() {
+            return;
+        }
+        let Ok(inverse) = from.inverse() else { return };
+        let Ok(relative) = model::Placement::compose(to, inverse) else { return };
+        let transform = DMat4::from_rotation_translation(relative.rotation(), relative.translation());
+        for drawable in &mut self.drawables {
+            if ids.contains(&drawable.id) {
+                drawable.world_transform = transform * drawable.world_transform;
+            }
+        }
+        for polyline in &mut self.polylines {
+            if ids.contains(&polyline.id) {
+                polyline.world_transform = transform * polyline.world_transform;
+            }
+        }
+        for envelope in &mut self.product_envelopes {
+            if ids.contains(&envelope.id) {
+                envelope.world_transform = transform * envelope.world_transform;
+            }
+        }
+    }
+
     /// A copy of the frame with one drawable's local mesh replaced.
     ///
     /// This is a drag preview for sub-object editing: the shell builds a mesh with the moved
@@ -1303,12 +2025,21 @@ impl SceneFrame {
     }
 }
 
-/// Linear RGB colour mixed into the selected drawable.
-const SELECTION_TINT: [f32; 4] = [1.0, 0.55, 0.15, 1.0];
-
-/// Fraction of a [tint](SELECTION_TINT) or a [base ink](SceneColors::boolean_base) mixed into the
-/// base colour of a body.
+/// Fraction of the [selection ink](SceneFrame::selection_color) or a
+/// [base ink](SceneColors::boolean_base) mixed into the base colour of a body.
 const SELECTION_MIX: f64 = 0.35;
+
+/// The selection ink a frame hands to the pick pass: clamped to the unit interval, opaque, or the
+/// default when a hand-built frame carries a non-finite colour.
+fn safe_selection(ink: [f32; 4]) -> [f32; 4] {
+    if ink.iter().all(|channel| channel.is_finite()) {
+        let mut ink = ink.map(|channel| channel.clamp(0.0, 1.0));
+        ink[3] = 1.0;
+        ink
+    } else {
+        SELECTION_LINE_COLOR
+    }
+}
 
 /// Mixes the RGB of `tint` into an RGB colour, leaving the alpha channel untouched.
 fn tint(color: &mut [f32; 4], tint: [f32; 4], mix: f64) {
@@ -1482,6 +2213,37 @@ mod tests {
         camera.zoom(f64::NAN);
         camera.zoom(0.0);
         assert_eq!(camera.distance(), distance);
+    }
+
+    #[test]
+    fn the_render_zoom_narrows_the_lens_instead_of_stopping_at_the_orbit_target() {
+        // U167: an authored camera's orbit target is a fixed point a metre ahead; dollying toward it
+        // saturated after a couple of times of zoom (the eye reached the target and the objects
+        // beyond stopped growing). The render place's zoom narrows the lens instead, so the eye and
+        // target stay put and the picture keeps zooming across the whole working range.
+        let mut camera = Camera::new(geom::DVec3::ZERO, 1_000.0).expect("a camera");
+        let before = camera.visible_height();
+        let eye = camera.eye();
+        for _ in 0..30 {
+            camera.zoom_render(0.8);
+        }
+        assert_eq!(camera.distance(), 1_000.0, "the lens zoom leaves the orbit target alone");
+        assert_eq!(camera.eye(), eye, "and moves no eye");
+        assert!(
+            camera.visible_height() < before * 0.01,
+            "thirty notches shrink the view a hundredfold: {} from {before}",
+            camera.visible_height()
+        );
+        for _ in 0..400 {
+            camera.zoom_render(0.5);
+        }
+        let Projection::Perspective { fov_y } = camera.projection() else { panic!("a perspective camera") };
+        assert!((fov_y - crate::camera::RENDER_MIN_FOV).abs() < 1.0e-9, "with its own far lower lens floor: {fov_y}");
+        let mut viewport = Camera::new(geom::DVec3::ZERO, 1_000.0).expect("a camera");
+        for _ in 0..100 {
+            viewport.zoom(0.5);
+        }
+        assert_eq!(viewport.distance(), crate::camera::MIN_DISTANCE_MM, "the viewport keeps its own floor");
     }
 
     #[test]
@@ -2394,6 +3156,17 @@ mod tests {
     }
 
     #[test]
+    fn a_hidden_from_camera_drawable_keeps_its_faces_and_says_so() {
+        // U211: the flag tells the tracer to decline the shell on camera rays alone; the viewport's
+        // frame never sets it, because a viewport cut omits the branch from the frame entirely.
+        let plain = Drawable::new(Id::new(1).expect("id"), quad_mesh(), DMat4::IDENTITY, [1.0; 4]);
+        assert!(!plain.hidden_from_camera, "an ordinary drawable is visible to the camera");
+        let shell = plain.with_hidden_from_camera();
+        assert!(shell.hidden_from_camera, "the shell keeps its faces and carries the flag");
+        assert_eq!(shell.mesh.indices, quad_mesh().indices, "the geometry is untouched");
+    }
+
+    #[test]
     fn the_centre_ray_looks_where_the_camera_does() {
         let camera = Camera::default();
         let ray = camera.ray_ndc(0.0, 0.0, 16.0 / 9.0);
@@ -2574,6 +3347,24 @@ mod tests {
     }
 
     #[test]
+    fn a_source_pane_neither_answers_a_click_nor_hides_the_body_behind_it() {
+        // X157: a rectangular light draws its emitting face as a source — blended over the scene and
+        // never a body. The pick must skip it, or a huge fill light's pane takes every click and
+        // reports the light behind which the owner's countertop disappeared.
+        let pane = Id::new(70).expect("id");
+        let body = Id::new(71).expect("id");
+        let mut frame = SceneFrame::default();
+        frame.push(
+            Drawable::new(pane, quad_mesh(), DMat4::from_translation(DVec3::new(0.0, 0.0, 5.0)), [1.0; 4]).as_source(),
+        );
+        frame.push(Drawable::new(body, quad_mesh(), DMat4::IDENTITY, [1.0; 4]));
+        let ray = Ray::new(DVec3::new(0.5, 0.5, 10.0), -DVec3::Z).expect("ray");
+        assert_eq!(frame.solid_hit_distance(ray), Some(10.0), "the pane is not the surface in the ray's way");
+        assert_eq!(frame.pick(ray, 600.0), Some(body), "the click reaches the body behind the pane");
+        assert_eq!(frame.pick_surface(ray, 600.0), Some(body));
+    }
+
+    #[test]
     fn malformed_meshes_are_skipped_instead_of_panicking() {
         let id = Id::new(5).expect("id");
         let mesh =
@@ -2619,25 +3410,58 @@ mod tests {
     }
 
     #[test]
-    fn a_product_envelope_is_picked_by_its_whole_box() {
+    fn a_closed_product_envelope_is_picked_by_its_whole_box() {
+        // X162 amended ADR 0100: a closed piece is still one object picked by its whole reserved box.
         let id = Id::new(11).expect("id");
         let mut frame = SceneFrame::default();
         frame.push_product_envelope(envelope(
             11,
             DVec3::new(100.0, 100.0, 100.0),
             DVec3::ZERO,
-            ProductEnvelopeState::Open,
+            ProductEnvelopeState::ClosedEmpty,
         ));
 
         for point in [DVec3::new(50.0, 50.0, 50.0), DVec3::new(1.0, 1.0, 99.0), DVec3::new(50.0, 50.0, 200.0)] {
             let ray = Ray::new(point + DVec3::Z * 1000.0, -DVec3::Z).expect("ray");
-            assert_eq!(frame.pick(ray, 600.0), Some(id), "a click on empty space inside the piece");
+            assert_eq!(frame.pick(ray, 600.0), Some(id), "a click on empty space inside the closed piece");
         }
 
         let outside = Ray::new(DVec3::new(150.0, 50.0, 1000.0), -DVec3::Z).expect("ray");
         assert_eq!(frame.pick(outside, 600.0), None);
         let beside = Ray::new(DVec3::new(50.0, 50.0, 1000.0), -DVec3::X).expect("ray");
         assert_eq!(frame.pick(beside, 600.0), None, "a ray may miss the box entirely");
+    }
+
+    #[test]
+    fn an_open_frame_is_transparent_for_picking_and_answers_only_on_its_edges() {
+        // X162: an open frame's interior is empty space; only its drawn lines select the frame.
+        let id = Id::new(15).expect("id");
+        let mut frame = SceneFrame::default();
+        frame.push_product_envelope(envelope(
+            15,
+            DVec3::new(100.0, 100.0, 100.0),
+            DVec3::ZERO,
+            ProductEnvelopeState::Open,
+        ));
+
+        for point in [DVec3::new(50.0, 50.0, 50.0), DVec3::new(20.0, 20.0, 80.0), DVec3::new(50.0, 50.0, 200.0)] {
+            let ray = Ray::new(point + DVec3::Z * 1000.0, -DVec3::Z).expect("ray");
+            assert_eq!(frame.pick(ray, 600.0), None, "the open frame's interior is transparent: {point:?}");
+        }
+        // The base ring, the top ring and a corner vertical each select the frame.
+        for point in [
+            DVec3::new(0.0, 50.0, 0.0),
+            DVec3::new(50.0, 0.0, 0.0),
+            DVec3::new(100.0, 50.0, 100.0),
+            DVec3::new(0.0, 100.0, 100.0),
+        ] {
+            let ray = Ray::new(point + DVec3::Z * 1000.0, -DVec3::Z).expect("ray");
+            assert_eq!(frame.pick(ray, 600.0), Some(id), "an outline edge of the open frame picks it: {point:?}");
+        }
+        let corner = Ray::new(DVec3::new(-1000.0, 0.0, 50.0), DVec3::X).expect("ray");
+        assert_eq!(frame.pick(corner, 600.0), Some(id), "a corner vertical of the open frame picks it too");
+        let miss = Ray::new(DVec3::new(150.0, 50.0, 1000.0), -DVec3::Z).expect("ray");
+        assert_eq!(frame.pick(miss, 600.0), None);
     }
 
     /// A footprint whose outline leaves one corner of its bounding box empty: the shape of a corner
@@ -2657,7 +3481,8 @@ mod tests {
             corners: Arc::from(outline),
             height: 100.0,
             world_transform: DMat4::IDENTITY,
-            state: ProductEnvelopeState::Open,
+            state: ProductEnvelopeState::ClosedEmpty,
+            color: None,
         }
     }
 
@@ -2687,7 +3512,7 @@ mod tests {
         let outer = Id::new(72).expect("id");
         let mut frame = SceneFrame::default();
         frame.push_product_envelope(cut_corner_envelope(71));
-        frame.push_product_envelope(envelope(72, DVec3::splat(1000.0), DVec3::ZERO, ProductEnvelopeState::Open));
+        frame.push_product_envelope(envelope(72, DVec3::splat(1000.0), DVec3::ZERO, ProductEnvelopeState::ClosedEmpty));
         let ray = Ray::new(DVec3::new(20.0, 20.0, 2000.0), -DVec3::Z).expect("ray");
         assert_eq!(frame.pick(ray, 600.0), Some(cut));
         assert_ne!(outer, cut);
@@ -2702,14 +3527,35 @@ mod tests {
             12,
             DVec3::new(100.0, 100.0, 100.0),
             DVec3::ZERO,
-            ProductEnvelopeState::Open,
+            ProductEnvelopeState::ClosedWithParts,
         ));
         frame.push(Drawable::new(panel, quad_mesh(), DMat4::IDENTITY, [1.0; 4]));
 
         let on_panel = Ray::new(DVec3::new(0.5, 0.5, 1000.0), -DVec3::Z).expect("ray");
         assert_eq!(frame.pick(on_panel, 600.0), Some(panel), "a panel under the cursor is the panel");
         let empty = Ray::new(DVec3::new(50.0, 50.0, 1000.0), -DVec3::Z).expect("ray");
-        assert_eq!(frame.pick(empty, 600.0), Some(product), "the frame is picked only where no solid is");
+        assert_eq!(frame.pick(empty, 600.0), Some(product), "a closed frame is picked only where no solid is");
+    }
+
+    #[test]
+    fn an_open_frame_around_a_panel_is_clicked_through_to_the_panel_and_never_the_frame() {
+        let product = Id::new(16).expect("id");
+        let panel = Id::new(17).expect("id");
+        let mut frame = SceneFrame::default();
+        frame.push_product_envelope(envelope(
+            16,
+            DVec3::new(100.0, 100.0, 100.0),
+            DVec3::ZERO,
+            ProductEnvelopeState::Open,
+        ));
+        frame.push(Drawable::new(panel, quad_mesh(), DMat4::IDENTITY, [1.0; 4]));
+
+        let on_panel = Ray::new(DVec3::new(0.5, 0.5, 1000.0), -DVec3::Z).expect("ray");
+        assert_eq!(frame.pick(on_panel, 600.0), Some(panel), "the part wins under the cursor");
+        let empty = Ray::new(DVec3::new(50.0, 50.0, 1000.0), -DVec3::Z).expect("ray");
+        assert_eq!(frame.pick(empty, 600.0), None, "the empty space of an open frame selects nothing");
+        let edge = Ray::new(DVec3::new(0.0, 50.0, 1000.0), -DVec3::Z).expect("ray");
+        assert_eq!(frame.pick(edge, 600.0), Some(product), "the frame's own edge still picks the frame");
     }
 
     #[test]
@@ -2737,12 +3583,12 @@ mod tests {
         let near = Id::new(51).expect("id");
         let far = Id::new(52).expect("id");
         let mut frame = SceneFrame::default();
-        frame.push_product_envelope(envelope(51, DVec3::splat(100.0), DVec3::ZERO, ProductEnvelopeState::Open));
+        frame.push_product_envelope(envelope(51, DVec3::splat(100.0), DVec3::ZERO, ProductEnvelopeState::ClosedEmpty));
         frame.push_product_envelope(envelope(
             52,
             DVec3::splat(100.0),
             DVec3::new(0.0, 0.0, -500.0),
-            ProductEnvelopeState::Open,
+            ProductEnvelopeState::ClosedEmpty,
         ));
         let ray = Ray::new(DVec3::new(50.0, 50.0, 1000.0), -DVec3::Z).expect("ray");
         assert_eq!(frame.pick(ray, 600.0), Some(near), "the nearer box is the one the click points at");
@@ -2764,7 +3610,7 @@ mod tests {
         assert_eq!(frame.pick(hidden, 600.0), Some(id), "a closed piece with parts is still selected");
 
         let mut frame = SceneFrame::default();
-        let mut turned = envelope(31, DVec3::splat(100.0), DVec3::ZERO, ProductEnvelopeState::Open);
+        let mut turned = envelope(31, DVec3::splat(100.0), DVec3::ZERO, ProductEnvelopeState::ClosedEmpty);
         turned.world_transform = DMat4::from_quat(DQuat::from_rotation_z(FRAC_PI_2 / 2.0));
         frame.push_product_envelope(turned);
         let inside = Ray::new(DVec3::new(50.0, 50.0, 1000.0), -DVec3::Z).expect("ray");
@@ -2776,14 +3622,14 @@ mod tests {
     #[test]
     fn a_malformed_envelope_is_skipped_instead_of_panicking() {
         let mut frame = SceneFrame::default();
-        frame.push_product_envelope(envelope(41, DVec3::ZERO, DVec3::ZERO, ProductEnvelopeState::Open));
+        frame.push_product_envelope(envelope(41, DVec3::ZERO, DVec3::ZERO, ProductEnvelopeState::ClosedEmpty));
         frame.push_product_envelope(envelope(
             42,
             DVec3::new(f64::NAN, 100.0, 100.0),
             DVec3::ZERO,
-            ProductEnvelopeState::Open,
+            ProductEnvelopeState::ClosedEmpty,
         ));
-        let mut no_inverse = envelope(43, DVec3::splat(100.0), DVec3::ZERO, ProductEnvelopeState::Open);
+        let mut no_inverse = envelope(43, DVec3::splat(100.0), DVec3::ZERO, ProductEnvelopeState::ClosedEmpty);
         no_inverse.world_transform = DMat4::from_scale(DVec3::ZERO);
         frame.push_product_envelope(no_inverse);
         let ray = Ray::new(DVec3::new(50.0, 50.0, 1000.0), -DVec3::Z).expect("ray");
@@ -2925,6 +3771,68 @@ mod tests {
         assert_eq!(frame.with_selection_highlight(&[missing]), frame);
     }
 
+    #[test]
+    fn a_picked_drawable_carries_the_selection_ink_on_its_outline() {
+        // X168: the outline is the silhouette the shell derives, so the frame marks which drawable
+        // is picked and in which ink; the renderer's form edges keep the frame's own ink.
+        let selected = Id::new(2).expect("id");
+        let other = Id::new(3).expect("id");
+        let mut frame = SceneFrame::default();
+        frame.push(Drawable::new(selected, quad_mesh(), DMat4::IDENTITY, [0.5, 0.5, 0.5, 1.0]));
+        frame.push(Drawable::new(other, quad_mesh(), DMat4::IDENTITY, [0.5, 0.5, 0.5, 1.0]));
+        assert_eq!(frame.drawables[0].outline_color, None, "an unpicked frame carries no outline ink");
+
+        let highlighted = frame.with_selection_highlight(&[selected]);
+        assert_eq!(highlighted.drawables[0].outline_color, Some(SELECTION_LINE_COLOR));
+        assert_eq!(highlighted.drawables[1].outline_color, None, "an unpicked neighbour is untouched");
+        assert_eq!(frame.drawables[0].outline_color, None, "the base frame keeps no ink of its own");
+
+        let base_ink = frame.boolean_base;
+        let armed = frame.with_picks(&[selected], Some(other));
+        assert_eq!(armed.drawables[0].outline_color, Some(SELECTION_LINE_COLOR));
+        assert_eq!(armed.drawables[1].outline_color, Some(base_ink));
+        assert_ne!(Some(base_ink), Some(SELECTION_LINE_COLOR), "the base reads apart from the operand");
+    }
+
+    #[test]
+    fn the_frames_selection_colour_paints_the_picked_outlines_and_chains() {
+        // U196: the workspace's chosen colour reaches the picked outline, the picked chains and the
+        // face tint, so the renderer and the shell cannot disagree about what is picked.
+        let selected = Id::new(2).expect("id");
+        let custom = [0.9, 0.2, 0.3, 1.0];
+        let mut frame = SceneFrame { selection_color: custom, ..SceneFrame::default() };
+        frame.push(Drawable::new(selected, quad_mesh(), DMat4::IDENTITY, [0.5, 0.5, 0.5, 1.0]));
+        frame.push_polyline(Polyline::new(
+            selected,
+            Arc::from(vec![DVec3::ZERO, DVec3::X * 10.0]),
+            DMat4::IDENTITY,
+            [1.0; 4],
+        ));
+
+        frame.push_product_envelope(ProductEnvelope::rectangular(
+            selected,
+            DVec3::splat(10.0),
+            DMat4::IDENTITY,
+            ProductEnvelopeState::ClosedEmpty,
+        ));
+
+        let highlighted = frame.with_selection_highlight(&[selected]);
+        assert_eq!(highlighted.drawables[0].outline_color, Some(custom));
+        assert_eq!(highlighted.polylines()[0].color, Some(custom));
+        assert_eq!(highlighted.product_envelopes()[0].color, Some(custom), "a picked frame's dashes take the ink");
+        assert_eq!(frame.product_envelopes()[0].color, None, "the base frame keeps no ink of its own");
+        assert_ne!(highlighted.drawables[0].color, frame.drawables[0].color, "the tint follows the ink");
+
+        // The base keeps its own ink whatever the selection colour is, and a hostile colour falls
+        // back to the default instead of tinting a board with NaN.
+        let armed = frame.with_picks(&[selected], Some(selected));
+        assert_eq!(armed.drawables[0].outline_color, Some(frame.boolean_base));
+        let mut broken = frame.clone();
+        broken.selection_color = [f32::NAN, 0.2, 0.3, 1.0];
+        let fallback = broken.with_selection_highlight(&[selected]);
+        assert_eq!(fallback.drawables[0].outline_color, Some(SELECTION_LINE_COLOR));
+    }
+
     /// One drawable whose extent is exactly the box the test names.
     ///
     /// The box arrives the way the scene walk hands it over (X56), so the culling reads one value
@@ -3059,6 +3967,7 @@ mod tests {
             half_height: DVec3::new(0.0, 500.0, 0.0),
             color: [1.0, 1.0, 1.0],
             power: 100.0,
+            portal: None,
         };
         assert!((square.area_mm2() - 1_000_000.0).abs() < 1.0, "a square metre is a million square millimetres");
         let radiance = square.radiance();
@@ -3087,6 +3996,7 @@ mod tests {
             half_height: DVec3::new(0.0, 700.0, 0.0),
             color: [1.0; 3],
             power: 40.0,
+            portal: None,
         };
         let corners = window.corners();
         assert_eq!(corners[0], DVec3::new(-600.0, -700.0, 1_000.0));
@@ -3099,5 +4009,62 @@ mod tests {
         let turned = AreaLight { half_height: DVec3::new(0.0, -700.0, 0.0), ..window };
         assert!(turned.normal().dot(DVec3::Z) > 1.0 - 1.0e-9, "the same face the other way round emits the other way");
         assert!((window.area_mm2() - 1_200.0 * 1_400.0).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn a_portal_uses_the_lights_own_face_convention() {
+        let portal =
+            Portal::rectangle(DVec3::new(0.0, 0.0, -200.0), DVec3::new(300.0, 0.0, 0.0), DVec3::new(0.0, 400.0, 0.0));
+        assert!(portal.normal().dot(-DVec3::Z) > 1.0 - 1.0e-9, "height into width faces the emitting side");
+        assert!((portal.area_mm2() - 600.0 * 800.0).abs() < 1.0e-6);
+        let corners = portal.corners();
+        assert_eq!(corners[0], DVec3::new(-300.0, -400.0, -200.0));
+        assert_eq!(corners[2], DVec3::new(300.0, 400.0, -200.0));
+        assert!(portal.is_rectangle());
+        assert_eq!(portal.triangle_count(), 2, "the fallback rectangle is two triangles");
+        let empty = Portal::rectangle(DVec3::new(0.0, 0.0, -200.0), DVec3::ZERO, DVec3::new(0.0, 400.0, 0.0));
+        assert_eq!(empty.area_mm2(), 0.0, "a portal with no extent has no area");
+        assert!(empty.sample_point(0.5, [0.5, 0.5]).is_none(), "a portal with no extent samples nothing");
+    }
+
+    #[test]
+    fn a_triangulated_portal_samples_by_area_and_prices_inside_its_mesh() {
+        // Two disjoint triangles of unequal area: the area table must give the larger triangle its
+        // share of draws, every drawn point must lie inside the mesh, and the pdf must integrate to one.
+        let big =
+            PortalTriangle::new(DVec3::new(0.0, 0.0, 0.0), DVec3::new(200.0, 0.0, 0.0), DVec3::new(200.0, 100.0, 0.0));
+        let small = PortalTriangle::new(
+            DVec3::new(0.0, 200.0, 0.0),
+            DVec3::new(100.0, 200.0, 0.0),
+            DVec3::new(0.0, 300.0, 0.0),
+        );
+        let origin = DVec3::new(100.0, 150.0, 0.0);
+        let portal =
+            Portal::with_triangles(origin, DVec3::new(100.0, 0.0, 0.0), DVec3::new(0.0, 150.0, 0.0), &[small, big])
+                .expect("two triangles fit the portal cap");
+        assert!(!portal.is_rectangle());
+        assert!((portal.area_mm2() - 15_000.0).abs() < 1.0e-6);
+        let mut in_small = 0usize;
+        let draws = 6000usize;
+        for index in 0..draws {
+            let pick = (index as f64 + 0.5) / draws as f64;
+            let u = [((index * 37 % 101) as f64 + 0.5) / 101.0, ((index * 53 % 97) as f64 + 0.5) / 97.0];
+            let point = portal.sample_point(pick, u).expect("the portal samples a point");
+            assert!(portal.contains(point), "a drawn point lies in the aperture: {point:?}");
+            if small.contains(point) {
+                in_small += 1;
+            }
+        }
+        let share = in_small as f64 / draws as f64;
+        assert!((share - 1.0 / 3.0).abs() < 0.03, "the area table draws by triangle area: {share}");
+        // The pdf is 1/area inside the mesh and zero in the notch a bounding rectangle would cover.
+        let inside = portal.area_pdf(DVec3::new(150.0, 50.0, 0.0));
+        assert!((inside * 15_000.0 - 1.0).abs() < 1.0e-9, "inside density is 1/area");
+        assert_eq!(portal.area_pdf(DVec3::new(50.0, 50.0, 0.0)), 0.0, "outside the mesh has no density");
+        // A mesh past the cap or with a hostile vertex is refused so the builder keeps the rectangle.
+        let too_many = vec![small; MAX_PORTAL_TRIANGLES + 1];
+        assert!(Portal::with_triangles(origin, DVec3::X, DVec3::Y, &too_many).is_none());
+        let hostile = PortalTriangle::new(DVec3::new(f64::NAN, 0.0, 0.0), big.b, big.c);
+        assert!(Portal::with_triangles(origin, DVec3::X, DVec3::Y, &[hostile]).is_none());
     }
 }

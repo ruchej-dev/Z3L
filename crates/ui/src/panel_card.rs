@@ -1,31 +1,36 @@
 //! The selected-panel card.
 //!
-//! The card renders session state and turns edits into engine commands. Text fields commit on Enter,
-//! on losing focus or through an explicit button; combo boxes and checkboxes dispatch immediately.
+//! The card renders session state and turns edits into engine commands. Its work is split into
+//! categories (`PanelCategory`) switched by the inspector's vertical icon strip: the panel's own
+//! size opens first, and material, shape, banding, cuts and fasteners each keep their rows on one
+//! family; diagnostics appear only when the board has something to report. Text fields commit on Enter, on losing focus or through an explicit
+//! button; combo boxes and checkboxes dispatch immediately.
 //!
 //! A parametric treatment whose numbers do not fit the card's column — a corner's radius or its two
 //! chamfer lengths — is one button here and a parameter card over the scene (`operation_card`), which
 //! writes its one command when it is confirmed (U146, ADR 0292).
 
 use egui::{Button, ComboBox, RichText, TextEdit, Ui};
-use engine::node_cmds::NODE_MATERIAL_SET_ID;
+use engine::node_cmds::{NODE_DECOR_DIRECTION_SET_ID, NODE_MATERIAL_SET_ID};
 use engine::panel_cmds::{
-    BEVEL_CLEAR_ID, BEVEL_SET_ID, BOW_CLEAR_ID, BOW_SET_ID, CORNER_BANDING_CLEAR_ID, CORNER_BANDING_SET_ID,
-    CORNER_CLEAR_ID, CORNER_SET_ID, EDGE_BANDING_CLEAR_ID, EDGE_BANDING_SET_ID, MACHINING_ADD_ID, MACHINING_UPDATE_ID,
-    MATERIAL_SET_ID, OUTLINE_CONTOUR_ID, RESIZE_ID, RING_BANDING_CLEAR_ID, RING_BANDING_SET_ID, THICKNESS_SET_ID,
-    TRIM_SET_ID,
+    BEND_CLEAR_ID, BEND_SET_ID, BEVEL_CLEAR_ID, BEVEL_SET_ID, BOW_CLEAR_ID, BOW_SET_ID, CORNER_BANDING_CLEAR_ID,
+    CORNER_BANDING_SET_ID, CORNER_CLEAR_ID, CORNER_SET_ID, EDGE_BANDING_CLEAR_ID, EDGE_BANDING_SET_ID,
+    EDGE_PROFILE_CLEAR_ID, EDGE_PROFILE_SET_ID, MACHINING_ADD_ID, MACHINING_UPDATE_ID, MATERIAL_SET_ID,
+    OUTLINE_CONTOUR_ID, RESIZE_ID, RING_BANDING_CLEAR_ID, RING_BANDING_SET_ID, THICKNESS_SET_ID, TRIM_SET_ID,
 };
 use engine::{
-    CONNECTION_JOIN_ID, ConnectionJoin, Dimension, EditScope, NodeMaterialSet, NodeRules, PanelBevelClear,
-    PanelBevelSet, PanelBowClear, PanelBowSet, PanelCornerBandingClear, PanelCornerBandingSet, PanelCornerClear,
-    PanelCornerSet, PanelDiagnostic, PanelEdgeBandingClear, PanelEdgeBandingSet, PanelMachiningAdd,
-    PanelMachiningUpdate, PanelMaterialSet, PanelOutlineToContour, PanelResize, PanelRingBandingClear,
-    PanelRingBandingSet, PanelThicknessSet, PanelTrimSet, Session,
+    CONNECTION_JOIN_ID, ConnectionJoin, Dimension, EditScope, NodeDecorDirectionSet, NodeMaterialSet, NodeRules,
+    PanelBendClear, PanelBendSet, PanelBevelClear, PanelBevelSet, PanelBowClear, PanelBowSet, PanelCornerBandingClear,
+    PanelCornerBandingSet, PanelCornerClear, PanelCornerSet, PanelDiagnostic, PanelEdgeBandingClear,
+    PanelEdgeBandingSet, PanelEdgeProfileClear, PanelEdgeProfileSet, PanelMachiningAdd, PanelMachiningUpdate,
+    PanelMaterialSet, PanelOutlineToContour, PanelResize, PanelRingBandingClear, PanelRingBandingSet,
+    PanelThicknessSet, PanelTrimSet, Session, operation_of,
 };
 use model::{
-    ContourSegmentId, CornerBanding, CornerFeature, CornerFeatureKind, EdgeBanding, EdgeId, EdgeRef, Extent, Id,
-    ItemId, MAX_BEVEL_ANGLE, MachiningAnchor, MachiningId, MachiningKind, MachiningParams, MaterialRef, Operation,
-    Panel, PanelNominalSize, PanelType, RectCorner, RectEdge, RingBanding, SegmentSource, VertexId,
+    ContourSegmentId, CornerBanding, CornerFeature, CornerFeatureKind, DecorDirection, EdgeBanding, EdgeId,
+    EdgeProfile, EdgeRef, Extent, FinishSection, Id, ItemId, MAX_BEVEL_ANGLE, MachiningAnchor, MachiningId,
+    MachiningKind, MachiningParams, MaterialRef, Operation, Panel, PanelBend, PanelNominalSize, PanelType,
+    ProfileTarget, RectCorner, RectEdge, RingBanding, SegmentSource, ThicknessShift, VertexId,
 };
 use serde_json::Value;
 use text::Message;
@@ -33,13 +38,13 @@ use units::{Degrees, Length};
 
 use crate::command::{dispatch as dispatch_command, json};
 use crate::contour_edit::{ContourEntry, ContourTarget};
-use crate::form::{labeled, labeled_hover};
+use crate::decor_mapping::{self, DecorEdit};
+use crate::form::labeled;
 use crate::machining::fasten::{self, FastenDraft};
 use crate::machining::{Group, MachiningAction, MachiningSection, diagnostic_machining};
 use crate::material_picker::MaterialPicker;
 use crate::operation_card::{OperationCard, Outcome};
 use crate::scrub::{self, CommitPolicy, Scrub};
-use crate::section::section;
 use crate::theme;
 
 /// The largest panel size a field may name, in millimetres: the document's own ceiling.
@@ -53,6 +58,75 @@ const MAX_TRIM_MM: f64 = model::MAX_TRIM.micrometres() as f64 / 1_000.0;
 const MIN_THICKNESS_MM: f64 = 0.001;
 const MAX_THICKNESS_MM: f64 = model::Panel::MAX_THICKNESS.micrometres() as f64 / 1_000.0;
 
+/// The width of the inspector's vertical category strip, in points.
+pub const CATEGORY_STRIP_WIDTH: f32 = 28.0;
+
+/// The side of one category button, in points: the 24 pt target floor.
+const CATEGORY_TAB: f32 = 24.0;
+
+/// The glyph inside one category button, in points.
+const CATEGORY_GLYPH: f32 = 16.0;
+
+/// The card's active category: one working family at a time, like the tabs of a panel editor.
+///
+/// The category is view state of the card, never document data. The primary family (the panel's own
+/// size) opens first; the rest are one click away and keep their open-record state between visits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PanelCategory {
+    #[default]
+    Dimensions,
+    Placement,
+    Material,
+    Shape,
+    Banding,
+    Machining,
+    Fasteners,
+    Properties,
+    Diagnostics,
+}
+
+impl PanelCategory {
+    pub const ALL: [Self; 9] = [
+        Self::Dimensions,
+        Self::Placement,
+        Self::Material,
+        Self::Shape,
+        Self::Banding,
+        Self::Machining,
+        Self::Fasteners,
+        Self::Properties,
+        Self::Diagnostics,
+    ];
+
+    const fn label(self) -> Message {
+        match self {
+            Self::Dimensions => Message::SectionDimensions,
+            Self::Placement => Message::Transform,
+            Self::Material => Message::SectionMaterial,
+            Self::Shape => Message::SectionShape,
+            Self::Banding => Message::SectionBanding,
+            Self::Machining => Message::SectionMachining,
+            Self::Fasteners => Message::SectionFasteners,
+            Self::Properties => Message::PropertiesTitle,
+            Self::Diagnostics => Message::SectionDiagnostics,
+        }
+    }
+
+    const fn icon(self) -> crate::icons::Icon {
+        match self {
+            Self::Dimensions => crate::icons::contour::DIMENSION_LINEAR,
+            Self::Placement => crate::icons::transform::MOVE,
+            Self::Material => crate::icons::actions::MATERIAL,
+            Self::Shape => crate::icons::scene::PANEL_SHAPE,
+            Self::Banding => crate::icons::contour::OFFSET,
+            Self::Machining => crate::icons::scene::DRILL,
+            Self::Fasteners => crate::icons::contour::CIRCLE_DIAMETER,
+            Self::Properties => crate::icons::view::SLIDERS,
+            Self::Diagnostics => crate::icons::actions::WARNING,
+        }
+    }
+}
+
 /// Persistent state of the panel card.
 #[derive(Debug, Default)]
 pub(crate) struct PanelCard {
@@ -62,6 +136,8 @@ pub(crate) struct PanelCard {
     machining: MachiningSection,
     /// The treatment card one corner's button opened, or `None`.
     corner_window: Option<CornerWindow>,
+    /// The parameter card one end profile's row opened, or `None`.
+    profile_window: Option<ProfileWindow>,
     /// The parameter card a fastener row's name button or the section's `+` opened (U147).
     fasten_window: Option<FastenWindow>,
     /// The joint a person named, so its own row answers the card.
@@ -79,6 +155,8 @@ pub(crate) struct PanelCard {
     kind: PanelType,
     /// The catalogue material browser this card's material button opens (U141).
     material_picker: MaterialPicker,
+    /// The active category of the card.
+    category: PanelCategory,
 }
 
 /// The parameter card of one corner treatment.
@@ -193,6 +271,127 @@ impl CornerWindow {
     /// The sentence a number the document cannot hold is shown as.
     fn refused(&self, lang: crate::Lang, field: &str) -> String {
         Message::FieldWithError.with(lang, [field, Message::LengthErrorOutOfRange.text(lang)])
+    }
+}
+
+/// The parameter card of one end profile: its two radii and the advanced fields of the record.
+///
+/// The profile row in the inspector carries only the edge's name and the current summary; the
+/// numbers live here, beside the panel, so four edges do not repeat ten fields in a column (ADR 0292,
+/// U146). Nothing is written until *Apply*; Escape and the close leave the panel as it was.
+#[derive(Debug)]
+struct ProfileWindow {
+    panel: Id,
+    target: ProfileTarget,
+    top: f64,
+    bottom: f64,
+    shift: f64,
+    offset: f64,
+    length: f64,
+    finish: f64,
+    /// Whether the record already exists, so the advanced fields are shown.
+    advanced: bool,
+    error: Option<String>,
+    card: OperationCard,
+}
+
+impl ProfileWindow {
+    /// Reads one profile (or a blank draft) and opens the card beside `anchor`.
+    fn open(panel: Id, target: ProfileTarget, profile: Option<EdgeProfile>, anchor: egui::Rect) -> Self {
+        let (top, bottom, shift, offset, length, finish) = match profile {
+            Some(profile) => (
+                profile.top_radius().millimetres_f64(),
+                profile.bottom_radius().millimetres_f64(),
+                profile.shift().fraction(),
+                profile.offset().millimetres_f64(),
+                profile.length().millimetres_f64(),
+                f64::from(profile.finish().map_or(0, FinishSection::k3_code)),
+            ),
+            None => (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+        };
+        let mut card = OperationCard::default();
+        card.open_at(anchor);
+        Self {
+            panel,
+            target,
+            top,
+            bottom,
+            shift,
+            offset,
+            length,
+            finish,
+            advanced: profile.is_some(),
+            error: None,
+            card,
+        }
+    }
+
+    /// Draws the card's own rows: the two radii, then the record's advanced fields when it exists.
+    fn fields(&mut self, ui: &mut Ui, lang: crate::Lang) {
+        labeled(ui, Message::ProfileTopRadius.text(lang), |ui| {
+            millimetre_draft(ui, &mut self.top, 0.0..=MAX_THICKNESS_MM);
+        });
+        labeled(ui, Message::ProfileBottomRadius.text(lang), |ui| {
+            millimetre_draft(ui, &mut self.bottom, 0.0..=MAX_THICKNESS_MM);
+        });
+        if self.advanced {
+            labeled(ui, Message::ProfileShift.text(lang), |ui| {
+                let _ = Scrub::new(&mut self.shift)
+                    .speed(0.002)
+                    .range(0.0..=1.0)
+                    .decimals(3)
+                    .unit("×t")
+                    .policy(CommitPolicy::OnRelease)
+                    .show(ui);
+            });
+            labeled(ui, Message::ProfileOffset.text(lang), |ui| {
+                millimetre_draft(ui, &mut self.offset, -MAX_TRIM_MM..=MAX_TRIM_MM);
+            });
+            labeled(ui, Message::ProfileLength.text(lang), |ui| {
+                millimetre_draft(ui, &mut self.length, -MAX_TRIM_MM..=MAX_TRIM_MM);
+            });
+            labeled(ui, Message::ProfileFinish.text(lang), |ui| {
+                let _ = Scrub::new(&mut self.finish)
+                    .speed(0.05)
+                    .range(0.0..=12.0)
+                    .decimals(0)
+                    .policy(CommitPolicy::OnRelease)
+                    .show(ui);
+            });
+        }
+        if let Some(error) = &self.error {
+            ui.add(egui::Label::new(RichText::new(error).color(theme::danger(ui))).wrap());
+        }
+    }
+
+    /// Writes the draft as one command, a clear when both radii are zero, or nothing when unchanged.
+    fn commit(&self, session: &mut Session, lang: crate::Lang) -> Result<(), String> {
+        let Some(panel) = session.project().panel(self.panel) else {
+            return Err(Message::SelectNodeInTree.text(lang).to_owned());
+        };
+        let out_of_range = || Message::LengthErrorOutOfRange.text(lang).to_owned();
+        let top = scrub::millimetres(self.top).filter(|length| !length.is_negative()).ok_or_else(out_of_range)?;
+        let bottom = scrub::millimetres(self.bottom).filter(|length| !length.is_negative()).ok_or_else(out_of_range)?;
+        let current = panel.profile_on(self.target);
+        if top.is_zero() && bottom.is_zero() {
+            return match current {
+                Some(_) => run_action(session, &Action::ClearProfile { panel: self.panel, target: self.target }),
+                None => Ok(()),
+            };
+        }
+        let thickness = panel.last_known_thickness();
+        if top.millimetres_f64() + bottom.millimetres_f64() > thickness.millimetres_f64() {
+            return Err(Message::ProfileRadiiTooLarge.with(lang, [thickness.millimetres_text()]));
+        }
+        let shift = ThicknessShift::from_parts((self.shift * f64::from(model::SHIFT_ONE)).round() as i32)
+            .map_err(|_| out_of_range())?;
+        let offset = scrub::millimetres(self.offset).ok_or_else(out_of_range)?;
+        let length = scrub::millimetres(self.length).ok_or_else(out_of_range)?;
+        let finish = FinishSection::from_k3_code(self.finish.round().clamp(0.0, 12.0) as u8);
+        let Some(profile) = edited_profile(current, self.target, top, bottom, shift, offset, length, finish) else {
+            return Ok(());
+        };
+        run_action(session, &Action::SetProfile { panel: self.panel, target: self.target, profile })
     }
 }
 
@@ -421,6 +620,15 @@ enum Action {
         panel: Id,
         material: Option<MaterialRef>,
     },
+    SetDecorDirection {
+        panel: Id,
+        direction: Option<DecorDirection>,
+    },
+    /// Stores or clears the node's own picture placement (Y17).
+    SetDecor {
+        panel: Id,
+        edit: DecorEdit,
+    },
     SetBand {
         panel: Id,
         edge: EdgeId,
@@ -474,6 +682,12 @@ enum Action {
         source: EdgeRef,
         angle: Degrees,
     },
+    /// Stores or replaces the panel's bend record (D9, ADR 0346).
+    SetBend {
+        panel: Id,
+        bend: Option<PanelBend>,
+        scope: Option<EditScope>,
+    },
     /// Move one end of a rectangle panel to the number typed (U124, ADR 0240).
     SetTrim {
         panel: Id,
@@ -483,6 +697,15 @@ enum Action {
     ClearBevel {
         panel: Id,
         source: EdgeRef,
+    },
+    SetProfile {
+        panel: Id,
+        target: ProfileTarget,
+        profile: EdgeProfile,
+    },
+    ClearProfile {
+        panel: Id,
+        target: ProfileTarget,
     },
     ToContour {
         panel: Id,
@@ -511,6 +734,11 @@ pub(crate) enum PanelAction {
     /// A joint is not a node, so the card cannot set the selection itself: it reports the record the
     /// click named and the editor puts it where a viewport click puts one (U159).
     SelectJoint(Id),
+    /// Arm the cutout-contour drawing tool for this panel (H4, ADR 0365).
+    StartCutoutDrawing {
+        /// The panel whose face takes the closed contour.
+        panel: Id,
+    },
 }
 
 /// Draws the shared *Edit contour* entry state and returns whether the button was pressed.
@@ -556,6 +784,67 @@ impl CornerMode {
 }
 
 impl PanelCard {
+    /// The family the card currently shows.
+    pub(crate) const fn category(&self) -> PanelCategory {
+        self.category
+    }
+
+    /// Switches the card to one family (the shell's strip writes it through its own button).
+    pub(crate) fn set_category(&mut self, category: PanelCategory) {
+        self.category = category;
+    }
+
+    /// Shows a sentence in the card's error line, for a row the editor draws above the families.
+    ///
+    /// The cutaway toggle lives there so no category tab hides it (U211), and the card owns the one
+    /// error line a refused command lands in.
+    pub(crate) fn set_error(&mut self, error: String) {
+        self.error = Some(error);
+    }
+
+    /// Draws the vertical category strip in the inspector's left edge, the way a properties
+    /// editor switches its families. One 24 pt glyph cell per category; diagnostics appear only
+    /// when the board has something to report. The caller puts the card's scrolling body beside it.
+    pub(crate) fn show_category_strip(&mut self, ui: &mut Ui, has_diagnostics: bool) {
+        if self.category == PanelCategory::Diagnostics && !has_diagnostics {
+            self.category = PanelCategory::Dimensions;
+        }
+        let lang = crate::language(ui.ctx());
+        let height = ui.available_height().max(CATEGORY_TAB);
+        ui.allocate_ui_with_layout(
+            egui::vec2(CATEGORY_STRIP_WIDTH, height),
+            egui::Layout::top_down(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for option in PanelCategory::ALL {
+                    if option == PanelCategory::Diagnostics && !has_diagnostics {
+                        continue;
+                    }
+                    let selected = self.category == option;
+                    let response = crate::icons::icon_button_sized(
+                        ui,
+                        option.icon(),
+                        CATEGORY_TAB,
+                        CATEGORY_GLYPH,
+                        option.label().text(lang),
+                        true,
+                        selected,
+                    );
+                    if option == PanelCategory::Diagnostics && has_diagnostics {
+                        let dot = egui::Rect::from_center_size(
+                            response.rect.right_top() + egui::vec2(-4.0, 4.0),
+                            egui::Vec2::splat(5.0),
+                        );
+                        ui.painter().circle_filled(dot.center(), 2.5, theme::danger(ui));
+                    }
+                    if response.clicked() {
+                        self.category = option;
+                    }
+                }
+            },
+        );
+    }
+
     /// Draws the card for the current panel and dispatches any accepted edits.
     ///
     /// Returns what the user asked to do with contour editing; the editor owns the mode and the
@@ -611,10 +900,14 @@ impl PanelCard {
         if let Some(state) = self.material.as_mut() {
             state.sync(panel);
         }
-        let Some(draft) = self.draft.as_mut() else {
+        if self.draft.is_none() {
             ui.label(Message::SelectNodeInTree.text(lang));
             return PanelAction::None;
-        };
+        }
+        if !single_selection {
+            ui.label(RichText::new(Message::PanelMultiSelect.text(lang)).color(theme::text_dim(ui)));
+            return PanelAction::None;
+        }
         // Every section reads the class through this one value, so the size fields, the shape, the
         // banding and the machining menu cannot disagree about what the same row allows.
         let rules = NodeRules::of(session.project(), panel_id);
@@ -647,103 +940,134 @@ impl PanelCard {
             single_selection,
             rules,
         };
-        section(ui, "panel.dimensions", Message::SectionDimensions.text(lang), false, |ui| {
-            if panel.is_contour() {
-                ui.label(Message::PanelContourSetsSize.text(lang));
-            } else {
-                // The class says which sides of the size a person may change; a field the class
-                // fixes stays visible as the current value and says why it cannot move.
-                let editable = [rules.may_resize(Dimension::Length), rules.may_resize(Dimension::Width)];
-                let mut commit = None;
-                for (index, (label, value)) in
-                    [(Message::Length.text(lang), &mut draft.length), (Message::Width.text(lang), &mut draft.width)]
-                        .into_iter()
-                        .enumerate()
-                {
-                    let allowed = editable.get(index).copied().unwrap_or(false);
-                    labeled(ui, label, |ui| {
-                        ui.add_enabled_ui(allowed, |ui| {
-                            let outcome = Scrub::new(value)
-                                .speed(0.5)
-                                .range(1.0..=MAX_SIZE_MM)
-                                .decimals(3)
-                                .unit("mm")
-                                .parse(scrub::parse_millimetres)
-                                .policy(CommitPolicy::Live)
-                                .edit(fresh)
-                                .show(ui);
-                            if let Some(message) = outcome.error {
-                                errors.push(message.text(lang).to_owned());
-                            }
-                            if let Some(scope) = outcome.cancelled {
-                                actions.push(Action::CancelEdit(scope));
-                            }
-                            if outcome.commit {
-                                commit = outcome.scope;
-                            }
+        let has_diagnostics = !diagnostics.is_empty();
+        if self.category == PanelCategory::Diagnostics && !has_diagnostics {
+            self.category = PanelCategory::Dimensions;
+        }
+        let category = self.category;
+
+        match category {
+            PanelCategory::Dimensions => {
+                let Some(draft) = self.draft.as_mut() else {
+                    ui.label(Message::SelectNodeInTree.text(lang));
+                    return PanelAction::None;
+                };
+                if panel.is_contour() {
+                    ui.label(Message::PanelContourSetsSize.text(lang));
+                } else {
+                    // The class says which sides of the size a person may change; a field the class
+                    // fixes stays visible as the current value and says why it cannot move.
+                    let editable = [rules.may_resize(Dimension::Length), rules.may_resize(Dimension::Width)];
+                    let mut commit = None;
+                    for (index, (label, value)) in
+                        [(Message::Length.text(lang), &mut draft.length), (Message::Width.text(lang), &mut draft.width)]
+                            .into_iter()
+                            .enumerate()
+                    {
+                        let allowed = editable.get(index).copied().unwrap_or(false);
+                        labeled(ui, label, |ui| {
+                            ui.add_enabled_ui(allowed, |ui| {
+                                let outcome = Scrub::new(value)
+                                    .speed(0.5)
+                                    .range(1.0..=MAX_SIZE_MM)
+                                    .decimals(3)
+                                    .unit("mm")
+                                    .parse(scrub::parse_millimetres)
+                                    .policy(CommitPolicy::OnRelease)
+                                    .edit(fresh)
+                                    .show(ui);
+                                if let Some(message) = outcome.error {
+                                    errors.push(message.text(lang).to_owned());
+                                }
+                                if let Some(scope) = outcome.cancelled {
+                                    actions.push(Action::CancelEdit(scope));
+                                }
+                                if outcome.commit {
+                                    commit = outcome.scope;
+                                }
+                            });
                         });
-                    });
-                }
-                if editable.iter().any(|allowed| !allowed) {
-                    let message = if rules.extent() == Extent::None {
-                        Message::PanelClassSizeFixed
-                    } else {
-                        Message::PanelClassLengthOnly
-                    };
-                    ui.label(message.text(lang));
-                }
-                if let Some(scope) = commit {
-                    match (scrub::millimetres(draft.length), scrub::millimetres(draft.width)) {
-                        (Some(length), Some(width)) => match PanelNominalSize::new(length, width) {
-                            Ok(nominal_size) if nominal_size != panel.nominal_size() => {
-                                actions.push(Action::Resize { panel: panel_id, nominal_size, scope });
-                            }
-                            Ok(_) => {}
-                            Err(error) => errors.push(error.to_string()),
-                        },
-                        _ => errors.push(Message::LengthErrorOutOfRange.text(lang).to_owned()),
+                    }
+                    if editable.iter().any(|allowed| !allowed) {
+                        let message = if rules.extent() == Extent::None {
+                            Message::PanelClassSizeFixed
+                        } else {
+                            Message::PanelClassLengthOnly
+                        };
+                        ui.label(message.text(lang));
+                    }
+                    if let Some(scope) = commit {
+                        match (scrub::millimetres(draft.length), scrub::millimetres(draft.width)) {
+                            (Some(length), Some(width)) => match PanelNominalSize::new(length, width) {
+                                Ok(nominal_size) if nominal_size != panel.nominal_size() => {
+                                    actions.push(Action::Resize { panel: panel_id, nominal_size, scope });
+                                }
+                                Ok(_) => {}
+                                Err(error) => errors.push(error.to_string()),
+                            },
+                            _ => errors.push(Message::LengthErrorOutOfRange.text(lang).to_owned()),
+                        }
                     }
                 }
+                // A plinth shows its kind next to its nominal size: K3's three panel heights or the
+                // furniture profile, and picking one swaps the entity in place (N43, ADR 0355).
+                let mut plinth_errors = Vec::new();
+                crate::plinth_row::kind_row(ui, session, panel_id, &mut plinth_errors);
+                errors.extend(plinth_errors);
             }
-        });
-
-        ui.separator();
-        section(ui, "panel.material", Message::SectionMaterial.text(lang), false, |ui| {
-            if let Some(state) = self.material.as_mut() {
-                let board = MaterialView { session, panel, effective: thickness };
-                show_material(ui, board, state, fresh, &mut errors, &mut actions);
+            PanelCategory::Material => {
+                if let Some(state) = self.material.as_mut() {
+                    let board = MaterialView { session, panel, effective: thickness };
+                    show_material(ui, board, state, fresh, &mut errors, &mut actions);
+                }
+                ui.add_space(theme::STEP * 2.0);
+                ui.label(RichText::new(Message::SectionSurface.text(lang)).color(theme::text_dim(ui)));
+                if let Some(material) = crate::material_slot::field(ui, session, panel_id, panel.render_material()) {
+                    actions.push(Action::SetSurface { panel: panel_id, material });
+                }
+                direction_field(ui, lang, panel_id, panel.decor_direction(), &mut actions);
+                let placed = decor_mapping::section(ui, session, panel_id, panel.decor(), fresh);
+                if let Some(scope) = placed.cancelled {
+                    actions.push(Action::CancelEdit(scope));
+                }
+                if let Some(error) = placed.error {
+                    errors.push(error);
+                }
+                if let Some(edit) = placed.edit {
+                    actions.push(Action::SetDecor { panel: panel_id, edit });
+                }
             }
-        });
-        // The record every surface of the board wears sits beside the catalogue material it is cut
-        // from: the first decides the size and the cut list, the second decides what the frame and
-        // the tracer draw (ADR 0245, U129).
-        ui.separator();
-        section(ui, "panel.surface", Message::SectionSurface.text(lang), false, |ui| {
-            if let Some(material) = crate::material_slot::field(ui, session, panel_id, panel.render_material()) {
-                actions.push(Action::SetSurface { panel: panel_id, material });
+            PanelCategory::Shape => {
+                contour_request = self.show_shape(ui, panel_id, panel, panel_entry, rules, fresh, &mut actions);
             }
-        });
-        ui.separator();
-        section(ui, "panel.banding", Message::SectionBanding.text(lang), false, |ui| {
-            self.show_bands(ui, session, panel_id, panel, rules, &mut actions);
-        });
-        // A fastener line drills through the board it names, so the lines a panel carries are read
-        // beside its bands and above the shape they cross (U150); the cuts stay below the shape.
-        ui.separator();
-        let mut add_fastener = None;
-        crate::section::section_action(
-            ui,
-            "panel.fasteners",
-            Message::SectionFasteners.text(lang),
-            false,
-            |ui| {
-                let response =
-                    crate::icons::icon_button(ui, crate::icons::actions::ADD, Message::AddFastenerLine.text(lang));
+            PanelCategory::Banding => {
+                self.show_bands(ui, session, panel_id, panel, rules, &mut actions);
+            }
+            PanelCategory::Machining => {
+                let cutout_admitted =
+                    operation_of(MachiningKind::Cutout).is_none_or(|operation| rules.admits(operation));
+                let cut_button =
+                    ui.add_enabled(cutout_admitted, egui::Button::new(Message::CutoutByContour.text(lang)));
+                let cut_button = if cutout_admitted {
+                    cut_button.on_hover_text(Message::CutoutByContourHint.text(lang))
+                } else {
+                    cut_button.on_disabled_hover_text(Message::CutoutNeedsOperation.text(lang))
+                };
+                if cut_button.clicked() {
+                    contour_request = PanelAction::StartCutoutDrawing { panel: panel_id };
+                }
+                ui.add_space(theme::STEP);
+                if let Some(machining) = self.machining.show(ui, &context, &mut machining_actions, Group::Cuts) {
+                    contour_request = PanelAction::StartCutoutContour { panel: panel_id, machining };
+                }
+            }
+            PanelCategory::Fasteners => {
+                let mut add_fastener = None;
+                let response = ui.button(Message::AddFastenerLine.text(lang));
                 if response.clicked() {
                     add_fastener = Some(response.rect);
                 }
-            },
-            |ui| {
+                ui.add_space(theme::STEP);
                 // The joints that name this board come first: a joint is the record behind a run, and
                 // a row of fasteners a person authored sits under it (K13, `docs/domain/fasteners.md` §5).
                 let joints = crate::joints::rows(session, panel_id, lang);
@@ -755,31 +1079,25 @@ impl PanelCard {
                     ui.add_space(4.0);
                 }
                 self.machining.show(ui, &context, &mut machining_actions, Group::Fasteners);
-            },
-        );
-        let fastener_request = self.machining.take_fastener_open().or_else(|| {
-            add_fastener.map(|anchor| crate::machining::FastenerOpen { panel: panel_id, machining: None, anchor })
-        });
-        if let Some(request) = fastener_request
-            && let Some(window) = FastenWindow::open(session, request.panel, request.machining, request.anchor)
-        {
-            self.corner_window = None;
-            self.fasten_window = Some(window);
-        }
-        ui.separator();
-        section(ui, "panel.shape", Message::SectionShape.text(lang), false, |ui| {
-            contour_request = self.show_shape(ui, panel_id, panel, panel_entry, rules, &mut actions);
-        });
-        ui.separator();
-        section(ui, "panel.machining", Message::SectionMachining.text(lang), false, |ui| {
-            if let Some(machining) = self.machining.show(ui, &context, &mut machining_actions, Group::Cuts) {
-                contour_request = PanelAction::StartCutoutContour { panel: panel_id, machining };
+                let fastener_request = self.machining.take_fastener_open().or_else(|| {
+                    add_fastener.map(|anchor| crate::machining::FastenerOpen {
+                        panel: panel_id,
+                        machining: None,
+                        anchor,
+                    })
+                });
+                if let Some(request) = fastener_request
+                    && let Some(window) = FastenWindow::open(session, request.panel, request.machining, request.anchor)
+                {
+                    self.corner_window = None;
+                    self.fasten_window = Some(window);
+                }
             }
-        });
-        ui.separator();
-        section(ui, "panel.diagnostics", Message::SectionDiagnostics.text(lang), false, |ui| {
-            self.show_diagnostics(ui, &diagnostics);
-        });
+            PanelCategory::Placement | PanelCategory::Properties => {
+                // The editor draws the placement and properties families itself, outside PanelCard.
+            }
+            PanelCategory::Diagnostics => self.show_diagnostics(ui, &diagnostics),
+        }
 
         if let Some(error) = &self.error {
             ui.separator();
@@ -858,6 +1176,10 @@ impl PanelCard {
             self.material_picker.close();
             return;
         }
+        if let Some(panel) = self.material_picker.panel() {
+            let target = session.project().node(panel).map(|node| node.name().to_owned());
+            self.material_picker.set_target(target);
+        }
         if let Some((panel, material)) = self.material_picker.show(ctx, session.catalogue(), scene) {
             let result = json(&PanelMaterialSet { panel, material }).and_then(|params| {
                 dispatch_command(session, MATERIAL_SET_ID, &params).map_err(|error| error.to_string())
@@ -889,6 +1211,7 @@ impl PanelCard {
     ///
     /// A contour panel has no rectangle corners or bows: its ring is the outline, so the card shows
     /// the ring summary and the entry point into the viewport edit mode instead.
+    #[allow(clippy::too_many_arguments)]
     fn show_shape(
         &mut self,
         ui: &mut Ui,
@@ -896,6 +1219,7 @@ impl PanelCard {
         panel: &Panel,
         entry: ContourEntry,
         rules: NodeRules,
+        fresh: EditScope,
         actions: &mut Vec<Action>,
     ) -> PanelAction {
         let lang = crate::language(ui.ctx());
@@ -944,6 +1268,12 @@ impl PanelCard {
         ui.add_space(theme::STEP * 2.0);
         ui.label(RichText::new(Message::SectionBevels.text(lang)).color(theme::text_dim(ui)));
         self.show_bevels(ui, panel_id, panel, actions);
+        ui.add_space(theme::STEP * 2.0);
+        ui.label(RichText::new(Message::SectionProfiles.text(lang)).color(theme::text_dim(ui)));
+        self.show_profiles(ui, panel_id, panel, actions);
+        ui.add_space(theme::STEP * 2.0);
+        ui.label(RichText::new(Message::SectionBend.text(lang)).color(theme::text_dim(ui)));
+        show_bend(ui, panel_id, panel, fresh, actions);
         request
     }
 
@@ -963,8 +1293,7 @@ impl PanelCard {
             let edge_id = edge.id();
             let current = panel.trims().get(edge_id);
             let mut trim = None;
-            let hover = kind.rect_edge_name(edge).text(lang).to_owned();
-            labeled_hover(ui, edge_label(edge_id.get()), Some(hover), |ui| {
+            labeled(ui, edge_row_label(kind, edge, lang), |ui| {
                 let (committed, _) = millimetre_field(ui, current, -MAX_TRIM_MM..=MAX_TRIM_MM);
                 trim = committed.and_then(signed_length);
             });
@@ -984,15 +1313,9 @@ impl PanelCard {
     fn show_bevels(&self, ui: &mut Ui, panel_id: Id, panel: &Panel, actions: &mut Vec<Action>) {
         let lang = crate::language(ui.ctx());
         let kind = self.kind;
-        for (source, label) in bevel_sources(panel) {
+        for (source, _) in bevel_sources(panel) {
             let current = panel.bevel_at(source);
-            let hover = match source {
-                EdgeRef::Rect { edge } => {
-                    rect_edge_of(edge).map(|edge| kind.rect_edge_name(edge).text(lang).to_owned())
-                }
-                EdgeRef::Ring { .. } => None,
-            };
-            labeled_hover(ui, label, hover, |ui| {
+            labeled(ui, edge_ref_label(kind, source, lang), |ui| {
                 let (committed, _) = degrees_field(
                     ui,
                     current.map_or(Degrees::ZERO, |bevel| bevel.angle()),
@@ -1014,6 +1337,119 @@ impl PanelCard {
         }
     }
 
+    /// Draws one group per profile target: the whole contour and each outline edge or ring segment.
+    ///
+    /// The radius fields edit K3's rT (face A) and rB (face F); a pair of zeros clears the profile,
+    /// the same gesture as the *Clear* button. An existing profile also shows its shift coefficient,
+    /// partial span and finish section. Every field uses the shared inspector column, and the small
+    /// bar beside the target's name is the section across the end.
+    fn show_profiles(&mut self, ui: &mut Ui, panel_id: Id, panel: &Panel, actions: &mut Vec<Action>) {
+        let lang = crate::language(ui.ctx());
+        let kind = self.kind;
+        for (target, label) in profile_targets(panel, lang, kind) {
+            let current = panel.profile_on(target);
+            if let Some(block) = profile_block(panel, target) {
+                ui.label(RichText::new(&label));
+                ui.add(
+                    egui::Label::new(RichText::new(profile_block_reason(block).text(lang)).color(theme::warn(ui)))
+                        .wrap(),
+                );
+                match block {
+                    ProfileBlock::Bevel(source) | ProfileBlock::WholeContourBevel(source) => {
+                        if ui.button(Message::ProfileClearBevel.text(lang)).clicked() {
+                            actions.push(Action::ClearBevel { panel: panel_id, source });
+                        }
+                    }
+                    ProfileBlock::WholeContourOverlap(other) => {
+                        if ui.button(Message::Clear.text(lang)).clicked() {
+                            actions.push(Action::ClearProfile { panel: panel_id, target: other });
+                        }
+                    }
+                    ProfileBlock::EdgeUnderWholeContour => {
+                        if ui.button(Message::Clear.text(lang)).clicked() {
+                            actions.push(Action::ClearProfile { panel: panel_id, target: ProfileTarget::WholeContour });
+                        }
+                    }
+                    ProfileBlock::Limit => {}
+                }
+                ui.add_space(theme::STEP * 2.0);
+                continue;
+            }
+            let mut opened = false;
+            let mut cleared = false;
+            let row_rect = ui
+                .horizontal(|ui| {
+                    ui.label(RichText::new(&label));
+                    let clear_width = if current.is_some() { 24.0 + ui.spacing().item_spacing.x } else { 0.0 };
+                    let width = (ui.available_width() - clear_width).max(80.0);
+                    let summary = current.map_or_else(
+                        || Message::ProfileNone.text(lang).to_owned(),
+                        |profile| profile_summary(profile, lang),
+                    );
+                    let button = ui
+                        .add(
+                            egui::Button::new(RichText::new(summary.clone()))
+                                .truncate()
+                                .min_size(egui::vec2(width, 24.0)),
+                        )
+                        .on_hover_text(summary);
+                    let named = Message::ProfileWith.with(lang, [label.as_str()]);
+                    button.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::accesskit::Role::Button, ui.is_enabled(), named.clone())
+                    });
+                    if button.clicked() {
+                        opened = true;
+                    }
+                    if current.is_some() {
+                        let clear =
+                            crate::icons::icon_button(ui, crate::icons::actions::REMOVE, Message::Clear.text(lang));
+                        if clear.clicked() {
+                            cleared = true;
+                        }
+                    }
+                })
+                .response
+                .rect;
+            if cleared {
+                actions.push(Action::ClearProfile { panel: panel_id, target });
+            }
+            if opened {
+                let edge = self.panel_rect.map_or(row_rect.left(), |panel| panel.left());
+                let anchor =
+                    egui::Rect::from_min_max(egui::pos2(edge, row_rect.top()), egui::pos2(edge, row_rect.bottom()));
+                self.corner_window = None;
+                self.fasten_window = None;
+                self.profile_window = Some(ProfileWindow::open(panel_id, target, current, anchor));
+            }
+            let banded_clear = match target {
+                ProfileTarget::Edge { source } if panel.has_band_on(source) => Some(source),
+                _ => None,
+            };
+            if let Some(source) = banded_clear {
+                ui.add(
+                    egui::Label::new(RichText::new(Message::ProfileBandTrimmed.text(lang)).color(theme::text_dim(ui)))
+                        .wrap(),
+                );
+                if ui.button(Message::ProfileClearBand.text(lang)).clicked() {
+                    match source {
+                        EdgeRef::Rect { edge } => actions.push(Action::ClearBand { panel: panel_id, edge }),
+                        EdgeRef::Ring { segment } => {
+                            actions.push(Action::ClearRingBand { panel: panel_id, segment });
+                        }
+                    }
+                }
+            } else if target == ProfileTarget::WholeContour && panel.has_banding() {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(Message::ProfileWholeContourBandTrimmed.text(lang)).color(theme::text_dim(ui)),
+                    )
+                    .wrap(),
+                );
+            }
+            ui.add_space(theme::STEP * 2.0);
+        }
+    }
+
     /// Draws one row per corner: the corner's name and a button carrying its treatment.
     ///
     /// The numbers of a treatment live in the parameter card the button opens (U146, ADR 0292): the
@@ -1029,7 +1465,7 @@ impl PanelCard {
                 CornerFeatureKind::Chamfer { .. } => CornerMode::Chamfer,
             });
             ui.horizontal(|ui| {
-                ui.label(corner.label());
+                ui.label(Message::CornerWith.with(lang, [corner.label()]));
                 let response = ui.button(mode.label().text(lang));
                 // The row's label names the numbers the treatment holds, so a maker reads them
                 // without opening the card; a corner with no treatment holds none.
@@ -1052,6 +1488,7 @@ impl PanelCard {
                         egui::pos2(edge, response.rect.bottom()),
                     );
                     self.fasten_window = None;
+                    self.profile_window = None;
                     self.corner_window = Some(CornerWindow::open(panel_id, corner_id, current, anchor));
                 }
             });
@@ -1063,12 +1500,14 @@ impl PanelCard {
         self.corner_window
             .as_ref()
             .and_then(|window| window.card.rect())
+            .or_else(|| self.profile_window.as_ref().and_then(|window| window.card.rect()))
             .or_else(|| self.fasten_window.as_ref().and_then(|window| window.card.rect()))
     }
 
     /// Whether an operation card is up, so the window keeps the keys for it.
     pub(crate) fn operation_is_open(&self) -> bool {
         self.corner_window.as_ref().is_some_and(|window| window.card.is_open())
+            || self.profile_window.as_ref().is_some_and(|window| window.card.is_open())
             || self.fasten_window.as_ref().is_some_and(|window| window.card.is_open())
     }
 
@@ -1102,7 +1541,35 @@ impl PanelCard {
                 }
             }
         }
+        self.show_profile_card(ctx, session, viewport);
         self.show_fasten_card(ctx, session, viewport);
+    }
+
+    /// Draws the open end-profile card and writes its one command on confirm.
+    fn show_profile_card(&mut self, ctx: &egui::Context, session: &mut Session, viewport: egui::Rect) {
+        let Some(mut window) = self.profile_window.take() else { return };
+        let Some(panel) = session.project().panel(window.panel) else { return };
+        let kind = PanelType::of_panel(panel, session.project().class(window.panel));
+        let lang = crate::language(ctx);
+        let label = profile_target_label(kind, window.target, lang);
+        let title = Message::ProfileWith.with(lang, [label.as_str()]);
+        let mut card = std::mem::take(&mut window.card);
+        let outcome = card.show(ctx, viewport, title, |ui| window.fields(ui, lang));
+        window.card = card;
+        let keep = match outcome {
+            Outcome::Confirmed => match window.commit(session, lang) {
+                Ok(()) => false,
+                Err(sentence) => {
+                    window.error = Some(sentence);
+                    true
+                }
+            },
+            Outcome::Cancelled => false,
+            Outcome::None => true,
+        };
+        if keep {
+            self.profile_window = Some(window);
+        }
     }
 
     /// Draws the open fastener parameter card and writes its one command on confirm (U147).
@@ -1149,8 +1616,7 @@ impl PanelCard {
         for edge in RectEdge::ALL {
             let edge_id = edge.id();
             let current = panel.edge_bow(edge_id);
-            let hover = kind.rect_edge_name(edge).text(lang).to_owned();
-            labeled_hover(ui, edge_label(edge_id.get()), Some(hover), |ui| {
+            labeled(ui, edge_row_label(kind, edge, lang), |ui| {
                 let current_sagitta = current.map_or(Length::ZERO, |bow| bow.sagitta());
                 let (committed, _) = millimetre_field(ui, current_sagitta, -1_000.0..=1_000.0);
                 if let Some(sagitta) = committed.and_then(signed_length) {
@@ -1217,45 +1683,45 @@ impl PanelCard {
             ui.label(Message::AddEdgeMaterial.text(lang));
             return;
         };
-        ui.horizontal(|ui| {
-            ui.label(Message::AddBanding.text(lang));
-            ComboBox::from_id_salt(("add_banding", panel_id.get()))
-                .selected_text(Message::ChooseSegment.text(lang))
-                .show_ui(ui, |ui| {
-                    for source in &available {
-                        let response = ui.selectable_label(false, segment_label(panel, *source, lang));
-                        let response = match source {
-                            SegmentSource::Edge(edge) => match rect_edge_of(*edge) {
-                                Some(edge) => response.on_hover_text(kind.rect_edge_name(edge).text(lang)),
-                                None => response,
-                            },
-                            _ => response,
-                        };
-                        if response.clicked() {
-                            match source {
-                                SegmentSource::Edge(edge) => actions.push(Action::SetBand {
-                                    panel: panel_id,
-                                    edge: *edge,
-                                    material: material.id,
-                                    included_in_size: false,
-                                }),
-                                SegmentSource::Corner(corner) => actions.push(Action::SetCornerBand {
-                                    panel: panel_id,
-                                    corner: *corner,
-                                    material: material.id,
-                                    included_in_size: false,
-                                }),
-                                SegmentSource::Ring(segment) => actions.push(Action::SetRingBand {
-                                    panel: panel_id,
-                                    segment: *segment,
-                                    material: material.id,
-                                    included_in_size: false,
-                                }),
-                            }
+        ui.label(Message::AddBanding.text(lang));
+        let width = ui.available_width().max(120.0);
+        ComboBox::from_id_salt(("add_banding", panel_id.get()))
+            .width(width)
+            .selected_text(Message::ChooseSegment.text(lang))
+            .show_ui(ui, |ui| {
+                for source in &available {
+                    let response = ui.selectable_label(false, segment_label(panel, *source, lang));
+                    let response = match source {
+                        SegmentSource::Edge(edge) => match rect_edge_of(*edge) {
+                            Some(edge) => response.on_hover_text(kind.rect_edge_name(edge).text(lang)),
+                            None => response,
+                        },
+                        _ => response,
+                    };
+                    if response.clicked() {
+                        match source {
+                            SegmentSource::Edge(edge) => actions.push(Action::SetBand {
+                                panel: panel_id,
+                                edge: *edge,
+                                material: material.id,
+                                included_in_size: false,
+                            }),
+                            SegmentSource::Corner(corner) => actions.push(Action::SetCornerBand {
+                                panel: panel_id,
+                                corner: *corner,
+                                material: material.id,
+                                included_in_size: false,
+                            }),
+                            SegmentSource::Ring(segment) => actions.push(Action::SetRingBand {
+                                panel: panel_id,
+                                segment: *segment,
+                                material: material.id,
+                                included_in_size: false,
+                            }),
                         }
                     }
-                });
-        });
+                }
+            });
     }
 
     fn show_diagnostics(&self, ui: &mut Ui, diagnostics: &[PanelDiagnostic]) {
@@ -1392,7 +1858,7 @@ fn show_material(
             .decimals(3)
             .unit("mm")
             .parse(scrub::parse_millimetres)
-            .policy(CommitPolicy::Live)
+            .policy(CommitPolicy::OnRelease)
             .edit(fresh)
             .show(ui);
         if let Some(message) = outcome.error {
@@ -1415,6 +1881,171 @@ fn show_material(
     });
 }
 
+/// The three states the bend section offers: flat, K3's bent wall or K3's wall-arc.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BendKind {
+    Flat,
+    Wall,
+    Arc,
+}
+
+impl BendKind {
+    fn of(bend: Option<PanelBend>) -> Self {
+        match bend {
+            None => Self::Flat,
+            Some(PanelBend::Wall { .. }) => Self::Wall,
+            Some(PanelBend::Arc { .. }) => Self::Arc,
+        }
+    }
+
+    /// The bend a first choice of this kind writes, sized from the panel's developed length.
+    fn default_bend(self, length_mm: f64) -> Option<PanelBend> {
+        let length = |fraction: f64| {
+            Length::from_millimetres_f64((length_mm * fraction).max(1.0)).unwrap_or(Length::from_micrometres(1))
+        };
+        match self {
+            Self::Flat => None,
+            Self::Wall => Some(PanelBend::Wall {
+                start: length(0.25),
+                angle: Degrees::from_millidegrees(90_000),
+                radius: length(0.125),
+            }),
+            Self::Arc => Some(PanelBend::Arc { sagitta: length(0.1) }),
+        }
+    }
+}
+
+/// One numeric bend field: a live scrub over the value, so the board rebuilds as the number moves
+/// inside one undo scope.
+fn bend_length_field(
+    ui: &mut Ui,
+    lang: text::Lang,
+    label: Message,
+    value_mm: &mut f64,
+    range: std::ops::RangeInclusive<f64>,
+    fresh: EditScope,
+) -> (bool, Option<EditScope>, Option<EditScope>) {
+    let mut commit = false;
+    let mut scope = None;
+    let mut cancelled = None;
+    labeled(ui, label.text(lang), |ui| {
+        let outcome = Scrub::new(value_mm)
+            .speed(0.5)
+            .range(range)
+            .decimals(3)
+            .unit("mm")
+            .parse(scrub::parse_millimetres)
+            .policy(CommitPolicy::Live)
+            .edit(fresh)
+            .show(ui);
+        if let Some(ended) = outcome.cancelled {
+            cancelled = Some(ended);
+        }
+        if outcome.commit {
+            commit = true;
+            scope = outcome.scope;
+        }
+    });
+    (commit, scope, cancelled)
+}
+
+/// One degree bend field, live like the lengths.
+fn bend_degrees_field(
+    ui: &mut Ui,
+    lang: text::Lang,
+    label: Message,
+    value_deg: &mut f64,
+    range: std::ops::RangeInclusive<f64>,
+    fresh: EditScope,
+) -> (bool, Option<EditScope>, Option<EditScope>) {
+    let mut commit = false;
+    let mut scope = None;
+    let mut cancelled = None;
+    labeled(ui, label.text(lang), |ui| {
+        let outcome = Scrub::new(value_deg)
+            .speed(0.2)
+            .range(range)
+            .decimals(3)
+            .unit("°")
+            .parse(scrub::parse_degrees)
+            .policy(CommitPolicy::Live)
+            .edit(fresh)
+            .show(ui);
+        if let Some(ended) = outcome.cancelled {
+            cancelled = Some(ended);
+        }
+        if outcome.commit {
+            commit = true;
+            scope = outcome.scope;
+        }
+    });
+    (commit, scope, cancelled)
+}
+
+/// Draws the panel card's bend section: K3's two constructions and their numbers (D9, ADR 0346).
+fn show_bend(ui: &mut Ui, panel_id: Id, panel: &Panel, fresh: EditScope, actions: &mut Vec<Action>) {
+    let lang = crate::language(ui.ctx());
+    let current = panel.bend();
+    let length_mm = panel.nominal_size().length().millimetres_f64();
+    let kind = BendKind::of(current);
+    let mut chosen = kind;
+    ui.horizontal_wrapped(|ui| {
+        ui.selectable_value(&mut chosen, BendKind::Flat, Message::BendFlat.text(lang));
+        ui.selectable_value(&mut chosen, BendKind::Wall, Message::BendWall.text(lang));
+        ui.selectable_value(&mut chosen, BendKind::Arc, Message::BendArc.text(lang));
+    });
+    if chosen != kind {
+        actions.push(Action::SetBend { panel: panel_id, bend: chosen.default_bend(length_mm), scope: None });
+        return;
+    }
+    let mut cancelled = None;
+    match current {
+        Some(PanelBend::Wall { start, angle, radius }) => {
+            let mut start_mm = start.millimetres_f64();
+            let mut angle_deg = angle.degrees_f64();
+            let mut radius_mm = radius.millimetres_f64();
+            let (start_commit, start_scope, start_cancelled) =
+                bend_length_field(ui, lang, Message::BendStart, &mut start_mm, 0.001..=MAX_SIZE_MM, fresh);
+            let (angle_commit, angle_scope, angle_cancelled) =
+                bend_degrees_field(ui, lang, Message::BendAngle, &mut angle_deg, -360.0..=360.0, fresh);
+            let (radius_commit, radius_scope, radius_cancelled) =
+                bend_length_field(ui, lang, Message::BendRadius, &mut radius_mm, 0.001..=MAX_SIZE_MM, fresh);
+            cancelled = start_cancelled.or(angle_cancelled).or(radius_cancelled);
+            if (start_commit || angle_commit || radius_commit)
+                && let (Some(start), Some(angle), Some(radius)) =
+                    (scrub::millimetres(start_mm), scrub::degrees(angle_deg), scrub::millimetres(radius_mm))
+            {
+                let bend = PanelBend::Wall { start, angle, radius };
+                if Some(bend) != current {
+                    actions.push(Action::SetBend {
+                        panel: panel_id,
+                        bend: Some(bend),
+                        scope: start_scope.or(angle_scope).or(radius_scope),
+                    });
+                }
+            }
+        }
+        Some(PanelBend::Arc { sagitta }) => {
+            let mut sagitta_mm = sagitta.millimetres_f64();
+            let (sagitta_commit, sagitta_scope, sagitta_cancelled) =
+                bend_length_field(ui, lang, Message::BendSagitta, &mut sagitta_mm, -MAX_SIZE_MM..=MAX_SIZE_MM, fresh);
+            cancelled = sagitta_cancelled;
+            if sagitta_commit && let Some(sagitta) = scrub::millimetres(sagitta_mm) {
+                let bend = PanelBend::Arc { sagitta };
+                if Some(bend) != current {
+                    actions.push(Action::SetBend { panel: panel_id, bend: Some(bend), scope: sagitta_scope });
+                }
+            }
+        }
+        None => {
+            ui.label(Message::BendFlatHint.text(lang));
+        }
+    }
+    if let Some(scope) = cancelled {
+        actions.push(Action::CancelEdit(scope));
+    }
+}
+
 fn run_action(session: &mut Session, action: &Action) -> Result<(), String> {
     match action {
         Action::Resize { panel, nominal_size, scope } => {
@@ -1434,6 +2065,11 @@ fn run_action(session: &mut Session, action: &Action) -> Result<(), String> {
             let params = json(&NodeMaterialSet { node: *panel, material: *material, finish })?;
             dispatch(session, NODE_MATERIAL_SET_ID, &params)
         }
+        Action::SetDecorDirection { panel, direction } => {
+            let params = json(&NodeDecorDirectionSet { node: *panel, direction: *direction })?;
+            dispatch(session, NODE_DECOR_DIRECTION_SET_ID, &params)
+        }
+        Action::SetDecor { panel, edit } => decor_mapping::run(session, *panel, *edit),
         Action::SetBand { panel, edge, material, included_in_size } => {
             let params = json(&PanelEdgeBandingSet {
                 panel: *panel,
@@ -1497,6 +2133,36 @@ fn run_action(session: &mut Session, action: &Action) -> Result<(), String> {
             let params = json(&PanelBevelClear { panel: *panel, source: *source })?;
             dispatch(session, BEVEL_CLEAR_ID, &params)
         }
+        Action::SetBend { panel, bend, scope } => match (bend, scope) {
+            (Some(bend), Some(scope)) => {
+                let params = json(&PanelBendSet { panel: *panel, bend: *bend })?;
+                dispatch_in(session, *scope, BEND_SET_ID, &params)
+            }
+            (Some(bend), None) => {
+                let params = json(&PanelBendSet { panel: *panel, bend: *bend })?;
+                dispatch(session, BEND_SET_ID, &params)
+            }
+            (None, _) => {
+                let params = json(&PanelBendClear { panel: *panel })?;
+                dispatch(session, BEND_CLEAR_ID, &params)
+            }
+        },
+        Action::SetProfile { panel, target, profile } => {
+            let params = json(&PanelEdgeProfileSet {
+                panel: *panel,
+                target: *target,
+                profile: profile.kind(),
+                shift: profile.shift(),
+                offset: profile.offset(),
+                length: profile.length(),
+                finish: profile.finish(),
+            })?;
+            dispatch(session, EDGE_PROFILE_SET_ID, &params)
+        }
+        Action::ClearProfile { panel, target } => {
+            let params = json(&PanelEdgeProfileClear { panel: *panel, target: *target })?;
+            dispatch(session, EDGE_PROFILE_CLEAR_ID, &params)
+        }
         Action::SetTrim { panel, edge, trim } => {
             let params = json(&PanelTrimSet { panel: *panel, edge: *edge, trim: *trim })?;
             dispatch(session, TRIM_SET_ID, &params)
@@ -1527,7 +2193,152 @@ pub(crate) fn edge_label(edge: u32) -> String {
     edge.to_string()
 }
 
+/// A rectangle end as the card names it: the maker's word for the panel type plus its stable number.
+fn edge_row_label(kind: PanelType, edge: RectEdge, lang: crate::Lang) -> String {
+    format!("{} ({})", kind.rect_edge_name(edge).text(lang), edge.id().get())
+}
+
+/// One outline edge or ring segment as a visible row label.
+fn edge_ref_label(kind: PanelType, source: EdgeRef, lang: crate::Lang) -> String {
+    match source {
+        EdgeRef::Rect { edge } => rect_edge_of(edge).map_or_else(
+            || format!("{} ({})", Message::EdgeGeneric.text(lang), edge.get()),
+            |edge| edge_row_label(kind, edge, lang),
+        ),
+        EdgeRef::Ring { segment } => Message::SegmentWith.with(lang, [segment.get().to_string().as_str()]),
+    }
+}
+
+/// One profile target as the inspector row and the card title name it.
+fn profile_target_label(kind: PanelType, target: ProfileTarget, lang: crate::Lang) -> String {
+    match target {
+        ProfileTarget::WholeContour => Message::ProfileWholeContour.text(lang).to_owned(),
+        ProfileTarget::Edge { source } => edge_ref_label(kind, source, lang),
+        ProfileTarget::Cutout { machining } => {
+            Message::ProfileCutout.with(lang, [machining.get().to_string().as_str()])
+        }
+    }
+}
+
+/// The one-line summary a profile row shows on its button.
+fn profile_summary(profile: EdgeProfile, lang: crate::Lang) -> String {
+    let top = profile.top_radius().millimetres_text();
+    let bottom = profile.bottom_radius().millimetres_text();
+    Message::ProfileRadiiSummary.with(lang, [top.as_str(), bottom.as_str()])
+}
+
 /// The rectangle edge one stable id names, when the outline has the four rectangle edges.
+/// Why a profile target cannot be edited on the card right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProfileBlock {
+    /// The edge carries a bevel, which excludes a profile on the same edge.
+    Bevel(EdgeRef),
+    /// A whole-contour profile conflicts with a bevel anywhere on the panel.
+    WholeContourBevel(EdgeRef),
+    /// A whole-contour profile overlaps the named edge profile.
+    WholeContourOverlap(ProfileTarget),
+    /// An edge profile is already covered by the whole-contour profile.
+    EdgeUnderWholeContour,
+    /// The panel already carries the most profiles its cap allows.
+    Limit,
+}
+
+/// The sentence a blocked target prints before any number is typed.
+fn profile_block_reason(block: ProfileBlock) -> Message {
+    match block {
+        ProfileBlock::Bevel(_) => Message::ProfileConflictBevel,
+        ProfileBlock::WholeContourBevel(_) => Message::ProfileConflictWholeContourBevel,
+        ProfileBlock::WholeContourOverlap(_) => Message::ProfileConflictWholeContourOverlap,
+        ProfileBlock::EdgeUnderWholeContour => Message::ProfileConflictEdgeUnderWholeContour,
+        ProfileBlock::Limit => Message::ProfileLimitReached,
+    }
+}
+
+/// The conflict that blocks editing `target`, read from the panel's own records so the card
+/// explains a refusal before a number is typed.
+fn profile_block(panel: &Panel, target: ProfileTarget) -> Option<ProfileBlock> {
+    if target == ProfileTarget::WholeContour {
+        if let Some(bevel) = panel.bevels().first() {
+            return Some(ProfileBlock::WholeContourBevel(bevel.source()));
+        }
+        if let Some(other) = panel
+            .edge_profiles()
+            .iter()
+            .map(|profile| profile.target())
+            .find(|other| *other != ProfileTarget::WholeContour)
+        {
+            return Some(ProfileBlock::WholeContourOverlap(other));
+        }
+    } else if let ProfileTarget::Edge { source } = target {
+        if panel.bevel_at(source).is_some() {
+            return Some(ProfileBlock::Bevel(source));
+        }
+        if panel.profile_on(ProfileTarget::WholeContour).is_some() && panel.profile_on(target).is_none() {
+            return Some(ProfileBlock::EdgeUnderWholeContour);
+        }
+    }
+    if panel.profile_on(target).is_none() && panel.edge_profiles().len() >= model::MAX_PANEL_PROFILES {
+        return Some(ProfileBlock::Limit);
+    }
+    None
+}
+
+/// A tiny cross-section of the panel thickness with its face-A and face-B roundovers.
+///
+/// The bar is the board across its thickness; the top radius rounds its top-right corner and the
+/// bottom radius its bottom-right corner in proportion to the thickness.
+/// The profile targets the card offers: the whole contour on a ring, or each outline edge; a ring
+/// segment with an existing profile keeps its row so it can be edited.
+fn profile_targets(panel: &Panel, lang: crate::Lang, kind: PanelType) -> Vec<(ProfileTarget, String)> {
+    if let Some(contour) = panel.outline_contour() {
+        let mut targets = vec![(ProfileTarget::WholeContour, Message::ProfileWholeContour.text(lang).to_owned())];
+        for entry in contour.entries() {
+            let target = ProfileTarget::Edge { source: EdgeRef::Ring { segment: entry.id() } };
+            if panel.profile_on(target).is_some() {
+                let label = Message::SegmentWith.with(lang, [entry.id().get().to_string().as_str()]);
+                targets.push((target, label));
+            }
+        }
+        return targets;
+    }
+    let mut targets: Vec<(ProfileTarget, String)> = RectEdge::ALL
+        .iter()
+        .map(|edge| {
+            (ProfileTarget::Edge { source: EdgeRef::Rect { edge: edge.id() } }, edge_row_label(kind, *edge, lang))
+        })
+        .collect();
+    if panel.profile_on(ProfileTarget::WholeContour).is_some() {
+        targets.push((ProfileTarget::WholeContour, Message::ProfileWholeContour.text(lang).to_owned()));
+    }
+    targets
+}
+
+/// Builds the profile record from one edited field while keeping the record's other fields.
+#[allow(clippy::too_many_arguments)]
+fn edited_profile(
+    current: Option<EdgeProfile>,
+    target: ProfileTarget,
+    top: Length,
+    bottom: Length,
+    shift: ThicknessShift,
+    offset: Length,
+    length: Length,
+    finish: Option<FinishSection>,
+) -> Option<EdgeProfile> {
+    if top.is_zero() && bottom.is_zero() {
+        return None;
+    }
+    let profile = EdgeProfile::postform(target, top, bottom, shift).ok()?;
+    let mut profile = profile.with_span(offset, length).ok()?;
+    if let Some(finish) = finish {
+        profile = profile.with_finish(finish);
+    }
+    if current.is_some_and(|existing| existing == profile) {
+        return None;
+    }
+    Some(profile)
+}
+
 fn rect_edge_of(edge: EdgeId) -> Option<RectEdge> {
     RectEdge::ALL.iter().copied().find(|candidate| candidate.id() == edge)
 }
@@ -1603,6 +2414,66 @@ pub(crate) fn positive_length(millimetres: f64) -> Option<Length> {
 
 pub(crate) fn signed_length(millimetres: f64) -> Option<Length> {
     scrub::millimetres(millimetres)
+}
+
+/// The panel's texture direction row, drawn under the render material slot where the material is
+/// chosen (U183): default, along the length, along the width, or an angle from the length with a
+/// number field when the angle is the choice.
+fn direction_field(
+    ui: &mut Ui,
+    lang: text::Lang,
+    panel: Id,
+    current: Option<DecorDirection>,
+    actions: &mut Vec<Action>,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(Message::PanelTextureDirection.text(lang));
+        if ui.selectable_label(current.is_none(), Message::PanelDirectionDefault.text(lang)).clicked() {
+            actions.push(Action::SetDecorDirection { panel, direction: None });
+        }
+        if ui
+            .selectable_label(
+                matches!(current, Some(DecorDirection::AlongLength)),
+                Message::PanelDirectionAlongLength.text(lang),
+            )
+            .clicked()
+        {
+            actions.push(Action::SetDecorDirection { panel, direction: Some(DecorDirection::AlongLength) });
+        }
+        if ui
+            .selectable_label(
+                matches!(current, Some(DecorDirection::AlongWidth)),
+                Message::PanelDirectionAlongWidth.text(lang),
+            )
+            .clicked()
+        {
+            actions.push(Action::SetDecorDirection { panel, direction: Some(DecorDirection::AlongWidth) });
+        }
+        let angled = ui
+            .selectable_label(
+                matches!(current, Some(DecorDirection::Angle(_))),
+                Message::PanelDirectionAngle.text(lang),
+            )
+            .on_hover_text(Message::PanelDirectionAngleHint.text(lang));
+        if angled.clicked() {
+            let degrees = match current {
+                Some(DecorDirection::Angle(degrees)) => degrees,
+                _ => Degrees::from_millidegrees(45_000),
+            };
+            if let Ok(direction) = DecorDirection::angle(degrees) {
+                actions.push(Action::SetDecorDirection { panel, direction: Some(direction) });
+            }
+        }
+        if let Some(DecorDirection::Angle(degrees)) = current {
+            let (committed, _) = degrees_field(ui, degrees, 0.0..=359.99);
+            if let Some(edited) = committed.and_then(angle_in_band)
+                && DecorDirection::angle(edited).is_ok()
+                && edited != degrees
+            {
+                actions.push(Action::SetDecorDirection { panel, direction: DecorDirection::angle(edited).ok() });
+            }
+        }
+    });
 }
 
 /// A degree value that lives in the document, read from a field whose unit is the degree.
@@ -1762,7 +2633,8 @@ fn segment_label(panel: &Panel, source: SegmentSource, _lang: crate::Lang) -> St
 }
 
 fn corner_segment_label(panel: &Panel, corner: VertexId, lang: crate::Lang) -> String {
-    let name = corner_name(corner, lang);
+    let number = corner_name(corner, lang);
+    let name = Message::CornerWith.with(lang, [number.as_str()]);
     let shape = panel.corner_feature(corner).map_or("", |feature| match feature.feature() {
         CornerFeatureKind::Radius { .. } => Message::CornerRadiusSuffix.text(lang),
         CornerFeatureKind::Chamfer { .. } => Message::CornerChamferSuffix.text(lang),
@@ -1798,40 +2670,56 @@ fn show_edge_band_row(
     actions: &mut Vec<Action>,
 ) {
     let lang = crate::language(ui.ctx());
+    let material_known = session.catalogue().banding(band.material()).is_some();
+    let mut included = band.included_in_size();
+    let mut changed_included = None;
+    let mut removed = false;
     ui.horizontal(|ui| {
-        let label = ui.label(edge_label(edge.get()));
+        let label = ui.label(Message::EdgeWith.with(lang, [edge.get().to_string().as_str()]));
         if let Some(edge) = rect_edge_of(edge) {
             label.on_hover_text(kind.rect_edge_name(edge).text(lang));
         }
-        ComboBox::from_id_salt(("band_material", panel_id.get(), band_key(SegmentSource::Edge(edge))))
-            .selected_text(material_name(session, band.material(), lang))
-            .show_ui(ui, |ui| {
-                for material in session.catalogue().bandings().collect::<Vec<_>>() {
-                    let chosen = band.material() == material.id;
-                    if ui.selectable_label(chosen, material.name).clicked() && !chosen {
-                        actions.push(Action::SetBand {
-                            panel: panel_id,
-                            edge,
-                            material: material.id,
-                            included_in_size: band.included_in_size(),
-                        });
-                    }
-                }
-            });
-        let mut included = band.included_in_size();
-        let material_known = session.catalogue().banding(band.material()).is_some();
-        if ui.add_enabled(material_known, egui::Checkbox::new(&mut included, Message::Included.text(lang))).changed() {
-            actions.push(Action::SetBand {
-                panel: panel_id,
-                edge,
-                material: band.material(),
-                included_in_size: included,
-            });
+        let included_box =
+            ui.add_enabled(material_known, egui::Checkbox::new(&mut included, Message::Included.text(lang)));
+        let included_box =
+            crate::icons::hinted(included_box, Message::RefusalBandingMissing.text(lang), material_known);
+        if included_box.changed() {
+            changed_included = Some(included);
         }
-        if ui.small_button("−").on_hover_text(Message::RemoveBanding.text(lang)).clicked() {
-            actions.push(Action::ClearBand { panel: panel_id, edge });
-        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add(egui::Button::new("−").min_size(egui::vec2(24.0, 24.0)))
+                .on_hover_text(Message::RemoveBanding.text(lang))
+                .clicked()
+            {
+                removed = true;
+            }
+        });
     });
+    if let Some(included_in_size) = changed_included {
+        actions.push(Action::SetBand { panel: panel_id, edge, material: band.material(), included_in_size });
+    }
+    if removed {
+        actions.push(Action::ClearBand { panel: panel_id, edge });
+    }
+    let width = ui.available_width().max(120.0);
+    ComboBox::from_id_salt(("band_material", panel_id.get(), band_key(SegmentSource::Edge(edge))))
+        .width(width)
+        .selected_text(material_name(session, band.material(), lang))
+        .show_ui(ui, |ui| {
+            for material in session.catalogue().bandings().collect::<Vec<_>>() {
+                let chosen = band.material() == material.id;
+                if ui.selectable_label(chosen, material.name).clicked() && !chosen {
+                    actions.push(Action::SetBand {
+                        panel: panel_id,
+                        edge,
+                        material: material.id,
+                        included_in_size: band.included_in_size(),
+                    });
+                }
+            }
+        });
+    ui.add_space(theme::STEP * 2.0);
 }
 
 fn show_corner_band_row(
@@ -1844,37 +2732,53 @@ fn show_corner_band_row(
     actions: &mut Vec<Action>,
 ) {
     let lang = crate::language(ui.ctx());
+    let material_known = session.catalogue().banding(band.material()).is_some();
+    let mut included = band.included_in_size();
+    let mut changed_included = None;
+    let mut removed = false;
     ui.horizontal(|ui| {
         ui.label(corner_segment_label(panel, corner, lang));
-        ComboBox::from_id_salt(("band_material", panel_id.get(), band_key(SegmentSource::Corner(corner))))
-            .selected_text(material_name(session, band.material(), lang))
-            .show_ui(ui, |ui| {
-                for material in session.catalogue().bandings().collect::<Vec<_>>() {
-                    let chosen = band.material() == material.id;
-                    if ui.selectable_label(chosen, material.name).clicked() && !chosen {
-                        actions.push(Action::SetCornerBand {
-                            panel: panel_id,
-                            corner,
-                            material: material.id,
-                            included_in_size: band.included_in_size(),
-                        });
-                    }
-                }
-            });
-        let mut included = band.included_in_size();
-        let material_known = session.catalogue().banding(band.material()).is_some();
-        if ui.add_enabled(material_known, egui::Checkbox::new(&mut included, Message::Included.text(lang))).changed() {
-            actions.push(Action::SetCornerBand {
-                panel: panel_id,
-                corner,
-                material: band.material(),
-                included_in_size: included,
-            });
+        let included_box =
+            ui.add_enabled(material_known, egui::Checkbox::new(&mut included, Message::Included.text(lang)));
+        let included_box =
+            crate::icons::hinted(included_box, Message::RefusalBandingMissing.text(lang), material_known);
+        if included_box.changed() {
+            changed_included = Some(included);
         }
-        if ui.small_button("−").on_hover_text(Message::RemoveBanding.text(lang)).clicked() {
-            actions.push(Action::ClearCornerBand { panel: panel_id, corner });
-        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add(egui::Button::new("−").min_size(egui::vec2(24.0, 24.0)))
+                .on_hover_text(Message::RemoveBanding.text(lang))
+                .clicked()
+            {
+                removed = true;
+            }
+        });
     });
+    if let Some(included_in_size) = changed_included {
+        actions.push(Action::SetCornerBand { panel: panel_id, corner, material: band.material(), included_in_size });
+    }
+    if removed {
+        actions.push(Action::ClearCornerBand { panel: panel_id, corner });
+    }
+    let width = ui.available_width().max(120.0);
+    ComboBox::from_id_salt(("band_material", panel_id.get(), band_key(SegmentSource::Corner(corner))))
+        .width(width)
+        .selected_text(material_name(session, band.material(), lang))
+        .show_ui(ui, |ui| {
+            for material in session.catalogue().bandings().collect::<Vec<_>>() {
+                let chosen = band.material() == material.id;
+                if ui.selectable_label(chosen, material.name).clicked() && !chosen {
+                    actions.push(Action::SetCornerBand {
+                        panel: panel_id,
+                        corner,
+                        material: material.id,
+                        included_in_size: band.included_in_size(),
+                    });
+                }
+            }
+        });
+    ui.add_space(theme::STEP * 2.0);
 }
 
 fn show_ring_band_row(
@@ -1887,37 +2791,53 @@ fn show_ring_band_row(
     actions: &mut Vec<Action>,
 ) {
     let lang = crate::language(ui.ctx());
+    let material_known = session.catalogue().banding(band.material()).is_some();
+    let mut included = band.included_in_size();
+    let mut changed_included = None;
+    let mut removed = false;
     ui.horizontal(|ui| {
-        ui.label(segment.get().to_string());
-        ComboBox::from_id_salt(("band_material", panel_id.get(), band_key(SegmentSource::Ring(segment))))
-            .selected_text(material_name(session, band.material(), lang))
-            .show_ui(ui, |ui| {
-                for material in session.catalogue().bandings().collect::<Vec<_>>() {
-                    let chosen = band.material() == material.id;
-                    if ui.selectable_label(chosen, material.name).clicked() && !chosen {
-                        actions.push(Action::SetRingBand {
-                            panel: panel_id,
-                            segment,
-                            material: material.id,
-                            included_in_size: band.included_in_size(),
-                        });
-                    }
-                }
-            });
-        let mut included = band.included_in_size();
-        let material_known = session.catalogue().banding(band.material()).is_some();
-        if ui.add_enabled(material_known, egui::Checkbox::new(&mut included, Message::Included.text(lang))).changed() {
-            actions.push(Action::SetRingBand {
-                panel: panel_id,
-                segment,
-                material: band.material(),
-                included_in_size: included,
-            });
+        ui.label(Message::SegmentWith.with(lang, [segment.get().to_string().as_str()]));
+        let included_box =
+            ui.add_enabled(material_known, egui::Checkbox::new(&mut included, Message::Included.text(lang)));
+        let included_box =
+            crate::icons::hinted(included_box, Message::RefusalBandingMissing.text(lang), material_known);
+        if included_box.changed() {
+            changed_included = Some(included);
         }
-        if ui.small_button("−").on_hover_text(Message::RemoveBanding.text(lang)).clicked() {
-            actions.push(Action::ClearRingBand { panel: panel_id, segment });
-        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add(egui::Button::new("−").min_size(egui::vec2(24.0, 24.0)))
+                .on_hover_text(Message::RemoveBanding.text(lang))
+                .clicked()
+            {
+                removed = true;
+            }
+        });
     });
+    if let Some(included_in_size) = changed_included {
+        actions.push(Action::SetRingBand { panel: panel_id, segment, material: band.material(), included_in_size });
+    }
+    if removed {
+        actions.push(Action::ClearRingBand { panel: panel_id, segment });
+    }
+    let width = ui.available_width().max(120.0);
+    ComboBox::from_id_salt(("band_material", panel_id.get(), band_key(SegmentSource::Ring(segment))))
+        .width(width)
+        .selected_text(material_name(session, band.material(), lang))
+        .show_ui(ui, |ui| {
+            for material in session.catalogue().bandings().collect::<Vec<_>>() {
+                let chosen = band.material() == material.id;
+                if ui.selectable_label(chosen, material.name).clicked() && !chosen {
+                    actions.push(Action::SetRingBand {
+                        panel: panel_id,
+                        segment,
+                        material: material.id,
+                        included_in_size: band.included_in_size(),
+                    });
+                }
+            }
+        });
+    ui.add_space(theme::STEP * 2.0);
 }
 
 #[cfg(test)]
@@ -2152,53 +3072,30 @@ mod tests {
     }
 
     #[test]
-    fn the_trim_rows_read_numbers_and_carry_the_products_words_in_the_hover() {
-        // U140, the owner's report: a post's edge 1 is the rear and edge 2 the top; the row labels
-        // are the stable ids 1..4 and each label's hover carries the maker's word.
+    fn the_trim_rows_name_each_end_with_the_products_word_and_number() {
+        // U140: a post's edge 1 is the rear and edge 2 the top; the row label says both the maker's
+        // word and the stable id, so the person need not hover to know which end a field trims.
         let context = egui::Context::default();
         crate::theme::install(&context);
         crate::set_language(&context, crate::Lang::En);
-        context.all_styles_mut(|style| style.interaction.tooltip_delay = 0.0);
         let cases = [
             (PanelType::Shelf, ["Rear", "Left", "Front", "Right"]),
             (PanelType::Post, ["Rear", "Top", "Front", "Bottom"]),
             (PanelType::Wall, ["Right", "Top", "Left", "Bottom"]),
         ];
-        let mut clock = 0.0;
         for (kind, words) in cases {
             let mut project = testkit::sample_project();
             let panel_id = Id::new(2).expect("panel id");
             project.set_panel_kind(panel_id, kind).expect("set the type");
             let panel = project.panel(panel_id).expect("panel").clone();
-            clock += 0.1;
-            let rows = trim_rows(&context, panel_id, &panel, kind, Vec::new(), clock);
-            for number in ["1", "2", "3", "4"] {
+            let rows = trim_rows(&context, panel_id, &panel, kind, Vec::new(), 0.0);
+            for (index, word) in words.into_iter().enumerate() {
+                let expected = format!("{word} ({})", index + 1);
                 assert!(
-                    rows.iter().any(|(text, _)| text == number),
-                    "{}: `{number}` is a trim row: {rows:?}",
+                    rows.iter().any(|(text, _)| text == &expected),
+                    "{}: the trim row reads `{expected}`: {rows:?}",
                     kind.word()
                 );
-            }
-            for (index, word) in words.into_iter().enumerate() {
-                let number = (index + 1).to_string();
-                let at = rows
-                    .iter()
-                    .find(|(text, _)| text == &number)
-                    .map(|(_, rect)| rect.center())
-                    .unwrap_or_else(|| panic!("{}: row {number} is drawn", kind.word()));
-                clock += 0.1;
-                trim_rows(&context, panel_id, &panel, kind, vec![egui::Event::PointerMoved(at)], clock);
-                let mut found = false;
-                let mut hovered = Vec::new();
-                for _ in 0..5 {
-                    clock += 0.1;
-                    hovered = trim_rows(&context, panel_id, &panel, kind, Vec::new(), clock);
-                    if hovered.iter().any(|(text, _)| text == word) {
-                        found = true;
-                        break;
-                    }
-                }
-                assert!(found, "{}: edge {number}'s hover carries `{word}`: {hovered:?}", kind.word());
             }
         }
     }
@@ -2229,8 +3126,10 @@ mod tests {
         }
         for corner in RectCorner::ALL {
             assert_eq!(corner_name(corner.id(), crate::Lang::En), corner.label());
+            let label = Message::CornerWith.with(crate::Lang::En, [corner.label()]);
             assert!(
-                segment_label(&panel, SegmentSource::Corner(corner.id()), crate::Lang::En).starts_with(corner.label())
+                segment_label(&panel, SegmentSource::Corner(corner.id()), crate::Lang::En).starts_with(&label),
+                "a corner row names the corner: {label:?}"
             );
         }
     }
@@ -2338,7 +3237,8 @@ mod tests {
 
     #[test]
     fn contour_shape_section_offers_no_corners_or_bows() {
-        let (session, panel_id) = contour_session();
+        let (mut session, panel_id) = contour_session();
+        let fresh = session.edit_scope();
         let mut actions = Vec::new();
         let context = egui::Context::default();
         let mut output = context.run_ui(
@@ -2353,7 +3253,7 @@ mod tests {
                     kind: PanelType::of_panel(panel, session.project().class(panel_id)),
                     ..Default::default()
                 };
-                let _ = card.show_shape(ui, panel_id, panel, ContourEntry::Ready, rules, &mut actions);
+                let _ = card.show_shape(ui, panel_id, panel, ContourEntry::Ready, rules, fresh, &mut actions);
             },
         );
         output.textures_delta.clear();
@@ -2494,7 +3394,7 @@ mod tests {
         let panel_id = Id::new(2).expect("panel id");
         let texts = drawn_texts(&context, &mut session, panel_id);
         assert!(texts.iter().any(|text| text == Message::SectionEndTrims.text(crate::Lang::En)), "{texts:?}");
-        for label in ["1", "2", "3", "4"] {
+        for label in ["Rear (1)", "Left (2)", "Front (3)", "Right (4)"] {
             assert!(texts.iter().any(|text| text == label), "`{label}` is on the card");
         }
 
@@ -2556,6 +3456,353 @@ mod tests {
         )
         .expect_err("a banded edge cannot be beveled");
         assert!(error.contains("banded"), "error was {error}");
+    }
+
+    #[test]
+    fn bend_actions_dispatch_through_the_engine() {
+        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let panel_id = Id::new(2).expect("panel id");
+        let before = session.project().revision();
+        let wall = PanelBend::Wall { start: mm(200), angle: Degrees::from_millidegrees(90_000), radius: mm(150) };
+        run_action(&mut session, &Action::SetBend { panel: panel_id, bend: Some(wall), scope: None })
+            .expect("set the bend");
+        let panel = session.project().panel(panel_id).expect("panel");
+        assert_eq!(panel.bend(), Some(wall));
+        assert_eq!(panel.nominal_size(), testkit::sample_panel_nominal_size(), "the developed size is kept");
+        assert_eq!(session.project().revision().get(), before.get() + 1, "one revision for the bend");
+
+        let wider = PanelBend::Wall { start: mm(200), angle: Degrees::from_millidegrees(90_000), radius: mm(180) };
+        run_action(&mut session, &Action::SetBend { panel: panel_id, bend: Some(wider), scope: None })
+            .expect("edit the radius");
+        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(wider));
+        session.undo().expect("one undo for the radius edit");
+        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(wall));
+        session.undo().expect("one undo for the first bend");
+        assert!(session.project().panel(panel_id).expect("panel").bend().is_none());
+
+        run_action(&mut session, &Action::SetBend { panel: panel_id, bend: Some(wall), scope: None })
+            .expect("bend again");
+        run_action(&mut session, &Action::SetBend { panel: panel_id, bend: None, scope: None })
+            .expect("clear the bend");
+        assert!(session.project().panel(panel_id).expect("panel").bend().is_none());
+        session.undo().expect("one undo for the clear");
+        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(wall));
+
+        // A sagitta deeper than a semicircle is a named refusal that writes nothing.
+        let too_deep = PanelBend::Arc { sagitta: mm(500) };
+        let error = run_action(&mut session, &Action::SetBend { panel: panel_id, bend: Some(too_deep), scope: None })
+            .expect_err("an impossible arc is refused");
+        assert!(error.contains("too deep"), "{error}");
+        assert!(error.contains("panel 2"), "the refusal names the panel: {error}");
+        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(wall), "nothing was written");
+    }
+
+    /// One frame of the bend section, returning the actions it asked for.
+    fn bend_frame(
+        context: &mut egui::Context,
+        session: &mut Session,
+        panel_id: Id,
+        events: Vec<egui::Event>,
+    ) -> (Vec<Action>, egui::FullOutput) {
+        let fresh = session.edit_scope();
+        let panel = session.project().panel(panel_id).expect("panel").clone();
+        let mut actions = Vec::new();
+        let output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 240.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                show_bend(ui, panel_id, &panel, fresh, &mut actions);
+            },
+        );
+        (actions, output)
+    }
+
+    #[test]
+    fn the_bend_section_offers_both_k3_shapes_and_shows_their_fields() {
+        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let panel_id = Id::new(2).expect("panel id");
+        let mut context = egui::Context::default();
+        let texts = drawn_texts(&context, &mut session, panel_id);
+        for message in [Message::SectionBend, Message::BendFlat, Message::BendWall, Message::BendArc] {
+            assert!(texts.iter().any(|text| text == message.text(crate::Lang::En)), "missing {message:?}: {texts:?}");
+        }
+
+        // Clicking "Bent wall" asks for a wall bend sized from the panel's developed length.
+        let (_, output) = bend_frame(&mut context, &mut session, panel_id, Vec::new());
+        let at = {
+            let update = output.platform_output.accesskit_update.as_ref().expect("accesskit");
+            update.nodes.iter().find_map(|(_, node)| {
+                if node.label() == Some(Message::BendWall.text(crate::Lang::En)) {
+                    let bounds = node.bounds()?;
+                    Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
+                } else {
+                    None
+                }
+            })
+        }
+        .expect("the Bent wall choice");
+        let mut actions = Vec::new();
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ] {
+            let (asked, _) = bend_frame(&mut context, &mut session, panel_id, events);
+            actions.extend(asked);
+        }
+        let wall = actions
+            .iter()
+            .find_map(|action| match action {
+                Action::SetBend { bend: Some(bend @ PanelBend::Wall { .. }), .. } => Some(*bend),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("Bent wall asks for a wall bend: {actions:?}"));
+        run_action(
+            &mut session,
+            &actions.into_iter().find(|action| matches!(action, Action::SetBend { .. })).expect("the action"),
+        )
+        .expect("apply the bend");
+        assert_eq!(session.project().panel(panel_id).expect("panel").bend(), Some(wall));
+
+        // The wall's K3 numbers are the rows the section now draws.
+        let texts = drawn_texts(&context, &mut session, panel_id);
+        for message in [Message::BendStart, Message::BendAngle, Message::BendRadius] {
+            assert!(
+                texts.iter().any(|text| text == message.text(crate::Lang::En)),
+                "a bent wall edits {message:?}: {texts:?}"
+            );
+        }
+        assert!(
+            !texts.iter().any(|text| text == Message::BendSagitta.text(crate::Lang::En)),
+            "a wall has no sagitta row"
+        );
+    }
+
+    #[test]
+    fn profile_actions_dispatch_and_the_card_lists_the_profile_section() {
+        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let panel_id = Id::new(2).expect("panel id");
+        let source = EdgeRef::Rect { edge: RectEdge::Bottom.id() };
+        let target = ProfileTarget::Edge { source };
+        let radius = Length::from_millimetres(3).expect("3 mm");
+        let profile = EdgeProfile::roundover(source, radius).expect("a profile");
+        run_action(&mut session, &Action::SetProfile { panel: panel_id, target, profile }).expect("set profile");
+        let panel = session.project().panel(panel_id).expect("panel");
+        assert_eq!(panel.profile_at(source).map(EdgeProfile::top_radius), Some(radius));
+
+        run_action(&mut session, &Action::ClearProfile { panel: panel_id, target }).expect("clear profile");
+        assert!(session.project().panel(panel_id).expect("panel").edge_profiles().is_empty());
+
+        let context = egui::Context::default();
+        crate::set_language(&context, crate::Lang::En);
+        let texts = drawn_texts(&context, &mut session, panel_id);
+        assert!(texts.iter().any(|text| text == Message::SectionProfiles.text(crate::Lang::En)), "{texts:?}");
+    }
+
+    /// One frame of the card's end-profile rows, returning the actions it asked for and the frame.
+    fn profile_frame(
+        context: &egui::Context,
+        session: &Session,
+        panel_id: Id,
+        events: Vec<egui::Event>,
+    ) -> (Vec<Action>, egui::FullOutput) {
+        let mut actions = Vec::new();
+        let output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 800.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                if let Some(panel) = session.project().panel(panel_id) {
+                    let mut card = PanelCard {
+                        kind: PanelType::of_panel(panel, session.project().class(panel_id)),
+                        ..Default::default()
+                    };
+                    card.show_profiles(ui, panel_id, panel, &mut actions);
+                }
+            },
+        );
+        (actions, output)
+    }
+
+    #[test]
+    fn banded_and_beveled_profile_rows_explain_their_state_and_clear_the_conflict() {
+        // U189: the card says why a row cannot take a profile before a number is typed, and a
+        // banded edge says the profile will trim its band with a one-click clear beside it. The
+        // rows stay compact: the numbers live in the profile card, not in ten inline fields.
+        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let panel_id = Id::new(2).expect("panel id");
+        run_action(
+            &mut session,
+            &Action::SetBand {
+                panel: panel_id,
+                edge: RectEdge::Bottom.id(),
+                material: testkit::sample_edge_material_id(),
+                included_in_size: false,
+            },
+        )
+        .expect("band the bottom edge");
+        let top = EdgeRef::Rect { edge: RectEdge::Top.id() };
+        run_action(
+            &mut session,
+            &Action::SetBevel { panel: panel_id, source: top, angle: Degrees::from_millidegrees(45_000) },
+        )
+        .expect("bevel the top edge");
+
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let (_, output) = profile_frame(&context, &session, panel_id, Vec::new());
+        let texts = painted(&output);
+        assert!(texts.iter().any(|text| text.contains("The profile trims the edge band on this edge.")), "{texts:?}");
+        assert!(texts.iter().any(|text| text == Message::ProfileClearBand.text(crate::Lang::En)), "{texts:?}");
+        assert!(texts.iter().any(|text| text == Message::ProfileConflictBevel.text(crate::Lang::En)), "{texts:?}");
+        assert!(texts.iter().any(|text| text == Message::ProfileClearBevel.text(crate::Lang::En)), "{texts:?}");
+        // The rows are one line of summary each; no radius fields are dumped into the inspector.
+        let tops = texts.iter().filter(|text| *text == Message::ProfileTopRadius.text(crate::Lang::En)).count();
+        assert_eq!(tops, 0, "the radius fields live in the profile card: {texts:?}");
+        for label in ["Rear (1)", "Left (2)", "Front (3)", "Right (4)"] {
+            assert!(texts.iter().any(|text| text == label), "`{label}` is a profile row: {texts:?}");
+        }
+        for message in [
+            Message::ProfileBandTrimmed,
+            Message::ProfileWholeContourBandTrimmed,
+            Message::ProfileClearBand,
+            Message::ProfileConflictBevel,
+            Message::ProfileConflictWholeContourBevel,
+            Message::ProfileConflictWholeContourOverlap,
+            Message::ProfileConflictEdgeUnderWholeContour,
+            Message::ProfileLimitReached,
+            Message::ProfileClearBevel,
+            Message::ProfileRadiiTooLarge,
+        ] {
+            assert!(!message.text(crate::Lang::Ru).trim().is_empty(), "{message:?} has Russian words");
+        }
+
+        // Clear band dispatches the edge's band clear.
+        let at = role_center(&output, egui::accesskit::Role::Button, Message::ProfileClearBand.text(crate::Lang::En))
+            .expect("the banded row draws its clear button");
+        output.drop_without_applying_deltas();
+        let mut actions = Vec::new();
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ] {
+            let (asked, frame) = profile_frame(&context, &session, panel_id, events);
+            actions.extend(asked);
+            frame.drop_without_applying_deltas();
+        }
+        assert!(
+            actions.iter().any(|action| matches!(
+                action,
+                Action::ClearBand { panel, edge } if *panel == panel_id && *edge == RectEdge::Bottom.id()
+            )),
+            "Clear band asks for the band's removal: {actions:?}"
+        );
+
+        // Clear bevel dispatches the conflicting bevel's removal.
+        let (_, output) = profile_frame(&context, &session, panel_id, Vec::new());
+        let at = role_center(&output, egui::accesskit::Role::Button, Message::ProfileClearBevel.text(crate::Lang::En))
+            .expect("the beveled row draws its clear button");
+        output.drop_without_applying_deltas();
+        let mut actions = Vec::new();
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ] {
+            let (asked, frame) = profile_frame(&context, &session, panel_id, events);
+            actions.extend(asked);
+            frame.drop_without_applying_deltas();
+        }
+        assert!(
+            actions.iter().any(|action| matches!(
+                action,
+                Action::ClearBevel { panel, source } if *panel == panel_id && *source == top
+            )),
+            "Clear bevel asks for the bevel's removal: {actions:?}"
+        );
+    }
+
+    #[test]
+    fn a_free_profile_row_opens_the_card_and_its_radius_writes_the_profile() {
+        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let panel_id = Id::new(2).expect("panel id");
+        let target = ProfileTarget::Edge { source: EdgeRef::Rect { edge: RectEdge::Bottom.id() } };
+        let mut window = ProfileWindow::open(panel_id, target, None, egui::Rect::NOTHING);
+        window.top = 3.0;
+        window.commit(&mut session, crate::Lang::En).expect("the profile is written");
+        let panel = session.project().panel(panel_id).expect("panel");
+        assert_eq!(
+            panel.profile_on(target).map(EdgeProfile::top_radius),
+            Some(mm(3)),
+            "the card's radius becomes the panel's profile"
+        );
+    }
+
+    #[test]
+    fn a_contour_edge_profile_explains_its_overlap_with_the_whole_contour() {
+        let (mut session, panel_id) = contour_session();
+        let panel = session.project().panel(panel_id).expect("panel").clone();
+        let segment = panel
+            .outline_contour()
+            .and_then(|contour| contour.entries().first().map(|entry| entry.id()))
+            .expect("a ring segment");
+        let source = EdgeRef::Ring { segment };
+        let target = ProfileTarget::Edge { source };
+        let profile = EdgeProfile::roundover(source, mm(3)).expect("a profile");
+        run_action(&mut session, &Action::SetProfile { panel: panel_id, target, profile })
+            .expect("profile a ring edge");
+
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let (_, output) = profile_frame(&context, &session, panel_id, Vec::new());
+        let texts = painted(&output);
+        output.drop_without_applying_deltas();
+        assert!(
+            texts.iter().any(|text| text == Message::ProfileConflictWholeContourOverlap.text(crate::Lang::En)),
+            "the whole-contour row names its conflicting edge profile: {texts:?}"
+        );
+        let tops = texts.iter().filter(|text| *text == Message::ProfileTopRadius.text(crate::Lang::En)).count();
+        assert_eq!(tops, 0, "the radius rows live in the profile card: {texts:?}");
+        assert!(texts.iter().any(|text| text == "Segment 1"), "the profiled ring edge keeps its row: {texts:?}");
     }
 
     #[test]
@@ -2962,16 +4209,17 @@ mod tests {
         RectCorner::ALL.first().copied().expect("first corner").id()
     }
 
-    /// Every text the card drew with its sections open, in draw order.
+    /// Every text the card drew in any category, in draw order.
     fn drawn_texts(context: &egui::Context, session: &mut Session, panel: Id) -> Vec<String> {
         let mut texts = Vec::new();
-        // U143: the sections start folded, so a test that reads a row presses the headers first.
         let output = crate::section::opening::card(
             context,
             egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 2600.0)),
             |ui| {
-                let mut card = PanelCard::default();
-                let _ = card.show(ui, session, Some(panel), None, true, egui::Rect::NOTHING);
+                for category in PanelCategory::ALL {
+                    let mut card = PanelCard { category, ..Default::default() };
+                    let _ = card.show(ui, session, Some(panel), None, true, egui::Rect::NOTHING);
+                }
             },
         );
         use egui::epaint::Shape;
@@ -3122,7 +4370,7 @@ mod tests {
             .expect("the joint's id");
 
         let (rows, _) = drawn_rows(&context, |ui| {
-            let mut card = PanelCard::default();
+            let mut card = PanelCard { category: PanelCategory::Fasteners, ..PanelCard::default() };
             let _ = card.show(ui, &mut session, Some(panel), None, true, egui::Rect::NOTHING);
         });
         let words: Vec<&str> = rows.iter().map(|(text, _)| text.as_str()).collect();
@@ -3137,7 +4385,8 @@ mod tests {
         );
 
         let (rows, _) = drawn_rows(&context, |ui| {
-            let mut card = PanelCard { joint: Some(created), ..PanelCard::default() };
+            let mut card =
+                PanelCard { joint: Some(created), category: PanelCategory::Fasteners, ..PanelCard::default() };
             let _ = card.show(ui, &mut session, Some(panel), None, true, egui::Rect::NOTHING);
         });
         let words: Vec<&str> = rows.iter().map(|(text, _)| text.as_str()).collect();
@@ -3148,49 +4397,70 @@ mod tests {
     }
 
     #[test]
-    fn the_card_reads_the_sections_in_the_order_a_maker_reads_them() {
-        // U150, the owner's report: the sections held the order the code grew them in — banding
-        // under the shape, fasteners inside the machining block — and the end trims sat in
-        // Dimensions although they move an end.
+    fn the_card_strip_switches_its_families_and_the_shape_keeps_its_rows() {
+        // The strip is the vertical icon column of the inspector: every category is one 24 pt
+        // button, diagnostics appear only when the board has something to report, and selecting a
+        // family draws that family's rows alone.
         let context = egui::Context::default();
+        context.enable_accesskit();
         crate::theme::install(&context);
         crate::set_language(&context, crate::Lang::En);
+        let mut card = PanelCard::default();
+        let output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 600.0))),
+                ..Default::default()
+            },
+            |ui| card.show_category_strip(ui, false),
+        );
+        for label in ["Dimensions", "Transform", "Material", "Shape", "Banding", "Machining", "Fasteners", "Properties"]
+        {
+            assert!(
+                role_center(&output, egui::accesskit::Role::Button, label).is_some(),
+                "the strip publishes `{label}`"
+            );
+        }
+        assert!(
+            role_center(&output, egui::accesskit::Role::Button, "Diagnostics").is_none(),
+            "an issue-free board draws no diagnostics tab"
+        );
+        output.drop_without_applying_deltas();
+
         let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
         let panel = Id::new(2).expect("panel id");
         let (rows, _) = drawn_rows(&context, |ui| {
             let mut card = PanelCard::default();
             let _ = card.show(ui, &mut session, Some(panel), None, true, egui::Rect::NOTHING);
         });
-        let headers =
-            ["Dimensions", "Material", "Surface", "Banding", "Fasteners", "Shape", "Machining", "Diagnostics"];
-        let mut drawn: Vec<&str> = Vec::new();
-        // The material switch names its side with the same word as the header above it, so a header
-        // is the first time its word is drawn.
-        for (text, _) in &rows {
-            if headers.contains(&text.as_str()) && !drawn.contains(&text.as_str()) {
-                drawn.push(text.as_str());
-            }
-        }
-        assert_eq!(drawn, headers.to_vec(), "the sections read in the maker's order: {rows:?}");
+        assert!(rows.iter().any(|(text, _)| text == "Length"), "dimensions open first: {rows:?}");
+        assert!(!rows.iter().any(|(text, _)| text == "Outline"), "the shape body waits on its tab: {rows:?}");
 
+        let (rows, _) = drawn_rows(&context, |ui| {
+            let mut card = PanelCard { category: PanelCategory::Shape, ..PanelCard::default() };
+            let _ = card.show(ui, &mut session, Some(panel), None, true, egui::Rect::NOTHING);
+        });
         let top = |text: &str| rows.iter().find(|(drawn, _)| drawn == text).map(|(_, rect)| rect.top());
-        let shape = top("Shape").expect("the shape header");
         let outline = top("Outline").expect("the outline caption");
         let trims = top("End trims").expect("the trims caption");
         let bows = top("End bows").expect("the bows caption");
-        assert!(shape < outline && outline < trims, "the trims follow the outline: {shape} {outline} {trims}");
+        assert!(outline < trims, "the trims follow the outline: {outline} {trims}");
         assert!(trims < bows, "and stand before the bows: {trims} {bows}");
-        let ends = ["1", "2", "3", "4"];
+        let ends = ["Rear (1)", "Left (2)", "Front (3)", "Right (4)"];
         let drawn_trims = rows
             .iter()
             .filter(|(text, rect)| ends.contains(&text.as_str()) && rect.top() > trims && rect.top() < bows)
             .count();
         assert_eq!(drawn_trims, 4, "one signed number per end, inside the shape: {rows:?}");
 
-        // The fasteners section moved out of the machining block and adds from its header `+`, not
-        // from a one-item menu in the body (U147).
-        assert!(top("Fasteners").is_some(), "the fasteners header is in the maker's order: {rows:?}");
-        assert!(!top("Add a fastener line").is_some(), "the one-item add menu is gone: {rows:?}");
+        // The fasteners family adds from one named button; it has no one-item menu in the body.
+        let (rows, _) = drawn_rows(&context, |ui| {
+            let mut card = PanelCard { category: PanelCategory::Fasteners, ..PanelCard::default() };
+            let _ = card.show(ui, &mut session, Some(panel), None, true, egui::Rect::NOTHING);
+        });
+        assert!(
+            rows.iter().any(|(text, _)| text == "Add a fastener line"),
+            "the fasteners body names its add button: {rows:?}"
+        );
     }
 
     #[test]
@@ -3220,7 +4490,7 @@ mod tests {
                 egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 2600.0)),
                 |ui| {
                     ui.set_max_width(300.0);
-                    let mut card = PanelCard::default();
+                    let mut card = PanelCard { category: PanelCategory::Material, ..PanelCard::default() };
                     let _ = card.show(ui, &mut session, Some(panel), None, true, egui::Rect::NOTHING);
                     width = ui.min_rect().width();
                 },
@@ -3501,5 +4771,163 @@ mod tests {
         let id = catalog::temporary_banding_id(Length::from_micrometres(500), mm(16)).expect("a temporary band");
         assert_eq!(material_name(&session, id, crate::Lang::En), "Temporary 0.5 × 16 mm edge band");
         assert_eq!(material_name(&session, id, crate::Lang::Ru), "Временная кромка 0.5 × 16 мм");
+    }
+    #[test]
+    fn the_panel_card_offers_the_three_texture_directions_and_writes_one_undo_entry() {
+        // U183: the choices sit beside the render material slot where the material is chosen, and
+        // the card's action writes the panel's direction through the command in one undo entry.
+        let (mut session, panel) = classed_panel_session(None);
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        let texts = drawn_texts(&context, &mut session, panel);
+        for label in [
+            Message::PanelTextureDirection,
+            Message::PanelDirectionDefault,
+            Message::PanelDirectionAlongLength,
+            Message::PanelDirectionAlongWidth,
+            Message::PanelDirectionAngle,
+        ] {
+            assert!(
+                texts.iter().any(|text| text.contains(label.text(crate::Lang::En))),
+                "`{}` is drawn: {texts:?}",
+                label.text(crate::Lang::En)
+            );
+        }
+        let revision = session.project().revision();
+        run_action(
+            &mut session,
+            &Action::SetDecorDirection { panel, direction: Some(model::DecorDirection::AlongWidth) },
+        )
+        .expect("the card's action writes the direction");
+        assert_eq!(
+            session.project().panel(panel).and_then(model::Panel::decor_direction),
+            Some(model::DecorDirection::AlongWidth)
+        );
+        assert_eq!(session.project().revision().get(), revision.get() + 1, "one revision");
+        session.undo().expect("one undo");
+        assert_eq!(session.project().panel(panel).and_then(model::Panel::decor_direction), None);
+    }
+
+    /// A sample session whose render-material library holds one decorated board, worn by panel 2.
+    fn board_session() -> (Session, Id) {
+        use engine::NodeMaterialSet;
+        use materials::{Base, Catalog, Decor, DecorProjection, Library, Material, MaterialId};
+
+        let mm = |value: i64| Length::from_millimetres(value).expect("whole millimetres");
+        let decor = Decor::mapped(
+            "textures/oak.png",
+            mm(600),
+            mm(600),
+            [mm(-40), mm(15)],
+            materials::Turns::ALONG,
+            DecorProjection::Planar,
+        )
+        .expect("a decor");
+        let base = Base::new([0.6, 0.45, 0.25], Some(decor), 0.7, 0.0, 1.5, 0.0, [0.0; 3]).expect("a base");
+        let board = Material::of_base(MaterialId::new(1).expect("id"), "Oak", base).expect("a record");
+        let mut session = Session::new(testkit::sample_project())
+            .with_materials(Catalog::from(Library::new([board]).expect("a library")));
+        let panel = Id::new(2).expect("panel id");
+        let params =
+            json(&NodeMaterialSet { node: panel, material: MaterialRef::new(1), finish: None }).expect("parameters");
+        session.dispatch(NODE_MATERIAL_SET_ID, &params).expect("assign the board");
+        session.mark_saved();
+        (session, panel)
+    }
+
+    #[test]
+    fn the_material_category_draws_the_picture_placement_and_dispatches_node_decor_set() {
+        let (mut session, panel) = board_session();
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let texts = drawn_texts(&context, &mut session, panel);
+        assert!(texts.iter().any(|text| text == "Picture placement"), "{texts:?}");
+        assert!(texts.iter().any(|text| text == "The material record's numbers"), "{texts:?}");
+        assert!(texts.iter().any(|text| text.contains("600")), "the record's tile width: {texts:?}");
+        assert!(texts.iter().any(|text| text.contains("-40")), "the record's X offset: {texts:?}");
+
+        let mm = |value: i64| Length::from_millimetres(value).expect("whole millimetres");
+        let mapping = model::DecorMapping::new(mm(280), [mm(-12), mm(4)], model::Turns::ACROSS).expect("a mapping");
+        let before = session.project().revision();
+        run_action(&mut session, &Action::SetDecor { panel, edit: DecorEdit::Set { mapping, scope: None } })
+            .expect("the card dispatches node.decor.set");
+        assert_eq!(session.project().panel(panel).and_then(Panel::decor), Some(mapping));
+        assert_eq!(session.project().revision().get(), before.get() + 1, "one revision");
+        session.undo().expect("one undo");
+        assert_eq!(session.project().panel(panel).and_then(Panel::decor), None);
+
+        run_action(&mut session, &Action::SetDecor { panel, edit: DecorEdit::Set { mapping, scope: None } })
+            .expect("store the mapping again");
+        run_action(&mut session, &Action::SetDecor { panel, edit: DecorEdit::Clear }).expect("the clear row clears it");
+        assert_eq!(session.project().panel(panel).and_then(Panel::decor), None);
+        let texts = drawn_texts(&context, &mut session, panel);
+        assert!(texts.iter().any(|text| text == "The material record's numbers"), "{texts:?}");
+    }
+
+    #[test]
+    fn a_panel_whose_record_names_no_picture_draws_no_picture_placement() {
+        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let panel = Id::new(2).expect("panel id");
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let texts = drawn_texts(&context, &mut session, panel);
+        assert!(!texts.iter().any(|text| text == "Picture placement"), "{texts:?}");
+        assert!(!texts.iter().any(|text| text == "Tile width"), "{texts:?}");
+    }
+
+    #[test]
+    fn the_machining_category_offers_cut_by_contour_and_asks_the_editor_to_arm_it() {
+        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let panel = Id::new(2).expect("panel id");
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let mut frame = |events: Vec<egui::Event>| {
+            let mut action = PanelAction::None;
+            let output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 520.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut card = PanelCard { category: PanelCategory::Machining, ..Default::default() };
+                    action = card.show(ui, &mut session, Some(panel), None, true, egui::Rect::NOTHING);
+                },
+            );
+            (action, output)
+        };
+        let (_, output) = frame(Vec::new());
+        let texts = painted(&output);
+        let at = role_center(&output, egui::accesskit::Role::Button, Message::CutoutByContour.text(crate::Lang::En));
+        output.drop_without_applying_deltas();
+        let at = at.unwrap_or_else(|| panic!("the Cut by contour button is drawn: {texts:?}"));
+        let mut asked = PanelAction::None;
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ] {
+            let (action, output) = frame(events);
+            output.drop_without_applying_deltas();
+            if action != PanelAction::None {
+                asked = action;
+            }
+        }
+        assert_eq!(asked, PanelAction::StartCutoutDrawing { panel });
+        assert_eq!(session.project().revision(), testkit::sample_project().revision(), "arming writes nothing");
     }
 }

@@ -448,21 +448,21 @@ fn the_render_place_is_painted_offscreen() {
     let _ = settle(&mut app, &ctx, &render_state, screen);
     // The place, with a run that reports progress: the shot is taken between two frames of a real
     // render, so the bar and the counter are what the page actually draws.
-    app.render_open = true;
+    app.tabs.active_mut().render_open = true;
     // A real run at a size that finishes in a second, so the picture shows the page's own report
     // line rather than a stage no person has reached yet.
     let image = directory.join("render-place-example.png");
     let _ = std::fs::remove_file(&image);
     {
-        let (settings, _, _) = app.render_place.page_parts();
+        let (settings, _, _, _) = app.tabs.active_mut().render_place.page_parts();
         settings.width = 480;
         settings.height = 360;
         settings.samples = 4;
     }
     app.start_render(&ctx);
-    app.render_place.wait(&ctx, Some(&render_state));
+    app.tabs.active_mut().render_place.wait(&ctx, Some(&render_state));
     // The file is the save's act, and the shot shows the row that names it (Y12).
-    assert!(app.render_place.save(image.clone()), "the place saves the image it drew");
+    assert!(app.tabs.active_mut().render_place.save(image.clone()), "the place saves the image it drew");
     assert!(image.is_file(), "the place wrote its image");
     let mut jobs = Vec::new();
     for _ in 0..SETTLE_FRAMES {
@@ -478,6 +478,151 @@ fn the_render_place_is_painted_offscreen() {
     let picture = Picture { width: size[0], height: size[1], rgba };
     assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
     println!("the render place is in {}", path.display());
+}
+
+/// Draws the selected camera card in both themes with a photographic lens: focal length, f-stop,
+/// sensor height and focus distance read from the stored lens and field of view (Y31, ADR 0350).
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/camera-card-{dark,light}.png"]
+fn the_camera_card_is_painted_offscreen_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let catalogue = catalog::default_catalogue().expect("the starter catalogue");
+    for variant in VARIANTS {
+        let name = if variant == ThemeChoice::Dark { "dark" } else { "light" };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("camera-card-workspace-{name}.json"));
+        let mut session = engine::Session::with_directory(testkit::sample_project(), catalogue.clone());
+        let root = session.project().root().id();
+        let params = serde_json::to_value(engine::CameraCreate {
+            parent: root,
+            name: "Camera".to_owned(),
+            placement: model::Placement::IDENTITY,
+            projection: model::CameraProjection::DEFAULT,
+            look_at: None,
+        })
+        .expect("params");
+        let camera = session
+            .dispatch(engine::scene_cmds::CAMERA_CREATE_ID, &params)
+            .expect("the camera is created")
+            .created_id()
+            .expect("an id");
+        let lens = model::CameraLens::with_sensor_height(
+            testkit::millimetres(9),
+            testkit::millimetres(2_000),
+            testkit::millimetres(36),
+        )
+        .expect("a lens");
+        let lens_params = serde_json::to_value(engine::CameraLensSet { camera, lens }).expect("params");
+        session.dispatch(engine::scene_cmds::CAMERA_LENS_SET_ID, &lens_params).expect("the lens is set");
+        let projection = model::CameraProjection::Perspective { fov_y: units::Degrees::from_millidegrees(27_000) };
+        let projection_params =
+            serde_json::to_value(engine::CameraProjectionSet { camera, projection }).expect("params");
+        session
+            .dispatch(engine::scene_cmds::CAMERA_PROJECTION_SET_ID, &projection_params)
+            .expect("the projection is set");
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        settings.panels.inspector = PanelState { visible: true, expanded: true };
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        app.tabs.active_mut().editor.select_nodes(vec![camera]);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+
+        // Open the camera card's folded sections the way a person does: press each header once.
+        // The accessibility tree arrives incrementally, so nodes are collected across the frames;
+        // only the camera card's own headers are pressed, the other panels are left as they open.
+        let mut seen: std::collections::HashMap<egui::accesskit::NodeId, egui::accesskit::Node> =
+            std::collections::HashMap::new();
+        let mut pressed: Vec<String> = Vec::new();
+        for _ in 0..16 {
+            let output = frame_output(&mut app, &ctx, &render_state, screen, Vec::new());
+            if let Some(update) = output.platform_output.accesskit_update.as_ref() {
+                for (id, node) in &update.nodes {
+                    seen.insert(*id, node.clone());
+                }
+            }
+            let at = seen.values().find_map(|node| {
+                if node.role() != egui::accesskit::Role::DisclosureTriangle || node.is_expanded() != Some(false) {
+                    return None;
+                }
+                let label = node.label()?;
+                if !matches!(label, "Projection" | "Lens" | "Frame size" | "Aim" | "Render view")
+                    || pressed.iter().any(|done| done == label)
+                {
+                    return None;
+                }
+                let bounds = node.bounds()?;
+                Some((
+                    label.to_owned(),
+                    egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32),
+                ))
+            });
+            let Some((label, at)) = at else { break };
+            pressed.push(label);
+            let press = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            for events in [vec![egui::Event::PointerMoved(at)], vec![press(true)], vec![press(false)]] {
+                let _ = frame_output(&mut app, &ctx, &render_state, screen, events);
+            }
+        }
+        assert!(pressed.iter().any(|label| label == "Lens"), "the lens section was opened: {pressed:?}");
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the camera card paints");
+        let path = directory.join(format!("camera-card-{name}.png"));
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the camera card is in {}", path.display());
+    }
+}
+
+/// Draws one frame and uploads its texture deltas, returning the egui output for its accessibility
+/// tree (the shot helpers above paint a frame and drop it).
+fn frame_output(
+    app: &mut App,
+    ctx: &egui::Context,
+    render_state: &egui_wgpu::RenderState,
+    screen: egui::Rect,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+        app.frame(ui);
+    });
+    let mut delta = std::mem::take(&mut output.textures_delta);
+    {
+        let mut renderer = render_state.renderer.write();
+        for (id, images) in &delta.set {
+            for image in images {
+                renderer.update_texture(&render_state.device, &render_state.queue, *id, image);
+            }
+        }
+        for id in &delta.free {
+            renderer.free_texture(id);
+        }
+    }
+    delta.clear();
+    output
 }
 
 /// Draws the box tool's base rectangle and pulled height into one picture.
@@ -580,6 +725,68 @@ fn the_box_tool_gesture_is_painted_offscreen() {
     let picture = Picture { width: size[0], height: size[1], rgba };
     assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
     println!("the box tool is in {}", path.display());
+}
+
+/// Draws a picked panel in both theme variants: its silhouette in the selection ink and the
+/// screen-space outline over the shaded board (X161, X168).
+///
+/// The rectangles cannot answer whether a pick reads: the face tint alone was almost invisible on a
+/// board, so the picture is what says the edges now show.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/selection-highlight-{dark,light}.png"]
+fn a_picked_panel_is_painted_offscreen_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let catalogue = catalog::default_catalogue().expect("the starter catalogue");
+    // The default ink and width in both themes, and one workspace-chosen colour and width, so the
+    // picture says the settings reach the outline and the tint alike (U196).
+    let custom = ui::settings::SelectionSettings { width_points: 3.0, color: Some([255, 64, 48]) };
+    for (name, variant, selection) in [
+        ("dark", ThemeChoice::Dark, ui::settings::SelectionSettings::default()),
+        ("light", ThemeChoice::Light, ui::settings::SelectionSettings::default()),
+        ("custom", ThemeChoice::Dark, custom),
+    ] {
+        let ctx = egui::Context::default();
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("selection-workspace-{name}.json"));
+        let session = engine::Session::with_directory(testkit::sample_project(), catalogue.clone());
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        settings.selection = selection.clone();
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let panel = model::Id::new(2).expect("the sample panel");
+        app.tabs.active_mut().editor.select_nodes(vec![panel]);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        assert_eq!(
+            app.tabs.active().highlighted_edges().len(),
+            1,
+            "the picked panel's silhouette is kept for the outline"
+        );
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the picked panel paints");
+        let path = directory.join(format!("selection-highlight-{name}.png"));
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        let ink = ui::theme::scene_ink(selection.ink());
+        let painted = picture.near(ink);
+        assert!(painted > 100, "the picked panel's outline reaches the picture in {name}: {painted} pixels");
+        println!("the selection highlight is in {}", path.display());
+    }
 }
 
 /// The size of the contour overlay's own shot, in points.
@@ -1118,13 +1325,14 @@ fn the_fastener_card_is_painted_offscreen_in_both_themes() {
         settings.appearance.theme = variant;
         let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
             .expect("the application builds");
+        ctx.enable_accesskit();
         ctx.all_styles_mut(|style| style.animation_time = 0.0);
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
         let _ = settle(&mut app, &ctx, &render_state, screen);
         app.tabs.active_mut().editor.select_nodes(vec![panel]);
         let _ = settle(&mut app, &ctx, &render_state, screen);
 
-        // Open the folded Fasteners section and then the line's card, through the real frame.
+        // Open the Fasteners family in the inspector strip and then the line's card, through the real frame.
         let find = |app: &mut App, ctx: &egui::Context, text: &str| {
             let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
                 app.frame(ui);
@@ -1136,7 +1344,15 @@ fn the_fastener_card_is_painted_offscreen_in_both_themes() {
                 .map(|(rect, _)| rect.center())
                 .unwrap_or_else(|| panic!("the frame drew no `{text}`"))
         };
-        let header = find(&mut app, &ctx, text::Message::SectionFasteners.text(text::Lang::En));
+        let header = app_control(
+            &mut app,
+            &ctx,
+            &render_state,
+            screen,
+            egui::accesskit::Role::Button,
+            text::Message::SectionFasteners.text(text::Lang::En),
+        )
+        .expect("the inspector strip publishes the Fasteners tab");
         let click = |app: &mut App, ctx: &egui::Context, render_state: &egui_wgpu::RenderState, at: egui::Pos2| {
             let button = |pressed| egui::Event::PointerButton {
                 pos: at,
@@ -1171,6 +1387,44 @@ fn the_fastener_card_is_painted_offscreen_in_both_themes() {
         assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
         println!("the fastener card is in {}", path.display());
     }
+}
+
+/// Draws the Model ribbon with the new Profile cell in its Create group (X169).
+///
+/// The picture answers what the cell list tests cannot: whether the new `bodies/profile` glyph sits
+/// beside Extrude at the ribbon's 26 pt size, and whether the Create row still fits the band without
+/// pushing a sibling cell out of place.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/ribbon-profile.png"]
+fn the_model_ribbon_shows_the_profile_cell() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let ctx = egui::Context::default();
+    let workspace = testkit::scratch_dir("ui-shots").join("ribbon-profile-workspace.json");
+    let session = engine::Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+    let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, Settings::default(), session)
+        .expect("the application builds");
+    if let Some(tab) = ui::toolbars::spec::tab("model") {
+        app.tabs.active_mut().editor.set_ribbon_tab(tab);
+    }
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+    let jobs = settle(&mut app, &ctx, &render_state, screen);
+    let pixels_per_point = ctx.pixels_per_point();
+    let size =
+        [(WINDOW.x * pixels_per_point).round().max(1.0) as u32, (WINDOW.y * pixels_per_point).round().max(1.0) as u32];
+    let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the ribbon paints");
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let path = directory.join("ribbon-profile.png");
+    testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+    app.tabs.active_mut().release_target();
+    let picture = Picture { width: size[0], height: size[1], rgba };
+    assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+    println!("the Model ribbon is in {}", path.display());
 }
 
 /// Draws a cone's base round and its pull card into one picture.
@@ -1972,6 +2226,81 @@ fn the_three_cards_are_painted_offscreen_in_both_themes() {
     }
 }
 
+/// Draws the profile member's inspector card in both theme variants (N42).
+///
+/// The Profile section adds three groups to the object card's reading order: the guide with its
+/// segmented Straight/Bent choice and signed numbers, the section's mirrors, turn and offsets, and
+/// the two end treatments with their cut choices. These two pictures are the native-size eye check
+/// that the labels, units and segmented choices sit in the column without widening it.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/card-profile-{dark,light}.png"]
+fn the_profile_card_is_painted_offscreen_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, CARD_CANVAS);
+    for (preference, theme_name) in [(egui::ThemePreference::Dark, "dark"), (egui::ThemePreference::Light, "light")] {
+        for (lang, lang_name) in [(ui::Lang::En, "en"), (ui::Lang::Ru, "ru")] {
+            let mut project = testkit::sample_project();
+            let root = project.root().id();
+            let member = model::ProfileMember::new(
+                model::Path::rectangle(
+                    [units::Length::ZERO, units::Length::ZERO],
+                    [testkit::millimetres(40), testkit::millimetres(20)],
+                )
+                .expect("a section"),
+                None,
+                model::ProfileGuide::bent(
+                    testkit::millimetres(300),
+                    testkit::millimetres(120),
+                    testkit::millimetres(-40),
+                )
+                .expect("a bent guide"),
+                model::SectionPlacement {
+                    mirror_x: true,
+                    turn: units::Degrees::from_millidegrees(45_000),
+                    ..model::SectionPlacement::IDENTITY
+                },
+                model::ProfileEnds {
+                    start: model::EndTreatment {
+                        trim: testkit::millimetres(10),
+                        cut: model::EndCut::Width { angle: units::Degrees::from_millidegrees(30_000) },
+                    },
+                    end: model::EndTreatment::default(),
+                },
+            )
+            .expect("a profile member");
+            let object = project
+                .add_object(root, "Plinth", model::Placement::IDENTITY, model::Geometry::Profile(member))
+                .expect("the profile object");
+            project
+                .set_property(
+                    object,
+                    model::SYSTEM_CLASS,
+                    model::PropertyValue::class("20.02".parse().expect("the plinth class")),
+                )
+                .expect("the plinth class");
+            let mut session = engine::Session::with_directory(project, testkit::sample_catalog());
+            let mut editor = ui::Editor::new();
+            editor.select_node(Some(object));
+            let ctx = egui::Context::default();
+            ui::theme::install_with(&ctx, preference, ThemePreset::GraphiteCopper, None);
+            ui::set_language(&ctx, lang);
+            let path = directory.join(format!("card-profile-{lang_name}-{theme_name}.png"));
+            // The narrowest inspector column is the worst case for a segmented row.
+            let column = if lang == ui::Lang::Ru { ui::settings::MIN_PANEL_WIDTH as f32 } else { CARD_COLUMN };
+            let picture = paint_card_at(&render_state, &ctx, canvas, &mut editor, &mut session, &path, column);
+            assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+            println!("the profile card is in {}", path.display());
+        }
+    }
+}
+
 /// Draws the card column the context's editor holds for `SETTLE_FRAMES`, writes it to `path` and
 /// answers the pixels.
 fn paint_card(
@@ -1982,10 +2311,23 @@ fn paint_card(
     session: &mut engine::Session,
     path: &Path,
 ) -> Picture {
+    paint_card_at(render_state, ctx, canvas, editor, session, path, CARD_COLUMN)
+}
+
+/// Draws the card column at `column` points wide, so a card can be checked at the narrowest panel.
+fn paint_card_at(
+    render_state: &egui_wgpu::RenderState,
+    ctx: &egui::Context,
+    canvas: egui::Rect,
+    editor: &mut ui::Editor,
+    session: &mut engine::Session,
+    path: &Path,
+    column: f32,
+) -> Picture {
     let mut jobs = Vec::new();
     for _ in 0..SETTLE_FRAMES {
         let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(canvas), ..Default::default() }, |ui| {
-            draw_card_column(ui, canvas, editor, session);
+            draw_card_column_at(ui, canvas, editor, session, column);
         });
         let mut delta = std::mem::take(&mut output.textures_delta);
         {
@@ -2047,6 +2389,7 @@ fn the_panel_cards_two_material_positions_are_painted_offscreen() {
             }
             let mut editor = ui::Editor::new();
             editor.select_node(Some(panel));
+            editor.set_panel_category(ui::PanelCategory::Material);
             let ctx = egui::Context::default();
             ui::theme::install_with(&ctx, preference, ThemePreset::GraphiteCopper, None);
             ui::set_language(&ctx, ui::Lang::En);
@@ -2079,12 +2422,18 @@ const CARD_COLUMN: f32 = ui::settings::DEFAULT_PANEL_WIDTH as f32;
 const CARD_MARGIN: f32 = 8.0;
 
 /// Draws one inspector column on the canvas: the chrome behind it, then the card the selection owns.
-fn draw_card_column(ui: &mut egui::Ui, canvas: egui::Rect, editor: &mut ui::Editor, session: &mut engine::Session) {
+fn draw_card_column_at(
+    ui: &mut egui::Ui,
+    canvas: egui::Rect,
+    editor: &mut ui::Editor,
+    session: &mut engine::Session,
+    column: f32,
+) {
     let corner = egui::CornerRadius::same(ui::theme::RADIUS);
     ui.painter().rect_filled(canvas, corner, ui::theme::chrome(ui));
     let column = egui::Rect::from_min_size(
         canvas.min + egui::vec2(CARD_MARGIN, CARD_MARGIN),
-        egui::vec2(CARD_COLUMN, canvas.height() - 2.0 * CARD_MARGIN),
+        egui::vec2(column, canvas.height() - 2.0 * CARD_MARGIN),
     );
     ui.painter().rect_filled(column, corner, ui::theme::panel(ui));
     ui.scope_builder(egui::UiBuilder::new().max_rect(column.shrink(CARD_MARGIN)), |ui| {
@@ -2240,6 +2589,24 @@ fn the_settings_window_draws_the_floor_opacity_beside_the_three_strengths() {
         app.settings_open = true;
         app.settings_section = ui::settings::SettingsSection::Viewport;
         let _ = settle(&mut app, &ctx, &render_state, screen);
+        // The right column scrolls inside the modal: the picture is taken at its bottom, where the
+        // *Display* strengths, the floor opacity and the *Selection* group live (U109, U196).
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -400.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        };
+        for _ in 0..6 {
+            let _ = run_frame(
+                &mut app,
+                &ctx,
+                &render_state,
+                screen,
+                vec![egui::Event::PointerMoved(egui::pos2(760.0, 420.0)), wheel.clone()],
+            );
+        }
         let jobs = run_frame(&mut app, &ctx, &render_state, screen, Vec::new());
         let pixels_per_point = ctx.pixels_per_point();
         let size = [
@@ -2468,6 +2835,13 @@ fn the_material_window_is_painted_offscreen() {
     };
     let directory = testkit::ui_shots_dir().expect("the shots directory is created");
     let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    // The picture is the settled window, not a frame of its fade-in (an `Area` fades over the
+    // style's time, which the shot's rapid frames never reach).
+    ctx.all_styles_mut(|style| {
+        style.animation_time = 0.0;
+        style.scroll_animation = egui::style::ScrollAnimation::none();
+    });
     let workspace = testkit::scratch_dir("ui-shots/material").join("workspace.json");
     let store = materials::Store::at(workspace.parent().expect("a folder").to_path_buf());
     // A scan of the sample board, four tones, so the swatch's tiles and their turn are visible.
@@ -2483,23 +2857,30 @@ fn the_material_window_is_painted_offscreen() {
     let oak = materials::Base::new([0.62, 0.42, 0.22], Some(decor), 0.6, 0.0, 1.5, 0.0, [0.0; 3]).expect("a board");
     let coat = materials::Coat::glossed(85.0).expect("a lacquer");
     let records = [
-        materials::Material::of_base(material(1), "Oak, natural", oak).expect("a record"),
+        materials::Material::of_base(material(1), "Oak, natural", oak)
+            .expect("a record")
+            .with_emboss(Some(materials::Emboss::preset(materials::EmbossPreset::St10).expect("a preset")))
+            .expect("an embossed record"),
         materials::Material::new(material(2), "Lacquer 85", None, Some(coat)).expect("a record"),
     ];
     let library = materials::Library::new(records).expect("two records");
     store.write(&library).expect("the library file");
+    let catalog = materials::Catalog::open(Some(&store)).expect("the catalog reads the workspace");
     let mut project = testkit::sample_project();
     let panel = model::Id::new(2).expect("the fixture's panel");
     project
         .set_node_material(panel, Some(model::Appearance::base_only(model::MaterialRef::new(1).expect("a material"))))
         .expect("the panel wears the board");
-    let session = engine::Session::new(project).with_materials(library);
+    let session = engine::Session::new(project.clone()).with_materials(catalog.clone());
+    let session_light = engine::Session::new(project).with_materials(catalog);
+    let workspace_light = workspace.clone();
     let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, Settings::default(), session)
         .expect("the shell builds");
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
     let _ = settle(&mut app, &ctx, &render_state, screen);
-    app.render_open = true;
+    app.tabs.active_mut().render_open = true;
     app.material_window.open();
+    let _ = settle(&mut app, &ctx, &render_state, screen);
     let jobs = settle(&mut app, &ctx, &render_state, screen);
     let pixels_per_point = ctx.pixels_per_point();
     let size =
@@ -2511,6 +2892,128 @@ fn the_material_window_is_painted_offscreen() {
     let picture = Picture { width: size[0], height: size[1], rgba };
     assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
     println!("the material window is in {}", path.display());
+
+    // The Emboss card: scroll the centre field column down to its fields and relief preview.
+    for _ in 0..24 {
+        let events = vec![
+            egui::Event::PointerMoved(egui::pos2(520.0, 600.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -120.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            },
+        ];
+        app_frame(&mut app, &ctx, &render_state, screen, events).drop_without_applying_deltas();
+    }
+    let jobs = settle(&mut app, &ctx, &render_state, screen);
+    let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the emboss frame paints");
+    let path = directory.join("material-emboss.png");
+    testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+    println!("the emboss card is in {}", path.display());
+
+    // The Procedural tab: built-in relief maps with their generated previews (U205).
+    let procedural = app_control(
+        &mut app,
+        &ctx,
+        &render_state,
+        screen,
+        egui::accesskit::Role::Button,
+        ui::Message::MaterialsTabProcedural.text(ui::Lang::En),
+    )
+    .expect("the window publishes the Procedural tab");
+    for events in [
+        vec![egui::Event::PointerMoved(procedural)],
+        vec![pointer(procedural, true)],
+        vec![pointer(procedural, false)],
+        Vec::new(),
+    ] {
+        app_frame(&mut app, &ctx, &render_state, screen, events).drop_without_applying_deltas();
+    }
+    let jobs = settle(&mut app, &ctx, &render_state, screen);
+    let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the procedural frame paints");
+    let path = directory.join("material-procedural.png");
+    testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+    println!("the procedural tab is in {}", path.display());
+
+    // The Textures tab: every texture card draws its own picture (U204).
+    let textures = app_control(
+        &mut app,
+        &ctx,
+        &render_state,
+        screen,
+        egui::accesskit::Role::Button,
+        ui::Message::MaterialsTabTextures.text(ui::Lang::En),
+    )
+    .expect("the window publishes the Textures tab");
+    for events in [
+        vec![egui::Event::PointerMoved(textures)],
+        vec![pointer(textures, true)],
+        vec![pointer(textures, false)],
+        Vec::new(),
+    ] {
+        app_frame(&mut app, &ctx, &render_state, screen, events).drop_without_applying_deltas();
+    }
+    let jobs = settle(&mut app, &ctx, &render_state, screen);
+    let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the texture frame paints");
+    let path = directory.join("material-textures.png");
+    testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+    let picture = Picture { width: size[0], height: size[1], rgba };
+    assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+    println!("the textures tab is in {}", path.display());
+
+    // The same two tabs in the light theme, so the colour tokens are checked by eye too.
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|style| {
+        style.animation_time = 0.0;
+        style.scroll_animation = egui::style::ScrollAnimation::none();
+    });
+    let shot = Shot {
+        preset: ThemePreset::GraphiteCopper,
+        variant: ThemeChoice::Light,
+        opacity: DEFAULT_PANEL_OPACITY,
+        folded: false,
+        scale: 100,
+    };
+    let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace_light, shot.settings(), session_light)
+        .expect("the light shell builds");
+    app.tabs.active_mut().render_open = true;
+    app.material_window.open();
+    let _ = settle(&mut app, &ctx, &render_state, screen);
+    let jobs = settle(&mut app, &ctx, &render_state, screen);
+    let pixels_per_point = ctx.pixels_per_point();
+    let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the light frame paints");
+    let path = directory.join("material-window-light.png");
+    testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+    let picture = Picture { width: size[0], height: size[1], rgba };
+    assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+    println!("the light material window is in {}", path.display());
+    let textures = app_control(
+        &mut app,
+        &ctx,
+        &render_state,
+        screen,
+        egui::accesskit::Role::Button,
+        ui::Message::MaterialsTabTextures.text(ui::Lang::En),
+    )
+    .expect("the light window publishes the Textures tab");
+    for events in [
+        vec![egui::Event::PointerMoved(textures)],
+        vec![pointer(textures, true)],
+        vec![pointer(textures, false)],
+        Vec::new(),
+    ] {
+        app_frame(&mut app, &ctx, &render_state, screen, events).drop_without_applying_deltas();
+    }
+    let jobs = settle(&mut app, &ctx, &render_state, screen);
+    let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the light texture frame paints");
+    let path = directory.join("material-textures-light.png");
+    testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+    let picture = Picture { width: size[0], height: size[1], rgba };
+    assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+    println!("the light textures tab is in {}", path.display());
 }
 
 /// Draws the corner parameter card over the scene, in both themes.
@@ -2556,7 +3059,7 @@ fn the_corner_parameter_card_is_painted_offscreen_in_both_themes() {
         // The Shape section starts folded (U143), so its header is the first press; the corner's
         // button is the second, and it opens the card the picture is about.
         for (role, label) in [
-            (egui::accesskit::Role::DisclosureTriangle, ui::Message::SectionShape.text(ui::Lang::En)),
+            (egui::accesskit::Role::Button, ui::Message::SectionShape.text(ui::Lang::En)),
             (egui::accesskit::Role::Button, "Corner 1"),
         ] {
             let at = app_control(&mut app, &ctx, &render_state, screen, role, label)
@@ -2688,4 +3191,142 @@ fn a_saved_scene_is_drawn_offscreen() {
     let out = directory.join("kitchen.png");
     testkit::write_png(&out, size[0], size[1], &rgba).expect("the picture is written");
     println!("{}", out.display());
+}
+
+/// Draws a picked open product frame: its envelope in the selection ink and the screen-space
+/// outline, with the panel inside left unhighlighted (X162).
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/open-frame-pick.png"]
+fn a_picked_open_frame_is_painted_offscreen_with_its_outline_alone() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let mm = testkit::millimetres;
+    let root = model::Container::new(model::Id::new(1).expect("id"), "Root", model::Placement::IDENTITY, Vec::new());
+    let mut project = model::Project::new(root).expect("a project");
+    let envelope = model::Envelope::new(mm(600), mm(560), mm(720)).expect("a box");
+    let product = project
+        .add_product(
+            project.root().id(),
+            "Cabinet",
+            model::ClassCode::GENERAL_PRODUCT,
+            envelope,
+            model::Placement::IDENTITY,
+        )
+        .expect("a product");
+    let size = model::PanelNominalSize::new(mm(500), mm(400)).expect("a panel size");
+    project.add_panel(product, "Side", size, None, mm(18), model::Placement::IDENTITY).expect("a panel");
+    let mut session = engine::Session::with_directory(project, testkit::sample_catalog());
+    assert!(session.open_product(product), "the fixture product opens");
+    let ctx = egui::Context::default();
+    let workspace = testkit::scratch_dir("ui-shots").join("open-frame-pick.json");
+    let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, Settings::default(), session)
+        .expect("the application builds");
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+    let _ = settle(&mut app, &ctx, &render_state, screen);
+    app.tabs.active_mut().editor.select_nodes(vec![product]);
+    let jobs = settle(&mut app, &ctx, &render_state, screen);
+    assert!(app.tabs.active().highlighted_edges().is_empty(), "no part is highlighted with the open frame");
+    assert_eq!(app.tabs.active().highlighted_envelopes().len(), 1, "the frame's envelope carries the outline");
+    let pixels_per_point = ctx.pixels_per_point();
+    let size =
+        [(WINDOW.x * pixels_per_point).round().max(1.0) as u32, (WINDOW.y * pixels_per_point).round().max(1.0) as u32];
+    let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the picked frame paints");
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let path = directory.join("open-frame-pick.png");
+    testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+    app.tabs.active_mut().release_target();
+    let picture = Picture { width: size[0], height: size[1], rgba };
+    assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+    let painted = picture.near(ui::theme::selection_ink());
+    assert!(painted > 100, "the picked frame's outline reaches the picture: {painted} pixels");
+    println!("the picked open frame is in {}", path.display());
+}
+
+/// Draws the viewport looking through an authored camera: the camera's render field is shown as a
+/// dashed passepartout frame that follows the camera's resolution, aspect and projection (U213).
+///
+/// The camera is born 1920 x 1080 while the window is 1280 x 840, so the film is pillarboxed: the
+/// dashed frame runs full width with bands above and below it, exactly as Blender's camera frame in
+/// camera view. The picture is for the eye, not for a pixel comparison.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/camera-view-passepartout.png"]
+fn the_camera_view_draws_the_render_field_as_a_dashed_frame() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    use geom::{DQuat, DVec3};
+    use model::{CameraProjection, CameraSize, Placement};
+
+    let ctx = egui::Context::default();
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    let workspace = testkit::scratch_dir("ui-shots").join("camera-view-passepartout.json");
+    let mut session = engine::Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+    let root = session.project().root().id();
+    // A camera looking at the sample cabinet from above and behind, one metre from its target.
+    let target = [testkit::millimetres(450), testkit::millimetres(100), testkit::millimetres(400)];
+    let create = serde_json::to_value(engine::CameraCreate {
+        parent: root,
+        name: "Camera".to_owned(),
+        placement: Placement::new(DVec3::new(450.0, 900.0, 1000.0), DQuat::IDENTITY).expect("a placement"),
+        projection: CameraProjection::DEFAULT,
+        look_at: Some(target),
+    })
+    .expect("the camera creation parameters");
+    let camera = session
+        .dispatch(engine::scene_cmds::CAMERA_CREATE_ID, &create)
+        .expect("the camera is created")
+        .created_id()
+        .expect("a camera id");
+    session
+        .dispatch(
+            engine::scene_cmds::SCENE_ACTIVE_CAMERA_SET_ID,
+            &serde_json::to_value(engine::scene_cmds::SceneActiveCameraSet { camera: Some(camera) })
+                .expect("the active camera parameters"),
+        )
+        .expect("the active camera is set");
+    let mut settings = Settings::default();
+    settings.appearance.panel_opacity = 0;
+    let mut app =
+        App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session).expect("the application builds");
+    // Look through the authored camera: the view is the camera's own, and its render field is
+    // framed by the dashed passepartout.
+    let active = app.tabs.active_mut().layout.active();
+    app.tabs
+        .active_mut()
+        .layout
+        .leaf_mut(active)
+        .expect("the active leaf exists")
+        .set_camera_mode(crate::view_layout::CameraMode::Authored(camera));
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+    let _ = settle(&mut app, &ctx, &render_state, screen);
+    app.tabs.active_mut().zoom_active_view(1.0);
+    let jobs = settle(&mut app, &ctx, &render_state, screen);
+    let pixels_per_point = ctx.pixels_per_point();
+    let size =
+        [(WINDOW.x * pixels_per_point).round().max(1.0) as u32, (WINDOW.y * pixels_per_point).round().max(1.0) as u32];
+    let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the camera view paints");
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let path = directory.join("camera-view-passepartout.png");
+    testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+    app.tabs.active_mut().release_target();
+    let picture = Picture { width: size[0], height: size[1], rgba };
+    assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+    // The 1920 x 1080 film in a 1280 x 840 view is pillarboxed: full width, centred height.
+    let frame = crate::scene_gizmo::camera_render_frame(
+        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 840.0)),
+        CameraSize::new(1920, 1080).expect("high definition"),
+    )
+    .expect("a film frame");
+    assert!((frame.min.y - 60.0).abs() < 1.0e-6 && (frame.max.y - 780.0).abs() < 1.0e-6);
+    println!("the camera view is in {}", path.display());
 }

@@ -82,6 +82,9 @@ pub enum DrawIntent {
     /// grips edit the envelope, where a drawn profile is swept on Z (ADR 0138). Nothing is written
     /// before the pull's one `product.create`.
     ProductBox,
+    /// One cutout cut into the panel with this id: the closed ring drawn on its face becomes one
+    /// `panel.cutout.cut` record (H4, ADR 0365). The drawing is view state until that commit.
+    Cutout(Id),
 }
 
 /// The tool a drawing draft is building with.

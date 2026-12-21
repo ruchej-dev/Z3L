@@ -17,9 +17,9 @@ use std::fs;
 
 use model::{
     Bounds, CameraLens, CameraNode, CameraProjection, ClassCode, Constructive, Container, CornerFeatureKind,
-    CutoutDepth, CutoutShape, EdgeBanding, EdgeBevel, EdgeId, EdgeRef, Envelope, FaceSide, Footprint, Geometry, Id,
-    ItemId, LightNode, LightSize, LightSpec, MaterialRef, Object, Panel, PanelNominalSize, PanelRect, Path, Placement,
-    Primitive, Project,
+    CutoutDepth, CutoutShape, EdgeBanding, EdgeBevel, EdgeId, EdgeRef, Envelope, FaceSide, Feature, Footprint,
+    Geometry, Id, ItemId, LightNode, LightSize, LightSpec, LoftSection, MaterialRef, Object, Panel, PanelNominalSize,
+    PanelRect, Path, Placement, Primitive, ProfileGuide, ProfileMember, Project, SectionPlacement,
 };
 use project::SceneFile;
 use serde_json::Value;
@@ -135,6 +135,100 @@ fn scene() -> SceneFile {
                 Geometry::Primitive(Primitive::sphere(millimetres(50), 32, 16).expect("a sphere")),
             )
             .into(),
+            // A profile linear member carries its section, guide, section placement and end cuts, so
+            // a swept profile round-trips in the scene file (N42, ADR 0349).
+            Object::new(
+                id(18),
+                "Plinth",
+                Placement::IDENTITY,
+                Geometry::Profile({
+                    let mut member = ProfileMember::new(
+                        Path::rectangle([Length::ZERO, Length::ZERO], [millimetres(40), millimetres(20)])
+                            .expect("a section"),
+                        None,
+                        ProfileGuide::bent(millimetres(200), millimetres(100), millimetres(50)).expect("a bent guide"),
+                        SectionPlacement {
+                            mirror_x: true,
+                            turn: Degrees::from_millidegrees(45_000),
+                            offset_x: millimetres(2),
+                            ..SectionPlacement::IDENTITY
+                        },
+                        model::ProfileEnds {
+                            start: model::EndTreatment {
+                                trim: millimetres(10),
+                                cut: model::EndCut::Width { angle: Degrees::from_millidegrees(30_000) },
+                            },
+                            end: model::EndTreatment {
+                                trim: Length::ZERO,
+                                cut: model::EndCut::Height { angle: Degrees::from_millidegrees(-15_000) },
+                            },
+                        },
+                    )
+                    .expect("a profile member");
+                    member.set_orientation(Degrees::from_millidegrees(15_000)).expect("a tilted section plane");
+                    member
+                }),
+            )
+            .into(),
+            // A swept constructive body carries its guide stations, tangent orientation, end
+            // closures and section contour, so a sweep round-trips in the scene file (F1, ADR 0353).
+            Object::new(
+                id(19),
+                "Flame",
+                Placement::IDENTITY,
+                Geometry::Constructive(
+                    Constructive::new(
+                        Path::rectangle([Length::ZERO, Length::ZERO], [millimetres(12), millimetres(8)])
+                            .expect("a section"),
+                        Vec::new(),
+                        vec![Feature::Sweep(
+                            model::Sweep::new(
+                                vec![
+                                    model::SweepStation::at([Length::ZERO, Length::ZERO, Length::ZERO]),
+                                    model::SweepStation {
+                                        at: [millimetres(4), Length::ZERO, millimetres(90)],
+                                        via: Some([millimetres(2), Length::ZERO, millimetres(40)]),
+                                        scale: 600,
+                                        twist: Degrees::from_millidegrees(45_000),
+                                    },
+                                ],
+                                Degrees::from_millidegrees(10_000),
+                                model::SweepEnds { start: model::SweepEnd::Cap, end: model::SweepEnd::Collapse },
+                            )
+                            .expect("a sweep"),
+                        )],
+                    )
+                    .expect("a swept body"),
+                ),
+            )
+            .into(),
+            // A lofted constructive body carries its ordered placed sections and end closures, so a
+            // loft round-trips in the scene file (F2, ADR 0360).
+            Object::new(
+                id(20),
+                "Loft",
+                Placement::IDENTITY,
+                Geometry::Constructive(
+                    Constructive::loft(
+                        vec![
+                            LoftSection::new(
+                                Path::rectangle([Length::ZERO, Length::ZERO], [millimetres(20), millimetres(20)])
+                                    .expect("a section"),
+                                Placement::IDENTITY,
+                            ),
+                            LoftSection::new(
+                                Path::rectangle([Length::ZERO, Length::ZERO], [millimetres(10), millimetres(10)])
+                                    .expect("a section"),
+                                Placement::new(geom::DVec3::new(0.0, 0.0, 100.0), geom::DQuat::IDENTITY)
+                                    .expect("a placed section"),
+                            ),
+                        ],
+                        model::SweepEnds { start: model::SweepEnd::Cap, end: model::SweepEnd::Collapse },
+                    )
+                    .expect("a lofted body"),
+                ),
+            )
+            .into(),
             // A camera carries its lens, and a scene with a lensed camera renders that picture from
             // every door (Y11, ADR 0249).
             CameraNode::new(id(6), "Presentation", Placement::IDENTITY, CameraProjection::DEFAULT)
@@ -193,6 +287,10 @@ fn scene() -> SceneFile {
             ),
         )
         .expect("the shelf places the picture");
+    // A bent panel carries its bend record in the wire so a bent scene round-trips (D9, ADR 0346).
+    project
+        .set_panel_bend(id(9), Some(model::PanelBend::arc(millimetres(20)).expect("a sagitta")))
+        .expect("the front bends");
     project
         .set_edge_banding(
             id(2),

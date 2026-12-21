@@ -57,6 +57,51 @@ impl Extrude {
     }
 }
 
+/// One sweep: a closed profile carried along the sampled section frames of a guide.
+///
+/// The frames and the end closures are the port's [`kernel::Sweep`], built from
+/// `geom::sweep::sweep_frames`; a straight guide is the same shape with two frames.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sweep {
+    profile: Profile,
+    body: kernel::Sweep,
+}
+
+impl Sweep {
+    /// Pairs a profile with the frames that carry it.
+    pub const fn new(profile: Profile, body: kernel::Sweep) -> Self {
+        Self { profile, body }
+    }
+
+    /// The closed section profile.
+    pub const fn profile(&self) -> &Profile {
+        &self.profile
+    }
+
+    /// The sampled section frames and how each end closes.
+    pub const fn body(&self) -> &kernel::Sweep {
+        &self.body
+    }
+}
+
+/// One loft: a solid through ordered closed planar sections.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Loft {
+    body: kernel::Loft,
+}
+
+impl Loft {
+    /// Wraps the aligned section rings and the end closures of a loft.
+    pub const fn new(body: kernel::Loft) -> Self {
+        Self { body }
+    }
+
+    /// The aligned section rings and how each end closes.
+    pub const fn body(&self) -> &kernel::Loft {
+        &self.body
+    }
+}
+
 /// One boolean step applied to the body built so far.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlanStep {
@@ -90,6 +135,10 @@ impl PlanStep {
 pub enum SolidBase {
     /// One extrusion of a closed profile.
     Extrude(Extrude),
+    /// One sweep of a closed profile along a guide's section frames.
+    Sweep(Sweep),
+    /// One loft through ordered closed planar sections.
+    Loft(Loft),
     /// A closed triangle mesh, already the surface of a solid.
     Mesh(MeshBody),
 }
@@ -99,14 +148,30 @@ impl SolidBase {
     pub const fn extrude(&self) -> Option<&Extrude> {
         match self {
             Self::Extrude(extrude) => Some(extrude),
-            Self::Mesh(_) => None,
+            Self::Sweep(_) | Self::Loft(_) | Self::Mesh(_) => None,
+        }
+    }
+
+    /// The sweep, when the base is one.
+    pub const fn sweep(&self) -> Option<&Sweep> {
+        match self {
+            Self::Sweep(sweep) => Some(sweep),
+            Self::Extrude(_) | Self::Loft(_) | Self::Mesh(_) => None,
+        }
+    }
+
+    /// The loft, when the base is one.
+    pub const fn loft(&self) -> Option<&Loft> {
+        match self {
+            Self::Loft(loft) => Some(loft),
+            Self::Extrude(_) | Self::Sweep(_) | Self::Mesh(_) => None,
         }
     }
 
     /// The mesh, when the base is one.
     pub const fn mesh(&self) -> Option<&MeshBody> {
         match self {
-            Self::Extrude(_) => None,
+            Self::Extrude(_) | Self::Sweep(_) | Self::Loft(_) => None,
             Self::Mesh(body) => Some(body),
         }
     }
@@ -158,6 +223,16 @@ impl PlanBuilder {
         self.base(SolidBase::Extrude(Extrude::new(profile, frame, height)?))
     }
 
+    /// Sets the base sweep.
+    pub fn sweep(self, sweep: Sweep) -> Result<Self, KernelError> {
+        self.base(SolidBase::Sweep(sweep))
+    }
+
+    /// Sets the base loft.
+    pub fn loft(self, loft: Loft) -> Result<Self, KernelError> {
+        self.base(SolidBase::Loft(loft))
+    }
+
     /// Sets the base mesh body.
     pub fn mesh(self, body: MeshBody) -> Result<Self, KernelError> {
         self.base(SolidBase::Mesh(body))
@@ -199,6 +274,12 @@ pub trait PlanBackend {
     /// Builds one extrusion.
     fn extrude(&mut self, extrude: &Extrude) -> Result<Self::Body, KernelError>;
 
+    /// Builds one sweep.
+    fn sweep(&mut self, sweep: &Sweep) -> Result<Self::Body, KernelError>;
+
+    /// Builds one loft.
+    fn loft(&mut self, loft: &Loft) -> Result<Self::Body, KernelError>;
+
     /// Builds one mesh body.
     fn mesh(&mut self, body: &MeshBody) -> Result<Self::Body, KernelError>;
 
@@ -217,6 +298,8 @@ fn evaluate_at<B: PlanBackend>(plan: &SolidPlan, backend: &mut B, depth: usize) 
     }
     let mut body = match plan.base() {
         SolidBase::Extrude(extrude) => backend.extrude(extrude)?,
+        SolidBase::Sweep(sweep) => backend.sweep(sweep)?,
+        SolidBase::Loft(loft) => backend.loft(loft)?,
         SolidBase::Mesh(body) => backend.mesh(body)?,
     };
     for step in plan.steps() {
@@ -243,6 +326,14 @@ impl PlanBackend for KernelBackend<'_> {
 
     fn extrude(&mut self, extrude: &Extrude) -> Result<BodyId, KernelError> {
         self.kernel.extrude(extrude.profile(), &extrude.frame(), extrude.height())
+    }
+
+    fn sweep(&mut self, sweep: &Sweep) -> Result<BodyId, KernelError> {
+        self.kernel.sweep(sweep.profile(), sweep.body())
+    }
+
+    fn loft(&mut self, loft: &Loft) -> Result<BodyId, KernelError> {
+        self.kernel.loft(loft.body())
     }
 
     fn mesh(&mut self, body: &MeshBody) -> Result<BodyId, KernelError> {
@@ -352,6 +443,14 @@ mod tests {
             type Body = u32;
 
             fn extrude(&mut self, _extrude: &Extrude) -> Result<u32, KernelError> {
+                Ok(1)
+            }
+
+            fn sweep(&mut self, _sweep: &Sweep) -> Result<u32, KernelError> {
+                Ok(1)
+            }
+
+            fn loft(&mut self, _loft: &Loft) -> Result<u32, KernelError> {
                 Ok(1)
             }
 

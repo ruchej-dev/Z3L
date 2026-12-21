@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use catalog::{Currency, Money, Starter};
 use model::{
-    Bounds, ClassCode, EdgeId, EdgeRef, FastenEnd, FastenSpan, Fastening, ItemId, MachiningAnchor, MachiningParams,
+    Bounds, ClassCode, EdgeId, EdgeRef, FastenEnd, FastenSpan, Fastening, Id, ItemId, MachiningAnchor, MachiningParams,
     PanelNominalSize, Placement, Project, PropertyValue, SYSTEM_CLASS,
 };
 use serde_json::Value;
@@ -287,6 +287,90 @@ fn a_support_and_a_rail_are_counted_against_their_records_and_priced_from_them()
 }
 
 #[test]
+fn an_interior_only_asset_is_no_order_line_and_a_linked_commodity_is_one() {
+    // N45: a prop placed from the interior asset library names an asset id the catalogue does not
+    // hold, so no bought line is written; the same asset promoted to a nomenclature item names a
+    // catalogue record whose class buys by the piece, and the fittings table counts it.
+    use catalog::{Catalogue, Kind, KindCode, KindRegistry, NomenclatureItem, Registries, Slug};
+    let kind = Kind::new(KindCode::new(1).expect("a kind"), Slug::new("sink").expect("a slug"), "Sink", [], [], [])
+        .expect("a kind");
+    let kinds = KindRegistry::new([kind]).expect("one kind");
+    let item = ItemId::new(1, 1).expect("an item");
+    let record = NomenclatureItem::new(
+        item,
+        KindCode::new(1).expect("a kind"),
+        "Sink 600",
+        Slug::new("sink-600").expect("a slug"),
+        Default::default(),
+    )
+    .expect("a record")
+    .classed_as("60.01".parse().expect("a sink class"));
+    let catalog = Catalogue::new([record], Registries { kinds, ..Registries::default() }).expect("a directory");
+    let (mut project, product) = testkit::sample_product_project();
+    let asset = ItemId::new(ItemId::INTERIOR_PACKAGE, 1).expect("an asset id");
+    let bounds = Bounds::of_micrometres([0, 0, 0], [600_000, 450_000, 200_000]).expect("a box");
+    let prop = project.add_instance(product, "Sink prop", asset, Placement::IDENTITY, Some(bounds)).expect("a prop");
+    project.set_property(prop, SYSTEM_CLASS, PropertyValue::class("60.01".parse().expect("a class"))).expect("classed");
+    let commodity = project.add_instance(product, "Sink", item, Placement::IDENTITY, Some(bounds)).expect("a sink");
+    project
+        .set_property(commodity, SYSTEM_CLASS, PropertyValue::class("60.01".parse().expect("a class")))
+        .expect("classed");
+    let package = OrderPackage::build(&project, &catalog, golden_options(&project)).expect("the package");
+    let fittings = package.table("fittings").expect("the fittings table");
+    let has = |id: Id| {
+        fittings.rows().iter().any(|row| matches!(row.first(), Some(Cell::Integer(v)) if *v == id.get() as i64))
+    };
+    assert!(!has(prop), "an interior-only asset is no order line");
+    assert!(has(commodity), "the linked commodity is one bought line");
+}
+
+#[test]
+fn a_profile_member_is_a_linear_part_row_with_its_developed_length_and_record() {
+    // A profile member is bought by the metre like a rail: its row carries the developed guide
+    // length, the narrowest section side and the catalogue record it came from (N42, ADR 0349).
+    let catalogue = Starter::new()
+        .profile(103, "Oak cornice", millimetres(2_780), millimetres(40), millimetres(20))
+        .stocked("cornice", Money::from_minor(48_000))
+        .currency(Currency::new("RUB", 100).ok())
+        .catalogue()
+        .expect("the package builds");
+    let (mut project, product) = testkit::sample_product_project();
+    let record = ItemId::new(1, 103).expect("the profile record");
+    let section =
+        model::Path::rectangle([units::Length::ZERO, units::Length::ZERO], [millimetres(40), millimetres(20)])
+            .expect("a section");
+    let member = model::ProfileMember::new(
+        section,
+        Some(record),
+        model::ProfileGuide::bent(millimetres(200), millimetres(100), millimetres(50)).expect("a bent guide"),
+        model::SectionPlacement::IDENTITY,
+        model::ProfileEnds::NONE,
+    )
+    .expect("a profile member");
+    let id = project
+        .add_object(product, "Plinth", Placement::IDENTITY, model::Geometry::Profile(member))
+        .expect("add the profile");
+    project
+        .set_property(id, SYSTEM_CLASS, PropertyValue::class("20.02".parse::<ClassCode>().expect("a class")))
+        .expect("the plinth class");
+
+    let package = OrderPackage::build(&project, &catalogue, golden_options(&project)).expect("the package");
+    let parts = package.table("parts").expect("the parts table");
+    let row = parts
+        .rows()
+        .iter()
+        .find(|row| matches!(row.first(), Some(Cell::Integer(node_id)) if *node_id == id.get() as i64))
+        .expect("the profile is a part of the cut list");
+    let expected = 200_000 + 100_000 + (50_000.0 * std::f64::consts::FRAC_PI_2).round() as i64;
+    assert_eq!(row.get(3), Some(&Cell::Text(record.to_string())), "the part names its catalogue record");
+    let Cell::Integer(length) = row.get(5).expect("a length") else {
+        panic!("length is an integer");
+    };
+    assert!((*length - expected).abs() <= 1, "the length is the developed guide, got {length}");
+    assert_eq!(row.get(6), Some(&Cell::Integer(20_000)), "the section is the narrowest side");
+}
+
+#[test]
 fn a_part_carries_the_sum_of_its_banding_units() {
     let package = built();
     let parts = package.table("parts").expect("the parts table");
@@ -414,6 +498,37 @@ fn the_manifest_declares_the_rules_and_the_currency() {
 }
 
 #[test]
+fn a_panels_texture_direction_is_the_grain_column_of_its_part_row() {
+    // U185: the panel's own texture direction fills the cutting list's grain column; a panel with no
+    // direction or an angle the three-value contract does not carry writes none.
+    let (mut project, product) = testkit::sample_product_project();
+    let catalog = testkit::sample_catalog();
+    let size = model::PanelNominalSize::new(millimetres(600), millimetres(400)).expect("a size");
+    let panel = project
+        .add_panel(product, "Shelf", size, Some(sample_material_id()), millimetres(18), Placement::IDENTITY)
+        .expect("a panel");
+    let grain = |project: &Project| {
+        let package = OrderPackage::build(project, &catalog, golden_options(project)).expect("a package");
+        package
+            .table("parts")
+            .expect("the parts table")
+            .rows()
+            .iter()
+            .find(|row| row.first() == Some(&Cell::Integer(panel.get() as i64)))
+            .and_then(|row| row.get(10))
+            .cloned()
+    };
+    assert_eq!(grain(&project), Some(Cell::Text("none".to_owned())));
+    project.set_node_decor_direction(panel, Some(model::DecorDirection::AlongLength)).expect("the direction writes");
+    assert_eq!(grain(&project), Some(Cell::Text("length".to_owned())));
+    project.set_node_decor_direction(panel, Some(model::DecorDirection::AlongWidth)).expect("the direction writes");
+    assert_eq!(grain(&project), Some(Cell::Text("width".to_owned())));
+    let angle = model::DecorDirection::angle(units::Degrees::from_millidegrees(45_000)).expect("45 degrees");
+    project.set_node_decor_direction(panel, Some(angle)).expect("the direction writes");
+    assert_eq!(grain(&project), Some(Cell::Text("none".to_owned())));
+}
+
+#[test]
 fn a_catalogue_without_stock_writes_no_sheet_row_and_no_currency() {
     let (project, _) = fixture();
     let catalog = catalog::Starter::new()
@@ -537,6 +652,40 @@ fn a_post_with_its_type_and_one_turned_in_its_placement_make_the_same_package() 
     typed.write_dir(&first).expect("the typed package is written");
     turned.write_dir(&second).expect("the turned package is written");
     assert_dirs_equal(&first, &second);
+}
+
+#[test]
+fn an_end_profile_round_trips_into_the_order_package() {
+    let (mut project, catalog) = fixture();
+    let panel_id = Id::new(6).expect("id");
+    assert_eq!(project.panel(panel_id).expect("side").name(), "Side");
+    let machining = project.panel(panel_id).expect("side").machining().first().expect("cutout").id();
+    let target = model::ProfileTarget::Cutout { machining };
+    let profile = model::EdgeProfile::postform(
+        target,
+        millimetres(4),
+        millimetres(2),
+        model::ThicknessShift::from_parts(2_500).expect("shift"),
+    )
+    .expect("postform")
+    .with_span(millimetres(10), millimetres(30))
+    .expect("span")
+    .with_finish(model::FinishSection::FaceA);
+    project.set_panel_profile(panel_id, profile).expect("set cutout profile");
+    let package = OrderPackage::build(&project, &catalog, golden_options(&project)).expect("the package");
+    let profiles = package.table("profiles").expect("the profiles table");
+    assert_eq!(profiles.rows().len(), 1, "one profile row for the side");
+    let row = &profiles.rows()[0];
+    assert_eq!(row[0], Cell::Integer(panel_id.get() as i64));
+    assert_eq!(row[1], Cell::Integer(0));
+    assert_eq!(row[2], Cell::Json(serde_json::to_value(target).expect("target json")));
+    assert_eq!(row[3], Cell::Text("roundover".to_owned()));
+    assert_eq!(row[4], Cell::Integer(4_000));
+    assert_eq!(row[5], Cell::Integer(2_000));
+    assert_eq!(row[6], Cell::Integer(2_500));
+    assert_eq!(row[7], Cell::Integer(10_000));
+    assert_eq!(row[8], Cell::Integer(30_000));
+    assert_eq!(row[9], Cell::Text("face_a".to_owned()));
 }
 
 #[test]

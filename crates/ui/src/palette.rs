@@ -7,16 +7,22 @@
 //! state owned by the shell, never document data.
 
 use egui::{Align, Context, Id, Key, Layout, Modifiers, RichText, Sense, TextEdit, Ui, Vec2};
+use engine::OBJECT_PLINTH_CREATE_ID;
 use engine::node_cmds::{
     NODE_COMPONENT_CONVERT_TO_GROUP_ID, NODE_DELETE_ID, NODE_DELETE_MANY_ID, NODE_DUPLICATE_ID, NODE_GROUP_ID,
-    NODE_MATERIAL_SET_ID, NODE_PIVOT_CENTER_ID, NODE_RENAME_ID, NODE_UNGROUP_ID,
+    NODE_MATERIAL_SET_ID, NODE_NAME_AUTO_ID, NODE_PIVOT_CENTER_ID, NODE_RENAME_ID, NODE_UNGROUP_ID,
 };
-use engine::panel_cmds::CREATE_ID as PANEL_CREATE_ID;
+use engine::panel_cmds::{BUILD_SET_ID as PANEL_BUILD_SET_ID, CREATE_ID as PANEL_CREATE_ID};
+use engine::profile_cmds::OBJECT_PROFILE_CREATE_ID;
 use engine::scene_cmds::{CAMERA_CREATE_ID, LIGHT_CREATE_ID, SCENE_ACTIVE_CAMERA_SET_ID};
 use engine::{
     AssemblyCreate, CameraCreate, CommandOutcome, CommandRegistry, CommandSpec, LightCreate,
-    NodeComponentConvertToGroup, NodeDelete, NodeDeleteMany, NodeDuplicate, NodeGroup, NodePivotCenter, NodeUngroup,
-    PanelCreate, SceneActiveCameraSet, Session,
+    NodeComponentConvertToGroup, NodeDelete, NodeDeleteMany, NodeDuplicate, NodeGroup, NodeNameAuto, NodePivotCenter,
+    NodeUngroup, PanelCreate, SceneActiveCameraSet, Session,
+};
+use engine::{
+    OBJECT_LOFT_FROM_PATHS_ID, OBJECT_SWEEP_FROM_PATHS_ID, ObjectLoftFromPaths, ObjectSweepFromPaths, is_loft_section,
+    is_sweep_profile, is_sweep_trajectory,
 };
 use model::{CameraProjection, Id as NodeId, LightKind, LightSize, Placement};
 use serde_json::Value;
@@ -29,7 +35,7 @@ use crate::{icons, inventory, theme};
 pub const MAX_HISTORY: usize = 8;
 
 /// The height of one command row, in points.
-const ROW_HEIGHT: f32 = 22.0;
+const ROW_HEIGHT: f32 = 24.0;
 
 /// The selection and creation target the parameter builders read.
 ///
@@ -188,7 +194,8 @@ impl Palette {
         let query = self.query.trim().to_ascii_lowercase();
         let mut ranked = Vec::new();
         for spec in CommandRegistry::new().specs() {
-            if inventory::row(spec.id()).is_some_and(|row| !row.on_a_surface()) {
+            let Some(row) = inventory::row(spec.id()) else { continue };
+            if !row.has(crate::inventory::Place::Palette) {
                 continue;
             }
             let Some(rank) = rank(*spec, &query, &self.history, self.lang) else {
@@ -207,7 +214,13 @@ impl Palette {
     pub fn handle(&mut self, key: PaletteKey, session: &Session, context: &PaletteContext) -> Option<String> {
         match key {
             PaletteKey::Escape => {
-                self.close();
+                if !self.query.trim().is_empty() {
+                    self.query.clear();
+                    self.highlight = 0;
+                    self.notice = None;
+                } else {
+                    self.close();
+                }
                 None
             }
             PaletteKey::Up => {
@@ -273,11 +286,19 @@ impl Palette {
         if !self.open {
             return None;
         }
-        if ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::K))
-            || ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
-        {
+        if ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::K)) {
             self.close();
             return None;
+        }
+        if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
+            if !self.query.trim().is_empty() {
+                self.query.clear();
+                self.highlight = 0;
+                self.notice = None;
+            } else {
+                self.close();
+                return None;
+            }
         }
         if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::ArrowUp)) {
             self.handle(PaletteKey::Up, session, context);
@@ -333,6 +354,11 @@ impl Palette {
                             .min_size(egui::vec2(ui.available_width(), ROW_HEIGHT));
                         let response = ui.add(button);
                         if selected {
+                            ui.painter().rect_filled(
+                                egui::Rect::from_min_size(response.rect.min, egui::vec2(2.0, response.rect.height())),
+                                1,
+                                theme::accent(ui),
+                            );
                             response.scroll_to_me(Some(Align::Center));
                         }
                         if response.clicked() {
@@ -432,7 +458,7 @@ fn params_for(id: &str, session: &Session, context: &PaletteContext, lang: Lang)
         NODE_DELETE_MANY_ID => {
             // The whole selection, which is what the Delete key removes: one command, one undo entry.
             context.primary(lang)?;
-            json(&NodeDeleteMany { nodes: context.selection.clone() })
+            json(&NodeDeleteMany { nodes: context.selection.clone(), selector: None })
         }
         NODE_DUPLICATE_ID => {
             let node = context.primary(lang)?;
@@ -461,6 +487,21 @@ fn params_for(id: &str, session: &Session, context: &PaletteContext, lang: Lang)
         NODE_COMPONENT_CONVERT_TO_GROUP_ID => {
             let node = context.primary(lang)?;
             json(&NodeComponentConvertToGroup { node })
+        }
+        NODE_NAME_AUTO_ID => {
+            let node = context.primary(lang)?;
+            json(&NodeNameAuto { nodes: vec![node], ..NodeNameAuto::default() })
+        }
+        PANEL_BUILD_SET_ID => {
+            let panel = context.primary(lang)?;
+            if session.project().panel(panel).is_none() {
+                return Err(Message::PaletteNeedsSelection.text(lang).to_owned());
+            }
+            let mode = match inventory::live_words("panel.build.set", session.project(), panel) {
+                Some(Message::FillMethodFit) => model::FillMode::Fit,
+                _ => model::FillMode::Shape,
+            };
+            json(&engine::panel_cmds::PanelBuildSet { panel, mode })
         }
         NODE_PIVOT_CENTER_ID => {
             let node = context.primary(lang)?;
@@ -503,7 +544,54 @@ fn params_for(id: &str, session: &Session, context: &PaletteContext, lang: Lang)
             name: Message::ToolCamera.text(lang).to_owned(),
             placement: Placement::IDENTITY,
             projection: CameraProjection::DEFAULT,
+            look_at: None,
         }),
+        OBJECT_PROFILE_CREATE_ID => crate::editor::default_profile_create(
+            create_parent(session, context),
+            Message::ToolProfile.text(lang).to_owned(),
+        )
+        .and_then(|params| json(&params)),
+        OBJECT_PLINTH_CREATE_ID => {
+            let material = session.catalogue().boards().next().map(|board| board.id);
+            crate::editor::default_plinth_create(
+                create_parent(session, context),
+                Message::ToolPlinth.text(lang).to_owned(),
+                material,
+            )
+            .and_then(|params| json(&params))
+        }
+        OBJECT_LOFT_FROM_PATHS_ID => {
+            let project = session.project();
+            let sections: Vec<_> =
+                context.selection.iter().copied().filter(|id| is_loft_section(project, *id)).collect();
+            if sections.len() < model::MIN_LOFT_SECTIONS {
+                Err(Message::LoftNeedsSections.text(lang).to_owned())
+            } else {
+                json(&ObjectLoftFromPaths {
+                    sections,
+                    name: Message::ToolLoft.text(lang).to_owned(),
+                    ends: model::SweepEnds::NONE,
+                })
+            }
+        }
+        OBJECT_SWEEP_FROM_PATHS_ID => {
+            let project = session.project();
+            let mut profile = None;
+            let mut trajectory = None;
+            for &id in &context.selection {
+                if is_sweep_profile(project, id) {
+                    profile = Some(id);
+                } else if is_sweep_trajectory(project, id) {
+                    trajectory = Some(id);
+                }
+            }
+            match (profile, trajectory) {
+                (Some(profile), Some(trajectory)) => {
+                    json(&ObjectSweepFromPaths { profile, trajectory, name: Message::ToolSweep.text(lang).to_owned() })
+                }
+                _ => Err(Message::SweepNeedsProfile.text(lang).to_owned()),
+            }
+        }
         LIGHT_CREATE_ID => json(&LightCreate {
             parent: create_parent(session, context),
             name: Message::ToolLight.text(lang).to_owned(),
@@ -512,6 +600,7 @@ fn params_for(id: &str, session: &Session, context: &PaletteContext, lang: Lang)
             color: [1.0, 0.97, 0.92],
             intensity: 1.0,
             size: LightSize::DEFAULT,
+            look_at: None,
         }),
         _ => Err(Message::PaletteNeedsSelection.text(lang).to_owned()),
     }
@@ -575,6 +664,68 @@ mod tests {
     }
 
     #[test]
+    fn the_profile_row_builds_the_same_default_object_the_ribbon_cell_creates() {
+        let (mut session, context, _) = fixture();
+        let mut palette = Palette::new();
+        palette.open();
+        let revision = session.project().revision();
+        let outcome = palette
+            .activate(&mut session, &context, OBJECT_PROFILE_CREATE_ID)
+            .expect("the palette creates a profile member");
+        let created = outcome.created_id().expect("a node is created");
+        assert_eq!(session.project().revision(), revision.checked_next().expect("one revision"));
+        let member = session.project().object_profile(created).expect("a profile member");
+        assert_eq!(member.guide_length(), units::Length::from_micrometres(600_000));
+        let (min, max) = member.section().bounds_micrometres();
+        assert_eq!((max[0] - min[0], max[1] - min[1]), (40_000, 20_000), "a 40 × 20 mm section");
+        session.undo().expect("one undo removes it");
+        assert!(session.project().object(created).is_none());
+    }
+
+    #[test]
+    fn the_sweep_row_needs_both_drawings_and_creates_the_same_body_as_the_cell() {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let profile = model::Path::rectangle(
+            [units::Length::ZERO, units::Length::ZERO],
+            [testkit::millimetres(20), testkit::millimetres(10)],
+        )
+        .expect("profile");
+        let profile = project
+            .add_object(root, "Profile", model::Placement::IDENTITY, model::Geometry::Path(profile))
+            .expect("profile node");
+        let spine = model::Path::polyline(
+            vec![[units::Length::ZERO, units::Length::ZERO], [units::Length::ZERO, testkit::millimetres(80)]],
+            false,
+        )
+        .expect("spine");
+        let upright =
+            model::Placement::new(geom::DVec3::ZERO, geom::DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2))
+                .expect("upright");
+        let trajectory = project.add_object(root, "Spine", upright, model::Geometry::Path(spine)).expect("spine node");
+        let mut session = Session::with_directory(project, sample_catalog());
+        let mut palette = Palette::new();
+        palette.open();
+
+        let only_profile = PaletteContext::new(vec![profile], root);
+        assert!(
+            palette.activate(&mut session, &only_profile, OBJECT_SWEEP_FROM_PATHS_ID).is_err(),
+            "the palette needs both drawings"
+        );
+        let context = PaletteContext::new(vec![profile, trajectory], root);
+        let created = palette
+            .activate(&mut session, &context, OBJECT_SWEEP_FROM_PATHS_ID)
+            .expect("the palette sweeps the two drawings")
+            .created_id()
+            .expect("a body is created");
+        let sweep = session.project().object_sweep(created).expect("a sweep body");
+        assert_eq!(sweep.stations().len(), 2);
+        assert!(session.project().object(profile).is_none() && session.project().object(trajectory).is_none());
+        session.undo().expect("one undo restores the drawings");
+        assert!(session.project().object(profile).is_some() && session.project().object(trajectory).is_some());
+    }
+
+    #[test]
     fn a_prefix_and_a_substring_both_find_node_delete() {
         let (session, context, _) = fixture();
         let mut palette = Palette::new();
@@ -594,17 +745,31 @@ mod tests {
         let (session, context, _) = fixture();
         let mut palette = Palette::new();
         palette.open();
-        palette.set_query("Resize");
+        palette.set_query("Rename");
 
         let entries = palette.entries(&session, &context);
-        let resize = entries.iter().find(|entry| entry.id() == "panel.resize").expect("panel.resize is listed");
-        assert!(!resize.is_ready());
-        assert!(resize.reason().is_some(), "a disabled entry names the missing value");
+        let rename = entries.iter().find(|entry| entry.id() == "node.rename").expect("node.rename is listed");
+        assert!(!rename.is_ready());
+        assert!(rename.reason().is_some(), "a disabled entry names the missing value");
 
         let revision = session.project().revision();
         assert!(palette.handle(PaletteKey::Enter, &session, &context).is_none(), "nothing is dispatched");
         assert_eq!(session.project().revision(), revision);
-        assert_eq!(palette.notice(), resize.reason());
+        assert_eq!(palette.notice(), rename.reason());
+    }
+
+    #[test]
+    fn the_palette_lists_only_commands_its_place_declares() {
+        let (session, context, _) = fixture();
+        let palette = Palette::new();
+        for entry in palette.entries(&session, &context) {
+            let row = crate::inventory::row(entry.id()).expect("an entry has a row");
+            assert!(
+                row.has(crate::inventory::Place::Palette),
+                "`{}` is listed in the palette without a Palette place",
+                entry.id()
+            );
+        }
     }
 
     #[test]
@@ -733,7 +898,7 @@ mod tests {
     fn the_entry_list_has_a_reason_for_every_unbuilt_family() {
         let (session, context, _) = fixture();
         let mut palette = Palette::new();
-        palette.set_query("resize");
+        palette.set_query("rename");
         let entries = palette.entries(&session, &context);
         assert!(entries.iter().all(|entry| entry.reason().is_some()));
     }

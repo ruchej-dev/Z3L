@@ -11,8 +11,11 @@ use serde::Serialize;
 
 use crate::tree::{Parents, attach, detach, find_container_mut, find_node_mut, forget_node, index_node};
 
+mod asset_part;
 mod camera_light_cmds;
 mod connection_cmds;
+mod contact_cmds;
+mod contact_cutline;
 mod contact_shape;
 mod drilling_cmds;
 mod error;
@@ -25,6 +28,7 @@ mod niche;
 mod node_cmds;
 mod object_cmds;
 mod panel_cmds;
+mod plinth_cmds;
 mod product_cmds;
 mod property_cmds;
 mod query;
@@ -33,6 +37,7 @@ mod snap;
 mod surface;
 mod wire;
 
+pub use contact_shape::ShapeProvider;
 pub use drilling_cmds::{AxisPanel, DrillingAt};
 pub use error::ProjectError;
 pub use fill::{
@@ -44,6 +49,11 @@ pub use move_query::{
     SnapSettings, SnapSurface, Stop,
 };
 pub use niche::{Niche, NichePlane, NicheRefusal, NicheShape, Probe, ProbeFace, ProbeHit};
+pub use panel_cmds::PanelBandingSet;
+pub use query::{
+    DEGENERATE_EXTRUSION_HEIGHT_MM, DEGENERATE_PATH_MM, DEGENERATE_PATH_SIDE_MM, FLAT_FRAGMENT_MAX_SIDE_MM,
+    FLAT_FRAGMENT_THICKNESS_MM, Leftover, NodeEntry, SMALL_MESH_MM, SMALL_MESH_VERTICES,
+};
 pub use sight::Sight;
 pub use snap::{
     SNAP_GRID_MM, SceneMark, SnapAnswer, SnapAxis, SnapKind, SnapKinds, SnapMode, SnapPlane, SnapRequest, SnapTarget,
@@ -75,6 +85,9 @@ pub struct Project {
     /// per fastener — so a lookup walks it, and the order it is written in is the order it was made.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     connections: Vec<Connection>,
+    /// The scene's lighting environment: none, an HDRI picture or a physical sky (Y32).
+    #[serde(default, skip_serializing_if = "Environment::is_none")]
+    environment: Environment,
     /// Where every node below the root hangs, so a lookup costs a lookup and not a walk (K19).
     ///
     /// Derived from `root` and never written: the tree is the document, and this map is what makes
@@ -90,7 +103,7 @@ impl Project {
     /// A file with any other number is refused with one readable sentence, older and newer alike:
     /// before the first release the format has no past, so there is no migration and no alias for a
     /// field an earlier layout used (ADR 0096). Bumping this number is the whole procedure.
-    pub const CURRENT_SCHEMA_VERSION: u32 = 49;
+    pub const CURRENT_SCHEMA_VERSION: u32 = 59;
 
     /// Maximum nesting depth of containers, including the root at depth one.
     pub const MAX_ASSEMBLY_DEPTH: u32 = 64;
@@ -112,6 +125,7 @@ impl Project {
             root,
             active_camera: None,
             connections: Vec::new(),
+            environment: Environment::None,
             parents,
         })
     }
@@ -137,6 +151,11 @@ impl Project {
     /// moved, grouped, ungrouped or dissolved.
     pub const fn root(&self) -> &Container {
         &self.root
+    }
+
+    /// The scene's lighting environment: none, an HDRI picture or a physical sky (Y32).
+    pub const fn environment(&self) -> &Environment {
+        &self.environment
     }
 
     /// Names the camera the scene is rendered from, or clears it, and bumps the revision once.
@@ -196,6 +215,7 @@ impl Project {
         self.parents = snapshot.parents.clone();
         self.active_camera = snapshot.active_camera;
         self.connections.clone_from(&snapshot.connections);
+        self.environment = snapshot.environment.clone();
         self.revision = next_revision;
         Ok(next_revision)
     }
@@ -217,6 +237,7 @@ impl Project {
             && self.root == other.root
             && self.active_camera == other.active_camera
             && self.connections == other.connections
+            && self.environment == other.environment
     }
 
     /// A container's child list for mutation, the root included, with its depth.
@@ -439,7 +460,7 @@ fn collect_geometry_assets<'a>(geometry: &'a Geometry, assets: &mut BTreeMap<Ass
                 collect_tool_assets(boolean.tool().body(), assets, depth.saturating_add(1));
             }
         }
-        Geometry::Path(_) | Geometry::Contours(_) => {}
+        Geometry::Path(_) | Geometry::Contours(_) | Geometry::Profile(_) => {}
     }
 }
 

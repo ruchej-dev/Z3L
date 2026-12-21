@@ -1,7 +1,7 @@
 //! The workshop's material library, read again when a person changes it by hand.
 //!
-//! The library has no editor yet: it is one file and a folder of pictures a shop edits with a text
-//! editor and a paint program (`crate::materials`, ADR 0243). The editor therefore depends on a
+//! The library is one file and a folder of pictures a shop edits with the material window, a text
+//! editor or a paint program (`crate::materials`, ADR 0243). The editor therefore depends on a
 //! revision it does not own, and it watches it exactly the way it watches the nomenclature
 //! directory: **off the frame path**, on a worker that polls the stamp, reads and validates a new
 //! library when the stamp moved, and hands it over. A replaced decor picture moves the stamp too, so
@@ -11,12 +11,13 @@
 //! tab re-derives afterwards is the frame alone: a material is not the document, so no panel, its
 //! thickness, its geometry or the undo history depends on it.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
 
-use materials::{Library, Revision, Store};
+use materials::{Catalog, LoadError, Revision, Store};
 
 /// How often the worker reads the folder's stamp.
 ///
@@ -31,41 +32,84 @@ const POLL: Duration = Duration::from_millis(400);
 #[cfg(test)]
 const POLL: Duration = Duration::from_millis(2);
 
-/// The library a workspace starts from, and what the watcher must know to take over from it.
-pub(crate) struct Start {
-    /// The records a new session opens with: the workshop's, or none at all.
-    pub(crate) library: Library,
-    /// The stamp the folder was read at; a worker that starts here finds nothing new.
-    pub(crate) revision: Option<Revision>,
-    /// Why the workshop's library was not read, when it was not. The caller shows the sentence and
-    /// works from the records it has, because a library that broke is a fact about the workshop and
-    /// not a reason to draw somebody else's boards.
-    pub(crate) refusal: Option<String>,
+/// Why the workshop material library was not read, in the words the status bar and the material
+/// window show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Refusal {
+    /// The sentence a refusal that cannot be upgraded prints.
+    pub(crate) sentence: String,
+    /// The facts of an explicit upgrade the workshop file offers, when one stands (ADR 0306): only
+    /// an older schema this build converts and only for the workshop's own library, never for a
+    /// connected external folder.
+    pub(crate) upgrade: Option<Upgrade>,
 }
 
-/// Opens the workshop's library, or the empty one when the workspace has no folder.
-///
-/// `None` is a workspace with no config directory at all: there is nothing to watch and no material
-/// is named, so every frame keeps the shell's placeholder tones.
-pub(crate) fn open(store: Option<&Store>) -> Start {
-    let Some(store) = store else {
-        return Start { library: Library::default(), revision: None, refusal: None };
-    };
-    // The stamp is read before the snapshot, so a write that lands between the two reads moves the
-    // stamp the watcher holds and is caught by its next poll instead of being lost.
-    let revision = store.revision().ok();
-    match store.read() {
-        Ok(library) => Start { library, revision, refusal: None },
-        Err(refusal) => Start { library: Library::default(), revision, refusal: Some(refusal.to_string()) },
+/// The facts of an explicit upgrade of the workshop's own library file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Upgrade {
+    /// The workshop's `library.json`.
+    pub(crate) path: PathBuf,
+    /// The schema the file declares.
+    pub(crate) found: u32,
+    /// The schema this build reads and writes.
+    pub(crate) expected: u32,
+    /// The sibling the old bytes will be kept as.
+    pub(crate) backup: PathBuf,
+}
+
+impl Refusal {
+    /// One refusal from a catalog load, with the offer read from the error itself.
+    fn of(error: &LoadError) -> Self {
+        let upgrade = match error {
+            LoadError::Version { path, found, expected, backup: Some(backup) } => {
+                Some(Upgrade { path: path.clone(), found: *found, expected: *expected, backup: backup.clone() })
+            }
+            _ => None,
+        };
+        Self { sentence: error.to_string(), upgrade }
+    }
+
+    /// A refusal that carries no upgrade offer (a folder that cannot even be stat'ed).
+    fn plain(sentence: String) -> Self {
+        Self { sentence, upgrade: None }
     }
 }
 
-/// A newer library, or the sentence that refused one, waiting for a frame boundary.
+/// The library a workspace starts from, and what the watcher must know to take over from it.
+pub(crate) struct Start {
+    /// The libraries a new session opens with, the embedded standard set included.
+    pub(crate) library: Arc<Catalog>,
+    /// The stamp the folders were read at; a worker that starts here finds nothing new.
+    pub(crate) revision: Option<Revision>,
+    /// Why the workspace's library was not read, when it was not. The caller shows the sentence and
+    /// works from the standard set, because a library that broke is a fact about the workshop and
+    /// not a reason to draw somebody else's boards.
+    pub(crate) refusal: Option<Refusal>,
+}
+
+/// Opens the workshop's catalog, or just the embedded standard set when there is no workspace.
+///
+/// `None` is a workspace with no config directory at all: there is nothing to watch, and the
+/// embedded standard materials are still available to draw with.
+pub(crate) fn open(store: Option<&Store>) -> Start {
+    // The stamp is read before the snapshot, so a write that lands between the two reads moves the
+    // stamp the watcher holds and is caught by its next poll instead of being lost.
+    let revision = store.and_then(|_| Catalog::revision(store).ok());
+    match Catalog::open(store) {
+        Ok(catalog) => Start { library: Arc::new(catalog), revision, refusal: None },
+        Err(refusal) => {
+            let fallback = Catalog::open(None).unwrap_or_default();
+            Start { library: Arc::new(fallback), revision, refusal: Some(Refusal::of(&refusal)) }
+        }
+    }
+}
+
+/// A newer catalog, or the sentence that refused one, waiting for a frame boundary.
 pub(crate) enum Reload {
     /// A whole snapshot, validated off the frame path and ready to swap in.
-    Loaded(Arc<Library>),
+    Loaded(Arc<Catalog>),
     /// A revision this build cannot read; the records in use stay in place.
-    Refused(String),
+    Refused(Refusal),
 }
 
 /// The worker that watches one folder, and the channel it hands snapshots over.
@@ -125,18 +169,18 @@ fn poll(store: Store, ticks: &Receiver<()>, events: &Sender<Reload>, held: Optio
             // The shell is gone; nothing is left to hand a library to.
             Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
         }
-        let revision = match store.revision() {
+        let revision = match Catalog::revision(Some(&store)) {
             Ok(revision) => revision,
             Err(error) => {
                 // The folder cannot even be stat'ed, so no stamp can be compared: try again next
                 // poll and say so once.
                 held = None;
-                let refusal = error.to_string();
-                if reported.as_deref() != Some(refusal.as_str()) {
+                let refusal = Refusal::plain(error.to_string());
+                if reported.as_deref() != Some(refusal.sentence.as_str()) {
                     if events.send(Reload::Refused(refusal.clone())).is_err() {
                         return;
                     }
-                    reported = Some(refusal);
+                    reported = Some(refusal.sentence);
                 }
                 continue;
             }
@@ -145,7 +189,7 @@ fn poll(store: Store, ticks: &Receiver<()>, events: &Sender<Reload>, held: Optio
             continue;
         }
         held = Some(revision);
-        match store.read() {
+        match Catalog::open(Some(&store)) {
             Ok(library) => {
                 reported = None;
                 if events.send(Reload::Loaded(Arc::new(library))).is_err() {
@@ -153,12 +197,12 @@ fn poll(store: Store, ticks: &Receiver<()>, events: &Sender<Reload>, held: Optio
                 }
             }
             Err(error) => {
-                let refusal = error.to_string();
-                if reported.as_deref() != Some(refusal.as_str()) {
+                let refusal = Refusal::of(&error);
+                if reported.as_deref() != Some(refusal.sentence.as_str()) {
                     if events.send(Reload::Refused(refusal.clone())).is_err() {
                         return;
                     }
-                    reported = Some(refusal);
+                    reported = Some(refusal.sentence);
                 }
             }
         }
@@ -173,7 +217,7 @@ mod tests {
     use std::path::Path;
     use std::time::{Duration, Instant};
 
-    use materials::{Base, Decor, Material, MaterialId, Turns};
+    use materials::{Base, Decor, Library, Material, MaterialId, Turns};
     use units::Length;
 
     use super::*;
@@ -226,17 +270,19 @@ mod tests {
     #[test]
     fn a_workspace_with_no_folder_names_no_material() {
         let start = open(None);
-        assert!(start.library.is_empty());
+        assert!(start.library.workspace_library().is_none(), "no folder means no workspace library");
+        assert!(!start.library.is_empty(), "the embedded standard set is still there");
         assert_eq!(start.revision, None);
         assert_eq!(start.refusal, None);
         assert!(Watch::start(None, None).take().is_none(), "nothing to watch is nothing to hand over");
     }
 
     #[test]
-    fn a_folder_that_names_no_material_reads_as_an_empty_library() {
+    fn a_folder_that_names_no_material_reads_with_the_standard_set_and_no_workshop_record() {
         let store = scratch("absent");
         let start = open(Some(&store));
-        assert!(start.library.is_empty(), "a first run is not an error");
+        assert!(start.library.workspace_library().is_some_and(Library::is_empty), "a first run has no workshop record");
+        assert!(!start.library.is_empty(), "but the embedded standard set is there");
         assert_eq!(start.refusal, None);
         assert!(start.revision.is_some(), "there is still a stamp to watch");
     }
@@ -247,7 +293,7 @@ mod tests {
         let board = write_board(&store, [255, 0, 0, 255]);
         let start = open(Some(&store));
         let held = start.library.get(board.id()).expect("the record");
-        let texel = |library: &Library| {
+        let texel = |library: &Catalog| {
             let decor = library.get(board.id()).and_then(Material::base).and_then(Base::decor).expect("a decor");
             let picture =
                 store.picture(library.get(board.id()).expect("the record")).expect("a picture").expect("a decor");
@@ -270,26 +316,55 @@ mod tests {
                     "the record itself is the one the file still names"
                 );
             }
-            Reload::Refused(refusal) => panic!("a replaced picture is not a broken library: {refusal}"),
+            Reload::Refused(refusal) => panic!("a replaced picture is not a broken library: {}", refusal.sentence),
         }
     }
 
     #[test]
     fn a_broken_library_is_refused_once_and_the_records_in_use_stay() {
         let store = scratch("broken");
-        write_board(&store, [10, 20, 30, 255]);
+        let board = write_board(&store, [10, 20, 30, 255]);
         let start = open(Some(&store));
-        assert_eq!(start.library.len(), 1);
+        assert!(start.library.get(board.id()).is_some(), "the workspace record is in the catalog");
         let watch = Watch::start(Some(store.clone()), start.revision);
 
         std::fs::write(store.library_path(), r#"{ "version": 99 }"#).expect("break the file");
         match wait(&watch) {
             Reload::Loaded(_) => panic!("a library of another schema is refused, not loaded"),
             Reload::Refused(refusal) => {
-                assert!(refusal.contains("99"), "the sentence names what the file declares: {refusal}");
-                assert!(refusal.contains("library.json"), "and the file a person has to open: {refusal}");
+                assert!(
+                    refusal.sentence.contains("99"),
+                    "the sentence names what the file declares: {}",
+                    refusal.sentence
+                );
+                assert!(
+                    refusal.sentence.contains("library.json"),
+                    "and the file a person has to open: {}",
+                    refusal.sentence
+                );
+                assert!(refusal.upgrade.is_none(), "a newer schema is never offered an upgrade");
             }
         }
         assert!(watch.take().is_none(), "a refusal the shell has seen again is not repeated every poll");
+    }
+
+    #[test]
+    fn a_schema_two_workshop_library_is_refused_with_an_upgrade_offer() {
+        // U181: the sentence names the file, both schema numbers and the backup sibling; the refusal
+        // carries the offer only for an older schema this build converts, and writes nothing.
+        let store = scratch("schema-two");
+        let old =
+            r#"{ "version": 2, "materials": [ { "id": 1, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3] } } ] }"#;
+        std::fs::write(store.library_path(), old).expect("the old library writes");
+        let start = open(Some(&store));
+        let refusal = start.refusal.as_ref().expect("schema 2 is refused");
+        let upgrade = refusal.upgrade.as_ref().expect("the workshop library offers the explicit upgrade");
+        assert_eq!((upgrade.found, upgrade.expected), (2, materials::LIBRARY_VERSION));
+        assert!(upgrade.backup.ends_with("library.json.v2.bak"), "{:?}", upgrade.backup);
+        assert!(refusal.sentence.contains("schema 2"), "{}", refusal.sentence);
+        assert!(refusal.sentence.contains(&format!("reads {}", materials::LIBRARY_VERSION)), "{}", refusal.sentence);
+        assert!(refusal.sentence.contains("library.json.v2.bak"), "{}", refusal.sentence);
+        assert_eq!(std::fs::read_to_string(store.library_path()).expect("the old file"), old, "nothing written");
+        assert!(start.library.workspace_library().is_none(), "the standard set stands in until the upgrade");
     }
 }

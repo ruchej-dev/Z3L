@@ -17,7 +17,7 @@ use serde_json::Value;
 use thiserror::Error;
 use units::{Degrees, Length};
 
-use crate::{ClassCode, Id, ItemId};
+use crate::{ClassCode, ContactHost, ContactPlane, DerivedCutout, Id, ItemId};
 
 /// The reserved system property keys of a node (ADR 0034).
 pub const SYSTEM_COMPONENT: &str = "component";
@@ -38,6 +38,43 @@ pub const SYSTEM_PROTOTYPE_ID: &str = "prototype.id";
 pub const SYSTEM_PROTOTYPE_VERSION: &str = "prototype.version";
 /// The nested prototype parameter record, as a script wrote it.
 pub const SYSTEM_PROTOTYPE_PARAMETERS: &str = "prototype.parameters";
+/// Whether a container is a compartment — a section of a case (Q1).
+///
+/// A boolean, absent or false for an ordinary container. The prototype work needs the fact stored
+/// on the document so a tree badge and a command read a section as a section.
+pub const SYSTEM_COMPARTMENT: &str = "compartment";
+/// The kind of prototype that built a node: `case`, `fitout` or `assembly` (Q1).
+///
+/// One stable word as text, stored on the instance so a command, a tree badge and a card group read
+/// what built the node while the prototype library holding the recipe is missing.
+pub const SYSTEM_PROTOTYPE_KIND: &str = "prototype.kind";
+/// Whether a node is frozen by hand, so the parent's rebuild skips it (Q1).
+///
+/// A boolean, absent or false for an ordinary node: when true the parent must no longer rewrite
+/// the released node, and a mismatch is a diagnostic rather than a silent edit.
+pub const SYSTEM_MANUAL: &str = "manual";
+/// A wall's saved cutaway flag (U175).
+///
+/// A boolean, absent or false for an ordinary node: when true the frame leaves the node and its
+/// subtree out while the document's active camera stands on its outer side, which is its local
+/// `+Z` beyond its own box. The flag is document data so a reopened scene keeps its cutaway; the
+/// session's hidden flag stays view state and is never written (ADR 0065).
+pub const SYSTEM_CUTAWAY: &str = "cutaway";
+
+/// The optional node-local contact plane an asset or part document carries (H3, ADR 0362).
+///
+/// Stored as a structured [`PropertyValue`] validated as a [`ContactPlane`]; absent on an asset
+/// without one.
+pub const SYSTEM_CONTACT_PLANE: &str = "contact.plane";
+/// The optional binding of a scene node to a host face (H3, ADR 0362).
+///
+/// Stored as a structured [`PropertyValue`] validated as a [`ContactHost`]; absent on a free node.
+pub const SYSTEM_CONTACT_HOST: &str = "contact.host";
+/// The derived cutout a mounted contact cutline wrote on its host panel (H4, ADR 0365).
+///
+/// Stored as a structured [`PropertyValue`] validated as a [`DerivedCutout`]; absent on an item
+/// without a derived cutout.
+pub const SYSTEM_CONTACT_CUTOUT: &str = "contact.cutout";
 
 /// The element list of the K3 project a product was imported from, as the file stated it.
 ///
@@ -47,6 +84,53 @@ pub const SYSTEM_PROTOTYPE_PARAMETERS: &str = "prototype.parameters";
 /// with the import is what makes a scene traceable back to the file it came from (K11, ADR 0096: a
 /// file's own words are data, and the import never rewrites them).
 pub const K3_ELEMENTS: &str = "k3.elements";
+
+/// The name the source file gave a node whose geometry contradicted it, or which had no usable
+/// name of its own (I8).
+///
+/// It is recorded as text beside the geometry-derived name the node took, so the shop's own word
+/// is kept in the node card and the scene data while the node's identity says what the geometry
+/// is. The import writes it once and a person may edit or clear it.
+pub const SOURCE_NAME: &str = "source.name";
+
+/// The kind of prototype that built a node (`docs/domain/prototypes.md` §17.1).
+///
+/// Stored in the reserved [`SYSTEM_PROTOTYPE_KIND`] key as one stable word, so the document names
+/// the role of the instance without the prototype library that holds its recipe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PrototypeKind {
+    /// Builds the case, its named planes, its sections and its front layout.
+    Case,
+    /// Fills one section: shelves, a rod, a row of drawers, a basket.
+    Fitout,
+    /// A reusable sub-assembly: a drawer, a door, a basket, a set of legs.
+    Assembly,
+}
+
+impl PrototypeKind {
+    /// Every kind, in the documented order.
+    pub const ALL: [Self; 3] = [Self::Case, Self::Fitout, Self::Assembly];
+
+    /// The stable key stored in the `prototype.kind` property.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Case => "case",
+            Self::Fitout => "fitout",
+            Self::Assembly => "assembly",
+        }
+    }
+
+    /// Parses the stable key; `None` for any other text.
+    pub fn parse(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.key() == key)
+    }
+}
+
+impl std::fmt::Display for PrototypeKind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.key())
+    }
+}
 
 /// A typed property value attached to a node.
 ///
@@ -249,6 +333,37 @@ impl Properties {
         self.0.keys().map(String::as_str)
     }
 
+    /// Whether the saved cutaway flag is set (U175).
+    ///
+    /// It reads the reserved [`SYSTEM_CUTAWAY`] boolean: a wall the frame omits when the active
+    /// camera stands on its outer side. An absent flag is `false`.
+    pub fn cutaway(&self) -> bool {
+        matches!(self.0.get(SYSTEM_CUTAWAY), Some(PropertyValue::Bool { value: true }))
+    }
+
+    /// Whether the container is marked as a compartment — a section of a case (Q1).
+    ///
+    /// It reads the reserved [`SYSTEM_COMPARTMENT`] boolean; an absent flag is `false`.
+    pub fn compartment(&self) -> bool {
+        matches!(self.0.get(SYSTEM_COMPARTMENT), Some(PropertyValue::Bool { value: true }))
+    }
+
+    /// Whether the node is frozen by hand (Q1).
+    ///
+    /// It reads the reserved [`SYSTEM_MANUAL`] boolean; an absent flag is `false`.
+    pub fn manual(&self) -> bool {
+        matches!(self.0.get(SYSTEM_MANUAL), Some(PropertyValue::Bool { value: true }))
+    }
+
+    /// The kind of prototype that built the node, read from the reserved [`SYSTEM_PROTOTYPE_KIND`]
+    /// key (Q1); `None` when the key is absent.
+    pub fn prototype_kind(&self) -> Option<PrototypeKind> {
+        match self.0.get(SYSTEM_PROTOTYPE_KIND) {
+            Some(PropertyValue::Text { value }) => PrototypeKind::parse(value),
+            _ => None,
+        }
+    }
+
     /// The stored entries in key order.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &PropertyValue)> {
         self.0.iter().map(|(key, value)| (key.as_str(), value))
@@ -292,13 +407,46 @@ pub enum PropertyError {
 /// Validates a property value against the reserved system keys.
 pub(crate) fn validate_property_value(key: &str, value: &PropertyValue) -> Result<(), PropertyError> {
     match key {
-        SYSTEM_COMPONENT => match value {
+        SYSTEM_COMPONENT | SYSTEM_CUTAWAY | SYSTEM_COMPARTMENT | SYSTEM_MANUAL => match value {
             PropertyValue::Bool { .. } => Ok(()),
             _ => Err(PropertyError::Invalid { key: key.to_owned(), message: "must be a boolean".to_owned() }),
+        },
+        SYSTEM_PROTOTYPE_KIND => match value {
+            PropertyValue::Text { value } if PrototypeKind::parse(value).is_some() => Ok(()),
+            _ => Err(PropertyError::Invalid {
+                key: key.to_owned(),
+                message: "must be one of case, fitout or assembly".to_owned(),
+            }),
         },
         SYSTEM_CLASS => match value {
             PropertyValue::Class { .. } => Ok(()),
             _ => Err(PropertyError::Invalid { key: key.to_owned(), message: "must be a class code".to_owned() }),
+        },
+        SYSTEM_CONTACT_PLANE => match value {
+            PropertyValue::Structured { value } if serde_json::from_value::<ContactPlane>(value.clone()).is_ok() => {
+                Ok(())
+            }
+            _ => Err(PropertyError::Invalid {
+                key: key.to_owned(),
+                message: "must be a contact plane record".to_owned(),
+            }),
+        },
+        SYSTEM_CONTACT_HOST => match value {
+            PropertyValue::Structured { value } if serde_json::from_value::<ContactHost>(value.clone()).is_ok() => {
+                Ok(())
+            }
+            _ => {
+                Err(PropertyError::Invalid { key: key.to_owned(), message: "must be a contact host record".to_owned() })
+            }
+        },
+        SYSTEM_CONTACT_CUTOUT => match value {
+            PropertyValue::Structured { value } if serde_json::from_value::<DerivedCutout>(value.clone()).is_ok() => {
+                Ok(())
+            }
+            _ => Err(PropertyError::Invalid {
+                key: key.to_owned(),
+                message: "must be a derived cutout record".to_owned(),
+            }),
         },
         SYSTEM_MATERIAL_NAME => match value {
             PropertyValue::Text { .. } => Ok(()),
@@ -332,6 +480,13 @@ pub(crate) fn validate_property_value(key: &str, value: &PropertyValue) -> Resul
             _ => Err(PropertyError::Invalid {
                 key: key.to_owned(),
                 message: "must be the file's element list as text".to_owned(),
+            }),
+        },
+        SOURCE_NAME => match value {
+            PropertyValue::Text { .. } => Ok(()),
+            _ => Err(PropertyError::Invalid {
+                key: key.to_owned(),
+                message: "must be the source's own name as text".to_owned(),
             }),
         },
         _ => Ok(()),
@@ -398,12 +553,45 @@ mod tests {
     #[test]
     fn reserved_property_keys_reject_the_wrong_value_kind() {
         assert!(SYSTEM_COMPONENT.starts_with("component"));
-        for key in
-            [SYSTEM_COMPONENT, SYSTEM_CLASS, SYSTEM_PROTOTYPE_ID, SYSTEM_PROTOTYPE_VERSION, SYSTEM_PROTOTYPE_PARAMETERS]
-        {
+        for key in [
+            SYSTEM_COMPONENT,
+            SYSTEM_CUTAWAY,
+            SYSTEM_COMPARTMENT,
+            SYSTEM_MANUAL,
+            SYSTEM_CLASS,
+            SYSTEM_PROTOTYPE_ID,
+            SYSTEM_PROTOTYPE_KIND,
+            SYSTEM_PROTOTYPE_VERSION,
+            SYSTEM_PROTOTYPE_PARAMETERS,
+        ] {
             assert!(Properties::new().insert(key, PropertyValue::text("wrong")).is_err(), "{key} accepted text");
         }
-        // The import's own key is the one reserved key whose value *is* text.
+        // `prototype.kind` is the second reserved key whose value is text, and only three words fit.
+        for kind in PrototypeKind::ALL {
+            let mut properties = Properties::new();
+            properties.insert(SYSTEM_PROTOTYPE_KIND, PropertyValue::text(kind.key())).expect("a prototype kind");
+            assert_eq!(properties.prototype_kind(), Some(kind));
+        }
+        assert!(
+            Properties::new().insert(SYSTEM_PROTOTYPE_KIND, PropertyValue::text("drawer")).is_err(),
+            "a word outside the three kinds is refused"
+        );
+        let wrong = Properties::new().insert(SYSTEM_PROTOTYPE_KIND, PropertyValue::integer(1)).expect_err("an integer");
+        assert!(wrong.to_string().contains("prototype.kind"), "the refusal names the key: {wrong}");
+        let wrong = Properties::new().insert(SYSTEM_MANUAL, PropertyValue::text("yes")).expect_err("text");
+        assert!(wrong.to_string().contains("must be a boolean"), "the refusal names the kind: {wrong}");
+        let mut flags = Properties::new();
+        assert!(!flags.compartment() && !flags.manual(), "absent flags are false");
+        flags.insert(SYSTEM_COMPARTMENT, PropertyValue::bool(true)).expect("a compartment flag");
+        flags.insert(SYSTEM_MANUAL, PropertyValue::bool(true)).expect("a manual flag");
+        assert!(flags.compartment() && flags.manual());
+        let mut flags = Properties::new();
+        assert!(!flags.cutaway(), "an absent cutaway flag is false");
+        flags.insert(SYSTEM_CUTAWAY, PropertyValue::bool(true)).expect("a cutaway flag");
+        assert!(flags.cutaway());
+        flags.insert(SYSTEM_CUTAWAY, PropertyValue::bool(false)).expect("a cleared flag");
+        assert!(!flags.cutaway());
+        // The import's two keys and a source alias are text, and nothing else.
         assert!(
             Properties::new().insert(K3_ELEMENTS, PropertyValue::text("Полка;264;270;16")).is_ok(),
             "the file's element list is kept as text"
@@ -411,6 +599,14 @@ mod tests {
         assert!(
             Properties::new().insert(K3_ELEMENTS, PropertyValue::integer(1)).is_err(),
             "and an integer is not the list"
+        );
+        assert!(
+            Properties::new().insert(SOURCE_NAME, PropertyValue::text("81_1")).is_ok(),
+            "the source's own name is kept as text"
+        );
+        assert!(
+            Properties::new().insert(SOURCE_NAME, PropertyValue::integer(1)).is_err(),
+            "and an integer is not a source name"
         );
         let mut properties = Properties::new();
         properties.insert(SYSTEM_COMPONENT, PropertyValue::bool(false)).expect("component flag");

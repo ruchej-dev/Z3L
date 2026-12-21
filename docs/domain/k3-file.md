@@ -503,13 +503,42 @@ name the list can give it is a size match, and that match is used only where the
 their rows (K29, above). Where they did, a node takes the first unused element of its own size within
 the tolerance, once each, and a product two different names share stays unnamed rather than choosing.
 Where they did not — the kitchen `81_1.k3`, the owner's `3.k3` and `72.k3`, the wardrobe `80_7.k3` and
-the room `1.k3` — no size is claimed, no placed part is named from the columns, the shell's `Part N`
-stays, and the reader counts them in `Skipped::unnamed_parts`: 2 382 placed parts in `81_1.k3`, 2 501
+the room `1.k3` — no size is claimed, no placed part is named from the columns, the shell names
+each node from its geometry (U182) instead of `Part N`, and the reader counts them in
+`Skipped::unnamed_parts`: 2 382 placed parts in `81_1.k3`, 2 501
 bodies and one box in `3.k3`, 630 parts in `80_7.k3`. A banded edge is never a part.
 
 Even where the columns align, the size match is a match, not a key: two elements of one size are told
 apart by nothing but their order, so the count of what the reader had to leave unnamed is what tells a
 shop whether its file was read whole.
+
+### A stored name the geometry refuses is an alias, not the identity (I8)
+
+K3 can store a name that is false for the node it names — the owner's kitchen had 38 mm worktops called
+`Карниз` and `Цоколь`, a 98 mm block called `Задняя стенка`, and groups that import as `81_1` because
+the file states none. So the plan reads a stored name as a **claim** in the shop's standard part
+vocabulary (the words above and in the classifier table) and checks it against the geometry:
+
+- a name with no letter at all (`81_1`, `214`) or an old placeholder (`Part N`, `Group N`,
+  `Imported model`) is a machine tag, not a name (`model::naming::machine_like`);
+- `Стойка`, `Стенка боковая`, `Боковина` claim an upright panel (position code 11); `Полка`, `Дно`,
+  `Крышка`, `Горизонт`, `Перемычка`, `Пол` claim a shelf (12); `Задняя стенка` and `Стеновая панель`
+  claim a wall (13 or 14) whose thickness is at most a quarter of its narrower in-plane side; `Цоколь`
+  and `Карниз` claim a trim strip at least four times longer than it is wide;
+- `Полотно панели`, `Кромка` and `Отверстие` are never a node; `Группа …` must be a container and
+  `Линия …` a drilling or a guide; a fastener word (`Саморез`, `Конфирмат`, `Гвоздь`, `Винт`,
+  `Шкант`, `Экцентрик`, `Дюбель`, `Полкодержатели`) is not a panel or a container; a product word
+  (`Шкаф`, `Стол`, `Корпус`, `Тумба`, `Ниша`, `Кухня`) is not a panel, a body or a line.
+
+A name outside that vocabulary is the shop's own word and stays exactly as the file wrote it, and a
+material name is never rewritten. Where the claim cannot hold, the node takes the name its geometry
+gives it (`Panel 1380 × 600 × 38 mm`, `Group · 1 panel`, `Group · 12 panels, 90 parts, 6 drillings,
+24 guides`) and the file's own string is kept as the `source.name` text property, so the node card and
+the scene show both; `Plan::corrected_names` counts them and the import report says so. An unnamed
+first-level group is summarized from what it holds instead of taking the file's name. The fixture
+`misnamed.k3` is the cabinet `214.k3` with `Корпус прямой` rewritten as `81_1` and `Полка` as `Стол`;
+its two corrections and the unchanged truthful names are the test. Measured on `81_1.k3`: 10 stored
+names corrected, and every first-level group reads `Group · …` instead of `81_1`.
 
 ## The furniture classifier
 

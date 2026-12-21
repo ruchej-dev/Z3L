@@ -49,7 +49,7 @@ const MIN_BODY: f32 = 240.0;
 const CARD_SHARE: f32 = 0.3;
 const CARD_WIDTH: (f32, f32) = (280.0, 420.0);
 /// The height of one row of the table.
-const ROW_HEIGHT: f32 = 20.0;
+const ROW_HEIGHT: f32 = 24.0;
 /// How many refused rows the status line quotes: a list of forty lines is a report, not a sentence.
 const REFUSALS_SHOWN: usize = 3;
 
@@ -866,6 +866,13 @@ impl CatalogueEditor {
     /// ui-rules`).
     pub fn show(&mut self, ui: &mut Ui) {
         let lang = crate::language(ui.ctx());
+        if (!self.filter.trim().is_empty() || self.kind.is_some() || self.archived)
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.filter.clear();
+            self.kind = None;
+            self.archived = false;
+        }
         self.keys(ui);
         self.toolbar(ui, lang);
         ui.separator();

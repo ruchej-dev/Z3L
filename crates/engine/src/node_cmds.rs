@@ -8,12 +8,13 @@
 //! in world space. `node.ungroup` refuses a component; `node.component.convert_to_group` clears the
 //! marker first.
 
-use geom::Contact;
+use geom::{Contact, DVec3};
 use std::collections::HashSet;
 
 use model::{
-    Appearance, ClassCode, DecorMapping, FrameAnchor, Id, MaterialRef, PivotLocal, Placement, Project, ProjectError,
-    PropertyChange, PropertyValue, SYSTEM_CLASS,
+    Appearance, ClassCode, ContactAttachment, ContactError, ContactPlane, DecorDirection, DecorMapping, FrameAnchor,
+    GeometryKind, Id, MaterialRef, Node, PivotLocal, Placement, Project, ProjectError, PropertyChange, PropertyValue,
+    SYSTEM_CLASS, SYSTEM_CUTAWAY, StructuralKind,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -108,6 +109,167 @@ fn node_rename_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> R
     Ok(CommandOutcome::changed())
 }
 
+/// Stable id of the name-by-geometry command.
+pub const NODE_NAME_AUTO_ID: &str = "node.name.auto";
+
+/// User-facing label of the name-by-geometry command.
+pub const NODE_NAME_AUTO_LABEL: Message = Message::CmdNameByGeometry;
+
+/// Parameters for `node.name.auto` (U182).
+///
+/// One criterion names the nodes to rename: an explicit `nodes` list, a `pattern` over their
+/// current names, or the placeholders an import wrote (`imported`). Every matched node takes the
+/// name its geometry states — a panel, board, profile, frame, cylinder, sphere, cone or mesh with
+/// its size — in one revision and one undo entry; a node already carrying that name is left alone.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeNameAuto {
+    /// The nodes to name by their geometry; empty when `pattern` or `imported` picks them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<Id>,
+    /// A name pattern: a substring without case, or a glob where `*` stands for any run of
+    /// characters (for example `Part *`); empty is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
+    /// Whether the nodes an import left with its own placeholder names (`Part N`, `Group N`,
+    /// `Imported model`) are the targets instead of a pattern.
+    #[serde(default)]
+    pub imported: bool,
+}
+
+impl NodeNameAuto {
+    /// The nodes this request renames, or the sentence that says why none are named.
+    fn targets(&self, project: &Project) -> Result<Vec<Id>, String> {
+        let criteria =
+            usize::from(!self.nodes.is_empty()) + usize::from(self.pattern.is_some()) + usize::from(self.imported);
+        if criteria == 0 {
+            return Err("name `nodes`, a `pattern` or the import's `imported` placeholders".to_owned());
+        }
+        if criteria > 1 {
+            return Err("name one of `nodes`, `pattern` or `imported`, not several".to_owned());
+        }
+        let root = project.root().id();
+        if !self.nodes.is_empty() {
+            for id in &self.nodes {
+                if !project.contains_node(*id) {
+                    return Err(format!("node {id} is not in this document"));
+                }
+                if *id == root {
+                    return Err("the root names no geometry".to_owned());
+                }
+            }
+            return Ok(self.nodes.clone());
+        }
+        let pattern = self.pattern.as_deref().map(|text| text.trim().to_lowercase());
+        if let Some(pattern) = &pattern
+            && pattern.is_empty()
+        {
+            return Err("`pattern` is empty; name a substring or a glob like `Part *`".to_owned());
+        }
+        let matched: Vec<Id> = project
+            .node_entries()
+            .into_iter()
+            .filter(|entry| entry.id != root)
+            .filter(|entry| {
+                let name = project.node(entry.id).map(Node::name).unwrap_or_default();
+                if self.imported {
+                    import_placeholder(name)
+                } else {
+                    pattern.as_deref().is_some_and(|pattern| name_matches(name, pattern))
+                }
+            })
+            .map(|entry| entry.id)
+            .collect();
+        if matched.is_empty() {
+            return Err(if self.imported {
+                "no node carries the import's placeholder name".to_owned()
+            } else if let Some(pattern) = &self.pattern {
+                format!("no node name matches `{pattern}`")
+            } else {
+                "no node was named".to_owned()
+            });
+        }
+        Ok(matched)
+    }
+}
+
+/// Whether `name` is one of the placeholder names the shell's import wrote for a node the file
+/// left unnamed: `Part N`, `Group N`, `Imported model`, or the bare words.
+fn import_placeholder(name: &str) -> bool {
+    let name = name.trim();
+    if matches!(name, "Imported model" | "Part" | "Group") {
+        return true;
+    }
+    let numbered = |prefix: &str| {
+        name.strip_prefix(prefix).is_some_and(|rest| !rest.is_empty() && rest.chars().all(|ch| ch.is_ascii_digit()))
+    };
+    numbered("Part ") || numbered("Group ")
+}
+
+/// Whether `name` matches a case-insensitive substring or a glob with `*` wildcards.
+fn name_matches(name: &str, pattern: &str) -> bool {
+    let name = name.to_lowercase();
+    let pattern = pattern.to_lowercase();
+    if !pattern.contains('*') {
+        return name.contains(&pattern);
+    }
+    let name = name.as_bytes();
+    let pattern = pattern.as_bytes();
+    let (mut at, mut part) = (0usize, 0usize);
+    let (mut star, mut mark) = (None::<usize>, 0usize);
+    while at < name.len() {
+        if pattern.get(part) == Some(&b'*') {
+            star = Some(part);
+            part = part.saturating_add(1);
+            mark = at;
+        } else if pattern.get(part) == Some(&name[at]) {
+            at = at.saturating_add(1);
+            part = part.saturating_add(1);
+        } else if let Some(star_at) = star {
+            part = star_at.saturating_add(1);
+            mark = mark.saturating_add(1);
+            at = mark;
+        } else {
+            return false;
+        }
+    }
+    pattern.get(part..).is_none_or(|rest| rest.iter().all(|byte| *byte == b'*'))
+}
+
+/// The `node.name.auto` command.
+pub(crate) const NODE_NAME_AUTO: CommandSpec = CommandSpec::new::<NodeNameAuto>(
+    NODE_NAME_AUTO_ID,
+    NODE_NAME_AUTO_LABEL,
+    node_name_auto_enabled,
+    node_name_auto_run,
+);
+
+fn node_name_auto_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<NodeNameAuto>(params, NODE_NAME_AUTO_ID) else {
+        return false;
+    };
+    params.targets(session.project()).is_ok()
+}
+
+fn node_name_auto_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<NodeNameAuto>(params, NODE_NAME_AUTO_ID)?;
+    let targets = params
+        .targets(project)
+        .map_err(|message| CommandError::InvalidParams { command: NODE_NAME_AUTO_ID, message })?;
+    let renames: Vec<(Id, String)> = targets
+        .into_iter()
+        .filter_map(|id| {
+            let derived = model::naming::of_node(project, id);
+            let current = project.node(id).map(Node::name).unwrap_or_default();
+            (derived != current).then_some((id, derived))
+        })
+        .collect();
+    if !renames.is_empty() {
+        project.rename_nodes(&renames)?;
+    }
+    Ok(CommandOutcome::changed())
+}
+
 /// Stable id of the node deletion command.
 pub const NODE_DELETE_ID: &str = "node.delete";
 
@@ -145,13 +307,187 @@ pub const NODE_DELETE_MANY_ID: &str = "node.delete.many";
 /// User-facing label of the multi-node deletion command.
 pub const NODE_DELETE_MANY_LABEL: Message = Message::CmdDeleteSelection;
 
+/// The selector shared by the bulk node commands (U173).
+///
+/// One serializable criterion set over the node tree: a structural kind, an object's geometry kind,
+/// the container subtree a node stands in, a world box its own box must lie inside, a size
+/// threshold on its local box, its render material or the lack of one, and a substring of its name.
+/// Every named key must hold; a selector that names no criterion is refused, and a key the selector
+/// does not read is refused by name (`deny_unknown_fields`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeSelector {
+    /// The structural kind a node must have.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<StructuralKind>,
+    /// The object geometry kind a node must have.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geometry: Option<GeometryKind>,
+    /// The container whose subtree the node must stand in; the container itself matches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<Id>,
+    /// The world box a node's own box must lie inside, in document micrometres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<SelectorBox>,
+    /// The largest local box side a node's box must be under, in micrometres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_under: Option<Length>,
+    /// The base render material a node must wear.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<MaterialRef>,
+    /// `true` keeps the panels and objects with no render material; `false` keeps the ones that wear one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_material: Option<bool>,
+    /// A substring of the node's name, compared without case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// A world-space box a [`NodeSelector`] keeps nodes inside, in document micrometres.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SelectorBox {
+    /// Minimum corner of the world box.
+    pub min: [Length; 3],
+    /// Maximum corner of the world box.
+    pub max: [Length; 3],
+}
+
+impl NodeSelector {
+    /// Whether the selector names no criterion at all.
+    pub fn is_empty(&self) -> bool {
+        self.kind.is_none()
+            && self.geometry.is_none()
+            && self.group.is_none()
+            && self.bounds.is_none()
+            && self.size_under.is_none()
+            && self.material.is_none()
+            && self.missing_material.is_none()
+            && self.name.is_none()
+    }
+
+    /// Checks the selector's own shape against the document, refusing a sentence that names the key.
+    pub fn validate(&self, project: &Project) -> Result<(), String> {
+        if self.is_empty() {
+            return Err("the selector names no criterion; name at least one of kind, geometry, group, bounds, \
+                 size_under, material, missing_material or name"
+                .to_owned());
+        }
+        if let Some(bounds) = self.bounds
+            && let Some(axis) =
+                (0..3).find(|axis| bounds.min.get(*axis).zip(bounds.max.get(*axis)).is_some_and(|(min, max)| min > max))
+        {
+            let name = ["x", "y", "z"].get(axis).copied().unwrap_or("x");
+            return Err(format!("`bounds` has its minimum above its maximum on the {name} axis"));
+        }
+        if let Some(group) = self.group {
+            if !project.contains_node(group) {
+                return Err(format!("`group` names node {group}, which is not in this document"));
+            }
+            if project.container(group).is_none() {
+                return Err(format!("`group` names node {group}, which is not a container"));
+            }
+        }
+        if let Some(size) = self.size_under
+            && !size.is_positive()
+        {
+            return Err(format!("`size_under` must be a positive length, got {} micrometres", size.micrometres()));
+        }
+        Ok(())
+    }
+
+    /// The ids the selector matches below the root, in tree order.
+    pub fn select(&self, project: &Project) -> Vec<Id> {
+        let needle = self.name.as_ref().map(|name| name.to_lowercase());
+        project
+            .node_entries()
+            .into_iter()
+            .filter(|entry| self.matches(project, entry.id, entry.kind, needle.as_deref()))
+            .map(|entry| entry.id)
+            .collect()
+    }
+
+    /// Whether one node passes every criterion the selector names.
+    fn matches(&self, project: &Project, id: Id, kind: StructuralKind, needle: Option<&str>) -> bool {
+        if let Some(wanted) = self.kind
+            && kind != wanted
+        {
+            return false;
+        }
+        if let Some(wanted) = self.geometry
+            && project.geometry_kind(id) != Some(wanted)
+        {
+            return false;
+        }
+        if let Some(root) = self.group
+            && !project.is_in_subtree(id, root)
+        {
+            return false;
+        }
+        if let Some(bounds) = self.bounds {
+            let Some((low, high)) = project.bounds_world(id) else {
+                return false;
+            };
+            let min =
+                [bounds.min[0].millimetres_f64(), bounds.min[1].millimetres_f64(), bounds.min[2].millimetres_f64()];
+            let max =
+                [bounds.max[0].millimetres_f64(), bounds.max[1].millimetres_f64(), bounds.max[2].millimetres_f64()];
+            if low.x < min[0]
+                || low.y < min[1]
+                || low.z < min[2]
+                || high.x > max[0]
+                || high.y > max[1]
+                || high.z > max[2]
+            {
+                return false;
+            }
+        }
+        if let Some(size) = self.size_under {
+            let Some((min, max)) = project.bounds_local(id) else {
+                return false;
+            };
+            let largest = (max.x - min.x).max(max.y - min.y).max(max.z - min.z);
+            if largest >= size.millimetres_f64() {
+                return false;
+            }
+        }
+        if let Some(wanted) = self.material
+            && project.node_render_material(id) != Some(wanted)
+        {
+            return false;
+        }
+        match self.missing_material {
+            Some(true) if !project.takes_render_material(id) || project.node_render_material(id).is_some() => {
+                return false;
+            }
+            Some(false) if project.node_render_material(id).is_none() => return false,
+            Some(_) | None => {}
+        }
+        if let Some(needle) = needle {
+            let name = project.node(id).map(|node| node.name()).unwrap_or_default();
+            if !name.to_lowercase().contains(needle) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 /// Parameters for `node.delete.many`.
+///
+/// The nodes to remove are named either by the explicit `nodes` list or by the shared [`NodeSelector`],
+/// never both: one list, one selector, and a selector that matches nothing is refused with a sentence
+/// instead of writing an empty batch.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NodeDeleteMany {
     /// Panels and containers to remove; a node whose ancestor is listed too goes with that
     /// ancestor, and the root is never a target.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nodes: Vec<Id>,
+    /// The selector matching the nodes to remove, as the alternative to `nodes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<NodeSelector>,
 }
 
 /// The `node.delete.many` command.
@@ -170,7 +506,7 @@ fn node_delete_many_enabled(session: &Session, params: &Value) -> bool {
     let Ok(params) = parse::<NodeDeleteMany>(params, NODE_DELETE_MANY_ID) else {
         return false;
     };
-    !delete_targets(session.project(), &params.nodes).is_empty()
+    delete_selection(session.project(), &params.nodes, params.selector.as_ref()).is_ok()
 }
 
 fn node_delete_many_run(
@@ -179,15 +515,27 @@ fn node_delete_many_run(
     params: &Value,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<NodeDeleteMany>(params, NODE_DELETE_MANY_ID)?;
-    let targets = delete_targets(project, &params.nodes);
-    if targets.is_empty() {
-        return Err(CommandError::InvalidParams {
-            command: NODE_DELETE_MANY_ID,
-            message: "no node below the root was given".to_owned(),
-        });
-    }
+    let targets = delete_selection(project, &params.nodes, params.selector.as_ref())
+        .map_err(|message| CommandError::InvalidParams { command: NODE_DELETE_MANY_ID, message })?;
     project.remove_nodes(&targets)?;
     Ok(CommandOutcome::changed())
+}
+
+/// The nodes one bulk removal targets: the explicit list, or every node the selector matches.
+fn delete_selection(project: &Project, nodes: &[Id], selector: Option<&NodeSelector>) -> Result<Vec<Id>, String> {
+    match (nodes.is_empty(), selector) {
+        (false, Some(_)) => Err("give either `nodes` or `selector`, not both".to_owned()),
+        (true, None) => Err("give `nodes` or `selector` to name what to remove".to_owned()),
+        (false, None) => {
+            let targets = delete_targets(project, nodes);
+            if targets.is_empty() { Err("no node below the root was given".to_owned()) } else { Ok(targets) }
+        }
+        (true, Some(selector)) => {
+            selector.validate(project)?;
+            let matches = selector.select(project);
+            if matches.is_empty() { Err("the selector matches no node".to_owned()) } else { Ok(matches) }
+        }
+    }
 }
 
 /// The nodes a batch removal can take: the ones the tree holds, the root aside.
@@ -292,12 +640,215 @@ fn node_ungroup_enabled(session: &Session, params: &Value) -> bool {
         return false;
     };
     let project = session.project();
-    params.node != project.root().id() && project.container(params.node).is_some_and(|c| !c.is_component())
+    params.node != project.root().id()
+        && project.container(params.node).is_some_and(|c| !c.is_component())
+        && reparent_allowed(project, params.node).is_ok()
 }
 
 fn node_ungroup_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = parse::<NodeUngroup>(params, NODE_UNGROUP_ID)?;
+    reparent_allowed(project, params.node).map_err(|refusal| CommandError::class(NODE_UNGROUP_ID, refusal))?;
     project.ungroup_group(params.node)?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Why flattening `container` into its parent would put a child somewhere its class may not sit
+/// (T22, ADR 0361): reparenting reads the same host rule the class assignment does.
+fn reparent_allowed(project: &Project, container: Id) -> Result<(), crate::ClassRefusal> {
+    let Some(parent) = project.parent_of(container) else {
+        return Ok(());
+    };
+    let host = project.class(parent).unwrap_or(ClassCode::UNCLASSIFIED);
+    let Some(container) = project.container(container) else {
+        return Ok(());
+    };
+    for child in container.children() {
+        NodeRules::of(project, child.id()).allow_host(host)?;
+    }
+    Ok(())
+}
+
+/// Stable id of the contact-plane set command.
+pub const NODE_CONTACT_PLANE_SET_ID: &str = "node.contact_plane.set";
+
+/// User-facing label of the contact-plane set command.
+pub const NODE_CONTACT_PLANE_SET_LABEL: Message = Message::CmdSetContactPlane;
+
+/// Parameters for `node.contact_plane.set`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeContactPlaneSet {
+    /// Node whose asset or part document carries the contact plane.
+    pub node: Id,
+    /// The local contact plane record.
+    pub plane: ContactPlane,
+}
+
+/// The `node.contact_plane.set` command.
+pub(crate) const NODE_CONTACT_PLANE_SET: CommandSpec = CommandSpec::new::<NodeContactPlaneSet>(
+    NODE_CONTACT_PLANE_SET_ID,
+    NODE_CONTACT_PLANE_SET_LABEL,
+    node_contact_plane_set_enabled,
+    node_contact_plane_set_run,
+);
+
+fn node_contact_plane_set_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<NodeContactPlaneSet>(params, NODE_CONTACT_PLANE_SET_ID) else {
+        return false;
+    };
+    session.project().properties(params.node).is_some()
+}
+
+fn node_contact_plane_set_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<NodeContactPlaneSet>(params, NODE_CONTACT_PLANE_SET_ID)?;
+    project.set_contact_plane(params.node, Some(params.plane))?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the contact-plane clear command.
+pub const NODE_CONTACT_PLANE_CLEAR_ID: &str = "node.contact_plane.clear";
+
+/// User-facing label of the contact-plane clear command.
+pub const NODE_CONTACT_PLANE_CLEAR_LABEL: Message = Message::CmdClearContactPlane;
+
+/// Parameters for `node.contact_plane.clear`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeContactPlaneClear {
+    /// Node whose contact plane is cleared.
+    pub node: Id,
+}
+
+/// The `node.contact_plane.clear` command.
+pub(crate) const NODE_CONTACT_PLANE_CLEAR: CommandSpec = CommandSpec::new::<NodeContactPlaneClear>(
+    NODE_CONTACT_PLANE_CLEAR_ID,
+    NODE_CONTACT_PLANE_CLEAR_LABEL,
+    node_contact_plane_clear_enabled,
+    node_contact_plane_clear_run,
+);
+
+fn node_contact_plane_clear_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<NodeContactPlaneClear>(params, NODE_CONTACT_PLANE_CLEAR_ID) else {
+        return false;
+    };
+    session.project().contact_plane(params.node).is_some()
+}
+
+fn node_contact_plane_clear_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<NodeContactPlaneClear>(params, NODE_CONTACT_PLANE_CLEAR_ID)?;
+    project.set_contact_plane(params.node, None)?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the contact-place command.
+pub const NODE_CONTACT_PLACE_ID: &str = "node.contact.place";
+
+/// User-facing label of the contact-place command.
+pub const NODE_CONTACT_PLACE_LABEL: Message = Message::CmdPlaceOnContact;
+
+/// Parameters for `node.contact.place`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeContactPlace {
+    /// Node carrying the contact plane to attach.
+    pub node: Id,
+    /// Host node whose face takes the item.
+    pub host: Id,
+    /// Contact point on the host face, in world micrometres.
+    pub point: [Length; 3],
+    /// Outward normal of the host face, unit direction.
+    pub normal: [f64; 3],
+}
+
+/// The `node.contact.place` command.
+pub(crate) const NODE_CONTACT_PLACE: CommandSpec = CommandSpec::new::<NodeContactPlace>(
+    NODE_CONTACT_PLACE_ID,
+    NODE_CONTACT_PLACE_LABEL,
+    node_contact_place_enabled,
+    node_contact_place_run,
+);
+
+/// The attachment a contact-place request computes without touching the document.
+pub fn contact_place_attachment(
+    project: &Project,
+    params: &NodeContactPlace,
+) -> Result<ContactAttachment, ContactError> {
+    let point = DVec3::new(
+        params.point[0].millimetres_f64(),
+        params.point[1].millimetres_f64(),
+        params.point[2].millimetres_f64(),
+    );
+    let normal = DVec3::from_array(params.normal);
+    project.contact_attachment(params.node, params.host, point, normal)
+}
+
+fn node_contact_place_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<NodeContactPlace>(params, NODE_CONTACT_PLACE_ID) else {
+        return false;
+    };
+    contact_place_attachment(session.project(), &params).is_ok()
+}
+
+fn node_contact_place_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<NodeContactPlace>(params, NODE_CONTACT_PLACE_ID)?;
+    let point = DVec3::new(
+        params.point[0].millimetres_f64(),
+        params.point[1].millimetres_f64(),
+        params.point[2].millimetres_f64(),
+    );
+    let normal = DVec3::from_array(params.normal);
+    project.attach_contact(params.node, params.host, point, normal)?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the contact detach command.
+pub const NODE_CONTACT_DETACH_ID: &str = "node.contact.detach";
+
+/// User-facing label of the contact detach command.
+pub const NODE_CONTACT_DETACH_LABEL: Message = Message::CmdDetachContact;
+
+/// Parameters for `node.contact.detach`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeContactDetach {
+    /// Node to detach from its host.
+    pub node: Id,
+}
+
+/// The `node.contact.detach` command.
+pub(crate) const NODE_CONTACT_DETACH: CommandSpec = CommandSpec::new::<NodeContactDetach>(
+    NODE_CONTACT_DETACH_ID,
+    NODE_CONTACT_DETACH_LABEL,
+    node_contact_detach_enabled,
+    node_contact_detach_run,
+);
+
+fn node_contact_detach_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<NodeContactDetach>(params, NODE_CONTACT_DETACH_ID) else {
+        return false;
+    };
+    session.project().contact_host(params.node).is_some()
+}
+
+fn node_contact_detach_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<NodeContactDetach>(params, NODE_CONTACT_DETACH_ID)?;
+    project.detach_contact(params.node)?;
     Ok(CommandOutcome::changed())
 }
 
@@ -347,7 +898,7 @@ fn node_placement_set_run(
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<NodePlacementSet>(params, NODE_PLACEMENT_SET_ID)?;
     if !params.unmeasured {
-        refuse_resting(project, NODE_PLACEMENT_SET_ID, &[(params.node, params.placement)], deps.contact)?;
+        refuse_resting(project, NODE_PLACEMENT_SET_ID, &[(params.node, params.placement)], deps.contact, deps.shapes)?;
     }
     project.set_node_placement(params.node, params.placement)?;
     Ok(CommandOutcome::changed())
@@ -365,8 +916,9 @@ pub(crate) fn refuse_resting(
     command: &'static str,
     placements: &[(Id, Placement)],
     contact: &dyn Contact,
+    shapes: &dyn model::ShapeProvider,
 ) -> Result<(), CommandError> {
-    match project.resting_conflict(placements, Some(contact)) {
+    match project.resting_conflict_with(placements, Some(contact), Some(shapes)) {
         Some(resting) => Err(CommandError::resting(command, project, resting)),
         None => Ok(()),
     }
@@ -480,7 +1032,7 @@ fn node_placement_set_many_run(
     let placements: Vec<(Id, Placement)> =
         params.placements.iter().map(|entry| (entry.node, entry.placement)).collect();
     if !params.unmeasured {
-        refuse_resting(project, NODE_PLACEMENT_SET_MANY_ID, &placements, deps.contact)?;
+        refuse_resting(project, NODE_PLACEMENT_SET_MANY_ID, &placements, deps.contact, deps.shapes)?;
     }
     project.set_node_placements(&placements)?;
     Ok(CommandOutcome::changed())
@@ -533,6 +1085,67 @@ fn node_pivot_set_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -
     Ok(CommandOutcome::changed())
 }
 
+/// Stable id of the saved cutaway flag command.
+pub const NODE_CUTAWAY_SET_ID: &str = "node.cutaway.set";
+
+/// User-facing label of the saved cutaway flag command.
+pub const NODE_CUTAWAY_SET_LABEL: Message = Message::CmdSetCutaway;
+
+/// Parameters for `node.cutaway.set`.
+///
+/// A wall panel, an object or a room group carries the saved `cutaway` flag: when true the viewport
+/// omits the node and its subtree while the camera stands on its outer side, its local `+Z` beyond
+/// its own box (U175), and the final render keeps every face for shadows and secondary bounces while
+/// declining them on camera rays alone (U211). The flag is document data and survives a reopen and
+/// an undo; the session's hidden flag stays view state and is never written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeCutawaySet {
+    /// The panel, object or container that carries the flag; the root is refused.
+    pub node: Id,
+    /// Whether the node hides from the camera on its outer side while staying solid for light.
+    pub cutaway: bool,
+}
+
+/// The `node.cutaway.set` command.
+pub(crate) const NODE_CUTAWAY_SET: CommandSpec = CommandSpec::new::<NodeCutawaySet>(
+    NODE_CUTAWAY_SET_ID,
+    NODE_CUTAWAY_SET_LABEL,
+    node_cutaway_set_enabled,
+    node_cutaway_set_run,
+);
+
+/// Whether a node can carry the saved cutaway flag: any node that draws or holds a box.
+fn takes_cutaway(project: &Project, id: Id) -> bool {
+    id != project.root().id() && matches!(project.node(id), Some(Node::Panel(_) | Node::Object(_) | Node::Container(_)))
+}
+
+fn node_cutaway_set_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<NodeCutawaySet>(params, NODE_CUTAWAY_SET_ID) else {
+        return false;
+    };
+    takes_cutaway(session.project(), params.node)
+}
+
+fn node_cutaway_set_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<NodeCutawaySet>(params, NODE_CUTAWAY_SET_ID)?;
+    if !takes_cutaway(project, params.node) {
+        return Err(CommandError::InvalidParams {
+            command: NODE_CUTAWAY_SET_ID,
+            message: format!(
+                "node {} is not a wall panel, object or group; only a node that draws or holds a box can be cut away",
+                params.node
+            ),
+        });
+    }
+    project.set_property(params.node, SYSTEM_CUTAWAY, PropertyValue::bool(params.cutaway))?;
+    Ok(CommandOutcome::changed())
+}
+
 /// Stable id of the decor placement command.
 pub const NODE_DECOR_SET_ID: &str = "node.decor.set";
 
@@ -574,6 +1187,54 @@ fn node_decor_set_enabled(session: &Session, params: &Value) -> bool {
 fn node_decor_set_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = parse::<NodeDecorSet>(params, NODE_DECOR_SET_ID)?;
     project.set_node_decor(params.node, params.mapping)?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the panel texture direction command.
+pub const NODE_DECOR_DIRECTION_SET_ID: &str = "node.decor_direction.set";
+
+/// User-facing label of the panel texture direction command.
+pub const NODE_DECOR_DIRECTION_SET_LABEL: Message = Message::CmdSetTextureDirection;
+
+/// Parameters for `node.decor_direction.set` (U183).
+///
+/// Names how a panel's material picture is oriented on it: along its length, along its width, or
+/// at an angle in degrees from its length (0 up to, not including, 360). `None` clears the
+/// direction, so the frame falls back to the record's default and then to the quarter-turn
+/// mapping. Only a panel carries a texture direction.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeDecorDirectionSet {
+    /// Panel whose texture direction changes.
+    pub node: Id,
+    /// The direction to store, or `None` for the record's default.
+    #[serde(default)]
+    pub direction: Option<DecorDirection>,
+}
+
+/// The `node.decor_direction.set` command.
+pub(crate) const NODE_DECOR_DIRECTION_SET: CommandSpec = CommandSpec::new::<NodeDecorDirectionSet>(
+    NODE_DECOR_DIRECTION_SET_ID,
+    NODE_DECOR_DIRECTION_SET_LABEL,
+    node_decor_direction_set_enabled,
+    node_decor_direction_set_run,
+);
+
+fn node_decor_direction_set_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<NodeDecorDirectionSet>(params, NODE_DECOR_DIRECTION_SET_ID) else {
+        return false;
+    };
+    let project = session.project();
+    params.node != project.root().id() && project.panel(params.node).is_some()
+}
+
+fn node_decor_direction_set_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<NodeDecorDirectionSet>(params, NODE_DECOR_DIRECTION_SET_ID)?;
+    project.set_node_decor_direction(params.node, params.direction)?;
     Ok(CommandOutcome::changed())
 }
 
@@ -646,6 +1307,93 @@ fn node_material_set_run(
     let params = parse::<NodeMaterialSet>(params, NODE_MATERIAL_SET_ID)?;
     let appearance = params.appearance()?;
     project.set_node_material(params.node, appearance)?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the bulk render material assignment command.
+pub const NODE_MATERIAL_SET_MANY_ID: &str = "node.material.set_many";
+
+/// User-facing label of the bulk render material assignment command.
+pub const NODE_MATERIAL_SET_MANY_LABEL: Message = Message::CmdSetMaterialSelection;
+
+/// Parameters for `node.material.set_many`.
+///
+/// The selector names the nodes to paint; every matched panel and object receives the base record
+/// and the optional finish in one revision and one undo entry, through the same project mutation
+/// `node.material.set` uses (U173). A container the selector also matched draws no surface and is
+/// left alone.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeMaterialSetMany {
+    /// The selector matching the nodes to paint.
+    pub selector: NodeSelector,
+    /// The base record to wear, or `None` to clear the render material of every match.
+    #[serde(default)]
+    pub material: Option<MaterialRef>,
+    /// The finish laid over the base, or `None` for the base alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish: Option<MaterialRef>,
+}
+
+impl NodeMaterialSetMany {
+    /// The appearance the parameters name, refusing a finish with no base.
+    fn appearance(&self) -> Result<Option<Appearance>, CommandError> {
+        match (self.material, self.finish) {
+            (Some(base), finish) => Ok(Some(Appearance::new(base, finish))),
+            (None, None) => Ok(None),
+            (None, Some(_)) => Err(CommandError::InvalidParams {
+                command: NODE_MATERIAL_SET_MANY_ID,
+                message: "`finish` needs a `material` base to sit over".to_owned(),
+            }),
+        }
+    }
+
+    /// The panels and objects the selector paints; refuses a selector that matches no surface.
+    fn targets(&self, project: &Project) -> Result<Vec<Id>, CommandError> {
+        let invalid = |message: String| CommandError::InvalidParams { command: NODE_MATERIAL_SET_MANY_ID, message };
+        self.selector.validate(project).map_err(invalid)?;
+        let matches = self.selector.select(project);
+        if matches.is_empty() {
+            return Err(invalid("the selector matches no node".to_owned()));
+        }
+        let targets: Vec<Id> = matches.into_iter().filter(|id| project.takes_render_material(*id)).collect();
+        if targets.is_empty() {
+            return Err(invalid(
+                "the selector matches no panel or object; only a panel and an object wear a render material".to_owned(),
+            ));
+        }
+        Ok(targets)
+    }
+}
+
+/// The `node.material.set_many` command.
+///
+/// One command paints every node a selector matches, in one revision and one undo entry: the bulk
+/// twin of `node.material.set` for a whole cabinet group the U170 cleanup had to enumerate by hand.
+pub(crate) const NODE_MATERIAL_SET_MANY: CommandSpec = CommandSpec::new::<NodeMaterialSetMany>(
+    NODE_MATERIAL_SET_MANY_ID,
+    NODE_MATERIAL_SET_MANY_LABEL,
+    node_material_set_many_enabled,
+    node_material_set_many_run,
+);
+
+fn node_material_set_many_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<NodeMaterialSetMany>(params, NODE_MATERIAL_SET_MANY_ID) else {
+        return false;
+    };
+    params.appearance().is_ok() && params.targets(session.project()).is_ok()
+}
+
+fn node_material_set_many_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<NodeMaterialSetMany>(params, NODE_MATERIAL_SET_MANY_ID)?;
+    let appearance = params.appearance()?;
+    let targets = params.targets(project)?;
+    let changes: Vec<(Id, Option<Appearance>)> = targets.into_iter().map(|id| (id, appearance)).collect();
+    project.set_nodes_material(&changes)?;
     Ok(CommandOutcome::changed())
 }
 
@@ -911,7 +1659,9 @@ fn component_convert_to_group_enabled(session: &Session, params: &Value) -> bool
         return false;
     };
     let project = session.project();
-    params.node != project.root().id() && project.is_component(params.node)
+    params.node != project.root().id()
+        && project.is_component(params.node)
+        && reparent_allowed(project, params.node).is_ok()
 }
 
 fn component_convert_to_group_run(
@@ -920,6 +1670,8 @@ fn component_convert_to_group_run(
     params: &Value,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<NodeComponentConvertToGroup>(params, NODE_COMPONENT_CONVERT_TO_GROUP_ID)?;
+    reparent_allowed(project, params.node)
+        .map_err(|refusal| CommandError::class(NODE_COMPONENT_CONVERT_TO_GROUP_ID, refusal))?;
     project.convert_to_group(params.node)?;
     Ok(CommandOutcome::changed())
 }
@@ -963,5 +1715,123 @@ pub(crate) fn validate_name(name: &str, command: &'static str) -> Result<(), Com
         Ok(())
     } else {
         Err(CommandError::InvalidParams { command, message: "name must not be empty".to_owned() })
+    }
+}
+
+#[cfg(test)]
+mod contact_tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+    use crate::commands::CommandRegistry;
+    use geom::DVec3;
+    use model::{ContactPlane, Geometry, Mesh, Placement, Project, PropertyValue, SYSTEM_CLASS};
+    use testkit::{millimetres, sample_catalog, sample_project};
+    use units::Length;
+
+    fn box_node(project: &mut Project, name: &str, class: &str) -> Id {
+        let size = |value: i64| Length::from_millimetres(value).expect("a length");
+        let vertices = vec![
+            [size(0), size(0), size(0)],
+            [size(100), size(0), size(0)],
+            [size(100), size(100), size(0)],
+            [size(0), size(100), size(0)],
+            [size(0), size(0), size(100)],
+            [size(100), size(0), size(100)],
+            [size(100), size(100), size(100)],
+            [size(0), size(100), size(100)],
+        ];
+        let mesh = Mesh::new(
+            vertices,
+            vec![
+                vec![0, 3, 2, 1],
+                vec![4, 5, 6, 7],
+                vec![0, 1, 5, 4],
+                vec![1, 2, 6, 5],
+                vec![2, 3, 7, 6],
+                vec![3, 0, 4, 7],
+            ],
+        )
+        .expect("box");
+        let root = project.root().id();
+        let id = project.add_object(root, name, Placement::IDENTITY, Geometry::mesh(mesh)).expect("box node");
+        let code: ClassCode = class.parse().expect("class");
+        project.set_property(id, SYSTEM_CLASS, PropertyValue::class(code)).expect("class");
+        id
+    }
+
+    fn point(x: i64, y: i64, z: i64) -> [Length; 3] {
+        [millimetres(x), millimetres(y), millimetres(z)]
+    }
+
+    #[test]
+    fn a_contact_place_command_previews_then_writes_one_undo_entry_and_rehosts_once() {
+        let mut project = sample_project();
+        let host_one = box_node(&mut project, "Panel One", "10.11");
+        let host_two = box_node(&mut project, "Panel Two", "10.11");
+        let worktop = box_node(&mut project, "Worktop", "20.01");
+        let pendant = box_node(&mut project, "Pendant", "85.01");
+        let plane = ContactPlane::new([Length::ZERO; 3], DVec3::Z).expect("plane");
+        let mut session = Session::with_directory(project, sample_catalog());
+        let registry = CommandRegistry::new();
+
+        let set_plane = registry.get(NODE_CONTACT_PLANE_SET_ID).expect("plane set registered");
+        let plane_params =
+            serde_json::to_value(NodeContactPlaneSet { node: pendant, plane: plane.clone() }).expect("params");
+        assert!(set_plane.enabled(&session, &plane_params));
+        session.dispatch(NODE_CONTACT_PLANE_SET_ID, &plane_params).expect("set the plane by command");
+        assert_eq!(session.project().contact_plane(pendant), Some(plane.clone()));
+        session.undo().expect("one undo clears the command's plane");
+        assert!(session.project().contact_plane(pendant).is_none());
+        session.redo().expect("redo restores the plane");
+        let clear = registry.get(NODE_CONTACT_PLANE_CLEAR_ID).expect("plane clear registered");
+        session.dispatch(NODE_CONTACT_PLANE_CLEAR_ID, &serde_json::json!({"node": pendant})).expect("clear");
+        assert!(session.project().contact_plane(pendant).is_none());
+        session.undo().expect("undo restores the plane");
+        assert!(clear.enabled(&session, &serde_json::json!({"node": pendant})));
+
+        let first =
+            NodeContactPlace { node: pendant, host: host_one, point: point(10, 20, 100), normal: [0.0, 0.0, -1.0] };
+        let first_value = serde_json::to_value(&first).expect("params");
+        let place = registry.get(NODE_CONTACT_PLACE_ID).expect("contact place registered");
+        assert!(place.enabled(&session, &first_value));
+
+        // A preview computes the attachment without changing the document.
+        let revision = session.project().revision();
+        let preview = contact_place_attachment(session.project(), &first).expect("preview attachment");
+        assert_eq!(session.project().revision(), revision, "a preview is not an edit");
+        assert_eq!(session.project().contact_host(pendant), None, "no binding before the command");
+        assert!((preview.placement().translation() - DVec3::new(10.0, 20.0, 100.0)).length() < 1.0e-6);
+
+        // The command stores placement and binding in one undo entry.
+        session.dispatch(NODE_CONTACT_PLACE_ID, &first_value).expect("place on the host");
+        assert_eq!(session.project().contact_host(pendant).map(|binding| binding.host()), Some(host_one));
+        assert_eq!(session.project().contact_host(pendant).map(|binding| binding.face()), Some(-DVec3::Z));
+        session.undo().expect("one undo removes the binding");
+        assert!(session.project().contact_host(pendant).is_none());
+        session.redo().expect("redo restores the binding");
+        assert_eq!(session.project().contact_host(pendant).map(|binding| binding.host()), Some(host_one));
+
+        // A second valid host produces a preview, then one command moves the item; one undo returns it.
+        let second =
+            NodeContactPlace { node: pendant, host: host_two, point: point(40, 50, 100), normal: [0.0, 0.0, -1.0] };
+        let second_value = serde_json::to_value(&second).expect("params");
+        assert!(place.enabled(&session, &second_value));
+        let revision = session.project().revision();
+        let preview = contact_place_attachment(session.project(), &second).expect("second preview");
+        assert!((preview.placement().translation() - DVec3::new(40.0, 50.0, 100.0)).length() < 1.0e-6);
+        assert_eq!(session.project().revision(), revision, "the preview moved nothing");
+        session.dispatch(NODE_CONTACT_PLACE_ID, &second_value).expect("rehost");
+        assert_eq!(session.project().contact_host(pendant).map(|binding| binding.host()), Some(host_two));
+        session.undo().expect("one undo returns to the first host");
+        assert_eq!(session.project().contact_host(pendant).map(|binding| binding.host()), Some(host_one));
+
+        // A non-opposing face and a forbidden host class are refused by name.
+        let vertical =
+            NodeContactPlace { node: pendant, host: host_one, point: point(10, 20, 100), normal: [1.0, 0.0, 0.0] };
+        assert!(!place.enabled(&session, &serde_json::to_value(&vertical).expect("params")));
+        let forbidden =
+            NodeContactPlace { node: pendant, host: worktop, point: point(0, 0, 900), normal: [0.0, 0.0, -1.0] };
+        assert!(!place.enabled(&session, &serde_json::to_value(&forbidden).expect("params")));
     }
 }

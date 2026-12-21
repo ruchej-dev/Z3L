@@ -113,9 +113,6 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   two cabinets a workshop apart share the same texels.
 - `[render]` An authored camera uses the scene default near and far planes because the model does not
   store them.
-- `[render]` An authored camera pins the view and disables navigation, so the only way back to the
-  navigable view is clearing the active camera in the inspector; a viewport-level "leave camera view"
-  control is not implemented.
 - `[object]` A constructive object supports one `Extrude` feature; there are no booleans, fillets or
   other feature kinds yet. Collapse is a one-way door and only undo brings the history back. The
   object card still offers `X, Y` text lines for a line-only ring beside the viewport editor.
@@ -485,12 +482,6 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   discrepancy grows with the tint, so it points at a further internal path or a path length the series
   does not model rather than at the absorption law (Y2, `plan/notes/Y2.md`).
 
-- `[render]` Glass casts a black shadow: a pane is a geometric occluder for every shadow ray, so a
-  floor lit through a window is in shadow rather than lit by the window. L2 gave the frame a
-  rectangular emitter sampled by solid angle, so half the shape is there; closing the rest needs a
-  shadow ray that knows what it crossed and an emitter that transmits, which is a decision of its own
-  and not a field on the one L2 landed.
-
 - `[scene]` The authored camera of `crates/project/tests/golden/scene.z3l` sits at the origin looking
   along `-Z` while the model it is meant to see stands in `+Z`, so a render from the scene's own camera
   is black and `z3l render` needs `--camera fit`. The fixture's camera is the defect, not the render:
@@ -576,14 +567,6 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
 · `[ui]` `Document::update_row` repeats the plate's tail of `Document::update_fill` — the choices, the
   pick, the re-plan — while the two share `gap_fields` and `apply_fill_pick`. A third fill gesture
   would make the tail an atom of its own; two is not yet a pattern (U125).
-
-- `[ui]` A node's own decor mapping is reachable by its command id alone: `node.decor.set` carries
-  the scale, the offset and the quarter turn, the frame draws them, and no card draws a field for
-  them yet. The card's place is beside the render material slot, and that slot is U129's, which has
-  not landed — a mapping row without a material row above it would be a field a person can move with
-  nothing visible to move it against. The entry is `Api` until the card lands, and Y17 is that card; Y15's note
-  (`plan/notes/Y15.md`) records the model, the command and the one shared coordinate function it
-  would draw, and the card arrives with U129 (Y15, Y17).
 
 - `[types]` A workshop's catalogue still keeps its connected-package list in `directory.json`:
   O19 renamed the word everywhere the code says it, and this file was left because it is a
@@ -856,3 +839,7 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   for a task that is blocked, and the wait has to be smuggled into `now:`. What lands it: `blocked`
   among `task step`'s fields beside `edit::SESSION_FIELDS`, with `nothing` still the value a start
   writes (K29).
+
+- `[ui]` `object.sweep.create` is reachable only through the API: the armed Sweep cell and the palette drive `object.sweep.from_paths` from two picked drawings, while the explicit section-and-stations form has no surface that asks for its data yet; a recipe or the assistant that already holds them reaches it by id (F3, ADR 0358).
+- `[render]` The reservoir light-sample reuse is CLI and `final::Settings` only: the Render place passes the reservoir off and the Scene lights/Frame card have no switch or candidate-count row, so a maker who does not run the command line cannot turn it on. What lands it: a Render place switch and count row wired to the render settings the way the light-mix and photon-map controls are, with no document edit (Y29, ADR 0363).
+- `[ui]` The procedural decor generator's window form has no `replace` tick and sends only a two-stop palette while `MaterialRequest::TextureGenerate` accepts 2..=4 stops, so replacing an existing texture from the window means changing the name or using the CLI/MCP `replace`; parquet and laminate board layouts are whole-cycle torus approximations, exact at 0°/90° and divided sheet sizes and within a few percent at arbitrary angles. What lands it: a replace checkbox, four palette wells and an exact millimetre lattice for boards (Y30, ADR 0364).

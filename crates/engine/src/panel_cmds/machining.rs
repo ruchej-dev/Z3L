@@ -13,7 +13,10 @@
 //! It does not do: compute the machining effects or the outline they cut — `param`
 //! owns that.
 
-use model::{Id, MachiningAnchor, MachiningId, MachiningKind, MachiningParams, Project};
+use model::{
+    Cutout, CutoutDepth, CutoutShape, FaceSide, Id, MachiningAnchor, MachiningId, MachiningKind, MachiningParams, Path,
+    Project,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -22,6 +25,79 @@ use crate::class_rules::{NodeRules, operation_of};
 use crate::commands::{CommandError, CommandOutcome, CommandSpec, Deps};
 use crate::session::Session;
 use text::Message;
+
+/// Stable id of the manual cut-by-contour command.
+pub const PANEL_CUTOUT_CUT_ID: &str = "panel.cutout.cut";
+
+/// User-facing label of the manual cut-by-contour command.
+pub const PANEL_CUTOUT_CUT_LABEL: Message = Message::CmdCutPanelByContour;
+
+/// Parameters for `panel.cutout.cut`: one closed contour cut into a panel face (H4, ADR 0365).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PanelCutoutCut {
+    /// Id of the panel that receives the cutout.
+    pub panel: Id,
+    /// Closed contour in nominal panel-local coordinates.
+    pub contour: Path,
+    /// Depth of the cut: through the panel or blind from the entry face.
+    #[serde(default = "default_cutout_depth")]
+    pub depth: CutoutDepth,
+    /// Large face the cut enters from.
+    #[serde(default = "default_cutout_face")]
+    pub face: FaceSide,
+}
+
+/// A through cutout is the default of the manual contour cut.
+fn default_cutout_depth() -> CutoutDepth {
+    CutoutDepth::Through
+}
+
+/// Face A is the default entry face of the manual contour cut.
+fn default_cutout_face() -> FaceSide {
+    FaceSide::A
+}
+
+impl PanelCutoutCut {
+    fn parse(params: &Value) -> Result<Self, CommandError> {
+        serde_json::from_value(params.clone())
+            .map_err(|error| CommandError::InvalidParams { command: PANEL_CUTOUT_CUT_ID, message: error.to_string() })
+    }
+
+    /// The cutout parameters the command validates and writes.
+    fn cutout(&self) -> Result<MachiningParams, CommandError> {
+        let ring =
+            self.contour.to_contour().map_err(|error| CommandError::Model(model::ProjectError::CutoutPath(error)))?;
+        Ok(MachiningParams::Cutout(Cutout::new(CutoutShape::Contour(ring), self.depth)))
+    }
+}
+
+/// The `panel.cutout.cut` command.
+pub(crate) const PANEL_CUTOUT_CUT: CommandSpec =
+    CommandSpec::new::<PanelCutoutCut>(PANEL_CUTOUT_CUT_ID, PANEL_CUTOUT_CUT_LABEL, cutout_cut_enabled, cutout_cut_run);
+
+fn cutout_cut_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = PanelCutoutCut::parse(params) else {
+        return false;
+    };
+    let Ok(cutout) = params.cutout() else {
+        return false;
+    };
+    class_allows_machining(session.project(), params.panel, MachiningKind::Cutout, PANEL_CUTOUT_CUT_ID).is_ok()
+        && session.project().validate_machining(params.panel, MachiningAnchor::face(params.face), &cutout).is_ok()
+}
+
+fn cutout_cut_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
+    let params = PanelCutoutCut::parse(params)?;
+    class_allows_machining(project, params.panel, MachiningKind::Cutout, PANEL_CUTOUT_CUT_ID)?;
+    let id = project.cut_panel_by_contour(
+        params.panel,
+        MachiningAnchor::face(params.face),
+        params.depth,
+        &params.contour,
+    )?;
+    Ok(CommandOutcome::created_machining(id))
+}
 
 /// Stable id of the machining creation command.
 pub const MACHINING_ADD_ID: &str = "panel.machining.add";

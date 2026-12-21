@@ -17,13 +17,13 @@
 use std::collections::HashSet;
 use std::f64::consts::TAU;
 
-use geom::{Arc, DVec2, Line, Segment};
+use geom::{Arc, DVec2, DVec3, Line, Segment};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use units::{Degrees, Length};
 
-use crate::ContourSegmentId;
+use crate::{ContourSegmentId, Placement};
 
 /// One directed segment of a planar contour.
 ///
@@ -3088,6 +3088,66 @@ impl Path {
         self.rebuild(entries)
     }
 
+    /// The same path mapped from `from`'s local XY plane onto `to`'s local XY plane.
+    ///
+    /// The two planes must be parallel (within a thousandth of a radian); the map is then rigid or
+    /// mirrored, so lines stay lines and arcs keep their radius. A mirrored face reverses a sweep and
+    /// turns the ring around, and a ring that comes back clockwise is stored counter-clockwise as a
+    /// closed path is. Used by a contour cutout drawn on a panel face (H4, ADR 0365).
+    pub fn mapped_between(&self, from: Placement, to: Placement) -> Result<Self, PathError> {
+        let from_normal = from.transform_vector(DVec3::Z);
+        let to_normal = to.transform_vector(DVec3::Z);
+        if from_normal.dot(to_normal).abs() < 0.999 {
+            return Err(PathError::NotParallel);
+        }
+        let inverse = to.rotation().conjugate();
+        let linear = |point: DVec2| -> DVec2 {
+            let local = inverse * from.transform_vector(DVec3::new(point.x, point.y, 0.0));
+            DVec2::new(local.x, local.y)
+        };
+        let translation = {
+            let offset =
+                inverse * from.transform_vector(DVec3::ZERO) + inverse * (from.translation() - to.translation());
+            DVec2::new(offset.x, offset.y)
+        };
+        let ex = linear(DVec2::new(1.0, 0.0));
+        let ey = linear(DVec2::new(0.0, 1.0));
+        let determinant = ex.x * ey.y - ex.y * ey.x;
+        let orientation = if determinant < 0.0 { -1.0 } else { 1.0 };
+        let mapper = |point: DVec2| -> Result<DVec2, PathError> {
+            let local = linear(point) + translation;
+            let x = length_to_document(local.x).map_err(PathError::Segment)?;
+            let y = length_to_document(local.y).map_err(PathError::Segment)?;
+            Ok(DVec2::new(x.millimetres_f64(), y.millimetres_f64()))
+        };
+        let mut segments = Vec::with_capacity(self.entries.len());
+        for entry in &self.entries {
+            let segment = match entry.segment() {
+                ContourSegment::Line { start, end } => {
+                    let start = point_to_geometry(start).map_err(PathError::Segment)?;
+                    let end = point_to_geometry(end).map_err(PathError::Segment)?;
+                    let start = point_to_document(mapper(start)?).map_err(PathError::Segment)?;
+                    let end = point_to_document(mapper(end)?).map_err(PathError::Segment)?;
+                    ContourSegment::line(start, end).map_err(PathError::Segment)?
+                }
+                ContourSegment::Arc { center, radius, start_angle, sweep } => {
+                    let center_mm = point_to_geometry(center).map_err(PathError::Segment)?;
+                    let center = point_to_document(mapper(center_mm)?).map_err(PathError::Segment)?;
+                    let radius = length_to_document(radius.millimetres_f64()).map_err(PathError::Segment)?;
+                    let theta = start_angle.radians_f64();
+                    let direction = DVec2::new(theta.cos(), theta.sin());
+                    let mapped =
+                        DVec2::new(ex.x * direction.x + ey.x * direction.y, ex.y * direction.x + ey.y * direction.y);
+                    let start_angle = degrees_to_document(mapped.y.atan2(mapped.x)).map_err(PathError::Segment)?;
+                    let sweep = degrees_to_document(sweep.radians_f64() * orientation).map_err(PathError::Segment)?;
+                    ContourSegment::arc(center, radius, start_angle, sweep).map_err(PathError::Segment)?
+                }
+            };
+            segments.push(segment);
+        }
+        Self::new(segments, self.closed)
+    }
+
     /// The origin a newly created drawing takes: the centre of a closed chain, or its first point.
     ///
     /// A closed chain is anchored at the middle of its bounds. An open chain is anchored at the
@@ -3138,6 +3198,48 @@ impl Path {
             return Err(PathError::Open);
         }
         Contour::assemble(self.entries.clone(), self.next_segment_id).map_err(PathError::Contour)
+    }
+
+    /// Samples a closed path into a ring in its own drawn travel order, in whole micrometres.
+    ///
+    /// Unlike [`Path::to_contour`] this does not turn a clockwise ring counter-clockwise, so a
+    /// consumer that reads the section's winding — a loft — sees the ring as it was drawn. An open
+    /// path is refused before any sampling runs.
+    pub fn sampled_ring_points(&self, tolerance_micrometres: f64) -> Result<Vec<[Length; 2]>, PathError> {
+        if !self.closed {
+            return Err(PathError::Open);
+        }
+        if !tolerance_micrometres.is_finite() || tolerance_micrometres <= 0.0 {
+            return Err(PathError::Contour(ContourError::InvalidTolerance));
+        }
+        let mut points: Vec<[Length; 2]> = Vec::with_capacity(self.entries.len().saturating_mul(2));
+        for entry in &self.entries {
+            let segment = entry.segment();
+            let start = segment.start()?;
+            if points.last() != Some(&start) {
+                points.push(start);
+            }
+            let geometry = segment.to_geom()?;
+            let mut steps = 1_usize;
+            if let ContourSegment::Arc { radius, sweep, .. } = segment {
+                steps = arc_steps(radius, sweep, tolerance_micrometres)?;
+            }
+            for step in 1..steps {
+                let fraction = step as f64 / steps as f64;
+                let point = geometry.point_at(fraction).ok_or(ContourError::InvalidTolerance)?;
+                let document = point_to_document(point)?;
+                if points.last() != Some(&document) {
+                    points.push(document);
+                }
+            }
+            if points.len() > MAX_SAMPLED_CONTOUR_POINTS {
+                return Err(PathError::Contour(ContourError::SamplingTooDetailed { max: MAX_SAMPLED_CONTOUR_POINTS }));
+            }
+        }
+        if points.len() < 3 {
+            return Err(PathError::Contour(ContourError::TooFewSamples { count: points.len() }));
+        }
+        Ok(points)
     }
 
     /// The closed path a geometry ring becomes, with fresh segment ids.
@@ -3316,6 +3418,9 @@ pub enum PathError {
         /// The tag the file carried.
         shape: PathShape,
     },
+    /// The two planes a path is mapped between are not parallel.
+    #[error("a path can be mapped only between parallel planes")]
+    NotParallel,
     /// The path is open, so it does not enclose a ring.
     #[error("an open path encloses no ring; close it before it becomes a contour")]
     Open,

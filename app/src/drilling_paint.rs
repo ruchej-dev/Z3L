@@ -21,7 +21,7 @@
 use eframe::egui::{Painter, Rect, Stroke};
 use engine::Session;
 use geom::DVec3;
-use scene::Camera;
+use scene::{Camera, SceneFrame};
 use ui::ViewFlags;
 
 use crate::gizmo_math::screen_point;
@@ -84,17 +84,29 @@ pub(crate) fn shapes_of(session: &Session, flags: &ViewFlags) -> Vec<DrillingSha
         .collect()
 }
 
-/// The node an overlay line under `pointer` names, when the hand is on one.
+/// How much deeper than a solid surface a line's closest point may lie and still count as on it.
+///
+/// A line born on a face shares the face's depth to within arithmetic noise; one hidden inside the
+/// material or beyond a board stands at least a micrometre deeper, which is the document's own
+/// resolution (X157).
+const SURFACE_SLACK_MM: f64 = 1.0e-3;
+
+/// The node an overlay line under `pointer` names, when the hand is on a visible one.
 ///
 /// A drilling has no body to ray-pick and its line lies inside the material, so the picture is the
 /// target: the pointer is measured against the projected line at the radius a line chain is picked at
-/// and the nearest one answers (U131). This is what lets a maker select a line and move it.
+/// and the nearest one answers (U131). The line is also tested against the frame's solids, so a line
+/// hidden behind a board the ray crosses first loses to that board (X157); only a line in front of or
+/// on the visible surface — or in empty air — keeps the click.
 pub(crate) fn pick(
     shapes: &[DrillingShape],
-    camera: Camera,
+    frame: &SceneFrame,
     rect: Rect,
     pointer: eframe::egui::Pos2,
 ) -> Option<model::Id> {
+    let camera = frame.camera;
+    let ray = crate::gizmo_math::ray_to(pointer, rect, camera);
+    let surface = frame.solid_hit_distance(ray);
     let mut best: Option<(f32, model::Id)> = None;
     for shape in shapes {
         let (Some(from), Some(to)) =
@@ -106,7 +118,16 @@ pub(crate) fn pick(
             continue;
         };
         let reach = scene::LINE_PICK_RADIUS_POINTS as f32;
-        if distance <= reach && best.is_none_or(|(closest, _)| distance < closest) {
+        if distance > reach {
+            continue;
+        }
+        let Some((along, _)) = scene::ray_segment(ray, shape.origin(), shape.axis_end()) else {
+            continue;
+        };
+        if surface.is_some_and(|hit| along > hit + SURFACE_SLACK_MM) {
+            continue;
+        }
+        if best.is_none_or(|(closest, _)| distance < closest) {
             best = Some((distance, shape.id));
         }
     }
@@ -180,9 +201,10 @@ mod tests {
     }
 
     #[test]
-    fn a_click_on_the_line_picks_it_though_the_board_hides_it() {
-        // A drilling's line lies inside the material, so a ray pick answers the board: the overlay's
-        // own hit test is what lets a maker select the line and move it (U131).
+    fn a_click_on_a_visible_line_picks_it_and_a_board_in_front_keeps_the_click() {
+        // U131 let a maker pick a line through the material; X157 measured that this stole a click
+        // from the visible board over a hidden bore. The overlay now answers only a line in front of
+        // or on the nearest solid surface, and a solid that crosses the ray first owns the click.
         let camera = camera();
         let rect = viewport();
         let origin = DVec3::new(0.0, 0.0, 18.0);
@@ -193,13 +215,33 @@ mod tests {
             length_mm: 30.0,
         };
         let on_the_line = screen_point(camera, rect, origin + DVec3::NEG_Z * 12.0).expect("on screen");
+        let empty = SceneFrame { camera, ..SceneFrame::default() };
         assert_eq!(
-            pick(std::slice::from_ref(&shape), camera, rect, on_the_line),
+            pick(std::slice::from_ref(&shape), &empty, rect, on_the_line),
             Some(shape.id),
-            "the hand is on the line"
+            "the hand is on a line in empty air"
         );
         let beside = on_the_line + eframe::egui::vec2(40.0, 0.0);
-        assert_eq!(pick(std::slice::from_ref(&shape), camera, rect, beside), None, "a hand far from it names nothing");
+        assert_eq!(pick(std::slice::from_ref(&shape), &empty, rect, beside), None, "a hand far from it names nothing");
+        // A wall between the camera and the line takes the click, as the rendered picture shows the
+        // wall and hides the line (X157).
+        let mut wall = SceneFrame { camera, ..SceneFrame::default() };
+        let mesh = std::sync::Arc::new(geom::MeshData {
+            positions: vec![
+                [-500.0, -500.0, 100.0],
+                [500.0, -500.0, 100.0],
+                [500.0, 500.0, 100.0],
+                [-500.0, 500.0, 100.0],
+            ],
+            normals: vec![[0.0, 0.0, 1.0]; 4],
+            indices: vec![0, 1, 2, 0, 2, 3],
+        });
+        wall.push(scene::Drawable::new(model::Id::new(10).expect("id"), mesh, geom::DMat4::IDENTITY, [1.0; 4]));
+        assert_eq!(
+            pick(std::slice::from_ref(&shape), &wall, rect, on_the_line),
+            None,
+            "a line hidden behind a solid loses to it"
+        );
     }
 
     #[test]

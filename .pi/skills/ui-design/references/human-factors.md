@@ -65,6 +65,33 @@ to trust a feeling. Values are the floor for a desktop tool at 100 % scale; they
 - **Grouping** (Gestalt proximity): 4 pt (`theme::STEP`) separates related controls, 8–12 pt
   separates groups; a caption belongs to its group, not to the screen.
 
+## Access and search
+
+- **Two interactions to the frequent action** (our rule; Fitts + Hick): from the object in hand a
+  frequent verb is a click, a key or one menu away. Three or more steps is a finding unless the
+  action is rare, and a rare action belongs in the palette, not in the ribbon or the pointer menu.
+- **Keyboard is a first-class path**: every form, field, menu and list answers Tab/Arrow, Enter and
+  Escape; a mouse-only gesture has a command id and a key or palette row. A key never shadows a
+  text field or a running tool.
+- **Search threshold**: a list that can grow past about 7–10 rows gets a filter field; it matches
+  the term the maker says (name substring, kind, material), prints the match count and an empty
+  answer, keeps the selection visible, and Escape clears the filter before closing the surface.
+- **Menu size**: a context menu is a short grammar of the object under the pointer — the frequent
+  verbs first, related rows in one section, destructive last. If it needs scrolling, cull or move
+  the rare rows to the card or palette (Hick; ADR 0115, 0117).
+
+## Forms
+
+- **One column of labels, fields aligned**, order follows the work; a group has one caption and 4 pt
+  (`theme::STEP`) between related rows, 8–12 pt between groups.
+- **One primary action.** A form that edits a preview has one commit (or a live form with one
+  Apply), and Escape cancels; validation is a sentence with a reason, not a colour alone.
+- **Exactness first**: a dimension is the shared scrub with its unit outside; a slider is a
+  secondary control for a continuous, non-critical value (opacity, strength), never the only way to
+  type a size. The displayed and stored value agree.
+- **Dependent fields**: show the relation — disabling with a reason or updating together — rather
+  than silently ignoring an input. The longest real value fits the narrowest panel.
+
 ## Text
 
 - One term per idea, taken from `PROJECT.md` and the domain documents; a synonym is a bug.

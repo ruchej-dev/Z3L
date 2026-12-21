@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use geom::DVec3;
 use units::Length;
 
+use super::contact_cutline::{ContactCutoutPlan, strip_contact_cutout_links};
 use crate::frame::children_center;
 use crate::tree::{assign_new_ids, count_nodes, node_height, remap_references};
 use crate::*;
@@ -106,6 +107,38 @@ impl Project {
         Ok(next_revision)
     }
 
+    /// Assigns or clears the render appearance of many nodes, bumping the revision once (U173).
+    ///
+    /// Every node must be a panel or an object below the root; the first one that is not refuses
+    /// the whole batch and nothing is written, so a selector that happened to include a container
+    /// cannot leave half the scene painted.
+    pub fn set_nodes_material(&mut self, changes: &[(Id, Option<Appearance>)]) -> Result<Revision, ProjectError> {
+        if changes.is_empty() {
+            return Ok(self.revision);
+        }
+        for (id, _) in changes {
+            if *id == self.root.id() {
+                return Err(ProjectError::RootImmutable { id: *id });
+            }
+            match self.node(*id) {
+                Some(Node::Panel(_) | Node::Object(_)) => {}
+                Some(_) => return Err(ProjectError::NodeHasNoMaterial { id: *id }),
+                None => return Err(ProjectError::NodeNotFound { id: *id }),
+            }
+        }
+        let next_revision = self.next_revision()?;
+        for (id, appearance) in changes {
+            match self.node_mut(*id) {
+                Some(Node::Panel(panel)) => panel.set_render_material(*appearance),
+                Some(Node::Object(object)) => object.set_render_material(*appearance),
+                Some(_) => return Err(ProjectError::NodeHasNoMaterial { id: *id }),
+                None => return Err(ProjectError::NodeNotFound { id: *id }),
+            }
+        }
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
     /// Assigns or clears where a node places its material's picture on itself, bumping the revision.
     ///
     /// A panel and an object draw a surface, so each may say how its material's picture covers it —
@@ -129,6 +162,38 @@ impl Project {
             Node::Container(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => {
                 return Err(ProjectError::NodeHasNoDecor { id });
             }
+        }
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
+    /// Assigns or clears the texture direction of a panel's material picture, bumping the revision
+    /// once (U183).
+    ///
+    /// Only a panel carries a texture direction: an object, a container, a camera, a light, an
+    /// instance and a drilling draw no panel material slot and are refused with the node id. `None`
+    /// clears the direction, so the frame falls back to the record's default and then to the
+    /// quarter-turn mapping.
+    pub fn set_node_decor_direction(
+        &mut self,
+        id: Id,
+        direction: Option<DecorDirection>,
+    ) -> Result<Revision, ProjectError> {
+        if id == self.root.id() {
+            return Err(ProjectError::RootImmutable { id });
+        }
+        let next_revision = self.next_revision()?;
+        let Some(node) = self.node_mut(id) else {
+            return Err(ProjectError::NodeNotFound { id });
+        };
+        match node {
+            Node::Panel(panel) => panel.set_decor_direction(direction),
+            Node::Object(_)
+            | Node::Container(_)
+            | Node::Camera(_)
+            | Node::Light(_)
+            | Node::Instance(_)
+            | Node::Drilling(_) => return Err(ProjectError::NodeHasNoTextureDirection { id }),
         }
         self.revision = next_revision;
         Ok(next_revision)
@@ -228,21 +293,37 @@ impl Project {
         Ok(next_revision)
     }
 
+    /// Renames several nodes in one revision and one undo entry (U182).
+    ///
+    /// Every id must be in the document; the first missing one refuses the whole batch and writes
+    /// nothing. The names are stored verbatim, as [`Project::rename_node`] stores one.
+    pub fn rename_nodes(&mut self, renames: &[(Id, String)]) -> Result<Revision, ProjectError> {
+        if renames.is_empty() {
+            return Ok(self.revision);
+        }
+        for (id, _) in renames {
+            if !self.contains_node(*id) {
+                return Err(ProjectError::NodeNotFound { id: *id });
+            }
+        }
+        let next_revision = self.next_revision()?;
+        for (id, name) in renames {
+            if *id == self.root.id() {
+                self.root.set_name(name.clone());
+            } else if let Some(node) = self.node_mut(*id) {
+                node.set_name(name.clone());
+            }
+        }
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
     /// Replaces a panel or container placement and bumps the revision once.
     ///
     /// The root container defines the world frame and cannot be moved. The placement stays relative to
     /// the parent container, so moving a container moves all of its leaves.
     pub fn set_node_placement(&mut self, id: Id, placement: Placement) -> Result<Revision, ProjectError> {
-        if id == self.root.id() {
-            return Err(ProjectError::RootImmutable { id });
-        }
-        let next_revision = self.next_revision()?;
-        let Some(node) = self.node_mut(id) else {
-            return Err(ProjectError::NodeNotFound { id });
-        };
-        node.set_placement(placement);
-        self.revision = next_revision;
-        Ok(next_revision)
+        self.set_node_placements(&[(id, placement)])
     }
 
     /// Replaces several node placements at once and bumps the revision once.
@@ -268,13 +349,45 @@ impl Project {
             }
         }
         let next_revision = self.next_revision()?;
+        // A bound item may slide on its host face or turn about its normal, never lift off it; a
+        // host move carries every attached item in the same revision (H3, ADR 0362). A cutline on
+        // the plane rewrites its derived cutout in that same revision (H4, ADR 0365).
+        let mut bindings: Vec<(Id, ContactHost)> = Vec::new();
+        let mut cutouts: Vec<(Id, ContactCutoutPlan)> = Vec::new();
+        for (id, placement) in placements {
+            if let Some(updated) = self.slide_contact_binding(*id, *placement, placements)? {
+                let plane = self.contact_plane(*id).ok_or(ContactError::NoContactPlane { node: *id })?;
+                let plan = self.plan_contact_cutout(&plane, &updated, self.contact_cutout(*id))?;
+                bindings.push((*id, updated));
+                cutouts.push((*id, plan));
+            }
+        }
+        if !cutouts.is_empty() {
+            let mut plans: Vec<ContactCutoutPlan> = cutouts.iter().map(|(_, plan)| plan.clone()).collect();
+            self.reserve_contact_cutout_ids(&mut plans)?;
+            for ((_, slot), reserved) in cutouts.iter_mut().zip(plans) {
+                *slot = reserved;
+            }
+        }
         for (id, placement) in placements {
             let Some(node) = self.node_mut(*id) else {
                 return Err(ProjectError::NodeNotFound { id: *id });
             };
             node.set_placement(*placement);
         }
+        for (id, binding) in bindings {
+            let value = serde_json::to_value(&binding).map_err(|_| ContactError::NonFinite)?;
+            let Some(node) = self.node_mut(id) else {
+                return Err(ProjectError::NodeNotFound { id });
+            };
+            node.properties_mut().insert(SYSTEM_CONTACT_HOST, PropertyValue::structured(value))?;
+        }
+        for (id, plan) in &cutouts {
+            self.apply_contact_cutout(*id, plan)?;
+        }
         self.revision = next_revision;
+        let explicit: Vec<Id> = placements.iter().map(|(id, _)| *id).collect();
+        self.propagate_contact_hosts(&explicit);
         Ok(next_revision)
     }
 
@@ -289,6 +402,8 @@ impl Project {
             return Err(ProjectError::NodeNotFound { id });
         }
         let next_revision = self.next_revision()?;
+        self.clean_removed_contact_cutouts(&[id]);
+        self.detach_hosts_leaving(&[id]);
         if self.detach(id).is_none() {
             return Err(ProjectError::NodeNotFound { id });
         }
@@ -318,6 +433,8 @@ impl Project {
             return Err(ProjectError::NoNodes);
         }
         let next_revision = self.next_revision()?;
+        self.clean_removed_contact_cutouts(&targets);
+        self.detach_hosts_leaving(&targets);
         for id in &targets {
             if self.detach(*id).is_none() {
                 return Err(ProjectError::NodeNotFound { id: *id });
@@ -352,6 +469,7 @@ impl Project {
         let mut map = BTreeMap::new();
         let new_id = assign_new_ids(&mut copy, &mut ids.into_iter(), &mut map)?;
         remap_references(&mut copy, &map);
+        strip_contact_cutout_links(&mut copy);
         // A copied pair carries its joints and a copied board does not: the joint joins the copy only
         // when every panel it names was copied with it (K13, `docs/domain/fasteners.md` §5).
         let drafts = self.copy_connections(&map);
@@ -538,7 +656,7 @@ fn rebase_node_origin(node: Node, strategy: FrameAnchor) -> Result<Node, Project
                     object.set_pivot(pivot);
                     Ok(Node::Object(object))
                 }
-                Geometry::Primitive(_) => Err(ProjectError::OriginRebase { id }),
+                Geometry::Primitive(_) | Geometry::Profile(_) => Err(ProjectError::OriginRebase { id }),
             }
         }
         Node::Container(mut container) => {

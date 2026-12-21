@@ -48,6 +48,48 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
+- `[ ]` **Y44** Render region is drawn with a viewport frame, not only typed numbers
+  Why: the render region is currently set only by numeric fields in the UI; in Blender the
+   region is dragged directly in the viewport.
+  Shape: Add render-region selection by dragging a rectangle directly in the render viewport
+   rather than only typing numbers; the drawn frame marks the area that will be rendered or
+   re-rendered, and the existing numeric fields stay and stay synchronized with the frame.
+  Done: Tests cover the region frame geometry and the region commands and state; a visual check
+   screenshot shows the dragged frame in the render view; cargo xtask ci is green.
+  `files: app/src/render_place.rs,crates/ui/src/render_page.rs,app/src/document.rs`
+
+- `[ ]` **Y43** Live viewport render is sluggish when orbiting, zooming and starting a render
+  Why: in the live render mode orbiting the camera is heavy and wheel zoom stutters so the
+   result only appears after the render ends, and the first render start is slow; Blender's
+   rendered viewport keeps the scene rendering while the camera orbits quickly.
+  Shape: Make live viewport camera move/rotate and wheel zoom responsive while a live render
+   runs: while a mouse gesture is active use a fast interactive pass (a cheap preview or the
+   existing accumulated picture) and debounce the full-quality refresh until about a second
+   after release, like Blender's rendered viewport; make the first render start faster;
+   rotation, pan and zoom must stay responsive during the render without blocking the UI.
+  Done: Tests or measurements of the response time during orbit/zoom and of the first-render
+   start meet thresholds stated in the note; a visual check confirms the interactive picture
+   and the settled render; cargo xtask ci is green.
+  `files: app/src/render_place.rs,app/src/preview.rs,app/src/document.rs,crates/final/src/job.rs,crates/final/src/lib.rs`
+
+- `[ ]` **U214** Contact surfaces are an external tool with step guides and live highlights, not a card section
+  Why: the contact plane authoring/attach mechanism (H5, ADR 0369) sits inside the
+   placement/object cards; it is hard to understand (no visual step helpers) and placing one
+   object onto another by contact surface does not work; contact placement is essentially a
+   move/rotate gesture, not a card form.
+  Shape: Remove the contact-plane creation/placement mechanism from object/placement cards. Put
+   it into a dedicated thematic tools section (external tool group, e.g. ribbon tools for
+   contact surface): author/attach/place/clear/detach contact surfaces from there. Make
+   placement by contact surface work, extended into the object move and rotate tools: during a
+   move/rotate drag the contact surfaces are highlighted live so the person sees when they
+   touch; visual step assistants guide each step (which face/object to pick, where the contact
+   goes, confirm/cancel). Existing node.contact_plane.* / node.contact.place commands remain
+   the engine surface; the tool drives them (one undo per landing where applicable).
+  Done: Tests cover placing and turning an object onto another by contact surface through the
+   move/rotate tool path and the highlight/step states; the card no longer carries contact
+   authoring; a visual check screenshot; cargo xtask ci is green.
+  `files: crates/ui/src/placement_card.rs,crates/ui/src/inventory.rs,crates/ui/src/editor/insert.rs,app/src/translate_gizmo.rs,app/src/rotate_gizmo.rs,app/src/gizmo_math.rs,app/src/document.rs,crates/model/src/project/contact_cmds.rs`
+
 ## Bugs
 
 ## Next
@@ -65,43 +107,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    refused with the material named; the document carries the card reference, not the card.
   `files: crates/ui/src/settings.rs,app/src/settings_store.rs,crates/catalog`
 
-- `[ ]` **Q2** the prototype mechanism is recorded as a decision, and the four open questions are the owner's
-  Why: Sections 15 to 18 settle the three kinds, the section frame, the plane skeleton, the
-   dissolve targets and the card, and no task may cite a decision that does not exist. Four
-   questions are still open, so the record waits for the owner's answers.
-  Shape: An ADR from sections 15 to 18, the draft trimmed to what was accepted, and the four
-   open questions in plan/questions.md.
-  Done: cargo xtask docs lists the record, section 18 keeps the seed list, and
-   plan/questions.md carries the four questions.
-  `files: docs/domain/prototypes.md,docs/decisions/README.md`
-- `[ ]` **Q1** a node can say it is a compartment, what kind of prototype built it, and that it is frozen by hand
-  Why: The prototype work needs three facts the document cannot store today: which container is
-   a section, which prototype and card produced a node, so a command works while the library is
-   missing, and which released node the parent must no longer rewrite.
-  Shape: Three reserved node properties validated by type: compartment (a flag), prototype.kind
-   (case, fitout or assembly) and manual (a flag). A wrong type is readable error; a scene
-   opens without the library.
-  Done: A test round-trips a node carrying all three keys, a wrong type is a readable error,
-   and a missing prototype library changes nothing in the load.
-  `files: crates/model/src/properties.rs,crates/model/src/project/query.rs`
-- `[ ]` **Y17** the card edits a node's decor mapping beside the slot its material sits in
-  Why: Y15 landed the field, the command and the frame's composition, and nothing draws a field
-  for them: the capability is an `Api` row and the `[ui]` debt entry says why. Its place is
-  beside the render material slot, and that slot is U129's, so this entry waits for it — a
-  mapping row above which no material row stands is a field a person can move with nothing
-  visible to move it against.
-  Shape: One section on the panel card and one on the object card, below the material row U129
-  adds: a scale (a length of board per picture width), the two offsets in the node's own
-  axes and a quarter-turn switch, all in one edit scope so a drag of any of them is one undo
-  entry; the record's numbers stand as the quiet value while no mapping is set, a clear row
-  returns to them, and the section draws nothing when the node's record names no picture.
-  The row moves from `Api` to `Card` in the inventory, and the debt entry leaves in the same
-  change.
-  Done: Tests: the card dispatches `node.decor.set` with the typed numbers and one undo entry per
-  settled edit; a node with no mapping shows the record's numbers and the clear row clears the
-  field; a node whose record names no picture draws no section; `cargo xtask ui-rules`,
-  `cargo xtask plan` and `cargo xtask ci` are green, and the `[ui]` debt entry is gone.
-  `files: crates/ui/src/panel_card.rs,crates/ui/src/object_card.rs,crates/ui/src`
 - `[ ]` **Q3** a drawer and a door are prototypes their hardware dictates, and a workshop authors its own
   Why: The owner, 2026-11-30: a drawer's construction is dictated by its runner, and a door's
    by its hinge. Shipping drawer variants as code is dead weight the day that runner leaves the
@@ -123,7 +128,2240 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **K31** a fixing arrives as the joint and the drilling it is, never as two 3.5 mm bodies
+- `[ ]` **O46** A catalogue record names its render material in the window and headless authoring, so an edge band wears the facade finish
+  Why: Observation: the 2026-12-19 kitchen catalogue (`~/.config/z3l/nomenclature/packages/k3`)
+   holds 2799 edge-banding items, none matching EGGER H1424 or H1713 and existing scenes use
+   legacy 1 mm ids; a record already carries `render_material` in its envelope
+   (`crates/catalog/src/wire.rs`, O16), the catalogue window authors records (O23, O28, O43)
+   but its card has no render-appearance row, and there is no headless authoring operation to
+   create or edit a record with a render material, so the 0.5 mm body and 2.0 mm facade bands
+   linked to the Pale Oak record could not be created without hand-editing package files.
+   Expectation: a workshop can author an edge-banding record with thickness, width and render
+   appearance through the window and a headless command, and can list or read records
+   headlessly.
+  Shape: Add the render appearance row (base and optional finish chosen from the workshop
+   render library, unset and lost-id shown as today) to the catalogue record card for every
+   kind that can wear one; add one validated authoring operation in the catalogue write layer
+   used by the card and by a headless `z3l catalogue`/command surface to create, edit, list and
+   read records including thickness, width and `render_material`, reusing `FolderWriter`'s lock
+   and whole-directory validation and never writing package files from UI code directly.
+  Done: A test authors 0.5 mm and 2.0 mm edge-banding records linked to a render material,
+   reloads the package and asserts `Catalogue::banding` and `Catalogue::material` return the
+   new fields and the JSON carries `render_material`; the card edits and clears the appearance;
+   a write naming a missing library number or an invalid width is a named refusal; headless
+   list/read works; cargo xtask ci is green.
+  `files: crates/ui/src/catalogue.rs,crates/catalog/src/write.rs,crates/catalog/src/wire.rs,app/src/cli.rs`
+- `[ ]` **I9** K3 bent panels, profiles and plinths and Basis bent panels import as those entities instead of being refused or baked
+  Why: Observation: `plan/questions.md` keeps a Basis `Bent` panel refused with a sentence
+   until the bend exists and `crates/import/src/basis/scene.rs` refuses a node with `Bent` or
+   `BentContour`; the K3 project import maps boards to panels and has no path for a K3 bent
+   panel, a profile linear member or a profile plinth as K3 stores them. Once D9, N42 and N43
+   land, an imported file keeps those shapes as the entities they are instead of refusing them
+   or baking them to a mesh. Owner decision, 2026-12-19: these entities exist as in K3.
+  Shape: Map a K3 file's bent panel and its profile/plinth linear members onto D9/N42/N43 with
+   the file's numbers (bend form and radius or sagitta, section record, length X and Y, end
+   cuts, plinth type), and map a Basis `Bent`/`BentContour`/`BentDirection` node to a bent
+   panel; update the import report and the open question, and keep a named refusal only for a
+   shape the entities cannot express.
+  Done: Tests import a K3 project with a bent panel and a profile plinth and a Basis scene with
+   a bent panel and assert the nodes are the new entities carrying the file's bend, section and
+   end numbers with no refusal counted; an unrepresentable bend is still refused naming its
+   object; cargo xtask ci is green.
+  `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
+- `[ ]` **J35** The skills teach procedural materials, banding authoring, lighting parity and the new body families
+  Why: Observation: the 2026-12-19 kitchen session found the skills cover tuning an existing
+   material, headless recipe runs, photo staging and planar panel features, but not creating
+   materials from procedural or generated textures (nor the linear-RGB and Length units of the
+   materials surface), authoring edge-banding records with render appearances and replacing a
+   panel set's bands, diagnosing viewport-versus-render lighting parity, or adding a new
+   document body family (bent panel, profile, plinth) as K3 has it; `create-command` and
+   `panel-geometry-feature` stop at commands and planar machining. The live-window MCP workflow
+   gap is dropped because the owner disabled MCP in pi.
+  Shape: Update `.pi/skills/material-authoring/SKILL.md` with procedural textures, linear RGB,
+   Length scale units and banding render appearance; update
+   `.pi/skills/visual-render-check/SKILL.md` with the viewport-versus-final parity probe and
+   when to run it; update `.pi/skills/headless-recipe-workflow/SKILL.md` or
+   `scene-clean-materialize/SKILL.md` with material-swap and bulk banding recipes; and add or
+   extend a skill for a new document body family with the model, param, kernel, mesh, engine
+   and UI steps and the K3 prior-art citations; keep every SKILL.md under 200 lines and each
+   reference under 150.
+  Done: `cargo xtask skills` is green and every updated or new skill names the commands, unit
+   conventions, file anchors and diagnosis steps it teaches; no skill depends on a disabled pi
+   MCP configuration; a new interface skill is listed in `AGENTS.md` §1.3 as the gate requires.
+  `files: .pi/skills,crates/mcp/src/skills.rs,AGENTS.md`
+- `[ ]` **V7** Box and cylinder are ready primitive aliases, and a cone is drawn as a base circle, height and top radius
+  Why: The owner saw Box and Cylinder created through base drawing and extrusion and wants them
+   available as ready primitives by alias, while the cone phantom currently draws a sphere and
+   the cone gesture must ask base circle, height and apex radius in that order.
+  Shape: Keep Box and Cylinder stored as constructive bodies but add parameterised alias
+   commands (`object.cuboid.create` already exists; add `object.cylinder.create` with radius,
+   height and segments) and card fields/edit that present them as Box/Cylinder primitives;
+   expose them through the primitive cells and API. Draw a cone-specific phantom, and change
+   the cone tool to a three-step operation: base circle, height, top radius with live cone
+   preview, typed fields, Enter commit and Escape cancel in one edit scope. Amend ADR 0141 and
+   update inventory and UI audits.
+  Done: Tests create a box and cylinder from parameters and edit each in one undo entry with
+   card fields; the cone tool walks circle, height and top radius with the correct cone preview
+   at every step, cancels with no document left and commits one undo entry; the phantom is
+   never a sphere; ribbon/inventory tests and cargo xtask ci are green.
+  `files: crates/engine/src/object_cmds.rs,crates/ui/src/editor/drawing.rs,app/src/draw_gizmo.rs,app/src/extrude_gizmo.rs,crates/ui/src/draw.rs,crates/ui/src/toolbars/spec.rs,app/src/document.rs,crates/ui/src/object_card.rs`
+- `[ ]` **N47** A node moves to another group without moving in the world
+  Why: The owner reported that an object cannot be moved into another group; node.group wraps
+   siblings and node.ungroup flattens, but no command reparents an existing node while
+   preserving its world placement, and the debt file records the gap and the missing host check
+   on reparent.
+  Shape: Add `node.reparent` taking nodes, a target container and an optional order index:
+   preserve world placement by converting to the new parent frame, refuse the
+   root/self-descendant/cycle/depth overflow, apply class host and mount rules, support
+   multiple nodes as one undo entry and update the scene tree UI with drag/drop and a Move to
+   group action. Add the missing host/class guards recorded in plan/debt.md.
+  Done: Tests move a panel and a multi-selection between groups with identical world bounds,
+   refuse reparenting a container into its own descendant and root, enforce host/class rules,
+   undo restores the old parent and order; the tree action dispatches the command and the
+   inventory/UI tests are green; cargo xtask ci is green.
+  `files: crates/model/src/project/node_cmds.rs,crates/engine/src/node_cmds.rs,crates/ui/src/scene_tree.rs,crates/ui/src/inventory.rs,app/src/document.rs`
+- `[ ]` **N48** An array repeats one object with parametric count and spacing as linked instances or copies
+  Why: The owner planned an array feature for chairs, lamps, shelves and panels; today only
+   node.duplicate makes independent copies one at a time, with no parametric spacing or link
+   mode.
+  Shape: Add a typed array record or object command (parent, source node or asset/instance
+   reference, per-axis count and spacing, direction/frame, mode copies vs linked instances)
+   with validated limits, one preview and one undo entry; moving or editing the source updates
+   linked members, collapsing/baking copies materialises them; expose a tool/card with live
+   preview and inventory/UI audit; record an ADR.
+  Done: Tests create a 2 x 3 array from a chair, assert member positions and bounds, edit
+   count/spacing in one undo entry, verify linked members follow a source edit and copies do
+   not, refuse zero/negative counts and hostile totals, render/pick the result, and cargo xtask
+   ci is green.
+  `files: crates/model/src/project,crates/engine/src/node_cmds.rs,crates/engine/src/object_cmds.rs,crates/ui/src/placement_card.rs,crates/ui/src/scene_tree.rs,app/src/document.rs`
+- `[ ]` **P36** A generated project knowledge base and capability lookup tells an agent every feature and where its detail lives
+  Why: The owner asked for a persistent project knowledge/RAG memory after an agent missed an
+   existing mechanism; the repository already has the map, decisions, domain docs, notes,
+   skills and generated command schemas, but no one complete validated index or deterministic
+   lookup that makes every capability findable without embedding infrastructure.
+  Shape: Add a generated and gate-checked knowledge index over every registered command id,
+   class row, plan map row, ADR, domain chapter and skill with stable anchors, plus a
+   deterministic `cargo xtask kb <query>` lookup that returns citations and paths; every new
+   command/class/map row must enter the index or the gate fails; add a `project-knowledge`
+   skill and AGENTS pointer telling agents to consult it before building. Keep it in-repo,
+   offline and std-only; evaluate vector embeddings only if lexical lookup proves insufficient.
+  Done: The index covers every command, class row and map row; a stale/missing entry fails the
+   gate; lookup finds the room shell, contact-plane and primitive mechanisms with file and doc
+   citations; the skill passes cargo xtask skills and AGENTS names it; cargo xtask ci is green.
+  `files: xtask/src/main.rs,plan/map.md,AGENTS.md,.pi/skills,docs/domain,plan/STATUS.md`
+
+## Done
+
+- `[x]` **Y42** The opening is sampled as its own mesh, so a non-rectangular window lights the room without blotches
+  Why: The portal is one largest empty inscribed rectangle found by the heuristic in
+   `app/src/scene_build.rs`; a non-rectangular or mullioned opening is only approximated and
+   the rest of the aperture is reachable through area sampling alone, which is where the
+   remaining variance and blotchy penumbra come from: Y24 measured 0.144 to 0.0265 relative
+   RMSE at 32 samples with the rectangle, not to zero. The audit proposed triangulating the
+   actual opening with a CDF, which is the right development once the correctness fixes of Y37
+   and Y38 land.
+  Shape: Build the portal as a mesh from the aperture the wall leaves, triangulate it, build a
+   cumulative area table over its triangles, sample a point with a real pdf and feed the
+   existing three-strategy MIS with that pdf instead of the rectangle density; keep the
+   inscribed rectangle as the fallback when triangulation refuses. The three strategies stay
+   weighted by the power heuristic and the lights behind the opening keep the same ids Y24
+   persists.
+  Done: A test on an L-shaped and a mullioned aperture shows the sampled pdf integrates to one
+   and the strategy weights sum to one; the kitchen scene at 32 samples improves relative RMSE
+   against the no-portal run and does not regress against the rectangle, with both numbers in
+   the note; the rectangle fallback is exercised by a test.
+  `files: app/src/scene_build.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs` — `f07f46b`
+
+- `[x]` **U213** Live camera manipulation and a render frame — the camera and the view through it move live, and the camera shows its actual render field
+  Why: now moving or turning the camera gizmo does not show the result live: the camera and the
+   view only settle after the gesture ends, and the person cannot see what part of the scene
+   the camera will render at its resolution.
+  Shape: While the camera figure is dragged or rotated (any move or rotate gesture on the
+   camera node), the camera object moves and turns live and the viewport looking through that
+   active camera updates live in the same gesture (no wait for the gesture to end; a cheap
+   preview or frame is enough and the UI must not block). The camera view draws a frame
+   (passepartout) marking exactly the region rendered for the camera's configured resolution,
+   aspect and projection (perspective or orthographic), like Blender's dashed central rectangle
+   in the camera view (reference: /home/alx/Pictures/Screenshots/Screenshot from 2026-12-21
+   05-36-39.png), and the frame follows camera resolution, aspect and projection changes live.
+  Done: Tests cover the live view update during a camera drag or rotate gesture and the frame
+   geometry matching the camera's resolution aspect and projection; a visual check screenshot
+   shows the camera view with the frame; cargo xtask ci is green.
+  `files: app/src/scene_gizmo.rs,app/src/gizmo_math.rs,app/src/scene_build.rs` — `3071e5b`
+
+- `[x]` **Y41** Direct and indirect light are filtered apart and the guide carries geometry, material and visibility, so a shadow edge stays an edge
+  Why: In an ordinary run the a-trous filter sees direct and indirect light summed, so the
+   noisy indirect part decides how much a sharp direct shadow is blurred; the guide carries
+   albedo, shading normal and distance only, so on a uniform wall a light edge is not an edge;
+   the brightness stop `SIGMA_RADIANCE = 0.4` barely slows a 20 percent step; and the blend
+   `alpha = r2 / (r2 + t2)` with `t = 0.2` percent is about 1 at working sample counts, so the
+   filtered picture all but replaces the samples. The audit named the filter the first suspect
+   for the blotches, and the split with albedo demodulation is already written behind the time
+   budget (Y21).
+  Shape: Run the split demodulated filter always rather than only under a time budget, classify
+   by vertex rather than by the first bounce, and extend the guide with the geometric normal, a
+   material or object id, roughness and a visibility or shadow term so a shadow edge survives.
+   The radiance stop becomes a number with both ends written, and the level count is chosen by
+   measurement. Every step is compared on the Y36 bench or a fixed-seed matrix, never by taste.
+  Done: A test on a synthetic step edge shows the direct and indirect parts filtered apart and
+   the edge preserved within a stated tolerance; a test shows the blend gives the samples at
+   the target error and the filter below it; the kitchen crop at 32 samples with and without
+   the change is compared at 1:1 in the note; the gate is green.
+  `files: crates/final/src/denoise.rs,crates/final/src/gpu/layout.rs,crates/final/src/gpu/mod.rs` — `28aee00`
+
+- `[x]` **Y40** A render dumps its own guide, light and filter stages as linear pictures, so a defect is measured rather than guessed
+  Why: The audit of the blotches went in circles because raw Monte Carlo noise and a filter
+   smudge look alike: a run offers only the finished picture, with no way to see albedo,
+   normal, distance, variance, direct and indirect light apart, and no way to set how many
+   a-trous levels the filter runs. The split filter and its demodulation already exist but turn
+   on only with a time budget, so the ordinary run cannot show them. Every hypothesis then
+   costs a render and a guess, which is exactly how the reports disagreed.
+  Shape: A `--aov` option on `z3l render` writes one linear picture per named channel (raw,
+   direct, indirect, albedo, normal, distance, variance, visibility); `--denoise-levels 0..3`
+   sets the filter depth; and the note documents one fixed-seed matrix of samples, denoise,
+   levels and retire states. The pictures are diagnostic files with a stated scale, not a
+   document type and not an interface surface, so 16-bit linear output stays with Y35.
+  Done: Each AOV writes a picture whose channel a test reads back within rounding;
+   `--denoise-levels 0` returns the samples unchanged; the matrix runs from one documented
+   command and its pictures are attached to the note; the render help names both options.
+  `files: app/src/cli.rs,crates/final/src/denoise.rs,crates/final/src/image.rs,crates/final/src/gpu/layout.rs` — `709a3b8`
+
+- `[x]` **U212** Redo the camera as a Blender-style depth-tested object: a pyramid with a rectangular base and a shaded direction triangle, fixed world size, photographic default aim
+  `files: app/src/scene_build.rs` — `0b7533f`
+
+- `[x]` **Y39** Sampling stops only when a pixel is converged, and a switch can turn the early stop off for an experiment
+  Why: A pixel retires when its own estimate of the relative error falls under 1 percent after
+   32 samples (`retires`, `shader.wgsl`, `RETIRE_RELATIVE_ERROR`), and nothing can turn that
+   off: not `Settings`, not the CLI, not the Render place. With a heavy tail, such as light
+   through an opening, 32 samples underestimate the variance, so the pixel stops with a wrong
+   mean and a higher requested sample count never touches it, which is one credible reading of
+   the report that more samples do not help. The audit asked for the experiment and the tracer
+   cannot run it.
+  Shape: A `--no-retire` flag on the render and render-batch lines carried through `Settings`
+   into the dispatch loop as one boolean, plus a revisit of the estimate: variance from the
+   accumulator is biased low on a heavy tail, so either the minimum sample count rises, or the
+   test uses a wider confidence bound or a running maximum. The switch is diagnostic first; the
+   policy change waits for the measurement.
+  Done: A render with `--no-retire` traces the full requested sample count and a test reads the
+   per-pixel counters to prove every pixel reached it; a test on a synthetic heavy-tail pixel
+   set shows the revised estimate retires it later than the current one and a smooth pixel no
+   earlier; the command help line names the flag.
+  `files: crates/final/src/gpu/shader.wgsl,app/src/cli.rs,crates/final/src/gpu/mod.rs` — `5a95f8a`
+
+- `[x]` **Y36** A converged reference bench measures final-render quality with stated error metrics
+  Why: The owner wants Maxwell quality, and that is measurable only against a converged
+   reference. Device tests check fixtures for specific effects, but no shared benchmark tracks
+   noise, bias and regressions across lighting, material and camera changes.
+  Shape: Add an in-tree reference bench of small fixtures: interior daylight through glass,
+   glossy metal and lacquer, a caustic through a pane, and wood and parquet textures. Each
+   fixture has a stored high-sample reference and per-image RMSE and PSNR against it,
+   thresholds per fixture, and a headless report from a test or CLI; no timing dependency.
+   Record the refresh procedure for references in an ADR or note.
+  Done: The bench runs headlessly through the GPU device tests, prints per-fixture error and
+   passes on the current tree; a deliberate change (photon map on, denoise off, one light off)
+   moves the metric in the expected direction; the refresh procedure is documented; cargo xtask
+   ci is green.
+  `files: crates/final/src/device_tests.rs,crates/final/src/denoise.rs,crates/final/src/lib.rs` — `9e0ed1b`
+
+- `[x]` **Y35** A spectral transport mode and 16-bit image output complete the colour pipeline
+  Why: Maxwell is spectral: wavelength-dependent refraction, absorption, dispersion and light
+   spectra, and a photographic pipeline writes more than 8-bit PNG. Our tracer is RGB and
+   writes 8-bit PNG, which caps glass, dispersion and colour fidelity and leaves no headroom
+   for grading.
+  Shape: Add an opt-in spectral mode that samples a wavelength per path and converts emitted
+   spectra through CIE XYZ to linear sRGB, evaluating light spectra and glass absorption and
+   dispersion per wavelength, while RGB mode stays the default and byte-identical. Add 16-bit
+   PNG and TIFF (or a pure-Rust EXR encoder within the licence budget) beside the 8-bit PNG,
+   validate format and size; record an ADR for the cost and the colour pipeline.
+  Done: Tests render the same fixture in RGB and spectral modes and compare within a stated
+   tolerance at the mode switch; a dispersed glass prism produces ordered spectral fringes only
+   in spectral mode; 16-bit output round-trips linear values at the expected bit depth; hostile
+   formats or spectral settings are named refusals; cargo xtask ci is green.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/look.rs,crates/final/src/image.rs,crates/final/src/job.rs,crates/final/src/bsdf.rs` — `e45e83a`
+
+- `[x]` **Y38** A secondary ray leaves a surface along its geometric normal and a scaled offset, so contacts do not leak
+  Why: The secondary ray starts `SURFACE_BIAS = 0.1` mm along `frame.normal`, which is the
+   shading normal after bump and normal maps; on a 16 mm panel, a tight gap or a textured board
+   the offset can point across the surface and either miss the face it left or leave the
+   geometric surface, which shows as light leaks at contacts and dots along a terminator. The
+   audit raised it as a correctness item, not a look item.
+  Shape: Offset along the geometric normal on the side the ray leaves, scaled by the hit
+   distance and clamped to a fraction of the smallest panel thickness, or a self-intersection
+   test that retries with a growing offset. The same rule serves the shadow ray, the BSDF ray
+   and the photon gather; the constant stays as the floor and the scale is one number with both
+   ends written first.
+  Done: A panel test at 16 mm with a bump map traces 4096 samples and shows no leak or dot in a
+   stated A/B against the no-bump render; the grazing-incidence test that reproduced the leak
+   passes; no ray offset is larger than a stated fraction of the shortest panel edge.
+  `files: crates/final/src/gpu/shader.wgsl` — `5c2ea14`
+
+- `[x]` **Y37** A shadow ray passes through glazing with its Fresnel and absorption, so a window lights the room
+  Why: The audit of 2026-12-20 named the first correctness gap: `occluded()` in the tracer is a
+   plain `trace()` over every face, so a pane lies in the BVH as an opaque wall and every
+   next-event-estimation shadow ray to a light behind glass returns blocked (`plan/debt.md`,
+   ADR 0247). The light then arrives only through rare BSDF paths, whose MIS weight still
+   divides by the area and portal densities that cannot produce the path, so a window is both
+   dimmer and noisier than it should be: Y26 measured about 3 percent of missing light and the
+   kitchen scene loses almost all of it.
+  Shape: A visibility function that carries transmittance instead of a boolean: at a
+   transmissive face it multiplies the running throughput by the Fresnel term for the ray angle
+   and by Beer-Lambert absorption over the path inside the panel, continues along the same
+   straight line and returns the product; an opaque face still stops it. The three strategies
+   in `area_light`/`portal_light` are re-weighted so a strategy that cannot realize a path
+   through the pane does not sit in the denominator, or the pane becomes a fourth sampling
+   strategy; the choice is measured on the kitchen scene. Reflected and refracted branches of a
+   specular path keep their own MIS.
+  Done: A test traces next-event estimation through a 16 mm pane at normal and grazing
+   incidence and its radiance matches the analytic Fresnel times Beer-Lambert value within
+   tolerance; the floor luminance under the kitchen window at 4096 samples matches the no-pane
+   render within a stated percentage; the glass-casts-a-black-shadow debt entry is removed.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/mod.rs,app/src/cli.rs` — `140bc18`
+
+- `[x]` **U211** Room walls, floor and ceiling hide only in the viewport from their outer side while staying solid for light
+  Why: The owner needs to orbit the viewport without near walls, ceiling or floor blocking the
+   interior; the existing saved cutaway removes a node from the final frame entirely and is
+   API-only, so it also stops lighting and has no card control, and the floor orientation
+   currently points inward.
+  Shape: Split cutaway into a viewport camera-visibility rule and a light/GI rule: a shell node
+   carries the saved mode, viewport frame building omits a surface whose outer side faces the
+   viewport eye, while final rendering keeps its faces in the BVH for shadows and secondary
+   bounces and skips them only on primary camera rays; mark every room shell surface, orient
+   the floor outward, handle box/object shells as well as panels, and expose the toggle in the
+   node card with one undo entry. Amends U175 and records an ADR.
+  Done: Tests orbit a room from inside, each side, above and below and assert only the surfaces
+   between the eye and interior are absent in the viewport frame; a wall hidden from camera
+   still casts its shadow and lights the final image; toggling the property on a selected
+   panel/object is one undo entry and survives reopen; the UI card shows it; cargo xtask ci is
+   green.
+  `files: crates/model/src/properties.rs,crates/model/src/project/query.rs,crates/engine/src/node_cmds.rs,app/src/scene_build.rs,crates/final/src/gpu/shader.wgsl,crates/scene/src/lib.rs,crates/ui/src/panel_card.rs,crates/ui/src/object_card.rs` — `9828934`
+
+- `[x]` **H5** A contact plane is authored, attached and carried from the interface, so a maker binds an asset without the API
+  Why: H3 gave a node a contact plane and a host binding and the insertion arm reads the plane,
+   but node.contact_plane.set, node.contact_plane.clear and node.contact.place sit in
+   Place::Api only: no control creates a plane, the translate tool does not constrain a bound
+   item to its host face or jump it to another valid host during the drag (only the write guard
+   refuses at commit), and deleting a host leaves a dangling binding whose item then refuses to
+   move with a non-finite error until detached.
+  Shape: A contact-plane section on the placement card creates the plane by an armed gesture: a
+   click on the object surface sets the origin and outward normal with a flip, a preview draws
+   the plane, and one undo writes node.contact_plane.set; a clear button writes
+   node.contact_plane.clear. An attach action picks an opposing allowed host face and writes
+   node.contact.place in one undo, and the translate tool keeps a bound item on its host face
+   and jumps it to another opposing allowed host face under the pointer, showing the face and
+   committing one undo on release while a lift is refused with a sentence. Deleting a host
+   detaches every item bound to it in the same revision, keeping each placement. The inventory
+   rows name the new places and the ui-design audit is recorded in the task note.
+  Done: A test arms the gesture on a picked face and asserts the plane origin and normal
+   round-trip and one undo restores the node without a plane; a bound item dragged along its
+   host slides and stays on the face, lifting is refused with the reason named, and a drag onto
+   a second opposing host writes one binding and one undo; removing a host detaches its bound
+   items keeping their placement; the inventory rows show the new places; cargo xtask ci is
+   green.
+  `files: crates/ui/src/placement_card.rs,crates/ui/src/inventory.rs,crates/ui/src/editor/insert.rs,crates/model/src/project/contact_cmds.rs,crates/model/src/project/node_cmds.rs,app/src/translate_gizmo.rs,app/src/gizmo_math.rs,app/src/document.rs` — `bcb641e`
+
+- `[x]` **Y34** Furniture finishes gain subsurface scattering, anisotropic metal and glass dispersion
+  Why: Maxwell material realism comes from more than Lambert, GGX metal, glass and coat.
+   Upholstery, plastics and organic skins need subsurface scattering, brushed and turned metal
+   needs anisotropy, and thick glass needs dispersion; our BSDF has four isotropic lobes and
+   RGB absorption only.
+  Shape: Add three optional material channels to the BSDF and the scene appearance: subsurface
+   scattering (a bounded diffusion or random-walk model with named parameters and radius),
+   anisotropy on GGX metal and coat (direction tied to the fibre axis or decor direction), and
+   dispersion as a per-channel index offset on glass. Default values leave existing materials
+   and renders byte-identical; validate parameters by name; add material-library and
+   material-window fields; record an ADR.
+  Done: Tests check each new lobe against a converged analytic or Monte Carlo reference (energy
+   conservation and white furnace); defaults stay byte-identical; an anisotropic highlight
+   stretches along the fibre direction; dispersion spreads a bright edge into an ordered
+   spectrum; hostile parameters are named refusals; cargo xtask ci is green.
+  `files: crates/final/src/bsdf.rs,crates/final/src/gpu/shader.wgsl,crates/scene/src/lib.rs,crates/model/src/appearance.rs,crates/materials/src,crates/ui/src/material_window.rs` — `c0981ab`
+
+- `[x]` **N46** The room shell is built from constructive bodies, not furniture panels
+  Why: scene.room.create currently builds floor, ceiling and walls as furniture Panels; the
+   owner asked why a room is made from cabinet panels when constructive extrusions exist, and
+   room surfaces must not carry furniture board, banding or catalogue semantics.
+  Shape: Rewrite scene.room.create so floor, ceiling and walls are constructive extrusion
+   bodies (rectangular boxes with height), wall openings are boolean subtract cuts of opening
+   boxes, window frames are bodies and glass is a thin body with the room glass material; keep
+   standard room render materials and the cutaway property on shell pieces. Keep one command
+   and one undo entry; expose the same geometry/query data and remove the panel-based room
+   builder.
+  Done: Tests build a room with a framed glass window and assert every piece is a constructive
+   Object with the expected bounds, one hole in the wall, no panel kind/material/banding
+   semantics, valid export and no coplanar findings; the room still round-trips and renders;
+   cargo xtask ci is green.
+  `files: crates/engine/src/scene_cmds.rs,crates/model/src/project/mod.rs,crates/model/src/object.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,docs/domain/document.md` — `983739d`
+
+- `[x]` **N45** An interior asset library holds one origin-zero asset per item and can promote an asset to a nomenclature item
+  Why: The reference props are raw mesh objects in the scene with duplicate copies and grid
+   coordinates; the owner wants a separate interior asset library with folder tree by meaning,
+   one model per kind at world zero, class and contact metadata, while any asset (such as a
+   sink) can also become a nomenclature commodity item as in K3.
+  Shape: Add a workspace interior asset library separate from nomenclature packages, using the
+   part-document contract with category folders, metadata (class, contact planes, cutlines,
+   render material) and optional thumbnail; save/publish from a scene selection and
+   load/instantiate into a scene with one geometry source and asset references. Add an
+   operation to promote or link an asset to a nomenclature item (or link an existing item/part
+   document) so a commodity unit shares the same part, while placing a pure interior item adds
+   no order line. Add headless commands, a UI surface and tests; ADR.
+  Done: Tests save a chair once at origin, organize assets in semantic folders and reload them;
+   instancing the asset four times produces four scene instances naming one geometry; promoting
+   a sink creates or links a nomenclature item with the same part document; placing an
+   interior-only item adds no order line while the linked commodity does; hostile/corrupt
+   metadata is a named refusal; the `interior-assets` skill describes authoring and promoting
+   an asset and passes cargo xtask skills; cargo xtask ci is green.
+  `files: crates/catalog/src/lib.rs,crates/catalog/src/write.rs,crates/project/src/part.rs,app/src/part_source.rs,crates/engine/src/catalogue_cmds.rs,crates/ui/src/scene_tree.rs,app/src/document.rs` — `ecb4182`
+
+- `[x]` **Y33** The photon map becomes production quality and path guiding cleans hard indirect light
+  Why: Y26 proved a photon map prototype for diffuse indirect light and glass caustics behind a
+   switch, and the owner wants Maxwell-quality convergence without hiding noise behind the
+   denoiser. The prototype emits only from lights (not from emissive faces or the environment),
+   gathers with no normal restriction in a dense grid over the frame bounds, and path guiding
+   or adaptive sampling is absent.
+  Shape: Take the photon map out of prototype: a normal-aware kernel on a compact hash grid
+   over the scene bounds, photon emission from emissive faces and an HDR environment, a
+   deterministic photon count budget, and combined with path guiding or adaptive sampling (the
+   ADR names which, with measured variance); keep the switch-off path byte-identical and the
+   memory refusals named.
+  Done: On the reference bench a fixture with a glass ball and a window lowers raw RMSE at 32
+   samples against the converged reference; repeated renders are bit-identical; the switch off
+   stays byte-identical; normal weighting is fixed on the two-plate fixture; hostile counts and
+   resolutions are named refusals; cargo xtask ci is green.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/gpu/mod.rs,crates/final/src/job.rs,crates/final/src/light.rs` — `5e6bd65`
+
+- `[x]` **H4** A panel or constructive body blocks by its real cutouts, and an item's cutline contour derives a cutout on its host panel
+  Why: Exact contact shapes exist only for Mesh and Primitive; Panel falls back to its box and
+   Constructive to nothing, so a sink inside a worktop cutout is refused as inside the panel.
+   K3's CutLine auto-cut is wanted in a better form: no hidden scene contour, with a derived
+   cutout that follows the item and a manual cut-by-contour tool for free cases.
+  Shape: Extend the contact port so a Panel with through cutouts and a Constructive body are
+   measured by their real surface (evaluation through the mesh/kernel cache or an injected
+   shape provider), letting a body pass through an opening and stop on its rim. A contact-plane
+   cutline derives a host panel cutout while mounted, follows the item on slide/rotate and
+   disappears on detach; expose a manual command and tool that cuts a panel by a closed
+   contour. Refuse outside, overlapping or invalid cutouts by name; record the owner decision
+   in an ADR.
+  Done: A sink seated in a cutout worktop is legal and a solid worktop refuses it; a ball
+   passes through a panel cutout and stops on the rim; moving and rotating a mounted sink moves
+   its derived cutout and detaching removes it in one undo entry; the manual cut-by-contour
+   command creates one cutout; invalid/overlapping/outside contours are named refusals; cargo
+   xtask ci is green.
+  `files: crates/model/src/project/contact_shape.rs,crates/model/src/project/move_query.rs,crates/model/src/project/panel_cmds.rs,crates/engine/src/panel_cmds/panel.rs,crates/engine/src/panel_cmds/machining.rs,crates/engine/src/session.rs,crates/mesh/src/lib.rs,crates/ui/src/panel_card.rs,app/src/document.rs` — `fb668a2`
+
+- `[x]` **Y30** A procedural texture operation generates tileable decor pictures for the workshop material library
+  Why: Observation: the 2026-12-19 kitchen session needed light veined marble, 600 mm porcelain
+   tile with grout and natural fruit skins for the workshop render library; the material
+   library has base, decor import, emboss and roughness-noise channels, but no generator, so
+   the pictures were made outside Z3L with Python, numpy and PIL and only then imported. The
+   owner asked (2026-12-19) for a set of procedures generating popular furniture textures, in
+   the spirit of the existing emboss patterns: the maker gives the sheet size and the internal
+   repeat scale so a large sheet shows varied grain instead of one tile stretched. Expectation:
+   a material operation can generate a tileable decor picture from a named family and
+   parameters, write it into the library through the existing safe texture path, and attach it
+   as a material's decor, so a workshop look is reproducible from the program and a test.
+  Shape: Add a procedural texture generator module in crates/materials exposed through one
+   material operation shared by the material window, z3l materials and the existing MCP
+   materials tool. Named families: wood (sheet size, internal repeat scale, knot frequency,
+   knot scatter and knot size so a large sheet varies its grain), parquet and laminate built
+   from boards (plank angle, plank width and length, with a unique grain pattern generated for
+   every board), marble, ceramic tile with grout and a simple organic fruit skin. Shared
+   parameters: picture size, physical tile size in millimetres, internal repeat scale, seed and
+   palette. Write a tileable PNG into the library's textures/ through the existing import
+   validation and backup path, optionally creating or attaching it as a Surface decor with its
+   tile width, height and direction; refuse hostile sizes or parameters by name, and generate
+   in Rust with no third-party assets.
+  Done: Tests generate each family into a scratch library, assert the PNG has the requested
+   size, tiles across its edges without a seam and is not flat or degenerate; wood knots fall
+   in the requested count, scatter and size range and the sheet repeats only at the requested
+   internal scale; a parquet or laminate sheet has no two boards with the same pattern; attach
+   a generated decor to a material and preview it; the CLI and the shared operation return the
+   same report; a parameter outside its range is a named refusal; no third-party asset is
+   added; cargo xtask ci is green.
+  `files: crates/materials/src,app/src/cli/material.rs,crates/ui/src/material_window.rs,crates/mcp/src/server.rs` — `d6bb207`
+
+- `[x]` **Y29** Reservoir light-sample reuse for many lights and partially occluded windows
+  Why: Many lights and partially occluded windows produce noisy direct lighting because each
+   pixel draws one light per sample. ReSTIR-style reservoir reuse (Talbot 2005, Bitterli 2020)
+   shares candidate light samples across pixels and reduces variance without post-filtering,
+   complementing the portal and irradiance cache work.
+  Shape: Add spatial reservoir sampling over point and rectangular lights for direct lighting
+   at primary and secondary vertices: weighted reservoir of light, point and visibility carried
+   across neighbour pixels, with MIS against BSDF sampling and a deterministic seed; keep it
+   behind a Settings switch defaulting off so current output stays byte-identical, record an
+   ADR.
+  Done: On a fixture with several lights and a partially occluded window the switch on lowers
+   raw error at 32 samples against a high-sample reference; switch off stays byte-identical; a
+   hostile light count is refused by name; cargo xtask ci is green.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/gpu/mod.rs` — `d664620`
+
+- `[x]` **H3** An asset's contact plane sticks to any allowed host surface with the opposing normal and slides or jumps in that plane
+  Why: The owner proposed a contact plane: a chandelier can stick to the ceiling or to the
+   underside of a cabinet, a handle slides on a facade and a chair stays on the floor; the
+   existing attach/mount fields have no local geometry, normal matching or host binding, and
+   cannot stop free vertical flight.
+  Shape: Add a named ContactPlane record to the asset/part document and its commands (local
+   origin, outward normal, optional support outline, optional cutline reference). Insertion and
+   move pick a host face whose outward normal opposes the plane normal within a tolerance,
+   align point and normal while keeping yaw around the normal, restrict motion to the host
+   plane, jump between valid host surfaces under the pointer and never float through free Z;
+   persist the host node, face and local 2D contact coordinates so host motion carries the
+   item. Reuse the class host rule, projection and placement guard; keep free placement for
+   assets without a plane and an ADR records the normal and host rules.
+  Done: Tests place a pendant on a ceiling and under a panel underside by opposing normals,
+   slide a handle along a face, keep a chair on the floor and a sink on a worktop; lifting or
+   attaching to a non-opposing/forbidden surface is refused; moving the host carries the item;
+   moving the item between two valid hosts is one preview and one undo entry; the
+   `interior-placement` skill describes the contact-plane gesture and host binding and passes
+   cargo xtask skills; cargo xtask ci is green.
+  `files: crates/model/src/class.rs,crates/model/src/project/move_query.rs,crates/model/src/project/node_cmds.rs,crates/project/src/part.rs,crates/engine/src/node_cmds.rs,crates/ui/src/editor/insert.rs,crates/ui/src/placement_card.rs,app/src/document.rs` — `2c363f5`
+
+- `[x]` **T22** A class names the contact surface an object or fitting stands on, and interior objects carry their furntype
+  Why: The owner wants interior items and fittings (chair, pendant, sink, handle) to obey
+   placement by a contact plane, but the class registry has no lighting or decor classes and
+   its mount/attach traits only know floor/wall and fitting surfaces. Existing
+   chair/stool/table/sink/extractor rows are reused and missing interior classes must earn
+   their code where a rule differs.
+  Shape: Extend the class registry with the interior object and fixture rows the reference
+   scene needs (pendant/lamp, faucet, vase, plant, fruit bowl, books, and any other row whose
+   placement rule differs), reusing existing chair 80.01, stool 80.02, table 30.01.01, sink
+   60.01 and extractor 60.04. Replace the hard-coded placement assumptions with traits consumed
+   by insertion, move and reparent: floor, ceiling/underside and allowed host classes; drive
+   axis restriction and attachment from the class row, keep the registry append-only and update
+   docs/domain/classes.md and its tests.
+  Done: Registry tests resolve every new row, refuse an unknown class and check each trait; a
+   chair class moves only in the floor plane, a pendant class mounts on the ceiling and on a
+   permitted panel underside, a sink class accepts only a worktop host and a handle class a
+   facade face; the classes table renders in both languages; cargo xtask ci is green.
+  `files: crates/model/src/class.rs,docs/domain/classes.md,crates/engine/src/class_rules.rs,crates/model/src/project/move_query.rs,crates/ui/src/editor/insert.rs` — `2d563e8`
+
+- `[x]` **F2** A solid is lofted through two or more ordered closed planar sections, with caps and editable section data
+  Why: Observation: `model.create.loft` is a planned cell in the Create group and U102 kept the
+   selection order in the session explicitly so "a loft through several sections needs to know
+   which profile came first", but no `Feature::Loft` exists and the body only extrudes one flat
+   contour along Z. The owner asked for a realistic flame/plume tool after the kitchen flame
+   was built from cones; a loft through teardrop sections along a curved spine gives a shaped
+   tongue that a sweep with one section cannot express alone, and the same tool builds tapered
+   legs, handles, bottles and transition pieces. D9 and N42 cover bent panels and furniture
+   profile members, not a geometry-body loft through arbitrary ordered sections.
+  Shape: Add `Feature::Loft` to a constructive body in `crates/model/src/object.rs`: two or
+   more closed planar section contours (captured from selected contour/path objects in the
+   session selection order, frozen into the feature like a boolean tool), each with its
+   placement/frame, winding and stable segment ids, an optional cap flag at each end and an
+   optional guide/spine; define the correspondence between consecutive rings and the refusal
+   rules (fewer than two sections, self-crossing rings, incompatible winding or an empty
+   result) in an ADR before the first edit. Extend the kernel port and truck adapter with loft,
+   build the mesh in `crates/param`, include sections in the mesh cache revision inputs, add
+   `object.loft.create` and section add/remove/reorder/edit commands (one undo entry each),
+   expose the feature in query and the scene file, and wire the planned `model.create.loft`
+   cell to a tool/card that shows the section order, caps and a live preview with Enter/Escape.
+   Reuse the sweep frame and ring sampling where they meet.
+  Done: Tests loft through two and three ordered teardrop/circle sections along a curved spine
+   and assert a closed solid, bounds, volume and caps; reversing the section order changes the
+   solid and a single-section loft is refused by name; an incompatible winding, self-crossing
+   section or empty loft is a named refusal; section reorder/edit is one undo entry, an edit
+   rebuilds only that mesh cache entry, the structure round-trips in the scene file, and
+   viewport and final tracer draw the same solid; the UI card shows the ordered sections and a
+   live preview; cargo xtask ci is green.
+  `files: crates/model/src/object.rs,crates/geom/src,crates/kernel/src/lib.rs,crates/kernel-truck/src/lib.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/engine/src,crates/ui/src/draw.rs,crates/ui/src/toolbars/spec.rs` — `f48ee30`
+
+- `[x]` **F3** The Sweep tool takes a drawn profile and a trajectory, like 3ds Max, with a hint on every step
+  Why: The Sweep cell stamps a hardcoded flame body, while the owner expects the 3ds Max sweep
+   gesture: choose a closed profile drawing and a trajectory path drawing, see the swept body
+   preview and commit it, with a hint on every step.
+  Shape: Add a sweep plan and command object.sweep.from_paths taking profile and trajectory
+   path ids: the section is the profile contour in its own XY, the stations are the trajectory
+   segments in the trajectory frame starting at the trajectory start (a line leg is one
+   station, an arc leg is a station with a via point), the body is placed at the trajectory
+   start with the profile's rotation and both source drawings are consumed in one undo entry.
+   Replace the hardcoded flame draft with an armed two-step mode whose picks are the selection
+   (closed path = profile, open path = trajectory), preview through the session overlay in
+   place of the profile, a status-bar hint at every step (profile, trajectory, commit),
+   Enter/check commits, Esc/cross drops, and the card names the picked profile and path. The
+   object card gains a Sweep section editing orientation, ends and per-station scale and twist
+   through object.sweep.*. ADR 0358.
+  Done: Tests pick a drawn profile and a trajectory in the armed mode, assert the status-bar
+   hint of every step, the preview geometry and its one undo entry, cancel leaving nothing, the
+   command turning a straight and an arc trajectory into stations and refusing an open profile,
+   a non-path and a self-crossing guide with named messages, and the object card editing
+   orientation, ends, scale and twist; the tool is verified in the real window with the steps
+   and preview seen; cargo xtask ci is green.
+  `files: crates/engine/src/sweep_cmds.rs,crates/engine/src/contour_cmds.rs,crates/ui/src/editor/sweep.rs,crates/ui/src/editor/boolean.rs,crates/ui/src/object_card.rs,app/src/document.rs,app/src/status_bar.rs,crates/text/src/messages.rs` — `52136dc`
+
+- `[x]` **Y28** The Render place exposes crop and region renders
+  Why: The CLI already supports --crop and --region, but the Render place has no crop or region
+   controls, so the maker cannot test a detail or a single group interactively (owner reported
+   this 2026-12-19).
+  Shape: Expose the existing crop rectangle and framed-node region in the Render place as typed
+   fields or a picker beside the size rows, validate against the camera frame, keep the output
+   image size equal to the rectangle, and pass the same values to the one final render request;
+   record a UI audit and ADR.
+  Done: A headless page test sets a crop rectangle and a region node and the shell request
+   carries it, a bad rectangle is refused with a sentence, the rendered crop matches the full
+   render's pixels there, and the UI rules/plan checks pass; cargo xtask ci is green.
+  `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/main.rs,app/src/cli/render.rs` — `1f57116`
+
+- `[x]` **Y27** Per-light accumulation lets scene lights be switched off without re-rendering
+  Why: The owner asked for Maxwell Multilight / Corona LightMix behaviour: after a render the
+   maker chooses which scene lights contribute and can change a light's strength and colour
+   without tracing again. Our path tracer sums every light into one pixel accumulator, so a
+   light checkbox re-renders; keeping one contribution per light lets the shell recombine and
+   re-filter the kept linear pictures. The owner decided (2026-12-19) that the mix is opt-in
+   per render and per output, never a permanent change to the scene: switching a light off in
+   the mix leaves the document's light on.
+  Shape: Add a light-mix switch to the render request, off by default so the current path stays
+   byte-identical; when on, accumulate per-light radiance buffers (grouped by scene light,
+   capped and refused by name) for direct and indirect path contributions, tagging each NEE
+   sample and emitter hit by its light. Let the Render place scene-light rows edit the kept mix
+   — switch a light on or off, and change its intensity and colour if that recombines at
+   interactive cost (if intensity or colour cannot be recombined cheaply, ship the switch alone
+   and record the measured reason) — recombining and re-denoising from the kept linear pictures
+   without tracing while the document's lights stay untouched. Moving a light still re-renders.
+   Record an ADR for the memory, opt-in and interface cost.
+  Done: A test renders the kitchen with the mix on and all lights on, switches one light off
+   through the Render place, and obtains the same picture as a render done with that light off
+   (within tolerance) with no new tracer run; mix off and all-on stay byte-identical to the
+   current render; the document's lights keep their own state after a switch-off in the mix;
+   per-light memory cap is a named refusal; intensity and colour either recombine without
+   tracing or are recorded as left out with the measured reason; cargo xtask ci is green.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/job.rs,app/src/render_place.rs,crates/ui/src/render_page.rs` — `fe5912a`
+
+- `[x]` **N43** A plinth is built as K3 builds it: panel or profile type, along contact lines, free or bent
+  Why: Observation: K3 wiki «Построение цоколя» and «Параметры профильных длинномеров»: a
+   plinth is a linear member whose type is panel (heights 100, 120 or 150 mm) or profile (a
+   plastic plinth type); it is built along the lower edges of facades in the by-objects mode,
+   automatically for every floor-standing product, or free between two points, with a bent mode
+   in free construction that asks for the bend radius, and its card changes with the type and
+   carries the linear-member tabs (parameters, section and end treatment, finishes,
+   accessories). Our class 20.02 knows only a linear panel; there is no plinth construction
+   tool, no profile variant and no bent plinth. Owner decision, 2026-12-19: plinths are
+   introduced as K3 has them.
+  Shape: Add plinth creation commands and a tool that build along selected facade lower edges
+   (the contact line), across all floor-standing products, or between two points in free mode
+   with an optional bent flag and radius; a panel-type plinth is a panel of the K3 heights
+   (100/120/150 mm), a profile-type plinth is a furniture profile (N44) whose catalogue section
+   is the chosen plastic plinth; adjacent runs join into one plinth, each construction is one
+   undo entry, and the card carries the type switch and the K3 linear-member tabs; record the
+   construction in an ADR before the first edit.
+  Done: Tests build a plinth along a cabinet's facade lower edges, one automatically across two
+   floor-standing cabinets, one free straight and one free bent with a radius, and assert the
+   panel or profile entity, length, joined runs, one undo entry per build and that the bent
+   plinth follows its arc; changing the type swaps the entity and card as K3 does; a missing or
+   unfilled contact edge is a named refusal; cargo xtask ci is green.
+  `files: crates/engine/src,crates/model/src,crates/ui/src,crates/param/src` — `6276ba5`
+
+- `[x]` **N44** A furniture profile is built on the shared sweep, chooses its section contour and fits its card
+  Why: Owner decision, 2026-12-19: the N42 profile member is the K3 furniture profile
+   (мебельный профиль) and belongs on one shared sweep rather than its own quarter-arc sweep.
+   K3 builds plinths, cornices, edge profiles, fillers, rails and sliding-door/drawer profiles
+   from one section contour chosen from a catalogue profile record and a guide that is straight
+   or bent; in both cases the construction is one sweep of the section along a trajectory. F1
+   delivers that sweep tool, so the profile must compile its section, guide, orientation and
+   end treatments onto it and expose the section choice in the card.
+  Shape: Turn ProfileMember into the furniture profile entity on the shared sweep from F1: the
+   section comes from a closed scene contour or a catalogue profile record (kept as a record id
+   and a contour), the section has a placement (mirror X/Y, in-plane turn, offset) and an
+   orientation relative to the guide tangent (perpendicular by default, or one fixed angle,
+   clamped away from 90 degrees), the guide is straight or bent through the same sweep (length
+   X; length X/Y and signed radius, later an arbitrary drawn guide), end trims and width/height
+   cut planes stay document data, and the parameter builder compiles the member into one sweep
+   call with no second geometry implementation. The profile card shows K3's three tabs as
+   fitting groups — Parameters (section chooser with contour preview and size, guide form),
+   Generatrix and end treatment (placement, tangent angle, trims and cuts), Finishes — and
+   carries the class purpose (plinth, cornice, edge profile, filler, rail, sliding-door
+   profile) through the class row rather than a separate type per variant. Update the
+   order-package linear row and the smoothed/curved display to read the sweep-derived body.
+  Done: Straight and bent furniture profiles compile to the same sweep and keep their section
+   chooser, placement, tangent angle, trims and cuts; a section from a catalogue record or a
+   scene contour is one undo entry and a missing record is a named refusal; the card fits the
+   longest Russian labels and shows the section preview; tests cover straight/bent on the
+   shared sweep, tangent-angle sweep (perpendicular and oblique), end cuts and trims, scene and
+   order-package round trips, and cargo xtask ci is green.
+  `files: crates/model/src/profile_member.rs,crates/model/src/object.rs,crates/param/src/profile_member.rs,crates/engine/src/profile_cmds.rs,crates/ui/src/object_card.rs,crates/ui/src/inventory.rs,crates/ui/src/toolbars/spec.rs,docs/domain/classes.md` — `605b3fc`
+
+- `[x]` **F1** A section is swept along a 3D path with per-station scale and twist, as a parametric body
+  Why: Observation: the Create group lists `model.create.sweep` as a planned cell
+   (`crates/ui/src/toolbars/spec.rs`) and `plan/questions.md` notes the kernel has no sweep
+   feature beyond straight extrusion; the current toolkit can only extrude a flat contour along
+   local Z. The owner asked for realistic flame tongues and similar objects after the
+   2026-12-19 kitchen scene used 18 cones; D9 is a bend applied to a panel and N42 is a
+   furniture profile linear member along a straight or bent guide, so neither gives a reusable
+   geometry-body sweep with a varying section. A flame tongue is one closed section (teardrop)
+   swept along an S-shaped spine with taper and twist, and the same operation covers curved
+   trim, pipe runs and extruded profiles.
+  Shape: Add a `Feature::Sweep` to a constructive body in `crates/model/src/object.rs`: a
+   closed planar section contour with stable segment ids, an ordered 3D guide path (line and
+   arc segments in millimetres; straight or curved, open), per-station section scale and twist,
+   and a section orientation to the guide tangent — perpendicular by default, or one fixed
+   angle to the tangent applied to every station (an oblique sweep, refused at or past 90°
+   where the section degenerates) — and an optional end cap/start-end collapse, and a frame
+   rule that carries the section along the guide without flipping. Extend the kernel port and
+   truck adapter with the sweep (and the straight case as the same operation), build the mesh
+   in `crates/param`, carry revision/cache inputs in `crates/mesh`, add create and edit
+   commands (`object.sweep.create` and section/guide/scale/twist/orientation edit commands, one
+   undo entry each), query/export of the feature, and a tool plus parameter card behind the
+   planned `model.create.sweep` cell with live preview, Enter/Escape and the design-operation
+   rules. Record the section-frame, tangent-orientation and degenerate-section rules in an ADR
+   before the first edit. N44 furniture profiles (and N43's plinth) build on this same sweep
+   geometry rather than a second one.
+  Done: Tests sweep a closed section along a straight and a curved 3D guide and assert bounds,
+   volume and closed caps; changing a station scale tapers the body and changing twist turns
+   the section; sweeping with the default orientation stays perpendicular to the tangent while
+   a fixed tangent angle keeps the section oblique along the whole curve; zero-length or
+   self-crossing guides, non-closed or empty sections, a tangent angle at or past 90° and a
+   section that cannot be swept are named refusals; a sweep round-trips in the scene file, an
+   edit rebuilds only that mesh cache entry, undo/redo restores the prior sweep, and the
+   viewport and final tracer draw the same solid; a flame-like teardrop sweep is previewed in
+   the UI; cargo xtask ci is green.
+  `files: crates/model/src/object.rs,crates/kernel/src/lib.rs,crates/kernel-truck/src/lib.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/engine/src,crates/ui/src/draw.rs,crates/ui/src/toolbars/spec.rs` — `d479f61`
+
+- `[x]` **Y32** Studio lighting: an HDRI environment, physical sky and IES photometry light the final render
+  Why: Maxwell quality depends most on light: an image-based environment, a physical sun and
+   sky, and IES photometry for practical luminaires. Our frame carries point, rectangle and key
+   lights plus a uniform environment and masked emissive faces, so interior daylight and real
+   lamps cannot be matched.
+  Shape: Extend the frame lighting with an equirectangular HDR environment map (rotatable, with
+   importance sampling of bright texels), a physical sky and sun model (direction, turbidity,
+   radiance), and an IES photometric profile on a point or rectangular light. Keep the current
+   uniform environment and the existing lights byte-identical when the new fields are absent;
+   validate and refuse hostile sizes, profiles or sky numbers by name; add controls in the
+   Render place and the CLI; record an ADR for the light model and sampling.
+  Done: Tests light a fixture with an HDR environment and with the physical sky and compare
+   against a uniform-environment baseline, assert bright texels are sampled with bounded
+   variance and that a missing field keeps the old picture byte-identical; an IES profile with
+   a known distribution matches its analytic intensity; a hostile map size or malformed profile
+   is a named refusal; the CLI and the Render place carry the same fields; cargo xtask ci is
+   green.
+  `files: crates/final/src/light.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/scene/src/lib.rs,crates/model/src/light.rs,crates/ui/src/render_page.rs,app/src/cli/render.rs` — `65a0feb`
+
+- `[x]` **Y31** A photographic camera controls depth of field, focus and the lens of a final render
+  Why: The owner wants Maxwell quality: in Maxwell the camera is a physical lens with aperture,
+   focal length and focus distance, not only an exposure stop. Our final render has exposure
+   stops and post lens effects (glare, vignette, fringing) but no depth of field, so a
+   furniture still cannot focus on a detail and soften the background.
+  Shape: Add physical lens fields to the render request and to the camera card and Render
+   place: aperture f-stop, focal length in millimetres derived from the sensor and FOV, and
+   focus distance in millimetres. Trace through a thin-lens aperture disc jittered per sample;
+   keep the pinhole model when the aperture is off so existing renders stay byte-identical;
+   validate and refuse hostile numbers by name; record an ADR for the camera model and frame
+   format change.
+  Done: Tests trace a scene with a near and a far marker: aperture off stays byte-identical,
+   aperture on blurs the near marker past the circle-of-confusion bound while the marker at the
+   focus distance stays sharp; changing the focus distance moves the sharp plane; a hostile
+   f-stop or focus distance is a named refusal; the Render place sends the same values as the
+   CLI; cargo xtask ci is green.
+  `files: crates/final/src/job.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/view.rs,crates/model/src/camera.rs,crates/scene/src/lib.rs,crates/ui/src/render_page.rs,app/src/render_place.rs` — `946e7b4`
+
+- `[x]` **X170** A profile card fits both languages and chooses its section contour
+  Why: Observation: the N42 profile card was audited only on English offscreen shots, so the
+   Russian worst case was never seen: «Симметрия по X»/«Симметрия по Y» and the three end-cut
+   choices «Без подрезки / Срез по ширине / Срез по высоте» overflow the inspector column, and
+   the card has no control at all to choose or replace the section contour — the section is
+   only an inline rectangle or a catalogue record chosen at creation.
+  Shape: Fix the Profile section layout for the Russian worst case (one checkbox per row or a
+   fitting pair, end-cut choice that fits the column with short labels or a vertical choice,
+   every field measured in both languages and both themes), add a section row that shows the
+   current contour and its bounds and lets the maker pick a closed contour object from the
+   scene or a catalogue profile record (searchable bounded list, contour preview), backed by
+   one new validated command replacing the section contour and record in one revision and one
+   undo entry; keep the three-group reading order, update the inventory and messages, and
+   record the pre-flight and post-flight audits with both-language offscreen shots.
+  Done: The Profile card fits the 300 pt inspector column with the longest Russian labels
+   (checked in dark and light offscreen shots in both languages), the section row shows the
+   contour size and replaces it from a scene closed contour or a catalogue profile record
+   through one command and one undo entry, a bad or open contour is a named refusal, tests
+   cover the picker command and the layout texts, and cargo xtask ci is green.
+  `files: crates/ui/src/object_card.rs,crates/engine/src/profile_cmds.rs,crates/model/src/project/object_cmds.rs,crates/model/src/profile_member.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs` — `6ce419c`
+
+- `[x]` **X169** A profile member has its creation button in the Model ribbon, and a new kind of object must ship with its creation control
+  Why: Observation: N42 delivered the profile member, its commands and the object card's
+   Profile section, but object.profile.create was Place::Api with a debt entry and no button
+   anywhere — the ribbon's Model tab had no cell for it and the palette could not build its
+   parameters. The owner's rule: new functionality must ship its creation button.
+  Shape: Add a live ribbon cell model.create.profile in the Model tab's Create group with a new
+   bodies/profile icon and ToolKind::Profile -> ToolAction::CreateProfile, creating a profile
+   member through object.profile.create in one undo entry with a default 40 x 20 mm section and
+   a 600 mm straight guide in the creation target; add the command to the command palette's
+   default parameters and move its inventory row to Place::Ribbon and Place::Palette with the
+   icon. Record the owner's rule in AGENTS.md and the ui-design skill: a new kind of object
+   ships with its creation control, not only an API row.
+  Done: The Model ribbon cell creates a profile member in one undo entry and selects it, the
+   palette entry does the same, the inventory row names Ribbon and Palette with the icon, the
+   new icon holds the footprint and coverage the icon tests measure, the rule is written in
+   AGENTS.md and ui-design, tests cover the ribbon action, palette parameters and icon, and
+   cargo xtask ci is green.
+  `files: crates/ui/src/toolbars/spec.rs,crates/ui/src/toolbars/ready.rs,crates/ui/src/toolbars.rs,crates/ui/src/editor/creation.rs,crates/ui/src/editor/ribbon.rs,crates/ui/src/palette.rs,crates/ui/src/inventory.rs,crates/ui/src/icons.rs,assets/icons/bodies/profile.svg,assets/README.md,AGENTS.md` — `31e7000`
+
+- `[x]` **N42** A profile is a section contour swept along a straight or bent length, with K3's section placement and end cuts
+  Why: Observation: K3 wiki «Профили» defines a profile as a part given by its section contour
+   and length; it can be bent and its ends cut at angles. «Параметры профиля» gives section
+   placement (mirror X/Y, rotation around zero, offset X/Y), trim and end-cut type (none, width
+   cut around local X, height cut around local Y) and finishes; «Параметры гнутого длинномера»
+   gives length X, length Y (or 0 for straight) and a signed bend radius; «Параметры профильных
+   длинномеров» shares that card for plinth, water deflector, cornice and profiles. Our domain
+   has classes 20.02, 20.03, 20.05, 20.06, 20.07 but no profile body: they are panels or
+   instances, the kernel has only linear extrusions and a curved sweep is deferred, and
+   `crates/model/src/profile.rs` is the workshop profile of standards, not a part. Owner
+   decision, 2026-12-19: profiles are introduced as K3 has them.
+  Shape: Add a profile linear-member body to the model: a section contour (from the catalogue
+   profile record or an inline 2D contour, in its own module so it does not collide with
+   `WorkshopProfile`) and a guide that is straight or K3's bent form (length X, length Y,
+   signed bend radius), with section placement (mirror, rotation, offset) and end cuts (trim
+   start/end, width-cut and height-cut angles), resolved by a kernel sweep along the straight
+   or arc guide with the cut end planes; add create/edit commands for bend, section placement
+   and end cuts as one undo entry each, a card with K3's parameter tabs, mesh-cache inputs,
+   query and order-package linear row, and an ADR for the entity before the first edit.
+  Done: Tests sweep a profile section along a straight and a bent guide, assert the bounds and
+   that the signed radius bends the right way, that end cuts trim the end at the stated plane
+   angles and that trim changes length without moving the start frame; a profile round-trips in
+   the scene and order package; a section that cannot sweep is a named refusal; cargo xtask ci
+   is green.
+  `files: crates/model/src,crates/kernel/src/lib.rs,crates/kernel-truck/src,crates/param/src,crates/mesh/src/lib.rs,crates/engine/src,crates/ui/src` — `8133419`
+
+- `[x]` **X168** a selected object is outlined by its outer silhouette instead of every form edge
+  Why: Owner report: selecting an object lights every form edge of it in the selection colour
+   (and through the surface), so the object reads as a wireframe instead of showing which thing
+   is picked. The setback is the silhouette: the outer contour seen from the current view, with
+   the renderer's form edges left in the frame's own ink.
+  Shape: A picked drawable is marked with the selection ink (the boolean base with its base
+   ink) in the frame, the renderer keeps the form-edge pass in the frame's own ink, and the
+   shell derives the silhouette from the mesh's crease and boundary edges: a fold is part of
+   the contour when its two face normals lie on opposite sides of the current view, a boundary
+   edge always is. The topology is built once per mesh from the cached form edges and reused
+   across drag previews; the projection reads the camera on every paint so the outline follows
+   an orbit and works in perspective and orthographic views.
+  Done: Headless tests: an angled cube outlines six silhouette edges instead of twelve, an
+   orthographic axis view outlines four, the outline reads the drawable's transform and drops
+   edges behind the camera; the scene frame marks the picked drawable's outline ink and leaves
+   its edges to the frame; an offscreen shot of a picked panel was looked at in both themes and
+   with a custom ink; cargo xtask ci is green.
+  `files: app/src/document.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/scene/src/lib.rs,crates/render/src/lib.rs` — `a957aeb`
+
+- `[x]` **Y26** Path guiding or photon mapping cleans glossy, glass and caustic paths at low samples
+  Why: Glossy metal, glass and caustic paths remain noisy at 32 samples even with clean diffuse
+   light; path guiding (Müller 2017) or photon mapping (Jensen 1996) learns or stores where
+   light actually travels instead of drawing directions blind, which is the older algorithm
+   family the owner pointed at.
+  Shape: Prototype one of path guiding or photon mapping on the final tracer, chosen in the
+   task note against the measured kitchen scene: guiding adapts BSDF sampling directions in an
+   SD-tree, photon mapping emits photons into caustic/indirect maps; keep it optional behind a
+   Settings switch, preserve deterministic output for fixed seed and keep the existing path
+   when off, with an ADR and bounded memory.
+  Done: A fixture with glass, metal and a caustic shows measurably lower raw error at 32
+   samples with the switch on than off; the switch off gives the byte-identical picture; memory
+   and time caps are enforced with named refusals; cargo xtask ci is green.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/mod.rs,crates/final/src/light.rs,crates/final/src/job.rs` — `1162d57`
+
+- `[x]` **D9** A bent panel is a flat panel with a bend applied to its finished body, as K3's bent wall and wall-arc
+  Why: Observation: K3 wiki «Гнутые панели» defines two bent-panel constructions — «Гнутая
+   стенка» (two straight runs joined by an arc of a stated radius, built from start, first
+   direction, second direction with its end point, radius and height) and «Стенка-дуга» (bent
+   over the whole chord from start, height, opposite end and sagitta) — and the panel card
+   edits them; our panel has no bend field, no post/deform stage, `plan/debt.md` records the
+   agreed construction (a flat panel with all its machining, then a bend applied to the
+   finished body) and `plan/questions.md` keeps a Basis `Bent` panel refused until the bend
+   exists. The 2026-12-19 kitchen scene could not add a bent part. Owner decision, 2026-12-19:
+   bent panels are introduced as K3 has them.
+  Shape: Add a bend record to the panel (bend line/axis, kind: wall with two straight runs and
+   an arc radius, or wall-arc with a sagitta; height, direction and signed radius; developed
+   flat length preserved), a post/deform evaluation stage after the flat panel's machining,
+   banding and profiles so holes and bands follow the bend, kernel and mesh support for the
+   deformed body, create and edit commands as one undo entry each, a panel-card bend section
+   with the K3 parameters and a live preview, and a scene-file round trip; record the
+   construction in an ADR before the first edit.
+  Done: Tests build both K3 shapes from their parameters, assert the developed length equals
+   the flat panel's, the deformed bounds and mesh follow the arc, a machined and banded panel
+   keeps its holes and bands on the bent surface, editing radius or sagitta is one undo entry
+   and round-trips through the scene, and an impossible arc is a named refusal; cargo xtask ci
+   is green.
+  `files: crates/model/src/panel/mod.rs,crates/model/src/panel_features.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/kernel/src/lib.rs,crates/engine/src/panel_cmds,crates/ui/src/panel_card.rs,crates/kernel-truck/src` — `d192b8e`
+
+- `[x]` **N41** One command replaces a matched panel set's edge banding with one catalogue band
+  Why: Observation: the owner request from the 2026-12-19 kitchen scene — banding in the facade
+   colour, 0.5 mm on the body and 2.0 mm on the facades — could not be done without calling
+   `panel.edge_banding.set` per panel edge; the command takes one panel and one edge while the
+   shared selector of U173 can match a panel set by class, material, size, subtree or name, and
+   the imported scene kept legacy 1 mm band ids. Expectation: a matched panel set takes one
+   banding record on its edges in one command, one revision and one undo entry, with the band's
+   thickness and width resolved from the catalogue record it names.
+  Shape: Add `panel.edge_banding.set_many` built on the shared `NodeSelector`: replace the edge
+   banding of every matched panel with one banding spec (material id, included-in-size flag and
+   fallback width, with the edge rule deciding all rectangle edges, a named edge or existing
+   bands) and the same for ring/corner bands where the panel has them; validate every panel
+   before writing so one that would lose its core refuses the whole command with the panel and
+   edge named; keep the single-panel command unchanged; list the command in the command guide
+   and the inventory where bulk commands live.
+  Done: A test selects body panels and facade panels by the shared selector, applies 0.5 mm and
+   2.0 mm band records in two commands and asserts one revision and one undo entry each, the
+   two catalogue thicknesses resolved on every matched panel, and an unmatched selector
+   refused; a band that empties one panel core refuses and writes nothing; undo restores every
+   band; cargo xtask ci is green.
+  `files: crates/engine/src/panel_cmds/banding.rs,crates/engine/src/node_cmds.rs,crates/engine/src/commands.rs,crates/model/src/project/panel_cmds.rs,crates/ui/src/inventory.rs` — `8ddb913`
+
+- `[x]` **X167** The roughness-noise scale refusal names the unit the request speaks, not millimetres
+  Why: Observation: creating render materials during the 2026-12-19 kitchen session passed
+   roughness-noise `scale` as a `Length` in micrometres (400 means 0.4 mm) and received
+   "`roughness noise scale` is 0.4, which is not inside 1..=10000", because
+   `RoughnessNoise::new` converts the value and bounds to millimetres in
+   `crates/materials/src/roughness.rs` while the request carries micrometres; the valid range
+   is 1 000..=10 000 000 µm. Expectation: a refused Length field names the value and range in
+   the unit its request accepts, or makes the unit explicit, so 400 µm is not read as 400 mm.
+   Material colours are linear RGB and that fact belongs in the surface documentation too.
+  Shape: Add a unit-aware refusal for Length-valued material fields (a `MaterialError` variant
+   or a sentence carrying the unit) and use it for the roughness-noise scale and the other
+   Length channels; state the unit and linear RGB in the material operation schema and CLI/MCP
+   help text, and leave existing float-channel sentences unchanged.
+  Done: Tests assert that a roughness-noise scale of 400 µm refuses with 400 µm and the 1
+   000..=10 000 000 µm range named (or the same values in a clearly named unit); the material
+   operation documentation states linear RGB and the length unit; cargo xtask ci is green.
+  `files: crates/materials/src/roughness.rs,crates/materials/src/material.rs,crates/materials/src/edit.rs` — `b830807`
+
+- `[x]` **X166** An edge band draws with its own catalogue record's render appearance, not the panel body's
+  Why: Observation: measured in `app/src/scene_build.rs::collect_panel_in` during the
+   2026-12-19 kitchen session: each band drawable takes `band_color =
+   paint.map_or(EDGE_BAND_COLOR, |paint| paint.color)` and the panel body's surface, decor,
+   normal, mask and emboss, so the banding item's own `ItemId` and any render appearance it
+   names are ignored; `crates/catalog/src/view.rs` already answers `Catalogue::material(id)`
+   for a banding record (O16), and the band would draw in the body colour on Pale Oak facades.
+   Expectation: every band strip draws with the render appearance of the catalogue record it
+   names, with `EDGE_BAND_COLOR` only when the record names none or is missing.
+  Shape: Resolve each band record's `ItemId` through the catalogue and the workshop render
+   library in `scene_build`, and give every band drawable its own colour, surface, decor
+   mapping, normal, mask and emboss; keep the panel body and the band's own geometry unchanged,
+   and keep a readable fallback for a missing record or library number.
+  Done: A test builds a panel with two bands naming two catalogue records with different render
+   colours and asserts the frame holds two band drawables carrying those colours and materials;
+   a band record with no render material keeps the fallback; the panel body material is
+   unchanged; cargo xtask ci is green.
+  `files: app/src/scene_build.rs,crates/catalog/src/view.rs,crates/engine/src/resolve.rs,crates/model/src/panel/banding.rs` — `a7168d7`
+
+- `[x]` **X165** A viewport picture and the final render of the same scene agree on exposure and light
+  Why: Observation: owner report, 2026-12-19 on kitchen-photo: `render_preview`
+   (`work/after-preview.png`) and `z3l viewport` wash every surface to flat white or line art
+   while `z3l render` (`work/after-64.png`) shows marble, oak, walnut and tile correctly from
+   the same saved scene, reproduced after the material revisions 7221-7222. Expectation: the
+   viewport raster drawing and the final tracer agree on material albedo, lighting and exposure
+   within a measured tolerance, and a picture saved from the viewport is not overexposed.
+   Suspected cause: not measured yet — the viewport path may apply its own lighting/exposure or
+   drop the material response; measure both paths before editing.
+  Shape: Reproduce on the kitchen scene and a small fixture with the same camera: compare lit
+   values, exposure and tone constants, and how `scene_build` maps paint, authored lights and
+   the environment into the viewport frame against `final`'s lighting `Uniform`, then fix the
+   path that disagrees without changing the correct one. Put the comparison in a headless probe
+   or test that draws one scene through both paths and fails on the old behaviour.
+  Done: A headless test or probe compares the viewport preview path and the final render path
+   on one fixture and asserts exposure and lighting parity within a stated tolerance; the
+   kitchen preview picture is no longer washed out while the final render is unchanged; cargo
+   xtask ci is green.
+  `files: app/src/scene_build.rs,app/src/preview.rs,app/src/cli/viewport.rs,crates/render/src,crates/final/src/gpu/mod.rs` — `3003597`
+
+- `[x]` **Y25** A diffuse irradiance cache computes indirect wall light once for clean 32-sample renders
+  Why: At 32 samples without Denoise the noise is mostly diffuse indirect light: direct light
+   from a window is clean, while one-bounce and deeper indirect paths are sampled independently
+   per pixel. Irradiance is smooth in a matte room, so a world-space or surface cache can
+   compute it once and interpolate it while keeping albedo, grain and direct light sharp; this
+   is the irradiance-cache idea (Ward 1988, final gathering) the owner asked to apply.
+  Shape: Add a diffuse-irradiance cache on the final tracer: hash or grid cache points in world
+   space carrying irradiance, normal, position and radius, filled by GPU/CPU path samples and
+   interpolated for diffuse indirect shading; glossy and specular paths stay on raw path
+   tracing. Keep it behind a Settings switch defaulting off so existing renders stay
+   byte-identical, expose it in the render place and CLI, and record an ADR.
+  Done: Tests on the kitchen-photo light fixture show lower raw relative error at 32 samples
+   with the cache on than off against a high-sample reference on diffuse walls and boards while
+   decor contrast and edges stay; cache off reproduces the old image byte for byte; a hostile
+   cache setting is a named error; cargo xtask ci is green.
+  `files: crates/final/src/gpu/mod.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,crates/final/src/job.rs,crates/final/src/denoise.rs` — `aeb341a`
+
+- `[x]` **Y24** Portal-aware sampling for a rectangular light behind an opening or window
+  Why: The owner's window light moved behind a wall opening is mostly occluded; uniform
+   rectangle sampling rejects most samples and leaves a rare high-weight survivor, so 128
+   samples are grainy even with Denoise while the same light in the opening is four times
+   brighter and four times cleaner (measured 2026-12-19).
+  Shape: Add portal-aware sampling for rectangular lights behind an opening: a portal (or an
+   automatically recognized window aperture) is sampled through the aperture and connected to
+   the rectangular emitter, with MIS against direct light sampling and BSDF sampling; rectangle
+   light math stays unchanged for unoccluded lights; expose the portal as data or a typed light
+   property with an ADR.
+  Done: A test renders the kitchen window behind its opening at 32 samples and proves the
+   portal picture has lower relative error than direct rectangle sampling against a high-sample
+   reference; a scene without a portal is byte-identical; the window in the opening and the
+   behind-wall case both agree in mean brightness within tolerance; cargo xtask ci is green.
+  `files: crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs,app/src/scene_build.rs,crates/scene/src/lib.rs` — `1117e1c`
+
+- `[x]` **U210** emboss scale matches the 1300 × 2800 decor scans
+  Why: The board-sized emboss still normalises its wood figure to the board width and floors
+   micro/fibre cells to the map grid, so its grain is several times coarser than the EGGER 72
+   dpi decor scans (H3078_ST22, H1278…H1713) and the library records carry no emboss.
+  Shape: Keep the non-periodic board map; evaluate every pattern cell at the 240 mm reference
+   physical scale, tune ST22/ST9/ST10 wood presets to the scans' grain spacing and waviness,
+   render proofs with the actual decors, and write matching emboss records into the workshop
+   material library.
+  Done: Every wood preset's grain spacing and waviness matches the 1300 × 2800 mm scans; ST22,
+   ST9 and ST10 records for the six existing EGGER materials carry calibrated board-sized
+   emboss; preview and full-board proofs show the grain at texture scale; cargo xtask ci is
+   green.
+  `files: crates/materials/src/emboss.rs,crates/ui/src/material_window.rs,docs/design/emboss.md,CHANGELOG.md` — `b80874a`
+
+- `[x]` **U209** procedural emboss covers the whole board once
+  Why: Owner request, 2026-12-19: the emboss should not repeat a small 240 mm/256 px tile
+   across a panel but cover the board itself, for example 2800 x 1200 mm, so the grain appears
+   once at the board's scale.
+  Shape: Replace the Emboss square scale with board length and width (default 2800 x 1200 mm,
+   schema 12), generate one non-periodic analytic-noise map over the whole rectangle at about 1
+   texel/mm capped at 2048 long side and 2,097,152 texels, map that board once across a
+   surface, upgrade schema-11 emboss scale_um to a square board, and update UI, CLI, MCP edit
+   fields, docs and tests.
+  Done: The default board generates a unique 2048 x 878 map covering 2800 x 1200 mm; a custom
+   board length/width changes the map and mapping; no 240 mm tile repeats inside the board;
+   schema 11 upgrades its scale_um to a square board and schema 12 round-trips length/width;
+   old MapSide tile tests are replaced by board-sized tests; cargo xtask ci is clean.
+  `files: crates/materials/src/emboss.rs,crates/materials/src/wire.rs,crates/materials/src/edit.rs,crates/materials/src/material.rs,crates/materials/src/lib.rs,crates/scene/src/lib.rs,crates/scene/src/decor.rs,app/src/material_preview.rs,app/src/scene_build.rs,app/src/cli.rs,crates/ui/src/material_window.rs,crates/text/src/messages.rs` — `206f972`
+
+- `[x]` **U208** the wood emboss stretches into a real oak figure
+  Why: Owner report, 2026-12-19: the wood emboss presets still do not resemble the real oak
+   board reference, and there is no visible parameter for stretching the waves along the length
+   of the grain.
+  Shape: Make the existing fibre_stretch setting the grain-stretch control of the wood figure
+   (warp, breaks and cathedral arches all elongate along the grain), expose that stretch as a
+   visible Emboss card row labelled Grain stretch, retune the wood presets with long straight
+   grain and elongated cathedral arches like flat-sawn oak, and generate a tall-board wood
+   demonstration picture proving the result.
+  Done: A custom wood emboss with a larger Grain stretch visibly elongates the waves along the
+   grain; the wood presets generate long flowing grain and elongated cathedral arches close to
+   the owner's oak reference; the Emboss card shows the Grain stretch row for every emboss and
+   round-trips it; a comparison picture of plain oak versus the embossed oak board is generated
+   and inspected; cargo xtask ci is clean.
+  `files: crates/materials/src/emboss.rs,crates/materials/src/wire.rs,crates/ui/src/material_window.rs,crates/text/src/messages.rs,app/src/material_preview.rs` — `c1a4a7b`
+
+- `[x]` **U207** material preview pictures are sharp and emboss is visible
+  Why: Owner report, 2026-12-19: the material window's channel pictures are upscaled 24 px
+   chips, and ticking Emboss does not visibly change the 3D preview because the flat board
+   fills the frame with a 240 mm tile downsampled to about 50 px under frontal light.
+  Shape: Keep a 512 px picture preview beside the 24 px list chip and draw it in the
+   Base/Decor/Normal/map-slot tiles; frame the flat preview board closer at about 520 x 390 mm
+   with a scaled camera that still fits every shape and model; make the dark studio key raking
+   so relief and grain read; add tests for the preview picture upload and visible emboss
+   difference.
+  Done: Tests prove the preview tile receives the larger picture rather than the chip, all
+   preview shapes fit the closer camera, an embossed flat board differs visibly from a plain
+   one in the preview trace, the UI toggle puts Emboss on the draft and shows its relief
+   preview, and cargo xtask ci is clean.
+  `files: crates/ui/src/material_window.rs,app/src/main.rs,app/src/material_preview.rs,crates/text/src/messages.rs` — `34cab4b`
+
+- `[x]` **U206** material window audit fixes
+  Why: Owner audit of the material window (2026-12-19): fractional fields lose the decimal
+   point, a texture picked from the library folder records a missing -2.png copy, the 3D
+   preview has no pan, the coat and normal-map tiles are unclear, roughness noise paints blocky
+   cells, and emboss wood grain reads as short waves.
+  Shape: Fix Scrub to keep a typed decimal while focused and accept Russian layout decimal
+   keys; fix materials::ops::texture_import to name an existing textures/ file in place; add
+   right-drag pan to the material preview camera; replace misleading preview placeholders with
+   truthful tiles and a clear coat cross-section; generate the roughness tile with the shader's
+   own noise; rework wood_figure for long flowing grain, cathedral arcs and knots; update
+   messages and tests.
+  Done: Tests prove decimal typing survives the debounce and a Russian-layout dot enters a
+   decimal; picking an existing textures/ picture yields its own path and no missing -2 file;
+   right-drag pans and Reset clears it; coat/normal/noise tiles have meaningful tests; wood
+   presets' generated relief resembles long grain; cargo xtask ci is green.
+  `files: crates/ui/src/scrub.rs,crates/materials/src/ops.rs,crates/ui/src/material_window.rs,crates/materials/src/emboss.rs,app/src/material_preview.rs,crates/text/src/messages.rs` — `24bb86f`
+
+- `[x]` **Y21** A render spends a time budget and cleans direct and indirect light apart, so ten seconds buys the most picture
+  Why: The owner wants the most picture a ten-second render can buy (2026-12-18): today the
+   Render place asks for a fixed sample count, so a run cannot be told to stop at a time
+   budget, and the page presets jump from 32 samples (screen) to 512 (print) while 1600x1200
+   costs 10 s at 16 spp and 132 s at 320 spp. Pixels already retire on their own error bar, but
+   nothing spends saved samples where variance actually lives. Direct and indirect light share
+   one radiance buffer, so the guide filter treats noise on a mirror door and diffuse bounce
+   noise alike and either blurs decor or leaves bounce residue; splitting transport and
+   denoising indirect irradiance before remultiplying albedo is the proven way to keep board
+   texture sharp at low sample counts.
+  Shape: Add a render time budget in seconds (0 = no limit) to the render request, the CLI
+   render flags and the Render place's rail beside the samples field: the tracer spends samples
+   while the budget lasts and retires a pixel when its variance is under the target; a run
+   reaching the budget finishes on the samples it has and reports them, and is still cancelable
+   like today. Split transport so diffuse indirect radiance is denoised apart from direct light
+   (and remultiplied by albedo) with the Y20 pass and the à-trous filter; a fixed sample count
+   with no budget behaves as today byte for byte, and determinism at a fixed count stays. Keep
+   the new controls in the page's own field/atom grammar, labels from crates/text, bounds in
+   the page, no added explanatory prose; record the pre-flight and post-flight ui-design audits
+   in plan/notes/Y21.md and add or update the inventory row through the place-capability skill
+   where a place or capability row changes; a frame test drives the budget field. Tests measure
+   PSNR and SSIM against a 512-sample reference at equal wall clock on the two-board fixture
+   and kitchen-studio.z3l, and prove the albedo/demodulated filter keeps decor contrast a
+   single filter blurs.
+  Done: Tests prove: at an equal wall-clock budget the split denoise beats the single-buffer
+   wavelet on PSNR and SSIM and keeps board decor contrast on the band fixture; a zero-budget
+   run is byte-identical to today's picture at the same sample count; a budget run ends cleanly
+   at its limit with samples taken reported and can be cancelled; the budget field clamps and
+   refuses out-of-range numbers like the samples field; labels come from crates/text, no extra
+   prose is added and both ui-design audits are in plan/notes/Y21.md; cargo xtask ci is green.
+  `files: crates/final/src,app/src/cli/render.rs,app/src/cli.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs,plan/notes` — `e775c21`
+
+- `[x]` **Y20** A learned denoiser runs on the tracer's linear samples and its guide, in our own WGSL, as an optional refinement of a finished render
+  Why: At 16 to 32 samples a plate is grainy and the built-in à-trous filter softens a board's
+   decor, while a 320-sample reference of kitchen-studio.z3l costs 132 s. On 2026-12-18 a
+   headless test of a blind image denoiser (SCUNet color real-PSNR, MIT weights, run outside
+   the tree with onnxruntime) on the 8-bit PNG lifted PSNR/SSIM against that reference from
+   24.7/0.51 (raw 16 spp) to 30.2/0.79 (à-trous + network, 16 spp, ~4 s of GPU inference)
+   without moving an edge; the owner chose this shape as an optional cheap refinement. The
+   network belongs on what the tracer already computes — linear radiance, the guide (albedo,
+   shading normal, distance) and variance — before the filmic curve, not on a finished PNG;
+   DLSS-class SDKs are closed, C++ and NVIDIA-only, and a final render is one still with no
+   temporal history.
+  Shape: Add an ADR and a small neural denoiser evaluated in our own WGSL compute pass on the
+   same wgpu device the tracer borrows, fed the linear radiance and the guide and variance
+   buffers the tracer already keeps, tiled to bound memory, deterministic, before the tone map;
+   a blind network over the PNG is only the prototype reference. Choose a compact guide-aware
+   architecture and permissively licenced weights (licence file beside the asset, one
+   ATTRIBUTION.md row, no copied supplier or non-commercial data); the 74 MB SCUNet prototype
+   is not shipped as is. Ship it as an option off by default beside the existing denoise toggle
+   in Settings, the CLI render flags and the render request, and it honours the shared Denoise
+   strength number as the raw-to-filtered blend Y23 adds, with the à-trous filter kept as the
+   fallback; the scene document, file format and off-flag image do not change. Put the control
+   in the Render place's rail beside the Denoise switch: its label from crates/text, a bounded
+   switch drawn with the page's own atoms and no extra explanatory prose, a frame test toggling
+   it, and both ui-design audits recorded in plan/notes/Y20.md before the first edit and before
+   done (AGENTS.md §1.3), with the inventory row added or updated through the place-capability
+   skill when a place or capability row is needed. Refuse an adapter or a tile larger than the
+   limits it can allocate by name (AGENTS.md §4.4). Tests measure 16- and 32-sample renders
+   against a 512-sample reference on the two-board fixture and kitchen-studio.z3l.
+  Done: Tests prove: the pass beats the wavelet-only picture on PSNR and SSIM at 16 and 32
+   samples and leaves every edge column where the wavelet filter leaves it; two runs are
+   identical; the option off gives a picture byte-identical to today's; a render whose adapter
+   cannot run the pass or whose tile exceeds the limit is a named error, not a black image;
+   weights, licence and provenance are recorded in ATTRIBUTION.md and the ADR exists; cargo
+   xtask ci is green.
+  `files: crates/final/src,app/src/cli/render.rs,app/src/cli.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,docs/decisions,ATTRIBUTION.md` — `0d1fe8a`
+
+- `[x]` **Y22** A render ends in a filmic curve, a soft glare and a lens look instead of the flat tone map
+  Why: The owner's reference (rendner_diff.jpg, 2026-12-18) shows that much of the perceived
+   photo quality is warmth, contrast, soft highlight glare and lens character, not only noise:
+   the current picture ends in one flat filmic curve and an exposure stop, with no bloom, no
+   white balance and no contrast or saturation trim, and the retained linear snapshot already
+   exists in the render place so a look can re-tone the kept image without tracing again (Y12).
+   Filmic grading, glare and lens effects are cheap post-processing on linear radiance and give
+   the largest visible jump per line of code toward the requested super picture.
+  Shape: Add a look stage on linear radiance after the tracer and before the PNG: reach-based
+   bloom/glare from bright pixels (threshold, radius, strength), a choice between today's curve
+   and a filmic/AgX-like curve, white balance (temperature/tint), a contrast and saturation
+   trim, and optional vignette and subtle chromatic aberration off by default; everything
+   applies to the retained linear snapshot so dragging a look control re-tones the kept picture
+   while no sample is traced again (Y12) and the saved PNG is written from the same look.
+   Controls go in the Render place's rail as one Look section, using the page's existing
+   slider/selector atoms, labels from crates/text, bounds in the page, no added explanatory
+   prose, the same numbers reachable from the CLI render flags; record the matching ADR
+   (curves, bloom parameters and their bounds) and the pre-flight and post-flight ui-design
+   audits in plan/notes/Y22.md; add or update the inventory row through the place-capability
+   skill where a place or capability row changes; a frame test drives the look controls.
+  Done: Tests prove: a look change re-tones the kept picture and traces no sample; the defaults
+   reproduce today's picture byte for byte; bloom does not lift blacks; curve, warmth, trim,
+   bloom and lens numbers are bounded and out-of-range values are refused by name; the
+   displayed snapshot and saved PNG agree at the same settings; labels come from crates/text
+   with no extra prose and both ui-design audits are in plan/notes/Y22.md; cargo xtask ci is
+   green.
+  `files: crates/final/src,crates/final/src/image.rs,crates/final/src/job.rs,app/src/cli/render.rs,app/src/render_place.rs,crates/ui/src/render_page.rs,crates/ui/src/inventory.rs,crates/text/src/messages.rs,docs/decisions,plan/notes` — `3790a00`
+
+- `[x]` **U205** the material window finishes its second audit: preview, layout, emboss maps, tree gestures and the ui-design retro
+  Why: The owner's second audit found the U204 material window still unprofessional: dead
+   gutters and wrapping preview controls, dark preview with a far zoom limit and fixed samples,
+   a free-text Folder trap, no colour pickers, Decor reflows the right column, jumping labels
+   and centred field text, duplicated chip tooltip and stale thumbnail, dead help buttons,
+   magic emboss seed and no preview or saved presets, no procedural-map manager, unsplit
+   texture roles, no tree arrow or drag gestures, and the Pozitano STL previewing from its
+   shadow side. The UI skill missed these failures.
+  Shape: Ship Pozitano as the reference preview model and fix its orientation; add preview
+   exposure, 4/12/32 samples, three resolution buttons, closer zoom, one icon row and a
+   full-width stage; rebuild the centre into a fixed settings column with a channel-preview
+   column and a live emboss preview, replace the Folder field with a picker, remove the
+   metadata line, align labels and right-align numbers, add gaps and colour pickers, clickable
+   help, draft-following thumbnails and one tooltip; add tree arrow navigation and material
+   drag-and-drop; add a procedural maps tab with previews, saved presets and a visual variation
+   picker; split texture roles; add normal-map mapping through record, wire and shader; fix the
+   ui-design audit and skill.
+  Done: Pozitano is the default built-in preview model with its facade facing camera and light
+   and arbitrary models can be turned; preview shows exposure, 4/12/32 samples and three
+   resolution buttons, zooms close, fills the pane and draws one icon row; the material window
+   has no free-text Folder trap or metadata line, aligns labels and right-aligns numbers, has
+   gaps and colour pickers, Decor toggling keeps columns fixed, shows channel previews and a
+   live emboss preview, refreshes thumbnails and shows one tooltip, and help opens on click;
+   both trees move with arrows and the material tree supports drag-and-drop; the procedural
+   maps tab lists built-in and saved presets with previews, applies them and offers visual
+   variations; textures filter by role; normal maps carry independent
+   size/offset/angle/projection settings the tracer reads; both ui-design audits and the retro
+   are in plan/notes/U205.md; cargo xtask ci is green.
+  `files: crates/ui/src/material_window.rs,crates/ui/src/scene_tree.rs,crates/ui/src/theme.rs,crates/ui/src/editor/cards.rs,crates/materials/src,crates/scene/src,crates/final/src/gpu,app/src/main.rs,app/src/material_preview.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,crates/text/src/messages.rs,docs/design/render-assets.md,docs/decisions,assets/preview,.pi/skills/ui-design` — `9b8b841`
+
+- `[x]` **Y23** The Denoise switch and its strength re-filter the kept picture after a render, without tracing it again
+  Why: The owner asked on 2026-12-18 that the Denoise tick visibly turns the noise on and off
+   after a finished render, without another run, and that the denoiser carry a strength number
+   like Maxwell Render's. Today the tick is read only when a run starts
+   (app/src/render_place.rs passes without_denoise to the worker), so ticking it after a render
+   changes nothing, and the wavelet filter's own blend is fixed by TARGET_RELATIVE_ERROR in
+   crates/final/src/denoise.rs with no user number. The tracer already makes both pictures from
+   one accumulation (Accumulation keeps denoised and raw sums; job::run throws one away) and
+   the place already re-tones a kept linear snapshot on exposure without tracing again (Y6,
+   Y12), so the live switch and the strength are a small step on existing machinery.
+  Shape: In crates/final, job::run hands back both linear pictures of one accumulation (the
+   filtered picture and the samples as they averaged) and the blend gains a strength s in 0..=1
+   (raw + (denoised - raw) * s: 0 is the samples as they are, 1 is today's filtered picture),
+   carried by validated Settings::with_denoise_strength (finite, 0..=1, named refusal) and
+   reachable from the CLI as --denoise-strength in percent (default 100) beside --no-denoise.
+   The shell keeps both full-resolution pictures of a finished run; ticking Denoise or changing
+   its strength rebuilds the shown snapshot and the next Save from the kept pair with the
+   current exposure and traces no sample, the way the exposure re-tone works. In the Render
+   place's light card the strength is one Scrub row with % outside, range 0..=100, live commit,
+   disabled with a reason while Denoise is off, the same rows and order in both checkbox
+   states; labels and the disabled reason are messages in crates/text in both languages with no
+   added prose; pre-flight and post-flight ui-design audits go in plan/notes/Y23.md and the
+   Render place row of .pi/skills/ui-design/references/surfaces.md is updated; a frame test
+   toggles the tick and drives the strength. Defaults (on, 100%) keep today's picture byte for
+   byte; the scene document and file format do not change.
+  Done: Tests prove: after a finished run the Denoise tick and the strength change the shown
+   picture and the saved PNG with no new run and no new sample; off is the raw samples, on at
+   100% is the filtered picture, and 0%, 100% and a midpoint blend exactly; a hostile strength
+   is a named refusal, the field clamps 0..=100 and shows the disabled reason while Denoise is
+   off; labels come from crates/text, no prose is added, both ui-design audits are in
+   plan/notes/Y23.md and surfaces.md is updated; a default run writes the byte-identical
+   picture of today; cargo xtask ci is green.
+  `files: crates/final/src,crates/final/src/job.rs,crates/final/src/gpu/mod.rs,app/src/render_place.rs,app/src/cli/render.rs,crates/ui/src/render_page.rs,crates/text/src/messages.rs,.pi/skills/ui-design/references/surfaces.md,plan/notes` — `597c140`
+
+- `[x]` **U204** the material window passes an interface audit: wider panes, the draft's layout and icons, and real texture thumbnails
+  Why: The owner asked for a whole interface audit of the material window as a furniture maker
+   uses it: the window is cramped at 960×700, the left and right panes are too narrow, text
+   buttons crowd the tree and texture actions, and the Textures tab lists only names without
+   pictures.
+  Shape: Audit against the HTML draft and V-Ray behaviour: widen the window and side panes,
+   compact action rows with icons where the meaning is unambiguous and keep labels where it is
+   not, group the settings into readable cards with aligned units and a fixed noise-strength
+   label, turn the Textures tab into a thumbnail card grid with an inspector, and fix the
+   missing texture thumbnails by decoding asset pictures in the shell and painting them in the
+   window.
+  Done: The material window draws texture thumbnails in the Textures tab and selected preview,
+   the wider 1216×752 window keeps the left 248 / right 320 panes and cards inside its minimum
+   size in both languages, icon actions keep their accessible names and tests, both ui-design
+   audits are in plan/notes/U204.md, and cargo xtask ci is green.
+  `files: crates/ui/src/material_window.rs,crates/ui/src/theme.rs,app/src/main.rs,app/src/frame_tests.rs,crates/text/src/messages.rs,docs/design/material-manager.html,docs/design/render-assets.md` — `a045e8b`
+
+- `[x]` **J34** Agent can create and edit render materials through commands, CLI/MCP and a skill
+  Why: The owner requires the assistant to be able to do everything a person can with render
+   materials: work with them and create them, with skills and commands for MCP. Today `z3l
+   materials` has headless set/preview only; MCP exposes the command registry and query tools
+   but no material-library create/edit surface, and `.pi/skills/material-authoring` covers
+   tuning an existing record, not creating Surface/Light/texture/emboss assets or library
+   operations. The owner confirmed full parity on 2026-12-18 (ADR 0323); the assistant must use
+   the same surface as the UI and never write library files directly (ADR 0186 and AGENTS
+   §4.11).
+  Shape: Add the material operations needed for full human parity: listing/searching materials,
+   libraries and textures; creating Surface or Light assets with explicit immutable type;
+   editing every rendered channel including emboss settings and Light
+   mask/temperature/directionality/near fade/two-sided; creating/importing/replacing/renaming
+   textures and folders; duplicate/delete/standard override/reset; assigning materials to
+   nodes; connecting/disconnecting external libraries; save library as/import archive; preview
+   generation. Expose them through commands/CLI and MCP (command registry or a coarse material
+   tool over the workspace library, decided in J34) with identical validation, backup, atomic
+   write, refusal sentences and audit trail as the window; no private file mutation path.
+   Update `.pi/skills/material-authoring` and add a material-library/asset skill if needed with
+   workflows for creating materials, Light materials, textures, emboss presets/custom patterns
+   and library operations, parameter ranges and safe recipes.
+  Done: Tests: a skill-driven headless recipe creates Surface/Light assets, binds textures and
+   emboss, assigns them, edits and deletes/duplicates/overrides/resets them,
+   connects/disconnects and saves/imports a library package, and reads everything back through
+   the query; invalid names/ranges/read-only libraries are refused with UI sentences; MCP and
+   CLI produce identical results and backups; no direct library file mutation; every human
+   material act is reachable by the assistant; skill files pass cargo xtask skills; cargo xtask
+   ci is green.
+  `files: .pi/skills/material-authoring/SKILL.md,crates/mcp/src/tools.rs,crates/mcp/src/server.rs,app/src/cli/material.rs,crates/materials/src,app/src/main.rs` — `d1d10f4`
+
+- `[x]` **U201** Material inspector: type-aware fields for Surface and Light with emboss card
+  Why: After the asset types (U200/U201), renderer Light controls (Y18) and emboss generator
+   (Y19) exist, the window needs type-aware inspectors: Surface shows base, decor with
+   continuous angle, roughness noise, relief/normal, coat and emboss cards; Light shows
+   emission, temperature mode, mask, directionality and near fade. A type is chosen at creation
+   and never switched. Standard records remain overridable with Reset pulling embedded values;
+   long explanations live in tooltips and ? help buttons (ADR 0319).
+  Shape: Render the Surface and Light inspectors from their types, with the parameter audit
+   applied: no dead controls, compact map slots, ? help buttons, icon shape/environment
+   controls, disabled dependent controls with reasons, and readable field names in both
+   languages. Add the Emboss card (preset, depth, scale, grain angle, seed, ridge/valley
+   roughness); show/copy/remove standard overrides with Reset restoring embedded values; keep
+   Save explicit and Reset restoring draft/override. Ensure each visible control maps to a
+   renderer field added in U200/Y18/Y19.
+  Done: Tests: Surface and Light inspectors show different field sets and no type switch; every
+   visible field round-trips to a record and into renderer-facing data; standard override +
+   Reset works; emboss controls change preview; both languages and minimum window size pass;
+   cargo xtask ci is green.
+  `files: crates/ui/src/material_window.rs,crates/materials/src,app/src/frame_tests.rs,crates/text/src/messages.rs` — `dae5e09`
+
+- `[x]` **U203** Preview scenes: shapes, model presets, studio environments and camera reset
+  Why: The owner asked for render previews as a flat picture, cube, sphere and a model such as
+   a handle, support or carving; the owner confirmed on 2026-12-18 that preview models are
+   ordinary textured meshes prepared later, embedded in a program resource folder beside the
+   binary (our scene format or a render-ready mesh format that carries mesh/material/texture),
+   and that swatch extras (live/pause, render once, resolution, pin selected asset) are
+   probably needed. The current preview always draws a fixed plane/sphere/cube in one studio
+   with no shape/environment/model selection. ADR 0322 records the decision.
+  Shape: Extend the preview tracer and window view state: render one selected shape at a time
+   (flat panel, cube, sphere, model) with built-in preview models loaded from a program
+   resource folder (handle, support, carved overlay; ordinary textured meshes in our scene
+   format or a supported render-ready mesh format) and a user-provided model; three
+   environments (dark studio, studio room with softboxes/wall/floor, light studio); what V-Ray
+   calls swatch extras — live/pause preview, render once, preview resolution and pin the
+   selected asset — plus Reset camera. All controls are view state and never enter the
+   document; the same final tracer draws each variant; missing models/textures are readable
+   refusals; only preview models/texture resources are allowed, never supplier preview assets.
+  Done: Tests: each shape and environment produces a visibly different preview; model picker
+   uses built-in models and a user model with missing-file refusal; reset camera restores the
+   starting view; no document revision moves; cargo xtask ci is green.
+  `files: app/src/material_preview.rs,crates/ui/src/material_window.rs,app/src/frame_tests.rs` — `ed3e9a2`
+
+- `[x]` **U202** Texture assets tab: folders, search, preview, replace and rename
+  Why: The owner asked for a materials and textures window, with texture management separate
+   from material settings and confirmed on 2026-12-18 that the library stays one `library.json`
+   + shared `textures/` with relative paths (or a better identity if needed). Textures are
+   indexed as assets from `textures/`; the role/color space is not stored on the asset because
+   the material slot decides sRGB decor vs linear normal map. The window keeps the same
+   tree/settings/preview rhythm as U198 (ADR 0319, 0321).
+  Shape: Build the Textures tab over the folder package: its own folder tree of texture assets
+   in shared `textures/` for standard/workspace/external sources, search/filter, preview on the
+   same shape/environment controls, replace file, rename, move between folders and
+   linked-material list. Paint sRGB for decor and linear for normal maps by slot; remove fixed
+   Role from the asset; a rename/move rewrites all records that name the path atomically; keep
+   backups and read-only external libraries; textures can be created, duplicated and referenced
+   without dead metadata.
+  Done: Tests: a texture can be created, renamed, moved between folders, replaced and
+   referenced by a material; sRGB/linear decoding follows the slot; external textures are
+   read-only; deleting/replacing keeps links readable; texture tree/search/preview passes in
+   both languages; cargo xtask ci is green.
+  `files: crates/ui/src/material_window.rs,crates/materials/src,app/src/main.rs,app/src/frame_tests.rs` — `06fc451`
+
+- `[x]` **Y19** Procedural emboss: generated height, normal and roughness from EGGER-like presets
+  Why: Furniture boards need visible relief without supplier normal maps: the owner supplied
+   public examples of ST10, ST28, ST29, ST38 and ST36 and asked for a generator that captures
+   the wood figure, not just parallel strokes. The owner confirmed on 2026-12-18: ship
+   EGGER-like structures as built-in presets, expose raw generator settings so custom
+   structures can be authored manually, calibrate initially against the owner's reference
+   images and review/tune together later. The prototype and contact sheet are in
+   target/design/emboss/ and docs/design/emboss.md; the tracer currently reads only decor
+   luminance bump, normal map images and five roughness-noise patterns. ADR 0320 and 0324
+   record the decision.
+  Shape: Port the prototype to Rust: add an `Emboss` descriptor to the material record (`kind`
+   built-in preset or custom, `scale_mm`, `depth_mm`, `grain_angle`, `seed`, optional
+   ridge/valley roughness contrast, plus editable generator settings for
+   bands/fine/warp/pores/cracks/knots); generate a periodic height field in millimetres
+   (spectral noise, stream-function wood grain with knot deflections, aligned pores, cracks,
+   knots), derive normal and roughness from it, cache generated maps by material revision, and
+   make the tracer/preview read them. Ship built-in presets for the public EGGER-like
+   structures (PG/HG/PM/SM/ST2/ST15/ST9/ST10/ST12/ST22/ST28/ST29/ST38/ST37/ST33/ST36)
+   calibrated initially against the owner's reference images and public descriptions, with
+   every descriptor field affecting the rendered result; no supplier images/maps are copied.
+   The owner reviews the previews and finishes calibration together.
+  Done: Tests: each preset produces a deterministic tileable normal/roughness map whose visual
+   preview matches the class (pores/grain/knots/cracks); changing kind, depth, scale, grain
+   angle, seed or contrast changes the traced picture; render cache invalidates on material
+   revision; cargo xtask ci is green.
+  `files: crates/materials/src,crates/final/src,crates/scene/src,app/src/material_preview.rs,docs/design/emboss.md` — `ecc19b6`
+
+- `[x]` **Y18** Light material: emission-only type and renderer controls
+  Why: The owner clarified on 2026-12-18 that lamps are separate scene light objects/entities,
+   never a material; Light is an emission-only material type, created as Light and never
+   switched from Surface, with only rendered controls. The current renderer has emission
+   channels inside Base and no separate Light asset type, no temperature-to-RGB, emission mask
+   sampling, directionality/spread, near-source anti-hot-spot fade or two-sided emission. The
+   Light scope and units are recorded in ADR 0319/0323; lamps stay scene light nodes (ADR
+   0036).
+  Shape: Add an emission-only Light material asset kind with its own schema/validation: colour
+   or temperature mode (converted to linear RGB), scalar intensity, emission mask texture
+   (white emits, black hides, multiplied emission; add independent opacity/Compensate EV only
+   if needed), directionality (angular spread), near fade start/end (local attenuation near the
+   source; inverse-square outside stays fixed), and two-sided emission. Make the tracer sample
+   emission surfaces as light sources with these controls; keep scene lamps as separate
+   LightNode objects, never material variants. Tests must show each control changes the
+   rendered radiance and that a closed sphere with outward normals emits in all directions with
+   single-sided mode.
+  Done: Tests: Light and Surface are distinct asset types; temperature mode maps Kelvin to
+   expected RGB; mask texture scales emission; directionality changes angular distribution;
+   near fade removes close-range overexposure while preserving far inverse-square; two-sided
+   emission lights both sides; preview and final tracer agree; cargo xtask ci is green.
+  `files: crates/materials/src,crates/final/src,crates/scene/src,app/src/material_preview.rs` — `660c50b`
+
+- `[x]` **I8** K3 import does not treat a false stored name as the node's identity: it names from geometry and keeps the source name as a recorded alias
+  Why: Owner, 2026-12-16: K3 itself had a bug where stored names were false and the kitchen may
+   contain such names (groups called `81_1`, a countertop whose card looked like a generic
+   object). U182 names only nodes the source left unnamed; a name the file states is kept even
+   when the geometry contradicts it, so a wrong K3 label hides what the node is.
+  Shape: In the K3 reader and the import plan, classify each node from geometry (panel kinds,
+   outline, material, children) and compare with the source name; where the name is empty,
+   machine-like or contradicts the geometry, assign the geometry-derived name and keep the
+   source string as a recorded property/alias; top-level groups named after the source file
+   should summarize their role. Do not invent brand/appliance words and do not rewrite material
+   names; report mismatches in the import report and in the node card. Add a fixture with a
+   misnamed panel/group and check the kitchen scene.
+  Done: Tests: a K3 fixture with a group named `81_1` and a misnamed panel imports with a
+   geometry-derived name and the source name retained beside it; a truthful name is unchanged;
+   report counts corrected names; re-importing the kitchen shows readable identities; cargo
+   xtask ci is green.
+  `files: crates/import/src/plan.rs,crates/import/src/k3,crates/model/src/naming.rs,app/src/document.rs` — `0257408`
+
+- `[x]` **U200** Surface material parameters and continuous grain direction
+  Why: The parameter audit against V-Ray Generic and the current tracer found missing rendered
+   channels (absorption, specular, bump, normal map/strength, decor projection, complete coat
+   fields, all five roughness-noise patterns) and confusing fixed 0/90/180/270 quarter-turn
+   buttons. The renderer already supports continuous `DecorDirection::Angle`; `turns` 0..3 must
+   be normalised to one direction field at the next library schema bump. Dead V-Ray controls
+   not read by the renderer must not be shown (ADR 0319).
+  Shape: Add the missing rendered channels to the Surface inspector with ranges/defaults from
+   the materials crate; remove emission from Surface (Light owns it later); replace
+   quarter-turn buttons with one numeric grain angle 0..360° using `DecorDirection`; normalise
+   `turns` to that field in the schema bump and validate input with readable refusals. Keep
+   only controls the renderer processes; hide unsupported V-Ray controls (displacement, SSS,
+   outline, material ID, multipliers, anisotropy, opacity cutout, general decay).
+  Done: Tests: each new field round-trips through wire and changes the rendered/preview sample;
+   continuous angle values produce rotated decor in the renderer; invalid ranges are refused by
+   field; removed/unsupported controls are absent from the UI; schema upgrade covers the
+   changed layout; cargo xtask ci is green.
+  `files: crates/materials/src,crates/ui/src/material_window.rs,app/src/frame_tests.rs` — `29e532e`
+
+- `[x]` **U199** Render material library operations: nested folders, rename, connect, disconnect and save library as
+  Why: The owner asked for connected external libraries, disconnecting them, saving a library
+   separately, renaming libraries, folders and materials, and nested categories. The owner
+   confirmed on 2026-12-18: keep one `library.json` + shared `textures/` with relative paths
+   (or choose a technically better identity if needed), save-as and external libraries are
+   separate folders, optionally archives, imported by the same package reader; the structure
+   must be plainly readable as a library. The current schema-6 library has one folder level and
+   no save-as/rename/archive path. The decision is recorded in ADR 0319 and 0321.
+  Shape: Implement the folder package: a library is a folder with `library.json` and shared
+   `textures/`; records name pictures relative to that folder and texture assets are indexed
+   from `textures/`; a rename/move of a texture rewrites the records that name it atomically.
+   Save library as copies/writes a self-contained folder package with the same layout; external
+   libraries connect to folders with that layout and stay read-only; an archive is an optional
+   packaged form of the same manifest + textures layout, imported/exported by the same reader
+   (never a second hidden format). Add nested folders, rename library/folder/material,
+   connect/disconnect and save-as with clear target-node feedback, whole-library validation,
+   atomic writes and byte-for-byte backup on edits; a refusal writes nothing. Bump the library
+   schema for nested folders/storage changes and keep explicit old-file upgrade with backup
+   (ADR 0096/0306). No document revision moves.
+  Done: Tests: nested folders and renames round-trip; connect/disconnect external library,
+   save-as folder package and archive import/export use one readable layout and refuse
+   read-only or conflicting targets; texture move/rename updates material paths; old schema
+   upgrades explicitly with a byte-for-byte backup; atomic writes leave no temp files; UI frame
+   tests cover tree actions and target feedback; cargo xtask ci is green.
+  `files: crates/materials/src,app/src/main.rs,crates/ui/src/material_window.rs,app/src/frame_tests.rs` — `0e70f13`
+
+- `[x]` **U198** Render asset window: three-pane asset editor with tree, settings and preview
+  Why: Owner, 2026-12-18: the material window is unfinished and inconvenient; the layout should
+   follow the asset-editor experience (tree left, material settings dominant in the centre,
+   preview right), with typed asset creation, separate folder creation, clear tooltips and
+   compact map slots. The current window still has tiles in the middle, a narrow inspector,
+   inline hint paragraphs and a Surface/Light switch. The HTML design draft in
+   docs/design/material-manager.html was reviewed with the owner (ADR 0319).
+  Shape: Split the window into a library tree (left), settings (centre) and preview (right);
+   clicking a node selects it and never folds the tree, the chevron alone folds it. A folder
+   selection shows its contents in the centre, a material selection shows its settings. Add one
+   Create asset menu (Surface/Light, or Texture on the textures tab) separate from a folder
+   action scoped to the selected node. Use compact icon buttons for map slots (ellipsis picker
+   and trash icon), icon buttons for preview shape/environment and reset camera, tooltips and ?
+   help buttons instead of inline prose; reserve the preview toolbar for live/pause, render
+   once, resolution and pin (U203 implements their behaviour); remove all V-Ray mentions from
+   UI text. Keep the bounded scrolls and minimum-size guarantees of X163/X164. U198 carries the
+   layout and controls; U203 carries preview scene rendering.
+  Done: Tests: tree selection and folder contents do not collapse the tree; Create asset shows
+   Surface/Light (or Texture on the textures tab) and folder creation names its target node;
+   tooltips/help carry the removed explanations; compact map slots have ellipsis and trash
+   icons; layout fits 720x640 in English and Russian and keeps the opened rect while the
+   pointer moves; cargo xtask ci is green.
+  `files: crates/ui/src/material_window.rs,app/src/frame_tests.rs,app/src/ui_shots.rs,docs/design/render-assets.md` — `ca84345`
+
+- `[x]` **X164** the material window never grows on its own while the mouse moves or frames repaint
+  Why: Owner report, 2026-12-18: after X163 the material window opened on the schema-5 upgrade
+   offer and widened itself on every mouse move until it filled the screen. Measured: the
+   window content asks the resizable Window for its own available width/height (right editor
+   column, banner, headers), and egui resize follows content with
+   desired_size.max(last_content_size), so each repaint raises the minimum width and height by
+   a constant step; the repaint a moving mouse causes makes the ratchet visible.
+  Shape: Remove every available-size feedback loop in material_window.rs: size the columns from
+   measured constants (LIST_WIDTH, SWATCH, field widths), let bounded ScrollAreas take the
+   remaining height with auto_shrink([false,false]) and no available-derived max_height, and
+   never set a child min/max width to ui.available_width() inside the resizable Window. Add a
+   frame-level regression test that opens the material window in both languages and both states
+   (standard catalog and schema-5 upgrade banner), moves the pointer over rows/fields/buttons
+   for many frames and asserts the window rect never moves or grows; also assert a user drag
+   still resizes the window in both directions.
+  Done: Tests: the material window keeps the exact rect it opened at over 100 frames of pointer
+   motion in en and ru, with and without the upgrade banner; a resize drag still changes the
+   window in both directions at both ends; existing material window tests pass; cargo xtask ci
+   green.
+  `files: crates/ui/src/material_window.rs,app/src/frame_tests.rs` — `5459958`
+
+- `[x]` **X163** Material window: the schema-5 upgrade blocks the start, the standard-material list does not scroll, and the layout is poor
+  Why: Owner report, 2026-12-18: after U197 the material window is still unusable in practice.
+   Starting with the owner's existing ~/.config/z3l/library.json (schema 5) shows the raw
+   sentence 'declares schema 5; this build reads 6. Upgrade it explicitly...' instead of a
+   clear in-window migration; the standard material list cannot be scrolled at all, so most of
+   the 54 standard records are unreachable; and the layout of the window is poor. The U197
+   pre-flight audit covered the new controls but missed these existing-list/layout failures and
+   the owner-facing upgrade experience.
+  Shape: Fix the material window after a fresh pre-flight ui-design audit written before the
+   first edit: (1) the schema-5 library is met by a clear upgrade flow in the window or start,
+   not a raw refusal sentence stranded in the status bar; keep the explicit-upgrade rule of ADR
+   0306 unless the owner decides otherwise; (2) the library/folder list is one properly bounded
+   scroll area that reaches every standard, workspace and external record and remembers its
+   position, while the editor fields have their own independent scroll; (3) rework the window
+   layout with measured widths and heights: preview, Save/Reset and fields fit the minimum
+   width and height, long names and folders do not overlap, and the hierarchy of libraries,
+   folders and records is readable; add headless tests for scrolling to the last standard
+   record, selecting it, the upgrade offer visibility, and the fit at minimum size.
+  Done: Tests: all standard records can be scrolled into view and selected in a headless egui
+   frame; the schema-5 workspace shows a clear upgrade action and loads schema 6 after it; the
+   window fits its minimum size with the longest record name and folder; both pre-flight and
+   post-flight ui-design audits are in the task note; cargo xtask ci is green.
+  `files: crates/ui/src/material_window.rs,crates/materials/src/wire.rs,crates/materials/src/store.rs,app/src/main.rs,crates/text/src/messages.rs` — `fece3b9`
+
+- `[x]` **U197** Material window: Save and Reset, editable standard records, collapsible type folders, decor chips and preview orbit/zoom/reset
+  Why: Owner report, 2026-12-18: editing EGGER H1277 ST9 Light Oak auto-saved after 0.4 s with
+   no way back; the standard library is read-only; the library list is a flat run of records;
+   the small chip of a decor record is white and never follows the draft; the 3D preview
+   picture is static. The owner asked for Save and Reset, editable standard records with reset
+   to the standard value, collapsible libraries with type folders (metal, wood, ...), a
+   decor-aware chip, and orbit/zoom/reset on the 3D preview.
+  Shape: Material records gain an optional group (schema 6, explicit upgrade from 2..5) and the
+   standard library files each record into Metal, Glass, Wood, Plastic, Laminate, Paint,
+   Wallpaper, Ceiling and Lacquer; the window groups each library into collapsible folders and
+   each library folds too. Editing is explicit: Save writes the draft, Reset discards it; a
+   standard record is editable by saving a workspace override under the standard id, Reset
+   removes the override and returns the embedded record, and the list marks a modified standard
+   record and draws its chip from the decor picture (and the draft while it is open). The
+   preview carries view state (orbit drag, wheel zoom, Reset view) and re-traces when the view
+   settles; the shell caches small decor thumbnails for the list.
+  Done: Tests: standard override round-trips through Catalog and resets to the embedded record;
+   Save/Reset window acts in a headless egui frame; folder groups fold and filter; a decor
+   record's chip uses its picture and follows the open draft; the preview camera orbits, zooms
+   and resets; cargo xtask ci is green.
+  `files: crates/materials/src/material.rs,crates/materials/src/wire.rs,crates/materials/src/catalog.rs,crates/materials/src/standard.rs,crates/materials/assets/standard/library.json,crates/ui/src/material_window.rs,crates/text/src/messages.rs,app/src/main.rs,app/src/material_preview.rs` — `39fd8b3`
+
+- `[x]` **X162** an open product frame is transparent for picking and picked only by its edges, without its contents
+  Why: Owner report, 2026-12-18: clicking through an open product frame selects everything
+   inside. SceneFrame::pick falls back to the envelope volume for every state, so a click in
+   the empty space of the open piece returns the product and the shell highlights every part
+   below it; an open frame must be transparent for picking except for its edges, and picking
+   the frame itself must select it without its contents. A closed frame keeps picking as one
+   object with its parts.
+  Shape: An Open envelope leaves the volume pick and is hit only by its drawn lines (the base
+   and top outlines plus the corner verticals) within the line pick radius, the way a chain is;
+   closed envelopes keep the volume pick; band_hits skips the open envelope so a band over the
+   empty space takes only the parts; a picked open product is highlighted by its envelope in
+   the selection ink and not by expanding its descendants into the highlight list.
+  Done: Scene tests: an open frame is not hit inside its empty volume, it is hit on an outline
+   or corner line, a closed frame is still hit by volume inside, a band over the open frame
+   skips the envelope shape; the shell highlights only the envelope for an open product and the
+   parts for a closed one; an offscreen shot shows the picked open frame's dashed outline in
+   the selection ink; cargo xtask ci is green.
+  `files: crates/scene/src/lib.rs,crates/scene/src/ray.rs,crates/scene/src/band.rs,app/src/document.rs,docs/domain/products.md` — `d617198`
+
+- `[x]` **U196** the selection colour and outline width are workspace settings with a thinner default
+  Why: Owner report, 2026-12-18: the selection outline of a picked panel is too thick (2.25 pt)
+   and neither its width nor its colour can be changed. The stroke is a constant in
+   app/src/document.rs and the ink is the constant scene::SELECTION_LINE_COLOR, so every
+   workspace gets one thickness and one cyan.
+  Shape: A SelectionSettings section in the workspace settings (width in points with a default
+   of 1.5, and an optional RGB colour with the default cyan left as None); the Viewport page of
+   the Settings window draws a Selection group with the shared scrub for the width, the shared
+   colour well for the ink and a reset button; the frame carries the chosen ink so apply_picks
+   paints edges, chains and the face tint in it, the shell paints the outline and the rubber
+   band at the chosen width in it, and a change re-uploads the scene.
+  Done: Settings JSON round-trips the new section and sanitize clamps the width; the settled
+   shell paints a picked panel's outline at the chosen width and colour and the band follows;
+   an offscreen shot shows a custom thin red selection in both themes; cargo xtask ci is green.
+  `files: crates/ui/src/settings.rs,crates/scene/src/lib.rs,app/src/document.rs,app/src/main.rs,crates/text/src/messages.rs` — `433fc5f`
+
+- `[x]` **X161** a selected panel's edges take the selection ink and a screen-space outline, so a pick is visible
+  Why: Owner report, 2026-12-17: selecting a panel shows almost nothing — its form edges keep
+   the black ink and the screen-space selection outline paints line chains only, so only a
+   faint 35% orange tint marks the panel.
+  Shape: A picked drawable carries an explicit edge ink in the frame (the selection cyan, the
+   boolean base its rose) that the renderer builds its edge buffer in, and the shell keeps the
+   picked drawables' form edges of the uploaded frame and paints them with the same
+   screen-space stroke the picked chains already use (dark underlay, then the bright ink).
+  Done: Headless tests: picking a drawable sets its edge ink to the selection ink while an
+   unpicked frame is unchanged, the base keeps its own ink, and the projected world edges land
+   where the grid projects them; an offscreen picture of a picked panel was rendered and looked
+   at; cargo xtask ci is green.
+  `files: crates/scene/src/lib.rs,crates/render/src/lib.rs,app/src/document.rs` — `084a260`
+
+- `[x]` **U195** the viewport anti-aliases its faces and lines with 4x multisampling
+  Why: Hilo3D's raster antialiases its geometry; our viewport draws every frame at sample_count
+   1, so a panel's silhouette and its ink lines step on every diagonal and shimmer while the
+   camera orbits.
+  Shape: A 4x multisampled colour and depth attachment for the scene pass while the
+   single-sample colour texture stays the resolve target egui samples; every scene pipeline
+   (opaque, translucent, source, line, edge, hidden edge, floor plate) declares the shared
+   multisample state, and the shadow map and ground mask keep their own 1x targets; a read-back
+   GPU test draws a slanted panel and asserts intermediate pixels on its edge.
+  Done: An ignored GPU test reads back a slanted panel and finds blended pixels along the edge
+   and its ink line; every ignored render test still reads its pixels as before; cargo xtask ci
+   is green.
+  `files: crates/render/src/lib.rs,crates/render/src/pipelines.rs` — `133e5ba`
+
+- `[x]` **X160** material coat and decor settings reach the render and the preview alike
+  Why: Owner report, 2026-12-17: a material's coat edited in the material window shows in its
+   preview but not in the render. Measured: Library::compose(base, None) returns no coat even
+   when the base record carries one (O18 kept it out), while material_preview::scene_of reads
+   record.coat() directly, so a combined base+coat record — the record the window and materials
+   set --coat write — draws its coat in the preview and Coat::NONE in every frame. The same
+   audit found the preview drops the decor's fibre axis and default direction, and the window's
+   Editing drops a record's decor direction on any edit.
+  Shape: A base record's own coat is the coat of a base named alone, and a named finish still
+   supplies the coat over it; scene_build, engine resolution and diagnostics then agree with
+   the preview. The preview builds its decor with the record's fibre axis and default
+   direction, as scene_build already does. The window's Editing carries decor.direction()
+   through a round trip so an edit never erases it. Docs in nomenclature §7 say the same rule.
+  Done: Tests in materials and app: a combined record composed as a base alone yields its own
+   coat while a bare base still yields none, and a named finish overrides or supplies the coat;
+   a scene frame built from a combined record carries that coat (the regression test that fails
+   today); the preview scene's decor carries the record's fibre and direction; the window
+   round-trips a record with a decor direction; cargo xtask ci is green.
+  `files: crates/materials/src/library.rs,crates/ui/src/material_window.rs,app/src/material_preview.rs,app/src/scene_build.rs,docs/domain/nomenclature.md` — `fdf792a`
+
+- `[x]` **U194** The workshop render-material library can be edited and previewed headlessly with a backup, and a scene recipe can carry an override
+  Why: During the kitchen look tests, changing finish/roughness/coat/fibre settings required
+   the material window or hand-editing `~/.config/z3l/library.json`; the satin finish was tried
+   blindly across all wood panels and washed the wood. There is no headless `materials
+   set/preview` or scene-local material override.
+  Shape: Add `z3l materials set <id> --roughness ... --coat ... --finish ... --fibre-axis ...`
+   with validation, dry-run, atomic backup of library.json and a clear readback, and `z3l
+   materials preview <id> --out ...` using the material preview tracer; optionally add a
+   `node.material.override` or recipe-local material record so a look can be reproduced without
+   editing the workshop library. Never write an external/read-only library; name the file in
+   errors.
+  Done: Tests: a scratch workspace library changes one field, keeps a byte-for-byte backup and
+   a second apply round-trips; an external/read-only or out-of-range value is refused by name;
+   preview PNG is produced; recipe override reaches the frame without changing the workshop
+   file; cargo xtask ci is green.
+  `files: app/src/cli.rs,crates/materials/src/store.rs,crates/materials/src/material.rs,crates/ui/src/material_window.rs,app/src/material_preview.rs,crates/materials/src/library.rs` — `3df6f64`
+
+- `[x]` **U192** Render crops and a batch/sweep mode make look iteration fast: crop a region and render a contact sheet of variants
+  Why: During the kitchen session every look test rendered a whole 800x600 image from a
+   hand-written Python loop, and end-face details were inspected by cropping the final PNG with
+   PIL. There is no CLI crop/region render or batch sweep.
+  Shape: Add `z3l render --crop x,y,w,h` and `--region <node>` (camera rays restricted to the
+   rectangle/framed node, same tracer and exposure) and a `render-batch`/sweep mode from a
+   manifest or repeated `--sweep key=v1,v2` for size/samples/studio/exposure/camera, writing
+   numbered PNGs plus a contact sheet and JSON metadata. Keep errors per variant clear,
+   stop/report nonzero if any variant fails geometry, and cap the job count by the same bounds
+   as images.
+  Done: Tests: crop/region produces the expected size and matches the full render over that
+   sub-rectangle; a two-variant sweep writes two PNGs, a contact sheet and JSON; bad variant
+   parameter refused by name; no document writes; cargo xtask ci is green.
+  `files: app/src/cli/render.rs,crates/final/src/lib.rs,crates/final/src/job.rs,crates/final/src/image.rs,app/src/cli.rs` — `02cdef8`
+
+- `[x]` **U193** Command help carries unit-explicit examples, and a dry-run catches placement-versus-length unit mistakes before a black camera
+  Why: During the kitchen session `node.placement.set` took millimetres while
+   `camera.aim.set`/`light.aim.set` targets and `Length` fields took micrometres; placing a
+   camera at (2300,4300,1550) as micrometres produced a black frame, and light sizes were off
+   by 1000. The schemas say the units but the trap is easy in JSON recipes.
+  Shape: Add `z3l command <id> --example` (and `z3l commands --examples`) printing a valid
+   minimal parameters object with unit names and a sentence, plus a `--dry-run` echo of each
+   parsed parameter expanded with units; where a command accepts degrees or millimetres vs
+   micrometres, report it in the echo and reject a value outside the physical bound with both
+   names. Consider normalising Placement to millimetres or clearly suffixing every field;
+   preserve compatibility and document the rule in the guide.
+  Done: Tests: examples for node.placement.set, camera.aim.set, light.params.set and
+   panel.edge_profile.set parse and dispatch on the sample scene; a misplaced-by-1000
+   camera/light value is reported by dry-run/echo with a unit sentence; existing command
+   schemas unchanged where possible; cargo xtask ci is green.
+  `files: app/src/cli.rs,app/src/cli/commands.rs,app/src/cli/recipe.rs,crates/engine/src/commands.rs,crates/engine/src/guide.rs,crates/engine/src/param_echo.rs,crates/engine/src/lib.rs,crates/model/src/placement.rs,crates/model/src/lib.rs,crates/engine/src/parts.rs,crates/ui/src/placement_card.rs` — `d347197`
+
+- `[x]` **Y17** the card edits a node's decor mapping beside the slot its material sits in
+  Why: Y15 landed the field, the command and the frame's composition, and nothing draws a field
+  for them: the capability is an `Api` row and the `[ui]` debt entry says why. Its place is
+  beside the render material slot, and that slot is U129's, so this entry waits for it — a
+  mapping row above which no material row stands is a field a person can move with nothing
+  visible to move it against.
+  Shape: One section on the panel card and one on the object card, below the material row U129
+  adds: a scale (a length of board per picture width), the two offsets in the node's own
+  axes and a quarter-turn switch, all in one edit scope so a drag of any of them is one undo
+  entry; the record's numbers stand as the quiet value while no mapping is set, a clear row
+  returns to them, and the section draws nothing when the node's record names no picture.
+  The row moves from `Api` to `Card` in the inventory, and the debt entry leaves in the same
+  change.
+  Done: Tests: the card dispatches `node.decor.set` with the typed numbers and one undo entry per
+  settled edit; a node with no mapping shows the record's numbers and the clear row clears the
+  field; a node whose record names no picture draws no section; `cargo xtask ui-rules`,
+  `cargo xtask plan` and `cargo xtask ci` are green, and the `[ui]` debt entry is gone.
+  `files: crates/ui/src/panel_card.rs,crates/ui/src/object_card.rs,crates/ui/src` — `2a7ff44`
+
+- `[x]` **Q2** the prototype mechanism is recorded as a decision, and the four open questions are the owner's
+  Why: Sections 15 to 18 settle the three kinds, the section frame, the plane skeleton, the
+   dissolve targets and the card, and no task may cite a decision that does not exist. Four
+   questions are still open, so the record waits for the owner's answers.
+  Shape: An ADR from sections 15 to 18, the draft trimmed to what was accepted, and the four
+   open questions in plan/questions.md.
+  Done: cargo xtask docs lists the record, section 18 keeps the seed list, and
+   plan/questions.md carries the four questions.
+  `files: docs/domain/prototypes.md,docs/decisions/README.md` — `a5397ce`
+
+- `[x]` **Q1** a node can say it is a compartment, what kind of prototype built it, and that it is frozen by hand
+  Why: The prototype work needs three facts the document cannot store today: which container is
+   a section, which prototype and card produced a node, so a command works while the library is
+   missing, and which released node the parent must no longer rewrite.
+  Shape: Three reserved node properties validated by type: compartment (a flag), prototype.kind
+   (case, fitout or assembly) and manual (a flag). A wrong type is readable error; a scene
+   opens without the library.
+  Done: A test round-trips a node carrying all three keys, a wrong type is a readable error,
+   and a missing prototype library changes nothing in the load.
+  `files: crates/model/src/properties.rs,crates/model/src/project/query.rs` — `948e303`
+
+- `[x]` **J33** Update visual-render-check and scene-clean-materialize: geometry failures, silent --only, units, false K3 names and texture direction
+  Why: The existing skills did not warn that `z3l render` can exit zero while a panel is
+   missing, that `--only` can hide the failure, that errors need stdout+stderr, that K3 names
+   can be false, or that `node.placement.set` uses millimetres while aims/Lengths use
+   micrometres; the kitchen audit found all of these the hard way.
+  Shape: Revise both SKILL.md files (under 200 lines): visual-render-check adds
+   exit-code/stdout/stderr checks, fail-loud validation before trusting a PNG, crop/high-sample
+   checks and never using `--only` as the sole verification; scene-clean-materialize adds
+   units, geometry-vs-name lookup, K3 false-name check, texture direction/fibre axis and K3 end
+   treatment notes and links to the new photo/recipe/geometry skills as appropriate. Keep all
+   path and command references valid.
+  Done: Both skills pass `cargo xtask skills`; the router and links are consistent; tests/docs
+   gates remain green.
+  `files: .pi/skills/visual-render-check/SKILL.md,.pi/skills/scene-clean-materialize/SKILL.md,AGENTS.md` — `5d6ce76`
+
+- `[x]` **J32** Add the agent skill panel-geometry-feature for kernel-backed panel features, area checks and cache/undo/UI wiring
+  Why: N38 showed the cost of not knowing the kernel envelope up front: concave spandrel
+   profiles, adjacent/contour rings and overlapping cuts failed only at render time; dozens of
+   failed compile/render cycles were spent before the safe convex-cutter envelope was measured.
+   No skill collects the panel-feature pipeline and the kernel's boolean limits.
+  Shape: Write `.pi/skills/panel-geometry-feature/SKILL.md` (under 200 lines) with the feature
+   pipeline (`model` record/validation → project command/undo → param/cutter plan → mesh cache
+   inputs → engine command/validation → UI card → docs/ADR/tests) and a kernel section: test a
+   real `TruckKernel` body and volume early, prefer convex/overshot tools, avoid coplanar faces
+   and overlapping adjacent cuts, expect contour/ring limits, and validate loaded files.
+   Include the one-compile-before-propagation rule, normal-width tests and decor/cache checks;
+   reference design-operation/place-capability/ui-design.
+  Done: The skill passes `cargo xtask skills`, every named path/command exists, the router
+   names it, and the checklist covers the failures measured in N38.
+  `files: .pi/skills,AGENTS.md` — `2fec093`
+
+- `[x]` **J31** Add the agent skill headless-recipe-workflow for safe and fast z3l run recipes, units and verification
+  Why: The kitchen session spent many turns on temporary scripts and unit mistakes: recipes
+   must use `$ref`, per-command units differ (Placement millimetres vs Length micrometres),
+   dry-run checks parameters but not geometry, and stdout/stderr both carry errors. No skill
+   records the safe recipe loop.
+  Shape: Write `.pi/skills/headless-recipe-workflow/SKILL.md` (under 200 lines): copy the owner
+   scene first; inspect with query/validate; one JSONL recipe per coherent change; check units
+   per command; run `--dry-run`, then write a new output; verify geometry with U190 when it
+   exists and otherwise a full render; capture both stdout and stderr and never trust `--only`
+   alone; layer recipes for repeated looks; keep original untouched and record the final
+   recipe/paths. Mention `cargo xtask task`/plan rules and when to ask the owner instead of
+   guessing.
+  Done: The skill passes `cargo xtask skills`; paths and commands exist; the router names it;
+   its units checklist matches the actual command schemas and a test recipe on the kitchen copy
+   validates.
+  `files: .pi/skills,AGENTS.md` — `73d8e9b`
+
+- `[x]` **J30** Add the agent skill render-photo-staging for lighting, camera, exposure and look iteration on a scene
+  Why: The kitchen session's photo-real result came from staging, light ratios, exposure/studio
+   balance, lens choice and contact-sheet comparison, not from the tracer; visual-render-check
+   diagnoses defects but no skill teaches how to set up and iterate a photographic scene and
+   finish a picture.
+  Shape: Write `.pi/skills/render-photo-staging/SKILL.md` (frontmatter, under 200 lines) plus
+   references for lighting rigs, camera/lens/framing, exposure/studio, material/finish look and
+   contact-sheet iteration: start from a scene copy, inspect the scene, stage practical lights
+   and window/sun, choose camera and lens, render small variants with a batch/crop command when
+   U192 exists or the existing render flags, judge noise/denoise at high samples, and save
+   scene + PNG with the exact settings. Name the existing commands and lifecycle; link
+   visual-render-check for diagnosis and call the skill in AGENTS router.
+  Done: The skill frontmatter passes `cargo xtask skills`; every path/command named exists; the
+   router in AGENTS names it; a dry walkthrough on the kitchen copy reproduces the final
+   camera, light, exposure and output path.
+  `files: .pi/skills,AGENTS.md` — `1beee3c`
+
+- `[x]` **U191** Scene queries are script-friendly: one node in full, JSONL and field selection, bounds/group filters and scene info/diff
+  Why: During the kitchen audit I had to extract scene.json with a temporary Python script,
+   walk the tree, compute world transforms and list panels by world bounds. `z3l query nodes`
+   returns nested JSON with fixed fields and `--id` is rejected; there is no compact row
+   output, outline-segment world coordinates, scene summary or diff.
+  Shape: Add `z3l query node <id> --full` (placement, world matrix, outline segments with
+   local/world coordinates, banding, profiles, machining, materials), `nodes --jsonl --fields
+   ... --in-bounds x0,y0,z0,x1,y1,z1 --near x,y,z,r --under <id>`, and `scene info`/`scene diff
+   <a> <b>` summaries; keep JSON output backward compatible and include a `--compact` mode.
+   Every output is read-only and deterministic; print one row per line in JSONL.
+  Done: Tests: JSONL parses one node per line with requested fields; bounds/near/under filters
+   find the kitchen worktop 687 and round worktop 689; `query node --full` lists world outline
+   segments and profiles; scene diff reports a moved node/added profile; existing query tests
+   pass; cargo xtask ci is green.
+  `files: app/src/cli/query.rs,app/src/cli/inspect.rs,app/src/cli.rs,crates/model/src/project/query.rs` — `18e1d1c`
+
+- `[x]` **U185** A material's decor records its fibre axis, so along-length direction turns a portrait picture's grain along the panel's length
+  Why: The six EGGER pictures are portrait (951x2048) with the fibre along the picture's long
+   side (V, image height). Decor::uv3_with maps U to the panel's local X, so every panel with
+   no direction shows grain along local Y (the width) and every upright door and worktop
+   renders horizontal grain. U183 added DecorDirection but it labels the picture U axis as the
+   grain, and the material library carries neither a fibre axis nor a default direction; K3
+   records a texture direction per non-isotropic material/panel (wiki: Направление текстуры —
+   Вдоль B, Вдоль D, По углу, Игнорируется).
+  Shape: Give the material decor record an explicit fibre axis (width or height, defaulting to
+   width for old files) and bump the material library schema/wire. Set EGGER workshop/standard
+   records to height after checking each picture's own gradient; square standard wood stays
+   width. Scene decor UV composes the record fibre axis with the panel direction so AlongLength
+   puts the picture's fibre along panel local +X, AlongWidth along +Y, and Angle is measured
+   from +X; clearing the panel choice returns to the record default. Add the field to the
+   material window and panel card, read the K3 panel direction on import when present, and
+   update the guide, wiki and the order package's grain column.
+  Done: Tests: a portrait fibre-along-height decor with AlongLength varies its U across local Y
+   (fibre runs along X) while the same decor AlongWidth keeps fibre along Y; a square
+   width-fibre decor keeps its old UV; clearing returns to the record default; the material
+   library schema round-trips and an older schema is refused/upgraded per ADR 0096/0306; the
+   kitchen copy turns its doors' grain vertical; cargo xtask ci is green.
+  `files: crates/materials/src/material.rs,crates/materials/src/wire.rs,crates/scene/src/decor.rs,crates/materials/assets/standard/library.json,crates/ui/src/material_window.rs,app/src/scene_build.rs` — `fecb9ab`
+
+- `[x]` **U188** A compact view and camera picker in the viewport corner switches the active view's camera or standard view quickly
+  Why: Owner, 2026-12-16: there is no fast way to switch the view camera; asked for a view
+   selector in the view panel or a small dropdown in the corner of the scene. The corner
+   currently holds the orientation cube, and the camera/render choice is far from the pointer.
+  Shape: Place a small dropdown beside the corner orientation widget (visible in every split
+   leaf or on the active leaf, decided with the UI skill) listing Free view, the authored scene
+   cameras and the standard orthographic views, marking the leaf's current camera (§U184).
+   Choosing an authored camera sets that leaf's view mode; switching standard views snaps the
+   leaf without touching `active_camera` or the document; include a camera icon and keyboard
+   access and keep it inside the corner even at the narrowest window.
+  Done: Headless tests: two split leaves show independent selections; picking a camera changes
+   only the active leaf; picking a standard view changes projection/framing without a document
+   revision; the corner picker fits 640 pt and is reachable by keyboard; `cargo xtask ui-rules`
+   and `cargo xtask ci` are green.
+  `files: app/src/view_cluster.rs,app/src/view_layout.rs,crates/ui/src/view_flags.rs,app/src/document.rs,app/src/gizmo.rs` — `096f8a6`
+
+- `[x]` **U184** Every view keeps its own camera, and the scene's active camera is only the render camera
+  Why: scene_build::scene_camera(project, view) returns the document's active authored camera
+   whenever project.active_camera() is set, and every tab and every leaf in app/src/document.rs
+   calls it. Ticking the camera card's render toggle therefore replaces the camera of every
+   viewport and every split view, and the cutaway rule reads the document active camera, unlike
+   Blender and other editors where each view keeps its own camera and the active render camera
+   is only the scene's render choice.
+  Shape: Store a per-leaf CameraMode in app/src/view_layout.rs: Free, the leaf's own navigable
+   camera, or Pinned Authored with an optional view-through-scene-camera state. The document's
+   active_camera remains the render camera only. The camera card keeps the render-camera toggle
+   and adds a per-view 'look from this camera' action with a pin/lock; navigating a non-pinned
+   view releases it to Free, and a small camera badge and lock appear on that viewport. The
+   viewport frame uses the leaf's effective eye for its own presentation and cutaway, while the
+   final render and headless render keep the document active camera; the Render tab's camera
+   choice stays its own. Choosing or leaving a view camera changes no document revision.
+  Done: Tests: two leaves with different camera modes keep different cameras after activating
+   another scene camera; ticking the render toggle changes no leaf's camera; a non-pinned view
+   returns to Free when orbited while a pinned one stays; cutaway uses each leaf's eye in the
+   viewport and active_camera in the final render; the scene still stores only active_camera;
+   cargo xtask ci is green.
+  `files: app/src/view_layout.rs,app/src/document.rs,app/src/scene_build.rs,crates/ui/src/camera_card.rs,crates/ui/src/view_flags.rs` — `5e7612a`
+
+- `[x]` **U190** A scene can be geometry-checked before render, and run/render exit nonzero when a panel or node fails to build
+  Why: During the kitchen session a profile passed dry-run and saved, yet its panel disappeared
+   at render with exit code zero; `--only` could output a blank panel and mask the error;
+   errors surfaced inconsistently and only at render. There is no headless geometry validation
+   command.
+  Shape: Add `z3l validate <scene>` / `z3l eval <scene>` that builds every panel/object through
+   the geometry kernel and reports node id + failure sentence, with a nonzero exit code and a
+   JSON mode; add `run --check-geometry` (or make run check after applying unless
+   `--no-check`); make `render` exit nonzero whenever a visible requested node has no
+   representable geometry, make `--only` fail loudly if its target cannot build, and keep
+   output channels consistent (errors on stderr). Extend `inspect --geometry` with the same
+   evaluation list.
+  Done: Tests: a corrupted/unbuildable panel makes validate/run/render return nonzero with its
+   id; a clean kitchen validates zero; render `--only` on a failed panel returns an error, not
+   a blank PNG; validate has no writes; cargo xtask ci is green.
+  `files: app/src/cli.rs,app/src/cli/render.rs,app/src/cli/recipe.rs,app/src/cli/inspect.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs` — `5d78f5c`
+
+- `[x]` **U189** The end-profile card explains each refused edge and offers a one-click clear of its edge band
+  Why: Owner, 2026-12-16: trying the 38 mm worktop edge 2 gave a cryptic `panel 687 cannot
+   profile edge 2: the edge is banded`, and other edges could not be assigned; the maker could
+   not tell why or what to do. The card currently rows every straight edge without showing
+   band/bevel conflicts or an action to clear the band.
+  Shape: Have the end-profile rows state their state visibly: a banded edge draws a sentence
+   that the profile will trim/clear the band (after X159) or offers Clear band + Set profile in
+   one action; a beveled/adjacent/contour edge says why in one short sentence before a number
+   is typed, with a link/button to the conflicting feature. Keep radius field and section
+   preview, show K3-like top/bottom radii if N39 has landed, and never show only a raw engine
+   error toast after a blind edit.
+  Done: Headless card test: a banded edge row shows the band reason and Clear band action, a
+   beveled/adjacent edge shows its reason and no enabled radius field that would be refused, a
+   free edge accepts a radius; messages exist in English and Russian; `cargo xtask ui-rules`
+   and `cargo xtask ci` are green.
+  `files: crates/ui/src/panel_card.rs,crates/text/src/messages.rs,crates/ui/src/panel_card.rs` — `a09e04e`
+
+- `[x]` **U187** The context menu and a shortcut find and reveal the selected node in the scene tree
+  Why: Owner, 2026-12-16: a selected object cannot be found quickly in the tree; the context
+   menu needs a Find in tree action. The tree has search and filters but no reveal path that
+   clears a filter, opens ancestors and scrolls to the selected row.
+  Shape: Add one view-only Find in tree action in the node/viewport context menu (and a key
+   from the shortcut inventory): clear any tree search/filter that hides the target, expand
+   every ancestor, select the row and scroll the tree so the row is visible and marked. It must
+   write no document revision and do nothing for an unselected/nonexistent node; echo the same
+   action from the tree context menu and the scene tree search header.
+  Done: Tests: with filters hiding the selection, Find in tree clears them, opens the
+   ancestors, brings the selected row into the tree viewport and keeps catalog/document
+   revision unchanged; unavailable with no selection; the inventory row and label exist in both
+   languages; `cargo xtask ui-rules` and `cargo xtask ci` are green.
+  `files: crates/ui/src/scene_tree.rs,crates/ui/src/node_actions.rs,crates/ui/src/editor/mod.rs,app/src/document.rs,app/src/side_panels.rs` — `df88675`
+
+- `[x]` **U186** The inspector header names the selected node's kind and identity, and a group card says it is a group with its contents
+  Why: Owner, 2026-12-16: selecting the countertop showed `81_1` and it was unclear it was a
+   group; the card did not immediately say what type of object was selected. The owner asks for
+   a clear short type/identity line in the header and icons for panel, group, object, camera,
+   light, instance and drilling.
+  Shape: Add one shared inspector header for every card: a small kind glyph, the kind word
+   (Group / Panel / Object / Camera / Light / Instance / Drilling), the name, and for a group a
+   one-line summary of its children and an Enter-group/selection action; show the imported
+   source name beside a readable identity when different. Keep it on the first row above the
+   rename field and one column wide; use existing icons or add documented SVGs with the icon
+   rules. Test the header for every Node kind and the narrowest panel.
+  Done: Headless tests show the kind word and glyph for each node kind, a `81_1` group says
+   Group with a child count and an enter action, selection of a panel says Panel and its
+   thickness/material identity; `cargo xtask ui-rules`, `cargo xtask skills` and `cargo xtask
+   ci` are green.
+  `files: crates/ui/src/editor/cards.rs,crates/ui/src/container_card.rs,crates/ui/src/object_card.rs,crates/ui/src/panel_card.rs,app/src/side_panels.rs,crates/ui/src/icons.rs` — `23fb2ac`
+
+- `[x]` **N40** An end profile follows a contour ring and curved plan edges, including the rounded worktop 689
+  Why: N38 models roundovers only on a rectangular outline edge; the declared-refusal
+   `ProfileNeedsRectangle` means contour panels (including the 38 mm rounded worktop 689 and
+   any curved plan corner) cannot carry an end radius. K3 applies an end treatment to the whole
+   contour or to a side/corner of a closed contour, not only to four rectangle ends.
+  Shape: Resolve a profile against a contour segment or a continuous ring path: build the swept
+   rounded section along a straight or arc segment, blend adjacent profile segments at joints,
+   reuse the mesh/kernel path selected by X159, and remove the rectangle-only refusal once the
+   body evaluates. Extend cache inputs and decor mapping along curved edges; keep the profile
+   editable per ring segment or added as one contour-wide treatment.
+  Done: A contour ring with a straight and a curved segment takes a roundover on the whole
+   path; the kitchen 689 rounded corner builds with the profile and no missing panel; a changed
+   radius rebuilds the panel; undo restores the square edge; cargo xtask ci is green.
+  `files: crates/model/src/panel/contour.rs,crates/model/src/panel_features.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs` — `a038b2f`
+
+- `[x]` **N39** A postform end treatment carries K3's full section: top and bottom radii, shift, offset and length on a contour, insert or cutout edge
+  Why: K3 wiki «Торцевые обработки» and operation 25 let an end treatment be a groove, chamfer
+   or roundover with rT/rB, thickness-shift coefficient, offset and length, attached to the
+   main contour, an insert or an outgrowth and to a side/corner or the whole ring, with its own
+   finishing section. Z3L has one face-A Roundover relation on a rectangle edge; postformed
+   worktops, profiled doors and edge treatments on a cutout cannot be authored or imported
+   fully.
+  Shape: Extend `EdgeProfile` (or a new end-treatment record) with the K3 parameter set that
+   the owner confirms: top and bottom radii, shift/offset, length/segment span, target contour
+   (main/insert/outgrowth) and optional finish section reference; make the kernel/mesh
+   evaluator build the section along a line segment and later along a ring segment, keep
+   nominal size and caching, expose it in the card and read it on K3 import where the file
+   states operation 25. Keep the record optional and version per ADR 0096; write the ADR for
+   the expanded record.
+  Done: Tests: a rectangle edge with rT != rB, shift/offset and a partial length builds the
+   expected section and volume; an insert/cutout profile round-trips in a scene and the order
+   package; a K3 operation-25 sample imports to the record; an unsupported target is refused by
+   name; cargo xtask ci is green.
+  `files: crates/model/src/panel_features.rs,crates/param/src/lib.rs,crates/model/src/panel/mod.rs,docs/domain/panels.md,crates/ui/src/panel_card.rs` — `af8e334`
+
+- `[x]` **X159** An end profile is a smooth postform radius that trims the edge and can be set on every worktop edge K3 profiles
+  Why: Owner, 2026-12-16: on the 38 mm worktop, edge 1 with a 10 mm profile drew two straight
+   broken lines instead of a visible radius; trying edge 2 gave `panel 687 cannot profile edge
+   2: the edge is banded`, and the other edges could not take a profile either; the band still
+   sticks out and the profile should cut it. K3 wiki «Торцевые обработки» describes end
+   treatments with type (паз/скос/скругление), top and bottom radii (rT/rB),
+   shift/offset/length, on the main contour or inserts, whole contour or sides, and
+   colour/section inclusion; Z3L has only a two-tangent face-A Roundover on one or two
+   non-adjacent unbanded rectangle edges and refuses contour rings.
+  Shape: Read the K3 pages «Торцевые обработки», «Установить/Прочитать торцевую обработку» and
+   the panel parameter card, record their exact model and cite them in the task note. Make
+   Roundover a real smooth arc (analytic or enough segments/mesh path, not two chords), allow
+   it on any rectangle edge including a banded one (the profile trims/consumes or replaces that
+   edge band with a clear rule), and make adjacent edges and the 38 mm worktop edges 2/3/4 work
+   in the kernel or via a mesh-based body; keep the nominal outline/size, undo, cache and
+   side-face decor mapping. Record the measured kernel rule and the fallback for edges it still
+   cannot build.
+  Done: A 38 mm x 1704 mm worktop edge with radius 6 mm has a smooth curved section in the mesh
+   and render, not two straight chords; profiling a banded edge trims/removes the band and
+   leaves no sticking-out strip; at least the front and end edges of 687 take the profile
+   (adjacent/contour limits are named only if measured); the K3 wiki pages are cited in
+   plan/notes/X159.md; tests cover radius, band, mesh smoothness, undo and cache; cargo xtask
+   ci is green.
+  `files: crates/model/src/panel_features.rs,crates/model/src/panel/mod.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/engine/src/panel_cmds/panel.rs,crates/ui/src/panel_card.rs,docs/decisions/0308-an-end-profile-is-a-face-a-roundover-on-a-rectangular-panel.md` — `30fd681`
+
+- `[x]` **X158** Moving or editing any node in the large kitchen stays interactive and does not rebuild or upload the whole scene
+  Why: Owner, 2026-12-16: moving any object, shifting a panel or changing any parameter freezes
+   the whole program; every revision lands in `Document::refresh`, which re-evaluates the frame
+   and uploads it, and the kitchen has 3 632 nodes. A drag or a numeric edit must not pay for
+   every unchanged node on every pointer frame.
+  Shape: Profile the kitchen move and a parameter scrub: separate evaluation, pick/overlay and
+   GPU upload; keep the mesh/evaluation cache and reuse unchanged drawable buffers or upload
+   only changed nodes and transforms; carry a node preview in view state/edit scope (one
+   command on release, one undo entry) and avoid a full `refresh` per drag frame; defer
+   non-visual work where possible. Record the before/after timings and node/buffer counts in
+   docs/performance.md.
+  Done: A drag of a panel/object and a parameter scrub over the kitchen copy stays under a
+   frame budget with no full scene evaluation or upload per frame; unchanged cached meshes are
+   not rebuilt; the release commits one revision and one undo entry; perf probes in
+   docs/performance.md carry the measured numbers; cargo xtask ci is green.
+  `files: app/src/document.rs,app/src/scene_build.rs,crates/mesh/src/lib.rs,app/src/translate_gizmo.rs,app/src/rotate_gizmo.rs,app/src/scene_snap.rs,docs/performance.md` — `bd6248e`
+
+- `[x]` **X157** A viewport click picks the visible countertop under the pointer, not a hidden hole, fastener or covered part
+  Why: Owner, 2026-12-16: clicking the countertop picked a hole, then another hidden detail,
+   and only the third click in another place selected the countertop; another click picked a
+   fastener or hole. The visible surface under the ray and the picked document id disagree, and
+   hidden/internal geometry wins over the rendered countertop.
+  Shape: Reproduce with the kitchen saved camera and a probe grid over panels 687/689: compare
+   the rendered hit (panel and surface) with `Document` picking at each point. Make picking
+   test only visible drawables and the same cut/clipped geometry the frame renders, respecting
+   hidden flags and cutaway, so a hole or fastener inside or behind a surface cannot win and
+   the nearest visible face resolves to its owning panel/object; keep outer-enclosure clicks
+   and double-click entering a level. Add regression points for a panel over a
+   hole/fastener/hidden part and the kitchen countertop.
+  Done: Tests: a ray through a countertop over a hole or hardware returns the countertop; a
+   hidden node inside or behind it is never picked; a ray through an actual cutout returns the
+   cutout rule (no hit or the exposed panel behind it as decided); the kitchen camera probe
+   selects 687 or 689 on the first click; cargo xtask ci is green.
+  `files: app/src/mesh_pick.rs,crates/scene/src/lib.rs,crates/ui/src/editor/selection.rs,app/src/document.rs,crates/render/src/geometry.rs` — `ab6a353`
+
+- `[x]` **X156** Opening a large imported scene shows a progress state at once and keeps the window responsive
+  Why: Owner, 2026-12-16: pressing Open on the 13.4 MB kitchen does nothing visible for a long
+   time; the scene is slow to open and there is no reading/busy indicator. `Document::open` /
+   `open_tab` call `SceneFile::read` synchronously before a tab or first frame exists, so the
+   window cannot paint progress or answer input while the container is read and evaluated.
+  Shape: Paint an opening state immediately when a scene is opened: file name, stage (reading
+   bytes / decoding / first evaluation) and a spinner or determinate bar where bytes are known,
+   with Esc/Cancel, then install the tab when ready. Read/parse/decode off the UI frame or in
+   bounded slices and report the stages; keep the existing single-document swap and errors
+   readable in the opening state. Measure time to first paint and total open on the kitchen
+   copy and record both.
+  Done: A headless test drives a delayed reader and sees the opening state painted before
+   completion, with progress moving and cancel leaving the old tab active; the kitchen opens
+   with a measured time to first paint and without a frozen window; cargo xtask ci is green.
+  `files: app/src/main.rs,app/src/document.rs,crates/ui/src/home.rs,app/src/tabs.rs,crates/project/src/lib.rs` — `4dc4ae6`
+
+- `[x]` **N38** A panel end profile carries a radius across its thickness for postformed worktops, and the end face maps decor along its edge
+  Why: The imported kitchen's worktops are 16 mm slabs with square cut ends. panel.bevel.set
+   only cuts a planar wedge at an angle across the thickness; there is no radius, roundover or
+   postform section, although K3 worktops are postformed with radiused ends. Existing
+   EdgeBanding is a thin strip whose material the renderer ignores and which cannot coexist
+   with a bevel, and the worktop end faces read planar (x,y) decor so the texture is stretched
+   across the thickness.
+  Shape: Add a panel end profile keyed by an outline EdgeRef: at first Roundover { radius } (a
+   circular arc across the thickness), with the profile vocabulary open to a bullnose/postform
+   section. Commands panel.edge_profile.set and panel.edge_profile.clear validate the radius
+   against the thickness (at most half the thickness for a full roundover, positive), the
+   kernel sweeps the profile across the end instead of a rectangular core face, and mesh
+   bounds, caching, export and CNC see the same derivation. The panel card's Shape section gets
+   an end-profile row with a section preview and radius field; curved and flat end faces map
+   the decor along the edge's length rather than stretching planar UVs across thickness. The
+   rules for profile/banding/bevel conflicts and a flat-end fallback are decided with the
+   geometry task.
+  Done: Tests: a 16 mm board with radius 3 mm roundover has a curved end profile in the mesh
+   with nominal overall bounds; radius zero clears and radius past half thickness or over a
+   banded edge is refused by name; an edge strip decor on the end face runs along the edge
+   length and does not stretch across thickness; a profile round-trips in a saved scene and in
+   the order package; undo restores the flat end in one entry; cargo xtask ci is green.
+  `files: crates/model/src/panel_features.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/engine/src/node_cmds.rs,crates/ui/src/panel_card.rs` — `383742c`
+
+- `[x]` **U183** A panel's material carries a texture direction like K3: along length, along width or at an angle
+  Why: K3 lets a panel's material set the texture direction for non-isotropic decor: along
+   length (Вдоль B), along width (Вдоль D), or at an angle (По углу), with a drawer/front
+   switch for texture panels; Z3L has a decor turn count and a per-node mapping, but no
+   panel-material direction choice and no arbitrary angle, so grain direction is not authored
+   the way a workshop expects.
+  Shape: Extend the panel's decor direction as document data: a typed direction along length,
+   along width or angle in degrees, stored beside the panel's material slot and mapping, with
+   the existing quarter-turn mapping kept for compat; the frame computes one rotation for the
+   decor UV from it, the material record may name a default direction for anisotropic decors, a
+   command writes it in one undo entry, and the panel card exposes the three choices where the
+   material is chosen; the guide and the wiki note the K3 behaviour and the ADR records the
+   angle limit and the mapping composition.
+  Done: Tests: a striped decor on a panel shows stripes along the panel's length for along
+   length, across it for along width, and at the stated angle for angle, in both the frame UV
+   and the tracer picture; the direction round-trips in a saved scene; clearing it returns to
+   the record default; an angle outside the accepted range is refused by name; cargo xtask ci
+   is green.
+  `files: crates/model/src/decor.rs,crates/model/src/panel/mod.rs,crates/engine/src/node_cmds.rs,crates/ui/src/panel_card.rs,crates/materials/src/material.rs,crates/scene/src/decor.rs` — `c6a56a6`
+
+- `[x]` **U182** Imported objects get meaningful names, and the scene tree finds nodes by geometry and missing material
+  Why: The U170 kitchen had 3 497 nodes called Part N, so a person or the assistant could not
+   tell the fridge from a shard without rendering isolated groups; the tree has no search or
+   filter by geometry kind or missing material.
+  Shape: An import naming pass names a node from what the geometry is when the source has no
+   name (panel, board, profile, cylinder, sphere, frame, mesh with its size; a tableware or
+   appliance template only when the source states it), never inventing a brand; one command
+   accepts a pattern or the import's names, and the scene tree gains a search field with
+   filters for geometry kind, missing render material and hidden state, showing counts. The CLI
+   nodes query from the inspection task carries the same names and filters.
+  Done: Tests: a fixture of an unnamed panel, a path shard and a mesh with no name receives a
+   readable name after import while a named node keeps its name; the tree search finds a node
+   by a substring, by missing material and by geometry kind; a count equal to the filtered rows
+   is shown; cargo xtask ci is green.
+  `files: crates/import/src/plan.rs,app/src/document.rs,crates/ui/src/scene_tree.rs,crates/ui/src/node_actions.rs,app/src/cli/query.rs,crates/engine/src/read.rs` — `1eb8b56`
+
+- `[x]` **U181** A material library of another schema is reported by name and can be upgraded to the current layout
+  Why: U170 moved `library.json` from schema 2 to 3 and the owner's six EGGER records silently
+   stopped loading until the version was edited by hand; before 1.0 ADR 0096 refuses an old
+   loader, so a shop sees a refusal but has no path forward in the program.
+  Shape: `materials::Store` gains a version probe and an explicit conversion that writes a
+   schema-current copy after backing up the old file (legal only if the owner amends ADR 0096
+   for a workshop library; otherwise keep the refusal and add the file/versions sentence to the
+   material window). The shell shows the refusal in the status bar and the material window with
+   a button to convert or start from the standard set, and `z3l materials` reports the same
+   sentence; never converts silently and never overwrites the only copy.
+  Done: Tests: a schema-2 workshop library with a valid record is reported with both version
+   numbers and a backup file path; the conversion command writes a schema-current file that
+   loads with the record preserved and leaves the original beside it; declining leaves the file
+   byte for byte as it was; the material window shows the same sentence; `cargo xtask ci` is
+   green.
+  `files: app/src/materials_watch.rs,app/src/settings_store.rs,crates/materials/src/store.rs,crates/text/src/messages.rs,crates/materials/src/wire.rs` — `b65e5cb`
+
+- `[x]` **U180** The shell can save what the viewport draws as a PNG
+  Why: U170 opened the editor with `niri` and captured the real window with `grim` to show the
+   result because the program has no command to save the viewport picture; the offscreen shot
+   path lives only in `#[cfg(test)]` shots.
+  Shape: A shell action and CLI subcommand that draws the active tab's viewport frame with the
+   same `render::ViewportRenderer` and camera, including the active authored camera when
+   present, and writes a PNG through the existing image writer; it never touches the document,
+   the selection or the undo history, reports a machine with no device as a sentence, and
+   reuses the preview port rather than creating a second renderer. Put it in the View or File
+   menu beside the render picture doors and document it in the guide.
+  Done: Tests: a headless frame with a device writes a PNG of the requested size from the
+   active camera and leaves the document revision and dirty flag unchanged; a request without a
+   device is a readable refusal; the viewport picture and the headless preview of the same view
+   agree on a flat board's colour; `cargo xtask ci` is green.
+  `files: app/src/preview.rs,app/src/document.rs,app/src/main.rs,app/src/file_menu.rs,app/src/ui_shots.rs` — `98b888c`
+
+- `[x]` **U179** A render preview can frame one node or group and hide named nodes for diagnosis
+  Why: U170 diagnosed garbage and coplanar noise by deleting every other root group on scratch
+   copies, rendering each to a PNG and stitching a contact sheet; neither `z3l render` nor the
+   MCP preview can frame or hide a chosen node.
+  Shape: Add `--only <node>` (and repeated `--hide <node>`) to the headless render and the
+   preview request, evaluated on a copy of the frame with no document mutation: `--only` frames
+   the node's bounds and keeps it and its descendants, `--hide` omits the node's subtree, and a
+   node id not in the scene is refused with the id. The MCP `render_preview` takes the same
+   optional selector fields so a model can inspect one cabinet group; the default picture stays
+   the full scene.
+  Done: Tests: `render --only` on one cabinet group produces a picture whose non-background
+   pixels occupy a larger share than the full-scene draft and the document revision is
+   unchanged; removing the selected node is refused; a hidden wall leaves the image; CLI and
+   MCP preview accept the same selector; `cargo xtask ci` is green.
+  `files: app/src/cli/render.rs,app/src/cli.rs,crates/mcp/src/preview.rs,app/src/preview.rs,crates/engine/src/read.rs` — `19121a2`
+
+- `[x]` **U178** A command lists the render materials of a workshop with their library, ids and channels
+  Why: U170 had to read `~/.config/z3l/library.json` and
+   `crates/materials/assets/standard/library.json` by hand to know that standard Gold was id
+   1000001 and EGGER Light Oak was id 1; `query materials` lists catalogue boards, not render
+   library records.
+  Shape: A read question and a `z3l materials` line that list the merged `materials::Catalog`:
+   global id, name, library origin (standard/workspace/external), read-only flag, base channels
+   and a compact decor/roughness summary, with optional `--library`, `--name` and `--id`
+   filters and a short list mode. It reads the workshop folder when present and the embedded
+   standard set always, reports a refused library as a sentence rather than an empty list, and
+   is available to the built-in assistant through the MCP `query` tool from the same read
+   function.
+  Done: Tests: the list contains standard and workspace records with their global ids and
+   origins; `--name gold` finds the standard Gold and a filter by library excludes the others;
+   an unreadable workspace library is reported by path; CLI and MCP list the same rows; the
+   command writes nothing; `cargo xtask ci` is green.
+  `files: app/src/cli.rs,app/src/cli/query.rs,crates/engine/src/read.rs,crates/materials/src/catalog.rs,crates/materials/src/standard.rs` — `d67e0a0`
+
+- `[x]` **U177** A camera and a light can be aimed at a point and staged from presets
+  Why: U170 aimed the kitchen camera, sun, window, fill and two point lights with hand-computed
+   quaternions in a Python script because `camera.create` and `light.create` take only a raw
+   quaternion and every light must be created one by one.
+  Shape: Optional `look_at` on `camera.create` and `light.create` (eye in placement, target
+   point in world or parent frame) computes the same unit basis the still-life helper uses and
+   refuses a coincident target; add `camera.aim.set` and `light.aim.set` to re-aim an existing
+   node, and named presets that create a small rig (sun, window area, fill area, warm ceiling
+   point, pendant point) with bounded defaults. The guide and CLI show one aiming convention
+   for camera local `-Z` and sun local `-Z`, and the card can type a target instead of Euler
+   values.
+  Done: Tests: a camera created with `look_at` has its forward on the target and its up near
+   +Z; a light created with `look_at` emits towards the target; a coincident target is refused;
+   the room preset creates the named lights with the documented roles and powers; one undo
+   takes a preset rig back; `cargo xtask ci` is green.
+  `files: crates/engine/src/scene_cmds.rs,crates/engine/src/guide.rs,app/src/cli.rs,crates/ui/src/camera_card.rs,crates/ui/src/light_card.rs` — `057f5c5`
+
+- `[x]` **U176** A room shell command creates walls, floor, ceiling and a framed window opening without a catalogue board
+  Why: U170 built the kitchen room with twelve manual `panel.create` commands, one catalogue
+   ItemId (`1-308`), hand-computed quaternions for wall planes and four split side-wall panels
+   around the window; an imported scene has no catalogue board to borrow for walls.
+  Shape: One command that takes the room bounds, wall thickness, the side that is cut away and
+   zero or more rectangular wall openings (side, horizontal and vertical extents, optional
+   frame and glass), and creates the wall, floor and ceiling solids with render-material slots
+   independent of the board catalogue; the window gets jamb, sill, head and glass with no
+   coplanar faces, and the near side is marked for the cutaway property. The command is in the
+   scene family, is listed in the inventory and the guide, and is one undo entry;
+   `object.cuboid.create` stays the primitive box.
+  Done: Tests: the command builds a room with a window opening and the glass does not overlap
+   the wall faces coplanarly; all surfaces carry render-material slots and no catalogue id is
+   required; a window outside the wall is refused by bounds; one undo removes the shell; the
+   guide/inventory check passes; `cargo xtask ci` is green.
+  `files: crates/engine/src/scene_cmds.rs,crates/engine/src/object_cmds.rs,app/src/cli.rs,crates/ui/src/inventory.rs,crates/model/src/primitive.rs` — `904471e`
+
+- `[x]` **U175** A wall can be cut away from the camera and the cutaway is saved in the scene
+  Why: U170 had to omit the camera-side walls from the kitchen because the editor's hidden flag
+   is session state and does not travel in the scene file; a reopened scene with all four walls
+   would block the interior again.
+  Shape: A saved cutaway property on a wall panel or room group (not the transient hide flag):
+   the node stays visible in the tree and in an outside view, and the frame omits it when the
+   active camera is on its outer side; one command `node.cutaway.set` writes the property in
+   one undo entry, the frame follows the active camera without a document write, and the wall
+   builder sets it on near-side walls by default. Alternatively a session cutaway plane stored
+   in workspace settings if the owner chooses that shape; no hidden-state leakage into the
+   document.
+  Done: Tests: one wall with the cutaway property disappears from the frame when the active
+   camera stands outside it and returns when the camera moves to the room side; the property
+   round-trips in a saved scene and survives undo; an ordinary hidden node keeps its
+   session-only behaviour; `cargo xtask ci` is green.
+  `files: crates/model/src/properties.rs,crates/model/src/object.rs,crates/model/src/panel/mod.rs,crates/ui/src/view_flags.rs,app/src/scene_build.rs` — `43918ca`
+
+- `[x]` **U174** Inspect names import leftovers and coplanar overlapping faces before they render as black noise
+  Why: In the U170 kitchen the old wall panels shared a face plane with cabinet backs and
+   rendered as black noise, and 2 837 tiny path and plane objects cluttered the tree; `inspect`
+   reported no finding for either and only `connection_stack` warnings existed.
+  Shape: Add inspected findings: `import_leftover` for a scene summary of closed paths, meshes
+   under 5 mm, flat fragments and empty containers, and `coplanar_faces` for two panels or wall
+   faces whose world planes agree within 0.05 mm and overlap by more than a stated area, naming
+   both nodes, the axis, the plane and the overlap. The findings are warnings, refuse no load,
+   share one threshold table, and reach `z3l inspect`, the MCP `inspect` tool and the assistant
+   findings panel from one rule function; no geometry is edited by the rule itself.
+  Done: Tests on a fixture with two overlapping wall panels at the same y, a clean pair of
+   touching shelves and a scene with path and micro-mesh objects: the overlapping pair is named
+   with both ids and the plane, clean contacts produce no finding, leftovers are counted once,
+   CLI and MCP answers match, and a clean fixture still passes with no finding; `cargo xtask
+   ci` is green.
+  `files: crates/engine/src/inspect.rs,crates/engine/src/diagnostics.rs,app/src/cli/inspect.rs,crates/mcp/src/tools.rs` — `31d0c70`
+
+- `[x]` **U173** Bulk commands select nodes by kind, geometry, size, group or material and edit them in one undo entry
+  Why: U170 built an 818-line recipe with hundreds of one-id `node.material.set` and
+   `node.delete.many` inputs because a scene has no selector: assigning one material to a whole
+   cabinet group or deleting every path object needed Python to enumerate ids.
+  Shape: One serializable node selector shared by bulk commands: kind
+   (panel/object/container/drilling/camera/light), geometry kind, a subtree root, bounds bounds
+   in millimetres or a size threshold, material id or missing material, and a name substring;
+   `node.material.set_many` assigns base and optional finish to every match, `node.delete.many`
+   accepts the selector as an alternative to an explicit list, and `node.rename_many` or a
+   rename pattern if the tree task needs it; one edit scope, one undo entry, a dry-run report
+   of match count and ids, and a refusal naming an unknown selector key. Single-node commands
+   stay the primitive and the selector is executed through the same project mutations.
+  Done: Tests: one `node.material.set_many` paints a cabinet group's panels and objects and one
+   undo takes it back; one delete selector removes every path object and no mesh above the
+   threshold; an empty match writes nothing and says so; a selector naming an unknown field is
+   refused by field name; `cargo xtask ci` is green.
+  `files: crates/engine/src/node_cmds.rs,crates/engine/src/commands.rs,crates/engine/src/session.rs,crates/ui/src/inventory.rs` — `258246e`
+
+- `[x]` **U172** A scene query reports every node's geometry, bounds and material, and flags import leftovers
+  Why: U170 kitchen cleanup needed extracting scene.json and parsing binary assets by hand:
+   `query tree` names nodes without geometry or bounds, `bounds` takes one id, and the 2 594
+   path objects and 243 micro meshes were only found with an external script.
+  Shape: Extend the read model with `nodes`: one row per node with id, name, kind,
+   parent/group, geometry kind (path/asset/feature/primitive), vertex and face counts, local
+   and world bounds in millimetres, material id or none, and the render material id; optional
+   filters kind, geometry, group, missing material and a row limit with total count, plus a
+   `leftovers` summary counting closed paths, meshes under 5 mm, flat fragments, degenerate
+   extrusions and empty containers. Reach it from `z3l query <scene> nodes` and the MCP `query`
+   tool from the same `Session::read` answer, bounded so a large scene does not fill a model's
+   context with every row.
+  Done: Tests on a fixture holding a real mesh, a path, a micro triangle, a flat sheet, a
+   degenerate extrusion and an empty container: `nodes` reports each geometry kind with its
+   counts and bounds, the material filter finds missing assignments, `leftovers` counts exactly
+   the garbage classes, an unknown filter key is a sentence, the MCP answer equals the CLI
+   answer, a large scene is bounded by the limit, and nothing is written; `cargo xtask ci` is
+   green.
+  `files: app/src/cli/query.rs,crates/engine/src/read.rs,crates/engine/src/session.rs,crates/model/src/project/query.rs,crates/mcp/src/tools.rs` — `f312664`
+
+- `[x]` **K31** a fixing arrives as the joint and the drilling it is, never as two 3.5 mm bodies
   Why: Measured on 81_1.k3, 2026-12-13: 1 303 units are fasteners (kind 69/70/71) and 70
    hinges, each a group holding a drilling segment and one or two instances whose bodies are
    symbols of 0,75…3,5 mm — 2 128 of the 2 344 bodies the import creates are under 70 mm on
@@ -140,9 +2378,165 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    count of imported objects falls by the symbols, 81_1.k3 still imports whole, the panels it
    crosses carry the holes, a degenerate prototype is counted and named, and cargo xtask ci is
    green with a test for each of the three.
-  `files: crates/import/src/k3/plan.rs,crates/import/src/plan.rs,app/src/document.rs,docs/domain/k3-file.md`
+  `files: crates/import/src/k3/plan.rs,crates/import/src/plan.rs,app/src/document.rs,docs/domain/k3-file.md` — `6054107`
 
-## Done
+- `[x]` **U171** The built-in assistant follows the embedded scene cleanup and visual check skills
+  Why: The two workflow skills created during U170 live only in the repository; the built-in
+   assistant reads its system message and tool registry, not repository files, so it cannot
+   follow them.
+  Shape: crates/mcp gains a skills module that embeds the repository skill files with
+   include_str! and exposes their name, description and text; openai::system_message appends a
+   section stating when each applies and includes the whole skill body; the skill files stay
+   the one source so editing a skill updates the next build. No new dependency and no second
+   copy of the text.
+  Done: Tests prove the system message sent to an OpenAI-compatible endpoint contains both
+   embedded skill names, their workflow instructions and the command/recipe guidance; a build
+   after editing a skill carries the edit because include_str! reads the repository file; cargo
+   xtask ci is green.
+  `files: crates/mcp/src/openai.rs,crates/mcp/src/lib.rs,.pi/skills/scene-clean-materialize/SKILL.md,.pi/skills/visual-render-check/SKILL.md` — `78c5764`
+
+- `[x]` **U170** Standard render material library: built-in set, procedural roughness, external libraries
+  Why: The render has one workshop-only library and no standard materials; the owner asked for
+   a built-in standard material set (metals, glass, wood, plastic, laminate, paints, wallpaper,
+   ceiling), procedural roughness, and connectable external material libraries.
+  Shape: crates/materials gains a Catalog merging the embedded standard library
+   (assets/standard/library.json with PNG textures included with include_bytes), the workspace
+   library.json on ids 1.., and connected external folders listed in libraries.json with a
+   reserved id base; Store reads and writes the connections file and a PictureSource trait
+   serves pictures from any source; Base gains a procedural RoughnessNoise channel (pattern,
+   strength, scale in micrometres) on wire schema 3, mapped to scene::Surface and packed into
+   the existing GpuFace spare channels; final shader evaluates value-noise roughness variation
+   in material_of; preview and scene_build carry it; the material window groups records by
+   library, locks read-only libraries, copies a record to the workspace, connects/disconnects
+   external library folders; watcher revision covers workspace, connections and external
+   folders. Not in scope: JPEG decoders, editing an embedded library in place, a full asset
+   browser.
+  Done: Tests prove the built-in standard library validates with all requested groups (metals,
+   glass incl. RAL tints, wood, plastic, laminate, paints, wallpaper, matte ceiling), every
+   standard record carries procedural roughness, Catalog merges standard/workspace/external
+   with stable id bases and refuses a collision, connections round-trip and external pictures
+   decode through the catalog, rough-noise channel round-trips through library.json and reaches
+   GpuFace, and the material window shows the standard library read-only and can duplicate a
+   record into the workspace; eye check: the material window 3D preview of a standard metal and
+   of oak shows the procedural variation and their embedded textures; cargo xtask ci green.
+  `files: crates/materials/Cargo.toml,crates/materials/src/lib.rs,crates/materials/src/material.rs,crates/materials/src/wire.rs,crates/materials/src/store.rs,crates/scene/src/lib.rs,crates/final/src/gpu/shader.wgsl,crates/ui/src/material_window.rs,app/src/materials_watch.rs,app/src/scene_build.rs,app/src/main.rs` — `269eb93`
+
+- `[x]` **U169** the material window is audited with a 3D preview and the full engine-processed material channels
+  Why: The material window was a flat swatch with whole-millimetre coverage and no normal map
+   or bump, and the Render menu had no Materials row.
+  Shape: The Render menu opens the material window; the window edits the full record with a 3D
+   tracer preview, tile width and height, offset, projection, turn, specular, emission, sheen,
+   bump, normal map and coat tint; the materials crate is schema 2 and the final renderer
+   processes every channel.
+  Done: Tests: fractional tile and coat IOR survive the fields; the preview traces a picture;
+   emission and normal map change the picture; Render > Materials opens the window; cargo xtask
+   ci is green.
+  `files: crates/ui/src/material_window.rs,app/src/material_preview.rs,crates/materials/src/material.rs,crates/final/src/bsdf.rs,crates/final/src/gpu/shader.wgsl,app/src/render_menu.rs` — `053ea94`
+
+- `[x]` **U168** the render camera zoom narrows the lens instead of stopping at the orbit target
+  Why: The owner scrolled the wheel in Camera mode and the zoom stopped: the render free camera
+   dollied toward the authored camera's fixed placeholder target a metre ahead, so the eye
+   reached the target after about 2.4x of zoom and the objects beyond stopped growing.
+  Shape: The render place's wheel zoom narrows or widens the free camera's projection
+   (perspective field of view or orthographic height) instead of moving the eye toward the
+   orbit target; the eye and target stay put, and the viewport's own distance-clamped zoom is
+   untouched.
+  Done: Camera-mode wheel zoom keeps shrinking the view past the old saturation, the render
+   zoom test measures a hundredfold change with the eye and target unchanged, the picture
+   viewer still passes 4096x, and cargo xtask ci is green.
+  `files: crates/scene/src/camera.rs,crates/scene/src/lib.rs` — `244192d`
+
+- `[x]` **U167** the render place is a picture viewer with a camera mode, ready sizes and scene cameras
+  Why: The owner audited the render place: the right rail clipped its buttons, Render sat in
+   the window cluster, orbiting the picture was the default and re-rendered without feedback, a
+   scene could not choose its camera, the render had only two sizes, a camera had no frame size
+   of its own, and wheel zoom stopped at a hard ceiling.
+  Shape: Render moves into a Render menu beside File and F12; the place becomes a picture
+   viewer with Fit/1:1 and a separate Camera mode carrying a denoised draft preview; the rail
+   becomes clipped cards with one primary action; the camera selector lists every scene camera
+   by id without changing the document; nine size presets cover screens and 300 dpi plates; a
+   camera stores a validated pixel frame edited on its card, reset from the render place;
+   picture zoom reaches 4096x and render zoom dollies to 10 micrometres.
+  Done: The rail never draws past the narrowest window, the Render menu and F12 open and start
+   a render, View mode pans and zooms without redrawing, Camera mode previews a draft and
+   redraws on release, the camera selector and size presets work, CameraSize is schema 50 with
+   camera.size.set and the camera card, and cargo xtask ci is green.
+  `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/render_menu.rs,app/src/main.rs,app/src/header.rs,crates/ui/src/camera_card.rs,crates/model/src/camera.rs,crates/engine/src/scene_cmds.rs,crates/scene/src/camera.rs` — `c96a13e`
+
+- `[x]` **U166** the reflection keeps its edge and the print plate takes 512 samples
+  Why: Compared with Blender Cycles, the owner saw Z3L's sphere highlights as blurry like a
+   small picture stretched: the filter averaged a reflected softbox into glass because its
+   stops looked at albedo, normal and distance but not at the signal, and Print A4 was only 256
+   samples.
+  Shape: The filter adds a relative luminance stop beside the three guides so a reflection
+   keeps its edge while ordinary noise is still smoothed, and Print A4 takes 512 samples now
+   that retirement makes the extra samples cheap.
+  Done: A bright square on a noisy flat field keeps its brightness and edge through the filter;
+   Print A4 is 2480x3508 at 512 samples; the comparison with Blender keeps the highlight crisp;
+   cargo xtask ci is green.
+  `files: crates/final/src/denoise.rs,crates/ui/src/render_page.rs` — `220c750`
+
+- `[x]` **U165** smooth curved primitives and a sharper filter
+  Why: The saved A4 still life was poor: the glass and brass balls were faceted into blocky
+   patches because curved primitives were flat-shaded and the tracer ignored mesh normals, the
+   three-level filter smeared reflections, and caustic fireflies survived; a run was slow in
+   submissions per band.
+  Shape: Curved primitives carry crease-aware smooth normals, the tracer interpolates
+   per-corner normals, the filter runs two levels with a median firefly guard, and a sample
+   dispatches every band in one submit with retirement decoupled from the blend.
+  Done: Spheres render smoothly in the viewport and the final image, cones keep a sharp rim,
+   the filter no longer leaves blocky reflections or isolated specks, and cargo xtask ci is
+   green.
+  `files: crates/mesh/src/lib.rs,crates/final/src/soup.rs,crates/final/src/gpu,app/src/render_place.rs` — `cc7f66e`
+
+- `[x]` **U164** a draft matches the window and the picture is never stretched
+  Why: The owner reported the render place picture as a small resolution stretched over a big
+   size: the draft asked for a fixed size while the room can be larger, the page enlarged the
+   texture past its own pixels, and raw checkpoints flashed over a finished picture during a
+   redraw.
+  Shape: A draft follows the picture room's physical size until a size is typed or Print is
+   chosen; the page never draws the picture larger than one point per pixel; a finished picture
+   stays while a turned camera re-renders and raw checkpoints are dropped.
+  Done: A draft takes the room's pixels at any scale within the tracer bounds, a small picture
+   is never enlarged, a typed size or Print stops following, and an in-flight redraw keeps the
+   finished picture; cargo xtask ci is green.
+  `files: crates/ui/src/render_page.rs,app/src/render_place.rs` — `e6b2125`
+
+- `[x]` **U163** the render picture turns the render's own camera
+  Why: A render could only be taken from the document's camera; choosing the angle meant going
+   back to the viewport first.
+  Shape: The painted picture is the handle of the place's own free camera: drag orbits, right
+   or Shift-drag pans, wheel zooms, Reset returns to the scene's camera; a settled gesture
+   redraws the picture and never writes the document.
+  Done: A headless drag over the picture asks for an orbit and its release settles; a settled
+   gesture detaches a free camera, asks for a redraw when a picture exists, and reset returns
+   to the document camera; cargo xtask ci is green.
+  `files: app/src/render_place.rs,crates/ui/src/render_page.rs,app/src/main.rs` — `59b12e8`
+
+- `[x]` **U162** a light's symbol follows the hand
+  Why: A window's pane and outline did not move under a drag because the light's id never
+   travelled with the preview drawables, and a rectangle had no direction arrow, so its turn
+   could not be read while the hand was on the ring.
+  Shape: light_ids_under names the light nodes at or below a node, Target::drawables hands them
+   to the preview, and a rectangular light wears the same dashed direction arrow as a sun.
+  Done: Dragging or turning a window moves its pane and outline on the same frame; a rectangle
+   shows its emitting normal; the app tests pass.
+  `files: app/src/gizmo_math.rs,app/src/scene_gizmo.rs,crates/model/src/project/query.rs` — `29b879f`
+
+- `[x]` **U161** render belongs to the scene, its lights are calibrated and a window is one-sided
+  Why: The render was a window-global tab that rendered whichever scene was active, so a person
+   could not tell which tab it belonged to and a document switch showed the previous plate; the
+   lights were uncalibrated, a window was dark from behind, and a four-sample draft was
+   filtered whole into a soft picture.
+  Shape: Render is a mode of the scene's tab with its own place per document; the rail puts
+   Render first, presets choose numbers only, Cancel stands under the picture, exposure is a
+   multiplier, atmosphere presets and a denoise switch are added; one exposure calibrates watts
+   in both shaders, a rectangle is transparent from behind, drafts take 32 samples and previews
+   reach 2048 pixels; a studio still life recipe carries the test scene and its library.
+  Done: cargo xtask ci is green; a render of the still life is one lit picture with a key, a
+   fill and a rim; a window seen from behind passes the scene through in both doors; every
+   document keeps its own render place.
+  `files: app/src/header.rs,app/src/document.rs,crates/ui/src/render_page.rs,crates/final` — `afbcefa`
 
 - `[x]` **U147** a fastener line is one row and a parameter card, and the section adds with a plus
   Why: The owner, 2026-12-11: the fastener section offers a menu with one item, "add a fastener

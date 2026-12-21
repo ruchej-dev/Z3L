@@ -16,9 +16,11 @@
 pub mod boolean;
 pub mod contact;
 pub mod contour;
+pub mod loft;
 pub mod rect;
 pub mod ring;
 pub mod segment;
+pub mod sweep;
 pub mod triangulate;
 
 pub use boolean::{MAX_PARTITION_FACES, intersect_regions, partition_regions, subtract_regions, union_regions};

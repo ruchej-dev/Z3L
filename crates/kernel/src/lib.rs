@@ -19,7 +19,9 @@
 
 use std::collections::HashMap;
 
-use geom::{DVec2, DVec3, Frame, MeshData};
+use geom::{DVec2, DVec3, Frame, MeshData, triangulate_face};
+
+pub use geom::sweep::{SweepEnd, SweepEnds};
 use thiserror::Error;
 
 /// A geometry error that a caller can report to the user.
@@ -259,6 +261,247 @@ impl MeshBody {
     }
 }
 
+/// One section placement of a swept body.
+///
+/// A section point `(u, v)` stands at `origin + x * u + y * v`, in millimetres: `x` and `y` carry
+/// the station's scale, its twist and the fixed tangent angle, so the one formula is all the shell
+/// builder reads.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SweepFrame {
+    /// Where the section's local origin stands, in millimetres.
+    pub origin: DVec3,
+    /// The vector a unit step of the section's `u` axis moves, in millimetres.
+    pub x: DVec3,
+    /// The vector a unit step of the section's `v` axis moves, in millimetres.
+    pub y: DVec3,
+}
+
+/// A swept body: a closed section carried along sampled frames.
+///
+/// The frames are what [`geom::sweep::sweep_frames`] derives from a guide; the ends say whether
+/// each end is capped with the section's own face or closes to the frame's origin.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sweep {
+    frames: Vec<SweepFrame>,
+    ends: SweepEnds,
+}
+
+impl Sweep {
+    /// Validates the frames and stores them with the end treatments.
+    pub fn new(frames: Vec<SweepFrame>, ends: SweepEnds) -> Result<Self> {
+        if frames.len() < 2 {
+            return Err(KernelError::InvalidInput("a sweep needs at least two section frames".into()));
+        }
+        for (index, frame) in frames.iter().enumerate() {
+            for value in [frame.origin, frame.x, frame.y] {
+                if !value.is_finite() || value.abs().max_element() > MAX_MESH_COORDINATE {
+                    return Err(KernelError::InvalidInput(format!(
+                        "sweep frame {index} is not a finite placement inside the supported range"
+                    )));
+                }
+            }
+        }
+        Ok(Self { frames, ends })
+    }
+
+    /// The sampled section frames, in order along the guide.
+    pub fn frames(&self) -> &[SweepFrame] {
+        &self.frames
+    }
+
+    /// How each end closes.
+    pub const fn ends(&self) -> SweepEnds {
+        self.ends
+    }
+}
+
+/// The closed triangle shell of a swept body: the one definition the viewport mesh and the solid
+/// share.
+///
+/// The section is the profile's outer ring, made counter-clockwise in its own `uv` plane. Each
+/// frame places one ring; a ring is capped at an end that closes with a cap and is a single apex at
+/// an end that collapses. The side quads, apex fans and cap triangulations are wound outward, and
+/// the answer is validated as a closed, consistently oriented surface before it is returned.
+pub fn sweep_mesh(profile: &Profile, sweep: &Sweep) -> Result<MeshBody> {
+    profile.validate()?;
+    if !profile.holes.is_empty() {
+        return Err(KernelError::InvalidInput("a swept section carries no hole".into()));
+    }
+    let mut outer = profile.outer.clone();
+    if signed_area(&outer) < 0.0 {
+        outer.reverse();
+    }
+    let count = outer.len();
+    let frames = sweep.frames();
+    let last = frames.len().saturating_sub(1);
+    let collapsed = |index: usize| {
+        (index == 0 && sweep.ends().start == SweepEnd::Collapse)
+            || (index == last && sweep.ends().end == SweepEnd::Collapse)
+    };
+    let mut positions: Vec<DVec3> = Vec::new();
+    let mut rings: Vec<(usize, bool)> = Vec::with_capacity(frames.len());
+    for (index, frame) in frames.iter().enumerate() {
+        let base = positions.len();
+        if collapsed(index) {
+            positions.push(frame.origin);
+            rings.push((base, true));
+        } else {
+            for point in &outer {
+                let placed = frame.origin + frame.x * point.x + frame.y * point.y;
+                if !placed.is_finite() || placed.abs().max_element() > MAX_MESH_COORDINATE {
+                    return Err(KernelError::InvalidInput(format!(
+                        "sweep frame {index} places the section outside the supported range"
+                    )));
+                }
+                positions.push(placed);
+            }
+            rings.push((base, false));
+        }
+        if positions.len() > u32::MAX as usize {
+            return Err(KernelError::InvalidInput("a sweep has more vertices than an index can address".into()));
+        }
+    }
+    let mut triangles: Vec<[u32; 3]> = Vec::new();
+    let index = |base: usize, offset: usize| (base + offset) as u32;
+    for pair in rings.windows(2) {
+        let (a_base, a_apex) = pair[0];
+        let (b_base, b_apex) = pair[1];
+        match (a_apex, b_apex) {
+            (true, true) => {
+                return Err(KernelError::InvalidInput("a sweep with both ends collapsed has no side to build".into()));
+            }
+            (false, false) => {
+                for vertex in 0..count {
+                    let next = (vertex + 1) % count;
+                    let a = index(a_base, vertex);
+                    let b = index(a_base, next);
+                    let c = index(b_base, next);
+                    let d = index(b_base, vertex);
+                    triangles.push([a, b, c]);
+                    triangles.push([a, c, d]);
+                }
+            }
+            (true, false) => {
+                let apex = a_base as u32;
+                for vertex in 0..count {
+                    let next = (vertex + 1) % count;
+                    triangles.push([apex, index(b_base, next), index(b_base, vertex)]);
+                }
+            }
+            (false, true) => {
+                let apex = b_base as u32;
+                for vertex in 0..count {
+                    let next = (vertex + 1) % count;
+                    triangles.push([index(a_base, vertex), index(a_base, next), apex]);
+                }
+            }
+        }
+    }
+    // The start cap faces backward, so it is triangulated on the reversed ring; the end cap keeps
+    // the ring's own counter-clockwise order.
+    if sweep.ends().start == SweepEnd::Cap {
+        let (base, apex) = rings[0];
+        if apex {
+            return Err(KernelError::InvalidInput("a capped sweep end cannot be a collapsed apex".into()));
+        }
+        let points: Vec<DVec3> = (0..count).rev().map(|offset| positions[base + offset]).collect();
+        let capped = triangulate_face(&points).map_err(|error| {
+            KernelError::InvalidInput(format!("a sweep's start cap cannot be triangulated: {error}"))
+        })?;
+        for triangle in capped {
+            let map =
+                |local: u32| -> u32 { index(base, count.saturating_sub(1).saturating_sub(local as usize % count)) };
+            triangles.push([map(triangle[0]), map(triangle[1]), map(triangle[2])]);
+        }
+    }
+    if sweep.ends().end == SweepEnd::Cap {
+        let (base, apex) = rings[rings.len() - 1];
+        if apex {
+            return Err(KernelError::InvalidInput("a capped sweep end cannot be a collapsed apex".into()));
+        }
+        let points: Vec<DVec3> = (0..count).map(|offset| positions[base + offset]).collect();
+        let capped = triangulate_face(&points)
+            .map_err(|error| KernelError::InvalidInput(format!("a sweep's end cap cannot be triangulated: {error}")))?;
+        for triangle in capped {
+            triangles.push([
+                index(base, triangle[0] as usize),
+                index(base, triangle[1] as usize),
+                index(base, triangle[2] as usize),
+            ]);
+        }
+    }
+    MeshBody::new(positions, triangles)
+}
+
+/// A lofted body: two or more aligned closed section rings carried into one closed shell.
+///
+/// The rings are the placed, resampled section loops of `geom::loft::loft_rings`; the end closure
+/// says whether each end takes the ring's own face (`Cap`) or closes to its centroid (`Collapse`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Loft {
+    rings: Vec<Vec<DVec3>>,
+    ends: SweepEnds,
+}
+
+impl Loft {
+    /// Validates the aligned rings and stores them with the end treatments.
+    pub fn new(rings: Vec<Vec<DVec3>>, ends: SweepEnds) -> Result<Self> {
+        if rings.len() < geom::loft::MIN_SECTIONS {
+            return Err(KernelError::InvalidInput(format!(
+                "a loft needs at least {} section rings",
+                geom::loft::MIN_SECTIONS
+            )));
+        }
+        if rings.len() > geom::loft::MAX_SECTIONS {
+            return Err(KernelError::InvalidInput(format!(
+                "a loft holds at most {} section rings",
+                geom::loft::MAX_SECTIONS
+            )));
+        }
+        let count = rings.first().map_or(0, Vec::len);
+        if count < 3 {
+            return Err(KernelError::InvalidInput("a loft section ring needs at least three points".into()));
+        }
+        for (index, ring) in rings.iter().enumerate() {
+            if ring.len() != count {
+                return Err(KernelError::InvalidInput(format!(
+                    "loft section {index} has {} points where the first has {count}",
+                    ring.len()
+                )));
+            }
+            for point in ring {
+                if !point.is_finite() || point.abs().max_element() > MAX_MESH_COORDINATE {
+                    return Err(KernelError::InvalidInput(format!(
+                        "loft section {index} is not a finite placement inside the supported range"
+                    )));
+                }
+            }
+        }
+        Ok(Self { rings, ends })
+    }
+
+    /// The aligned section rings, in order.
+    pub fn rings(&self) -> &[Vec<DVec3>] {
+        &self.rings
+    }
+
+    /// How each end closes.
+    pub const fn ends(&self) -> SweepEnds {
+        self.ends
+    }
+}
+
+/// The closed triangle shell of a loft: the one definition the viewport mesh and the solid share.
+///
+/// The rings are the aligned sections of `geom::loft::loft_rings`; `geom::loft::loft_shell` builds
+/// the side quads, the apex fans of a collapsed end and the triangulated caps, flips the surface
+/// whole when the frames wind inward and validates that the result encloses a volume.
+pub fn loft_mesh(loft: &Loft) -> Result<MeshBody> {
+    let shell = geom::loft::loft_shell(&loft.rings, loft.ends)
+        .map_err(|error| KernelError::InvalidInput(format!("a loft cannot be built: {error}")))?;
+    MeshBody::new(shell.positions, shell.triangles)
+}
+
 /// Tessellation quality.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TessOptions {
@@ -297,6 +540,19 @@ pub struct Measure {
 pub trait SolidKernel {
     /// Extrudes `profile` from `frame` towards `frame.z` by `height` millimetres.
     fn extrude(&mut self, profile: &Profile, frame: &Frame, height: f64) -> Result<BodyId>;
+
+    /// Builds a body by carrying `profile`'s outer ring along `sweep`'s section frames.
+    ///
+    /// A straight guide is the same operation with two frames, and the shell is [`sweep_mesh`]:
+    /// the adapter builds its solid from that closed shell, so the body a boolean cuts is the
+    /// shape the viewport draws.
+    fn sweep(&mut self, profile: &Profile, sweep: &Sweep) -> Result<BodyId>;
+
+    /// Builds a body from `loft`'s aligned section rings.
+    ///
+    /// The shell is [`loft_mesh`]: the adapter builds its solid from that closed shell, so the
+    /// body a boolean cuts is the shape the viewport draws.
+    fn loft(&mut self, loft: &Loft) -> Result<BodyId>;
 
     /// Builds a body from a closed triangle mesh.
     ///

@@ -139,7 +139,7 @@ impl Body {
             },
             // A contour set is several rings, so there is no one profile to pull yet: a set is
             // extruded area by area, which is a later change (G4).
-            Geometry::Mesh(_) | Geometry::Contours(_) => return None,
+            Geometry::Mesh(_) | Geometry::Contours(_) | Geometry::Profile(_) => return None,
         };
         let placement = project.world_placement(object)?;
         let axis_origin = placement.transform_point(DVec3::new(centre.x, centre.y, 0.0));

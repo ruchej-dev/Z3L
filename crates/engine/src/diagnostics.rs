@@ -7,7 +7,7 @@
 //! only its picture is gone.
 
 use catalog::Catalogue;
-use materials::{Library, MaterialId};
+use materials::{Catalog, MaterialId};
 use model::{
     ContourSegmentId, CoreViolation, CutoutDepth, EdgeId, Id, ItemId, MachiningId, MaterialRef, PanelGeometryError,
     Project, ProjectError, VertexId,
@@ -235,7 +235,7 @@ pub struct RecordMaterialGap {
 /// never sees the library, so the comparison happens here, in the one place that holds both. A
 /// record that names no material is complete and is not reported; a finish named without a base
 /// cannot reach this point because the appearance refuses it at load (O18).
-pub fn record_material_gaps(directory: &Catalogue, library: &Library) -> Vec<RecordMaterialGap> {
+pub fn record_material_gaps(directory: &Catalogue, library: &Catalog) -> Vec<RecordMaterialGap> {
     let mut gaps = Vec::new();
     for item in directory.items() {
         let Some(appearance) = item.appearance() else { continue };
@@ -750,13 +750,13 @@ mod tests {
     }
 
     /// A library holding the materials `ids` name, each a plain base.
-    fn library_of(ids: &[u32]) -> Library {
+    fn library_of(ids: &[u32]) -> Catalog {
         let records = ids.iter().filter_map(|id| {
             let id = MaterialId::new(*id)?;
             let base = materials::Base::new([0.5, 0.4, 0.3], None, 0.4, 0.0, 1.5, 0.0, [0.0; 3]).ok()?;
             materials::Material::of_base(id, format!("Material {id}"), base).ok()
         });
-        Library::new(records).expect("a library")
+        Catalog::from(materials::Library::new(records).expect("a library"))
     }
 
     #[test]

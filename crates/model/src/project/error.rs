@@ -40,12 +40,27 @@ pub enum ProjectError {
     /// A primitive shape or its parameters are invalid.
     #[error("invalid primitive geometry: {0}")]
     InvalidPrimitive(#[from] PrimitiveError),
+    /// A profile member's section, guide or ends are invalid.
+    #[error("invalid profile member geometry: {0}")]
+    InvalidProfileMember(#[from] MemberError),
+    /// A contact plane, host binding or contact placement is invalid.
+    #[error("invalid contact placement: {0}")]
+    Contact(#[from] crate::ContactError),
+    /// A plinth's run, kind or entity is invalid.
+    #[error("invalid plinth construction: {0}")]
+    InvalidPlinth(#[from] PlinthError),
     /// An authored camera could not be built.
     #[error(transparent)]
     Camera(#[from] CameraError),
     /// An authored light could not be built.
     #[error(transparent)]
     Light(#[from] LightError),
+    /// The lighting environment record is malformed.
+    #[error(transparent)]
+    Environment(#[from] EnvironmentError),
+    /// A light's photometric profile is malformed.
+    #[error(transparent)]
+    Ies(#[from] IesError),
     /// The requested node is not an authored camera.
     #[error("camera {id} not found")]
     CameraNotFound {
@@ -169,6 +184,12 @@ pub enum ProjectError {
     /// The node draws no surface, so it has no picture to place.
     #[error("node {id} draws no surface, so it has no decor to place")]
     NodeHasNoDecor {
+        /// The node that was asked.
+        id: Id,
+    },
+    /// The node is not a panel, so it has no material texture direction.
+    #[error("node {id} is not a panel, so it carries no texture direction")]
+    NodeHasNoTextureDirection {
         /// The node that was asked.
         id: Id,
     },
@@ -318,6 +339,24 @@ pub enum ProjectError {
     /// The node is not a parametric primitive, so it has no primitive parameters.
     #[error("node {id} is not a primitive object")]
     NotAPrimitiveObject {
+        /// The node that was asked.
+        id: Id,
+    },
+    /// The node is not a profile linear member, so it has no profile parameters.
+    #[error("node {id} is not a profile member")]
+    NotAProfileObject {
+        /// The node that was asked.
+        id: Id,
+    },
+    /// The node is not a swept body, so it has no sweep parameters.
+    #[error("node {id} is not a sweep body")]
+    NotASweepObject {
+        /// The node that was asked.
+        id: Id,
+    },
+    /// The node is not a lofted body, so it has no loft parameters.
+    #[error("node {id} is not a loft body")]
+    NotALoftObject {
         /// The node that was asked.
         id: Id,
     },
@@ -522,6 +561,66 @@ pub enum ProjectError {
         /// The panel whose body the bevels would consume.
         panel: Id,
     },
+    /// The requested target has no end profile to clear.
+    #[error("panel {panel} has no end profile on {on}")]
+    ProfileNotFound {
+        /// The panel that owns the profile.
+        panel: Id,
+        /// The target that was requested.
+        on: ProfileTarget,
+    },
+    /// An end profile on an edge that already carries a bevel.
+    #[error("panel {panel} cannot profile {on}: the edge is beveled")]
+    ProfileOnBeveledEdge {
+        /// The panel that owns both records.
+        panel: Id,
+        /// The outline edge that is beveled.
+        on: EdgeRef,
+    },
+    /// An end profile's radii together are larger than the panel thickness.
+    #[error("panel {panel} end profile on {on} has radii totalling {radius} over the panel thickness {thickness}")]
+    ProfileRadiusTooLarge {
+        /// The panel that owns the profile.
+        panel: Id,
+        /// The target that was profiled.
+        on: ProfileTarget,
+        /// The radii together, or the offending radius.
+        radius: Length,
+        /// The panel thickness the limit is derived from.
+        thickness: Length,
+    },
+    /// A bevel on an edge that already carries an end profile.
+    #[error("panel {panel} cannot bevel {on}: the edge carries an end profile")]
+    BevelOnProfiledEdge {
+        /// The panel that owns both records.
+        panel: Id,
+        /// The outline edge that is profiled.
+        on: EdgeRef,
+    },
+    /// A band on an edge that already carries an end profile.
+    #[error("panel {panel} cannot band {on}: the edge carries an end profile")]
+    BandOnProfiledEdge {
+        /// The panel that owns both records.
+        panel: Id,
+        /// The outline edge that is profiled.
+        on: EdgeRef,
+    },
+    /// The panel's bend record does not describe an arc of its developed length.
+    #[error("panel {panel}: {error}")]
+    Bend {
+        /// The panel that owns the bend.
+        panel: Id,
+        /// Why the bend is impossible.
+        error: BendError,
+    },
+    /// A banding batch would leave a panel's core non-positive.
+    #[error("panel {panel} would lose its core with banding on {segment}")]
+    BandingEmptiesCore {
+        /// The panel whose core the banding would consume.
+        panel: Id,
+        /// The edge, corner or ring segment whose band empties the core.
+        segment: SegmentSource,
+    },
     /// A through cutout does not reach the core, or a blind cutout is not fully inside it.
     #[error("cutout on panel {panel} lies outside the core")]
     CutoutOutsidePanel {
@@ -558,6 +657,9 @@ pub enum ProjectError {
         /// The panel that owns the cutouts.
         panel: Id,
     },
+    /// A cut-by-contour request carries a chain that is not a closed valid contour.
+    #[error("the cutout contour is not a closed valid contour: {0}")]
+    CutoutPath(#[from] crate::PathError),
     /// A panel has no machining record with this id.
     #[error("panel {panel} has no machining {machining}")]
     MachiningNotFound {

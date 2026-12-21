@@ -4,7 +4,9 @@
 //! the current user may touch, not what the furniture is, so toggling either costs no document
 //! revision, leaves no undo entry and never reaches the scene file (ADR 0065). They are pruned the
 //! way the open-container set is, so a node that vanishes takes its flags with it and an undone
-//! deletion starts visible and unlocked.
+//! deletion starts visible and unlocked. A wall's saved cutaway flag is document data and lives on
+//! the node's properties, never in this set: the hidden flag is the session's and does not travel
+//! (U175).
 //!
 //! The set is *explicit*: hiding a container does not write a flag on each child. The consumers
 //! that must agree — the scene builder, picking, the light rig and the camera glyphs — ask
@@ -223,6 +225,25 @@ mod tests {
         flags.show_all();
         assert!(flags.hidden().is_empty());
         assert!(!flags.hides(&project, id(30)));
+    }
+
+    #[test]
+    fn a_cutaway_wall_is_document_data_and_not_a_hidden_flag() {
+        use model::{Properties, PropertyValue, SYSTEM_CUTAWAY};
+
+        let mut project = sample_project();
+        let wall = id(2);
+        project.set_property(wall, SYSTEM_CUTAWAY, PropertyValue::bool(true)).expect("a saved cutaway wall");
+        let revision = project.revision();
+        let mut flags = ViewFlags::default();
+        assert!(!flags.is_hidden(wall) && !flags.hides(&project, wall), "a cutaway wall is not hidden");
+        assert!(project.properties(wall).is_some_and(Properties::cutaway), "the document carries the flag");
+
+        flags.set_hidden(wall, true);
+        assert!(flags.hides(&project, wall), "an ordinary hidden node still hides in this session");
+        assert_eq!(project.revision(), revision, "hiding a node writes no document field");
+        assert!(project.properties(wall).is_some_and(Properties::cutaway), "and leaves the saved cutaway alone");
+        assert!(!ViewFlags::default().hides(&project, wall), "a new session does not inherit the hidden flag");
     }
 
     #[test]

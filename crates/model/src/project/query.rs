@@ -213,6 +213,21 @@ impl Project {
         Some(world)
     }
 
+    /// The world transform of a node as a 4×4 row-major matrix in millimetres.
+    ///
+    /// The rotation columns and the translation of [`Self::world_placement`], with the bottom row
+    /// `[0, 0, 0, 1]`, so a script can multiply a local point by one matrix without recomposing the
+    /// placement. A panel's stance is part of the world placement and therefore of the matrix.
+    pub fn world_matrix(&self, id: Id) -> Option<[[f64; 4]; 4]> {
+        let placement = self.world_placement(id)?;
+        let rotation = placement.rotation();
+        let x = rotation * DVec3::X;
+        let y = rotation * DVec3::Y;
+        let z = rotation * DVec3::Z;
+        let t = placement.translation();
+        Some([[x.x, y.x, z.x, t.x], [x.y, y.y, z.y, t.y], [x.z, y.z, z.z, t.z], [0.0, 0.0, 0.0, 1.0]])
+    }
+
     /// The same world placement expressed in `parent`'s frame.
     ///
     /// `inverse(parent_world) ∘ world`. The root's world placement is normally the identity, so a
@@ -281,6 +296,85 @@ impl Project {
 
         if let Some(segment) = self.drilling(id) {
             return Some(vec![segment.id()]);
+        }
+        let container = self.container(id)?;
+        let mut ids = Vec::new();
+        collect(container.children(), &mut ids, 0);
+        Some(ids)
+    }
+
+    /// The ids of the authored cameras in the tree, in tree order.
+    ///
+    /// Cameras are not geometry and draw no solid, so they have their own walk: the render place's
+    /// camera selector lists exactly these, and a camera outside the tree can never be chosen.
+    pub fn camera_ids(&self) -> Vec<Id> {
+        fn collect(children: &[Node], ids: &mut Vec<Id>, depth: u32) {
+            if depth > Project::MAX_ASSEMBLY_DEPTH {
+                return;
+            }
+            for child in children {
+                match child {
+                    Node::Camera(camera) => ids.push(camera.id()),
+                    Node::Container(container) => collect(container.children(), ids, depth.saturating_add(1)),
+                    Node::Panel(_) | Node::Object(_) | Node::Instance(_) | Node::Light(_) | Node::Drilling(_) => {}
+                }
+            }
+        }
+        let mut ids = Vec::new();
+        collect(self.root.children(), &mut ids, 0);
+        ids
+    }
+
+    /// The ids of the light nodes at or below `id`, in tree order.
+    ///
+    /// A light draws no solid, but a rectangular one draws its face and every light draws its glyph:
+    /// the pane is a frame drawable (and its outline a line chain) carrying the light's own id, so a
+    /// drag preview moves the symbol when this list travels with the drawables. Returns `None` for an
+    /// unknown id; the list is empty for a container with no light.
+    pub fn light_ids_under(&self, id: Id) -> Option<Vec<Id>> {
+        fn collect(children: &[Node], ids: &mut Vec<Id>, depth: u32) {
+            if depth > Project::MAX_ASSEMBLY_DEPTH {
+                return;
+            }
+            for child in children {
+                match child {
+                    Node::Light(light) => ids.push(light.id()),
+                    Node::Container(container) => collect(container.children(), ids, depth.saturating_add(1)),
+                    Node::Panel(_) | Node::Object(_) | Node::Instance(_) | Node::Camera(_) | Node::Drilling(_) => {}
+                }
+            }
+        }
+
+        if let Some(light) = self.light(id) {
+            return Some(vec![light.id()]);
+        }
+        let container = self.container(id)?;
+        let mut ids = Vec::new();
+        collect(container.children(), &mut ids, 0);
+        Some(ids)
+    }
+
+    /// The ids of the camera nodes at or below `id`, in tree order.
+    ///
+    /// A camera is drawn as a depth-tested polyline figure in the viewport, carrying its own id, so
+    /// a drag preview moves its chain with the drawables of the same node (U212). Returns `None` for
+    /// an unknown id; the list is empty for a container with no camera.
+    pub fn camera_ids_under(&self, id: Id) -> Option<Vec<Id>> {
+        fn collect(children: &[Node], ids: &mut Vec<Id>, depth: u32) {
+            if depth > Project::MAX_ASSEMBLY_DEPTH {
+                return;
+            }
+            for child in children {
+                match child {
+                    Node::Camera(camera) => ids.push(camera.id()),
+                    Node::Container(container) => collect(container.children(), ids, depth.saturating_add(1)),
+                    Node::Panel(_) | Node::Object(_) | Node::Instance(_) | Node::Light(_) | Node::Drilling(_) => {}
+                }
+            }
+        }
+
+        if let Some(camera) = self.camera(id) {
+            return Some(vec![camera.id()]);
         }
         let container = self.container(id)?;
         let mut ids = Vec::new();
@@ -371,6 +465,28 @@ impl Project {
         panel_bounds(container.children(), Placement::IDENTITY, 0)
     }
 
+    /// The axis-aligned box a node occupies in world millimetres.
+    ///
+    /// The local box's eight corners through the node's world placement — a panel's stance
+    /// included — and the tightest box around them, so a turned node answers the box it really
+    /// stands in. A node with no geometry answers `None`.
+    pub fn bounds_world(&self, id: Id) -> Option<(DVec3, DVec3)> {
+        let (min, max) = self.bounds_local(id)?;
+        let placement = self.world_placement(id)?;
+        let mut low = DVec3::splat(f64::INFINITY);
+        let mut high = DVec3::splat(f64::NEG_INFINITY);
+        for x in [min.x, max.x] {
+            for y in [min.y, max.y] {
+                for z in [min.z, max.z] {
+                    let corner = placement.transform_point(DVec3::new(x, y, z));
+                    low = low.min(corner);
+                    high = high.max(corner);
+                }
+            }
+        }
+        (low.is_finite() && high.is_finite()).then_some((low, high))
+    }
+
     /// The centre of the node's local axis-aligned bounding box, in its own frame.
     ///
     /// The centre of [`Self::bounds_local`], so the two cannot disagree about where a node stands.
@@ -393,6 +509,54 @@ impl Project {
             Node::Instance(instance) => Some(instance.properties()),
             Node::Drilling(drilling) => Some(drilling.properties()),
         }
+    }
+
+    /// Whether the node carries the saved cutaway flag (U175).
+    pub fn cutaway(&self, id: Id) -> bool {
+        self.properties(id).is_some_and(Properties::cutaway)
+    }
+
+    /// Whether the node is marked as a compartment — a section of a case (Q1).
+    pub fn is_compartment(&self, id: Id) -> bool {
+        self.properties(id).is_some_and(Properties::compartment)
+    }
+
+    /// Whether the node is frozen by hand, so the parent's rebuild skips it (Q1).
+    pub fn is_manual(&self, id: Id) -> bool {
+        self.properties(id).is_some_and(Properties::manual)
+    }
+
+    /// The kind of prototype that built the node, from the reserved `prototype.kind` key (Q1).
+    ///
+    /// The kind lives on the node, so it reads while the prototype library holding the recipe is
+    /// missing; `None` when the key is absent.
+    pub fn prototype_kind(&self, id: Id) -> Option<PrototypeKind> {
+        self.properties(id).and_then(Properties::prototype_kind)
+    }
+
+    /// Whether a cutaway flag fires for a frame with the camera at `eye` (U175).
+    ///
+    /// Only a node with the saved cutaway flag can be cut: its own local `+Z` is its outer side,
+    /// and a camera eye carried into the node's frame answers true when its local z lies above the
+    /// node's own box's maximum z — beyond the outer face of a wall panel or of a wall group. A node
+    /// without the flag, without a box or seen from the room side answers false, so the frame follows
+    /// the camera with no document write. The viewport omits the node's branch; the final render
+    /// keeps it and marks its drawables hidden from its camera rays alone (U211).
+    pub fn cutaway_omits(&self, id: Id, eye: DVec3) -> bool {
+        if !self.cutaway(id) {
+            return false;
+        }
+        let Some((_, max)) = self.bounds_local(id) else {
+            return false;
+        };
+        let Some(placement) = self.world_placement(id) else {
+            return false;
+        };
+        let Ok(world_inverse) = placement.inverse() else {
+            return false;
+        };
+        let local = world_inverse.transform_point(eye);
+        local.is_finite() && local.z > max.z
     }
 
     /// The class stored on a node; unclassified when the node has no class.
@@ -613,7 +777,256 @@ impl Project {
         walk(self.root.children(), query, &mut ids, 1);
         ids
     }
+
+    /// Whether `id` is `root` itself or stands at or below it, bounded by the document's nesting limit.
+    pub fn is_in_subtree(&self, id: Id, root: Id) -> bool {
+        let mut current = Some(id);
+        let mut depth = 0_u32;
+        while let Some(node) = current {
+            if node == root {
+                return true;
+            }
+            if depth >= Self::MAX_ASSEMBLY_DEPTH {
+                break;
+            }
+            depth = depth.saturating_add(1);
+            current = self.parent_of(node);
+        }
+        false
+    }
+
+    /// The structural kind a node below the root has, by its id.
+    ///
+    /// `None` for an unknown id and for the root, which is no [`Node`] variant.
+    pub fn structural_kind(&self, id: Id) -> Option<StructuralKind> {
+        Some(structural_kind_of(self.node(id)?))
+    }
+
+    /// The entry of one node below the root, as the tree walk sees it.
+    ///
+    /// `None` for the root, an unknown id and a leaf beyond the assembly depth; a caller that asks
+    /// about one node does not have to carry the whole list.
+    pub fn node_entry(&self, id: Id) -> Option<NodeEntry> {
+        if id == self.root.id() {
+            return None;
+        }
+        self.node_entries().into_iter().find(|entry| entry.id == id)
+    }
+
+    /// Every node below the root in tree order, with the container that owns it and the top-level
+    /// group it stands in (U172).
+    ///
+    /// The root itself is not a row: a report lists the nodes the tree holds. A container directly
+    /// below the root is its own group and every node inside it names that container as its group;
+    /// a leaf directly below the root stands in no group. The walk is bounded by the document's own
+    /// nesting limit.
+    pub fn node_entries(&self) -> Vec<NodeEntry> {
+        fn walk(children: &[Node], parent: Id, group: Option<Id>, entries: &mut Vec<NodeEntry>, depth: u32) {
+            if depth > Project::MAX_ASSEMBLY_DEPTH {
+                return;
+            }
+            for child in children {
+                let kind = structural_kind_of(child);
+                let entry_group = match child {
+                    Node::Container(container) if depth == 1 => Some(container.id()),
+                    _ => group,
+                };
+                entries.push(NodeEntry { id: child.id(), parent, group: entry_group, kind });
+                if let Node::Container(container) = child {
+                    walk(container.children(), container.id(), entry_group, entries, depth.saturating_add(1));
+                }
+            }
+        }
+        let mut entries = Vec::new();
+        walk(self.root.children(), self.root.id(), None, &mut entries, 1);
+        entries
+    }
+
+    /// The payload kind of an object's geometry, when the id names an object (U172).
+    pub fn geometry_kind(&self, id: Id) -> Option<GeometryKind> {
+        self.object(id).map(|object| object.geometry().kind())
+    }
+
+    /// The catalogue record a panel is made from, when the panel names one.
+    ///
+    /// A board's `ItemId` is what a command names the material by, and the word the report
+    /// prints; an object and a container name no catalogue material.
+    pub fn node_material(&self, id: Id) -> Option<ItemId> {
+        self.panel(id).and_then(Panel::material)
+    }
+
+    /// The render material a node wears, when one is assigned.
+    ///
+    /// A panel and an object are the two nodes that draw a surface and therefore wear one; a
+    /// container, a camera, a light and a drilling name none.
+    pub fn node_render_material(&self, id: Id) -> Option<MaterialRef> {
+        match self.node(id)? {
+            Node::Panel(panel) => panel.render_material(),
+            Node::Object(object) => object.render_material(),
+            Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) | Node::Container(_) => None,
+        }
+    }
+
+    /// The render appearance a node wears: a base and an optional finish, when it is a panel or an
+    /// object that names one (N45).
+    pub fn node_render_appearance(&self, id: Id) -> Option<crate::Appearance> {
+        match self.node(id)? {
+            Node::Panel(panel) => panel.render_appearance(),
+            Node::Object(object) => object.render_appearance(),
+            Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) | Node::Container(_) => None,
+        }
+    }
+
+    /// Whether the node is one that wears a render material: a panel or an object.
+    pub fn takes_render_material(&self, id: Id) -> bool {
+        matches!(self.node(id), Some(Node::Panel(_) | Node::Object(_)))
+    }
+
+    /// The import leftover class a node belongs to, if any (U172, U174).
+    ///
+    /// The classes are exclusive, so every node is counted once: a container with no child is an
+    /// empty container, a flat drawing that is closed is a closed path, a feature body whose
+    /// extrusion is degenerate is one, and a baked mesh is a micro mesh or a flat fragment by the
+    /// order the thresholds are read. Everything else — a panel, a camera, a light, an instance, a
+    /// drilling, a plain body, a large mesh and an open path — is no leftover.
+    pub fn leftover(&self, id: Id) -> Option<Leftover> {
+        if let Some(container) = self.container(id) {
+            if id != self.root.id() && container.children().is_empty() {
+                return Some(Leftover::EmptyContainer);
+            }
+            return None;
+        }
+        let Node::Object(object) = self.node(id)? else {
+            return None;
+        };
+        let geometry = object.geometry();
+        match geometry {
+            Geometry::Path(path) => path.is_closed().then_some(Leftover::ClosedPath),
+            Geometry::Contours(_) => Some(Leftover::ClosedPath),
+            Geometry::Constructive(_) => {
+                let (min, max) = object_bounds_mm(geometry)?;
+                let (across_x, across_y, height) = (max.x - min.x, max.y - min.y, max.z - min.z);
+                let degenerate = height < DEGENERATE_EXTRUSION_HEIGHT_MM
+                    || across_x < DEGENERATE_PATH_SIDE_MM
+                    || across_y < DEGENERATE_PATH_SIDE_MM
+                    || across_x.max(across_y) < DEGENERATE_PATH_MM;
+                degenerate.then_some(Leftover::DegenerateExtrusion)
+            }
+            Geometry::Mesh(asset) => {
+                let (min, max) = object_bounds_mm(geometry)?;
+                let sides = [max.x - min.x, max.y - min.y, max.z - min.z];
+                let largest = sides.into_iter().fold(0.0_f64, f64::max);
+                let smallest = sides.into_iter().fold(f64::INFINITY, f64::min);
+                let vertices = asset.as_mesh().positions().len();
+                if largest < SMALL_MESH_MM || vertices <= SMALL_MESH_VERTICES {
+                    Some(Leftover::SmallMesh)
+                } else if smallest < FLAT_FRAGMENT_THICKNESS_MM && largest < FLAT_FRAGMENT_MAX_SIDE_MM {
+                    Some(Leftover::FlatFragment)
+                } else {
+                    None
+                }
+            }
+            Geometry::Primitive(_) | Geometry::Profile(_) => None,
+        }
+    }
 }
+
+/// The structural kind of one node, as a report names it.
+const fn structural_kind_of(node: &Node) -> StructuralKind {
+    match node {
+        Node::Container(_) => StructuralKind::Container,
+        Node::Panel(_) => StructuralKind::Panel,
+        Node::Object(_) => StructuralKind::Object,
+        Node::Camera(_) => StructuralKind::Camera,
+        Node::Light(_) => StructuralKind::Light,
+        Node::Instance(_) => StructuralKind::Instance,
+        Node::Drilling(_) => StructuralKind::Drilling,
+    }
+}
+
+/// One node below the root, with the container that owns it and the top-level group it stands in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NodeEntry {
+    /// The node the walk reached.
+    pub id: Id,
+    /// The container that directly owns it: the root for a top-level node.
+    pub parent: Id,
+    /// The container directly below the root that holds it: a top-level container is its own
+    /// group, a deeper node names its ancestor, and a leaf directly below the root stands in none.
+    pub group: Option<Id>,
+    /// The node's structural kind.
+    pub kind: StructuralKind,
+}
+
+/// The class of import leftover a node belongs to (U172, U174).
+///
+/// The classes are exclusive: a node is classified once, in the order [`Project::leftover`] reads
+/// them, so the summary counts every garbage node of the scene exactly once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leftover {
+    /// A container below the root holding no child.
+    EmptyContainer,
+    /// A flat drawing that is closed: a closed path or a contour set, with no solid.
+    ClosedPath,
+    /// A feature body whose extrusion is degenerate: too flat, too narrow or too small (U172).
+    DegenerateExtrusion,
+    /// A baked mesh that is a micro mesh: under the small side, or a shard of four corners or fewer.
+    SmallMesh,
+    /// A baked mesh that is a thin sheet fragment under the flat side limit.
+    FlatFragment,
+}
+
+impl Leftover {
+    /// Every class, in the order a summary prints them.
+    pub const ALL: [Self; 5] =
+        [Self::ClosedPath, Self::SmallMesh, Self::FlatFragment, Self::DegenerateExtrusion, Self::EmptyContainer];
+
+    /// The stable word a row flags a leftover with.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::EmptyContainer => "empty_container",
+            Self::ClosedPath => "closed_path",
+            Self::DegenerateExtrusion => "degenerate_extrusion",
+            Self::SmallMesh => "mesh_under_5mm",
+            Self::FlatFragment => "flat_fragment",
+        }
+    }
+
+    /// The key the summary counts this class under.
+    pub const fn count_key(self) -> &'static str {
+        match self {
+            Self::EmptyContainer => "empty_containers",
+            Self::ClosedPath => "closed_paths",
+            Self::DegenerateExtrusion => "degenerate_extrusions",
+            Self::SmallMesh => "meshes_under_5mm",
+            Self::FlatFragment => "flat_fragments",
+        }
+    }
+}
+
+/// Largest side of a baked mesh that still counts as a micro mesh, in millimetres (U172).
+///
+/// The threshold table of the leftover rules: U172 and U174 read the same numbers, so the query
+/// and the inspector cannot disagree about what counts as garbage.
+pub const SMALL_MESH_MM: f64 = 5.0;
+
+/// Fewest corners of a baked mesh that is a solid part rather than a single shard.
+pub const SMALL_MESH_VERTICES: usize = 4;
+
+/// Thickness under which a small baked mesh counts as a flat sheet fragment, in millimetres.
+pub const FLAT_FRAGMENT_THICKNESS_MM: f64 = 0.05;
+
+/// Largest side a flat baked mesh may have and still count as a sheet fragment, in millimetres.
+pub const FLAT_FRAGMENT_MAX_SIDE_MM: f64 = 20.0;
+
+/// Extrusion height under which a feature body counts as a degenerate extrusion, in millimetres.
+pub const DEGENERATE_EXTRUSION_HEIGHT_MM: f64 = 2.0;
+
+/// Path side under which a feature body counts as a degenerate extrusion, in millimetres.
+pub const DEGENERATE_PATH_SIDE_MM: f64 = 2.0;
+
+/// Largest path side under which a feature body counts as a degenerate extrusion, in millimetres.
+pub const DEGENERATE_PATH_MM: f64 = 5.0;
 
 /// One product's authored box in world millimetres, as an axis-aligned box.
 #[derive(Clone, Copy, Debug)]
@@ -981,5 +1394,165 @@ mod tests {
         assert!((placement.translation().x - expected).abs() < 1e-9, "was {placement:?}");
         assert!(placement.translation().z.abs() < 1e-9, "the newcomer stands on the floor: {placement:?}");
         assert_eq!(placement.rotation(), DQuat::IDENTITY, "the frame itself is never turned by its neighbour");
+    }
+
+    #[test]
+    fn a_cutaway_wall_is_cut_only_when_the_eye_stands_beyond_its_outer_face() {
+        let wall_stance = DQuat::from_xyzw(-0.5, -0.5, -0.5, 0.5);
+        let at = Placement::new(DVec3::new(0.0, 500.0, 0.0), wall_stance).expect("a wall placement");
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("a project");
+        let root = project.root().id();
+        let size = PanelNominalSize::new(millimetres(600), millimetres(400)).expect("a size");
+        let wall = project.add_panel(root, "Wall", size, None, millimetres(18), at).expect("a wall");
+        // The wall stance maps local +Z onto world +Y, so the wall spans y = 500..518 and its
+        // outer side is the +Y side.
+        let outside = DVec3::new(100.0, 600.0, 100.0);
+        let room_side = DVec3::new(100.0, 400.0, 100.0);
+        assert!(!project.cutaway(wall) && !project.cutaway_omits(wall, outside), "an ordinary panel is never cut");
+        project.set_property(wall, SYSTEM_CUTAWAY, PropertyValue::bool(true)).expect("a saved cutaway flag");
+        assert!(project.cutaway(wall));
+        assert!(project.cutaway_omits(wall, outside), "the eye beyond the outer face cuts the wall");
+        assert!(!project.cutaway_omits(wall, room_side), "the room side keeps it");
+        assert!(
+            !project.cutaway_omits(wall, DVec3::new(100.0, 510.0, 100.0)),
+            "an eye inside the thickness is not beyond the outer face"
+        );
+        assert!(!project.cutaway_omits(Id::new(9_999).expect("id"), outside), "an unknown node is never cut");
+
+        // A room group carries the same saved flag: its local +Z beyond its own box is outside.
+        let group = project.add_component(root, "Room", Placement::IDENTITY).expect("a room group");
+        let _inner =
+            project.add_panel(group, "Inner", size, None, millimetres(18), Placement::IDENTITY).expect("a panel");
+        project.set_property(group, SYSTEM_CUTAWAY, PropertyValue::bool(true)).expect("a cutaway room group");
+        assert!(project.container(group).is_some_and(Container::cutaway));
+        assert!(project.cutaway_omits(group, DVec3::new(100.0, 100.0, 100.0)), "above the group's top face");
+        assert!(!project.cutaway_omits(group, DVec3::new(100.0, 100.0, 5.0)), "under its top face");
+
+        let text = serde_json::to_string(&project).expect("serialize the project");
+        let loaded: Project = serde_json::from_str(&text).expect("the saved scene loads back");
+        assert!(loaded.properties(wall).is_some_and(Properties::cutaway), "the flag survives the scene file");
+        assert!(loaded.panel(wall).is_some_and(Panel::cutaway), "and the panel's own accessor reads it");
+    }
+
+    #[test]
+    fn reserved_prototype_properties_round_trip_without_a_prototype_library() {
+        let mut project = sample_project();
+        let drawer = Id::new(3).expect("drawer");
+        assert!(!project.is_compartment(drawer) && !project.is_manual(drawer), "absent flags are false");
+        assert_eq!(project.prototype_kind(drawer), None, "an absent kind is none");
+
+        project
+            .set_properties(&[
+                PropertyChange { node: drawer, key: SYSTEM_COMPARTMENT.to_owned(), value: PropertyValue::bool(true) },
+                PropertyChange {
+                    node: drawer,
+                    key: SYSTEM_PROTOTYPE_KIND.to_owned(),
+                    value: PropertyValue::text(PrototypeKind::Case.key()),
+                },
+                PropertyChange { node: drawer, key: SYSTEM_MANUAL.to_owned(), value: PropertyValue::bool(true) },
+            ])
+            .expect("the three reserved keys");
+        assert!(project.is_compartment(drawer) && project.is_manual(drawer));
+        assert_eq!(project.prototype_kind(drawer), Some(PrototypeKind::Case));
+
+        // The scene file holds all three facts: loading it reads no prototype library and needs
+        // none, so a missing library changes nothing in the load (Q1).
+        let text = serde_json::to_string(&project).expect("serialize the project");
+        let loaded: Project = serde_json::from_str(&text).expect("the scene opens without its prototype library");
+        assert!(loaded.is_compartment(drawer) && loaded.is_manual(drawer));
+        assert_eq!(loaded.prototype_kind(drawer), Some(PrototypeKind::Case));
+        // A wrong type is refused on the write path and on the load path alike.
+        let wrong = project.set_property(drawer, SYSTEM_PROTOTYPE_KIND, PropertyValue::integer(2));
+        let error = wrong.expect_err("a bare integer is not a prototype kind");
+        assert!(error.to_string().contains("prototype.kind"), "the refusal names the key: {error}");
+        let wrong = project.set_property(drawer, SYSTEM_COMPARTMENT, PropertyValue::text("yes"));
+        let error = wrong.expect_err("a text compartment flag is refused");
+        assert!(error.to_string().contains("must be a boolean"), "the refusal names the type: {error}");
+        let stored = serde_json::json!({ SYSTEM_PROTOTYPE_KIND: PropertyValue::text("drawer") });
+        let loaded = serde_json::from_value::<Properties>(stored);
+        assert!(loaded.is_err(), "a kind outside the three words fails the load");
+    }
+
+    #[test]
+    fn a_node_entry_names_its_parent_and_top_level_group() {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let outer = project.add_component(root, "Group", Placement::IDENTITY).expect("a top-level group");
+        let inner = project.add_component(outer, "Inner", Placement::IDENTITY).expect("a nested group");
+        let screen =
+            project.add_object(inner, "Shard", Placement::IDENTITY, Geometry::mesh(box_mesh())).expect("an object");
+        let entries = project.node_entries();
+        let ids: Vec<u64> = entries.iter().map(|entry| entry.id.get()).collect();
+        assert_eq!(ids, vec![2, 3, 4, outer.get(), inner.get(), screen.get()], "tree order, with the root left out");
+        let entry = |id: Id| entries.iter().find(|entry| entry.id == id).expect("the entry");
+        assert_eq!(entry(Id::new(2).expect("id")).parent, root);
+        assert_eq!(entry(Id::new(2).expect("id")).group, None, "a leaf at the root stands in no group");
+        assert_eq!(
+            entry(Id::new(3).expect("id")).group,
+            Some(Id::new(3).expect("id")),
+            "a top-level container is its own group"
+        );
+        assert_eq!(entry(Id::new(4).expect("id")).group, Some(Id::new(3).expect("id")), "a child inherits it");
+        assert_eq!(entry(outer).group, Some(outer));
+        assert_eq!(entry(inner).parent, outer);
+        assert_eq!(entry(inner).group, Some(outer), "a nested container names the top-level group");
+        assert_eq!(entry(screen).group, Some(outer));
+        assert_eq!(entry(screen).kind, StructuralKind::Object);
+    }
+
+    #[test]
+    fn the_leftover_classes_are_exclusive_and_read_the_thresholds_once() {
+        let p = millimetres;
+        let mut project = sample_project();
+        let root = project.root().id();
+        let real = project
+            .add_object(
+                root,
+                "Real",
+                Placement::IDENTITY,
+                Geometry::mesh(Mesh::cuboid([p(0); 3], [p(100), p(80), p(60)]).expect("a real box")),
+            )
+            .expect("a real mesh");
+        let triangle = Mesh::new(vec![[p(0), p(0), p(0)], [p(3), p(0), p(0)], [p(0), p(2), p(0)]], vec![vec![0, 1, 2]])
+            .expect("a micro triangle");
+        let micro =
+            project.add_object(root, "Micro", Placement::IDENTITY, Geometry::mesh(triangle)).expect("a micro triangle");
+        let sheet = Mesh::cuboid([p(0); 3], [p(10), p(10), Length::from_micrometres(20)]).expect("a thin sheet");
+        let flat = project.add_object(root, "Sheet", Placement::IDENTITY, Geometry::mesh(sheet)).expect("a flat sheet");
+        let closed = Path::rectangle([p(0), p(0)], [p(100), p(50)]).expect("a closed rectangle");
+        let closed_path =
+            project.add_object(root, "Outline", Placement::IDENTITY, Geometry::Path(closed)).expect("a closed path");
+        let open = Path::polyline(vec![[p(0), p(0)], [p(100), p(0)]], false).expect("an open line");
+        let open_path =
+            project.add_object(root, "Line", Placement::IDENTITY, Geometry::Path(open)).expect("an open path");
+        let squat = Constructive::extrude(Path::rectangle([p(0), p(0)], [p(100), p(50)]).expect("a rectangle"), p(1))
+            .expect("a one-millimetre extrusion");
+        let extrusion = project
+            .add_object(root, "Squat", Placement::IDENTITY, Geometry::Constructive(squat))
+            .expect("a degenerate extrusion");
+        let ball = Primitive::sphere(p(30), 16, 8).expect("a sphere");
+        let primitive = project
+            .add_object(root, "Ball", Placement::IDENTITY, Geometry::Primitive(ball))
+            .expect("a parametric primitive");
+        let empty = project.add_component(root, "Empty", Placement::IDENTITY).expect("an empty container");
+
+        assert_eq!(project.leftover(real), None, "a real mesh is no leftover");
+        assert_eq!(project.leftover(micro), Some(Leftover::SmallMesh), "three corners and under 5 mm");
+        assert_eq!(project.leftover(flat), Some(Leftover::FlatFragment), "thin and under 20 mm across");
+        assert_eq!(project.leftover(closed_path), Some(Leftover::ClosedPath));
+        assert_eq!(project.leftover(open_path), None, "an open drawing is not a closed path");
+        assert_eq!(project.leftover(extrusion), Some(Leftover::DegenerateExtrusion));
+        assert_eq!(project.leftover(primitive), None, "a parametric form is no import leftover");
+        assert_eq!(project.leftover(empty), Some(Leftover::EmptyContainer));
+        assert_eq!(project.leftover(Id::new(2).expect("id")), None, "a panel is no leftover");
+        assert_eq!(project.leftover(root), None, "the root is no empty container");
+        assert_eq!(project.leftover(Id::new(9_999).expect("id")), None);
+
+        assert_eq!(project.geometry_kind(real), Some(GeometryKind::Asset));
+        assert_eq!(project.geometry_kind(closed_path), Some(GeometryKind::Path));
+        assert_eq!(project.geometry_kind(extrusion), Some(GeometryKind::Feature));
+        assert_eq!(project.geometry_kind(primitive), Some(GeometryKind::Primitive));
+        assert_eq!(project.geometry_kind(empty), None);
     }
 }

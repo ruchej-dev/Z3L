@@ -18,7 +18,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use geom::{DVec2, DVec3, Frame, MeshData};
 use kernel::{
-    BodyId, BooleanOp, KernelError, Measure, MeshBody, Profile, Result, SolidKernel, TessOptions, signed_area,
+    BodyId, BooleanOp, KernelError, Loft, Measure, MeshBody, Profile, Result, SolidKernel, Sweep, TessOptions,
+    loft_mesh, signed_area, sweep_mesh,
 };
 use truck_meshalgo::prelude::{MeshedShape, PolygonMesh, RobustMeshableShape, StandardVertex};
 use truck_modeling as tm;
@@ -136,6 +137,24 @@ impl SolidKernel for TruckKernel {
 
     fn mesh(&mut self, body: &MeshBody) -> Result<BodyId> {
         let solid = guard("build from a mesh", || solid_from_mesh(body))?;
+        guard("check solid", || ensure_closed(&solid))?;
+        self.store(solid)
+    }
+
+    fn sweep(&mut self, profile: &Profile, sweep: &Sweep) -> Result<BodyId> {
+        // The shell is our own closed surface (`kernel::sweep_mesh`), so the solid is built the
+        // same way a mesh body is: one shared-topology shell and a check that it closes.
+        let body = sweep_mesh(profile, sweep)?;
+        let solid = guard("sweep", || solid_from_mesh(&body))?;
+        guard("check solid", || ensure_closed(&solid))?;
+        self.store(solid)
+    }
+
+    fn loft(&mut self, loft: &Loft) -> Result<BodyId> {
+        // The loft shell is our own closed surface (`kernel::loft_mesh`), so the solid is built the
+        // same way a sweep is: one shared-topology shell and a check that it closes.
+        let body = loft_mesh(loft)?;
+        let solid = guard("loft", || solid_from_mesh(&body))?;
         guard("check solid", || ensure_closed(&solid))?;
         self.store(solid)
     }
@@ -506,5 +525,75 @@ mod tests {
         kernel.clear();
         assert_eq!(kernel.body_count(), 0);
         assert!(kernel.measure(body).is_err());
+    }
+
+    fn sweep_frames_of(stations: &[geom::sweep::SweepStation], ends: geom::sweep::SweepEnds) -> Sweep {
+        let frames = geom::sweep::sweep_frames(stations, 0.0, None, ends).expect("frames");
+        let frames: Vec<kernel::SweepFrame> = frames
+            .iter()
+            .map(|frame| kernel::SweepFrame {
+                origin: frame.origin,
+                x: frame.x * frame.scale,
+                y: frame.y * frame.scale,
+            })
+            .collect();
+        Sweep::new(frames, ends).expect("a sweep")
+    }
+
+    #[test]
+    fn a_straight_sweep_builds_the_same_solid_as_an_extrusion() {
+        use geom::sweep::{GuideLeg, SweepEnds, SweepStation};
+        let mut kernel = TruckKernel::new();
+        let profile = Profile::rectangle(40.0, 20.0).expect("profile");
+        let stations = [
+            SweepStation { at: DVec3::ZERO, scale: 1.0, twist: 0.0, leg: Some(GuideLeg::Line) },
+            SweepStation { at: DVec3::new(0.0, 0.0, 100.0), scale: 1.0, twist: 0.0, leg: None },
+        ];
+        let sweep = sweep_frames_of(&stations, SweepEnds::default());
+        let body = kernel.sweep(&profile, &sweep).expect("swept body");
+        let volume = kernel.measure(body).expect("measure").volume;
+        assert!((volume - 40.0 * 20.0 * 100.0).abs() < 1.0, "volume was {volume}");
+        let mesh = kernel.tessellate(body, &TessOptions::default()).expect("tessellated");
+        assert!(mesh.triangle_count() >= 4);
+    }
+
+    #[test]
+    fn a_curved_sweep_with_a_twist_and_a_collapsed_tip_is_one_closed_solid() {
+        use geom::sweep::{GuideLeg, SweepEnd, SweepEnds, SweepStation};
+        let mut kernel = TruckKernel::new();
+        let profile = Profile::rectangle(10.0, 6.0).expect("section");
+        // A quarter arc in the XZ plane of radius 50 mm, twisting a quarter turn and shrinking to a
+        // point at its tip.
+        let radius = 50.0;
+        let via =
+            DVec3::new(radius * (1.0 - std::f64::consts::FRAC_1_SQRT_2), 0.0, radius * std::f64::consts::FRAC_1_SQRT_2);
+        let stations = [
+            SweepStation { at: DVec3::ZERO, scale: 1.0, twist: 0.0, leg: Some(GuideLeg::Arc { via }) },
+            SweepStation {
+                at: DVec3::new(radius, 0.0, radius),
+                scale: 1.0,
+                twist: std::f64::consts::FRAC_PI_2,
+                leg: None,
+            },
+        ];
+        let ends = SweepEnds { start: SweepEnd::Cap, end: SweepEnd::Collapse };
+        let sweep = sweep_frames_of(&stations, ends);
+        let body = kernel.sweep(&profile, &sweep).expect("swept body");
+        let volume = kernel.measure(body).expect("measure").volume;
+        // The centroid of the 10 x 6 rectangle sits at (5, 3) in the section plane; the taper
+        // halves the section by the tip, so the volume is well below the untwisted prism and well
+        // above nothing.
+        let full = 10.0 * 6.0 * radius * std::f64::consts::FRAC_PI_2;
+        assert!(volume > full * 0.2 && volume < full * 0.8, "volume was {volume}, full sweep {full}");
+
+        // A sweep is a boolean operand: a block cuts a notch out of it.
+        let mut kernel = TruckKernel::new();
+        let sweep = sweep_frames_of(&stations, SweepEnds::default());
+        let body = kernel.sweep(&profile, &sweep).expect("swept body");
+        let frame = Frame { origin: DVec3::new(-5.0, -5.0, -5.0), ..Frame::WORLD };
+        let block = kernel.extrude(&Profile::rectangle(10.0, 12.0).expect("block"), &frame, 10.0).expect("block");
+        let cut = kernel.boolean(BooleanOp::Difference, body, block).expect("the sweep minus the block");
+        let cut_volume = kernel.measure(cut).expect("measure").volume;
+        assert!(cut_volume > 0.0, "a block cut the sweep down to {cut_volume}");
     }
 }

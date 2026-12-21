@@ -1,6 +1,6 @@
 # Z3L
 
-Native, free and open-source 3D editor for parametric cabinet furniture: set dimensions, panels,
+Native, free, source-available 3D editor for parametric cabinet furniture: set dimensions, panels,
 materials and hardware, get a 3D model — and, later, drawings and CNC programs.
 
 Built with Rust, `wgpu` and `egui`: a native binary, with no Electron, no Tauri, no web UI and no
@@ -39,6 +39,7 @@ z3l catalogue [folder]           # edit the workshop's catalogue
 z3l run scene.z3l --commands steps.jsonl [--out result.z3l] [--dry-run]
 z3l export scene.z3l --out package/
 z3l render scene.z3l --out plate.png [--size 1920x1080] [--samples 256] [--studio 60]
+z3l viewport scene.z3l --out view.png [--size 1280x720]
 z3l query scene.z3l tree|box|bounds|parts|diagnostics|niche [--id <node>] [--at <x,y,z>]
 z3l guide | z3l commands        # the domain guide, the command list
 z3l mcp serve [scene.z3l]        # the tool server on stdin/stdout
@@ -70,5 +71,12 @@ the format is what tells whether a saved scene still opens.
 
 ## License
 
-Apache-2.0 — [`LICENSE`](LICENSE); the attribution notices are in [`NOTICE`](NOTICE).
-Copyright 2026 Alexander Grigoryevich Vinogradov.
+Z3L is proprietary, source-available software distributed under the
+[`Z3L Non-Commercial License 1.0`](LICENSE). Personal, non-commercial use and free redistribution of
+unmodified copies on other platforms are permitted, provided the author link
+(https://github.com/ruchej-dev) and all notices stay intact. Commercial use, commercial copying,
+renaming or rebranding, paid distribution and paid placement on third-party platforms are prohibited
+without the prior written permission of the copyright holder. Attribution notices are in
+[`NOTICE`](NOTICE).
+
+Copyright 2026 Alexander Grigoryevich Vinogradov. All rights reserved.

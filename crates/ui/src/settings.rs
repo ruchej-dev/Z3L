@@ -132,6 +132,15 @@ pub const MAX_FLOOR_OPACITY: u32 = 100;
 /// person who wants to see a part through the ground lowers it.
 pub const DEFAULT_FLOOR_OPACITY: u32 = 100;
 
+/// The smallest size of the camera figure a workspace offers, in millimetres.
+pub const MIN_CAMERA_SIZE_MM: f32 = 40.0;
+
+/// The largest size of the camera figure a workspace offers, in millimetres.
+pub const MAX_CAMERA_SIZE_MM: f32 = 1600.0;
+
+/// The size a fresh workspace draws the camera figure at, in millimetres.
+pub const DEFAULT_CAMERA_SIZE_MM: f32 = 200.0;
+
 /// How many recent files the workspace remembers.
 pub const MAX_RECENT: usize = 10;
 
@@ -226,10 +235,12 @@ pub const DEFAULT_PANEL_OPACITY: u32 = 92;
 
 /// The narrowest an unfolded side panel may be drawn, in points.
 ///
-/// Below this the card's label column and its field stop meeting and the header's title crowds its
-/// fold glyph; a workspace that wants less panel folds it to the strip instead. The list and the card
-/// keep the panel's width and scroll inside it either way (U157).
-pub const MIN_PANEL_WIDTH: u32 = 200;
+/// The inspector keeps its vertical category strip (28 pt) and separator beside the content column:
+/// at 260 pt the body gives the card 202 pt, enough for the 96 pt label column, the 76 pt field and
+/// its unit. Below this the fields would clip; a workspace that wants less panel folds it to the
+/// strip instead. The list and the card keep the panel's width and scroll inside it either way
+/// (U157).
+pub const MIN_PANEL_WIDTH: u32 = 260;
 
 /// The widest an unfolded side panel may be drawn, in points.
 ///
@@ -347,7 +358,9 @@ pub const MAX_WELD_UM: u32 = 1_000;
 pub const DEFAULT_WELD_UM: u32 = 1;
 
 /// The *Viewport* section: what a new viewport opens with.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `camera_size_mm` is a `f32`, which carries no `Eq`, so the section itself cannot be `Eq`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ViewportSettings {
     /// The display style a viewport opens with.
@@ -378,6 +391,8 @@ pub struct ViewportSettings {
     pub opening_view: OpeningView,
     /// The step of a hand turn on the corner widget's roll ring, in degrees.
     pub roll_step_degrees: u32,
+    /// The size of the drawn camera figure, in millimetres; clamped to [`MIN_CAMERA_SIZE_MM`]..=[`MAX_CAMERA_SIZE_MM`].
+    pub camera_size_mm: f32,
 }
 
 impl Default for ViewportSettings {
@@ -393,7 +408,78 @@ impl Default for ViewportSettings {
             all_edges: false,
             opening_view: OpeningView::default(),
             roll_step_degrees: 1,
+            camera_size_mm: DEFAULT_CAMERA_SIZE_MM,
         }
+    }
+}
+
+/// The width of the selection outline a fresh workspace draws, in points (U196).
+///
+/// The stroke the shell repeats over a picked shape used to be a constant 2.25 pt, which the owner
+/// read as too heavy on a board; 1.5 pt is one clear line over the ink the renderer already draws.
+pub const DEFAULT_SELECTION_WIDTH_POINTS: f32 = 1.5;
+
+/// The thinnest selection outline the settings accept, in points.
+pub const MIN_SELECTION_WIDTH_POINTS: f32 = 0.5;
+
+/// The thickest selection outline the settings accept, in points.
+pub const MAX_SELECTION_WIDTH_POINTS: f32 = 4.0;
+
+/// How far the dark underlay reaches past each side of the selection stroke, in points.
+///
+/// The rim keeps the ink readable over a light board; it follows the stroke so a thin line keeps a
+/// thin casing instead of turning into a dark band.
+pub const SELECTION_UNDERLAY_GAP: f32 = 1.25;
+
+/// The *Selection* section: how a picked shape is drawn — the width of its screen-space outline and
+/// the ink it takes (U196).
+///
+/// Workspace state, never document data: the picked furniture is drawn by the renderer in this ink
+/// and the shell repeats its outline at this width, so two workspaces can disagree about it and a
+/// `.z3l` never carries it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SelectionSettings {
+    /// The width of the screen-space selection outline, in points.
+    pub width_points: f32,
+    /// The selection colour, or `None` for the default cyan [`scene::SELECTION_LINE_COLOR`].
+    pub color: Option<[u8; 3]>,
+}
+
+impl Default for SelectionSettings {
+    fn default() -> Self {
+        Self { width_points: DEFAULT_SELECTION_WIDTH_POINTS, color: None }
+    }
+}
+
+impl SelectionSettings {
+    /// The outline width clamped to its range, a hostile value replaced by the default.
+    pub fn width(&self) -> f32 {
+        if self.width_points.is_finite() {
+            self.width_points.clamp(MIN_SELECTION_WIDTH_POINTS, MAX_SELECTION_WIDTH_POINTS)
+        } else {
+            DEFAULT_SELECTION_WIDTH_POINTS
+        }
+    }
+
+    /// The width of the dark underlay below the outline, in points.
+    pub fn underlay_width(&self) -> f32 {
+        self.width() + SELECTION_UNDERLAY_GAP
+    }
+
+    /// The selection ink, in gamma-space channels, as the scene frame reads it.
+    pub fn ink(&self) -> [f32; 4] {
+        match self.color {
+            Some([red, green, blue]) => {
+                [f32::from(red) / 255.0, f32::from(green) / 255.0, f32::from(blue) / 255.0, 1.0]
+            }
+            None => scene::SELECTION_LINE_COLOR,
+        }
+    }
+
+    /// Clamps the width and repairs a non-finite value.
+    pub fn sanitize(&mut self) {
+        self.width_points = self.width();
     }
 }
 
@@ -1020,6 +1106,8 @@ pub struct Settings {
     pub appearance: Appearance,
     /// Default display style, grid, edges and opening view.
     pub viewport: ViewportSettings,
+    /// The colour and outline width of the selection highlight.
+    pub selection: SelectionSettings,
     /// The size of the two transform gizmos.
     pub gizmo: GizmoSettings,
     /// What an object drag snaps to, and how near.
@@ -1046,6 +1134,7 @@ impl Default for Settings {
             version: SETTINGS_VERSION,
             appearance: Appearance::default(),
             viewport: ViewportSettings::default(),
+            selection: SelectionSettings::default(),
             gizmo: GizmoSettings::default(),
             snaps: SnapSettings::default(),
             pointer: PointerSettings::default(),
@@ -1139,8 +1228,10 @@ impl Settings {
         self.viewport.edge_strength = self.viewport.edge_strength.min(MAX_DISPLAY_STRENGTH);
         self.viewport.shadow_strength = self.viewport.shadow_strength.min(MAX_DISPLAY_STRENGTH);
         self.viewport.floor_opacity = self.viewport.floor_opacity.clamp(MIN_FLOOR_OPACITY, MAX_FLOOR_OPACITY);
+        self.viewport.camera_size_mm = self.viewport.camera_size_mm.clamp(MIN_CAMERA_SIZE_MM, MAX_CAMERA_SIZE_MM);
         self.viewport.roll_step_degrees =
             self.viewport.roll_step_degrees.clamp(MIN_ROLL_STEP_DEGREES, MAX_ROLL_STEP_DEGREES);
+        self.selection.sanitize();
         self.gizmo.handle_points = self.gizmo.handle_points.clamp(MIN_HANDLE_POINTS, MAX_HANDLE_POINTS);
         self.gizmo.ring_percent = self.gizmo.ring_percent.clamp(MIN_RING_PERCENT, MAX_RING_PERCENT);
         self.snaps.tolerance_mm = self.snaps.tolerance_mm.clamp(MIN_SNAP_MM, MAX_SNAP_MM);
@@ -1275,6 +1366,9 @@ pub fn show(
 ) -> SettingsOutcome {
     let mut outcome = SettingsOutcome::default();
     let lang = settings.appearance.language.lang();
+    // The pages outgrew the window (the Viewport page alone carries four groups), so the right
+    // column scrolls inside the modal instead of pushing its own top and bottom off the screen.
+    let page_height = (ctx.content_rect().height() - 180.0).clamp(240.0, 660.0);
     let response = Modal::new(Id::unique("settings_window")).show(ctx, |ui| {
         ui.set_width(760.0);
         ui.horizontal(|ui| {
@@ -1296,15 +1390,24 @@ pub fn show(
             ui.separator();
             ui.vertical(|ui| {
                 ui.set_min_width(540.0);
-                ui.set_min_height(420.0);
-                outcome.changed |= match *section {
-                    SettingsSection::Appearance => appearance_ui(ui, settings, lang),
-                    SettingsSection::Viewport => viewport_ui(ui, settings, lang),
-                    SettingsSection::Panels => panels_ui(ui, settings, lang),
-                    SettingsSection::Files => files_ui(ui, settings, lang),
-                    SettingsSection::Shortcuts => shortcuts_ui(ui, lang),
-                    SettingsSection::Assistant => assistant_ui(ui, settings, models, lang, &mut outcome.list_models),
-                };
+                ui.set_min_height(420.0_f32.min(page_height));
+                egui::ScrollArea::vertical()
+                    .id_salt("settings_page")
+                    .max_height(page_height)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_min_width(540.0);
+                        outcome.changed |= match *section {
+                            SettingsSection::Appearance => appearance_ui(ui, settings, lang),
+                            SettingsSection::Viewport => viewport_ui(ui, settings, lang),
+                            SettingsSection::Panels => panels_ui(ui, settings, lang),
+                            SettingsSection::Files => files_ui(ui, settings, lang),
+                            SettingsSection::Shortcuts => shortcuts_ui(ui, lang),
+                            SettingsSection::Assistant => {
+                                assistant_ui(ui, settings, models, lang, &mut outcome.list_models)
+                            }
+                        };
+                    });
             });
         });
     });
@@ -1489,7 +1592,8 @@ fn assistant_ui(
             .changed();
         let askable = settings.assistant.endpoint_problem().is_none() && !settings.assistant.endpoint.trim().is_empty();
         let button = ui.add_enabled(askable, egui::Button::new(Message::AssistantModelsList.text(lang)));
-        let button = button.on_hover_text(Message::AssistantModelsListHint.text(lang));
+        let hint = if askable { Message::AssistantModelsListHint } else { Message::RefusalAssistantEndpoint };
+        let button = crate::icons::hinted(button, hint.text(lang), askable);
         if button.clicked() {
             listed = true;
         }
@@ -1866,15 +1970,67 @@ fn viewport_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
         )
         .on_hover_text(Message::FloorOpacityHint.text(lang))
         .changed();
+    // The camera figure's fixed world size: zooming the viewport makes it grow and recede, so it
+    // reads as a real object in the scene rather than a screen-size glyph (U212).
+    changed |= ui
+        .add(
+            egui::Slider::new(&mut settings.viewport.camera_size_mm, MIN_CAMERA_SIZE_MM..=MAX_CAMERA_SIZE_MM)
+                .text(Message::CameraSize.text(lang)),
+        )
+        .on_hover_text(Message::CameraSizeHint.text(lang))
+        .changed();
     ui.horizontal(|ui| {
         if ui.button(Message::ResetDisplay.text(lang)).on_hover_text(Message::ResetDisplayHint.text(lang)).clicked() {
             settings.viewport.grid_strength = DEFAULT_GRID_STRENGTH;
             settings.viewport.edge_strength = DEFAULT_EDGE_STRENGTH;
             settings.viewport.shadow_strength = DEFAULT_SHADOW_STRENGTH;
             settings.viewport.floor_opacity = DEFAULT_FLOOR_OPACITY;
+            settings.viewport.camera_size_mm = DEFAULT_CAMERA_SIZE_MM;
             changed = true;
         }
         ui.label(egui::RichText::new(Message::ResetDisplayHint.text(lang)).small().color(theme::text_dim(ui)));
+    });
+    ui.separator();
+    // The selection's own width and ink: the highlight is drawn over the model by both the renderer
+    // and the shell, so a stroke too heavy for a board is a taste the workspace owns (U196).
+    ui.label(egui::RichText::new(Message::SelectionHeading.text(lang)).strong());
+    ui.horizontal(|ui| {
+        ui.label(Message::SelectionWidth.text(lang));
+        changed |= ui
+            .add(
+                Scrub::new(&mut settings.selection.width_points)
+                    .range(MIN_SELECTION_WIDTH_POINTS..=MAX_SELECTION_WIDTH_POINTS)
+                    .unit("pt")
+                    .decimals(1)
+                    .speed(0.1),
+            )
+            .on_hover_text(Message::SelectionWidthHint.text(lang))
+            .changed();
+    });
+    ui.horizontal(|ui| {
+        ui.label(Message::SelectionColor.text(lang));
+        let drawn = settings.selection.ink().map(|channel| (channel * 255.0).round().clamp(0.0, 255.0) as u8);
+        let mut bytes = [drawn[0], drawn[1], drawn[2]];
+        let picked = ui
+            .scope(|ui| {
+                ui.spacing_mut().interact_size = egui::vec2(theme::HEADER_CONTROL_HEIGHT, theme::HEADER_CONTROL_HEIGHT);
+                ui.color_edit_button_srgb(&mut bytes)
+            })
+            .inner;
+        if picked.changed() {
+            settings.selection.color = Some(bytes);
+            changed = true;
+        }
+    })
+    .response
+    .on_hover_text(Message::SelectionColorHint.text(lang));
+    ui.horizontal(|ui| {
+        if ui.button(Message::ResetSelection.text(lang)).on_hover_text(Message::ResetSelectionHint.text(lang)).clicked()
+        {
+            settings.selection = SelectionSettings::default();
+            changed = true;
+        }
+        ui.label(egui::RichText::new(Message::ResetSelectionHint.text(lang)).small().color(theme::text_dim(ui)));
     });
     ui.separator();
     // A diagnostic, not a user setting: it draws the triangulation diagonals the form-edge view
@@ -1893,15 +2049,42 @@ fn viewport_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
 fn shortcuts_ui(ui: &mut Ui, lang: Lang) -> bool {
     ui.heading(Message::SectionShortcuts.text(lang));
     ui.label(egui::RichText::new(Message::ShortcutsHint.text(lang)).small().color(theme::text_dim(ui)));
-    egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-        egui::Grid::new("settings_shortcuts").num_columns(2).striped(true).show(ui, |ui| {
-            for (key, action) in shortcut_table(lang) {
-                ui.label(egui::RichText::new(key).strong());
-                ui.label(action);
-                ui.end_row();
-            }
+    let id = ui.make_persistent_id("settings_shortcuts_search");
+    let mut query = ui.data(|data| data.get_temp::<String>(id)).unwrap_or_default();
+    if !query.trim().is_empty() && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        query.clear();
+    }
+    ui.add(
+        egui::TextEdit::singleline(&mut query)
+            .hint_text(Message::ShortcutsSearch.text(lang))
+            .desired_width(f32::INFINITY),
+    );
+    ui.data_mut(|data| data.insert_temp(id, query.clone()));
+    let needle = query.trim().to_lowercase();
+    let rows: Vec<(String, String)> = shortcut_table(lang)
+        .into_iter()
+        .filter(|(key, action)| {
+            needle.is_empty() || key.to_lowercase().contains(&needle) || action.to_lowercase().contains(&needle)
+        })
+        .collect();
+    ui.label(
+        egui::RichText::new(Message::ShortcutsCount.with(lang, [rows.len().to_string()]))
+            .small()
+            .color(theme::text_dim(ui)),
+    );
+    if rows.is_empty() {
+        ui.label(egui::RichText::new(Message::ShortcutsNoMatch.text(lang)).color(theme::text_dim(ui)));
+    } else {
+        egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+            egui::Grid::new("settings_shortcuts").num_columns(2).striped(true).show(ui, |ui| {
+                for (key, action) in rows {
+                    ui.label(egui::RichText::new(key).strong());
+                    ui.label(action);
+                    ui.end_row();
+                }
+            });
         });
-    });
+    }
     false
 }
 
@@ -1998,8 +2181,10 @@ mod tests {
                 floor_opacity: 45,
                 all_edges: true,
                 opening_view: OpeningView::Top,
+                camera_size_mm: DEFAULT_CAMERA_SIZE_MM,
                 roll_step_degrees: 5,
             },
+            selection: SelectionSettings { width_points: 3.0, color: Some([0xcc, 0x33, 0x22]) },
             gizmo: GizmoSettings { handle_points: 48, ring_percent: 7, orientation: Orientation::Local },
             snaps: SnapSettings {
                 planes: false,
@@ -2021,7 +2206,7 @@ mod tests {
                 )]),
             },
             panels: PanelsSettings {
-                width: 240,
+                width: crate::settings::MIN_PANEL_WIDTH,
                 scene: PanelState { visible: false, expanded: true },
                 inspector: PanelState { visible: true, expanded: false },
             },
@@ -2495,11 +2680,11 @@ mod tests {
         // window can draw is clamped to the pair the edges of a 640 pt window still fit.
         let mut settings = Settings::default();
         assert_eq!(settings.panels.width, DEFAULT_PANEL_WIDTH, "a fresh workspace opens at the card's width");
-        settings.panels.width = 240;
+        settings.panels.width = MIN_PANEL_WIDTH;
         let json = settings.to_json().expect("serialise");
         let read = Settings::from_json(&json).expect("parse");
         assert_eq!(read, settings, "the workspace file keeps the one width");
-        assert_eq!(read.panels.width, 240);
+        assert_eq!(read.panels.width, MIN_PANEL_WIDTH);
 
         let wide = Settings::from_json(r#"{"version":1,"panels":{"width":5000}}"#).expect("parse");
         assert_eq!(wide.panels.width, MAX_PANEL_WIDTH, "a hand-edited width stops at the widest the pair may be");
@@ -2717,5 +2902,37 @@ mod tests {
         let settings = Settings::from_json(json).expect("parse");
         assert_eq!(settings.appearance.language, Language::English);
         assert_eq!(settings.appearance.language.lang(), Lang::En);
+    }
+
+    #[test]
+    fn the_selection_settings_default_to_a_thin_cyan_outline_and_clamp_on_read() {
+        // U196: a fresh workspace draws the selection at 1.5 pt in the default cyan, the ink the
+        // renderer already uses; a chosen colour maps to the frame's gamma-space channels and a
+        // hand-edited width is clamped instead of trusted.
+        let default = SelectionSettings::default();
+        assert_eq!(default.width(), DEFAULT_SELECTION_WIDTH_POINTS);
+        assert_eq!(DEFAULT_SELECTION_WIDTH_POINTS, 1.5);
+        assert_eq!(default.underlay_width(), DEFAULT_SELECTION_WIDTH_POINTS + SELECTION_UNDERLAY_GAP);
+        assert_eq!(default.ink(), scene::SELECTION_LINE_COLOR, "the default is the scene's own cyan");
+
+        let chosen = SelectionSettings { width_points: 2.5, color: Some([10, 20, 30]) };
+        assert_eq!(chosen.ink(), [10.0 / 255.0, 20.0 / 255.0, 30.0 / 255.0, 1.0]);
+        assert_eq!(chosen.underlay_width(), 2.5 + SELECTION_UNDERLAY_GAP);
+
+        let mut hostile = SelectionSettings { width_points: f32::NAN, color: None };
+        hostile.sanitize();
+        assert_eq!(hostile.width_points, DEFAULT_SELECTION_WIDTH_POINTS, "a non-finite width falls back");
+        let mut wide = SelectionSettings { width_points: 99.0, color: None };
+        wide.sanitize();
+        assert_eq!(wide.width_points, MAX_SELECTION_WIDTH_POINTS);
+        let mut thin = SelectionSettings { width_points: 0.0, color: None };
+        thin.sanitize();
+        assert_eq!(thin.width_points, MIN_SELECTION_WIDTH_POINTS);
+
+        // A workspace file written before the section existed opens with the defaults.
+        let mut value: serde_json::Value = serde_json::to_value(Settings::default()).expect("the defaults serialise");
+        value.as_object_mut().expect("an object").remove("selection");
+        let settings: Settings = serde_json::from_value(value).expect("an older file parses");
+        assert_eq!(settings.selection, SelectionSettings::default());
     }
 }

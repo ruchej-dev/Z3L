@@ -60,6 +60,10 @@ pub enum NodeAction {
     AddChild {
         parent: Id,
     },
+    /// Rewrites the node's name from what its geometry is, through `node.name.auto` (U182).
+    NameByGeometry {
+        node: Id,
+    },
     /// Arms the insertion tool in this container, so the next click places a catalogue record (O14).
     ///
     /// The record itself is chosen on the tool card, which is what the armed tool draws: the menu
@@ -117,6 +121,9 @@ pub enum NodeAction {
         node: Id,
     },
     ShowAll,
+    /// Reveals the selected node in the scene tree: clears the tree filter, opens its ancestors and
+    /// scrolls to its row (U187). View state only, no revision and no undo entry.
+    FindInTree,
     /// Sets one option of the fill the window has armed (U128).
     ///
     /// The choice is the operation's, not the document's: it lives in the editor's build, so the
@@ -281,15 +288,17 @@ pub fn entries(subject: Subject, source: &MenuSource<'_>) -> Vec<Entry> {
             mark: Mark::None,
         });
     }
-    entries.push(Entry {
-        id: None,
-        label: Message::TreeShowAll,
-        action: NodeAction::ShowAll,
-        enabled: true,
-        reason: Some(Message::TreeShowAllHint),
-        section: false,
-        mark: Mark::None,
-    });
+    if node.is_none() {
+        entries.push(Entry {
+            id: None,
+            label: Message::TreeShowAll,
+            action: NodeAction::ShowAll,
+            enabled: true,
+            reason: Some(Message::TreeShowAllHint),
+            section: false,
+            mark: Mark::None,
+        });
+    }
 
     // The window's four gestures, beside the view entries because they write no document either:
     // the mode is view state, so a node's row menu is where a maker reaches it without leaving the
@@ -305,20 +314,6 @@ pub fn entries(subject: Subject, source: &MenuSource<'_>) -> Vec<Entry> {
                 reason: Some(mode.hint_words()),
                 section: index == 0,
                 mark: Mark::None,
-            });
-        }
-        // The axes the free handles follow: one fact with two values, the window's own, so the rows
-        // tick the frame it holds and never a node's (U152). They stand in a section of their own
-        // because they are a second decision and not a sixth gesture.
-        for (index, orientation) in Orientation::ALL.into_iter().enumerate() {
-            entries.push(Entry {
-                id: None,
-                label: orientation.words(),
-                action: NodeAction::Orientation(orientation),
-                enabled: true,
-                reason: Some(orientation.hint_words()),
-                section: index == 0,
-                mark: Mark::Chosen(source.orientation == orientation),
             });
         }
     }
@@ -501,6 +496,15 @@ fn action_of(id: &str, node: Id, container: Option<&Container>, source: &MenuSou
         // The niche is a read inside the open product, so the entry only appears on a product the
         // menu can open; every other container is skipped rather than refused (ADR 0098, 0118).
         "probe.void" if container.is_some_and(Container::is_product) => NodeAction::ArmVoid { product: node },
+        inventory::FIND_IN_TREE
+            if source
+                .selection
+                .last()
+                .is_some_and(|id| *id != source.project.root().id() && source.project.contains_node(*id)) =>
+        {
+            NodeAction::FindInTree
+        }
+        "node.name.auto" => NodeAction::NameByGeometry { node },
         "node.duplicate" => NodeAction::Duplicate { node },
         "node.delete" => NodeAction::Delete { node },
         "node.group" if source.selection.len() >= 2 && source.project.validate_group(source.selection).is_ok() => {
@@ -853,15 +857,14 @@ mod tests {
                 Message::TreeHide,
                 Message::TreeLock,
                 Message::TreeIsolate,
-                Message::TreeShowAll,
                 Message::Select,
                 Message::Move,
                 Message::Object,
                 Message::Rotate,
                 Message::ObjectRotate,
-                Message::AxesGlobal,
-                Message::AxesLocal,
+                Message::CmdNameByGeometry,
                 Message::CmdDuplicate,
+                Message::FindInTree,
                 Message::CmdDelete,
             ],
             "a panel's menu: the eye, the padlock, the view entries and the five gestures, then its edits"
@@ -869,34 +872,22 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_offers_the_two_frames_and_ticks_the_one_the_window_holds() {
-        // U152: the frame is one fact with two values, so the menu is a radio pair and never a blind
-        // toggle — a person who opens it must see which axes the handles follow.
+    fn a_node_menu_offers_no_global_view_entries() {
+        // The global axes switch and *Show all* are window view state and live on the view cluster
+        // and empty space; an object's menu carries the actions of that object.
         let project = sample_project();
         let flags = ViewFlags::default();
-        for chosen in Orientation::ALL {
-            let source = MenuSource {
-                project: &project,
-                flags: &flags,
-                selection: &[id(2)],
-                active_product: None,
-                fill: None,
-                orientation: chosen,
-            };
-            let rows: Vec<Entry> = entries(Subject::Node(id(2)), &source)
-                .into_iter()
-                .filter(|entry| matches!(entry.action, NodeAction::Orientation(_)))
-                .collect();
-            assert_eq!(rows.len(), 2, "one row per value");
-            for row in &rows {
-                let NodeAction::Orientation(value) = row.action else { continue };
-                assert_eq!(row.label, value.words(), "the row prints the value it chooses");
-                assert_eq!(row.mark, Mark::Chosen(value == chosen), "the window's frame is ticked");
-                assert!(row.enabled, "a view switch is never refused");
-                assert!(row.id.is_none(), "and it names no command");
-            }
-            assert!(rows[0].section && !rows[1].section, "the pair opens one section");
-        }
+        let source = MenuSource {
+            project: &project,
+            flags: &flags,
+            selection: &[id(2)],
+            active_product: None,
+            fill: None,
+            orientation: Orientation::Global,
+        };
+        let rows = entries(Subject::Node(id(2)), &source);
+        assert!(rows.iter().all(|entry| !matches!(entry.action, NodeAction::Orientation(_))));
+        assert!(rows.iter().all(|entry| entry.action != NodeAction::ShowAll));
     }
 
     #[test]
@@ -910,18 +901,17 @@ mod tests {
                 Message::TreeHide,
                 Message::TreeLock,
                 Message::TreeIsolate,
-                Message::TreeShowAll,
                 Message::Select,
                 Message::Move,
                 Message::Object,
                 Message::Rotate,
                 Message::ObjectRotate,
-                Message::AxesGlobal,
-                Message::AxesLocal,
                 Message::TreeAddChild,
                 Message::CmdInsertRecord,
+                Message::CmdNameByGeometry,
                 Message::CmdDuplicate,
                 Message::CmdConvertToGroup,
+                Message::FindInTree,
                 Message::CmdDelete,
             ],
             "a component is a container: it takes a child and converts, it does not ungroup"
@@ -946,15 +936,14 @@ mod tests {
                 Message::TreeHide,
                 Message::TreeLock,
                 Message::TreeIsolate,
-                Message::TreeShowAll,
                 Message::Select,
                 Message::Move,
                 Message::Object,
                 Message::Rotate,
                 Message::ObjectRotate,
-                Message::AxesGlobal,
-                Message::AxesLocal,
+                Message::CmdNameByGeometry,
                 Message::CmdDuplicate,
+                Message::FindInTree,
                 Message::CmdDelete,
             ],
             "a scene object is a node like any other, so it keeps the same entries"
@@ -1125,6 +1114,27 @@ mod tests {
                 row.id
             );
         }
+    }
+
+    #[test]
+    fn find_in_tree_is_offered_only_with_a_selected_node_and_is_labelled_in_both_languages() {
+        let project = sample_project();
+        let flags = ViewFlags::default();
+        let row = inventory::row(inventory::FIND_IN_TREE).expect("the inventory row");
+        assert_eq!(row.label, Message::FindInTree);
+        assert!(inventory::binding(inventory::FIND_IN_TREE).is_some(), "a key runs the row");
+        for lang in [text::Lang::En, text::Lang::Ru] {
+            assert!(!row.label.text(lang).trim().is_empty(), "{lang:?} labels the row");
+        }
+        let offered = menu(&project, &flags, &[id(2)], Subject::Node(id(2)));
+        let entry = offered
+            .iter()
+            .find(|entry| entry.id == Some(inventory::FIND_IN_TREE))
+            .expect("a selected node offers Find in tree");
+        assert_eq!(entry.action, NodeAction::FindInTree);
+        assert!(entry.enabled);
+        let none = menu(&project, &flags, &[], Subject::Node(id(2)));
+        assert!(none.iter().all(|entry| entry.id != Some(inventory::FIND_IN_TREE)), "no selection hides the action");
     }
 
     #[test]

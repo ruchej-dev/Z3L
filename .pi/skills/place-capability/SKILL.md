@@ -44,7 +44,11 @@ One `Row` per capability, keyed by the command's stable id: `id`, `label`, `plac
 3. **Declare the context.** `Applies::Always` for a creation, a view toggle or a document-wide
    operation; `Applies::Context(ActsOn::…)` for anything acting on the node under the pointer. The
    context menu, the card and the tool card all filter by it, so a wrong context is a capability
-   offered where it cannot run.
+   offered where it cannot run. The context menu is a filter, not a dumping ground: a row belongs
+   there only when the subject under the pointer owns it and an engineer expects that verb on that
+   object. Document-wide and view commands, inline text entry (rename is a card field) and
+   batch-only actions stay out; run the admission table in
+   `.pi/skills/ui-design/references/audit.md` before adding the `ContextMenu` place (ADR 0115).
 4. **Claim the key, once.** A binding is one row of `KEYS` in `crates/ui/src/inventory.rs`: the id it
    runs, `Chord` (the modifiers), `egui::Key` and the label the interface prints, checked against the
    pair by the inventory's test. One key runs one id and one id has one key. A command's key is filed
@@ -106,11 +110,15 @@ printed for review and passes. `cargo xtask ci` runs the same rule with the rest
 - [ ] The id is namespaced, stable and not reused; the row follows the registry's order.
 - [ ] Every place is true today; an `Api` row is exclusive and has its reason recorded.
 - [ ] The context matches every surface that filters by it.
+- [ ] Every `ContextMenu` row passed the admission test, and the exact set per subject kind is
+      asserted by a test, with no filler and destructive rows last (ADR 0115).
 - [ ] The key is the column's, bound once, and does not shadow a field or a tool.
 - [ ] The icon exists and suits the action, or the row has none.
 - [ ] The label is the command's `Message`, in both languages.
 - [ ] Each shared mechanism is an atom with its own row, not a second copy in a tool.
 - [ ] No surface keeps its own list of ids.
+- [ ] The pre-flight and post-flight interface audits (`.pi/skills/ui-design/references/audit.md`)
+      are answered in the task note.
 - [ ] `cargo xtask ui-rules`, `cargo xtask skills` and the inventory test are green.
 
 ## Anti-patterns
@@ -122,3 +130,5 @@ printed for review and passes. `cargo xtask ci` runs the same rule with the rest
 - An icon borrowed from another product, drawn in code, or reused for an unrelated action without a
   review note.
 - A second label for an existing id, or a second id for an existing behaviour.
+- A context menu used as a dumping ground for every document-wide, view-only or batch command, or
+  a menu row added without the admission test.

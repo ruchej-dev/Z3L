@@ -1534,6 +1534,7 @@ fn the_card_of_a_selected_joint_is_the_host_boards_card() {
     let (mut session, joint, _shelf) = jointed_session();
     let mut editor = Editor::new();
     editor.pick_joint(joint);
+    editor.set_panel_category(crate::PanelCategory::Fasteners);
     let ctx = egui::Context::default();
     crate::theme::install(&ctx);
     crate::set_language(&ctx, crate::Lang::En);
@@ -1702,6 +1703,48 @@ fn double_click_enters_one_level_and_reveals_the_child_under_the_pointer() {
 
     editor.enter_viewport_level(&mut session, Some(front));
     assert_eq!(editor.selected_node(), Some(front), "a panel has no level to enter");
+}
+
+#[test]
+fn find_in_tree_clears_the_filter_and_asks_for_the_selection_without_a_revision() {
+    let session = Session::with_directory(sample_project(), sample_catalog());
+    let mut editor = Editor::new();
+    let before = session.project().revision();
+    let front = Id::new(4).expect("front id");
+
+    assert!(!editor.find_in_tree(session.project()), "no selection does nothing");
+    editor.tree_filter = crate::scene_tree::Filter {
+        search: "nothing".to_owned(),
+        kind: Some(model::StructuralKind::Panel),
+        missing_material: true,
+        ..crate::scene_tree::Filter::default()
+    };
+    editor.select_node(Some(front));
+    assert!(editor.find_in_tree(session.project()), "a selected node asks the tree to reveal it");
+    assert!(editor.tree_filter.is_empty(), "the search and filters are cleared");
+    assert_eq!(editor.tree_reveal, Some(front), "the tree receives the target");
+    assert_eq!(session.project().revision(), before, "finding in the tree writes no revision");
+
+    editor.tree_reveal = None;
+    editor.select_node(Some(Id::new(999).expect("id")));
+    assert!(!editor.find_in_tree(session.project()), "a nonexistent node does nothing");
+    assert_eq!(editor.tree_reveal, None);
+    editor.select_node(Some(session.project().root().id()));
+    assert!(!editor.find_in_tree(session.project()), "the root has no row to reveal");
+}
+
+#[test]
+fn the_inspector_enter_group_opens_the_group_and_selects_its_first_child_without_a_revision() {
+    let (project, group, _drawer, _front) = grouped_project();
+    let first = project.container(group).and_then(|container| container.children().first()).map(|node| node.id());
+    let mut session = Session::with_directory(project, sample_catalog());
+    let before = session.project().revision();
+    let mut editor = Editor::new();
+
+    editor.enter_group(&mut session, group);
+    assert!(editor.open.contains(&group), "the group opens as a viewport level");
+    assert_eq!(editor.selected_node(), first, "its first child is selected");
+    assert_eq!(session.project().revision(), before, "entering a group writes no document revision");
 }
 
 #[test]
@@ -2964,6 +3007,31 @@ fn a_body_boolean_commit_is_one_undo_entry_and_spends_the_cutter() {
 }
 
 #[test]
+fn the_profile_cell_creates_a_profile_member_in_one_undo_entry() {
+    let mut session = Session::with_directory(sample_project(), sample_catalog());
+    let mut editor = Editor::new();
+    let before = session.project().revision();
+    let children = session.project().root().children().len();
+    editor
+        .apply_ribbon_actions(&mut session, vec![ToolAction::CreateProfile], crate::Lang::En)
+        .expect("the profile cell creates a profile member");
+    assert_eq!(session.project().revision(), before.checked_next().expect("one revision"), "one undo entry");
+    assert_eq!(session.project().root().children().len(), children + 1, "one profile object is added");
+    let created = editor.selection.primary().expect("the new profile is selected");
+    let member = session.project().object_profile(created).expect("the node is a profile member");
+    assert!(member.guide().is_straight(), "the default guide is straight");
+    assert_eq!(member.guide_length(), millimetres(600), "the default length");
+    let (min, max) = member.section().bounds_micrometres();
+    assert_eq!((max[0] - min[0], max[1] - min[1]), (40_000, 20_000), "a 40 × 20 mm section");
+    let name = session.project().object(created).expect("the object").name().to_owned();
+    assert_eq!(name, "Profile", "the first profile takes the tool's word");
+    session.undo().expect("one undo removes the profile");
+    assert!(session.project().object(created).is_none(), "the created profile is gone");
+    assert_eq!(session.project().root().children().len(), children, "the tree is back");
+    assert!(!session.can_undo(), "the creation was one undo entry");
+}
+
+#[test]
 fn a_body_boolean_cell_arms_the_mode_and_a_second_press_drops_it() {
     let (project, slab, _cutter) = body_pair();
     let mut session = Session::with_directory(project, sample_catalog());
@@ -3524,6 +3592,8 @@ fn a_support_previews_on_a_panel_face_slides_and_is_refused_on_an_edge() {
         point: DVec3::new(100.0, 50.0, 18.0),
         normal: DVec3::Z,
         walls: None,
+        host: model::ClassCode::UNCLASSIFIED,
+        host_id: None,
     };
     assert!(editor.offer_insert_surface(face), "a support takes a panel face");
     let first = editor.insert_preview().expect("a preview");
@@ -3556,6 +3626,8 @@ fn an_inset_foot_previews_on_an_edge_a_rail_spans_a_niche_and_a_free_class_goes_
         point: DVec3::new(0.0, 40.0, 10.0),
         normal: DVec3::X,
         walls: None,
+        host: model::ClassCode::UNCLASSIFIED,
+        host_id: None,
     };
     assert!(editor.offer_insert_surface(edge), "an inset foot takes an edge");
     assert_eq!(editor.insert_preview().map(|preview| preview.anchor), Some(DVec3::new(0.0, 40.0, 10.0)));
@@ -3571,6 +3643,8 @@ fn an_inset_foot_previews_on_an_edge_a_rail_spans_a_niche_and_a_free_class_goes_
         point: DVec3::new(400.0, 0.0, 500.0),
         normal: DVec3::Y,
         walls: Some((left, right)),
+        host: model::ClassCode::UNCLASSIFIED,
+        host_id: None,
     };
     assert!(editor.offer_insert_surface(niche), "a rail clings to the two side walls");
     let preview = editor.insert_preview().expect("a rail preview");
@@ -3581,6 +3655,101 @@ fn an_inset_foot_previews_on_an_edge_a_rail_spans_a_niche_and_a_free_class_goes_
     let anywhere = crate::InsertSurface { attach: model::Attach::Edge, ..edge };
     assert!(editor.offer_insert_surface(anywhere), "a class naming no surface stays free");
     assert_eq!(editor.insert_preview().map(|preview| preview.attach), Some(model::Attach::Free));
+}
+
+#[test]
+fn the_insertion_arm_reads_the_class_contact_set_and_host_classes() {
+    // T22, ADR 0361: the record's class names both the contact surface and the hosts that may carry
+    // it, so a handle clings only to a facade face, a sink sits only on a worktop and a pendant hangs
+    // from the ceiling or a permitted panel underside.
+    let mut editor = Editor::new();
+    editor.arm_insertion();
+    editor.set_insert_item(model::ItemId::new(2, 7).expect("a record"));
+
+    editor.set_insert_class(Some("50.04".parse().expect("the handle class")));
+    let facade = model::ClassCode::from_code(100_200).expect("10.20");
+    let face = crate::InsertSurface {
+        attach: model::Attach::Face,
+        point: DVec3::new(100.0, 50.0, 18.0),
+        normal: DVec3::X,
+        walls: None,
+        host: facade,
+        host_id: None,
+    };
+    assert!(editor.offer_insert_surface(face), "a handle clings to a facade face");
+    assert_eq!(editor.insert_refusal(crate::Lang::En), None);
+    let edge = crate::InsertSurface { attach: model::Attach::Edge, ..face };
+    assert!(!editor.offer_insert_surface(edge), "a handle does not cling to an edge");
+    assert!(
+        editor.insert_refusal(crate::Lang::En).is_some_and(|text| text.contains("face") && text.contains("edge")),
+        "the refusal names the required and found surfaces"
+    );
+    let wrong_host = crate::InsertSurface { host: "20.01".parse().expect("worktop"), ..face };
+    assert!(!editor.offer_insert_surface(wrong_host), "a handle is not hosted by a worktop");
+    let refusal = editor.insert_refusal(crate::Lang::En).expect("a host refusal");
+    assert!(refusal.contains("Handle") && refusal.contains("20.01"), "{refusal}");
+
+    editor.set_insert_class(Some("60.01".parse().expect("the sink class")));
+    let worktop = "20.01".parse().expect("worktop");
+    let top_face = crate::InsertSurface {
+        attach: model::Attach::Face,
+        point: DVec3::new(200.0, 100.0, 900.0),
+        normal: DVec3::Z,
+        walls: None,
+        host: worktop,
+        host_id: None,
+    };
+    assert!(editor.offer_insert_surface(top_face), "a sink sits on a worktop top surface");
+    let cabinet = crate::InsertSurface { host: "10.01.01".parse().expect("base cabinet"), ..top_face };
+    assert!(!editor.offer_insert_surface(cabinet), "a sink refuses a cabinet host");
+
+    editor.set_insert_class(Some("85.01".parse().expect("the pendant class")));
+    let ceiling = crate::InsertSurface {
+        attach: model::Attach::Free,
+        point: DVec3::new(0.0, 0.0, 2500.0),
+        normal: DVec3::Z,
+        walls: None,
+        host: model::ClassCode::UNCLASSIFIED,
+        host_id: None,
+    };
+    assert!(editor.offer_insert_surface(ceiling), "a pendant hangs from the ceiling");
+    let underside = crate::InsertSurface {
+        attach: model::Attach::Underside,
+        normal: -DVec3::Z,
+        host: "10.11".parse().expect("horizontal panel"),
+        host_id: None,
+        ..ceiling
+    };
+    assert!(editor.offer_insert_surface(underside), "and under a permitted panel underside");
+    let wrong_panel = crate::InsertSurface { host: "20.01".parse().expect("worktop"), ..underside };
+    assert!(!editor.offer_insert_surface(wrong_panel), "a worktop underside is not permitted");
+}
+
+#[test]
+fn the_insertion_arm_reads_a_contact_plane_and_refuses_a_non_opposing_face() {
+    let mut editor = Editor::new();
+    editor.arm_insertion();
+    editor.set_insert_item(model::ItemId::new(2, 7).expect("a record"));
+    editor.set_insert_class(Some("85.01".parse().expect("the pendant class")));
+    let plane = model::ContactPlane::new([Length::ZERO; 3], DVec3::Z).expect("contact plane");
+    editor.set_insert_plane(Some(plane));
+    let ceiling = crate::InsertSurface {
+        attach: model::Attach::Free,
+        point: DVec3::new(0.0, 0.0, 2400.0),
+        normal: -DVec3::Z,
+        walls: None,
+        host: model::ClassCode::UNCLASSIFIED,
+        host_id: None,
+    };
+    assert!(editor.offer_insert_surface(ceiling), "the +Z plane opposes a ceiling outward -Z face");
+    assert_eq!(editor.insert_refusal(crate::Lang::En), None);
+    assert!(editor.insert_preview().is_some_and(|preview| preview.plane.is_some()));
+
+    let worktop = crate::InsertSurface { normal: DVec3::Z, point: DVec3::new(0.0, 0.0, 900.0), ..ceiling };
+    assert!(!editor.offer_insert_surface(worktop), "a top face normal +Z does not oppose the pendant plane");
+    let refusal = editor.insert_refusal(crate::Lang::En).expect("a refusal sentence");
+    assert!(refusal.contains("contact plane"), "{refusal}");
+    assert!(editor.insert_preview().is_none(), "a refused plane draws no preview");
 }
 
 #[test]
@@ -3601,4 +3770,539 @@ fn the_arm_holds_whether_the_record_has_a_model_and_what_a_click_does_about_it()
     assert!(arm.missing_model, "a second arm keeps the warning state of the record in hand");
     editor.cancel_insertion();
     assert!(editor.insert_arm().is_none());
+}
+
+#[test]
+fn naming_a_node_by_geometry_from_its_menu_entry_writes_one_undo_entry() {
+    // U182: the node menu's `Name by geometry` entry dispatches `node.name.auto` for the node in
+    // one undo entry, naming a placeholder from the panel's own geometry.
+    let project = sample_project();
+    let mut session = Session::with_directory(project, sample_catalog());
+    let panel = Id::new(2).expect("the shelf");
+    session
+        .dispatch(
+            engine::node_cmds::NODE_RENAME_ID,
+            &serde_json::to_value(engine::NodeRename { node: panel, name: "Part 9".to_owned() }).expect("params"),
+        )
+        .expect("the placeholder name");
+    let mut editor = Editor::new();
+    editor
+        .apply_node_action(&mut session, NodeAction::NameByGeometry { node: panel }, crate::Lang::En)
+        .expect("the menu entry names the node");
+    assert_eq!(
+        session.project().panel(panel).map(model::Panel::name),
+        Some("Panel 700 × 500 × 18 mm"),
+        "the panel's nominal size and thickness name it"
+    );
+    session.undo().expect("one undo");
+    assert_eq!(session.project().panel(panel).map(model::Panel::name), Some("Part 9"));
+}
+
+#[test]
+fn the_plinth_cell_builds_a_panel_plinth_along_floor_standing_facades_in_one_undo_entry() {
+    use model::{ClassCode, Envelope, PanelNominalSize, PanelType, Placement, PropertyValue, SYSTEM_CLASS};
+
+    fn floor_cabinet(project: &mut Project, name: &str, x: f64, width: i64) -> model::Id {
+        let root = project.root().id();
+        let class: ClassCode = "10.01".parse().expect("a cabinet class");
+        let envelope = Envelope::new(millimetres(width), millimetres(500), millimetres(850)).expect("an envelope");
+        let placement = Placement::new(DVec3::new(x, 0.0, 0.0), DQuat::IDENTITY).expect("a placement");
+        let container = project.add_product(root, name, class, envelope, placement).expect("a floor cabinet");
+        let facade_class: ClassCode = "10.20".parse().expect("a facade class");
+        let rotation = geom::DMat3::from_cols(DVec3::X, DVec3::Z, DVec3::new(0.0, -1.0, 0.0));
+        let facade_place =
+            Placement::new(DVec3::ZERO, DQuat::from_mat3(&rotation)).expect("an upright facade placement");
+        let facade = project
+            .add_panel_of_kind(
+                container,
+                "Facade",
+                PanelNominalSize::new(millimetres(width), millimetres(720)).expect("a facade size"),
+                None,
+                millimetres(18),
+                facade_place,
+                PanelType::Shelf,
+            )
+            .expect("a facade panel");
+        project.set_property(facade, SYSTEM_CLASS, PropertyValue::class(facade_class)).expect("the facade class");
+        facade
+    }
+
+    let mut project = sample_project();
+    floor_cabinet(&mut project, "Cabinet A", 0.0, 400);
+    floor_cabinet(&mut project, "Cabinet B", 400.0, 400);
+    let mut session = Session::with_directory(project, sample_catalog());
+    let mut editor = Editor::new();
+    let before = session.project().revision();
+    let children = session.project().root().children().len();
+    editor
+        .apply_ribbon_actions(&mut session, vec![ToolAction::CreatePlinth], crate::Lang::En)
+        .expect("the plinth cell builds the automatic plinth");
+    assert_eq!(session.project().revision(), before.checked_next().expect("one revision"), "one undo entry");
+    assert_eq!(session.project().root().children().len(), children + 1, "the two runs joined into one node");
+    let created = editor.selection.primary().expect("the new plinth is selected");
+    let panel = session.project().panel(created).expect("a panel plinth");
+    assert_eq!(panel.nominal_size().length(), millimetres(800), "the two facade lower edges joined");
+    assert_eq!(panel.nominal_size().width(), millimetres(100), "K3's 100 mm panel plinth");
+    assert_eq!(session.project().class(created), Some("20.02".parse().expect("the plinth class")));
+    assert_eq!(panel.name(), "Plinth", "the first plinth takes the tool's word");
+    session.undo().expect("one undo removes it");
+    assert!(session.project().panel(created).is_none(), "the plinth is gone");
+    assert_eq!(session.project().root().children().len(), children, "the tree is back");
+    assert!(!session.can_undo(), "the build was one undo entry");
+}
+
+/// A drawn profile (20 x 10 mm rectangle at the origin) and an upright straight spine (100 mm
+/// along world +Z) — the two drawings the sweep mode takes as operands (F3, ADR 0358).
+fn sweep_pair_project() -> (Project, Id, Id) {
+    let mut project = sample_project();
+    let root = project.root().id();
+    let profile = Path::rectangle([Length::ZERO, Length::ZERO], [millimetres(20), millimetres(10)]).expect("profile");
+    let profile_id =
+        project.add_object(root, "Profile", Placement::IDENTITY, Geometry::Path(profile)).expect("profile node");
+    let spine =
+        Path::polyline(vec![[Length::ZERO, Length::ZERO], [Length::ZERO, millimetres(100)]], false).expect("spine");
+    let placement = Placement::new(DVec3::ZERO, DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2)).expect("upright");
+    let trajectory_id = project.add_object(root, "Spine", placement, Geometry::Path(spine)).expect("spine node");
+    (project, profile_id, trajectory_id)
+}
+
+#[test]
+fn the_sweep_mode_hints_each_step_and_previews_the_picked_drawings() {
+    let (project, profile, trajectory) = sweep_pair_project();
+    let mut session = Session::with_directory(project, sample_catalog());
+    let mut editor = Editor::new();
+    let revision = session.project().revision();
+
+    // Step 1: nothing picked, the bar asks for the closed profile.
+    editor.start_sweep(session.project());
+    assert_eq!(editor.sweep_arm().map(SweepArm::hint), Some(crate::Message::SweepStepProfile));
+    assert!(!editor.sweep_arm().is_some_and(SweepArm::is_ready));
+    assert_eq!(session.project().revision(), revision, "arming writes nothing");
+
+    // Step 2: the profile is picked, the bar asks for the trajectory.
+    editor.select_node(Some(profile));
+    assert!(editor.update_sweep(&mut session), "the pick changed, so the arm reads it");
+    assert_eq!(editor.sweep_arm().and_then(SweepArm::profile), Some(profile));
+    assert_eq!(editor.sweep_arm().map(SweepArm::hint), Some(crate::Message::SweepStepPath));
+    assert!(!editor.sweep_arm().is_some_and(SweepArm::is_ready), "one drawing is not a sweep yet");
+    assert!(session.preview().is_empty(), "nothing is previewed before both picks");
+
+    // Step 3: the trajectory is picked while the selection changes — the profile pick stays — and
+    // the body replaces the profile drawing in the overlay before any command runs.
+    editor.select_node(Some(trajectory));
+    assert!(editor.update_sweep(&mut session), "the second pick builds the preview");
+    assert_eq!(editor.sweep_arm().and_then(SweepArm::profile), Some(profile), "the profile pick survives the click");
+    assert_eq!(editor.sweep_arm().and_then(SweepArm::trajectory), Some(trajectory));
+    assert_eq!(editor.sweep_arm().map(SweepArm::hint), Some(crate::Message::SweepStepReady));
+    assert!(editor.sweep_arm().is_some_and(SweepArm::is_ready));
+    assert!(session.preview().geometry(profile).is_some(), "the body is drawn in place of the profile");
+    assert_eq!(session.project().revision(), revision, "a preview is not an edit");
+    let note = editor.sweep_arm().and_then(|arm| arm.note(session.project(), crate::Lang::En)).expect("a note");
+    assert!(note.contains("Profile") && note.contains("Spine"), "the card names both drawings: {note}");
+    assert!(!editor.update_sweep(&mut session), "the same picks at the same revision rebuild nothing");
+}
+
+#[test]
+fn the_sweep_mode_commits_one_body_in_one_undo_entry_and_cancel_writes_nothing() {
+    let (project, profile, trajectory) = sweep_pair_project();
+    let mut session = Session::with_directory(project, sample_catalog());
+    let mut editor = Editor::new();
+    editor.select_nodes(vec![profile, trajectory]);
+    editor.start_sweep(session.project());
+    assert_eq!(
+        editor.sweep_arm().map(SweepArm::hint),
+        Some(crate::Message::SweepStepReady),
+        "the selection prefilled both"
+    );
+    assert!(editor.update_sweep(&mut session));
+
+    let created = editor.commit_sweep(&mut session, crate::Lang::En).expect("the body is stored");
+    assert!(editor.sweep_arm().is_none(), "the mode leaves with its command");
+    assert!(session.preview().is_empty(), "the overlay goes with the mode");
+    assert_eq!(editor.selected_nodes(), &[created], "the body is selected");
+    let project = session.project();
+    assert!(project.object(profile).is_none() && project.object(trajectory).is_none(), "both drawings are consumed");
+    let sweep = project.object_sweep(created).expect("a sweep body");
+    assert_eq!(sweep.stations().len(), 2);
+    assert_eq!(sweep.stations()[1].at[2], millimetres(100), "the spine's length is the guide");
+    session.undo().expect("one undo entry");
+    assert!(session.project().object(created).is_none(), "undo removes the body");
+    assert!(session.project().object(profile).is_some(), "undo puts the profile back");
+    assert!(session.project().object(trajectory).is_some(), "undo puts the trajectory back");
+    assert!(!session.can_undo(), "the whole operation was one entry");
+    session.redo().expect("redo brings the body back");
+
+    // Re-arming from the restored drawings and cancelling leaves the document and undo untouched.
+    let (project2, profile2, trajectory2) = sweep_pair_project();
+    let mut session2 = Session::with_directory(project2, sample_catalog());
+    let mut editor2 = Editor::new();
+    editor2.select_nodes(vec![profile2, trajectory2]);
+    editor2.start_sweep(session2.project());
+    assert!(editor2.update_sweep(&mut session2));
+    let revision = session2.project().revision();
+    editor2.cancel_sweep(&mut session2);
+    assert!(editor2.sweep_arm().is_none(), "cancel ends the mode");
+    assert!(session2.preview().is_empty(), "cancel clears the overlay");
+    assert_eq!(session2.project().revision(), revision, "cancel writes nothing");
+    assert!(session2.project().object(profile2).is_some() && session2.project().object(trajectory2).is_some());
+    assert!(!session2.can_undo(), "cancel spends no undo entry");
+}
+
+#[test]
+fn the_sweep_mode_refuses_a_crossing_trajectory_and_stays_armed() {
+    let (mut project, profile, trajectory) = sweep_pair_project();
+    let root = project.root().id();
+    let crossed = Path::polyline(
+        vec![
+            [Length::ZERO, Length::ZERO],
+            [millimetres(10), Length::ZERO],
+            [millimetres(10), millimetres(10)],
+            [Length::ZERO, millimetres(10)],
+            [Length::ZERO, millimetres(-5)],
+        ],
+        false,
+    )
+    .expect("a crossing path");
+    let placement = Placement::new(DVec3::ZERO, DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2)).expect("upright");
+    let crossed_id = project.add_object(root, "Crossed", placement, Geometry::Path(crossed)).expect("crossed node");
+    let mut session = Session::with_directory(project, sample_catalog());
+    let mut editor = Editor::new();
+    editor.start_sweep(session.project());
+    editor.select_nodes(vec![profile, crossed_id]);
+    assert!(editor.update_sweep(&mut session));
+    assert!(!editor.sweep_arm().is_some_and(SweepArm::is_ready), "a crossing guide draws nothing");
+    assert!(
+        editor.sweep_arm().and_then(SweepArm::refusal).is_some_and(|reason| reason.contains("crosses itself")),
+        "the refusal names the crossing: {:?}",
+        editor.sweep_arm().and_then(SweepArm::refusal)
+    );
+    assert!(session.preview().is_empty(), "a refused preview leaves no stale body");
+    assert!(editor.commit_sweep(&mut session, crate::Lang::En).is_err(), "a refused sweep is not stored");
+    assert!(editor.sweep_arm().is_some(), "the arm stays live to fix the pick");
+
+    // Replacing the trajectory with a valid path rebuilds the preview and the commit lands.
+    editor.select_node(Some(trajectory));
+    assert!(editor.update_sweep(&mut session));
+    assert!(editor.sweep_arm().is_some_and(SweepArm::is_ready));
+    assert!(editor.sweep_arm().and_then(SweepArm::refusal).is_none());
+    assert!(editor.commit_sweep(&mut session, crate::Lang::En).is_ok());
+}
+
+/// Three closed section drawings at z = 0, 50 and 100 mm, the shapes of a tapered loft (F2).
+fn loft_sections_project() -> (Project, Id, Id, Id) {
+    let mut project = sample_project();
+    let root = project.root().id();
+    let square = |size: i64| {
+        Path::rectangle([Length::ZERO, Length::ZERO], [millimetres(size), millimetres(size)]).expect("a square")
+    };
+    let placed = |z: i64| Placement::new(DVec3::new(0.0, 0.0, z as f64), DQuat::IDENTITY).expect("a placement");
+    let base = project.add_object(root, "Base", Placement::IDENTITY, Geometry::Path(square(20))).expect("base node");
+    let waist = project.add_object(root, "Waist", placed(50), Geometry::Path(square(14))).expect("waist node");
+    let tip = project.add_object(root, "Tip", placed(100), Geometry::Path(square(8))).expect("tip node");
+    (project, base, waist, tip)
+}
+
+#[test]
+fn the_loft_mode_collects_closed_sections_in_order_and_previews_the_body() {
+    let (project, base, waist, tip) = loft_sections_project();
+    let mut session = Session::with_directory(project, sample_catalog());
+    let mut editor = Editor::new();
+    let revision = session.project().revision();
+
+    editor.start_loft(session.project());
+    assert_eq!(editor.loft_arm().map(LoftArm::hint), Some(crate::Message::LoftStepSections));
+    assert!(!editor.loft_arm().is_some_and(LoftArm::is_ready));
+    assert_eq!(session.project().revision(), revision, "arming writes nothing");
+
+    // Clicking a section drawing appends it in click order; one section is not a loft yet.
+    editor.select_node(Some(waist));
+    assert!(editor.update_loft(&mut session));
+    assert_eq!(editor.loft_arm().map(LoftArm::sections), Some(&[waist][..]));
+    assert_eq!(editor.loft_arm().map(LoftArm::hint), Some(crate::Message::LoftStepSections));
+    assert!(!editor.loft_arm().is_some_and(LoftArm::is_ready), "one section builds nothing");
+    assert!(session.preview().is_empty());
+
+    // The second pick keeps the first and appends to the ordered list.
+    editor.select_node(Some(base));
+    assert!(editor.update_loft(&mut session));
+    assert_eq!(editor.loft_arm().map(LoftArm::sections), Some(&[waist, base][..]));
+    assert_eq!(editor.loft_arm().map(LoftArm::hint), Some(crate::Message::LoftStepReady));
+    assert!(editor.loft_arm().is_some_and(LoftArm::is_ready));
+    assert!(session.preview().geometry(waist).is_some(), "the preview replaces the first section");
+    assert_eq!(session.project().revision(), revision, "a preview is not an edit");
+    let note = editor.loft_arm().and_then(|arm| arm.note(session.project(), crate::Lang::En)).expect("a note");
+    assert!(note.contains("1 Waist") && note.contains("2 Base"), "the card lists the order: {note}");
+    assert!(!editor.update_loft(&mut session), "the same picks at the same revision rebuild nothing");
+
+    // Toggling an end closure rebuilds the preview once and keeps the order.
+    editor.set_loft_ends(model::SweepEnds { start: model::SweepEnd::Cap, end: model::SweepEnd::Collapse });
+    assert!(editor.update_loft(&mut session), "a changed end closure rebuilds the preview");
+    assert_eq!(
+        editor.loft_arm().map(LoftArm::ends),
+        Some(model::SweepEnds { start: model::SweepEnd::Cap, end: model::SweepEnd::Collapse })
+    );
+    assert!(editor.loft_arm().is_some_and(LoftArm::is_ready));
+    let _ = tip;
+}
+
+#[test]
+fn the_loft_mode_prefills_the_selection_order_commits_one_body_and_cancel_writes_nothing() {
+    let (project, base, waist, tip) = loft_sections_project();
+    let mut session = Session::with_directory(project, sample_catalog());
+    let mut editor = Editor::new();
+    editor.select_nodes(vec![base, waist, tip]);
+    editor.start_loft(session.project());
+    assert_eq!(editor.loft_arm().map(LoftArm::sections), Some(&[base, waist, tip][..]));
+    assert!(editor.update_loft(&mut session));
+    editor.set_loft_ends(model::SweepEnds { start: model::SweepEnd::Cap, end: model::SweepEnd::Collapse });
+    assert!(editor.update_loft(&mut session));
+
+    let created = editor.commit_loft(&mut session, crate::Lang::En).expect("the loft is stored");
+    assert!(editor.loft_arm().is_none(), "the mode leaves with its command");
+    assert!(session.preview().is_empty(), "the overlay goes with the mode");
+    assert_eq!(editor.selected_nodes(), &[created]);
+    let project = session.project();
+    assert!(project.object(base).is_none() && project.object(waist).is_none() && project.object(tip).is_none());
+    let loft = project.object_loft(created).expect("a loft body");
+    assert_eq!(loft.sections().len(), 3);
+    assert_eq!(loft.sections()[1].placement().translation().z, 50.0);
+    assert_eq!(loft.sections()[2].placement().translation().z, 100.0);
+    assert_eq!(loft.ends().end, model::SweepEnd::Collapse);
+    session.undo().expect("one undo entry");
+    assert!(session.project().object(created).is_none());
+    assert!(session.project().object(base).is_some());
+    assert!(session.project().object(waist).is_some());
+    assert!(session.project().object(tip).is_some());
+    assert!(!session.can_undo(), "the operation was one entry");
+    session.redo().expect("redo brings the loft back");
+
+    // Re-arming from the restored drawings and cancelling leaves the document untouched.
+    let (project2, base2, waist2, tip2) = loft_sections_project();
+    let mut session2 = Session::with_directory(project2, sample_catalog());
+    let mut editor2 = Editor::new();
+    editor2.select_nodes(vec![base2, waist2, tip2]);
+    editor2.start_loft(session2.project());
+    assert!(editor2.update_loft(&mut session2));
+    let revision = session2.project().revision();
+    editor2.cancel_loft(&mut session2);
+    assert!(editor2.loft_arm().is_none());
+    assert!(session2.preview().is_empty());
+    assert_eq!(session2.project().revision(), revision, "cancel writes nothing");
+    assert!(session2.project().object(base2).is_some() && session2.project().object(tip2).is_some());
+    assert!(!session2.can_undo());
+}
+
+#[test]
+fn the_loft_mode_refuses_an_opposite_winding_and_stays_armed() {
+    let mut project = sample_project();
+    let root = project.root().id();
+    let counter = Path::rectangle([Length::ZERO, Length::ZERO], [millimetres(10), millimetres(10)]).expect("square");
+    let clockwise = Path::polyline(
+        vec![
+            [Length::ZERO, Length::ZERO],
+            [Length::ZERO, millimetres(10)],
+            [millimetres(10), millimetres(10)],
+            [millimetres(10), Length::ZERO],
+        ],
+        true,
+    )
+    .expect("clockwise square");
+    let first = project.add_object(root, "Counter", Placement::IDENTITY, Geometry::Path(counter)).expect("first node");
+    let placed = Placement::new(DVec3::new(0.0, 0.0, 80.0), DQuat::IDENTITY).expect("a placement");
+    let second = project.add_object(root, "Clockwise", placed, Geometry::Path(clockwise)).expect("second node");
+    let mut session = Session::with_directory(project, sample_catalog());
+    let mut editor = Editor::new();
+    editor.select_nodes(vec![first, second]);
+    editor.start_loft(session.project());
+    assert!(editor.update_loft(&mut session));
+    assert!(!editor.loft_arm().is_some_and(LoftArm::is_ready), "opposite windings build nothing");
+    assert!(
+        editor.loft_arm().and_then(LoftArm::refusal).is_some_and(|reason| reason.contains("winds opposite")),
+        "the refusal names the winding: {:?}",
+        editor.loft_arm().and_then(LoftArm::refusal)
+    );
+    assert!(session.preview().is_empty(), "a refused preview leaves no stale body");
+    assert!(editor.commit_loft(&mut session, crate::Lang::En).is_err(), "a refused loft is not stored");
+    assert!(editor.loft_arm().is_some(), "the arm stays live to fix the picks");
+}
+
+#[test]
+fn a_cutout_drawn_on_a_panel_face_cuts_one_cutout_in_one_undo_entry() {
+    let mut session = Session::with_directory(sample_project(), sample_catalog());
+    let mut editor = Editor::new();
+    let panel = Id::new(2).expect("sample panel");
+    editor.select_node(Some(panel));
+    let revision = session.project().revision();
+    editor.start_cutout_drawing(panel);
+    let points = [(100, 100), (300, 100), (300, 250), (100, 250)];
+    for (index, (x, y)) in points.into_iter().enumerate() {
+        editor.drawing_point([millimetres(x), millimetres(y)]).expect("cutout point");
+        if index == 3 {
+            let refusal = editor
+                .commit_drawing(&mut session, Placement::IDENTITY, crate::Lang::En)
+                .expect_err("an open contour is refused");
+            assert!(
+                refusal.contains(text::Message::CutoutContourOpen.text(crate::Lang::En)),
+                "the refusal names the open contour: {refusal}"
+            );
+            assert!(editor.drawing().is_some(), "the refusal keeps the draft editable");
+        }
+    }
+    let drawn = editor
+        .close_and_commit_drawing(&mut session, Placement::IDENTITY, crate::Lang::En)
+        .expect("the closed contour cuts the panel");
+    assert_eq!(drawn.intent, DrawIntent::Cutout(panel));
+    assert!(editor.drawing().is_none(), "the close ends the tool");
+    assert_eq!(session.project().revision(), revision.checked_next().expect("one revision"));
+    let machining = session.project().panel(panel).expect("panel").machining();
+    assert_eq!(machining.len(), 1, "one cutout");
+    let CutoutShape::Contour(ring) = machining[0].cutout().expect("cutout").shape() else {
+        panic!("a contour cutout");
+    };
+    assert_eq!(ring.bounds_micrometres(), ([100_000, 100_000], [300_000, 250_000]));
+    session.undo().expect("one undo removes the cutout");
+    assert!(session.project().panel(panel).expect("panel").machining().is_empty());
+    assert!(!session.can_undo(), "the cutout was one undo entry");
+}
+
+#[test]
+fn the_interior_asset_section_saves_and_inserts_without_touching_the_document() {
+    use catalog::{ContentHash, InteriorAsset, InteriorLibrary, PartPath, PartRef, Slug, default_folders};
+    let project = sample_project();
+    let panel = Id::new(2).expect("the sample panel");
+    let hash = ContentHash::of_bytes(b"chair part");
+    let part = PartRef::new(PartPath::new("parts/chair.z3l").expect("a path"), hash, None);
+    let asset_id = model::ItemId::new(model::ItemId::INTERIOR_PACKAGE, 1).expect("an asset id");
+    let asset = InteriorAsset::new(
+        asset_id,
+        "Chair",
+        Slug::new("seating").expect("a folder"),
+        Some("80.01".parse().expect("a class")),
+        None,
+        None,
+        None,
+        part,
+        None,
+    )
+    .expect("an asset record");
+    let library = InteriorLibrary::new(default_folders().expect("folders"), vec![asset], 2).expect("a library");
+    let mut session = Session::with_directory(project, sample_catalog()).with_interior(library);
+    let mut editor = Editor::new();
+    editor.select_node(Some(panel));
+    editor.asset_panel_mut().name = "Chair".to_owned();
+    editor.asset_panel_mut().folder = Some("seating".to_owned());
+    let revision = session.project().revision();
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 720.0));
+    let frame = |ctx: &egui::Context,
+                 editor: &mut Editor,
+                 session: &mut Session,
+                 events: Vec<egui::Event>|
+     -> egui::FullOutput {
+        let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+        ctx.run_ui(input, |ui| {
+            editor.show_scene_tree(ui, session, crate::transform::Orientation::Global, &[]);
+        })
+    };
+    let at = |output: &egui::FullOutput, label: &str| -> Option<egui::Pos2> { node_center(output, label) };
+    let save = text::Message::AssetSaveSelection.text(text::Lang::En);
+    let insert = text::Message::AssetInsert.text(text::Lang::En);
+    let first = frame(&ctx, &mut editor, &mut session, Vec::new());
+    let save_at = at(&first, save).expect("the save button is published");
+    let insert_at = at(&first, insert).expect("the insert button is published");
+    first.drop_without_applying_deltas();
+    let click = |ctx: &egui::Context, editor: &mut Editor, session: &mut Session, pos: egui::Pos2| {
+        let press = |pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for events in [vec![egui::Event::PointerMoved(pos)], vec![press(true)], vec![press(false)]] {
+            frame(ctx, editor, session, events).drop_without_applying_deltas();
+        }
+    };
+    click(&ctx, &mut editor, &mut session, save_at);
+    assert_eq!(
+        editor.take_asset_request(),
+        Some(crate::AssetAction::Save { name: "Chair".to_owned(), folder: "seating".to_owned() }),
+        "the save button asks the shell for the selection"
+    );
+    click(&ctx, &mut editor, &mut session, insert_at);
+    assert_eq!(
+        editor.insert_arm().and_then(|arm| arm.item),
+        Some(asset_id),
+        "the insert button arms the insertion tool with the asset"
+    );
+    assert_eq!(session.project().revision(), revision, "the asset section writes no document");
+}
+
+#[test]
+fn the_interior_asset_section_promotes_an_asset_with_the_chosen_package_and_kind() {
+    use catalog::{ContentHash, InteriorAsset, InteriorLibrary, PartPath, PartRef, Slug, default_folders};
+    let project = sample_project();
+    let hash = ContentHash::of_bytes(b"sink part");
+    let part = PartRef::new(PartPath::new("parts/sink.z3l").expect("a path"), hash, None);
+    let asset_id = model::ItemId::new(model::ItemId::INTERIOR_PACKAGE, 1).expect("an asset id");
+    let asset = InteriorAsset::new(
+        asset_id,
+        "Sink",
+        Slug::new("fixtures").expect("a folder"),
+        Some("60.01".parse().expect("a class")),
+        None,
+        None,
+        None,
+        part,
+        None,
+    )
+    .expect("an asset record");
+    let library = InteriorLibrary::new(default_folders().expect("folders"), vec![asset], 2).expect("a library");
+    let catalogue = sample_catalog();
+    let kind = catalogue.kinds().iter().next().expect("a kind").code();
+    let mut session = Session::with_directory(project, catalogue).with_interior(library);
+    let mut editor = Editor::new();
+    editor.asset_panel_mut().promote_open = Some(asset_id);
+    editor.asset_panel_mut().promote_package = Some("shop".to_owned());
+    editor.asset_panel_mut().promote_kind = Some(kind.get());
+    editor.asset_panel_mut().promote_name = "Sink".to_owned();
+    editor.asset_panel_mut().promote_slug = "sink".to_owned();
+    let revision = session.project().revision();
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 720.0));
+    let label = text::Message::AssetPromoteConfirm.text(text::Lang::En);
+    let frame = |ctx: &egui::Context,
+                 editor: &mut Editor,
+                 session: &mut Session,
+                 events: Vec<egui::Event>|
+     -> egui::FullOutput {
+        let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+        ctx.run_ui(input, |ui| {
+            editor.show_scene_tree(ui, session, crate::transform::Orientation::Global, &["shop".to_owned()]);
+        })
+    };
+    let first = frame(&ctx, &mut editor, &mut session, Vec::new());
+    let at = node_center(&first, label).expect("the promote confirm button is published");
+    first.drop_without_applying_deltas();
+    let press = |pressed: bool| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for events in [vec![egui::Event::PointerMoved(at)], vec![press(true)], vec![press(false)]] {
+        frame(&ctx, &mut editor, &mut session, events).drop_without_applying_deltas();
+    }
+    assert_eq!(
+        editor.take_asset_request(),
+        Some(crate::AssetAction::Promote {
+            asset: asset_id,
+            package: "shop".to_owned(),
+            kind,
+            name: "Sink".to_owned(),
+            slug: "sink".to_owned(),
+        })
+    );
+    assert_eq!(session.project().revision(), revision, "the promotion form writes no document");
 }

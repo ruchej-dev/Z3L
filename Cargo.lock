@@ -1250,10 +1250,12 @@ dependencies = [
  "contact-parry",
  "export",
  "geom",
+ "kernel-truck",
  "materials",
  "mesh",
  "model",
  "param",
+ "project",
  "schemars",
  "serde",
  "serde_json",
@@ -2424,7 +2426,9 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 name = "materials"
 version = "0.1.0"
 dependencies = [
+ "log",
  "png 0.18.1",
+ "schemars",
  "serde",
  "serde_json",
  "testkit",
@@ -2450,6 +2454,7 @@ dependencies = [
  "engine",
  "getrandom 0.3.4",
  "log",
+ "materials",
  "model",
  "rmcp",
  "schemars",
@@ -2459,6 +2464,7 @@ dependencies = [
  "text",
  "thiserror 2.0.21",
  "tokio",
+ "units",
  "ureq",
 ]
 

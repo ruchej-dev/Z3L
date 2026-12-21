@@ -16,7 +16,8 @@
 
 use std::fmt;
 
-use engine::Session;
+use engine::{FrameSelection, Session};
+use materials::{Catalog, Material};
 
 /// The smallest side of a preview, in pixels.
 ///
@@ -73,8 +74,22 @@ impl PreviewSize {
 /// The picture is framed by the document itself and never by a viewport: a headless process has no
 /// window, so "what the person is looking at" is not a rule both doors can keep.
 pub trait Previewer: fmt::Debug + Send + Sync {
-    /// Draws the scene of `session` at `size` and answers its PNG.
-    fn preview(&self, session: &Session, size: PreviewSize) -> Result<Vec<u8>, String>;
+    /// Draws the scene of `session` at `size`, filtered by `selection`, and answers its PNG.
+    fn preview(&self, session: &Session, size: PreviewSize, selection: &FrameSelection) -> Result<Vec<u8>, String>;
+
+    /// Traces one material record's swatch at `width` x `height` with `samples` per pixel and
+    /// answers its PNG, or a sentence why it cannot (J34).
+    fn material_preview(
+        &self,
+        record: &Material,
+        catalog: &Catalog,
+        width: u32,
+        height: u32,
+        samples: u32,
+    ) -> Result<Vec<u8>, String> {
+        let _ = (record, catalog, width, height, samples);
+        Err("this previewer cannot draw a material preview".to_owned())
+    }
 }
 
 /// The bytes of `data` in base64, standard alphabet, padded.

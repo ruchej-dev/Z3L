@@ -1,4 +1,18 @@
 Z3L
 Copyright 2026 Alexander Grigoryevich Vinogradov
+All rights reserved.
 
-This product includes software developed by Alexander Grigoryevich Vinogradov.
+Z3L is proprietary, source-available software distributed under the
+Z3L Non-Commercial License in LICENSE. Commercial use, commercial copying,
+renaming or rebranding, and paid republication or paid placement on third-party
+platforms are prohibited without the prior written permission of the copyright
+holder. Unmodified copies may be redistributed free of charge on other platforms
+with a clear link to the author at https://github.com/ruchej-dev and all notices
+kept intact.
+
+Third-party components keep their own licenses and notices; the program is built
+with Rust crates fetched as Cargo dependencies (including `truck`, `wgpu` and
+`egui`) and the operating system's graphics and TLS libraries — they are not
+relicensed here. `truck-shapeops` 0.4.0 is vendored under Apache-2.0 in
+`vendor/truck-shapeops` (see ATTRIBUTION.md). The separately licensed
+`state-contract` crate keeps its own Apache-2.0 license.

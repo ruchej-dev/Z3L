@@ -29,24 +29,32 @@
 use geom::{ContourError, DVec2, DVec3, Frame, Region, RegionError, Segment};
 use kernel::{BodyId, BooleanOp, KernelError, Profile, SolidKernel};
 use model::{
-    BandingSpec, ContourSegmentId, Cutout, CutoutDepth, CutoutShape, EdgeBanding, EdgeBevel, EdgeId, EdgeRef, FaceSide,
-    Groove, GrooveSpan, ItemId, MachiningId, MachiningStage, Milling, Panel, PanelContourError, PanelGeometry,
-    SegmentSource, VertexId,
+    BandingSpec, ContourSegmentId, Cutout, CutoutDepth, CutoutShape, EdgeBanding, EdgeBevel, EdgeId, EdgeProfile,
+    EdgeRef, FaceSide, Groove, GrooveSpan, ItemId, MachiningId, MachiningStage, Milling, Panel, PanelContourError,
+    PanelGeometry, ProfileTarget, SegmentSource, VertexId,
 };
 use thiserror::Error;
 use units::Length;
 
+mod bend;
 mod constructive;
+mod loft;
 mod machining;
 mod primitive;
 mod profile;
+mod profile_member;
 mod solid;
 mod solve;
+mod sweep;
 
+pub use bend::deform_bent_mesh;
 pub use constructive::{build_constructive_mesh, constructive_plan, evaluate_constructive_body};
+pub use loft::build_loft_mesh;
 pub use machining::{CompileMachining, CompiledMachining, OpEffect, PanelPlan};
 pub use primitive::{build_primitive_mesh, evaluate_primitive_body, primitive_plan};
+pub use profile_member::build_profile_member_mesh;
 pub use solve::{MeshBoolean, NoMeshBoolean, RESULT_DEFLECTION_MM, boolean_mesh, boolean_plan, mesh_from_data};
+pub use sweep::build_sweep_mesh;
 
 use solid::{PlanBuilder, SolidPlan};
 
@@ -69,6 +77,27 @@ pub enum ParamError {
     /// The geometry kernel rejected or failed the operation.
     #[error(transparent)]
     Kernel(#[from] KernelError),
+    /// The bend record does not describe an arc of the panel's developed length.
+    #[error(transparent)]
+    Bend(#[from] model::BendError),
+    /// A profile member's section, guide or ends cannot be swept.
+    #[error(transparent)]
+    ProfileMember(#[from] model::MemberError),
+    /// A sweep body's guide or section cannot be swept.
+    #[error(transparent)]
+    Sweep(#[from] model::SweepError),
+    /// The mesh of a sweep body cannot be built.
+    #[error("invalid swept body mesh: {0}")]
+    SweepMesh(String),
+    /// A loft body's sections cannot be lofted.
+    #[error(transparent)]
+    Loft(#[from] model::LoftError),
+    /// The mesh of a loft body cannot be built.
+    #[error("invalid lofted body mesh: {0}")]
+    LoftMesh(String),
+    /// The mesh of a profile member cannot be built.
+    #[error("invalid profile member mesh: {0}")]
+    ProfileMesh(String),
     /// Banding refers to an edge outside the rectangular panel outline.
     #[error("edge banding on unsupported edge {edge}")]
     UnsupportedEdge {
@@ -146,6 +175,28 @@ pub enum ParamError {
     BevelTooSteep {
         /// The outline edge the bevel names.
         on: EdgeRef,
+    },
+    /// An end profile's radii together do not fit the panel thickness.
+    #[error("the end profile on {target} has radii totalling {radius} over the panel thickness {thickness}")]
+    ProfileRadiusTooLarge {
+        /// The target the profile names.
+        target: ProfileTarget,
+        /// The radii together, or the offending radius.
+        radius: Length,
+        /// The resolved panel thickness.
+        thickness: Length,
+    },
+    /// An end profile names a target or edge this build cannot cut.
+    #[error("the end profile on {target} cannot be built into the panel")]
+    ProfileNotBuildable {
+        /// The target the profile names.
+        target: ProfileTarget,
+    },
+    /// An end profile targets a cutout contour, which this build records but does not cut yet.
+    #[error("the end profile on {target} is recorded; cutting a cutout contour is not built yet")]
+    ProfileTargetUnsupported {
+        /// The unsupported target.
+        target: ProfileTarget,
     },
     /// The contour samples to more points than one extrusion cap can hold.
     #[error(
@@ -298,6 +349,11 @@ where
     let bands = panel.edge_banding();
     let mut parts = Vec::with_capacity(bands.len());
     for (index, band) in bands.iter().enumerate() {
+        // A profile trims its edge's strip: the band record is dropped by the command and a file
+        // that still carries both does not draw the strip past the rounded corner (X159).
+        if panel.profile_at(EdgeRef::Rect { edge: band.edge() }).is_some() {
+            continue;
+        }
         let rect = band_rect(geometry, bands, index, band, &band_profile)?;
         let profile = Profile::new(
             vec![
@@ -369,6 +425,11 @@ where
     let mut parts = Vec::new();
     let mut solids = Vec::new();
     for (order_index, source) in panel.band_order().iter().enumerate() {
+        if let SegmentSource::Edge(edge) = *source
+            && panel.profile_at(EdgeRef::Rect { edge }).is_some()
+        {
+            continue;
+        }
         let Some(segment_index) = segments.iter().position(|(_, candidate)| candidate == source) else {
             continue;
         };
@@ -777,6 +838,590 @@ pub(crate) fn build_bevel_tool(
     extrusion_plan(profile, frame, length + 2.0 * TOOL_OVERSHOOT_MM)
 }
 
+/// Which side of a level a profile inset is evaluated on.
+///
+/// A section whose band does not touch a face has a horizontal shelf at each end of the band: the
+/// side wall below the shelf is the lower limit and the side wall above it the upper limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LevelSide {
+    /// The limit from below the level's `z`.
+    Lower,
+    /// The limit from above the level's `z`.
+    Upper,
+}
+
+/// One cross-section height and the side its inset is evaluated on.
+#[derive(Clone, Copy, Debug)]
+struct ProfileLevel {
+    z: f64,
+    side: LevelSide,
+}
+
+/// One piece of the outline boundary with the profile (if any) that moves it.
+#[derive(Clone, Copy, Debug)]
+struct ProfilePiece {
+    base: Segment,
+    base_index: usize,
+    /// The parameter range of the base segment this piece covers, in `0..=1`.
+    u0: f64,
+    u1: f64,
+    /// Interior sampling count along an arc; a line needs only its two ends.
+    steps: usize,
+    profile: Option<EdgeProfile>,
+}
+
+/// One height's boundary points, one list per piece and one joint decision per piece start.
+struct ProfileRing {
+    z: f64,
+    pieces: Vec<Vec<DVec2>>,
+    /// `joints[i]` is the shared point between piece `i - 1` and piece `i` when the joint is a
+    /// mitre or a coincident meeting; `None` means the two endpoints are a connector step.
+    joints: Vec<Option<DVec2>>,
+}
+
+/// A welded vertex buffer for the analytic profile mesh.
+///
+/// Points that coincide within a tenth of a micrometre are one vertex, so adjacent strips and
+/// shelves share their edge indices without a topology map of their own.
+struct MeshBuilder {
+    positions: Vec<DVec3>,
+    triangles: Vec<[u32; 3]>,
+    index: std::collections::HashMap<(i64, i64, i64), u32>,
+}
+
+impl MeshBuilder {
+    fn new() -> Self {
+        Self { positions: Vec::new(), triangles: Vec::new(), index: std::collections::HashMap::new() }
+    }
+
+    fn vertex(&mut self, point: DVec2, z: f64) -> Result<u32, ParamError> {
+        let point = DVec3::new(point.x, point.y, z);
+        if !point.is_finite() {
+            return Err(ParamError::ProfileNotBuildable { target: ProfileTarget::WholeContour });
+        }
+        const SCALE: f64 = 1_000.0;
+        const WELD_MM: f64 = 0.002;
+        let key = |value: f64| -> i64 { (value * SCALE).round() as i64 };
+        let (kx, ky, kz) = (key(point.x), key(point.y), key(point.z));
+        if let Some(index) = self.index.get(&(kx, ky, kz)) {
+            return Ok(*index);
+        }
+        for dx in -2..=2 {
+            for dy in -2..=2 {
+                for dz in -2..=2 {
+                    if let Some(index) = self.index.get(&(kx + dx, ky + dy, kz + dz))
+                        && let Some(existing) = self.positions.get(*index as usize)
+                        && (*existing - point).length() <= WELD_MM
+                    {
+                        return Ok(*index);
+                    }
+                }
+            }
+        }
+        let index = u32::try_from(self.positions.len())
+            .map_err(|_| ParamError::Kernel(KernelError::InvalidInput("profile mesh is too large".into())))?;
+        self.positions.push(point);
+        self.index.insert((kx, ky, kz), index);
+        Ok(index)
+    }
+
+    fn face(&mut self, a: (DVec2, f64), b: (DVec2, f64), c: (DVec2, f64)) -> Result<(), ParamError> {
+        let ia = self.vertex(a.0, a.1)?;
+        let ib = self.vertex(b.0, b.1)?;
+        let ic = self.vertex(c.0, c.1)?;
+        if ia == ib || ib == ic || ia == ic {
+            return Ok(());
+        }
+        self.triangles.push([ia, ib, ic]);
+        Ok(())
+    }
+
+    fn quad(&mut self, a: (DVec2, f64), b: (DVec2, f64), c: (DVec2, f64), d: (DVec2, f64)) -> Result<(), ParamError> {
+        self.face(a, b, c)?;
+        self.face(a, c, d)
+    }
+}
+
+/// The inset depth of a profile's band at one height.
+///
+/// The band's height is `top_radius + bottom_radius`; `shift` slides it from face `A` (`z = thickness`)
+/// at zero to face `B` (`z = 0`) at one. The top arc cuts the band's upper corner and the bottom
+/// arc its lower corner, so a face-`A` roundover is `shift = 0` with no bottom radius.
+fn profile_inset(profile: EdgeProfile, level: ProfileLevel, thickness: f64) -> Result<f64, ParamError> {
+    const EPS: f64 = 1.0e-7;
+    let target = profile.target();
+    let top = profile.top_radius().millimetres_f64();
+    let bottom = profile.bottom_radius().millimetres_f64();
+    if !top.is_finite()
+        || !bottom.is_finite()
+        || top < 0.0
+        || bottom < 0.0
+        || !thickness.is_finite()
+        || thickness <= 0.0
+    {
+        return Err(ParamError::ProfileRadiusTooLarge {
+            target,
+            radius: profile.top_radius(),
+            thickness: Length::from_millimetres_f64(thickness).unwrap_or(Length::ZERO),
+        });
+    }
+    let height = top + bottom;
+    if height <= 0.0 || height > thickness + EPS {
+        return Err(ParamError::ProfileRadiusTooLarge {
+            target,
+            radius: profile.total_radius().unwrap_or(profile.top_radius()),
+            thickness: Length::from_millimetres_f64(thickness).unwrap_or(Length::ZERO),
+        });
+    }
+    let shift = profile.shift().fraction().clamp(0.0, 1.0);
+    let z_high = thickness - shift * (thickness - height);
+    let z_low = z_high - height;
+    let z = level.z;
+    if z < z_low - EPS || z > z_high + EPS {
+        return Ok(0.0);
+    }
+    if (z - z_low).abs() <= EPS {
+        return Ok(if level.side == LevelSide::Lower { 0.0 } else { bottom });
+    }
+    if (z - z_high).abs() <= EPS {
+        return Ok(if level.side == LevelSide::Upper { 0.0 } else { top });
+    }
+    if bottom > 0.0 && z >= z_low && z <= z_low + bottom {
+        let rise = z - (z_low + bottom);
+        let remaining = (bottom * bottom - rise * rise).max(0.0).sqrt();
+        return Ok(bottom - remaining);
+    }
+    if top > 0.0 && z >= z_high - top && z <= z_high {
+        let fall = z - (z_high - top);
+        let remaining = (top * top - fall * fall).max(0.0).sqrt();
+        return Ok(top - remaining);
+    }
+    Ok(0.0)
+}
+
+/// The height levels a set of profiles needs, with both limits at every horizontal shelf.
+fn profile_levels(profiles: &[EdgeProfile], thickness: f64) -> Vec<ProfileLevel> {
+    const ARC_STEPS: usize = 16;
+    const EPS: f64 = 1.0e-9;
+    let mut levels =
+        vec![ProfileLevel { z: 0.0, side: LevelSide::Upper }, ProfileLevel { z: thickness, side: LevelSide::Lower }];
+    for profile in profiles {
+        let top = profile.top_radius().millimetres_f64();
+        let bottom = profile.bottom_radius().millimetres_f64();
+        let height = top + bottom;
+        if !height.is_finite() || height <= 0.0 || height > thickness + 1.0e-7 {
+            continue;
+        }
+        let shift = profile.shift().fraction().clamp(0.0, 1.0);
+        let z_high = thickness - shift * (thickness - height);
+        let z_low = z_high - height;
+        if z_low > EPS && bottom > 0.0 {
+            levels.push(ProfileLevel { z: z_low, side: LevelSide::Lower });
+            levels.push(ProfileLevel { z: z_low, side: LevelSide::Upper });
+        }
+        if bottom > 0.0 {
+            for step in 1..=ARC_STEPS {
+                let theta = std::f64::consts::FRAC_PI_2 * step as f64 / ARC_STEPS as f64;
+                let z = z_low + bottom * (1.0 - theta.cos());
+                let side = if (z - z_high).abs() <= EPS { LevelSide::Lower } else { LevelSide::Upper };
+                levels.push(ProfileLevel { z, side });
+            }
+        }
+        if top > 0.0 {
+            for step in 0..=ARC_STEPS {
+                let theta = std::f64::consts::FRAC_PI_2 * step as f64 / ARC_STEPS as f64;
+                let z = z_high - top + top * theta.sin();
+                levels.push(ProfileLevel { z, side: LevelSide::Lower });
+            }
+            if z_high < thickness - EPS {
+                levels.push(ProfileLevel { z: z_high, side: LevelSide::Lower });
+                levels.push(ProfileLevel { z: z_high, side: LevelSide::Upper });
+            }
+        }
+    }
+    levels.sort_by(|left, right| {
+        left.z.total_cmp(&right.z).then_with(|| match (left.side, right.side) {
+            (LevelSide::Lower, LevelSide::Upper) => std::cmp::Ordering::Less,
+            (LevelSide::Upper, LevelSide::Lower) => std::cmp::Ordering::Greater,
+            _ => std::cmp::Ordering::Equal,
+        })
+    });
+    let mut deduped: Vec<ProfileLevel> = Vec::with_capacity(levels.len());
+    for level in levels {
+        if let Some(last) = deduped.last()
+            && (last.z - level.z).abs() <= EPS
+            && last.side == level.side
+        {
+            continue;
+        }
+        deduped.push(level);
+    }
+    deduped
+}
+
+/// Splits a nominal outline into pieces by the partial spans of its profiles.
+fn profile_pieces(
+    panel: &Panel,
+    geometry: &PanelGeometry,
+    profiles: &[EdgeProfile],
+) -> Result<Vec<ProfilePiece>, ParamError> {
+    for profile in profiles {
+        match profile.target() {
+            ProfileTarget::Cutout { .. } => {
+                return Err(ParamError::ProfileTargetUnsupported { target: profile.target() });
+            }
+            ProfileTarget::Edge { .. } | ProfileTarget::WholeContour => {}
+        }
+    }
+    let nominal = panel.nominal_segments()?;
+    let core = geometry.core_region().outer();
+    let segments: Vec<Segment> = if core.segments().len() == nominal.len() {
+        core.segments().to_vec()
+    } else {
+        nominal.iter().map(|(segment, _)| *segment).collect()
+    };
+    let sources: Vec<SegmentSource> = nominal.iter().map(|(_, source)| *source).collect();
+    let whole = profiles.iter().copied().find(|profile| profile.target() == ProfileTarget::WholeContour);
+    let find_edge = |source: SegmentSource| -> Option<EdgeProfile> {
+        profiles.iter().copied().find(|profile| match profile.target() {
+            ProfileTarget::Edge { source: EdgeRef::Rect { edge } } => SegmentSource::Edge(edge) == source,
+            ProfileTarget::Edge { source: EdgeRef::Ring { segment } } => SegmentSource::Ring(segment) == source,
+            _ => false,
+        })
+    };
+    let mut pieces = Vec::new();
+    for (index, (segment, source)) in segments.iter().zip(&sources).enumerate() {
+        let length = segment.length();
+        if !length.is_finite() || length <= 0.0 {
+            continue;
+        }
+        let arc = matches!(segment, Segment::Arc(_));
+        let arc_sweep = match segment {
+            Segment::Arc(arc) => arc.sweep_angle().abs(),
+            Segment::Line(_) => 0.0,
+        };
+        let own = find_edge(*source);
+        let profile = own.or(whole);
+        let mut push = |u0: f64, u1: f64, profile: Option<EdgeProfile>| {
+            if u1 - u0 <= 1.0e-9 {
+                return;
+            }
+            let steps = if arc {
+                let sweep = arc_sweep * (u1 - u0);
+                ((sweep / (std::f64::consts::PI / 32.0)).ceil() as usize).clamp(1, 256)
+            } else {
+                1
+            };
+            pieces.push(ProfilePiece { base: *segment, base_index: index, u0, u1, steps, profile });
+        };
+        let Some(profile) = profile else {
+            push(0.0, 1.0, None);
+            continue;
+        };
+        if profile.is_partial() {
+            let edge_length = Length::from_millimetres_f64(length)
+                .ok_or(ParamError::ProfileNotBuildable { target: profile.target() })?;
+            let (start, end) = profile
+                .span_along(edge_length)
+                .map_err(|_| ParamError::ProfileNotBuildable { target: profile.target() })?;
+            let u0 = (start.millimetres_f64() / length).clamp(0.0, 1.0);
+            let u1 = (end.millimetres_f64() / length).clamp(0.0, 1.0);
+            push(0.0, u0, None);
+            push(u0, u1, Some(profile));
+            push(u1, 1.0, None);
+        } else {
+            push(0.0, 1.0, Some(profile));
+        }
+    }
+    if pieces.is_empty() {
+        return Err(ParamError::Kernel(KernelError::InvalidInput("a profiled panel has no outline".into())));
+    }
+    Ok(pieces)
+}
+
+/// Evaluates the boundary of all pieces at one height, mitring line-line corners and leaving a
+/// connector step at a partial-profile split or a tangent arc joint.
+fn profile_ring(pieces: &[ProfilePiece], level: ProfileLevel, thickness: f64) -> Result<ProfileRing, ParamError> {
+    struct Raw {
+        points: Vec<DVec2>,
+        offset: Segment,
+        d: f64,
+    }
+    let mut raw: Vec<Raw> = Vec::with_capacity(pieces.len());
+    for piece in pieces {
+        let d = match piece.profile {
+            Some(profile) => profile_inset(profile, level, thickness)?,
+            None => 0.0,
+        };
+        let offset = piece.base.offset(d).map_err(|_| ParamError::ProfileNotBuildable {
+            target: piece.profile.map_or(ProfileTarget::WholeContour, EdgeProfile::target),
+        })?;
+        let count = piece.steps.max(1);
+        let mut points = Vec::with_capacity(count.saturating_add(1));
+        for step in 0..=count {
+            let fraction = step as f64 / count as f64;
+            let u = (piece.u0 + (piece.u1 - piece.u0) * fraction).clamp(0.0, 1.0);
+            let point = offset.point_at(u).ok_or(ParamError::ProfileNotBuildable {
+                target: piece.profile.map_or(ProfileTarget::WholeContour, EdgeProfile::target),
+            })?;
+            points.push(point);
+        }
+        raw.push(Raw { points, offset, d });
+    }
+    let count = raw.len();
+    let mut joints: Vec<Option<DVec2>> = vec![None; count];
+    for index in 0..count {
+        let previous = (index + count - 1) % count;
+        let end = raw.get(previous).and_then(|piece| piece.points.last()).copied();
+        let start = raw.get(index).and_then(|piece| piece.points.first()).copied();
+        let (Some(end), Some(start)) = (end, start) else { continue };
+        if pieces.get(previous).is_none_or(|piece| piece.base_index == pieces[index].base_index) {
+            continue;
+        }
+        let (Some(left), Some(right)) = (raw.get(previous), raw.get(index)) else { continue };
+        let distance = (end - start).length();
+        let joint = if matches!(left.offset, Segment::Line(_)) && matches!(right.offset, Segment::Line(_)) {
+            left.offset.intersections_with(right.offset).first().copied().flatten().filter(|point| {
+                point.is_finite() && (*point - end).length() <= (thickness.max(1.0) + left.d.max(right.d)) * 8.0
+            })
+        } else if distance <= 1.0e-5 {
+            Some((end + start) * 0.5)
+        } else {
+            None
+        };
+        if let Some(point) = joint {
+            joints[index] = Some(point);
+        }
+    }
+    let mut pieces_points: Vec<Vec<DVec2>> = Vec::with_capacity(count);
+    for (index, piece) in raw.into_iter().enumerate() {
+        let mut points = piece.points;
+        if let Some(point) = joints[index]
+            && let Some(first) = points.first_mut()
+        {
+            *first = point;
+        }
+        let next = (index + 1) % count;
+        if let Some(point) = joints[next]
+            && let Some(last) = points.last_mut()
+        {
+            *last = point;
+        }
+        pieces_points.push(points);
+    }
+    Ok(ProfileRing { z: level.z, pieces: pieces_points, joints })
+}
+
+/// The ordered boundary loop of one ring at its height, with consecutive repeats removed.
+fn profile_loop(ring: &ProfileRing) -> Vec<DVec2> {
+    const EPS: f64 = 1.0e-7;
+    let mut points: Vec<DVec2> = Vec::new();
+    let count = ring.pieces.len();
+    for (index, piece) in ring.pieces.iter().enumerate() {
+        for point in piece {
+            if points.last().is_none_or(|last| (*last - *point).length() > EPS) {
+                points.push(*point);
+            }
+        }
+        if let Some(next) = ring.pieces.get((index + 1) % count).and_then(|piece| piece.first())
+            && points.last().is_none_or(|last| (*last - *next).length() > EPS)
+        {
+            points.push(*next);
+        }
+    }
+    if points.len() > 1
+        && let (Some(first), Some(last)) = (points.first().copied(), points.last().copied())
+        && (first - last).length() <= EPS
+    {
+        points.pop();
+    }
+    points
+}
+
+/// Ear-clips one cap of a profiled panel while keeping every boundary vertex.
+///
+/// The generic triangulator drops a collinear boundary point, which is right for a drawing; a cap
+/// owns a side wall that still ends at that point, so the point must stay in a triangle. A ring
+/// point on an ear's edge blocks the ear, and every boundary vertex ends up joined.
+fn triangulate_profile_loop(points: &[DVec2]) -> Result<Vec<[u32; 3]>, ParamError> {
+    const AREA_EPSILON: f64 = 1.0e-9;
+    if points.len() < 3 {
+        return Err(ParamError::Kernel(KernelError::InvalidInput("a profile cap has too few points".into())));
+    }
+    let mut doubled = 0.0;
+    for index in 0..points.len() {
+        let current = points[index];
+        let next = points[(index + 1) % points.len()];
+        doubled += current.perp_dot(next);
+    }
+    if doubled.abs() * 0.5 <= AREA_EPSILON {
+        return Err(ParamError::Kernel(KernelError::InvalidInput("a profile cap covers no area".into())));
+    }
+    let orientation = doubled.signum();
+    let corner = |a: DVec2, b: DVec2, c: DVec2| -> f64 { (b - a).perp_dot(c - b) * orientation };
+    let inside = |a: DVec2, b: DVec2, c: DVec2, p: DVec2| -> bool {
+        let ab = (b - a).perp_dot(p - a) * orientation;
+        let bc = (c - b).perp_dot(p - b) * orientation;
+        let ca = (a - c).perp_dot(p - c) * orientation;
+        ab >= -AREA_EPSILON && bc >= -AREA_EPSILON && ca >= -AREA_EPSILON
+    };
+    let mut ring: Vec<usize> = (0..points.len()).collect();
+    let mut triangles = Vec::with_capacity(points.len().saturating_sub(2));
+    let limit = points.len().saturating_mul(points.len()).saturating_add(1);
+    let mut guard = 0usize;
+    while ring.len() > 3 {
+        guard += 1;
+        if guard > limit {
+            return Err(ParamError::Kernel(KernelError::InvalidInput("a profile cap crosses itself".into())));
+        }
+        let mut clipped = None;
+        for position in 0..ring.len() {
+            let count = ring.len();
+            let (Some(previous), Some(current), Some(next)) = (
+                ring.get((position + count - 1) % count).copied(),
+                ring.get(position).copied(),
+                ring.get((position + 1) % count).copied(),
+            ) else {
+                continue;
+            };
+            let (Some(&a), Some(&b), Some(&c)) = (points.get(previous), points.get(current), points.get(next)) else {
+                continue;
+            };
+            if corner(a, b, c) <= AREA_EPSILON {
+                continue;
+            }
+            let blocked = ring.iter().any(|candidate| {
+                *candidate != previous
+                    && *candidate != current
+                    && *candidate != next
+                    && points.get(*candidate).is_some_and(|point| inside(a, b, c, *point))
+            });
+            if !blocked {
+                clipped = Some((position, previous, current, next));
+                break;
+            }
+        }
+        let Some((position, previous, current, next)) = clipped else {
+            return Err(ParamError::Kernel(KernelError::InvalidInput("a profile cap crosses itself".into())));
+        };
+        triangles.push([previous as u32, current as u32, next as u32]);
+        ring.remove(position);
+    }
+    let (Some(&a), Some(&b), Some(&c)) = (ring.first(), ring.get(1), ring.get(2)) else {
+        return Err(ParamError::Kernel(KernelError::InvalidInput("a profile cap crosses itself".into())));
+    };
+    let (Some(&pa), Some(&pb), Some(&pc)) = (points.get(a), points.get(b), points.get(c)) else {
+        return Err(ParamError::Kernel(KernelError::InvalidInput("a profile cap crosses itself".into())));
+    };
+    if corner(pa, pb, pc).abs() <= AREA_EPSILON {
+        return Err(ParamError::Kernel(KernelError::InvalidInput("a profile cap ends ahead of itself".into())));
+    }
+    triangles.push([a as u32, b as u32, c as u32]);
+    Ok(triangles)
+}
+
+/// Builds the panel body with sampled roundovers on its profiled main-contour pieces.
+///
+/// The body is a stacked cross-section mesh: each height offsets every boundary piece by the inset
+/// its profile gives at that height, a face-`A` and face-`B` arc is sampled with sixteen chords,
+/// adjacent line pieces mitre at their corner, and a horizontal shelf closes an interior band. The
+/// nominal outline, size and thickness never move and the arc is in the mesh, not a chord pair.
+pub(crate) fn build_profile_body(
+    panel: &Panel,
+    profiles: &[EdgeProfile],
+    geometry: &PanelGeometry,
+) -> Result<kernel::MeshBody, ParamError> {
+    let thickness_length = geometry.thickness();
+    let thickness = thickness_length.millimetres_f64();
+    if !thickness.is_finite() || thickness <= 0.0 {
+        return Err(ParamError::Kernel(KernelError::InvalidInput(
+            "a profiled panel needs a positive thickness".into(),
+        )));
+    }
+    let pieces = profile_pieces(panel, geometry, profiles)?;
+    let levels = profile_levels(profiles, thickness);
+    let mut rings = Vec::with_capacity(levels.len());
+    for level in &levels {
+        rings.push(profile_ring(&pieces, *level, thickness)?);
+    }
+    let mut mesh = MeshBuilder::new();
+    let point_at = |p: DVec2, z: f64| -> (DVec2, f64) { (p, z) };
+    for pair in rings.windows(2) {
+        let (Some(lo), Some(hi)) = (pair.first(), pair.get(1)) else { continue };
+        for index in 0..pieces.len() {
+            let (Some(low), Some(high)) = (lo.pieces.get(index), hi.pieces.get(index)) else { continue };
+            for step in 0..low.len().saturating_sub(1) {
+                let (Some(a), Some(b)) = (low.get(step), low.get(step + 1)) else { continue };
+                let (Some(c), Some(d)) = (high.get(step + 1), high.get(step)) else { continue };
+                mesh.quad(point_at(*a, lo.z), point_at(*b, lo.z), point_at(*c, hi.z), point_at(*d, hi.z))?;
+            }
+        }
+        // A connector closes the step between two pieces whose endpoints did not meet.
+        for index in 0..pieces.len() {
+            let previous = (index + pieces.len() - 1) % pieces.len();
+            let (Some(low_prev), Some(low_cur), Some(high_prev), Some(high_cur)) = (
+                lo.pieces.get(previous).and_then(|points| points.last()),
+                lo.pieces.get(index).and_then(|points| points.first()),
+                hi.pieces.get(previous).and_then(|points| points.last()),
+                hi.pieces.get(index).and_then(|points| points.first()),
+            ) else {
+                continue;
+            };
+            if lo.joints.get(index).is_some_and(Option::is_some) && hi.joints.get(index).is_some_and(Option::is_some) {
+                continue;
+            }
+            mesh.quad(
+                point_at(*low_prev, lo.z),
+                point_at(*low_cur, lo.z),
+                point_at(*high_cur, hi.z),
+                point_at(*high_prev, hi.z),
+            )?;
+        }
+    }
+    let caps = [(0usize, false), (rings.len().saturating_sub(1), true)];
+    for (ring_index, top) in caps {
+        let Some(ring) = rings.get(ring_index) else { continue };
+        let loop_points = profile_loop(ring);
+        if loop_points.len() < 3 {
+            return Err(ParamError::Kernel(KernelError::InvalidInput("a profiled panel has no face".into())));
+        }
+        let triangles = triangulate_profile_loop(&loop_points)?;
+        for [a, b, c] in triangles {
+            let (Some(pa), Some(pb), Some(pc)) = (
+                loop_points.get(a as usize).copied(),
+                loop_points.get(b as usize).copied(),
+                loop_points.get(c as usize).copied(),
+            ) else {
+                continue;
+            };
+            let (pa, pb, pc) = (point_at(pa, ring.z), point_at(pb, ring.z), point_at(pc, ring.z));
+            if top {
+                mesh.face(pa, pb, pc)?;
+            } else {
+                mesh.face(pa, pc, pb)?;
+            }
+        }
+    }
+    for triangle in &mesh.triangles {
+        let a = mesh.positions.get(triangle[0] as usize).copied().ok_or_else(|| {
+            ParamError::Kernel(KernelError::InvalidInput("profile triangle names a missing vertex".into()))
+        })?;
+        let b = mesh.positions.get(triangle[1] as usize).copied().ok_or_else(|| {
+            ParamError::Kernel(KernelError::InvalidInput("profile triangle names a missing vertex".into()))
+        })?;
+        let c = mesh.positions.get(triangle[2] as usize).copied().ok_or_else(|| {
+            ParamError::Kernel(KernelError::InvalidInput("profile triangle names a missing vertex".into()))
+        })?;
+        let area = (b - a).cross(c - a).length() * 0.5;
+        if !area.is_finite() || area <= 1.0e-9 {
+            return Err(ParamError::Kernel(KernelError::InvalidInput(format!(
+                "profile triangle is collinear: {a:?} {b:?} {c:?}"
+            ))));
+        }
+    }
+    kernel::MeshBody::new(mesh.positions, mesh.triangles).map_err(ParamError::Kernel)
+}
+
 pub(crate) fn build_cutout_tool(
     geometry: &PanelGeometry,
     cutout: &Cutout,
@@ -939,6 +1584,14 @@ mod tests {
 
         fn boolean(&mut self, _op: BooleanOp, target: BodyId, _tool: BodyId) -> kernel::Result<BodyId> {
             Ok(target)
+        }
+
+        fn sweep(&mut self, _profile: &Profile, _sweep: &kernel::Sweep) -> kernel::Result<BodyId> {
+            Err(KernelError::Unsupported("recording kernel does not build swept bodies"))
+        }
+
+        fn loft(&mut self, _loft: &kernel::Loft) -> kernel::Result<BodyId> {
+            Err(KernelError::Unsupported("recording kernel does not build lofted bodies"))
         }
 
         fn mesh(&mut self, _body: &kernel::MeshBody) -> kernel::Result<BodyId> {

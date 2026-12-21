@@ -31,4 +31,8 @@ thiserror = { workspace = true }
 # The real contact adapter, so a session test proves the seam: the write's guard measures a body by
 # its own surface exactly as the drag does (ADR 0179).
 contact-parry = { workspace = true }
+# The real kernel in a test shape provider: a panel with a cutout is measured by its own face (H4).
+kernel-truck = { workspace = true }
+# The scene file envelope, so the room shell's round trip is proved in the command's own test (N46).
+project = { workspace = true }
 testkit = { workspace = true }

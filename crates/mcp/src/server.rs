@@ -16,6 +16,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use engine::{AgentMode, BatchOptions, BatchStep, CommandRegistry, EditScope, Query, Session};
+use materials::{MaterialRequest, Workshop};
 use rmcp::RoleServer;
 use rmcp::ServerHandler;
 use rmcp::model::{
@@ -31,7 +32,7 @@ use crate::preview::{MAX_BYTES, PreviewSize, Previewer, base64};
 use crate::report::{self, Write};
 use crate::tools::{
     Answer, BatchRequest, CommandListRequest, FindingsRequest, PreviewRequest, RunRequest, StepRequest, TOOL_BATCH,
-    TOOL_FINDINGS, TOOL_LIST, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_UNDO, UndoRequest, parse,
+    TOOL_FINDINGS, TOOL_LIST, TOOL_MATERIALS, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_UNDO, UndoRequest, parse,
 };
 
 /// What the server tells a client about the vocabulary it is about to use.
@@ -63,7 +64,13 @@ is +X — and another person may read the same words the other way round: read t
 the front and say back which axis you put each group of parts on. A window's scene is written to the \
 file it came from only \
 when a call asks with `save`, and a scene that was never saved refuses that ask: the person names \
-the file once, and every later save reaches it.";
+the file once, and every later save reaches it. The workshop's render-material library is worked \
+through the `materials` tool: it lists, creates Surface or Light assets with immutable kinds, edits \
+every rendered channel including emboss and Light controls, manages textures, folders, external \
+libraries and library packages, and traces a material preview, with the same validation, backup \
+and refusal sentences as the material window and `z3l materials`. Its length fields are integer \
+micrometres on the wire, its angles integer millidegrees, and its colour channels linear RGB in \
+0..=1.";
 
 /// The one session a served process dispatches into, where its document is written, and what draws
 /// its pictures.
@@ -72,6 +79,7 @@ pub struct CommandServer {
     session: Arc<Mutex<Session>>,
     sink: Option<Arc<dyn SceneSink>>,
     previewer: Option<Arc<dyn Previewer>>,
+    workshop: Workshop,
 }
 
 impl std::fmt::Debug for CommandServer {
@@ -80,6 +88,7 @@ impl std::fmt::Debug for CommandServer {
             .debug_struct("CommandServer")
             .field("sink", &self.sink.is_some())
             .field("previewer", &self.previewer.is_some())
+            .field("workshop", &self.workshop.store().is_some())
             .finish()
     }
 }
@@ -103,7 +112,19 @@ impl CommandServer {
         sink: Option<Arc<dyn SceneSink>>,
         previewer: Option<Arc<dyn Previewer>>,
     ) -> Self {
-        Self { session, sink, previewer }
+        Self { session, sink, previewer, workshop: Workshop::default() }
+    }
+
+    /// The same server over a workshop material library, so the `materials` tool edits the same
+    /// folder the window and the command line read (J34).
+    pub fn with_workshop(mut self, workshop: Workshop) -> Self {
+        self.workshop = workshop;
+        self
+    }
+
+    /// The workshop material library this server holds.
+    pub const fn workshop(&self) -> &Workshop {
+        &self.workshop
     }
 
     /// The `command_list` answer: every command in short rows, or the schema of the one that was
@@ -124,6 +145,69 @@ impl CommandServer {
         };
         let sink = self.sink.as_deref();
         dispatch(&mut session, request, Door::Headless { sink })
+    }
+
+    /// The `materials` answer: one material-library operation over the workshop folder, or a traced
+    /// material preview picture (J34).
+    ///
+    /// It shares the [`Workshop`] layer with the window and the CLI, so the JSON body, refusal sentence
+    /// and backup rule are one implementation. The preview needs the shell's device and goes through
+    /// the [`Previewer`] port like `render_preview`.
+    pub fn material_request(
+        request: &MaterialRequest,
+        workshop: &Workshop,
+        previewer: Option<&dyn Previewer>,
+    ) -> Answer {
+        if let MaterialRequest::Preview { id, width, height, samples } = request {
+            let catalog = match workshop.catalog() {
+                Ok(catalog) => catalog,
+                Err(error) => return Answer::refused(error.to_string()),
+            };
+            let Some(id) = materials::MaterialId::new(*id) else {
+                return Answer::refused(format!("material {id} names no material; a material id is a positive number"));
+            };
+            let Some(record) = catalog.get(id) else {
+                return Answer::refused(format!("{id} is not in the material libraries this workspace reads"));
+            };
+            let width = width.unwrap_or(materials::PREVIEW_WIDTH);
+            let height = height.unwrap_or(materials::PREVIEW_HEIGHT);
+            let samples = samples.unwrap_or(materials::PREVIEW_SAMPLES);
+            if !(64..=1600).contains(&width) || !(64..=1600).contains(&height) {
+                return Answer::refused(format!(
+                    "a material preview is {width} x {height} pixels; each side must be between 64 and 1600"
+                ));
+            }
+            if samples == 0 || samples > 4096 {
+                return Answer::refused(format!("a material preview takes 1 to 4096 samples per pixel, not {samples}"));
+            }
+            let Some(previewer) = previewer else {
+                return Answer::refused(NO_DEVICE);
+            };
+            let png = match previewer.material_preview(record, &catalog, width, height, samples) {
+                Ok(png) => png,
+                Err(sentence) => return Answer::refused(sentence),
+            };
+            if png.len() > MAX_BYTES {
+                return Answer::refused(format!(
+                    "the picture encodes to {} bytes, over the {MAX_BYTES}-byte cap this tool sends: ask for a smaller size",
+                    png.len()
+                ));
+            }
+            return Answer::ok(json!({
+                "id": id.get(),
+                "name": record.name(),
+                "width": width,
+                "height": height,
+                "samples": samples,
+                "bytes": png.len(),
+                "mime_type": MIME_PNG,
+            }))
+            .with_image(png);
+        }
+        match workshop.execute(request) {
+            Ok(outcome) => Answer::ok(outcome.body),
+            Err(error) => Answer::refused(error.to_string()),
+        }
     }
 
     /// The `query` answer: the read model's own report, untouched.
@@ -175,14 +259,23 @@ impl CommandServer {
                 let request = parse::<PreviewRequest>(TOOL_PREVIEW, arguments).map_err(tool_error)?;
                 Ok(self.preview(&request))
             }
+            TOOL_MATERIALS => {
+                let request = parse::<MaterialRequest>(TOOL_MATERIALS, arguments).map_err(tool_error)?;
+                Ok(self.materials(&request))
+            }
             other => Err(ErrorData::invalid_params(
                 format!(
                     "no tool is named `{other}`; this server offers {TOOL_LIST}, {TOOL_RUN}, {TOOL_BATCH}, \
-                     {TOOL_UNDO}, {TOOL_QUERY}, {TOOL_FINDINGS}, {TOOL_PREVIEW}"
+                     {TOOL_UNDO}, {TOOL_QUERY}, {TOOL_FINDINGS}, {TOOL_PREVIEW}, {TOOL_MATERIALS}"
                 ),
                 None,
             )),
         }
+    }
+
+    /// The `materials` answer: performs one shared material-library request (J34).
+    pub fn materials(&self, request: &MaterialRequest) -> Answer {
+        material_request(request, &self.workshop, self.previewer.as_deref())
     }
 
     /// The `inspect` answer: the rules' findings, and the revision they read.
@@ -298,11 +391,12 @@ pub fn listing(session: &Session, command: Option<&str>) -> Answer {
 ///
 /// Measured 2026-11-21: one answer was 189 989 bytes, about 40 151 tokens, because every command
 /// carried its full schema with its doc comments inline (J15). The short rows are 4 816 bytes for
-/// sixty-six commands, the guide is 18 062 and the envelope under 200, so the answer sits at 23 KB
-/// and the budget leaves room for about a hundred and thirty more commands before it is spent. The
-/// number is a promise to a caller whose context is the cost, which is why the schema is read one id
-/// at a time.
-pub const LIST_BUDGET_BYTES: usize = 32 * 1024;
+/// sixty-six commands, the guide is 18 062 and the envelope under 200, so the answer sits at 23 KB.
+/// Measured again 2026-12-19: 33 473 bytes for a hundred and eighteen commands, because the domain
+/// guide grew as the sweep and the profile taught it new words; the budget was raised to 40 KiB,
+/// which leaves room for about fifty more commands before the next review. The number is a promise
+/// to a caller whose context is the cost, which is why the schema is read one id at a time.
+pub const LIST_BUDGET_BYTES: usize = 40 * 1024;
 
 /// The sentence the short list carries in place of the schemas: where one of them is read.
 const SCHEMA_NOTE: &str = "Each row names the id, the English label, the world the command serves \
@@ -421,10 +515,14 @@ pub fn preview(session: &Session, request: &PreviewRequest, previewer: Option<&d
         Ok(size) => size,
         Err(sentence) => return Answer::refused(sentence),
     };
+    let selection = request.selection();
+    if let Err(sentence) = selection.validate(session.project()) {
+        return Answer::refused(sentence);
+    }
     let Some(previewer) = previewer else {
         return Answer::refused(NO_DEVICE);
     };
-    let png = match previewer.preview(session, size) {
+    let png = match previewer.preview(session, size, &selection) {
         Ok(png) => png,
         Err(sentence) => return Answer::refused(sentence),
     };
@@ -443,6 +541,65 @@ pub fn preview(session: &Session, request: &PreviewRequest, previewer: Option<&d
         "mime_type": MIME_PNG,
     }))
     .with_image(png)
+}
+
+/// The `materials` answer: one material-library operation over the workshop folder, or a traced
+/// material preview picture (J34).
+///
+/// It shares the [`Workshop`] layer with the window and the CLI, so the JSON body, refusal sentence
+/// and backup rule are one implementation. The preview needs the shell's device and goes through
+/// the [`Previewer`] port like `render_preview`.
+pub fn material_request(request: &MaterialRequest, workshop: &Workshop, previewer: Option<&dyn Previewer>) -> Answer {
+    if let MaterialRequest::Preview { id, width, height, samples } = request {
+        let catalog = match workshop.catalog() {
+            Ok(catalog) => catalog,
+            Err(error) => return Answer::refused(error.to_string()),
+        };
+        let Some(id) = materials::MaterialId::new(*id) else {
+            return Answer::refused(format!("material {id} names no material; a material id is a positive number"));
+        };
+        let Some(record) = catalog.get(id) else {
+            return Answer::refused(format!("{id} is not in the material libraries this workspace reads"));
+        };
+        let width = width.unwrap_or(materials::PREVIEW_WIDTH);
+        let height = height.unwrap_or(materials::PREVIEW_HEIGHT);
+        let samples = samples.unwrap_or(materials::PREVIEW_SAMPLES);
+        if !(64..=1600).contains(&width) || !(64..=1600).contains(&height) {
+            return Answer::refused(format!(
+                "a material preview is {width} x {height} pixels; each side must be between 64 and 1600"
+            ));
+        }
+        if samples == 0 || samples > 4096 {
+            return Answer::refused(format!("a material preview takes 1 to 4096 samples per pixel, not {samples}"));
+        }
+        let Some(previewer) = previewer else {
+            return Answer::refused(NO_DEVICE);
+        };
+        let png = match previewer.material_preview(record, &catalog, width, height, samples) {
+            Ok(png) => png,
+            Err(sentence) => return Answer::refused(sentence),
+        };
+        if png.len() > MAX_BYTES {
+            return Answer::refused(format!(
+                "the picture encodes to {} bytes, over the {MAX_BYTES}-byte cap this tool sends: ask for a smaller size",
+                png.len()
+            ));
+        }
+        return Answer::ok(json!({
+            "id": id.get(),
+            "name": record.name(),
+            "width": width,
+            "height": height,
+            "samples": samples,
+            "bytes": png.len(),
+            "mime_type": MIME_PNG,
+        }))
+        .with_image(png);
+    }
+    match workshop.execute(request) {
+        Ok(outcome) => Answer::ok(outcome.body),
+        Err(error) => Answer::refused(error.to_string()),
+    }
 }
 
 /// The `query` answer: the read model's own report, untouched.

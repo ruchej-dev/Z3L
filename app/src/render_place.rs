@@ -38,15 +38,22 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use eframe::egui_wgpu;
 use eframe::wgpu;
-use r#final::{Image, Input, Progress, Settings as RenderSettings, Snapshot, Snapshots, Tracer};
+use r#final::{Curve, Image, Input, Look as Grade, Progress, Settings as RenderSettings, Snapshot, Snapshots, Tracer};
 
-use ui::render_page::{Bounds, Picture, Run, Saved, Settings, Stage};
+use ui::render_page::{
+    Bounds, CameraChoice, LookCurve, Picture, PictureMode, PictureView, Run, Saved, Settings, Stage,
+};
+
+/// What a worker hands back: its result and, when it still holds one, the tracer to reuse.
+type RunOutcome = (Result<r#final::Pictures, String>, Option<Tracer>);
 
 /// One run: the counter the page reads, the pictures it publishes and the thread that fills them.
 #[derive(Debug)]
 struct Job {
     progress: Arc<Progress>,
-    thread: JoinHandle<Result<Image, String>>,
+    /// The mailbox this run publishes its checkpoints into, of one.
+    snapshots: Arc<Snapshots>,
+    thread: JoinHandle<RunOutcome>,
     /// The size the run was asked for, which the page keeps editing while it runs.
     width: u32,
     /// The height the run was asked for.
@@ -55,6 +62,23 @@ struct Job {
     total: u32,
     /// When it started, which is what the status row's clock counts from.
     started: Instant,
+    /// The crop inside the traced window, when the run renders a crop or region (Y28).
+    inner: Option<[u32; 4]>,
+}
+
+/// One worker's setup, passed as one value so the spawn call stays readable.
+struct RunThread {
+    name: &'static str,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    ctx: egui::Context,
+    frame: scene::SceneFrame,
+    camera: scene::Camera,
+    revision: u64,
+    light_ids: r#final::LightIds,
+    settings: RenderSettings,
+    progress: Arc<Progress>,
+    snapshots: Arc<Snapshots>,
 }
 
 /// The picture the place shows: the last snapshot's radiance and the texture it is toned into.
@@ -69,6 +93,122 @@ struct Shown {
     size: [u32; 2],
     /// The exposure the texture was last toned with.
     exposure: f32,
+    /// The Denoise look the picture was last blended with (Y23).
+    noise: NoiseLook,
+    /// The grade the texture was last toned with (Y22).
+    grade: Grade,
+}
+
+/// How the kept pair is blended into the shown picture (Y23): whether Denoise is ticked, and how
+/// much of the filter's picture it asks for, in zero to one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct NoiseLook {
+    denoise: bool,
+    strength: f32,
+}
+
+impl NoiseLook {
+    /// The share of the filter's picture to mix in: zero while Denoise is off.
+    fn blend(self) -> f32 {
+        if self.denoise { self.strength } else { 0.0 }
+    }
+}
+
+/// The two linear pictures of one finished run: full resolution for a save, and the display size
+/// the place shows, so a Denoise tick or a strength change re-blends the kept pair without tracing
+/// a sample again (Y23).
+struct Kept {
+    pictures: r#final::Pictures,
+    display_raw: Image,
+    display_filtered: Image,
+}
+
+/// One scene light's kept-mix state (Y27): whether it contributes, its strength as a multiplier
+/// of the light as traced, its chosen linear colour and the light's own colour it is differenced
+/// from to make the per-channel scale.
+#[derive(Clone, Debug, PartialEq)]
+struct MixLightState {
+    id: u64,
+    on: bool,
+    strength: f32,
+    colour: [f32; 3],
+    base: [f32; 3],
+}
+
+/// The kept light mix of the last mixed render (Y27): the shell state the Scene lights card edits
+/// without touching the document or the session's light visibility.
+#[derive(Clone, Debug, PartialEq)]
+struct MixState {
+    lights: Vec<MixLightState>,
+}
+
+impl MixState {
+    /// The mix a finished mixed render starts with: every named light on, at its own colour and
+    /// strength, so the all-on picture stays the picture the run returned.
+    fn new(ids: &[u64], bases: &[(u64, [f32; 3])]) -> Self {
+        let lights = ids
+            .iter()
+            .map(|id| {
+                let base = bases.iter().find(|(known, _)| known == id).map_or([1.0; 3], |(_, colour)| *colour);
+                let finite = |value: f32| if value.is_finite() { value.clamp(0.0, 1.0) } else { 1.0 };
+                let base = base.map(finite);
+                MixLightState { id: *id, on: true, strength: 1.0, colour: base, base }
+            })
+            .collect();
+        Self { lights }
+    }
+
+    /// The factors a recombination takes: identity while every light is untouched, so the all-on
+    /// mixed render stays the exact picture the run returned.
+    fn factors(&self) -> Vec<r#final::MixFactor> {
+        self.lights
+            .iter()
+            .map(|light| {
+                let mut scale = [0.0f32; 3];
+                if light.on {
+                    for ((slot, chosen), base) in scale.iter_mut().zip(light.colour.iter()).zip(light.base.iter()) {
+                        let ratio = if (chosen - base).abs() <= f32::EPSILON {
+                            1.0
+                        } else if *base > 0.001 {
+                            chosen / base
+                        } else {
+                            // A channel the lamp did not emit has no traced contribution to scale;
+                            // a fresh trace is needed to add it.
+                            0.0
+                        };
+                        *slot = light.strength * ratio;
+                    }
+                }
+                r#final::MixFactor { id: light.id, scale }
+            })
+            .collect()
+    }
+}
+
+/// One edit of a light's row in the kept mix (Y27), carried from the page action to the place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum MixEdit {
+    /// Switch one light on or off in the kept picture.
+    Switch {
+        /// The light node's id.
+        id: model::Id,
+        /// Whether it contributes.
+        on: bool,
+    },
+    /// Set one light's strength in percent of the light as traced.
+    Strength {
+        /// The light node's id.
+        id: model::Id,
+        /// The strength in percent, clamped to the card's range.
+        percent: f32,
+    },
+    /// Set one light's colour in linear RGB.
+    Colour {
+        /// The light node's id.
+        id: model::Id,
+        /// The chosen linear colour.
+        colour: [f32; 3],
+    },
 }
 
 /// The render place: its numbers, its run, its picture and the image it keeps for a save.
@@ -77,16 +217,55 @@ pub(crate) struct RenderPlace {
     settings: Settings,
     /// Where the last finished run got to.
     finished: Stage,
-    /// The run in flight, if there is one.
+    /// The full render in flight, if there is one.
     job: Option<Job>,
-    /// The mailbox the run in flight publishes its pictures into.
-    snapshots: Option<Arc<Snapshots>>,
-    /// The last picture, which outlives the run that made it.
+    /// The short draft preview of a camera being moved, if one is in flight (U167).
+    draft: Option<Job>,
+    /// The last finished picture, which outlives the run that made it.
     shown: Option<Shown>,
-    /// The finished image at full resolution, which a save writes (Y12).
-    image: Option<Image>,
+    /// The latest draft preview, kept apart from [`Self::shown`] so the finished plate stays
+    /// untouched underneath and returns the moment the camera is reset or the draft is cancelled.
+    preview: Option<Shown>,
+    /// Whether the picture on the page is the draft preview rather than the finished picture.
+    preview_active: bool,
+    /// Both pictures of the last finished run at full resolution, which a save blends and writes
+    /// (Y12, Y23).
+    kept: Option<Kept>,
     /// Where the last save of that image landed, or why it could not (Y12).
     saved: Option<Saved>,
+    /// The render's own camera, when a gesture in the place detached it from the scene's own.
+    ///
+    /// It is view state of this place and never document data: the scene's camera stays what the
+    /// document says, and a reset returns to it (U163).
+    free_camera: Option<scene::Camera>,
+    /// The scene camera the render is from, when the person chose one in the place; `None` follows
+    /// the document's active camera and falls back to the viewport's own view (U167).
+    camera_choice: Option<CameraChoice>,
+    /// Whether a picture gesture inspects the frozen image or moves the render's own camera (U167).
+    mode: PictureMode,
+    /// The picture viewer's zoom and pan, view state of this place (U167).
+    view: PictureView,
+    /// When the settled camera asks for a full redraw, if it does: a drag asks at once and the
+    /// wheel waits a moment so a run of notches is one render instead of one per notch.
+    pending: Option<Instant>,
+    /// When the next camera draft asks to start, if it does: one draft at a time, and a move
+    /// during a running draft leaves a new one due as soon as it answers (U167).
+    draft_due: Option<Instant>,
+    /// Whether the camera moved again while a draft was in flight.
+    draft_pending: bool,
+    /// The tracer the last run left behind, kept so the next camera draft reuses its compiled
+    /// pipelines and the frame's BVH instead of rebuilding them on every turn (U167).
+    tracer: Option<Tracer>,
+    /// The HDRI environment map loaded from the document's path for the next run (Y32).
+    environment_map: Option<scene::EnvironmentMap>,
+    /// The kept light mix of the last mixed render and its per-light overrides (Y27).
+    mix: Option<MixState>,
+    /// The scene light node ids aligned with the frame lighting, for the next mixed run (Y27).
+    light_ids: r#final::LightIds,
+    /// The traced-window plan the shell computed for the next run, or the reason it refused (Y28).
+    pending_plan: Option<Result<crate::render_plan::WindowPlan, String>>,
+    /// Each scene light's own linear colour by node id, for turning a chosen colour into a scale (Y27).
+    light_bases: Vec<(u64, [f32; 3])>,
 }
 
 impl RenderPlace {
@@ -96,10 +275,367 @@ impl RenderPlace {
             settings: Settings::draft(),
             finished: Stage::Idle,
             job: None,
-            snapshots: None,
+            draft: None,
             shown: None,
-            image: None,
+            preview: None,
+            preview_active: false,
+            kept: None,
             saved: None,
+            free_camera: None,
+            camera_choice: None,
+            mode: PictureMode::View,
+            view: PictureView::default(),
+            pending: None,
+            draft_due: None,
+            draft_pending: false,
+            tracer: None,
+            environment_map: None,
+            mix: None,
+            light_ids: r#final::LightIds::default(),
+            pending_plan: None,
+            light_bases: Vec::new(),
+        }
+    }
+
+    /// Stores the node ids aligned with the frame's lighting before a mixed run (Y27).
+    pub(crate) fn set_light_ids(&mut self, ids: r#final::LightIds) {
+        self.light_ids = ids;
+    }
+
+    /// Stores each scene light's own linear colour, for the kept mix's colour rows (Y27).
+    pub(crate) fn set_light_bases(&mut self, bases: Vec<(u64, [f32; 3])>) {
+        self.light_bases = bases;
+    }
+
+    /// The traced-window plan these settings, the chosen camera and the scene ask for (Y28).
+    ///
+    /// The shell resolves a region node against the document here; a rectangle out of the frame,
+    /// with a side below the tracer's floor or a region node with no box is a readable refusal.
+    pub(crate) fn plan(
+        &self,
+        camera: scene::Camera,
+        project: Option<&model::Project>,
+    ) -> Result<crate::render_plan::WindowPlan, String> {
+        crate::render_plan::from_settings(&self.settings, camera, project)
+    }
+
+    /// Hands the next start the plan the shell computed with the scene in hand (Y28).
+    pub(crate) fn set_plan(&mut self, plan: Result<crate::render_plan::WindowPlan, String>) {
+        self.pending_plan = Some(plan);
+    }
+
+    /// The kept-mix row of one scene light, when the place holds a mixed picture for it (Y27).
+    pub(crate) fn mix_option(&self, id: model::Id) -> Option<ui::render_page::MixOption> {
+        self.mix.as_ref()?.lights.iter().find(|light| light.id == id.get()).map(|light| ui::render_page::MixOption {
+            on: light.on,
+            strength: light.strength * 100.0,
+            colour: light.colour,
+        })
+    }
+
+    /// Applies one edit to the kept light mix and recombines the kept linear pictures without
+    /// tracing a sample (Y27). Returns whether the picture changed.
+    pub(crate) fn edit_mix(&mut self, render_state: Option<&eframe::egui_wgpu::RenderState>, edit: MixEdit) -> bool {
+        let Some(mix) = self.mix.as_mut() else {
+            return false;
+        };
+        let edit_id = match edit {
+            MixEdit::Switch { id, .. } | MixEdit::Strength { id, .. } | MixEdit::Colour { id, .. } => id,
+        };
+        let Some(light) = mix.lights.iter_mut().find(|light| light.id == edit_id.get()) else {
+            return false;
+        };
+        match edit {
+            MixEdit::Switch { on, .. } => light.on = on,
+            MixEdit::Strength { percent, .. } => {
+                if percent.is_finite() {
+                    light.strength = (percent / 100.0).clamp(0.0, ui::render_page::MAX_MIX_STRENGTH_PERCENT / 100.0);
+                }
+            }
+            MixEdit::Colour { colour, .. } => {
+                for (slot, chosen) in light.colour.iter_mut().zip(colour.iter()) {
+                    if chosen.is_finite() {
+                        *slot = chosen.clamp(0.0, 1.0);
+                    }
+                }
+            }
+        }
+        self.recombine(render_state)
+    }
+
+    /// Recombines the kept per-light pictures with the current mix and re-filters them, updating
+    /// the shown and saved picture without starting a run (Y27).
+    fn recombine(&mut self, render_state: Option<&eframe::egui_wgpu::RenderState>) -> bool {
+        let Some(mix) = self.mix.as_ref() else {
+            return false;
+        };
+        let Some(kept) = self.kept.as_ref() else {
+            return false;
+        };
+        let factors = mix.factors();
+        let Ok(pictures) = kept.pictures.with_mix(&factors) else {
+            return false;
+        };
+        let Ok(raw) = Snapshot::of(pictures.raw(), pictures.samples_taken()) else {
+            return false;
+        };
+        let Ok(filtered) = Snapshot::of(pictures.filtered(), pictures.samples_taken()) else {
+            return false;
+        };
+        let (display_raw, display_filtered) = (raw.image().clone(), filtered.image().clone());
+        self.kept = Some(Kept { pictures, display_raw, display_filtered });
+        self.saved = None;
+        if let Some(state) = render_state {
+            self.show_finished(state);
+        }
+        true
+    }
+
+    /// Stores the decoded HDRI map the document asks for before a run starts (Y32).
+    pub(crate) fn set_environment_map(&mut self, map: Option<scene::EnvironmentMap>) {
+        self.environment_map = map;
+    }
+
+    /// Whether the place holds a free camera of its own, detached from the scene's.
+    pub(crate) fn is_free_camera(&self) -> bool {
+        self.free_camera.is_some()
+    }
+
+    /// The camera the selector shows: the chosen one when it still exists, else the document's
+    /// active camera, else the viewport's own view.
+    pub(crate) fn effective_camera_choice(
+        &self,
+        active: Option<model::Id>,
+        has_camera: impl Fn(model::Id) -> bool,
+    ) -> CameraChoice {
+        match self.camera_choice {
+            Some(CameraChoice::View) => CameraChoice::View,
+            Some(CameraChoice::Camera(id)) if has_camera(id) => CameraChoice::Camera(id),
+            _ => active.map(CameraChoice::Camera).unwrap_or(CameraChoice::View),
+        }
+    }
+
+    /// Chooses the scene camera the render is from, without touching the document's active camera.
+    ///
+    /// Picking a camera ends a free orbit (the chosen camera is where the picture stands from now
+    /// on) and asks for a redraw of the held picture; a place that has never rendered only remembers
+    /// the choice until Render is pressed.
+    pub(crate) fn set_camera_choice(&mut self, choice: CameraChoice) {
+        let changed = self.camera_choice != Some(choice);
+        self.camera_choice = Some(choice);
+        let was_free = self.free_camera.take().is_some();
+        if !changed && !was_free {
+            return;
+        }
+        self.draft_due = None;
+        self.draft_pending = false;
+        if let Some(draft) = &self.draft {
+            draft.progress.cancel();
+        }
+        if let Some(job) = &self.job {
+            job.progress.cancel();
+        }
+        if self.shown.is_some() {
+            self.preview_active = false;
+        }
+        self.schedule(Duration::ZERO);
+    }
+
+    /// What a picture gesture does now: inspect the picture, or move the camera.
+    pub(crate) fn mode(&self) -> PictureMode {
+        self.mode
+    }
+
+    /// Switches what a picture gesture does.
+    ///
+    /// Leaving camera mode drops any draft request and stops the draft that is running; the last
+    /// finished picture is shown again at once. The camera itself stays where the person left it,
+    /// so switching to View to inspect the last picture and back to Camera keeps the framing.
+    pub(crate) fn set_mode(&mut self, mode: PictureMode) {
+        if self.mode == mode {
+            return;
+        }
+        self.mode = mode;
+        if mode == PictureMode::View {
+            self.draft_due = None;
+            self.draft_pending = false;
+            if let Some(draft) = &self.draft {
+                draft.progress.cancel();
+            }
+            if self.shown.is_some() {
+                self.preview_active = false;
+            }
+        }
+    }
+
+    /// Resets the picture size to the chosen camera's own frame, keeping the sample count and the
+    /// look; the numbers remain the person's to edit afterwards (U167).
+    pub(crate) fn use_camera_size(&mut self, size: model::CameraSize) {
+        self.settings.width = size.width();
+        self.settings.height = size.height();
+        self.settings.auto_size = false;
+        self.settings.clamp(Self::bounds());
+    }
+
+    /// Whether the picture on screen is a draft preview of a moving camera.
+    pub(crate) fn is_draft_shown(&self) -> bool {
+        self.preview_active && self.preview.is_some()
+    }
+
+    /// The camera a run would use: the place's free one when it has one, the scene's own otherwise.
+    pub(crate) fn camera_for(&self, document: scene::Camera) -> scene::Camera {
+        self.free_camera.unwrap_or(document)
+    }
+
+    /// Detaches the place's camera from the scene's, starting from the camera the scene shows.
+    ///
+    /// An authored camera is pinned to an explicit basis and refuses orbit, pan and zoom; the free
+    /// copy is an orbit camera around the same target with the same eye, projection and lens, so the
+    /// first drag turns the picture from where the authored camera stood instead of jumping.
+    fn ensure_free(&mut self, document: scene::Camera) {
+        if self.free_camera.is_some() {
+            return;
+        }
+        let target = document.target();
+        let offset = document.eye() - target;
+        let distance = offset.length();
+        let Some(distance) = distance.is_finite().then_some(distance).filter(|distance| *distance > 0.0) else {
+            return;
+        };
+        let Ok(mut camera) = scene::Camera::new(target, distance) else {
+            return;
+        };
+        camera.look_from(offset);
+        let mut camera = camera.with_projection(document.projection());
+        if let Ok(lensed) = camera.with_lens(document.aperture(), document.focus()) {
+            camera = lensed;
+        }
+        self.free_camera = Some(camera);
+    }
+
+    /// Turns the free camera: `dx` and `dy` are the drag in screen points.
+    pub(crate) fn orbit(&mut self, document: scene::Camera, dx: f32, dy: f32) {
+        self.ensure_free(document);
+        if let Some(camera) = self.free_camera.as_mut() {
+            camera.orbit(-f64::from(dx) * ORBIT_RADIANS_PER_POINT, -f64::from(dy) * ORBIT_RADIANS_PER_POINT);
+        }
+        self.request_draft();
+    }
+
+    /// Slides the free camera across the picture.
+    pub(crate) fn pan(&mut self, document: scene::Camera, dx: f32, dy: f32, height: f32) {
+        self.ensure_free(document);
+        if let Some(camera) = self.free_camera.as_mut() {
+            camera.pan_pixels(f64::from(dx), f64::from(dy), f64::from(height));
+        }
+        self.request_draft();
+    }
+
+    /// Scales the free camera by the wheel: positive points bring the scene closer.
+    pub(crate) fn zoom(&mut self, document: scene::Camera, points: f32) {
+        self.ensure_free(document);
+        if let Some(camera) = self.free_camera.as_mut() {
+            camera.zoom_render((-f64::from(points) * ZOOM_PER_SCROLL_POINT).exp());
+        }
+        self.request_draft();
+    }
+
+    /// Drops the free camera and returns to the scene's own, redrawing if a picture is held.
+    pub(crate) fn reset_camera(&mut self) {
+        if self.free_camera.take().is_some() {
+            self.draft_due = None;
+            self.draft_pending = false;
+            if let Some(draft) = &self.draft {
+                draft.progress.cancel();
+            }
+            if self.shown.is_some() {
+                self.preview_active = false;
+            }
+            self.schedule(Duration::ZERO);
+        }
+    }
+
+    /// A drag ended: redraw from the settled camera when the place already holds a picture or a run.
+    pub(crate) fn settle_camera(&mut self) {
+        if self.free_camera.is_some() {
+            self.schedule(Duration::ZERO);
+        }
+    }
+
+    /// The wheel moved: redraw once the notches pause, unless a drag is still pending.
+    pub(crate) fn settle_zoom(&mut self) {
+        if self.free_camera.is_some() {
+            self.schedule(ZOOM_SETTLE);
+        }
+    }
+
+    /// Whether a redraw the camera asked for is still waiting.
+    pub(crate) fn has_pending_re_render(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Whether a draft preview of the moving camera is due or owed.
+    pub(crate) fn has_pending_draft(&self) -> bool {
+        self.draft_due.is_some() || self.draft_pending
+    }
+
+    /// Takes the due camera redraw, if it is time and no full run is in flight.
+    pub(crate) fn take_due_re_render(&mut self, now: Instant) -> bool {
+        match self.pending {
+            Some(at) if now >= at && self.job.is_none() => {
+                self.pending = None;
+                self.draft_due = None;
+                self.draft_pending = false;
+                if let Some(draft) = &self.draft {
+                    draft.progress.cancel();
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Takes the due draft preview start, if the place is in camera mode and no draft is running.
+    pub(crate) fn take_due_draft(&mut self, now: Instant) -> bool {
+        if self.mode != PictureMode::Camera {
+            self.draft_due = None;
+            return false;
+        }
+        match self.draft_due {
+            Some(at) if now >= at && self.draft.is_none() => {
+                self.draft_due = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Asks for a draft preview after the camera moved, cancelling an old full run and any settled
+    /// redraw still waiting; the shell starts the draft at the next frame boundary.
+    fn request_draft(&mut self) {
+        if self.mode != PictureMode::Camera {
+            return;
+        }
+        self.pending = None;
+        if let Some(job) = &self.job {
+            job.progress.cancel();
+        }
+        if self.draft.is_some() {
+            self.draft_pending = true;
+        } else {
+            self.draft_due = Some(Instant::now());
+        }
+    }
+
+    /// Schedules a full redraw from the settled camera, cancelling a run of the old camera if one is
+    /// live. The draft preview is left running and stays on screen until the full run replaces it.
+    fn schedule(&mut self, delay: Duration) {
+        if self.kept.is_none() && self.job.is_none() {
+            return;
+        }
+        self.pending = Some(Instant::now() + delay);
+        if let Some(job) = &self.job {
+            job.progress.cancel();
         }
     }
 
@@ -111,6 +647,9 @@ impl RenderPlace {
             min_samples: r#final::MIN_SAMPLES,
             max_samples: r#final::MAX_SAMPLES,
             max_pixels: r#final::MAX_PIXELS,
+            min_bounces: r#final::MIN_BOUNCES,
+            max_bounces: r#final::MAX_BOUNCES,
+            max_clamp: r#final::MAX_SAMPLE_CLAMP,
         }
     }
 
@@ -119,13 +658,80 @@ impl RenderPlace {
     ///
     /// One method rather than three, because a page draws all of them in one expression and a shell
     /// cannot borrow the same place twice (Y12).
-    pub(crate) fn page_parts(&mut self) -> (&mut Settings, bool, Option<&Saved>) {
-        (&mut self.settings, self.image.is_some(), self.saved.as_ref())
+    pub(crate) fn page_parts(&mut self) -> (&mut Settings, bool, Option<&Saved>, &mut PictureView) {
+        (&mut self.settings, self.kept.is_some(), self.saved.as_ref(), &mut self.view)
     }
 
-    /// The picture the page draws, if a run has published one.
+    /// The Denoise look the page's settings ask for, with the strength kept inside zero to one.
+    fn noise_look(&self) -> NoiseLook {
+        let strength = self.settings.denoise_strength;
+        let strength = if strength.is_finite() { strength.clamp(0.0, 100.0) / 100.0 } else { 1.0 };
+        NoiseLook { denoise: self.settings.denoise, strength }
+    }
+
+    /// The grade the page's settings ask for, every number kept inside its bound (Y22).
+    fn grade(&self) -> Grade {
+        let s = &self.settings;
+        let mut grade = Grade::new().with_curve(match s.look_curve {
+            LookCurve::Filmic => Curve::Filmic,
+            LookCurve::Agx => Curve::Agx,
+        });
+        grade = grade.with_temperature(s.temperature).unwrap_or(grade);
+        grade = grade.with_tint(s.tint).unwrap_or(grade);
+        grade = grade.with_bloom(s.glare).unwrap_or(grade);
+        grade = grade.with_bloom_threshold(s.glare_threshold).unwrap_or(grade);
+        grade = grade.with_bloom_radius(s.glare_radius).unwrap_or(grade);
+        grade = grade.with_contrast(s.contrast).unwrap_or(grade);
+        grade = grade.with_saturation(s.saturation).unwrap_or(grade);
+        grade = grade.with_vignette(s.vignette).unwrap_or(grade);
+        grade.with_aberration(s.aberration).unwrap_or(grade)
+    }
+
+    /// The render settings every run shares: exposure, studio, and the Denoise switch and strength
+    /// the page shows now, with no learned pass or time budget.
+    fn base_settings(&self, request: r#final::Request) -> Result<RenderSettings, String> {
+        RenderSettings::new(request, self.settings.exposure)
+            .and_then(|settings| settings.with_environment(self.settings.studio / 100.0))
+            .map(|settings| settings.with_environment_map(self.environment_map.clone()))
+            .map(|settings| settings.with_global_light(self.settings.global_light))
+            .map(|settings| settings.with_light_mix(self.settings.light_mix))
+            .and_then(|settings| settings.with_denoise_strength(self.noise_look().strength))
+            .and_then(|settings| settings.with_bounces(self.settings.bounces))
+            .and_then(|settings| settings.with_sample_clamp(self.settings.sample_clamp))
+            .map(|settings| if self.settings.denoise { settings } else { settings.without_denoise() })
+            .map_err(|error| error.to_string())
+    }
+
+    /// The render's own settings for `request`: exposure, studio, the Denoise switch and strength,
+    /// the learned pass and the time budget the page shows now.
+    fn render_settings(&self, request: r#final::Request) -> Result<RenderSettings, String> {
+        self.base_settings(request)
+            .map(|settings| if self.settings.neural { settings.with_neural_denoise() } else { settings })
+            .and_then(|settings| {
+                settings.with_time_budget(self.settings.budget_seconds as f32).map_err(|error| error.to_string())
+            })
+    }
+
+    /// The settings a camera draft preview runs with: the page's exposure, studio and wavelet
+    /// Denoise, never the learned pass or the time budget. A draft is turned while the person moves
+    /// the camera, so it stays the few hundred milliseconds it is for and never pays for the
+    /// expensive final-render passes the page keeps for the plate (Y20, Y21).
+    fn draft_settings(&self, request: r#final::Request) -> Result<RenderSettings, String> {
+        self.base_settings(request)?.with_light_mix(false).with_time_budget(0.0).map_err(|error| error.to_string())
+    }
+
+    /// The full-resolution picture the look asks for, blended from the kept pair (Y23).
+    fn finished_image(&self) -> Option<Result<Image, String>> {
+        let kept = self.kept.as_ref()?;
+        Some(kept.pictures.blend(self.noise_look().blend()).map_err(|error| error.to_string()))
+    }
+
+    /// The picture the page draws: the draft preview while the camera is moving, else the last
+    /// finished picture.
     pub(crate) fn picture(&self) -> Option<Picture> {
-        self.shown.as_ref().map(|shown| Picture { texture: shown.id, width: shown.size[0], height: shown.size[1] })
+        let shown =
+            if self.preview_active { self.preview.as_ref().or(self.shown.as_ref()) } else { self.shown.as_ref() };
+        shown.map(|shown| Picture { texture: shown.id, width: shown.size[0], height: shown.size[1] })
     }
 
     /// Where the place stands this frame: the run's own counter while it moves, else what the last
@@ -150,13 +756,17 @@ impl RenderPlace {
     /// whether the place changed, which is what asks for a repaint.
     pub(crate) fn save(&mut self, path: std::path::PathBuf) -> bool {
         let exposure = self.settings.exposure;
-        let Some(image) = self.image.as_ref() else {
+        let grade = self.grade();
+        let Some(image) = self.finished_image() else {
             self.saved = Some(Saved::Refused("there is no finished picture to save yet".to_owned()));
             return true;
         };
-        self.saved = Some(match r#final::save(image, exposure, &path) {
-            Ok(()) => Saved::Written(path),
-            Err(reason) => Saved::Refused(reason.to_string()),
+        self.saved = Some(match image {
+            Ok(image) => match r#final::save_with(&image, exposure, &grade, &path) {
+                Ok(()) => Saved::Written(path),
+                Err(reason) => Saved::Refused(reason.to_string()),
+            },
+            Err(reason) => Saved::Refused(reason),
         });
         true
     }
@@ -173,55 +783,169 @@ impl RenderPlace {
         }
     }
 
-    /// Takes the finished run's answer and the pictures it published, and re-tones the picture when
-    /// the exposure moved. Returns whether the place changed, which is what asks for a repaint.
+    /// Takes the finished runs' answers and the pictures they published, and re-tones the pictures
+    /// when the exposure moved. Returns whether the place changed, which is what asks for a repaint.
     ///
-    /// The order matters: the thread is joined first, because the finished image is published just
-    /// before it ends, and the mailbox is drained after — a picture taken before the join would leave
-    /// the finished one waiting for the next frame.
-    pub(crate) fn poll(&mut self, _ctx: &eframe::egui::Context, render_state: Option<&egui_wgpu::RenderState>) -> bool {
-        let mut changed = self.take_finished();
-        let Some(state) = render_state else { return changed };
-        if let Some(snapshot) = self.snapshots.as_ref().and_then(|snapshots| snapshots.take()) {
-            changed |= self.show(&snapshot, state);
+    /// The order matters: a finished thread is joined first, because the finished image is published
+    /// just before it ends, and the mailbox is drained after — a picture taken before the join would
+    /// leave the finished one waiting for the next frame. A final run that finishes replaces the
+    /// draft preview with its own denoised picture; a draft at the filter's end is kept only while it
+    /// is still current, and the last finished picture stays underneath it all the while.
+    pub(crate) fn poll(&mut self, ctx: &eframe::egui::Context, render_state: Option<&egui_wgpu::RenderState>) -> bool {
+        let mut changed = false;
+        if let Some(state) = render_state {
+            changed |= self.take_finished_draft(Some(state));
+            changed |= self.take_finished(Some(state));
+            changed |= self.take_running_snapshots(state);
+            changed |= self.retone(state);
+        } else {
+            changed |= self.take_finished_draft(None);
+            changed |= self.take_finished(None);
         }
-        changed | self.retone(state)
+        if self.draft.is_some() || self.has_pending_draft() || self.pending.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(30));
+        }
+        changed
     }
 
-    /// Takes the finished run's answer, if it has one, and returns whether the place changed.
-    pub(crate) fn take_finished(&mut self) -> bool {
+    /// Joins a finished draft preview, discarding its result unless it is still current, and asks
+    /// for another draft when the camera moved while it ran.
+    fn take_finished_draft(&mut self, state: Option<&egui_wgpu::RenderState>) -> bool {
+        let Some(job) = &self.draft else { return false };
+        if !job.thread.is_finished() {
+            return false;
+        }
+        let Some(job) = self.draft.take() else { return false };
+        let cancelled = job.progress.cancelled();
+        if let Ok((_, tracer)) = job.thread.join() {
+            self.adopt_tracer(tracer);
+        }
+        let mut changed = false;
+        if !cancelled
+            && let Some(snapshot) = job.snapshots.take()
+            && let Some(state) = state
+        {
+            changed |= self.show_preview(&snapshot, state);
+        }
+        if self.draft_pending && self.mode == PictureMode::Camera {
+            self.draft_pending = false;
+            self.draft_due = Some(Instant::now());
+        }
+        changed
+    }
+
+    /// Takes the finished full run's answer and shows its last picture, and returns whether the
+    /// place changed.
+    fn take_finished(&mut self, state: Option<&egui_wgpu::RenderState>) -> bool {
         let Some(job) = &self.job else { return false };
         if !job.thread.is_finished() {
             return false;
         }
         let Some(job) = self.job.take() else { return false };
         let cancelled = Self::run_of(&job);
-        self.finished = match job.thread.join() {
-            Ok(Ok(image)) => {
-                let run = Run {
-                    width: image.width(),
-                    height: image.height(),
-                    done: job.total,
-                    total: job.total,
-                    elapsed: job.started.elapsed(),
-                    estimate: None,
-                };
-                // The image the run drew is kept, so a save writes it without tracing again, and a
-                // path from an earlier save describes an earlier picture (Y12).
-                self.image = Some(image);
-                self.saved = None;
-                Stage::Done(run)
-            }
-            Ok(Err(reason)) => {
-                if job.progress.cancelled() {
-                    Stage::Cancelled(cancelled)
-                } else {
-                    Stage::Failed(reason)
+        let was_cancelled = job.progress.cancelled();
+        let mut changed = false;
+        match job.thread.join() {
+            Ok((pictures, tracer)) => {
+                self.adopt_tracer(tracer);
+                match pictures {
+                    Ok(pictures) => {
+                        // A crop or region run traced its padded window for the filter; the output
+                        // image is the requested rectangle, and the crop stays with the kept pair so
+                        // a light-mix recombination cuts to the same rectangle (Y28).
+                        let pictures = match job.inner {
+                            Some([x, y, width, height]) => match pictures.cropped(x, y, width, height) {
+                                Ok(pictures) => pictures,
+                                Err(error) => {
+                                    self.finished = Stage::Failed(error.to_string());
+                                    return true;
+                                }
+                            },
+                            None => pictures,
+                        };
+                        let run = Run {
+                            width: pictures.raw().width(),
+                            height: pictures.raw().height(),
+                            done: pictures.samples_taken(),
+                            total: job.total,
+                            elapsed: job.started.elapsed(),
+                            estimate: None,
+                        };
+                        // Both linear pictures of the run are kept, so ticking Denoise or moving its
+                        // strength re-blends the shown picture and the next save without tracing again, and
+                        // a path from an earlier save describes an earlier picture (Y12, Y23).
+                        let display = Snapshot::of(pictures.raw(), job.total)
+                            .map(|snapshot| snapshot.image().clone())
+                            .and_then(|raw_display| {
+                                let filtered_display = Snapshot::of(pictures.filtered(), job.total)?.image().clone();
+                                Ok((raw_display, filtered_display))
+                            });
+                        match display {
+                            Ok((display_raw, display_filtered)) => {
+                                // A mixed run starts a fresh kept mix; a plain run clears the old
+                                // one so the Scene lights rows return to the scene's own lamps (Y27).
+                                self.mix =
+                                    pictures.has_mix().then(|| MixState::new(pictures.mix_ids(), &self.light_bases));
+                                self.kept = Some(Kept { pictures, display_raw, display_filtered });
+                                self.saved = None;
+                                self.finished = Stage::Done(run);
+                                if let Some(state) = state {
+                                    changed |= self.show_finished(state);
+                                }
+                                self.preview_active = false;
+                                let _ = job.snapshots.take();
+                            }
+                            Err(error) => {
+                                self.finished = Stage::Failed(error.to_string());
+                            }
+                        }
+                    }
+                    Err(reason) => {
+                        self.finished = if was_cancelled { Stage::Cancelled(cancelled) } else { Stage::Failed(reason) };
+                        if !was_cancelled && self.shown.is_some() {
+                            self.preview_active = false;
+                        }
+                    }
                 }
             }
-            Err(_) => Stage::Failed("the render thread stopped without an answer".to_owned()),
-        };
-        true
+            Err(_) => {
+                self.finished = Stage::Failed("the render thread stopped without an answer".to_owned());
+                if self.shown.is_some() {
+                    self.preview_active = false;
+                }
+            }
+        }
+        changed
+    }
+
+    /// Keeps a tracer a finished worker handed back for the next run of this place; a second tracer
+    /// arriving while one is already kept is dropped, since one compiled pipeline and BVH are enough.
+    fn adopt_tracer(&mut self, tracer: Option<Tracer>) {
+        if self.tracer.is_none() {
+            self.tracer = tracer;
+        }
+    }
+
+    /// Drains the running full run's mailbox: its raw checkpoints show only on the first run, when
+    /// there is nothing cleaner to keep. A draft preview's checkpoints stay in its mailbox until the
+    /// draft finishes, because a one-sample raw checkpoint is noise a person cannot orient by; the
+    /// finished draft is denoised and shown from [`Self::take_finished_draft`] (U167).
+    fn take_running_snapshots(&mut self, state: &egui_wgpu::RenderState) -> bool {
+        let mut changed = false;
+        let full = self
+            .job
+            .as_ref()
+            .filter(|job| !job.progress.cancelled() && job.inner.is_none())
+            .and_then(|job| job.snapshots.take());
+        if let Some(snapshot) = full
+            && self.kept.is_none()
+            && !self.preview_active
+        {
+            // A finished picture or a draft preview is cleaner than a raw checkpoint of the new
+            // camera, so it stays until the final denoised picture arrives (U164, U167).
+            changed |= self.show(&snapshot, state);
+        }
+        changed
     }
 
     /// What a run has taken so far: the numbers the status row prints while it moves.
@@ -238,56 +962,124 @@ impl RenderPlace {
         }
     }
 
-    /// Puts `snapshot` on the screen, into the texture it already has when the size is the same.
-    ///
-    /// The picture's size is its own: a snapshot of another size gets another texture, because egui
-    /// samples one view and a view has one size.
+    /// Puts `snapshot` on the finished picture and returns whether the screen changed.
     fn show(&mut self, snapshot: &Snapshot, state: &egui_wgpu::RenderState) -> bool {
-        let size = [snapshot.width(), snapshot.height()];
-        if size[0] == 0 || size[1] == 0 {
-            return false;
-        }
         let exposure = self.settings.exposure;
-        if self.shown.as_ref().is_none_or(|shown| shown.size != size) {
-            self.release(state);
-            let texture = picture_texture(state, size[0], size[1]);
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            let id = state.renderer.write().register_native_texture(&state.device, &view, wgpu::FilterMode::Linear);
-            self.shown = Some(Shown { image: snapshot.image().clone(), texture, id, size, exposure });
-        } else if let Some(shown) = self.shown.as_mut() {
-            shown.image = snapshot.image().clone();
-            shown.exposure = exposure;
-        }
-        if let Some(shown) = self.shown.as_ref() {
-            write_picture(state, shown, exposure);
-        }
-        true
+        let noise = self.noise_look();
+        let grade = self.grade();
+        put_picture(&mut self.shown, snapshot.image(), state, exposure, noise, grade)
     }
 
-    /// Tones the picture the place already has with the exposure the page now shows.
+    /// Puts the finished picture the current look asks for on the page, blended from the kept pair.
+    fn show_finished(&mut self, state: &egui_wgpu::RenderState) -> bool {
+        let (exposure, noise, grade) = (self.settings.exposure, self.noise_look(), self.grade());
+        let Some(kept) = self.kept.as_ref() else { return false };
+        let Ok(image) = r#final::blend(&kept.display_raw, &kept.display_filtered, noise.blend()) else {
+            return false;
+        };
+        put_picture(&mut self.shown, &image, state, exposure, noise, grade)
+    }
+
+    /// Puts `snapshot` on the draft preview and makes it the picture the page shows.
+    fn show_preview(&mut self, snapshot: &Snapshot, state: &egui_wgpu::RenderState) -> bool {
+        let (exposure, noise, grade) = (self.settings.exposure, self.noise_look(), self.grade());
+        let changed = put_picture(&mut self.preview, snapshot.image(), state, exposure, noise, grade);
+        if changed {
+            self.preview_active = true;
+        }
+        changed
+    }
+
+    /// Tones the pictures the place already has with the exposure the page now shows, and re-blends
+    /// the finished picture when the Denoise look moved.
     ///
-    /// This is what makes the exposure a live control of the last image: no sample is traced, no file
-    /// is written, and the picture the person looks at is the picture the next Render would write
-    /// (Y6).
+    /// This is what makes the exposure and the Denoise switch and strength live controls of the last
+    /// image: no sample is traced, no file is written, and the picture the person looks at is the
+    /// picture the next Save writes (Y6, Y23).
     fn retone(&mut self, state: &egui_wgpu::RenderState) -> bool {
         let exposure = self.settings.exposure;
-        let Some(shown) = self.shown.as_mut() else { return false };
-        if (shown.exposure - exposure).abs() <= f32::EPSILON {
-            return false;
+        let noise = self.noise_look();
+        let grade = self.grade();
+        let mut changed = false;
+        if let Some(shown) = self.shown.as_mut() {
+            let exposure_changed = (shown.exposure - exposure).abs() > f32::EPSILON;
+            let noise_changed = shown.noise != noise;
+            let grade_changed = shown.grade != grade;
+            if noise_changed {
+                if let Some(kept) = self.kept.as_ref()
+                    && let Ok(image) = r#final::blend(&kept.display_raw, &kept.display_filtered, noise.blend())
+                {
+                    shown.image = image;
+                    shown.noise = noise;
+                } else if self.kept.is_none() {
+                    shown.noise = noise;
+                }
+            }
+            if grade_changed {
+                shown.grade = grade;
+            }
+            if exposure_changed || noise_changed || grade_changed {
+                shown.exposure = exposure;
+                write_picture(state, shown);
+                changed = true;
+            }
         }
-        shown.exposure = exposure;
-        write_picture(state, shown, exposure);
-        true
+        if let Some(shown) = self.preview.as_mut()
+            && ((shown.exposure - exposure).abs() > f32::EPSILON || shown.grade != grade)
+        {
+            shown.exposure = exposure;
+            shown.grade = grade;
+            write_picture(state, shown);
+            changed = true;
+        }
+        changed
     }
 
-    /// Hands the texture back to the window's renderer, so a replaced picture leaves none behind.
+    /// Hands the textures back to the window's renderer, so a replaced picture leaves none behind.
+    #[cfg(test)]
     fn release(&mut self, state: &egui_wgpu::RenderState) {
-        if let Some(shown) = self.shown.take() {
-            state.renderer.write().free_texture(&shown.id);
+        for slot in [&mut self.shown, &mut self.preview] {
+            if let Some(shown) = slot.take() {
+                state.renderer.write().free_texture(&shown.id);
+            }
         }
     }
 
-    /// Starts a run over `frame`, from `camera`, at `revision`.
+    /// Spawns one worker with the cached tracer when there is one, so a camera draft reuses the
+    /// compiled pipelines and the frame's BVH instead of paying for them on every move (U167). The
+    /// tracer travels back with the worker's result and is kept for the next run.
+    fn spawn_run(&mut self, setup: RunThread) -> std::io::Result<JoinHandle<RunOutcome>> {
+        let RunThread { name, device, queue, ctx, frame, camera, revision, light_ids, settings, progress, snapshots } =
+            setup;
+        let cached = self.tracer.take();
+        std::thread::Builder::new().name(name.to_owned()).spawn(move || {
+            let mut tracer = match cached {
+                Some(tracer) => tracer,
+                None => match Tracer::new(&device) {
+                    Ok(tracer) => tracer,
+                    Err(error) => {
+                        ctx.request_repaint();
+                        return (Err(error.to_string()), None);
+                    }
+                },
+            };
+            let result = r#final::run(
+                &mut tracer,
+                &device,
+                &queue,
+                Input { frame: &frame, camera, revision, light_ids: &light_ids },
+                &settings,
+                &progress,
+                &snapshots,
+            )
+            .map_err(|error| error.to_string());
+            // A dropped context means the window closed under the run; nobody is left to tell.
+            ctx.request_repaint();
+            (result, Some(tracer))
+        })
+    }
+
+    /// Starts a full run over `frame`, from `camera`, at `revision`.
     ///
     /// The frame is cloned into the thread: the person may keep editing while the image is drawn, and
     /// a render of a document that changed under it would be an image nobody asked for. The device is
@@ -304,41 +1096,39 @@ impl RenderPlace {
         if self.job.is_some() {
             return Err("a render is already running".to_owned());
         }
+        self.pending = None;
+        self.draft_due = None;
+        self.draft_pending = false;
+        if let Some(draft) = &self.draft {
+            draft.progress.cancel();
+        }
         let Some(render_state) = render_state else {
             return Err("this machine has no device to render with".to_owned());
         };
-        let request = r#final::Request::new(self.settings.width, self.settings.height, self.settings.samples)
-            .map_err(|error| error.to_string())?;
+        let plan = match self.pending_plan.take() {
+            Some(plan) => plan,
+            None => self.plan(camera, None),
+        }?;
+        let request = plan.request;
+        let (output_width, output_height) = plan.output_size();
+        let inner = plan.inner.map(|(x, y, rect)| [x, y, rect.width, rect.height]);
         // The page speaks percent of a white room and the render speaks linear radiance: the one
         // place the two vocabularies meet is here.
-        let settings = RenderSettings::new(request, self.settings.exposure)
-            .and_then(|settings| settings.with_environment(self.settings.studio / 100.0))
-            .map_err(|error| error.to_string())?;
+        let settings = self.render_settings(request)?;
         let progress = Arc::new(Progress::new(request.samples()));
         let snapshots = Arc::new(Snapshots::new());
-        self.snapshots = Some(Arc::clone(&snapshots));
-        let device = render_state.device.clone();
-        let queue = render_state.queue.clone();
-        let owned = Arc::clone(&progress);
-        let published = Arc::clone(&snapshots);
-        let ctx = ctx.clone();
-        let spawned = std::thread::Builder::new().name("z3l-final-render".to_owned()).spawn(move || {
-            let result = (|| {
-                let mut tracer = Tracer::new(&device).map_err(|error| error.to_string())?;
-                r#final::run(
-                    &mut tracer,
-                    &device,
-                    &queue,
-                    Input { frame: &frame, camera, revision },
-                    &settings,
-                    &owned,
-                    &published,
-                )
-                .map_err(|error| error.to_string())
-            })();
-            // A dropped context means the window closed under the run; nobody is left to tell.
-            ctx.request_repaint();
-            result
+        let spawned = self.spawn_run(RunThread {
+            name: "z3l-final-render",
+            device: render_state.device.clone(),
+            queue: render_state.queue.clone(),
+            ctx: ctx.clone(),
+            frame,
+            camera,
+            revision,
+            light_ids: self.light_ids.clone(),
+            settings,
+            progress: Arc::clone(&progress),
+            snapshots: Arc::clone(&snapshots),
         });
         match spawned {
             Ok(thread) => {
@@ -346,15 +1136,76 @@ impl RenderPlace {
                 self.saved = None;
                 self.job = Some(Job {
                     progress,
+                    snapshots,
+                    thread,
+                    width: output_width,
+                    height: output_height,
+                    total: request.samples(),
+                    started: Instant::now(),
+                    inner,
+                });
+                Ok(())
+            }
+            Err(error) => Err(format!("the render thread could not be started: {error}")),
+        }
+    }
+
+    /// Starts the short draft preview of a moving camera, at a long side of [`DRAFT_LONG_SIDE`].
+    ///
+    /// The draft keeps the final picture's aspect and exposure but asks for a tiny image and a few
+    /// samples, so a person turning the camera sees where the room and the light went before the
+    /// full plate lands (U167). It never replaces the finished image the place keeps for Save.
+    pub(crate) fn start_draft(
+        &mut self,
+        ctx: &eframe::egui::Context,
+        render_state: Option<&egui_wgpu::RenderState>,
+        frame: scene::SceneFrame,
+        camera: scene::Camera,
+        revision: u64,
+    ) -> Result<(), String> {
+        if self.mode != PictureMode::Camera {
+            return Ok(());
+        }
+        if self.draft.is_some() {
+            self.draft_pending = true;
+            return Ok(());
+        }
+        let Some(render_state) = render_state else {
+            return Err("this machine has no device to preview with".to_owned());
+        };
+        let (width, height) = draft_size(self.settings.width, self.settings.height);
+        let request = r#final::Request::new(width, height, DRAFT_SAMPLES).map_err(|error| error.to_string())?;
+        let settings = self.draft_settings(request)?;
+        let progress = Arc::new(Progress::new(request.samples()));
+        let snapshots = Arc::new(Snapshots::new());
+        let spawned = self.spawn_run(RunThread {
+            name: "z3l-render-draft",
+            device: render_state.device.clone(),
+            queue: render_state.queue.clone(),
+            ctx: ctx.clone(),
+            frame,
+            camera,
+            revision,
+            light_ids: r#final::LightIds::default(),
+            settings,
+            progress: Arc::clone(&progress),
+            snapshots: Arc::clone(&snapshots),
+        });
+        match spawned {
+            Ok(thread) => {
+                self.draft = Some(Job {
+                    progress,
+                    snapshots,
                     thread,
                     width: request.width(),
                     height: request.height(),
                     total: request.samples(),
                     started: Instant::now(),
+                    inner: None,
                 });
                 Ok(())
             }
-            Err(error) => Err(format!("the render thread could not be started: {error}")),
+            Err(error) => Err(format!("the draft thread could not be started: {error}")),
         }
     }
 
@@ -370,6 +1221,36 @@ impl RenderPlace {
         self.poll(ctx, render_state);
     }
 }
+
+/// The longest side of a camera draft preview, in pixels: a quarter of a 1080-pixel window side is
+/// enough to place a cabinet and small enough to draw in a few hundredths of a second (U167).
+const DRAFT_LONG_SIDE: u32 = 480;
+
+/// The samples a draft preview takes: enough for shapes and bright/dark sides, not for a plate.
+const DRAFT_SAMPLES: u32 = 8;
+
+/// The pixel size of a draft preview with the final image's aspect.
+fn draft_size(width: u32, height: u32) -> (u32, u32) {
+    let width = width.max(r#final::MIN_SIDE);
+    let height = height.max(r#final::MIN_SIDE);
+    let longest = width.max(height);
+    if longest <= DRAFT_LONG_SIDE {
+        return (width, height);
+    }
+    let scale = DRAFT_LONG_SIDE as f64 / f64::from(longest);
+    let scaled =
+        |side: u32| -> u32 { ((f64::from(side) * scale).round() as u32).clamp(r#final::MIN_SIDE, r#final::MAX_SIDE) };
+    (scaled(width), scaled(height))
+}
+
+/// Orbit sensitivity in radians per screen point, the viewport's own.
+const ORBIT_RADIANS_PER_POINT: f64 = 0.008;
+
+/// Zoom sensitivity per scroll point, the viewport's fine share.
+const ZOOM_PER_SCROLL_POINT: f64 = 0.004;
+
+/// How long the wheel waits before a settled camera redraws, so a run of notches is one render.
+const ZOOM_SETTLE: Duration = Duration::from_millis(250);
 
 /// The longest estimate the status row prints: a day.
 ///
@@ -412,10 +1293,44 @@ fn picture_texture(state: &egui_wgpu::RenderState, width: u32, height: u32) -> w
     })
 }
 
+/// Puts `snapshot` into `slot`, reusing the texture when the size is unchanged, and returns whether
+/// the slot now holds a picture.
+fn put_picture(
+    slot: &mut Option<Shown>,
+    image: &Image,
+    state: &egui_wgpu::RenderState,
+    exposure: f32,
+    noise: NoiseLook,
+    grade: Grade,
+) -> bool {
+    let size = [image.width(), image.height()];
+    if size[0] == 0 || size[1] == 0 {
+        return false;
+    }
+    if slot.as_ref().is_none_or(|shown| shown.size != size) {
+        if let Some(old) = slot.take() {
+            state.renderer.write().free_texture(&old.id);
+        }
+        let texture = picture_texture(state, size[0], size[1]);
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let id = state.renderer.write().register_native_texture(&state.device, &view, wgpu::FilterMode::Linear);
+        *slot = Some(Shown { image: image.clone(), texture, id, size, exposure, noise, grade });
+    } else if let Some(shown) = slot.as_mut() {
+        shown.image = image.clone();
+        shown.exposure = exposure;
+        shown.noise = noise;
+        shown.grade = grade;
+    }
+    if let Some(shown) = slot.as_ref() {
+        write_picture(state, shown);
+    }
+    true
+}
+
 /// Writes `shown`'s radiance into its texture, through the curve the file is written with.
-fn write_picture(state: &egui_wgpu::RenderState, shown: &Shown, exposure: f32) {
+fn write_picture(state: &egui_wgpu::RenderState, shown: &Shown) {
     let [width, height] = shown.size;
-    let pixels = shown.image.to_rgba8(exposure);
+    let pixels = shown.image.to_rgba8_with(shown.exposure, &shown.grade);
     state.queue.write_texture(
         wgpu::TexelCopyTextureInfo {
             texture: &shown.texture,
@@ -436,6 +1351,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn global_light_starts_off_and_reaches_the_render_settings() {
+        let mut place = RenderPlace::new();
+        assert!(!place.settings.global_light, "global light is off out of the box");
+        let request = r#final::Request::new(64, 64, 1).expect("a request");
+        assert!(!place.render_settings(request).expect("a setting").global_light());
+        place.settings.global_light = true;
+        assert!(place.render_settings(request).expect("a setting").global_light());
+        assert!(place.draft_settings(request).expect("a draft setting").global_light());
+    }
+
+    #[test]
+    fn bounces_and_sample_clamp_reach_the_render_and_draft_settings() {
+        let mut place = RenderPlace::new();
+        let request = r#final::Request::new(48, 32, 8).expect("a request");
+        let draft = place.render_settings(request).expect("a setting");
+        assert_eq!(draft.bounces(), r#final::DEFAULT_BOUNCES);
+        assert_eq!(draft.sample_clamp(), 0.0);
+        assert_eq!(draft.effective_sample_clamp(), r#final::MAX_SAMPLE_CLAMP);
+        place.settings.bounces = 6;
+        place.settings.sample_clamp = 25.0;
+        let full = place.render_settings(request).expect("a setting");
+        assert_eq!(full.bounces(), 6);
+        assert_eq!(full.effective_sample_clamp(), 25.0);
+        let draft = place.draft_settings(request).expect("a draft setting");
+        assert_eq!(draft.bounces(), 6, "a camera draft uses the chosen depth too");
+        assert_eq!(draft.effective_sample_clamp(), 25.0);
+    }
+
+    #[test]
     fn a_place_starts_with_the_draft_and_nothing_to_save() {
         let mut place = RenderPlace::new();
         assert!(!place.is_running());
@@ -445,7 +1389,7 @@ mod tests {
         assert_eq!(bounds.max_pixels, r#final::MAX_PIXELS);
         assert!(bounds.max_side >= 2480, "A4 at 300 dpi fits the cap");
         assert!(place.picture().is_none(), "a place that has not drawn anything shows no picture");
-        assert!(!place.image.is_some(), "and holds no image to save");
+        assert!(place.kept.is_none(), "and holds no image to save");
         assert!(place.saved.as_ref().is_none(), "nothing was saved yet");
         // A save before a run is not a run: it is a sentence and the place stays as it was.
         let path = testkit::scratch_dir("render-place-nothing").join("plate.png");
@@ -498,8 +1442,21 @@ mod tests {
         ));
         frame.lighting.key_direction = geom::DVec3::new(0.0, -0.7, 0.7).try_normalize().unwrap_or(geom::DVec3::Z);
         frame.lighting.key_color = [1.0, 1.0, 1.0];
+        // The fixture's key stands for an authored sun, so it is not the built-in global light and
+        // the place's default global-light-off leaves it in the picture.
+        frame.lighting.key_is_default = false;
         let camera = scene::Camera::new(geom::DVec3::new(0.0, 2000.0, 300.0), 3000.0).expect("a camera");
         (frame, camera)
+    }
+
+    /// Holds a small finished pair in `place`, as a run would, for a test of the place's own state.
+    fn hold(place: &mut RenderPlace) {
+        let image = Image::new(8, 8).expect("a small image");
+        place.kept = Some(Kept {
+            pictures: r#final::Pictures::new(image.clone(), image.clone(), 1).expect("one size"),
+            display_raw: image.clone(),
+            display_filtered: image,
+        });
     }
 
     #[test]
@@ -529,7 +1486,7 @@ mod tests {
             other => panic!("the run reported {other:?}"),
         }
         assert!(!path.exists(), "a run with no destination named writes no file");
-        let (_, has_image, saved) = place.page_parts();
+        let (_, has_image, saved, _) = place.page_parts();
         assert!(has_image, "the run's image is kept for a save");
         assert!(saved.is_none(), "a run is not a save");
         // The picture the page draws is the run's, at the picture's own size, and it is the kept image.
@@ -543,10 +1500,10 @@ mod tests {
         let bytes = std::fs::read(&path).expect("the image is on disk");
         assert!(bytes.len() > 100, "a PNG is not empty: {}", bytes.len());
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "the file is a PNG");
-        let kept = place.image.as_ref().expect("the place keeps the finished image");
+        let kept = place.finished_image().expect("the place keeps the finished pair").expect("the pair blends");
         assert_eq!(
             bytes,
-            r#final::image::encode_png(kept, place.settings.exposure).expect("the kept image encodes"),
+            r#final::image::encode_png(&kept, place.settings.exposure).expect("the kept image encodes"),
             "the file is the kept image, toned with the exposure the page shows"
         );
         let second = directory.join("second.png");
@@ -565,7 +1522,7 @@ mod tests {
             Some(Saved::Refused(reason)) => assert!(reason.contains("plate.png"), "{reason}"),
             other => panic!("a failed save answered {other:?}"),
         }
-        assert!(place.image.is_some(), "a failed save keeps the image");
+        assert!(place.kept.is_some(), "a failed save keeps the image");
 
         // The exposure is a live control of the last picture: the same radiance, toned again with
         // the curve the file is written with, and no second run behind it (Y6).
@@ -608,7 +1565,11 @@ mod tests {
         // The first checkpoint arrives within a sample or two of a small image; the loop is bounded so
         // a machine that cannot publish at all fails on the assertion rather than hanging.
         let mut waited = 0;
-        while place.picture().is_none() && waited < 2000 {
+        // A busy machine or a GPU held by another fixture in this binary can take a minute to
+        // compile the pipeline and publish the first checkpoint; the bound only keeps a broken run
+        // from hanging the suite, not a performance limit (Y38 observed the 20 s bound fail while
+        // the learned-denoiser fixture held the device for 70 s).
+        while place.picture().is_none() && waited < 120_000 {
             place.poll(&ctx, Some(&state));
             std::thread::sleep(Duration::from_millis(2));
             waited += 1;
@@ -618,7 +1579,7 @@ mod tests {
         place.wait(&ctx, Some(&state));
         assert!(matches!(place.stage(), Stage::Cancelled(_)), "the run reports a cancel: {:?}", place.stage());
         assert_eq!(place.picture(), Some(shown), "the picture the cancel interrupted stays on the page");
-        assert!(!place.image.is_some(), "a cancelled run keeps no image to save");
+        assert!(place.kept.is_none(), "a cancelled run keeps no image to save");
         assert!(place.save(path.clone()), "the save says there is nothing to write");
         assert!(matches!(place.saved.as_ref(), Some(Saved::Refused(_))));
         assert!(!path.exists(), "a cancelled run writes no file");
@@ -637,7 +1598,326 @@ mod tests {
         // The refusal leaves no numbering behind: the next start is not half of this one.
         let refused = place.start(&ctx, None, frame, camera, 1).expect_err("no device");
         assert!(refused.contains("device"), "{refused}");
-        assert!(!place.take_finished(), "nothing finished, nothing to take");
+        assert!(!place.take_finished(None), "nothing finished, nothing to take");
+    }
+
+    #[test]
+    fn choosing_a_camera_and_resetting_to_its_size_change_the_place_not_the_document() {
+        // U167: the selector names a scene camera by its id, falls back to the document's active
+        // camera when that node is gone, and drops a free orbit so the chosen camera is what renders.
+        use ui::render_page::CameraChoice;
+
+        let mut place = RenderPlace::new();
+        let active = model::Id::new(2).expect("an id");
+        let other = model::Id::new(5).expect("an id");
+        let exists = |id| id == active || id == other;
+        assert_eq!(place.effective_camera_choice(Some(active), exists), CameraChoice::Camera(active));
+        assert_eq!(place.effective_camera_choice(None, exists), CameraChoice::View);
+        place.set_camera_choice(CameraChoice::Camera(other));
+        assert_eq!(place.effective_camera_choice(Some(active), exists), CameraChoice::Camera(other));
+        let missing = model::Id::new(99).expect("an id");
+        place.set_camera_choice(CameraChoice::Camera(missing));
+        assert_eq!(
+            place.effective_camera_choice(Some(active), exists),
+            CameraChoice::Camera(active),
+            "a deleted camera falls back to the scene's active one"
+        );
+
+        // A held picture redraws from the chosen camera, and a free orbit is dropped by the choice.
+        hold(&mut place);
+        let pinned = scene::Camera::new(geom::DVec3::ZERO, 2_000.0).expect("a camera");
+        place.orbit(pinned, 20.0, 5.0);
+        assert!(place.is_free_camera());
+        place.set_camera_choice(CameraChoice::Camera(other));
+        assert!(!place.is_free_camera(), "choosing a camera returns from the free orbit");
+        assert!(place.has_pending_re_render(), "and asks for a picture from it");
+        assert!(place.take_due_re_render(Instant::now()));
+
+        // The camera's frame becomes the picture size, samples and look unchanged.
+        place.settings.samples = 48;
+        place.settings.exposure = 2.0;
+        let size = model::CameraSize::new(2560, 1440).expect("a frame");
+        place.use_camera_size(size);
+        assert_eq!((place.settings.width, place.settings.height), (2560, 1440));
+        assert!(!place.settings.auto_size);
+        assert_eq!(place.settings.samples, 48, "the size reset keeps the sample count");
+        assert_eq!(place.settings.exposure, 2.0, "and the look");
+    }
+
+    #[test]
+    fn the_denoise_tick_and_strength_reblend_the_kept_picture_without_another_run() {
+        // Y23: one run keeps both linear pictures; after it finishes the tick and the strength
+        // rebuild the shown picture and the next saved PNG from the kept pair, with no new run and
+        // no new sample.
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to re-blend a finished picture on");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera) = fixture();
+        let mut place = RenderPlace::new();
+        let directory = testkit::scratch_dir("render-place-look");
+        place.settings.width = 48;
+        place.settings.height = 32;
+        place.settings.samples = 32;
+        place.start(&ctx, Some(&state), frame, camera, 1).expect("the run starts");
+        place.wait(&ctx, Some(&state));
+        assert!(!place.is_running());
+        let kept = place.kept.as_ref().expect("the run keeps both linear pictures");
+        let raw = kept.pictures.raw().clone();
+        let filtered = kept.pictures.filtered().clone();
+        assert_ne!(raw, filtered, "the 32-sample fixture is at the filter's floor and the filter moves it");
+        let exposure = place.settings.exposure;
+        let shown_filtered = place.shown.as_ref().expect("the finished picture is shown").image.clone();
+        assert_eq!(shown_filtered, Snapshot::of(&filtered, 32).expect("a snapshot").image().clone());
+
+        // Off is the raw samples: the shown picture and the next saved file both move, and no run
+        // starts behind it.
+        place.settings.denoise = false;
+        assert!(place.poll(&ctx, Some(&state)), "the tick re-toned the picture");
+        assert!(!place.is_running(), "a Denoise tick traces no sample");
+        assert!(matches!(place.stage(), Stage::Done(_)), "the finished run stays finished");
+        assert_ne!(place.shown.as_ref().expect("shown").image, shown_filtered, "the shown picture changed");
+        let off_path = directory.join("off.png");
+        assert!(place.save(off_path.clone()));
+        assert_eq!(
+            std::fs::read(&off_path).expect("the saved file"),
+            r#final::image::encode_png(&raw, exposure).expect("the raw picture encodes"),
+            "off saves the samples themselves"
+        );
+
+        // On at 100 percent is the filtered picture; the midpoint is the exact blend of the pair.
+        place.settings.denoise = true;
+        place.settings.denoise_strength = 100.0;
+        assert!(place.poll(&ctx, Some(&state)), "the tick re-toned the picture again");
+        assert!(!place.is_running());
+        let on_path = directory.join("on.png");
+        assert!(place.save(on_path.clone()));
+        assert_eq!(
+            std::fs::read(&on_path).expect("the saved file"),
+            r#final::image::encode_png(&filtered, exposure).expect("the filtered picture encodes"),
+            "on at 100 percent saves the filtered picture"
+        );
+        place.settings.denoise_strength = 50.0;
+        assert!(place.poll(&ctx, Some(&state)), "the strength re-toned the picture");
+        assert!(!place.is_running(), "a strength change traces no sample");
+        let half = r#final::blend(&raw, &filtered, 0.5).expect("the midpoint blend");
+        let half_path = directory.join("half.png");
+        assert!(place.save(half_path.clone()));
+        assert_eq!(
+            std::fs::read(&half_path).expect("the saved file"),
+            r#final::image::encode_png(&half, exposure).expect("the midpoint encodes"),
+            "the midpoint saves exactly the blend of the pair"
+        );
+        assert_ne!(place.shown.as_ref().expect("shown").image, shown_filtered, "the midpoint is its own picture");
+        assert!(!place.poll(&ctx, Some(&state)), "an unchanged look is not a second tone");
+        place.release(&state);
+    }
+
+    #[test]
+    fn the_time_budget_is_a_setting_of_the_next_run_and_starts_at_no_limit() {
+        // Y21: zero is no limit; a number of seconds reaches the tracer's render settings.
+        let mut place = RenderPlace::new();
+        assert_eq!(place.settings.budget_seconds, 0, "the place opens with no time limit");
+        let request = r#final::Request::new(64, 64, 1).expect("a small request");
+        assert_eq!(place.render_settings(request).expect("the settings build").time_budget(), 0.0);
+        place.settings.budget_seconds = 12;
+        assert_eq!(place.render_settings(request).expect("the settings build").time_budget(), 12.0);
+        place.settings.budget_seconds = 99_999;
+        place.settings.clamp(RenderPlace::bounds());
+        assert_eq!(place.settings.budget_seconds, ui::render_page::MAX_TIME_BUDGET_SECONDS);
+    }
+
+    #[test]
+    fn the_learned_denoise_switch_is_off_by_default_and_reaches_the_render_settings() {
+        // Y20: the learned pass is an option of the next run, off unless the page ticked it.
+        let mut place = RenderPlace::new();
+        assert!(!place.settings.neural, "the place opens with the learned filter off");
+        let request = r#final::Request::new(64, 64, 1).expect("a small request");
+        assert!(!place.render_settings(request).expect("the settings build").neural_denoise());
+        place.settings.neural = true;
+        assert!(
+            place.render_settings(request).expect("the settings build").neural_denoise(),
+            "the switch reaches the tracer's render settings"
+        );
+        place.settings.denoise = false;
+        assert!(
+            !place.render_settings(request).expect("the settings build").neural_denoise()
+                || !place.render_settings(request).expect("the settings build").denoises(),
+            "the filter off still asks for the raw samples"
+        );
+    }
+
+    #[test]
+    fn a_camera_draft_keeps_the_page_look_but_never_runs_the_learned_pass_or_budget() {
+        // The draft preview is the camera's quick look while the pointer moves: exposure, studio and
+        // the wavelet Denoise follow the page, but the learned pass and the time budget are final
+        // render work and never slow a draft (Y20, Y21).
+        let mut place = RenderPlace::new();
+        let request = r#final::Request::new(480, 270, 8).expect("a draft request");
+        place.settings.exposure = 2.0;
+        place.settings.studio = 40.0;
+        place.settings.denoise_strength = 60.0;
+        place.settings.neural = true;
+        place.settings.budget_seconds = 30;
+        let full = place.render_settings(request).expect("the full settings build");
+        assert!(full.neural_denoise(), "the full render honours the learned switch");
+        assert_eq!(full.time_budget(), 30.0, "and the time budget");
+        let draft = place.draft_settings(request).expect("the draft settings build");
+        assert_eq!(draft.exposure(), 2.0, "the draft keeps the exposure");
+        assert_eq!(draft.environment(), [0.4; 3], "and the studio");
+        assert!(draft.denoises(), "and the wavelet filter");
+        assert_eq!(draft.denoise_strength(), 0.6, "at the page's strength");
+        assert!(!draft.neural_denoise(), "a draft never pays for the learned pass");
+        assert_eq!(draft.time_budget(), 0.0, "nor for the split direct/indirect budget path");
+        // The same hold with Denoise off keeps the raw samples in both.
+        place.settings.denoise = false;
+        let draft = place.draft_settings(request).expect("the draft settings build");
+        assert!(!draft.denoises());
+        assert!(!draft.neural_denoise());
+        assert_eq!(draft.time_budget(), 0.0);
+    }
+
+    #[test]
+    fn a_finished_draft_hands_its_tracer_back_for_the_next_camera_move() {
+        // U167: a camera move must not rebuild the shader and the frame's BVH on every draft. The
+        // draft hands its tracer back when it finishes and the next move takes that one instead.
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to reuse a draft tracer on");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera) = fixture();
+        let mut place = RenderPlace::new();
+        place.mode = PictureMode::Camera;
+        place.settings.width = 64;
+        place.settings.height = 48;
+        place.start_draft(&ctx, Some(&state), frame.clone(), camera, 1).expect("the first draft starts");
+        while place.draft.as_ref().is_some_and(|job| !job.thread.is_finished()) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        place.poll(&ctx, Some(&state));
+        assert!(place.tracer.is_some(), "the finished draft keeps its tracer for the next move");
+        place.start_draft(&ctx, Some(&state), frame, camera, 1).expect("the second draft starts");
+        assert!(place.tracer.is_none(), "and the next draft takes that tracer instead of building one");
+        while place.draft.as_ref().is_some_and(|job| !job.thread.is_finished()) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        place.poll(&ctx, Some(&state));
+        assert!(place.tracer.is_some(), "the second draft hands it back too");
+        place.release(&state);
+    }
+
+    #[test]
+    fn a_look_change_retones_the_kept_picture_without_another_run() {
+        // Y22: the kept linear snapshot is re-toned by the grade on the next poll; no sample is
+        // traced, the saved PNG and the shown picture agree, and the neutral default is today's.
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to re-tone a finished picture on");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera) = fixture();
+        let mut place = RenderPlace::new();
+        let directory = testkit::scratch_dir("render-place-grade");
+        place.settings.width = 48;
+        place.settings.height = 32;
+        place.settings.samples = 2;
+        place.start(&ctx, Some(&state), frame, camera, 1).expect("the run starts");
+        place.wait(&ctx, Some(&state));
+        assert!(!place.is_running());
+        let kept = place.kept.as_ref().expect("the run keeps the picture").pictures.filtered().clone();
+        let exposure = place.settings.exposure;
+        let neutral_path = directory.join("neutral.png");
+        assert!(place.save(neutral_path.clone()));
+        assert_eq!(
+            std::fs::read(&neutral_path).expect("the saved file"),
+            r#final::image::encode_png(&kept, exposure).expect("the neutral picture encodes"),
+            "the defaults reproduce today's picture byte for byte"
+        );
+        let before = place.shown.as_ref().expect("shown").image.clone();
+        place.settings.look_curve = LookCurve::Agx;
+        place.settings.saturation = 140.0;
+        place.settings.temperature = 8500.0;
+        assert!(place.poll(&ctx, Some(&state)), "the look re-toned the picture");
+        assert!(!place.is_running(), "a look change traces no sample");
+        assert!(matches!(place.stage(), Stage::Done(_)), "the finished run stays finished");
+        assert_eq!(place.shown.as_ref().expect("shown").image, before, "the linear radiance did not change");
+        let grade = place.grade();
+        assert_ne!(grade, Grade::new(), "the grade moved off neutral");
+        let graded_path = directory.join("graded.png");
+        assert!(place.save(graded_path.clone()));
+        let saved = std::fs::read(&graded_path).expect("the graded file");
+        assert_eq!(
+            saved,
+            r#final::image::encode_png_with(&kept, exposure, &grade).expect("the graded picture encodes"),
+            "the saved PNG is the kept picture toned with the look"
+        );
+        assert_ne!(saved, std::fs::read(&neutral_path).expect("the neutral file"));
+        // The displayed snapshot applies the same grade to the same picture the file is written of.
+        let shown = place.shown.as_ref().expect("shown");
+        assert_eq!(shown.grade, grade, "the shown texture carries the grade");
+        assert_eq!(
+            shown.image.to_rgba8_with(shown.exposure, &shown.grade),
+            kept.to_rgba8_with(exposure, &grade),
+            "the displayed pixels and the saved PNG agree at the same settings"
+        );
+        assert!(!place.poll(&ctx, Some(&state)), "an unchanged look is not a second tone");
+        place.release(&state);
+    }
+
+    #[test]
+    fn the_page_and_the_final_crate_agree_on_every_look_bound() {
+        use ui::render_page as page;
+        assert_eq!(page::MIN_TEMPERATURE, r#final::look::MIN_TEMPERATURE);
+        assert_eq!(page::MAX_TEMPERATURE, r#final::look::MAX_TEMPERATURE);
+        assert_eq!(page::NEUTRAL_TEMPERATURE, r#final::look::NEUTRAL_TEMPERATURE);
+        assert_eq!(page::MAX_TINT, r#final::look::MAX_TINT);
+        assert_eq!(page::MAX_GLARE_THRESHOLD, r#final::look::MAX_BLOOM_THRESHOLD);
+        assert_eq!(page::MIN_GLARE_RADIUS, r#final::look::MIN_BLOOM_RADIUS);
+        assert_eq!(page::MAX_GLARE_RADIUS, r#final::look::MAX_BLOOM_RADIUS);
+        assert_eq!(page::MAX_GLARE_PERCENT, r#final::look::MAX_BLOOM_PERCENT);
+        assert_eq!(page::MIN_CONTRAST_PERCENT, r#final::look::MIN_CONTRAST_PERCENT);
+        assert_eq!(page::MAX_CONTRAST_PERCENT, r#final::look::MAX_CONTRAST_PERCENT);
+        assert_eq!(page::MAX_SATURATION_PERCENT, r#final::look::MAX_SATURATION_PERCENT);
+        assert_eq!(page::MAX_VIGNETTE_PERCENT, r#final::look::MAX_VIGNETTE_PERCENT);
+        assert_eq!(page::MAX_ABERRATION_PERCENT, r#final::look::MAX_ABERRATION_PERCENT);
+        assert_eq!(page::MAX_TIME_BUDGET_SECONDS as f32, r#final::MAX_TIME_BUDGET_SECONDS);
+    }
+
+    #[test]
+    fn a_finished_run_reports_the_samples_it_took_even_when_the_budget_ends_it_early() {
+        // Y21: take_finished reads the pictures' sample count into the done reading, so a run a time
+        // budget ended early says how many samples it took instead of claiming its cap.
+        let mut place = RenderPlace::new();
+        let image = Image::new(8, 8).expect("a small image");
+        let pictures = r#final::Pictures::new(image.clone(), image, 3).expect("one size");
+        let progress = Arc::new(Progress::new(512));
+        let snapshots = Arc::new(Snapshots::new());
+        let thread = std::thread::spawn(move || (Ok(pictures), None));
+        place.job = Some(Job {
+            progress,
+            snapshots,
+            thread,
+            width: 8,
+            height: 8,
+            total: 512,
+            started: Instant::now(),
+            inner: None,
+        });
+        while place.job.as_ref().is_some_and(|job| !job.thread.is_finished()) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let _ = place.take_finished(None);
+        match place.stage() {
+            Stage::Done(run) => {
+                assert_eq!(run.done, 3, "the status row reports the samples actually taken");
+                assert_eq!(run.total, 512, "against the cap the request named");
+            }
+            other => panic!("the finish reported {other:?}"),
+        }
+        assert!(place.kept.is_some(), "the picture is kept for a save");
+        assert!(!place.is_running());
     }
 
     #[test]
@@ -651,5 +1931,367 @@ mod tests {
             None,
             "a week of rendering is not an estimate a person acts on"
         );
+    }
+
+    #[test]
+    fn a_gesture_detaches_the_camera_and_a_settled_one_asks_for_a_redraw() {
+        use geom::DVec3;
+
+        let mut place = RenderPlace::new();
+        let pinned = scene::Camera::new(DVec3::ZERO, 2_000.0).expect("a camera").looked_from(
+            DVec3::new(0.0, -2_000.0, 800.0),
+            DVec3::X,
+            DVec3::Z,
+            DVec3::Y,
+        );
+        assert!(!place.is_free_camera(), "a fresh place follows the scene's camera");
+        assert_eq!(place.camera_for(pinned), pinned, "and renders through it");
+
+        // A fresh place has no picture to redraw: turning it detaches the camera and asks for nothing.
+        place.orbit(pinned, 20.0, 5.0);
+        assert!(place.is_free_camera(), "the gesture detaches a free camera");
+        let turned = place.camera_for(pinned);
+        assert_ne!(turned.eye(), pinned.eye(), "the free camera turned about the same target");
+        assert_eq!(turned.aperture(), pinned.aperture(), "and kept the lens");
+        place.settle_camera();
+        assert!(!place.has_pending_re_render(), "nothing to redraw before the first run");
+
+        // Once the place holds a picture, a settled gesture asks for a redraw of the new camera and
+        // the redraw is taken when it is due and no run is in flight.
+        hold(&mut place);
+        place.settle_camera();
+        assert!(place.has_pending_re_render());
+        assert!(place.take_due_re_render(Instant::now()), "a settled drag is due at once");
+        assert!(!place.has_pending_re_render(), "and is taken once");
+
+        // The wheel waits a moment, so a run of notches is one render rather than one per notch.
+        place.zoom(pinned, 10.0);
+        place.settle_zoom();
+        assert!(place.has_pending_re_render());
+        assert!(!place.take_due_re_render(Instant::now()), "the wheel waits for its notches to pause");
+
+        // Reset drops the free camera and asks for the scene's own picture again.
+        place.reset_camera();
+        assert!(!place.is_free_camera());
+        assert_eq!(place.camera_for(pinned), pinned);
+    }
+
+    #[test]
+    fn a_loaded_environment_map_reaches_the_render_settings_and_no_map_keeps_them_bare() {
+        let mut place = RenderPlace::new();
+        let request = r#final::Request::new(32, 32, 1).expect("a small request");
+        assert!(place.render_settings(request).expect("the settings").environment_map().is_none());
+        let image = scene::HdriImage::new(1, 1, vec![[1.0, 1.0, 1.0]]).expect("a texel");
+        let map = scene::EnvironmentMap::new(image, 0.0, 1.0).expect("a map");
+        place.set_environment_map(Some(map.clone()));
+        let settings = place.render_settings(request).expect("the settings");
+        assert_eq!(settings.environment_map(), Some(&map), "the map reaches the tracer's render settings");
+        place.set_environment_map(None);
+        assert!(place.render_settings(request).expect("the settings").environment_map().is_none());
+    }
+    /// A room lit by an authored key and two named point lights, for a mixed render (Y27).
+    fn mixed_fixture() -> (scene::SceneFrame, scene::Camera, r#final::LightIds, Vec<(u64, [f32; 3])>) {
+        let (mut frame, camera) = fixture();
+        frame.lighting.key_color = [0.7, 0.68, 0.64];
+        frame.lighting.key_is_default = false;
+        let first_colour = [1.0, 0.9, 0.8];
+        let second_colour = [0.8, 0.9, 1.0];
+        frame.lighting.points.push(scene::PointLight {
+            position: geom::DVec3::new(-400.0, 1200.0, 900.0),
+            color: first_colour,
+            power: 800.0,
+            proxy: false,
+        });
+        frame.lighting.points.push(scene::PointLight {
+            position: geom::DVec3::new(500.0, 1100.0, 800.0),
+            color: second_colour,
+            power: 600.0,
+            proxy: false,
+        });
+        let ids = r#final::LightIds { key: Some(101), points: vec![Some(102), Some(103)], areas: Vec::new() };
+        let bases = vec![(101, [1.0, 1.0, 1.0]), (102, first_colour), (103, second_colour)];
+        (frame, camera, ids, bases)
+    }
+
+    /// Relative RMSE of one linear picture against another, against the reference's own power.
+    fn picture_error(picture: &Image, reference: &Image) -> f64 {
+        let mut squared = 0.0f64;
+        let mut power = 0.0f64;
+        for (pixel, truth) in picture.linear().iter().zip(reference.linear()) {
+            for channel in 0..3 {
+                let (pixel, truth) = (f64::from(pixel[channel]), f64::from(truth[channel]));
+                squared += (truth - pixel) * (truth - pixel);
+                power += truth * truth;
+            }
+        }
+        if power <= 0.0 { f64::INFINITY } else { (squared / power).sqrt() }
+    }
+
+    #[test]
+    fn the_light_mix_recombines_a_switched_light_without_a_new_run_and_keeps_the_scene_alone() {
+        // Y27: the Shell keeps the per-light channels of one mixed run; a Scene lights row then
+        // switches or scales a light in the kept picture, with no second trace, no job and no
+        // document or visibility change.
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to mix a finished picture on");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera, ids, bases) = mixed_fixture();
+        let mut place = RenderPlace::new();
+        place.settings.width = 32;
+        place.settings.height = 24;
+        place.settings.samples = 96;
+        place.settings.light_mix = true;
+        place.set_light_ids(ids.clone());
+        place.set_light_bases(bases.clone());
+        place.start(&ctx, Some(&state), frame.clone(), camera, 1).expect("the run starts");
+        place.wait(&ctx, Some(&state));
+        assert!(matches!(place.stage(), Stage::Done(_)), "the mixed run finished");
+        let builds = place.tracer.as_ref().map(r#final::Tracer::build_count);
+        let kept = place.kept.as_ref().expect("the place keeps the picture");
+        assert!(kept.pictures.has_mix(), "the run kept per-light channels");
+        assert_eq!(kept.pictures.mix_ids(), &[101, 102, 103], "the key and both lamps");
+        assert!(
+            place.render_settings(r#final::Request::new(32, 24, 96).expect("a request")).expect("settings").light_mix(),
+            "the Light mix tick reaches the next run's settings"
+        );
+        let lamp = model::Id::new(103).expect("a light id");
+        let row = place.mix_option(lamp).expect("the lamp has a kept-mix row");
+        assert!(row.on && (row.strength - 100.0).abs() < 1e-6, "the row starts as traced");
+        let shown_before = place.shown.as_ref().expect("shown").image.clone();
+
+        // Switch the second lamp off in the mix: the picture recomposes at once, with no run.
+        assert!(place.edit_mix(Some(&state), MixEdit::Switch { id: lamp, on: false }), "the mix recomposed");
+        assert!(!place.is_running(), "a mix switch starts no run");
+        assert!(place.job.is_none(), "and no worker thread");
+        assert!(!place.take_due_re_render(Instant::now()), "and asks for no redraw");
+        assert_eq!(place.tracer.as_ref().map(r#final::Tracer::build_count), builds, "no second trace tree");
+        assert!(matches!(place.stage(), Stage::Done(_)), "the finished stage stays finished");
+        assert!(!place.mix_option(lamp).expect("row").on, "the row follows the mix");
+        assert_ne!(place.shown.as_ref().expect("shown").image, shown_before, "the shown picture moved");
+        assert!(place.saved.is_none(), "an earlier save describes an earlier picture");
+        place.settings.denoise = true;
+        let _ = place.poll(&ctx, Some(&state));
+        assert!(!place.is_running());
+
+        // The recombined picture matches a render done with that light removed from the frame.
+        let mut without = frame.clone();
+        without.lighting.points.truncate(1);
+        let mut reference = RenderPlace::new();
+        reference.settings.width = 32;
+        reference.settings.height = 24;
+        reference.settings.samples = 96;
+        reference.start(&ctx, Some(&state), without, camera, 1).expect("the reference starts");
+        reference.wait(&ctx, Some(&state));
+        let switched = &place.kept.as_ref().expect("kept").pictures;
+        let target = &reference.kept.as_ref().expect("kept reference").pictures;
+        let error = picture_error(switched.raw(), target.raw());
+        println!("the switched-off mix raw picture is {:.2}% off the light-off render", error * 100.0);
+        assert!(error < 0.05, "the switched-off mix is the light-off render: {error}");
+
+        // Strength and colour edits recombine the same kept channels, still with no run.
+        let first = model::Id::new(102).expect("a light id");
+        assert!(place.edit_mix(Some(&state), MixEdit::Strength { id: first, percent: 150.0 }));
+        assert_eq!(place.mix_option(first).expect("row").strength, 150.0);
+        assert!(place.edit_mix(Some(&state), MixEdit::Colour { id: first, colour: [1.0, 0.5, 0.2] }));
+        assert_eq!(place.mix_option(first).expect("row").colour, [1.0, 0.5, 0.2]);
+        assert!(!place.is_running(), "strength and colour trace nothing");
+        assert_eq!(place.tracer.as_ref().map(r#final::Tracer::build_count), builds);
+
+        // Switching the lamp back on returns the all-on picture byte for byte: the kept all-on pair
+        // is what the identity mix hands back.
+        assert!(place.edit_mix(Some(&state), MixEdit::Switch { id: lamp, on: true }));
+        assert!(place.edit_mix(Some(&state), MixEdit::Strength { id: first, percent: 100.0 }));
+        assert!(place.edit_mix(
+            Some(&state),
+            MixEdit::Colour {
+                id: first,
+                colour: bases.iter().find(|(id, _)| *id == 102).map_or([1.0; 3], |(_, c)| *c)
+            }
+        ));
+        let back_on = &place.kept.as_ref().expect("kept").pictures;
+        let after = kitchen_placeholder(&ctx, &state, &frame, camera, &ids, &bases);
+        assert_eq!(back_on.raw(), &after.raw, "all lights back on is the all-on raw picture byte for byte");
+        assert_eq!(back_on.filtered(), &after.filtered, "and the all-on filtered picture");
+        place.release(&state);
+        reference.release(&state);
+    }
+
+    /// One plain mixed render of `frame`, for comparing the all-on picture a recombination returns.
+    struct AllOn {
+        raw: Image,
+        filtered: Image,
+    }
+
+    fn kitchen_placeholder(
+        ctx: &eframe::egui::Context,
+        state: &egui_wgpu::RenderState,
+        frame: &scene::SceneFrame,
+        camera: scene::Camera,
+        ids: &r#final::LightIds,
+        bases: &[(u64, [f32; 3])],
+    ) -> AllOn {
+        let mut place = RenderPlace::new();
+        place.settings.width = 32;
+        place.settings.height = 24;
+        place.settings.samples = 96;
+        place.settings.light_mix = true;
+        place.set_light_ids(ids.clone());
+        place.set_light_bases(bases.to_vec());
+        place.start(ctx, Some(state), frame.clone(), camera, 1).expect("the all-on run starts");
+        place.wait(ctx, Some(state));
+        let kept = place.kept.as_ref().expect("the all-on picture is kept");
+        AllOn { raw: kept.pictures.raw().clone(), filtered: kept.pictures.filtered().clone() }
+    }
+    #[test]
+    fn the_render_place_plan_carries_a_crop_and_a_region() {
+        // Y28: the shell's plan turns the page's area settings into the one tracer request: the
+        // camera frame stays the chosen size, the output is the rectangle, and the request is
+        // padded for the filter. A rectangle outside the frame is a sentence with its numbers.
+        let (frame, camera) = fixture();
+        let _ = frame;
+        let mut place = RenderPlace::new();
+        {
+            let (settings, _, _, _) = place.page_parts();
+            settings.width = 64;
+            settings.height = 48;
+            settings.samples = 4;
+            settings.auto_size = false;
+            settings.denoise = true;
+            settings.area = ui::render_page::RenderArea::Crop;
+            settings.crop_x = 16;
+            settings.crop_y = 16;
+            settings.crop_width = 24;
+            settings.crop_height = 16;
+        }
+        let plan = place.plan(camera, None).expect("the crop plans");
+        assert_eq!(plan.output_size(), (24, 16), "the output image is the rectangle's size");
+        assert_eq!((plan.request.frame_width(), plan.request.frame_height()), (64, 48), "the camera frame is whole");
+        let window = plan.request.window();
+        let pad = r#final::denoise_pad_rows();
+        assert_eq!(
+            (window.x, window.y, window.width, window.height),
+            (16 - pad, 16 - pad, 24 + 2 * pad, 16 + 2 * pad),
+            "the traced window is the rectangle with its filter margin"
+        );
+        assert_eq!((plan.request.width(), plan.request.height()), (window.width, window.height));
+        assert!(plan.inner.is_some());
+
+        // Without the filter there is no margin: the request is the rectangle itself.
+        place.settings.denoise = false;
+        let bare = place.plan(camera, None).expect("the unfiltered crop plans");
+        assert_eq!(
+            (bare.request.window().x, bare.request.window().y, bare.request.width(), bare.request.height()),
+            (16, 16, 24, 16)
+        );
+
+        // A rectangle leaving the frame is refused with a sentence naming the numbers.
+        place.settings.crop_x = 50;
+        let error = place.plan(camera, None).expect_err("a crop outside the frame is refused");
+        assert!(error.contains("24") && error.contains("50") && error.contains("64"), "{error}");
+        assert!(error.contains("frame"), "{error}");
+
+        // A region frames the chosen node's projected world box with the same plan.
+        let project = testkit::sample_project();
+        let region = project
+            .query(&model::NodeQuery::any())
+            .into_iter()
+            .find(|id| *id != project.root().id() && project.bounds_world(*id).is_some())
+            .expect("the sample project has a node with a box");
+        let (min, max) = project.bounds_world(region).expect("a box");
+        let centre = (min + max) * 0.5;
+        let radius = (max - min).length().max(100.0);
+        let camera = scene::Camera::new(centre, radius * 2.5 + 500.0).expect("a fitting camera");
+        {
+            let (settings, _, _, _) = place.page_parts();
+            settings.width = 256;
+            settings.height = 192;
+            settings.area = ui::render_page::RenderArea::Region;
+            settings.region = Some(region);
+            settings.denoise = true;
+        }
+        let plan = place.plan(camera, Some(&project)).expect("the region plans");
+        let rect = crate::render_plan::region_rect(&project, region, camera, 256, 192).expect("the region rect");
+        assert_eq!(plan.output_size(), (rect.width, rect.height), "the output is the node's region");
+        assert!(plan.request.window().width >= rect.width);
+        // A region with no node chosen is a sentence, not the whole frame by accident.
+        place.settings.region = None;
+        let error = place.plan(camera, Some(&project)).expect_err("a region needs a node");
+        assert!(error.contains("node"), "{error}");
+    }
+
+    #[test]
+    fn a_crop_render_outputs_the_rectangle_and_matches_the_full_render_pixels() {
+        // Y28: the Render place renders the same request the CLI builds for a crop; the output is
+        // the rectangle's own pixels, and with the filter on the padded margin makes them the full
+        // render's pixels over that rectangle.
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to render a crop on");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera) = fixture();
+        let render = |place: &mut RenderPlace| {
+            place.settings.width = 64;
+            place.settings.height = 48;
+            place.settings.samples = 4;
+            place.settings.auto_size = false;
+            place.settings.denoise = true;
+            let plan = place.plan(camera, None).expect("the plan");
+            place.set_plan(Ok(plan));
+            place.start(&ctx, Some(&state), frame.clone(), camera, 1).expect("the run starts");
+            place.wait(&ctx, Some(&state));
+        };
+        let mut full = RenderPlace::new();
+        full.settings.area = ui::render_page::RenderArea::Full;
+        render(&mut full);
+        let full_raw = full.kept.as_ref().expect("the full picture").pictures.raw().clone();
+        let full_filtered = full.kept.as_ref().expect("the full picture").pictures.filtered().clone();
+        assert_eq!((full_raw.width(), full_raw.height()), (64, 48));
+
+        let (crop_x, crop_y, crop_width, crop_height) = (16, 16, 24, 16);
+        let mut cropped = RenderPlace::new();
+        {
+            let (settings, _, _, _) = cropped.page_parts();
+            settings.area = ui::render_page::RenderArea::Crop;
+            settings.crop_x = crop_x;
+            settings.crop_y = crop_y;
+            settings.crop_width = crop_width;
+            settings.crop_height = crop_height;
+        }
+        render(&mut cropped);
+        match cropped.stage() {
+            Stage::Done(run) => assert_eq!((run.width, run.height, run.done), (24, 16, 4)),
+            other => panic!("the crop run reported {other:?}"),
+        }
+        let picture = cropped.kept.as_ref().expect("the crop picture").pictures.clone();
+        assert_eq!((picture.raw().width(), picture.raw().height()), (24, 16), "the output image is the crop");
+        let raw = picture.raw();
+        let filtered = picture.filtered();
+        for y in 0..crop_height {
+            for x in 0..crop_width {
+                let expected = full_raw.radiance_at(crop_x + x, crop_y + y).expect("the full pixel");
+                assert_eq!(
+                    raw.radiance_at(x, y).expect("the crop pixel"),
+                    expected,
+                    "the raw crop pixel ({x},{y}) is the full render's own"
+                );
+                let expected_filtered =
+                    full_filtered.radiance_at(crop_x + x, crop_y + y).expect("the full filtered pixel");
+                assert_eq!(
+                    filtered.radiance_at(x, y).expect("the crop filtered pixel"),
+                    expected_filtered,
+                    "the filtered crop pixel ({x},{y}) is the full render's own"
+                );
+            }
+        }
+        assert_eq!(
+            cropped.picture().map(|picture| (picture.width, picture.height)),
+            Some((24, 16)),
+            "the page draws the crop at the rectangle's own size"
+        );
+        full.release(&state);
+        cropped.release(&state);
     }
 }

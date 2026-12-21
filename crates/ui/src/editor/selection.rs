@@ -82,12 +82,12 @@ impl SelectionBand {
     /// card and menu masks it (ADR 0123). A window draws a solid outline and a crossing band a
     /// dashed one, both in the selection ink, so which rule the release will apply is visible before
     /// it acts.
-    pub fn paint(self, ui: &egui::Ui, viewport: Rect) {
+    pub fn paint(self, ui: &egui::Ui, viewport: Rect, ink: egui::Color32) {
         let rect = self.rect().intersect(viewport);
         if !rect.is_positive() {
             return;
         }
-        let (ink, fill) = theme::selection_band();
+        let (ink, fill) = theme::selection_band_ink(ink);
         let painter = ui.painter().with_clip_rect(viewport);
         painter.rect_filled(rect, 0.0, fill);
         let outline = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()];
@@ -360,6 +360,30 @@ impl Editor {
             self.selection.replace(child);
         }
         false
+    }
+
+    /// Enters one container from the inspector header: a product opens as the working product, a
+    /// group opens as a viewport level and its first child is selected.
+    ///
+    /// The whole action is view state — no field, no revision and no undo entry (U186).
+    pub fn enter_group(&mut self, session: &mut Session, container: Id) {
+        let root = session.project().root().id();
+        let Some(node) = session.project().container(container) else { return };
+        if container == root {
+            return;
+        }
+        if node.is_product() {
+            self.open_product(session, container);
+            return;
+        }
+        let first = node.children().first().map(model::Node::id);
+        self.initialized = true;
+        self.open.insert(container);
+        if let Some(child) = first {
+            self.selection.replace(child);
+        } else {
+            self.selection.replace(container);
+        }
     }
 
     /// Closes one level and returns the selection to the container that owns it.

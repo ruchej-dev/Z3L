@@ -41,15 +41,16 @@
 
 use eframe::egui;
 use egui::{Response, Ui};
+use engine::{NodeContactPlace, contact_place_attachment};
 use geom::DVec3;
-use model::{Capture, Id, MoveRule, Placement};
+use model::{Capture, ContactError, Id, MoveRule, Placement, Project};
 use scene::{Camera, MAX_DISTANCE_MM};
 use units::Length;
 
 use crate::gizmo_math::{
-    Axis, AxisFrame, CarryPlane, HandleSpec, MoveKind, MoveTarget, PlacementCommit, Preview, PreviewKey, Target,
-    commit_translation, dominant_axis, hit_axis, named_axis, on_step, paint_axis_handles, planar, ray_to, screen_point,
-    stop_text, travel_frame,
+    Axis, AxisFrame, CarryPlane, ContactPlaceCommit, HandleSpec, MoveKind, MoveTarget, PlacementChange,
+    PlacementCommit, Preview, PreviewKey, Target, commit_translation, dominant_axis, hit_axis, named_axis, on_step,
+    paint_axis_handles, planar, ray_to, screen_point, stop_text, surface_under, travel_frame,
 };
 
 /// The smallest travel, in points, that names an axis.
@@ -201,6 +202,42 @@ struct Drag {
     /// A command that lands under the hand makes both stale, so the hold ends rather than committing
     /// a distance measured against a scene that is no longer there (N25).
     revision: model::Revision,
+    /// The host plane a carried bound item slides on, when the single target is contact-bound (H5).
+    bound: Option<BoundDrag>,
+    /// The other opposing host face under the pointer, when a carried bound item would jump there.
+    rehost: Option<Rehost>,
+    /// Whether the held handle asked to lift a bound item off its host face this frame.
+    lift_attempt: bool,
+}
+
+/// The host a carried bound item is attached to, read once when the drag starts (H5).
+#[derive(Clone, Copy, Debug)]
+struct BoundDrag {
+    /// The current host node.
+    host: Id,
+    /// The host face outward normal in world space.
+    face_world: DVec3,
+    /// The item's world placement when the drag started.
+    start_world: Placement,
+}
+
+/// Another opposing allowed host face under the pointer a bound item would jump to (H5).
+#[derive(Clone, Debug)]
+struct Rehost {
+    /// The host face under the pointer.
+    host: Id,
+    /// The world contact point on that face.
+    point: DVec3,
+    /// The outward normal of that face.
+    normal: DVec3,
+    /// The item placement relative to its parent the attachment computes.
+    placement: Placement,
+    /// The same placement in world space, for the preview.
+    world: Placement,
+    /// The command parameters the release will dispatch.
+    place: NodeContactPlace,
+    /// The world translation difference from the drag's start, for carried-delta readouts.
+    delta: DVec3,
 }
 
 /// Persistent state of the translate gizmo.
@@ -282,6 +319,11 @@ impl TranslateGizmo {
     /// The drawable ids and world delta the renderer should preview, if a drag moved something.
     pub(crate) fn preview(&self) -> Option<Preview<'_>> {
         let drag = self.drag.as_ref()?;
+        if let Some(rehost) = &drag.rehost
+            && let Some(bound) = &drag.bound
+        {
+            return Some(Preview::Rigid { drawables: &drag.drawables, from: bound.start_world, to: rehost.world });
+        }
         if drag.delta == DVec3::ZERO {
             return None;
         }
@@ -291,6 +333,15 @@ impl TranslateGizmo {
     /// The preview identity used to avoid re-uploading an unchanged drag.
     pub(crate) fn preview_key(&self) -> Option<PreviewKey> {
         let drag = self.drag.as_ref()?;
+        if let Some(rehost) = &drag.rehost {
+            let translation = rehost.world.translation();
+            let rotation = rehost.world.rotation();
+            return Some(PreviewKey::Rigid {
+                node: drag.node,
+                translation: [translation.x.to_bits(), translation.y.to_bits(), translation.z.to_bits()],
+                rotation: [rotation.x.to_bits(), rotation.y.to_bits(), rotation.z.to_bits(), rotation.w.to_bits()],
+            });
+        }
         if drag.delta == DVec3::ZERO {
             return None;
         }
@@ -298,6 +349,12 @@ impl TranslateGizmo {
             node: drag.node,
             delta: [drag.delta.x.to_bits(), drag.delta.y.to_bits(), drag.delta.z.to_bits()],
         })
+    }
+
+    /// The host face a carried bound item would jump to under the pointer, for the face highlight (H5).
+    pub(crate) fn rehost_face(&self) -> Option<(Id, DVec3, DVec3)> {
+        let rehost = self.drag.as_ref()?.rehost.as_ref()?;
+        Some((rehost.host, rehost.point, rehost.normal))
     }
 
     /// The world axis of the drag in progress, if any.
@@ -333,6 +390,11 @@ impl TranslateGizmo {
     /// the card shows is exactly the one `commit_translation` would dispatch this frame (U137).
     pub(crate) fn live_placement(&self, node: Id) -> Option<Placement> {
         let drag = self.drag.as_ref()?;
+        if let Some(rehost) = &drag.rehost
+            && drag.node == node
+        {
+            return Some(rehost.placement);
+        }
         if drag.delta == DVec3::ZERO {
             return None;
         }
@@ -437,8 +499,19 @@ impl TranslateGizmo {
                 .map_or((None, None), |(distance, capture)| (Some(distance), capture)),
         };
         if let Some(distance) = distance.filter(|distance| distance.is_finite()) {
-            drag.delta = drag.frame.axis(axis) * distance;
-            drag.capture = capture;
+            let raw = drag.frame.axis(axis) * distance;
+            if let Some(bound) = drag.bound {
+                let normal_part = raw.dot(bound.face_world);
+                let projected = project_onto_plane(raw, bound.face_world);
+                drag.lift_attempt =
+                    projected.length() <= 1.0e-6 && normal_part.abs() > model::CONTACT_PLANE_TOLERANCE_MM;
+                drag.delta = projected;
+                drag.capture = None;
+            } else {
+                drag.delta = raw;
+                drag.capture = capture;
+                drag.lift_attempt = false;
+            }
             // The held drag's one-axis line: the piece, the cursor, the distance the rule allowed
             // and the surface a snap landed it on (ADR 0168).
             log::debug!(
@@ -456,6 +529,9 @@ impl TranslateGizmo {
         }
         if !down {
             self.consumed_click = true;
+            if drag.bound.is_some() && drag.lift_attempt {
+                return Err(ContactError::OffPlane.to_string());
+            }
             let commit = commit_translation(&drag.targets, drag.delta, drag.measured)?;
             return Ok(commit);
         }
@@ -500,6 +576,25 @@ impl TranslateGizmo {
         // taken and put back without travelling is no move, and the click still ends the hold.
         if response.clicked_by(egui::PointerButton::Primary) {
             self.consumed_click = true;
+            if let Some(bound) = drag.bound
+                && let Some(pointer) = pointer
+                && let Some(parent) = drag.targets.last().map(|target| target.parent)
+                && let Some(rehost) = probe_rehost(&target, viewport, pointer, drag.node, bound, parent)
+            {
+                log::info!(
+                    target: "z3l::move",
+                    "rehost node={:?} host={:?} point=({:.3},{:.3},{:.3}) delta=({:.3},{:.3},{:.3})",
+                    drag.node,
+                    rehost.host,
+                    rehost.point.x,
+                    rehost.point.y,
+                    rehost.point.z,
+                    drag.delta.x,
+                    drag.delta.y,
+                    drag.delta.z
+                );
+                return rehost_commit(&drag, rehost);
+            }
             log::info!(
                 target: "z3l::move",
                 "drop node={:?} delta=({:.3},{:.3},{:.3})",
@@ -552,6 +647,25 @@ impl TranslateGizmo {
         let rehome = !navigating && (camera_moved || self.moved_by_gesture);
         let held_now = navigating || rehome;
 
+        // A bound item carried over another opposing allowed host face previews that attachment
+        // instead of sliding on its old host; the face and ghost follow the pointer and the drop
+        // commits one `node.contact.place` (H5).
+        if let Some(bound) = drag.bound {
+            let parent = drag.targets.last().map_or_else(|| target.project.root().placement(), |target| target.parent);
+            drag.rehost = if held_now {
+                drag.rehost.clone()
+            } else {
+                probe_rehost(&target, viewport, pointer, drag.node, bound, parent)
+            };
+        }
+        if let Some(rehost) = drag.rehost.clone() {
+            drag.delta = rehost.delta;
+            drag.capture = None;
+            drag.hold = Hold::Following { axis: held, follow, hand };
+            self.drag = Some(drag);
+            return Ok(None);
+        }
+
         // A piece free on two or three axes is carried on the plane its class allows through its
         // pivot: the hand's screen place, moved by the offset the click gave the pivot, meets that
         // plane at one world point, and the world difference from the pivot is the delta the document
@@ -580,8 +694,10 @@ impl TranslateGizmo {
                 // The hand's whole delta lands on the step axis by axis, so a carry on the plane
                 // moves in whole steps both ways; a rule that captures still answers the place.
                 let free = bounded(hit - drag.start_origin);
+                let free = drag.bound.map_or(free, |bound| project_onto_plane(free, bound.face_world));
                 let step = target.step.millimetres_f64();
                 let asked = DVec3::new(on_step(free.x, step), on_step(free.y, step), on_step(free.z, step));
+                let asked = drag.bound.map_or(asked, |bound| project_onto_plane(asked, bound.face_world));
                 proposed = asked;
                 hand_world = Some(hit);
                 // The cut is measured from where the piece stands, not from the start of the drag: a
@@ -855,15 +971,27 @@ impl TranslateGizmo {
                 return Ok(None);
             };
             let moving: Vec<Id> = targets.iter().map(|target| target.node).collect();
+            // A single contact-bound item slides in its host face and may jump to another opposing
+            // host face under the pointer (H5); its host plane replaces the class's carry plane and
+            // the body rule, so the preview stays on the face and the write guard accepts it.
+            let bound = if targets.len() == 1 { bound_drag(target.project, anchor.node, &targets[0]) } else { None };
             // The rule and the snap settings are read once, when the piece is taken, exactly as a
             // held drag reads them at the press: the preview and the drop then measure one document.
-            let rule = target.project.move_rule(&moving, target.moves, Some(target.contact));
+            let rule = if bound.is_some() {
+                None
+            } else {
+                target.project.move_rule_with(&moving, target.moves, Some(target.contact), Some(target.shapes))
+            };
             // A piece that may travel on more than one axis is carried on the plane its class
             // allows, met where the hand is and where the pivot is: the plane is read at the take and
             // every later frame holds the piece by the offset the click gave it. A one-axis piece is
             // measured along its axis instead.
             let axes = target.move_kind.axes(target.project, target.selection);
-            let follow = if planar(axes) { Follow::Plane { plane: CarryPlane::of(axes) } } else { Follow::Axis };
+            let follow = match bound {
+                Some(bound) => Follow::Plane { plane: CarryPlane::Normal(bound.face_world) },
+                None if planar(axes) => Follow::Plane { plane: CarryPlane::of(axes) },
+                None => Follow::Axis,
+            };
             // The grab is measured against the click and not against the frame the axis is named:
             // by then the hand has already travelled far enough to name one, and an offset read
             // there would swallow that travel and leave the piece standing still (X67).
@@ -915,6 +1043,9 @@ impl TranslateGizmo {
                 jump: None,
                 asked: DVec3::ZERO,
                 revision: target.project.revision(),
+                bound,
+                rehost: None,
+                lift_attempt: false,
             });
             return Ok(None);
         }
@@ -940,13 +1071,30 @@ impl TranslateGizmo {
         };
 
         let moving: Vec<Id> = targets.iter().map(|target| target.node).collect();
+        let bound = if targets.len() == 1 { bound_drag(target.project, anchor.node, &targets[0]) } else { None };
         // The free move is the maker's own hand: it snaps to nothing, it does not stop at a
         // neighbour and it does not stop on the floor, because control belongs to the object tool and
         // not to the hand that does not ask for it (X85, ADR 0180). The rule it does get is the
-        // pointer's own distance on the axes it offers.
-        let (rule, measured) = match target.move_kind {
-            MoveKind::Free => (target.project.move_rule(&moving, target.moves.free(), Some(target.contact)), false),
-            MoveKind::Object => (target.project.move_rule(&moving, target.moves, Some(target.contact)), true),
+        // pointer's own distance on the axes it offers. A bound item's arrow is cut to its host face
+        // instead, so the handle never carries it off the plane (H5).
+        let (rule, measured) = if bound.is_some() {
+            (None, false)
+        } else {
+            match target.move_kind {
+                MoveKind::Free => (
+                    target.project.move_rule_with(
+                        &moving,
+                        target.moves.free(),
+                        Some(target.contact),
+                        Some(target.shapes),
+                    ),
+                    false,
+                ),
+                MoveKind::Object => (
+                    target.project.move_rule_with(&moving, target.moves, Some(target.contact), Some(target.shapes)),
+                    true,
+                ),
+            }
         };
         self.drag = Some(Drag {
             node: anchor.node,
@@ -963,6 +1111,9 @@ impl TranslateGizmo {
             jump: None,
             asked: DVec3::ZERO,
             revision: target.project.revision(),
+            bound,
+            rehost: None,
+            lift_attempt: false,
         });
         if !ui.input(|input| input.pointer.primary_down()) {
             self.drag = None;
@@ -1000,6 +1151,67 @@ impl TranslateGizmo {
             HandleSpec { axes: target.move_kind.axes(target.project, target.selection), length: handle_length, frame },
         );
     }
+}
+
+/// The host drag state of a single contact-bound target, or `None` for a free or multi-node drag.
+fn bound_drag(project: &Project, node: Id, target: &MoveTarget) -> Option<BoundDrag> {
+    let binding = project.contact_host(node)?;
+    let _plane = project.contact_plane(node)?;
+    let host_world = project.world_placement(binding.host())?;
+    let face_world = (host_world.rotation() * binding.face()).try_normalize()?;
+    let start_world = Placement::compose(target.parent, target.start_local).ok()?;
+    Some(BoundDrag { host: binding.host(), face_world, start_world })
+}
+
+/// The in-plane part of a world delta, removing its component along the host face normal.
+fn project_onto_plane(delta: DVec3, normal: DVec3) -> DVec3 {
+    delta - normal * delta.dot(normal)
+}
+
+/// The other opposing allowed host face under `pointer` that a carried bound item would jump to.
+fn probe_rehost(
+    target: &Target<'_>,
+    viewport: egui::Rect,
+    pointer: egui::Pos2,
+    node: Id,
+    bound: BoundDrag,
+    parent: Placement,
+) -> Option<Rehost> {
+    let ray = ray_to(pointer, viewport, target.camera);
+    let probe = surface_under(target.project, target.contact, ray.origin(), ray.direction(), target.sight)?;
+    if probe.hit.id == node || target.project.is_in_subtree(probe.hit.id, node) {
+        return None;
+    }
+    let normal = probe.face.normal.try_normalize()?;
+    if probe.hit.id == bound.host && normal.dot(bound.face_world) > 0.99 {
+        return None;
+    }
+    let point = [
+        Length::from_millimetres_f64(probe.face.point.x)?,
+        Length::from_millimetres_f64(probe.face.point.y)?,
+        Length::from_millimetres_f64(probe.face.point.z)?,
+    ];
+    let place = NodeContactPlace { node, host: probe.hit.id, point, normal: [normal.x, normal.y, normal.z] };
+    let attachment = contact_place_attachment(target.project, &place).ok()?;
+    let placement = attachment.placement();
+    let world = Placement::compose(parent, placement).ok()?;
+    let delta = world.translation() - bound.start_world.translation();
+    Some(Rehost { host: probe.hit.id, point: probe.face.point, normal, placement, world, place, delta })
+}
+
+/// Packs a rehost preview into the one `node.contact.place` commit the shell dispatches.
+fn rehost_commit(drag: &Drag, rehost: Rehost) -> Result<Option<PlacementCommit>, String> {
+    let changes = vec![PlacementChange { node: drag.node, placement: rehost.placement }];
+    Ok(Some(PlacementCommit {
+        changes,
+        measured: true,
+        contact: Some(ContactPlaceCommit {
+            node: drag.node,
+            host: rehost.host,
+            point: rehost.place.point,
+            normal: rehost.place.normal,
+        }),
+    }))
 }
 
 /// How much further than the hand the rule's answer may move before the carry calls it a jump, in

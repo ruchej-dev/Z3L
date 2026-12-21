@@ -104,6 +104,7 @@ thing is made of.
 | `mount` | `Floor`, `Wall` | where the piece stands: on the floor or hung; `None` for anything that is not a product | the object move tool, the product card (0097) |
 | `fill` | `None`, `HeightAndDepth`, `WidthAndDepth`, `WidthAndHeight` | which axis pair a part takes from a free box when it fills a void | the empty-space tool (0097, 0200) |
 | `attach` | `Face`, `Edge`, `Niche`, `Underside`, `Free` | where a fitting clings: a panel face, an edge, a niche's two walls, an underside, or freely; absent is `Free` | the insertion arm (O31) |
+| `contact` | a set of `Floor`, `Wall`, `Ceiling`, `Underside`, `Surface`, `Face`, `Edge`, `Niche` | where an object or fitting stands or clings; an empty set is free; the older `mount` and `attach` surfaces are folded into this set | the move tool and the insertion arm (T22, 0361) |
 
 Rules for the vocabulary:
 
@@ -341,7 +342,8 @@ scene rather than to a project. The headings are listed here once so the tree is
 `10` `case` — Case / «Корпус» · `20` `boards-trim` — Boards and trim / «Плиты и погонаж» ·
 `30` `surfaces` — Surfaces / «Поверхности» · `40` `lying` — Lying / «Места для лежания» ·
 `50` `fittings` — Fittings / «Фурнитура» · `60` `appliances` — Appliances / «Бытовая техника» ·
-`70` `general` — General / «Общее» · `80` `seating` — Seating / «Места для сидения».
+`70` `general` — General / «Общее» · `80` `seating` — Seating / «Места для сидения» ·
+`85` `interior` — Interior / «Интерьер».
 
 ### 7.1 Case — `10`
 
@@ -431,10 +433,16 @@ panel by its body and a length of stock by its supply (0286).
 | `20.05` | Edge profile / «Кромочный профиль» | `edge-profile` | part | linear | length | never | length | C | — | — | — | — | `free` |
 | `20.06` | Hanging rail / «Штанга» | `hanging-rail` | part | linear | length | never | length | H | `10.01.03` | — | — | — | `niche` |
 | `20.07` | Filler strip / «Добор» | `filler` | part | linear | length | never | length | C X | `10.01.01`, `10.01.02`, `10.01.03` | — | — | — | `free` |
+| `20.08` | Sliding-door profile / «Профиль раздвижной двери» | `sliding-door-profile` | part | linear | length | never | length | C | — | — | — | — | `free` |
 
 The worktop admits a cutout and the plinth does not; that one operation difference plus the report
 line earns both codes. A straight and an L-shaped worktop are one class: the shape is geometry, not
 a rule, and the report line is the same.
+
+The furniture profile — `Geometry::Profile`, a section swept along a straight or bent guide — is one
+entity for every linear part of this family: the plinth (`20.02`), the cornice (`20.03`), the edge
+profile (`20.05`), the hanging rail (`20.06`), the filler (`20.07`) and the sliding-door profile
+(`20.08`) are not separate types of profile but the class row a profile carries (N44, ADR 0354).
 
 The trim of a case goes with the case and not with what a table carries: the worktop lies on the
 base and tall cabinets, the cornice caps the wall and tall ones — a table has an edge, not a cornice
@@ -572,6 +580,54 @@ tools, because a part earns its row when a report must name it and a tool exists
 
 A chair and a stool have the same rules and different report lines, so both exist; a dining chair, an
 office chair and a kitchen chair are one class with aliases.
+
+### 7.9 Interior — `85`
+
+The family of the interior props and fixtures a scene places around the furniture: a pendant over a
+table or under a cabinet, a faucet on a worktop, a vase, a plant, a fruit bowl and a stack of books.
+They are bought whole and counted, never nested and never resized, and their class names the contact
+surface they may stand on together with the host classes that may carry them. A chair, stool, table,
+sink, extractor and handle reuse their existing rows in `30`, `50`, `60` and `80`.
+
+| Code | English / Russian | slug | level | supply | measure | nesting | extent | ops | host | opening | mount | fill | attach | contact |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `85.01` | Pendant / «Подвес» | `pendant` | component | piece | count | never | none | — | `10.11`, `10.01` | — | — | — | `free` | `ceiling underside` |
+| `85.02` | Faucet / «Смеситель» | `faucet` | component | piece | count | never | none | — | `20.01` | — | — | — | `free` | `surface` |
+| `85.03` | Vase / «Ваза» | `vase` | component | piece | count | never | none | — | `20.01`, `10.11`, `30.01` | — | — | — | `free` | `floor surface` |
+| `85.04` | Plant / «Растение» | `plant` | component | piece | count | never | none | — | `20.01`, `10.11`, `30.01` | — | — | — | `free` | `floor surface` |
+| `85.05` | Fruit bowl / «Фруктовница» | `fruit-bowl` | component | piece | count | never | none | — | `30.01`, `20.01` | — | — | — | `free` | `surface` |
+| `85.06` | Books / «Книги» | `books` | component | piece | count | never | none | — | `10.11`, `30.01`, `20.01` | — | — | — | `free` | `surface` |
+
+The pendant hangs from the ceiling plane or from a permitted panel underside (`10.11` or the
+underside of a cabinet `10.01`); a floor, ceiling, underside or tabletop contact keeps the object in
+that horizontal plane when the move tool drags it, while a wall, face, edge or niche contact leaves
+all three axes free. The insertion arm reads the same contact set and host list, so a faucet is
+accepted only on a worktop and a handle only on a facade face.
+
+An asset may carry a `ContactPlane` record (H3, ADR 0362): its local contact point, an outward unit
+normal, an optional support outline and an optional cutline contour, stored in the `contact.plane`
+property and valid on a part document root too. Attaching (`node.contact.place`) accepts only a host
+face whose outward normal opposes the plane normal within 15° and whose class passes the row's `host`
+prefixes, preserves yaw around the normal, and persists the host node, host-local face normal, face
+offset, 2D contact coordinates and item rotation in `contact.host`. A bound item may slide on that
+face plane or turn about its normal but never lift off it; moving the host re-derives every bound
+item's placement in the same revision. The placement card's Contact plane section always shows the plane and offers *Set contact plane*
+(an armed click on the object surface, with a flip and a plane preview), *Clear contact plane*,
+*Place on contact* (an opposing host-face pick with a face and ghost preview) and, when bound, the
+host name and Detach; the insertion arm reads the asset's plane from its part document and writes
+the binding with the instance. A bound item dragged by the translate tool slides in its host face
+plane, jumps to another opposing allowed host face under the pointer (one `node.contact.place`,
+one undo) and refuses a lift with the `OffPlane` sentence; deleting a host detaches its surviving
+bound items in the same revision keeping their placement (H5, ADR 0369).
+
+A contact plane's `cutline` is a closed contour in the plane's 2D `(u, v)` coordinates (origin at
+`origin`, axes from the plane normal). While the item is mounted on a panel's large face, the cutline
+derives an ordinary through cutout on that host panel and the item stores the `contact.cutout` link
+(`DerivedCutout { host, machining }`); the cutout follows a slide or turn, moves on a rehost and is
+removed by detach, each in the same undo entry (H4, ADR 0365). A cutline on a non-panel host or a
+non-large face is refused by name. The panel's Machining section also exposes the manual *Cut by
+contour* tool and `panel.cutout.cut` command for a closed contour drawn on a panel face, which
+writes one ordinary cutout record.
 
 ## 8. Assignment and lifecycle
 

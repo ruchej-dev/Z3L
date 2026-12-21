@@ -13,11 +13,11 @@
 //! It does not do: derive the trimmed size, the outline ring or a mesh — `param` owns
 //! that.
 
-use catalog::Catalogue;
+use catalog::{BandingView, Catalogue};
 
 use model::{
     ContourSegmentId, CornerBanding, CornerFeature, CornerFeatureKind, EdgeBanding, EdgeBow, EdgeId, Id, ItemId,
-    Operation, Project, ProjectError, RingBanding, VertexId,
+    Operation, PanelBandingSet, Project, ProjectError, RectCorner, RectEdge, RingBanding, VertexId,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -26,6 +26,7 @@ use units::Length;
 
 use crate::class_rules::NodeRules;
 use crate::commands::{CommandError, CommandOutcome, CommandSpec, Deps};
+use crate::node_cmds::NodeSelector;
 use crate::session::Session;
 use text::Message;
 
@@ -145,6 +146,182 @@ fn edge_banding_clear_run(
 ) -> Result<CommandOutcome, CommandError> {
     let params = PanelEdgeBandingClear::parse(params)?;
     project.clear_edge_banding(params.panel, params.edge)?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the bulk edge-banding command.
+pub const EDGE_BANDING_SET_MANY_ID: &str = "panel.edge_banding.set_many";
+
+/// User-facing label of the bulk edge-banding command.
+pub const EDGE_BANDING_SET_MANY_LABEL: Message = Message::CmdSetEdgeBandingSelection;
+
+/// Which segments of a matched panel receive the band.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum EdgeRule {
+    /// Every rectangle edge of a rectangle panel and every corner that has a corner feature; every
+    /// ring segment of a contour panel.
+    All,
+    /// One rectangle edge, ids 1..=4; corners keep their records and a contour panel has none.
+    Edge {
+        /// The rectangle edge to cover.
+        edge: EdgeId,
+    },
+    /// Only the segments that already carry a banding record.
+    Existing,
+}
+
+/// Parameters for `panel.edge_banding.set_many`.
+///
+/// The selector names a panel set the way the other bulk commands do (`NodeSelector`), and one
+/// catalogue banding record replaces the banding of every matched panel in one revision and one
+/// undo entry. `edges` decides which segments of each panel take the record: every rectangle edge
+/// (and every chamfered corner, or every ring segment of a contour panel), one named edge, or only
+/// the segments that already carry a band.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PanelEdgeBandingSetMany {
+    /// The selector matching the panels to band.
+    pub selector: NodeSelector,
+    /// Edge-banding material from the session catalogue.
+    pub material: ItemId,
+    /// Whether the banding thickness is taken out of the nominal size.
+    pub included_in_size: bool,
+    /// Which segments of a matched panel receive the band.
+    pub edges: EdgeRule,
+}
+
+impl PanelEdgeBandingSetMany {
+    fn parse(params: &Value) -> Result<Self, CommandError> {
+        serde_json::from_value(params.clone()).map_err(|error| CommandError::InvalidParams {
+            command: EDGE_BANDING_SET_MANY_ID,
+            message: error.to_string(),
+        })
+    }
+
+    /// The records the command writes to every matched panel.
+    fn batches(&self, project: &Project, catalog: &Catalogue) -> Result<Vec<PanelBandingSet>, CommandError> {
+        let invalid = |message: String| CommandError::InvalidParams { command: EDGE_BANDING_SET_MANY_ID, message };
+        if let EdgeRule::Edge { edge } = self.edges
+            && !is_rect_edge(edge)
+        {
+            return Err(invalid(format!("edge {} is outside the rectangular outline", edge)));
+        }
+        self.selector.validate(project).map_err(invalid)?;
+        let matches = self.selector.select(project);
+        if matches.is_empty() {
+            return Err(invalid("the selector matches no node".to_owned()));
+        }
+        let Some(material) = catalog.banding(self.material) else {
+            return Err(CommandError::UnknownMaterial { material: self.material });
+        };
+        let panels: Vec<Id> = matches.into_iter().filter(|id| project.panel(*id).is_some()).collect();
+        if panels.is_empty() {
+            return Err(invalid("the selector matches no panel; only a panel carries edge banding".to_owned()));
+        }
+        let mut batches = Vec::new();
+        for id in panels {
+            let Some(panel) = project.panel(id) else {
+                continue;
+            };
+            let mut batch = PanelBandingSet { panel: id, edges: Vec::new(), corners: Vec::new(), rings: Vec::new() };
+            match self.edges {
+                EdgeRule::All => {
+                    if let Some(contour) = panel.outline_contour() {
+                        for entry in contour.entries() {
+                            batch.rings.push(self.ring_band(entry.id(), &material)?);
+                        }
+                    } else {
+                        for edge in RectEdge::ALL {
+                            batch.edges.push(self.edge_band(edge.id(), &material)?);
+                        }
+                        for corner in RectCorner::ALL {
+                            if panel.corner_feature(corner.id()).is_some() {
+                                batch.corners.push(self.corner_band(corner.id(), &material)?);
+                            }
+                        }
+                    }
+                }
+                EdgeRule::Edge { edge } => {
+                    if !panel.is_contour() {
+                        batch.edges.push(self.edge_band(edge, &material)?);
+                    }
+                }
+                EdgeRule::Existing => {
+                    for band in panel.edge_banding() {
+                        batch.edges.push(self.edge_band(band.edge(), &material)?);
+                    }
+                    for band in panel.corner_banding() {
+                        batch.corners.push(self.corner_band(band.corner(), &material)?);
+                    }
+                    for band in panel.ring_banding() {
+                        batch.rings.push(self.ring_band(band.segment(), &material)?);
+                    }
+                }
+            }
+            if !batch.is_empty() {
+                batches.push(batch);
+            }
+        }
+        if batches.is_empty() {
+            return Err(invalid("the selector matches no segment to band".to_owned()));
+        }
+        Ok(batches)
+    }
+
+    fn edge_band(&self, edge: EdgeId, material: &BandingView) -> Result<EdgeBanding, CommandError> {
+        EdgeBanding::new(edge, self.material, self.included_in_size, material.thickness, material.width)
+            .map_err(|error| CommandError::Model(ProjectError::PanelDimension(error)))
+    }
+
+    fn corner_band(&self, corner: VertexId, material: &BandingView) -> Result<CornerBanding, CommandError> {
+        CornerBanding::new(corner, self.material, self.included_in_size, material.thickness, material.width)
+            .map_err(|error| CommandError::Model(ProjectError::PanelDimension(error)))
+    }
+
+    fn ring_band(&self, segment: ContourSegmentId, material: &BandingView) -> Result<RingBanding, CommandError> {
+        RingBanding::new(segment, self.material, self.included_in_size, material.thickness, material.width)
+            .map_err(|error| CommandError::Model(ProjectError::PanelDimension(error)))
+    }
+}
+
+/// The `panel.edge_banding.set_many` command.
+///
+/// The bulk twin of `panel.edge_banding.set`: one selector, one catalogue band and one revision for
+/// a whole matched panel set. Every panel is validated before any record is written, so a band
+/// that would empty one panel's core refuses the whole command and writes nothing.
+pub(crate) const EDGE_BANDING_SET_MANY: CommandSpec = CommandSpec::new::<PanelEdgeBandingSetMany>(
+    EDGE_BANDING_SET_MANY_ID,
+    EDGE_BANDING_SET_MANY_LABEL,
+    edge_banding_set_many_enabled,
+    edge_banding_set_many_run,
+);
+
+fn edge_banding_set_many_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = PanelEdgeBandingSetMany::parse(params) else {
+        return false;
+    };
+    let Ok(batches) = params.batches(session.project(), session.catalogue()) else {
+        return false;
+    };
+    let project = session.project();
+    project.validate_panel_banding_many(&batches).is_ok()
+        && batches
+            .iter()
+            .all(|batch| class_allows(project, batch.panel, EDGE_BANDING_SET_MANY_ID, Operation::EdgeBand).is_ok())
+}
+
+fn edge_banding_set_many_run(
+    project: &mut Project,
+    deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = PanelEdgeBandingSetMany::parse(params)?;
+    let batches = params.batches(project, deps.catalogue)?;
+    for batch in &batches {
+        class_allows(project, batch.panel, EDGE_BANDING_SET_MANY_ID, Operation::EdgeBand)?;
+    }
+    project.set_panel_banding_many(&batches)?;
     Ok(CommandOutcome::changed())
 }
 
