@@ -354,24 +354,124 @@ pub struct PointLight {
 /// document holds as many as a maker authors, and only the first four in tree order reach a frame.
 pub const MAX_AREA_LIGHTS: usize = 4;
 
-/// A rectangular opening through an occluder between a light and the room (Y24).
+/// The most triangles one portal aperture carries (Y42).
 ///
-/// The portal is an aperture, not a body: the frame carries its four corners as two half-edges in
-/// the same order as [`AreaLight`], and its normal is derived the same way, so the sampler and the
-/// light face cannot disagree about which side is the emitting one. The sampler draws a point on
-/// this rectangle and connects it to the emitter behind it; the light itself keeps its own face and
-/// its own density.
+/// An aperture is a small set of axis-aligned rectangles from the occluders' own edges, so eight
+/// triangles (four rectangles) cover an L-shaped opening and a mullioned window; a finer aperture
+/// refuses the triangulation and falls back to the inscribed rectangle.
+pub const MAX_PORTAL_TRIANGLES: usize = 8;
+
+/// One triangle of a portal aperture, in world millimetres.
+///
+/// The triangle is the unit of the aperture's cumulative area table: a point is drawn uniformly over
+/// the whole opening by picking a triangle by its area and a barycentric point inside it (Y42).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PortalTriangle {
+    /// The first vertex, in world millimetres.
+    pub a: DVec3,
+    /// The second vertex, in world millimetres.
+    pub b: DVec3,
+    /// The third vertex, in world millimetres.
+    pub c: DVec3,
+}
+
+impl PortalTriangle {
+    /// A triangle with no extent, used to fill the fixed portal array.
+    pub const ZERO: Self = Self { a: DVec3::ZERO, b: DVec3::ZERO, c: DVec3::ZERO };
+
+    /// A triangle from its three world-space vertices.
+    pub fn new(a: DVec3, b: DVec3, c: DVec3) -> Self {
+        Self { a, b, c }
+    }
+
+    /// The area of the triangle in square millimetres, or 0 for a degenerate one.
+    pub fn area_mm2(&self) -> f64 {
+        let area = 0.5 * (self.b - self.a).cross(self.c - self.a).length();
+        if area.is_finite() && area > 0.0 { area } else { 0.0 }
+    }
+
+    /// Whether `point` lies inside the triangle projected onto its plane.
+    pub fn contains(&self, point: DVec3) -> bool {
+        let e0 = self.b - self.a;
+        let e1 = self.c - self.a;
+        let v = point - self.a;
+        let d00 = e0.dot(e0);
+        let d01 = e0.dot(e1);
+        let d11 = e1.dot(e1);
+        let denom = d00 * d11 - d01 * d01;
+        if !denom.is_finite() || denom.abs() <= 1.0e-12 {
+            return false;
+        }
+        let d20 = v.dot(e0);
+        let d21 = v.dot(e1);
+        let beta = (d11 * d20 - d01 * d21) / denom;
+        let gamma = (d00 * d21 - d01 * d20) / denom;
+        let alpha = 1.0 - beta - gamma;
+        let epsilon = -1.0e-9;
+        alpha >= epsilon && beta >= epsilon && gamma >= epsilon
+    }
+}
+
+/// An opening through an occluder between a light and the room (Y24, Y42).
+///
+/// The portal is an aperture, not a body. Its plane carries the same winding convention as
+/// [`AreaLight`] — the height edge into the width edge — and its aperture is either a triangulated
+/// mesh (`with_triangles`) or the inscribed rectangle `origin ± half_width ± half_height`. The
+/// sampler draws a point uniformly over the aperture's triangles and connects it to the emitter
+/// behind it; the light itself keeps its own face and its own density.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Portal {
-    /// The centre of the opening, in world millimetres.
+    /// The centre of the opening's plane rectangle, in world millimetres.
     pub origin: DVec3,
     /// The half-edge along the opening's `X`, in world millimetres.
     pub half_width: DVec3,
     /// The half-edge along the opening's `Y`, in world millimetres.
     pub half_height: DVec3,
+    /// The aperture triangles when the opening is not a single rectangle.
+    triangles: [PortalTriangle; MAX_PORTAL_TRIANGLES],
+    /// How many of `triangles` are live; zero means the rectangle is the aperture.
+    triangle_count: usize,
 }
 
 impl Portal {
+    /// A rectangular portal from its centre and two half-edges.
+    pub fn rectangle(origin: DVec3, half_width: DVec3, half_height: DVec3) -> Self {
+        Self {
+            origin,
+            half_width,
+            half_height,
+            triangles: [PortalTriangle::ZERO; MAX_PORTAL_TRIANGLES],
+            triangle_count: 0,
+        }
+    }
+
+    /// A portal whose aperture is the triangulated mesh `triangles`.
+    ///
+    /// Answers `None` when the mesh is empty, longer than [`MAX_PORTAL_TRIANGLES`] or carries a
+    /// non-finite vertex: the builder then keeps the inscribed rectangle instead of an aperture the
+    /// sampler cannot price.
+    pub fn with_triangles(
+        origin: DVec3,
+        half_width: DVec3,
+        half_height: DVec3,
+        triangles: &[PortalTriangle],
+    ) -> Option<Self> {
+        if triangles.is_empty() || triangles.len() > MAX_PORTAL_TRIANGLES {
+            return None;
+        }
+        if triangles
+            .iter()
+            .any(|triangle| !triangle.a.is_finite() || !triangle.b.is_finite() || !triangle.c.is_finite())
+        {
+            return None;
+        }
+        let mut array = [PortalTriangle::ZERO; MAX_PORTAL_TRIANGLES];
+        for (slot, triangle) in array.iter_mut().zip(triangles) {
+            *slot = *triangle;
+        }
+        Some(Self { origin, half_width, half_height, triangles: array, triangle_count: triangles.len() })
+    }
+
     /// The unit normal of the opening, pointing the way the samples are taken.
     ///
     /// The order is the one [`AreaLight::normal`] uses — height edge into width edge — so a portal
@@ -380,13 +480,41 @@ impl Portal {
         self.half_height.cross(self.half_width).try_normalize().unwrap_or(DVec3::Z)
     }
 
-    /// The area of the opening in square millimetres, or 0 for a rectangle with no extent.
-    pub fn area_mm2(&self) -> f64 {
-        let area = 4.0 * self.half_width.cross(self.half_height).length();
-        if area.is_finite() && area > 0.0 { area } else { 0.0 }
+    /// How many triangles the effective aperture has: the explicit mesh, or the rectangle's two.
+    pub fn triangle_count(&self) -> usize {
+        if self.triangle_count > 0 { self.triangle_count } else { 2 }
     }
 
-    /// The four corners of the opening in world millimetres.
+    /// Triangle `index` of the effective aperture, in world millimetres.
+    pub fn triangle(&self, index: usize) -> Option<PortalTriangle> {
+        if self.triangle_count > 0 {
+            return (index < self.triangle_count).then(|| self.triangles.get(index).copied()).flatten();
+        }
+        let corners = self.corners();
+        match index {
+            0 => Some(PortalTriangle::new(corners[0], corners[1], corners[2])),
+            1 => Some(PortalTriangle::new(corners[0], corners[2], corners[3])),
+            _ => None,
+        }
+    }
+
+    /// Whether the aperture is the fallback rectangle rather than an explicit mesh.
+    pub fn is_rectangle(&self) -> bool {
+        self.triangle_count == 0
+    }
+
+    /// The area of the aperture in square millimetres, or 0 for a degenerate one.
+    pub fn area_mm2(&self) -> f64 {
+        let mut total = 0.0;
+        for index in 0..self.triangle_count() {
+            if let Some(triangle) = self.triangle(index) {
+                total += triangle.area_mm2();
+            }
+        }
+        if total.is_finite() && total > 0.0 { total } else { 0.0 }
+    }
+
+    /// The four corners of the portal's plane rectangle in world millimetres.
     pub fn corners(&self) -> [DVec3; 4] {
         [
             self.origin - self.half_width - self.half_height,
@@ -394,6 +522,46 @@ impl Portal {
             self.origin + self.half_width + self.half_height,
             self.origin + self.half_width - self.half_height,
         ]
+    }
+
+    /// Whether `point` lies in the aperture, projected onto its plane.
+    pub fn contains(&self, point: DVec3) -> bool {
+        (0..self.triangle_count()).filter_map(|index| self.triangle(index)).any(|triangle| triangle.contains(point))
+    }
+
+    /// One point of the aperture drawn uniformly by area: `pick` chooses the triangle through the
+    /// cumulative area table and `u` is the barycentric pair inside it (Y42).
+    pub fn sample_point(&self, pick: f64, u: [f64; 2]) -> Option<DVec3> {
+        let total = self.area_mm2();
+        if !total.is_finite() || total <= 0.0 {
+            return None;
+        }
+        let target = pick.clamp(0.0, 0.999_999_999_999) * total;
+        let mut cumulative = 0.0;
+        let mut chosen = None;
+        for index in 0..self.triangle_count() {
+            let triangle = self.triangle(index)?;
+            cumulative += triangle.area_mm2();
+            if cumulative > target {
+                chosen = Some(triangle);
+                break;
+            }
+        }
+        let triangle = chosen?;
+        let root = u[0].clamp(0.0, 1.0).sqrt();
+        let beta = root * u[1].clamp(0.0, 1.0);
+        let alpha = 1.0 - root;
+        let gamma = 1.0 - alpha - beta;
+        Some(triangle.a * alpha + triangle.b * beta + triangle.c * gamma)
+    }
+
+    /// The area density of a point on the aperture: `1 / area` inside it and zero outside.
+    pub fn area_pdf(&self, point: DVec3) -> f64 {
+        let total = self.area_mm2();
+        if !total.is_finite() || total <= 0.0 || !self.contains(point) {
+            return 0.0;
+        }
+        1.0 / total
     }
 }
 
@@ -3845,17 +4013,58 @@ mod tests {
 
     #[test]
     fn a_portal_uses_the_lights_own_face_convention() {
-        let portal = Portal {
-            origin: DVec3::new(0.0, 0.0, -200.0),
-            half_width: DVec3::new(300.0, 0.0, 0.0),
-            half_height: DVec3::new(0.0, 400.0, 0.0),
-        };
+        let portal =
+            Portal::rectangle(DVec3::new(0.0, 0.0, -200.0), DVec3::new(300.0, 0.0, 0.0), DVec3::new(0.0, 400.0, 0.0));
         assert!(portal.normal().dot(-DVec3::Z) > 1.0 - 1.0e-9, "height into width faces the emitting side");
         assert!((portal.area_mm2() - 600.0 * 800.0).abs() < 1.0e-6);
         let corners = portal.corners();
         assert_eq!(corners[0], DVec3::new(-300.0, -400.0, -200.0));
         assert_eq!(corners[2], DVec3::new(300.0, 400.0, -200.0));
-        let empty = Portal { half_width: DVec3::ZERO, ..portal };
+        assert!(portal.is_rectangle());
+        assert_eq!(portal.triangle_count(), 2, "the fallback rectangle is two triangles");
+        let empty = Portal::rectangle(DVec3::new(0.0, 0.0, -200.0), DVec3::ZERO, DVec3::new(0.0, 400.0, 0.0));
         assert_eq!(empty.area_mm2(), 0.0, "a portal with no extent has no area");
+        assert!(empty.sample_point(0.5, [0.5, 0.5]).is_none(), "a portal with no extent samples nothing");
+    }
+
+    #[test]
+    fn a_triangulated_portal_samples_by_area_and_prices_inside_its_mesh() {
+        // Two disjoint triangles of unequal area: the area table must give the larger triangle its
+        // share of draws, every drawn point must lie inside the mesh, and the pdf must integrate to one.
+        let big =
+            PortalTriangle::new(DVec3::new(0.0, 0.0, 0.0), DVec3::new(200.0, 0.0, 0.0), DVec3::new(200.0, 100.0, 0.0));
+        let small = PortalTriangle::new(
+            DVec3::new(0.0, 200.0, 0.0),
+            DVec3::new(100.0, 200.0, 0.0),
+            DVec3::new(0.0, 300.0, 0.0),
+        );
+        let origin = DVec3::new(100.0, 150.0, 0.0);
+        let portal =
+            Portal::with_triangles(origin, DVec3::new(100.0, 0.0, 0.0), DVec3::new(0.0, 150.0, 0.0), &[small, big])
+                .expect("two triangles fit the portal cap");
+        assert!(!portal.is_rectangle());
+        assert!((portal.area_mm2() - 15_000.0).abs() < 1.0e-6);
+        let mut in_small = 0usize;
+        let draws = 6000usize;
+        for index in 0..draws {
+            let pick = (index as f64 + 0.5) / draws as f64;
+            let u = [((index * 37 % 101) as f64 + 0.5) / 101.0, ((index * 53 % 97) as f64 + 0.5) / 97.0];
+            let point = portal.sample_point(pick, u).expect("the portal samples a point");
+            assert!(portal.contains(point), "a drawn point lies in the aperture: {point:?}");
+            if small.contains(point) {
+                in_small += 1;
+            }
+        }
+        let share = in_small as f64 / draws as f64;
+        assert!((share - 1.0 / 3.0).abs() < 0.03, "the area table draws by triangle area: {share}");
+        // The pdf is 1/area inside the mesh and zero in the notch a bounding rectangle would cover.
+        let inside = portal.area_pdf(DVec3::new(150.0, 50.0, 0.0));
+        assert!((inside * 15_000.0 - 1.0).abs() < 1.0e-9, "inside density is 1/area");
+        assert_eq!(portal.area_pdf(DVec3::new(50.0, 50.0, 0.0)), 0.0, "outside the mesh has no density");
+        // A mesh past the cap or with a hostile vertex is refused so the builder keeps the rectangle.
+        let too_many = vec![small; MAX_PORTAL_TRIANGLES + 1];
+        assert!(Portal::with_triangles(origin, DVec3::X, DVec3::Y, &too_many).is_none());
+        let hostile = PortalTriangle::new(DVec3::new(f64::NAN, 0.0, 0.0), big.b, big.c);
+        assert!(Portal::with_triangles(origin, DVec3::X, DVec3::Y, &[hostile]).is_none());
     }
 }

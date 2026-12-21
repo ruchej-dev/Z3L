@@ -373,13 +373,10 @@ pub(crate) struct Uniform {
     /// `xy` the full frame's width and height in pixels; `z` the maximum bounces of one path and
     /// `w` the radiance ceiling of one sample.
     pub(crate) frame: [f32; 4],
-    /// `xyz` the centre of each rectangular light's portal, `w` unused (Y24); a light with no
+    /// The portals' triangle meshes in the shared scene-data buffer (Y42): `x` the first word,
+    /// `y` the triangle count, `z` the total area as `f32` bits, `w` unused; a light with no
     /// portal leaves its slot zero and its mask bit clear.
-    pub(crate) portal_origin: [[f32; 4]; MAX_AREAS],
-    /// `xyz` the half-edge along the portal's `X` in world space, `w` unused.
-    pub(crate) portal_half_width: [[f32; 4]; MAX_AREAS],
-    /// `xyz` the half-edge along the portal's `Y` in world space, `w` unused.
-    pub(crate) portal_half_height: [[f32; 4]; MAX_AREAS],
+    pub(crate) portal_table: [[u32; 4]; MAX_AREAS],
     /// `x` bit `i` is set when the compacted area light `i` has a portal; `y`, `z`, `w` unused.
     pub(crate) portal_mask: [u32; 4],
     /// `x` the word the decor entries start at, `y` how many entries there are, `z` and `w` unused.
@@ -790,6 +787,11 @@ pub(crate) struct TableFields {
     pub(crate) point_ies: [[u32; 4]; 2],
     pub(crate) area_ies: [u32; 4],
     pub(crate) point_ies_frame: [[f32; 4]; MAX_POINT_LIGHTS],
+    /// The portal triangle tables in the shared buffer: `x` first word, `y` triangle count,
+    /// `z` total area as `f32` bits, `w` unused (Y42).
+    pub(crate) portal_table: [[u32; 4]; MAX_AREAS],
+    /// Bit `i` is set when compacted area light `i` has a portal mesh.
+    pub(crate) portal_mask: u32,
 }
 
 /// Packs the render's environment map and IES tables after the decor data into one shared buffer
@@ -873,9 +875,61 @@ pub(crate) fn scene_tables(
             let start = pack_ies(&mut data, profile)?;
             fields.area_ies[area_slot] = start;
         }
+        if let Some(portal) = light.portal
+            && let Some((base, count, total)) = pack_portal(&mut data, &portal)?
+            && let Some(slot) = fields.portal_table.get_mut(area_slot)
+        {
+            *slot = [base, count, total.to_bits(), 0];
+            fields.portal_mask |= 1u32 << area_slot;
+        }
         area_slot = area_slot.saturating_add(1);
     }
     Ok((data, fields))
+}
+
+/// Packs one portal's aperture triangles and cumulative area table into the shared data buffer (Y42).
+///
+/// Each triangle takes ten words: its three world-space vertices as `f32` bits, then the cumulative
+/// area of the aperture up to and including it as `f32` bits. The shader binary-searches that table
+/// to pick a triangle by area and reads the last word's total as the area density denominator. A
+/// zero-area portal appends nothing and answers `None`, so a degenerate one leaves the buffer and the
+/// uniform byte for byte as if it were absent; a non-finite vertex is a named refusal.
+fn pack_portal(data: &mut Vec<u32>, portal: &scene::Portal) -> Result<Option<(u32, u32, f32)>, FinalError> {
+    let count = portal.triangle_count();
+    if count == 0 || count > scene::MAX_PORTAL_TRIANGLES {
+        return Ok(None);
+    }
+    if !portal.origin.is_finite() || !portal.half_width.is_finite() || !portal.half_height.is_finite() {
+        return Err(refuse("a portal's numbers are not finite"));
+    }
+    let mut triangles = Vec::with_capacity(count);
+    for index in 0..count {
+        let Some(triangle) = portal.triangle(index) else { return Ok(None) };
+        if !triangle.a.is_finite() || !triangle.b.is_finite() || !triangle.c.is_finite() {
+            return Err(refuse("a portal's numbers are not finite"));
+        }
+        triangles.push(triangle);
+    }
+    let mut cumulative = 0.0f64;
+    let mut cdfs = Vec::with_capacity(count);
+    for triangle in &triangles {
+        cumulative += triangle.area_mm2();
+        cdfs.push(cumulative);
+    }
+    let total = cumulative as f32;
+    if !cumulative.is_finite() || cumulative <= 0.0 || !total.is_finite() || total <= 0.0 {
+        return Ok(None);
+    }
+    let base = u32::try_from(data.len()).map_err(|_| refuse("the scene data is too large to index"))?;
+    for (triangle, cdf) in triangles.iter().zip(cdfs) {
+        for point in [triangle.a, triangle.b, triangle.c] {
+            data.push((point.x as f32).to_bits());
+            data.push((point.y as f32).to_bits());
+            data.push((point.z as f32).to_bits());
+        }
+        data.push((cdf as f32).to_bits());
+    }
+    Ok(Some((base, count as u32, total)))
 }
 
 /// Packs one IES profile into `data` and returns its first word.
@@ -1524,10 +1578,8 @@ pub(crate) fn uniform_quality(
                 crate::MAX_SAMPLE_CLAMP
             },
         ],
-        portal_origin: areas.portal_origin,
-        portal_half_width: areas.portal_half_width,
-        portal_half_height: areas.portal_half_height,
-        portal_mask: [areas.portal_mask, 0, 0, 0],
+        portal_table: quality.tables.portal_table,
+        portal_mask: [quality.tables.portal_mask, 0, 0, 0],
         decor_base: quality.decor_base,
         photon_grid: quality.photons.grid,
         photon_cells: quality.photons.cells,
@@ -1570,10 +1622,6 @@ struct Areas {
     half_height: [[f32; 4]; MAX_AREAS],
     radiance: [[f32; 4]; MAX_AREAS],
     count: u32,
-    portal_origin: [[f32; 4]; MAX_AREAS],
-    portal_half_width: [[f32; 4]; MAX_AREAS],
-    portal_half_height: [[f32; 4]; MAX_AREAS],
-    portal_mask: u32,
 }
 
 /// The alias table of the rectangles, in the same shape the point lights use.
@@ -1594,10 +1642,6 @@ fn area_lights(lights: &[AreaLight]) -> Result<(Areas, AreaTable), FinalError> {
         half_height: [[0.0; 4]; MAX_AREAS],
         radiance: [[0.0; 4]; MAX_AREAS],
         count: 0,
-        portal_origin: [[0.0; 4]; MAX_AREAS],
-        portal_half_width: [[0.0; 4]; MAX_AREAS],
-        portal_half_height: [[0.0; 4]; MAX_AREAS],
-        portal_mask: 0,
     };
     let mut powers: Vec<f32> = Vec::new();
     for light in lights.iter().take(MAX_AREAS) {
@@ -1625,24 +1669,6 @@ fn area_lights(lights: &[AreaLight]) -> Result<(Areas, AreaTable), FinalError> {
             *u = [light.half_width.x as f32, light.half_width.y as f32, light.half_width.z as f32, 0.0];
             *v = [light.half_height.x as f32, light.half_height.y as f32, light.half_height.z as f32, 0.0];
             *scale = [radiance[0], radiance[1], radiance[2], area as f32];
-        }
-        if let Some(portal) = light.portal {
-            let finite = portal.origin.is_finite() && portal.half_width.is_finite() && portal.half_height.is_finite();
-            if !finite {
-                return Err(refuse("a portal's numbers are not finite"));
-            }
-            if portal.area_mm2() > 0.0
-                && let (Some(origin), Some(u), Some(v)) = (
-                    areas.portal_origin.get_mut(index),
-                    areas.portal_half_width.get_mut(index),
-                    areas.portal_half_height.get_mut(index),
-                )
-            {
-                *origin = [portal.origin.x as f32, portal.origin.y as f32, portal.origin.z as f32, 0.0];
-                *u = [portal.half_width.x as f32, portal.half_width.y as f32, portal.half_width.z as f32, 0.0];
-                *v = [portal.half_height.x as f32, portal.half_height.y as f32, portal.half_height.z as f32, 0.0];
-                areas.portal_mask |= 1u32 << index;
-            }
         }
         areas.count = areas.count.saturating_add(1);
         powers.push(light.power);
@@ -2048,36 +2074,71 @@ mod tests {
         let camera = Camera::new(DVec3::ZERO, 2_000.0).expect("a camera");
         let without = uniform(camera, &frame.lighting, request(), (0, 0), (0, 100), 0).expect("a uniform");
         assert_eq!(without.portal_mask, [0, 0, 0, 0], "a scene with no portal carries no portal bit");
-        assert_eq!(without.portal_origin, [[0.0; 4]; 4]);
-        assert_eq!(without.portal_half_width, [[0.0; 4]; 4]);
-        assert_eq!(without.portal_half_height, [[0.0; 4]; 4]);
+        assert_eq!(without.portal_table, [[0; 4]; 4], "and no portal table");
 
-        // A zero-area portal is not a portal: the uniform is the same value as the one with none.
+        // A zero-area portal is not a portal: the uniform and the shared data are the same as with none.
+        let (without_data, without_fields) = scene_tables(&[0], &frame.lighting, None).expect("the tables pack");
+        assert_eq!(without_fields.portal_mask, 0, "a scene with no portal packs no portal mesh");
         let mut degenerate = frame.clone();
-        degenerate.lighting.areas[0].portal = Some(scene::Portal {
-            origin: DVec3::ZERO,
-            half_width: DVec3::ZERO,
-            half_height: DVec3::new(0.0, 0.0, 0.0),
-        });
+        degenerate.lighting.areas[0].portal = Some(scene::Portal::rectangle(DVec3::ZERO, DVec3::ZERO, DVec3::ZERO));
         let dropped = uniform(camera, &degenerate.lighting, request(), (0, 0), (0, 100), 0).expect("a uniform");
         assert_eq!(dropped, without, "an empty portal leaves the uniform byte for byte unchanged");
+        let (dropped_data, dropped_fields) = scene_tables(&[0], &degenerate.lighting, None).expect("the tables pack");
+        assert_eq!(dropped_data, without_data, "an empty portal appends no triangle words");
+        assert_eq!(dropped_fields.portal_mask, 0);
 
-        frame.lighting.areas[0].portal = Some(scene::Portal {
-            origin: DVec3::new(0.0, 0.0, 0.0),
-            half_width: DVec3::new(200.0, 0.0, 0.0),
-            half_height: DVec3::new(0.0, 250.0, 0.0),
-        });
+        frame.lighting.areas[0].portal = Some(scene::Portal::rectangle(
+            DVec3::new(0.0, 0.0, 0.0),
+            DVec3::new(200.0, 0.0, 0.0),
+            DVec3::new(0.0, 250.0, 0.0),
+        ));
         let packed = uniform(camera, &frame.lighting, request(), (0, 0), (0, 100), 0).expect("a uniform");
         assert_eq!(packed.portal_mask, [1, 0, 0, 0]);
-        assert_eq!(packed.portal_origin[0], [0.0, 0.0, 0.0, 0.0]);
-        assert_eq!(packed.portal_half_width[0], [200.0, 0.0, 0.0, 0.0]);
-        assert_eq!(packed.portal_half_height[0], [0.0, 250.0, 0.0, 0.0]);
+        assert_eq!(packed.portal_table[0][1], 2, "the fallback rectangle packs two triangles");
+        assert!(
+            (f32::from_bits(packed.portal_table[0][2]) - 200_000.0).abs() < 1.0,
+            "the portal area is the rectangle's"
+        );
+        let (data, fields) = scene_tables(&[0], &frame.lighting, None).expect("the tables pack");
+        let base = fields.portal_table[0][0] as usize;
+        assert_eq!(fields.portal_mask, 1);
+        assert_eq!(data.len(), base + 2 * 10, "two triangles of ten words each");
+        let last = f32::from_bits(data[base + 19]);
+        assert!((last - 200_000.0).abs() < 1.0, "the cumulative table ends at the total area: {last}");
+        // The first triangle's first vertex is one corner of the rectangle and its area is half.
+        let x = f32::from_bits(data[base]);
+        let y = f32::from_bits(data[base + 1]);
+        assert!((x.abs() - 200.0).abs() < 1.0e-3 && (y.abs() - 250.0).abs() < 1.0e-3, "a corner of the rectangle");
 
-        frame.lighting.areas[0].portal = Some(scene::Portal {
-            origin: DVec3::new(f64::NAN, 0.0, 0.0),
-            half_width: DVec3::new(200.0, 0.0, 0.0),
-            half_height: DVec3::new(0.0, 250.0, 0.0),
-        });
+        // A triangulated mesh packs its own triangle list and cumulative areas.
+        let triangles = [
+            scene::PortalTriangle::new(
+                DVec3::new(0.0, 0.0, 0.0),
+                DVec3::new(100.0, 0.0, 0.0),
+                DVec3::new(100.0, 100.0, 0.0),
+            ),
+            scene::PortalTriangle::new(
+                DVec3::new(0.0, 0.0, 0.0),
+                DVec3::new(0.0, 50.0, 0.0),
+                DVec3::new(0.0, 0.0, 100.0),
+            ),
+        ];
+        frame.lighting.areas[0].portal = Some(
+            scene::Portal::with_triangles(DVec3::new(50.0, 25.0, 0.0), DVec3::X, DVec3::Y, &triangles)
+                .expect("two triangles"),
+        );
+        let (mesh_data, mesh_fields) = scene_tables(&[0], &frame.lighting, None).expect("the tables pack");
+        let mesh_base = mesh_fields.portal_table[0][0] as usize;
+        assert_eq!(mesh_fields.portal_table[0][1], 2);
+        assert_eq!(mesh_data.len(), mesh_base + 20);
+        assert!((f32::from_bits(mesh_data[mesh_base + 9]) - 5_000.0).abs() < 1.0, "first cumulative area");
+        assert!((f32::from_bits(mesh_data[mesh_base + 19]) - 7_500.0).abs() < 1.0, "second cumulative area");
+
+        frame.lighting.areas[0].portal = Some(scene::Portal::rectangle(
+            DVec3::new(f64::NAN, 0.0, 0.0),
+            DVec3::new(200.0, 0.0, 0.0),
+            DVec3::new(0.0, 250.0, 0.0),
+        ));
         assert!(uniform(camera, &frame.lighting, request(), (0, 0), (0, 100), 0).is_err(), "a NaN portal is refused");
     }
 

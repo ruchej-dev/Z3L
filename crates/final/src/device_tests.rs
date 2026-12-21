@@ -1923,11 +1923,7 @@ fn a_portal_cleans_a_window_behind_its_opening_and_keeps_the_mean_brightness() {
         println!("this machine has no GPU adapter to compare a portal on");
         return;
     };
-    let opening = scene::Portal {
-        origin: DVec3::ZERO,
-        half_width: DVec3::new(250.0, 0.0, 0.0),
-        half_height: DVec3::new(0.0, 250.0, 0.0),
-    };
+    let opening = scene::Portal::rectangle(DVec3::ZERO, DVec3::new(250.0, 0.0, 0.0), DVec3::new(0.0, 250.0, 0.0));
     let (behind_portal, camera) = portal_room(Some(opening), 100.0);
     let (behind_direct, _) = portal_room(None, 100.0);
     let request = |samples: u32| Request::new(32, 24, samples).expect("a small render");
@@ -1985,8 +1981,7 @@ fn a_scene_without_a_portal_renders_the_same_bytes() {
     };
     let (plain, camera) = portal_room(None, 100.0);
     let mut empty = plain.clone();
-    empty.lighting.areas[0].portal =
-        Some(scene::Portal { origin: DVec3::ZERO, half_width: DVec3::ZERO, half_height: DVec3::ZERO });
+    empty.lighting.areas[0].portal = Some(scene::Portal::rectangle(DVec3::ZERO, DVec3::ZERO, DVec3::ZERO));
     let request = Request::new(24, 18, 8).expect("a small render");
     let without = linear_of(&trace_linear(&device, &queue, &plain, camera, request));
     let dropped = linear_of(&trace_linear(&device, &queue, &empty, camera, request));

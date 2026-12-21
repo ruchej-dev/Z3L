@@ -1147,18 +1147,9 @@ fn recognize_portal(drawables: &[Drawable], light: &AreaLight) -> Option<Portal>
             end = end.saturating_add(1);
         }
         if let Some(group) = rects.get(start..end)
-            && let Some((u0, u1, v0, v1)) = aperture_of(group, hw, hh)
+            && let Some(portal) = portal_from_group(group, &basis, base.depth, light_area)
         {
-            let center = origin + ew * ((u0 + u1) * 0.5) + eh * ((v0 + v1) * 0.5) + normal * base.depth;
-            let portal =
-                Portal { origin: center, half_width: ew * ((u1 - u0) * 0.5), half_height: eh * ((v1 - v0) * 0.5) };
-            if portal.origin.is_finite()
-                && portal.half_width.is_finite()
-                && portal.half_height.is_finite()
-                && portal.area_mm2() >= light_area * PORTAL_MIN_SHARE
-            {
-                return Some(portal);
-            }
+            return Some(portal);
         }
         start = end.max(start.saturating_add(1));
     }
@@ -1209,12 +1200,27 @@ fn sort_coordinates(values: &mut Vec<f64>) {
     values.dedup_by(|a, b| (*a - *b).abs() <= 1.0e-6);
 }
 
-/// The largest strictly enclosed empty rectangle in one occluding plane, in light-local `u,v`.
+/// The occluders projected into one light's frame, compressed to the cells their own edges make.
 ///
-/// Coordinates are compressed from the occluders' own edges, so the rectangle follows the geometry
-/// exactly rather than a sampling grid; the four edges must lie inside the light's face, which is
-/// what distinguishes a window opening from the empty space beside a panel.
-fn aperture_of(rects: &[PortalRect], hw: f64, hh: f64) -> Option<(f64, f64, f64, f64)> {
+/// The grid is shared by the aperture mesh (Y42) and the inscribed-rectangle fallback (Y24), so both
+/// read one occupancy of the same plane instead of two approximations of it.
+struct ApertureGrid {
+    xs: Vec<f64>,
+    ys: Vec<f64>,
+    occupied: Vec<bool>,
+    columns: usize,
+    rows: usize,
+}
+
+impl ApertureGrid {
+    /// Whether the cell at `row`, `column` is covered by an occluder.
+    fn is_occupied(&self, row: usize, column: usize) -> bool {
+        self.occupied.get(row.saturating_mul(self.columns).saturating_add(column)).copied().unwrap_or(true)
+    }
+}
+
+/// Builds the compressed coordinate grid and marks the cells the occluders cover.
+fn aperture_grid(rects: &[PortalRect], hw: f64, hh: f64) -> Option<ApertureGrid> {
     let mut xs = vec![-hw, hw];
     let mut ys = vec![-hh, hh];
     for rect in rects {
@@ -1247,6 +1253,147 @@ fn aperture_of(rects: &[PortalRect], hw: f64, hh: f64) -> Option<(f64, f64, f64,
             }
         }
     }
+    Some(ApertureGrid { xs, ys, occupied, columns, rows })
+}
+
+/// The portal of one occluding plane: the triangulated aperture when it fits the cap, otherwise the
+/// inscribed rectangle (Y42).
+fn portal_from_group(group: &[PortalRect], basis: &PortalBasis, depth: f64, light_area: f64) -> Option<Portal> {
+    if let Some(portal) = triangulated_portal(group, basis, depth) {
+        if portal.area_mm2() >= light_area * PORTAL_MIN_SHARE {
+            return Some(portal);
+        }
+        return None;
+    }
+    let (u0, u1, v0, v1) = aperture_of(group, basis.hw, basis.hh)?;
+    let center = basis.origin + basis.ew * ((u0 + u1) * 0.5) + basis.eh * ((v0 + v1) * 0.5) + basis.normal * depth;
+    let portal = Portal::rectangle(center, basis.ew * ((u1 - u0) * 0.5), basis.eh * ((v1 - v0) * 0.5));
+    if portal.origin.is_finite()
+        && portal.half_width.is_finite()
+        && portal.half_height.is_finite()
+        && portal.area_mm2() >= light_area * PORTAL_MIN_SHARE
+    {
+        Some(portal)
+    } else {
+        None
+    }
+}
+
+/// The aperture as a triangle mesh on the occluding plane, or `None` when it has no enclosed cells
+/// or its rectangles need more triangles than [`scene::MAX_PORTAL_TRIANGLES`] (Y42).
+fn triangulated_portal(group: &[PortalRect], basis: &PortalBasis, depth: f64) -> Option<Portal> {
+    let grid = aperture_grid(group, basis.hw, basis.hh)?;
+    let cells = grid.columns.checked_mul(grid.rows)?;
+    let mut exterior = vec![false; cells];
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    let seed = |row: usize, column: usize, exterior: &mut Vec<bool>, stack: &mut Vec<(usize, usize)>| {
+        if grid.is_occupied(row, column) {
+            return;
+        }
+        let index = row.saturating_mul(grid.columns).saturating_add(column);
+        if let Some(cell) = exterior.get_mut(index)
+            && !*cell
+        {
+            *cell = true;
+            stack.push((row, column));
+        }
+    };
+    for column in 0..grid.columns {
+        seed(0, column, &mut exterior, &mut stack);
+        seed(grid.rows.saturating_sub(1), column, &mut exterior, &mut stack);
+    }
+    for row in 0..grid.rows {
+        seed(row, 0, &mut exterior, &mut stack);
+        seed(row, grid.columns.saturating_sub(1), &mut exterior, &mut stack);
+    }
+    while let Some((row, column)) = stack.pop() {
+        let neighbours = [
+            (row.wrapping_sub(1), column),
+            (row.saturating_add(1), column),
+            (row, column.wrapping_sub(1)),
+            (row, column.saturating_add(1)),
+        ];
+        for (next_row, next_column) in neighbours {
+            if next_row >= grid.rows || next_column >= grid.columns {
+                continue;
+            }
+            seed(next_row, next_column, &mut exterior, &mut stack);
+        }
+    }
+    let mut covered = vec![false; cells];
+    let mut rectangles: Vec<(f64, f64, f64, f64)> = Vec::new();
+    let is_aperture = |row: usize, column: usize, covered: &[bool]| -> bool {
+        if grid.is_occupied(row, column) {
+            return false;
+        }
+        let index = row.saturating_mul(grid.columns).saturating_add(column);
+        !exterior.get(index).copied().unwrap_or(true) && !covered.get(index).copied().unwrap_or(true)
+    };
+    for row in 0..grid.rows {
+        for column in 0..grid.columns {
+            if !is_aperture(row, column, &covered) {
+                continue;
+            }
+            let mut right = column.saturating_add(1);
+            while right < grid.columns && is_aperture(row, right, &covered) {
+                right = right.saturating_add(1);
+            }
+            let mut bottom = row.saturating_add(1);
+            while bottom < grid.rows && (column..right).all(|c| is_aperture(bottom, c, &covered)) {
+                bottom = bottom.saturating_add(1);
+            }
+            for mark_row in row..bottom {
+                for mark_column in column..right {
+                    if let Some(cell) =
+                        covered.get_mut(mark_row.saturating_mul(grid.columns).saturating_add(mark_column))
+                    {
+                        *cell = true;
+                    }
+                }
+            }
+            let u0 = *grid.xs.get(column)?;
+            let u1 = *grid.xs.get(right)?;
+            let v0 = *grid.ys.get(row)?;
+            let v1 = *grid.ys.get(bottom)?;
+            if u1 > u0 && v1 > v0 {
+                rectangles.push((u0, u1, v0, v1));
+            }
+        }
+    }
+    if rectangles.is_empty() || rectangles.len().saturating_mul(2) > scene::MAX_PORTAL_TRIANGLES {
+        return None;
+    }
+    let mut triangles: Vec<scene::PortalTriangle> = Vec::with_capacity(rectangles.len().saturating_mul(2));
+    let (mut min_u, mut max_u, mut min_v, mut max_v) =
+        (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+    let plane = |u: f64, v: f64| -> DVec3 { basis.origin + basis.ew * u + basis.eh * v + basis.normal * depth };
+    for (u0, u1, v0, v1) in rectangles {
+        min_u = min_u.min(u0);
+        max_u = max_u.max(u1);
+        min_v = min_v.min(v0);
+        max_v = max_v.max(v1);
+        let corners = [plane(u0, v0), plane(u0, v1), plane(u1, v1), plane(u1, v0)];
+        triangles.push(scene::PortalTriangle::new(corners[0], corners[1], corners[2]));
+        triangles.push(scene::PortalTriangle::new(corners[0], corners[2], corners[3]));
+    }
+    if !(min_u.is_finite() && max_u.is_finite() && min_v.is_finite() && max_v.is_finite()) {
+        return None;
+    }
+    let origin = plane((min_u + max_u) * 0.5, (min_v + max_v) * 0.5);
+    let half_width = basis.ew * ((max_u - min_u) * 0.5);
+    let half_height = basis.eh * ((max_v - min_v) * 0.5);
+    Portal::with_triangles(origin, half_width, half_height, &triangles)
+}
+
+/// The largest strictly enclosed empty rectangle in one occluding plane, in light-local `u,v`.
+///
+/// Coordinates are compressed from the occluders' own edges, so the rectangle follows the geometry
+/// exactly rather than a sampling grid; the four edges must lie inside the light's face, which is
+/// what distinguishes a window opening from the empty space beside a panel. It is the fallback when
+/// the aperture cannot be triangulated (Y42).
+fn aperture_of(rects: &[PortalRect], hw: f64, hh: f64) -> Option<(f64, f64, f64, f64)> {
+    let grid = aperture_grid(rects, hw, hh)?;
+    let ApertureGrid { xs, ys, occupied, columns, rows } = grid;
     let mut heights = vec![0usize; columns];
     let mut best = (0usize, 0usize, 0usize, 0usize);
     let mut best_area = 0usize;
@@ -5358,6 +5505,139 @@ mod tests {
         covered.push(wall_piece(-800.0, -800.0, 800.0, 800.0, -200.0, light_id));
         attach_portals(&mut covered);
         assert!(covered.lighting.areas[0].portal.is_none(), "a closed wall is no opening");
+        assert_eq!(portal.triangle_count(), 2, "a rectangular opening is one rectangle, two triangles");
+        assert!(!portal.is_rectangle(), "the rectangular opening is a triangulated mesh");
+    }
+
+    /// The portal a wall of opaque pieces leaves for one light, in the light's own plane.
+    fn portal_through_wall(pieces: &[(f64, f64, f64, f64)], half_width: f64, half_height: f64) -> Option<Portal> {
+        let mut frame = SceneFrame::default();
+        frame.lighting.areas.push(AreaLight {
+            origin: DVec3::ZERO,
+            half_width: DVec3::new(half_width, 0.0, 0.0),
+            half_height: DVec3::new(0.0, half_height, 0.0),
+            color: [1.0; 3],
+            power: 40.0,
+            portal: None,
+        });
+        for (index, &(x0, y0, x1, y1)) in pieces.iter().enumerate() {
+            let id = Id::new(index as u64 + 1).expect("id");
+            frame.push(wall_piece(x0, y0, x1, y1, -200.0, id));
+        }
+        attach_portals(&mut frame);
+        frame.lighting.areas[0].portal
+    }
+
+    /// Integrates a portal's area pdf over its bounding rectangle by a fine midpoint grid and checks
+    /// that sampled points stay inside the aperture and that the three-strategy weights sum to one.
+    fn assert_portal_pdf_and_weights(
+        portal: &Portal,
+        min_u: f64,
+        max_u: f64,
+        min_v: f64,
+        max_v: f64,
+        blocked: impl Fn(DVec3) -> bool,
+    ) {
+        let (columns, rows) = (160usize, 120usize);
+        let (cell_u, cell_v) = ((max_u - min_u) / columns as f64, (max_v - min_v) / rows as f64);
+        let mut integral = 0.0;
+        for column in 0..columns {
+            for row in 0..rows {
+                let point =
+                    DVec3::new(min_u + (column as f64 + 0.5) * cell_u, min_v + (row as f64 + 0.5) * cell_v, -200.0);
+                integral += portal.area_pdf(point) * cell_u * cell_v;
+            }
+        }
+        assert!((integral - 1.0).abs() < 0.01, "the area pdf integrates to one: {integral}");
+        for index in 0..600usize {
+            let pick = (index as f64 + 0.5) / 600.0;
+            let u = [((index * 37 % 101) as f64 + 0.5) / 101.0, ((index * 53 % 97) as f64 + 0.5) / 97.0];
+            let point = portal.sample_point(pick, u).expect("the aperture samples a point");
+            assert!(portal.contains(point), "a sampled point lies in the aperture: {point:?}");
+            assert!(!blocked(point), "a sampled point stays out of the blocked part: {point:?}");
+        }
+        // The three strategies' weights of one path sum to one: the portal density, the rectangle
+        // density of the light face and the BSDF density compete through the power heuristic.
+        let seen_from = DVec3::new(-150.0, -100.0, 1500.0);
+        let pick = 0.37;
+        let point = portal.sample_point(pick, [0.31, 0.67]).expect("a portal point");
+        let to_point = point - seen_from;
+        let distance_squared = to_point.length_squared();
+        let direction = to_point / distance_squared.sqrt();
+        let cosine = portal.normal().dot(direction).abs();
+        let portal_density = distance_squared / (portal.area_mm2() * cosine);
+        let light_area = 4.0 * 600.0 * 500.0;
+        let area_density = distance_squared / (light_area * cosine.max(1.0e-6));
+        let bsdf_density = 0.25;
+        let weights = [
+            r#final::light::power_three(portal_density, area_density, bsdf_density),
+            r#final::light::power_three(area_density, portal_density, bsdf_density),
+            r#final::light::power_three(bsdf_density, portal_density, area_density),
+        ];
+        let sum: f64 = weights.iter().sum();
+        assert!((sum - 1.0).abs() < 1.0e-9, "the three strategy weights sum to one: {sum} ({weights:?})");
+    }
+
+    #[test]
+    fn an_l_shaped_aperture_is_triangulated_and_its_pdf_integrates_to_one() {
+        // Y42: the L inside [-400,400]x[-300,300] is the aperture, and the blocked quadrant [0,400]x[0,300]
+        // is not sampled; the mesh has two rectangles (four triangles), not the bounding rectangle.
+        let pieces = [
+            (-600.0, -500.0, -400.0, 500.0),
+            (400.0, -500.0, 600.0, 500.0),
+            (-400.0, -500.0, 400.0, -300.0),
+            (-400.0, 300.0, 400.0, 500.0),
+            (0.0, 0.0, 400.0, 300.0),
+        ];
+        let portal = portal_through_wall(&pieces, 600.0, 500.0).expect("the L-shaped opening is a portal");
+        assert!(!portal.is_rectangle(), "the L is a mesh, not its bounding rectangle");
+        assert_eq!(portal.triangle_count(), 4, "the L decomposes into two rectangles");
+        assert!((portal.area_mm2() - 360_000.0).abs() < 1.0, "the L area is 360 000 mm2: {}", portal.area_mm2());
+        assert_portal_pdf_and_weights(&portal, -400.0, 400.0, -300.0, 300.0, |point| point.x > 0.5 && point.y > 0.5);
+    }
+
+    #[test]
+    fn a_mullioned_aperture_is_triangulated_and_its_pdf_integrates_to_one() {
+        // Y42: a vertical mullion splits one opening into two panes; the mesh samples both and leaves
+        // the bar empty instead of the single inscribed pane the rectangle fallback would pick.
+        let pieces = [
+            (-500.0, -400.0, -400.0, 400.0),
+            (400.0, -400.0, 500.0, 400.0),
+            (-400.0, -400.0, 400.0, -300.0),
+            (-400.0, 300.0, 400.0, 400.0),
+            (-30.0, -300.0, 30.0, 300.0),
+        ];
+        let portal = portal_through_wall(&pieces, 500.0, 400.0).expect("the mullioned opening is a portal");
+        assert!(!portal.is_rectangle(), "the mullioned opening is a mesh, not one inscribed pane");
+        assert_eq!(portal.triangle_count(), 4, "two panes are two rectangles");
+        assert!((portal.area_mm2() - 444_000.0).abs() < 1.0, "both panes total 444 000 mm2: {}", portal.area_mm2());
+        assert_portal_pdf_and_weights(&portal, -400.0, 400.0, -300.0, 300.0, |point| point.x.abs() < 29.5);
+    }
+
+    #[test]
+    fn a_fine_mullion_grid_falls_back_to_the_inscribed_rectangle() {
+        // Y42: five panes need ten triangles, past the portal cap, so the builder refuses the mesh and
+        // keeps the largest inscribed rectangle (one pane, 150 x 600 mm).
+        let mut pieces: Vec<(f64, f64, f64, f64)> = vec![
+            (-500.0, -400.0, -415.0, 400.0),
+            (415.0, -400.0, 500.0, 400.0),
+            (-500.0, -400.0, 500.0, -300.0),
+            (-500.0, 300.0, 500.0, 400.0),
+        ];
+        for bar in [-265.0, -95.0, 75.0, 245.0] {
+            pieces.push((bar, -300.0, bar + 20.0, 300.0));
+        }
+        let portal = portal_through_wall(&pieces, 500.0, 400.0).expect("the fallback rectangle is still a portal");
+        assert!(portal.is_rectangle(), "ten triangles refuse the mesh and keep the rectangle");
+        assert_eq!(portal.triangle_count(), 2, "the fallback is the rectangle's two triangles");
+        assert!(
+            (portal.area_mm2() - 90_000.0).abs() < 1.0,
+            "the largest inscribed pane is 150 x 600: {}",
+            portal.area_mm2()
+        );
+        let width = 2.0 * portal.half_width.length();
+        let height = 2.0 * portal.half_height.length();
+        assert!((width - 150.0).abs() < 1.0e-6 && (height - 600.0).abs() < 1.0e-6, "{width} x {height}");
     }
 
     #[test]

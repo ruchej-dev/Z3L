@@ -228,12 +228,9 @@ struct Uniform {
     // xy: the full frame's width and height in pixels; z: most bounces one path takes; w: radiance
     // ceiling of one sample.
     frame: vec4<f32>,
-    // The rectangular lights' portals (Y24): the aperture each light is sampled through. `xyz` is its
-    // centre and both half-edges lie in its plane, in the same winding as the light face. A light with
-    // no portal leaves its slot zero and its bit clear.
-    portal_origin: array<vec4<f32>, 4>,
-    portal_half_width: array<vec4<f32>, 4>,
-    portal_half_height: array<vec4<f32>, 4>,
+    // The portals' triangle meshes in `decor_data` (Y42): x first word, y triangle count, z total
+    // area bits, w unused. A light with no portal leaves its slot zero and its bit clear.
+    portal_table: array<vec4<u32>, 4>,
     // x: bit `i` is set when the compacted area light `i` has a portal.
     portal_mask: vec4<u32>,
     // x: the word the decor entries start at, y: how many entries there are, z and w: unused (Y26).
@@ -2771,34 +2768,144 @@ fn trace_area(ray: Ray, t_max: f32) -> i32 {
 }
 
 // ---------------------------------------------------------------------------------------------------
-// The portals: an aperture in an occluder between a rectangular light and the room (Y24).
+// The portals: an aperture in an occluder between a rectangular light and the room (Y24, Y42).
 // ---------------------------------------------------------------------------------------------------
+
+// One triangle of a portal's aperture in the shared scene-data buffer: its three world vertices
+// and the cumulative area of the aperture up to and including it, ten words in all (Y42).
+const PORTAL_TRIANGLE_WORDS: u32 = 10u;
+const PORTAL_CDF_OFFSET: u32 = 9u;
+
+struct PortalTri {
+    a: vec3<f32>,
+    b: vec3<f32>,
+    c: vec3<f32>,
+};
 
 fn portal_has(index: u32) -> bool {
     return index < MAX_AREA_LIGHTS && (camera.portal_mask.x & (1u << index)) != 0u;
 }
 
-fn portal_normal(index: u32) -> vec3<f32> {
-    return safe_normalize(cross(camera.portal_half_height[index].xyz, camera.portal_half_width[index].xyz));
+fn portal_f32(word: u32) -> f32 {
+    return bitcast<f32>(decor_data[word]);
+}
+
+fn portal_count(index: u32) -> u32 {
+    if (!portal_has(index)) {
+        return 0u;
+    }
+    return camera.portal_table[index].y;
 }
 
 fn portal_area(index: u32) -> f32 {
-    return 4.0 * length(cross(camera.portal_half_width[index].xyz, camera.portal_half_height[index].xyz));
+    if (!portal_has(index)) {
+        return 0.0;
+    }
+    let area = bitcast<f32>(camera.portal_table[index].z);
+    if (!(area > 0.0)) {
+        return 0.0;
+    }
+    return area;
 }
 
-// One point of the opening, uniform over its area.
-fn portal_point(index: u32, u: vec2<f32>) -> vec3<f32> {
-    let across = camera.portal_half_width[index].xyz * (2.0 * u.x - 1.0);
-    let down = camera.portal_half_height[index].xyz * (2.0 * u.y - 1.0);
-    return camera.portal_origin[index].xyz + across + down;
+fn portal_triangle(base: u32, tri: u32) -> PortalTri {
+    let off = base + tri * PORTAL_TRIANGLE_WORDS;
+    let a = vec3<f32>(portal_f32(off), portal_f32(off + 1u), portal_f32(off + 2u));
+    let b = vec3<f32>(portal_f32(off + 3u), portal_f32(off + 4u), portal_f32(off + 5u));
+    let c = vec3<f32>(portal_f32(off + 6u), portal_f32(off + 7u), portal_f32(off + 8u));
+    return PortalTri(a, b, c);
+}
+
+fn portal_normal(index: u32) -> vec3<f32> {
+    let count = portal_count(index);
+    if (count == 0u) {
+        return vec3<f32>(0.0, 0.0, 1.0);
+    }
+    let tri = portal_triangle(camera.portal_table[index].x, 0u);
+    return safe_normalize(cross(tri.b - tri.a, tri.c - tri.a));
+}
+
+fn portal_plane_point(index: u32) -> vec3<f32> {
+    return portal_triangle(camera.portal_table[index].x, 0u).a;
+}
+
+// One point of the aperture, uniform over its area: `pick` binary-searches the cumulative area table
+// for a triangle and `u` is the barycentric pair inside it (Y42).
+fn portal_point(index: u32, pick: f32, u: vec2<f32>) -> vec3<f32> {
+    let count = portal_count(index);
+    let area = portal_area(index);
+    if (count == 0u || !(area > 0.0)) {
+        return vec3<f32>(0.0);
+    }
+    let base = camera.portal_table[index].x;
+    let goal = clamp(pick, 0.0, 1.0) * area;
+    var lo = 0u;
+    var hi = count - 1u;
+    loop {
+        if (lo >= hi) {
+            break;
+        }
+        let mid = lo + (hi - lo) / 2u;
+        let cumulative = portal_f32(base + mid * PORTAL_TRIANGLE_WORDS + PORTAL_CDF_OFFSET);
+        if (cumulative > goal) {
+            hi = mid;
+        } else {
+            lo = mid + 1u;
+        }
+    }
+    let tri = portal_triangle(base, lo);
+    let root = sqrt(clamp(u.x, 0.0, 1.0));
+    let b0 = 1.0 - root;
+    let b1 = root * u.y;
+    let b2 = 1.0 - b0 - b1;
+    return tri.a * b0 + tri.b * b1 + tri.c * b2;
+}
+
+fn portal_triangle_contains(tri: PortalTri, point: vec3<f32>) -> bool {
+    let e0 = tri.b - tri.a;
+    let e1 = tri.c - tri.a;
+    let v = point - tri.a;
+    let d00 = dot(e0, e0);
+    let d01 = dot(e0, e1);
+    let d11 = dot(e1, e1);
+    let denominator = d00 * d11 - d01 * d01;
+    if (abs(denominator) <= 1.0e-12) {
+        return false;
+    }
+    let d20 = dot(v, e0);
+    let d21 = dot(v, e1);
+    let beta = (d11 * d20 - d01 * d21) / denominator;
+    let gamma = (d00 * d21 - d01 * d20) / denominator;
+    let alpha = 1.0 - beta - gamma;
+    let epsilon = -1.0e-4;
+    return alpha >= epsilon && beta >= epsilon && gamma >= epsilon;
+}
+
+fn portal_contains(index: u32, point: vec3<f32>) -> bool {
+    let count = portal_count(index);
+    if (count == 0u) {
+        return false;
+    }
+    let base = camera.portal_table[index].x;
+    for (var tri = 0u; tri < count; tri = tri + 1u) {
+        if (portal_triangle_contains(portal_triangle(base, tri), point)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // The solid-angle density the portal strategy gives the direction from `seen_from` to `point`: the
-// portal point is uniform over the opening and converted through the geometry, exactly as the
-// rectangle's own `area_pdf` is. It is zero for a direction that misses the opening or meets the
-// light before it, so a BSDF ray outside the aperture is never charged to the portal.
+// portal point is uniform over the aperture's area and converted through the geometry, exactly as the
+// rectangle's own `area_pdf` is. It is zero for a direction that misses the aperture mesh or meets the
+// light before it, so a BSDF ray outside the opening is never charged to the portal.
 fn portal_pdf(index: u32, point: vec3<f32>, seen_from: vec3<f32>) -> f32 {
     if (!portal_has(index)) {
+        return 0.0;
+    }
+    let count = portal_count(index);
+    let area = portal_area(index);
+    if (count == 0u || !(area > 0.0)) {
         return 0.0;
     }
     let to_point = point - seen_from;
@@ -2813,29 +2920,24 @@ fn portal_pdf(index: u32, point: vec3<f32>, seen_from: vec3<f32>) -> f32 {
     if (abs(denominator) <= 1.0e-9) {
         return 0.0;
     }
-    let t = dot(camera.portal_origin[index].xyz - seen_from, normal) / denominator;
+    let plane_point = portal_plane_point(index);
+    let t = dot(plane_point - seen_from, normal) / denominator;
     if (!(t > 0.0) || !(t < distance)) {
         return 0.0;
     }
     let hit = seen_from + direction * t;
-    let local = hit - camera.portal_origin[index].xyz;
-    let across = camera.portal_half_width[index].xyz;
-    let down = camera.portal_half_height[index].xyz;
-    let a = dot(local, across) / max(dot(across, across), 1.0e-9);
-    let b = dot(local, down) / max(dot(down, down), 1.0e-9);
-    if (abs(a) > 1.0 || abs(b) > 1.0) {
+    if (!portal_contains(index, hit)) {
         return 0.0;
     }
-    let area = portal_area(index);
     let cosine = abs(denominator);
-    if (!(area > 0.0) || !(cosine > 1.0e-6)) {
+    if (!(cosine > 1.0e-6)) {
         return 0.0;
     }
     return t * t / (area * cosine);
 }
 
-// One portal sample: a point on the opening, the ray through it to the light's plane, and the
-// contribution of the light it meets. It is rejected when the light is not behind the opening or
+// One portal sample: a point on the aperture, the ray through it to the light's plane, and the
+// contribution of the light it meets. It is rejected when the light is not behind the aperture or
 // the ray leaves the light's face; the three strategies share the path with the power heuristic
 // against the rectangle's own area sample and the surface's BSDF sample.
 fn portal_light(
@@ -2845,12 +2947,13 @@ fn portal_light(
     position: vec3<f32>,
     picked: u32,
     share: f32,
+    portal_pick: f32,
     portal_uv: vec2<f32>,
     inside: bool,
     geometric: vec3<f32>,
     hit_distance: f32,
 ) -> vec3<f32> {
-    let point = portal_point(picked, portal_uv);
+    let point = portal_point(picked, portal_pick, portal_uv);
     let to_portal = point - position;
     let distance_squared = dot(to_portal, to_portal);
     if (!(distance_squared > 0.0)) {
@@ -3131,6 +3234,7 @@ fn direct_light(
     u: vec2<f32>,
     pick: vec2<f32>,
     across_down: vec2<f32>,
+    portal_pick: f32,
     portal_uv: vec2<f32>,
     emitter_pick: vec2<f32>,
     emitter_corners: vec2<f32>,
@@ -3194,6 +3298,7 @@ fn direct_light(
             position,
             pick,
             across_down,
+            portal_pick,
             portal_uv,
             inside,
             geometric,
@@ -3219,6 +3324,7 @@ fn area_light(
     position: vec3<f32>,
     pick: vec2<f32>,
     across_down: vec2<f32>,
+    portal_pick: f32,
     portal_uv: vec2<f32>,
     inside: bool,
     geometric: vec3<f32>,
@@ -3244,6 +3350,7 @@ fn area_light(
             position,
             picked,
             share,
+            portal_pick,
             portal_uv,
             inside,
             geometric,
@@ -4484,9 +4591,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let emitter_corners = sample_pair(1u, sample, emitter_seed);
         // The portal's point on the opening is drawn only when the frame carries an aperture, so a
         // scene with no portal takes the same draws and the same arithmetic it always did (Y24).
+        var portal_pick = 0.0;
         var portal_uv = vec2<f32>(0.0);
         if (camera.portal_mask.x != 0u) {
-            portal_uv = sample_pair(0u, sample, hash(bounce_seed ^ 0xc2b2ae35u));
+            let portal_seed = hash(bounce_seed ^ 0xc2b2ae35u);
+            portal_uv = sample_pair(0u, sample, portal_seed);
+            portal_pick = sample_1d(2u, sample, portal_seed);
         }
         var env_pick = vec2<f32>(0.0);
         var env_uv = vec2<f32>(0.5);
@@ -4505,6 +4615,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             u,
             area_pick,
             area_point_uv,
+            portal_pick,
             portal_uv,
             emitter_pick,
             emitter_corners,
