@@ -28,3 +28,10 @@ the material window, `z3l materials` and the MCP `materials` tool all open the c
 whole library, keep the byte-for-byte backup, log the write and answer the same JSON report. The
 assistant never edits `library.json`, `libraries.json` or `textures/` directly; its workflows are in
 `.pi/skills/material-authoring/SKILL.md` and `.pi/skills/material-library/SKILL.md` (J34, ADR 0323).
+
+A material window record can also be assigned directly to the active scene: its **Assign to object**
+action hides the window, shows a compact viewport pick hint and lets the next panel or object click
+write one `node.material.set` for the selected material record, selecting the node and naming it in
+the window status on return; Escape or Cancel returns without writing. Panels and objects accept the
+assignment, a catalogue instance is refused with the sentence that it wears its model's materials,
+and a dirty or unsaved draft cannot arm (U229).
