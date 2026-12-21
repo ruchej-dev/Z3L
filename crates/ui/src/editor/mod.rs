@@ -19,7 +19,7 @@ use std::collections::HashSet;
 use model::{Id, Project};
 
 use crate::box_tool::BoxDraft;
-use crate::camera_card::{CameraCard, ViewCameraRequest, ViewCameraState};
+use crate::camera_card::{CameraCard, CameraFocusRequest, ViewCameraRequest, ViewCameraState};
 use crate::contact_card::ContactCard;
 use crate::container_card::ContainerCard;
 use crate::contour_edit::ContourEdit;
@@ -164,6 +164,8 @@ pub struct Editor {
     view_camera: ViewCameraState,
     /// The view-camera change the camera card asked for, for the shell to apply (U184).
     view_camera_request: Option<ViewCameraRequest>,
+    /// The focus action the camera card asked for, for the shell to apply (U227).
+    focus_request: Option<CameraFocusRequest>,
     instance_card: InstanceCard,
     drilling_card: crate::drilling_card::DrillingCard,
     light_card: LightCard,
@@ -235,12 +237,23 @@ impl Editor {
 
     /// Tells the camera card which camera mode the active view holds this frame (U184).
     pub fn set_view_camera(&mut self, camera: Option<Id>, pinned: bool) {
-        self.view_camera = ViewCameraState { camera, pinned };
+        self.view_camera.camera = camera;
+        self.view_camera.pinned = pinned;
+    }
+
+    /// Tells the camera card which camera's focus pick is armed this frame (U227).
+    pub fn set_focus_pick(&mut self, camera: Option<Id>) {
+        self.view_camera.focus_pick = camera;
     }
 
     /// Takes the view-camera change the camera card asked for, leaving none behind (U184).
     pub fn take_view_camera_request(&mut self) -> Option<ViewCameraRequest> {
         self.view_camera_request.take()
+    }
+
+    /// Takes the focus action the camera card asked for, leaving none behind (U227).
+    pub fn take_focus_request(&mut self) -> Option<CameraFocusRequest> {
+        self.focus_request.take()
     }
 
     /// Takes the interior asset request the scene tree asked for, leaving none behind (N45).

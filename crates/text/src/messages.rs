@@ -3187,6 +3187,11 @@ messages! {
     LensFStop = ["F-stop", "Диафрагма"],
     LensSensor = ["Sensor height", "Высота сенсора"],
     LensFocus = ["Focus distance", "Дистанция фокуса"],
+    FocusAuto = ["Auto-focus", "Автофокус"],
+    FocusPick = ["Pick focus", "Указать фокус"],
+    FocusPickHint = ["Click a surface in the viewport to set the focus.", "Щёлкните по поверхности во вьюпорте, чтобы задать фокус."],
+    FocusNoSurface = ["No solid surface lies along the camera's path.", "На пути камеры нет твёрдой поверхности."],
+    FocusDistance = ["Focus {}", "Фокус {}"],
     LensRange = [
         "F-stop 0 is a pinhole; sensor height is 1 to 1000 mm, focus 1 to 1000000 mm and the aperture radius stays at most 500 mm.",
         "Диафрагма 0 — пинхол; высота сенсора от 1 до 1000 мм, фокус от 1 до 1000000 мм, радиус диафрагмы не более 500 мм."

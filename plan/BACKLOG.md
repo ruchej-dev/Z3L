@@ -47,6 +47,22 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[ ]` **U228** Camera lens presets for known cameras and phones
+  Why: The owner asks for camera presets of known camera brands and phone models so a user can
+   start from a familiar lens instead of typing numbers.
+  Shape: Add a camera preset library of recognisable camera models and phones with their
+   photographic numbers (sensor height, focal length/field of view, f-stop/aperture, focus
+   distance and optionally resolution/aspect), stored as data in the codebase without
+   third-party branding assets or copied data, exposed in the camera card as a preset
+   picker/search; choosing a preset applies its lens/projection through the existing camera
+   commands in one undo entry, keeping all values inside the model's validated bounds; allow
+   the maker's current values to remain editable and mark custom; add tests for preset
+   application, bounds, undo and unknown/empty values; document the preset source and any ADR
+   if stored as document data; update messages/map/kb.
+  Done: The camera card offers a searchable list of camera/phone presets and applies a chosen
+   preset in one undo entry; values are validated and editable afterwards; tests and both-theme
+   visual check pass; docs/map/kb updated; cargo xtask ci is green.
+  `files: crates/ui/src/camera_card.rs,crates/model/src/camera.rs,crates/engine/src/scene_cmds.rs,crates/text/src/messages.rs,app/src/ui_shots.rs`
 
 ## Bugs
 
@@ -140,44 +156,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    recorded in plan/notes/Y48.md; tests cover instanced arrays and fallbacks; cargo xtask ci is
    green.
   `files: crates/final/src/bvh.rs,crates/final/src/soup.rs,crates/final/src/lib.rs`
-- `[ ]` **U227** Camera focus viewport overlay, target gizmo and autofocus
-  Why: Camera focus is only a numeric focus-distance field in the camera card; the owner wants
-   the focus visible in the viewport only when looking through a camera, a clear focus setting,
-   and a focus-target gizmo (a ray with a cube that can be pulled onto an object) with
-   auto-focus on the nearest encountered object or a manually picked point/object.
-  Shape: Study the camera lens/focus model (CameraLens focus already stored), camera-view state
-   and viewport gizmos; add a viewport overlay drawn only in the camera view that shows where
-   the camera focuses and at what distance (focus plane/marker and readable distance), with no
-   overlay in free view; add a focus target gizmo: a ray from the camera along the aim/look
-   axis with a draggable cube handle whose placement adjusts focus distance (optionally
-   intersect target point), and a pick gesture that places the focus point at a picked surface
-   point/object; add an auto-focus action that finds the nearest surface hit along the view/aim
-   ray and writes the focus distance; keep all writes through existing camera lens commands in
-   one undo entry per edit, validate distances, and decide in the note whether the picked
-   target is stored document data or only used to derive focus (ADR if schema changes); make
-   the focus control in the camera card clear (distance + auto/pick buttons) and add tests for
-   autofocus, manual pick, gizmo drag, camera-view-only painting and bounds.
-  Done: In camera view the viewport shows a readable focus marker/distance that updates live
-   and is absent in free view; the target cube can be dragged/picked to set focus and
-   auto-focus lands on the nearest object; camera-card focus controls are clear; tests and
-   visual checks in both themes pass; cargo xtask ci is green.
-  `files: crates/ui/src/camera_card.rs,app/src/scene_gizmo.rs,app/src/document.rs,crates/engine/src/scene_cmds.rs,crates/model/src/camera.rs,app/src/ui_shots.rs`
-- `[ ]` **U228** Camera lens presets for known cameras and phones
-  Why: The owner asks for camera presets of known camera brands and phone models so a user can
-   start from a familiar lens instead of typing numbers.
-  Shape: Add a camera preset library of recognisable camera models and phones with their
-   photographic numbers (sensor height, focal length/field of view, f-stop/aperture, focus
-   distance and optionally resolution/aspect), stored as data in the codebase without
-   third-party branding assets or copied data, exposed in the camera card as a preset
-   picker/search; choosing a preset applies its lens/projection through the existing camera
-   commands in one undo entry, keeping all values inside the model's validated bounds; allow
-   the maker's current values to remain editable and mark custom; add tests for preset
-   application, bounds, undo and unknown/empty values; document the preset source and any ADR
-   if stored as document data; update messages/map/kb.
-  Done: The camera card offers a searchable list of camera/phone presets and applies a chosen
-   preset in one undo entry; values are validated and editable afterwards; tests and both-theme
-   visual check pass; docs/map/kb updated; cargo xtask ci is green.
-  `files: crates/ui/src/camera_card.rs,crates/model/src/camera.rs,crates/engine/src/scene_cmds.rs,crates/text/src/messages.rs,app/src/ui_shots.rs`
 - `[ ]` **Y49** Live render viewport pane: fast preview, centred minimal controls, settings button
   Why: The viewport live render pane is awkward: its current controls are a crowded overlay
    that collides with side panels and carries parameters not needed for a fast preview; the
@@ -344,8 +322,144 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    tool; the view operation writes no document data and has tests for attached and headless
    refusal; skill/unit tests pass; cargo xtask ci is green.
   `files: crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,app/src/chat.rs,app/src/main.rs,.pi/skills/material-library/SKILL.md,.pi/skills/material-authoring/SKILL.md`
+- `[ ]` **J37** Assistant UI control with visible clicks and plan-mode navigation
+  Why: The owner wants the in-app agent to work like a person at the program: open windows and
+   panels, navigate and operate controls while the person sees where it clicks or types; plan
+   mode must forbid document changes but still allow reads, opening windows and navigating.
+   Today the agent has only document commands/queries and a read-only ui_inspect, no UI action
+   channel and no visible action feedback.
+  Shape: Build a session view/UI operation layer for the assistant that works through the
+   attached window host and mirrors actions reachable by hand: open/focus/close windows and
+   places (materials, render, settings, assistant), switch tabs/panels, select nodes/find in
+   tree, focus controls/fields and type/click named UI actions where the action exists,
+   extending J36's ui_open into a coherent set; keep all UI operations view state with no
+   document revision or undo entry, and allow them in plan mode while every document-mutating
+   command and field edit remains refused in plan mode (read/navigation/show only). Make each
+   assistant UI action visible to the person: emit an action event to the shell that highlights
+   the target control/region with a short-lived accent outline/pulse, shows a subtle
+   pointer/click marker over the viewport or panel, and shows typed text/field focus while the
+   assistant fills it; keep an event log/status line naming the action and clear the highlight
+   when done or stopped. Handle no-window/headless mode with a clean refusal and test both plan
+   and build modes: plan can open/navigate/read but refuses edits, build can act; tests cover
+   highlight geometry/events, focus/typing feedback and plan-mode navigation; follow ui-design
+   skill.
+  Done: The assistant can open/navigate UI surfaces and operate controls through a documented
+   UI operation surface; plan mode permits navigation/reads/opening while refusing all changes;
+   the person sees each assistant click/focus/typing with a visible highlight/marker and the
+   action is named in the panel/status; tests cover plan/build behavior and visual feedback;
+   cargo xtask ci is green.
+  `files: crates/mcp/src/tools.rs,crates/mcp/src/openai.rs,crates/mcp/src/chat.rs,app/src/chat.rs,app/src/main.rs,app/src/document.rs,crates/text/src/messages.rs`
+- `[ ]` **J38** Chat image attachments and multimodal sending
+  Why: The owner asks for a button to attach an image to a chat message and whether images can
+   be sent to the agent; the chat currently sends text only and the OpenAI wire builds string
+   content, so there is no attachment path.
+  Shape: Add image attachment to the chat input: a paperclip/image icon button (plus
+   drag-drop/paste if the window supports it) opening the existing file picker for
+   PNG/JPEG/WebP, with a thumbnail/chip and remove action before sending; carry attachments
+   through Conversation/Reply into the OpenAI-compatible request as multimodal content parts
+   (image_url data URL) alongside text, and through the ACP/other backend where supported with
+   a clear refusal when the backend/model cannot accept images; enforce file
+   size/count/type/dimension limits with readable errors, read images outside the document
+   (never stored in scene/repo/log), and allow optional 'attach viewport/render snapshot' if
+   cheap; tests for encoding/limits/errors and a scripted backend receiving an image; document
+   vision support/limitations.
+  Done: A user can attach one or more images to a chat message, see them as removable previews,
+   and send them; the model receives them as multimodal content on supported backends and
+   unsupported backends say so plainly; no image bytes leak into the document/logs; tests cover
+   the transport and limits; cargo xtask ci is green.
+  `files: app/src/chat.rs,app/src/file_picker.rs,crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,crates/mcp/src/acp.rs,crates/text/src/messages.rs`
+- `[ ]` **J39** Chat clear-session control and token/usage info panel
+  Why: The assistant panel has no visible way to clear the conversation/session and no
+   information about tokens, context, model or usage; the owner cannot find a clear-session
+   button and wants an info control showing tokens and related session data.
+  Shape: Add a clear/new-session control in the chat panel with a clear button and safe
+   behaviour (refused or confirmed while a turn runs, resetting conversation, context brief,
+   session id, checklist and input as appropriate; keep settings untouched); add an info button
+   opening a concise popover/panel with model/endpoint or process, message/turn counts, calls
+   used, elapsed time, and token/usage/context figures when the backend reports them. Parse and
+   accumulate usage from OpenAI streaming/non-streaming responses (prompt/completion/total,
+   cached tokens if reported) and ACP usage updates without inventing numbers when absent; show
+   session totals and last turn clearly, all chat state only. Add tests for clearing,
+   active-turn guard, usage parsing/accumulation and info display in both languages.
+  Done: The chat header has a clear-session button and an info button; clearing resets the
+   conversation/session safely and info shows model/usage/tokens/context when available; usage
+   parsed from real response fields and tested; messages and tooltips translated; cargo xtask
+   ci is green.
+  `files: app/src/chat.rs,crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,crates/mcp/src/acp.rs,crates/text/src/messages.rs`
+- `[ ]` **J40** Show agent reasoning/thinking in the chat
+  Why: The main chat shows only the assistant's final answers and the person's messages; the
+   owner wants to be able to open and see the agent's reasoning/thinking instead of it being
+   hidden.
+  Shape: Capture reasoning/thinking output from backends where provided (OpenAI-compatible
+   streaming/non-streaming fields such as reasoning_content/reasoning and any ACP thought/plan
+   updates), keep it separate from the spoken answer and tool lines, and display it in a
+   collapsible thinking/reasoning block per assistant turn with a show/hide toggle and a clear
+   indication when the model reports none; ensure streaming updates grow the reasoning block
+   without corrupting the answer, it never enters the document or logs, and limiting/rolling
+   partial reasoning does not break turns; add tests for streaming and non-streaming reasoning,
+   multiple turns and collapse state.
+  Done: Reasoning/thinking reported by the model is shown in an expandable per-turn section,
+   streamed live and kept separate from the final answer; models without reasoning show nothing
+   confusing; tests cover openai/stream and conversation paths; cargo xtask ci is green.
+  `files: crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,crates/mcp/src/acp.rs,app/src/chat.rs,crates/text/src/messages.rs`
+- `[ ]` **J41** Chat presentation: coloured dialogue blocks and multi-line input
+  Why: The chat window shows only plain text lines for assistant and user answers with no
+   visual distinction, and its input is a single-line field that makes typing long multi-line
+   messages awkward; the owner asks for chat colours and a comfortable multi-line input.
+  Shape: Redesign the chat transcript and input for comfortable conversation: visually separate
+   speakers/dialogues using theme inks/backgrounds (person, agent, tool/work, note, and
+   reasoning from J40) with clear alignment/spacing, timestamps/role labels where useful,
+   comfortable wrapping of long text and code; replace the single-line field with an
+   auto-growing multi-line text area up to a sensible cap with internal scrolling for long
+   drafts, Enter to send and Shift+Enter for a newline (and visible hint), preserving draft
+   while a turn runs; keep the panel resizable and bounded as X131 requires, use only theme
+   colours via ui-design skill/ui-rules, and add both-theme offscreen visual checks and
+   interaction tests.
+  Done: The chat clearly distinguishes speakers/blocks with theme colours in both themes, long
+   messages wrap readably, and the input is a multi-line auto-growing area supporting
+   Enter/Shift+Enter and scrolling; tests and visual checks pass; cargo xtask ci is green.
+  `files: app/src/chat.rs,crates/ui/src/theme.rs,crates/text/src/messages.rs,app/src/ui_shots.rs`
+- `[ ]` **J42** Chat workflow polish: message actions, retry, timestamps and quick context
+  Why: Beyond the explicitly requested items the owner asks the session to think through what a
+   comfortable agent workflow needs; the current panel lacks per-message actions,
+   retry/regenerate, timestamps, quick viewport context and other standard chat conveniences.
+  Shape: Audit the chat panel for missing workflow comforts and implement the high-value
+   low-risk ones: per-message actions (copy message, retry/regenerate the last assistant answer
+   or edit/resend where safe), timestamps and turn duration, scroll-to-bottom/new-output
+   affordance, quick model/endpoint indicator with shortcut to settings, error/refusal
+   presentation with retry, keyboard shortcuts and focus handling, and an optional
+   attach-current-viewport/render-snapshot action if J38's image path exists; keep one turn at
+   a time, one undo rule and chat-state-only storage intact; record in the note what was added
+   and what was deliberately deferred; add tests and visual checks.
+  Done: The note lists the added conveniences and deferrals; per-message copy/retry,
+   timestamps, scroll affordance and clear error recovery work and are tested; shortcuts and
+   focus do not steal typing; visual checks pass; cargo xtask ci is green.
+  `files: app/src/chat.rs,crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,app/src/file_picker.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **U227** Camera focus viewport overlay, target gizmo and autofocus
+  Why: Camera focus is only a numeric focus-distance field in the camera card; the owner wants
+   the focus visible in the viewport only when looking through a camera, a clear focus setting,
+   and a focus-target gizmo (a ray with a cube that can be pulled onto an object) with
+   auto-focus on the nearest encountered object or a manually picked point/object.
+  Shape: Study the camera lens/focus model (CameraLens focus already stored), camera-view state
+   and viewport gizmos; add a viewport overlay drawn only in the camera view that shows where
+   the camera focuses and at what distance (focus plane/marker and readable distance), with no
+   overlay in free view; add a focus target gizmo: a ray from the camera along the aim/look
+   axis with a draggable cube handle whose placement adjusts focus distance (optionally
+   intersect target point), and a pick gesture that places the focus point at a picked surface
+   point/object; add an auto-focus action that finds the nearest surface hit along the view/aim
+   ray and writes the focus distance; keep all writes through existing camera lens commands in
+   one undo entry per edit, validate distances, and decide in the note whether the picked
+   target is stored document data or only used to derive focus (ADR if schema changes); make
+   the focus control in the camera card clear (distance + auto/pick buttons) and add tests for
+   autofocus, manual pick, gizmo drag, camera-view-only painting and bounds.
+  Done: In camera view the viewport shows a readable focus marker/distance that updates live
+   and is absent in free view; the target cube can be dragged/picked to set focus and
+   auto-focus lands on the nearest object; camera-card focus controls are clear; tests and
+   visual checks in both themes pass; cargo xtask ci is green.
+  `files: crates/ui/src/camera_card.rs,app/src/scene_gizmo.rs,app/src/document.rs,crates/engine/src/scene_cmds.rs,crates/model/src/camera.rs,app/src/ui_shots.rs` — `939caf8`
 
 - `[x]` **U226** Array proxy objects: share source geometry and instances in scene and evaluation
   Why: The owner asks whether arrays use proxy-object technology to lighten the scene and the
