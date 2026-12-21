@@ -610,10 +610,6 @@ fn trace(ray: Ray, t_max: f32, decline: bool) -> Hit {
     return hit;
 }
 
-fn occluded(origin: vec3<f32>, direction: vec3<f32>, distance: f32) -> bool {
-    return trace(make_ray(origin, direction), distance, false).t > 0.0;
-}
-
 // ---------------------------------------------------------------------------------------------------
 // The lobes: `bsdf.rs`, word for word.
 // ---------------------------------------------------------------------------------------------------
@@ -1455,6 +1451,74 @@ fn interface_ratio_channel(material: Material, inside: bool, channel: u32) -> f3
         n = max(ior + dispersion, 1.0);
     }
     return select(n, 1.0 / n, inside);
+}
+
+// How much of the beam from `origin` along `direction` to `distance` survives the glazing it meets.
+//
+// An opaque face stops it. A transmissive face multiplies the running transmittance by the Fresnel
+// transmission for the ray's angle at that interface and by the material's own transmission; the
+// path through the solid then loses Beer-Lambert absorption over every millimetre it travels inside.
+// The ray keeps its straight line (ADR 0247's shadow ray learns what it crossed), and `inside` and
+// `absorption` are the medium the ray starts in: a shadow ray from a vertex inside a pane starts
+// inside it, one from the room starts in air. The distance the light travels in the glass is the
+// refracted one (`thickness / cos_t`, Snell), not the straight chord: at a grazing entry the beam
+// inside a parallel slab is steeper than the line that leaves it again.
+fn visibility(
+    origin: vec3<f32>,
+    direction: vec3<f32>,
+    distance: f32,
+    inside: bool,
+    absorption: vec3<f32>,
+) -> vec3<f32> {
+    var through = vec3<f32>(1.0);
+    var within = inside;
+    var tint = absorption;
+    // How much longer the refracted path inside the slab is than the straight chord between the two
+    // faces. A ray that starts inside already travels along the refracted direction, so its ratio is
+    // one until it crosses a new interface.
+    var scale = 1.0;
+    var travelled = 0.0;
+    for (var step = 0u; step < 32u; step = step + 1u) {
+        let remaining = distance - travelled;
+        if (!(remaining > T_MIN)) {
+            return through;
+        }
+        let ray = make_ray(origin + direction * travelled, direction);
+        let hit = trace(ray, remaining, false);
+        if (hit.t <= 0.0) {
+            return through;
+        }
+        if (within) {
+            through = through * exp(-tint * hit.t * scale);
+        }
+        let position = origin + direction * (travelled + hit.t);
+        let face = faces[hit.face];
+        let material = material_of(face, position);
+        if (!is_pane(material)) {
+            return vec3<f32>(0.0);
+        }
+        let cosine = clamp(-dot(hit.normal, direction), 0.0, 1.0);
+        // `intersect_face` turns every normal to face the ray, so this is the angle between the ray
+        // and the pane on either side. The shadow ray is not bent: both interfaces are priced at
+        // that same angle, which is the entry angle a parallel slab returns the beam at.
+        let reflectance = fresnel_dielectric_rgb(cosine, material, false);
+        through = through * material.transmission * (vec3<f32>(1.0) - reflectance);
+        if (!within) {
+            tint = material.absorption;
+            let ratio = max(material.ior, 1.0);
+            let sin2 = max(1.0 - cosine * cosine, 0.0) / (ratio * ratio);
+            let cos_t = sqrt(max(1.0 - sin2, 1.0e-8));
+            scale = cosine / max(cos_t, 1.0e-4);
+        }
+        within = !within;
+        travelled = travelled + hit.t;
+    }
+    return vec3<f32>(0.0);
+}
+
+// The medium a shadow ray leaves a vertex through: air, or the glass the path currently sits in.
+fn medium_absorption(material: Material, inside: bool) -> vec3<f32> {
+    return select(vec3<f32>(0.0), material.absorption, inside);
 }
 
 // The energy table's two indices around a value in `0..=1` and the weight between them.
@@ -2374,14 +2438,16 @@ fn environment_light(
 ) -> vec3<f32> {
     var result = vec3<f32>(0.0);
     let origin = position + frame.normal * SURFACE_BIAS;
+    let absorption = medium_absorption(material, inside);
     if (camera.sky_zenith.w > 0.5) {
         // The sky's sun is a delta emitter, traced at every vertex with no share to divide by.
         let to_sun = safe_normalize(camera.sky_sun.xyz);
         if (dot(to_sun, to_sun) > 0.5) {
             let local = to_local(frame, to_sun);
-            if (local.z > 0.0 && !occluded(origin, to_sun, 1.0e7)) {
+            if (local.z > 0.0) {
+                let through = visibility(origin, to_sun, 1.0e7, inside, absorption);
                 let value = bsdf_eval(material, wo, local, inside);
-                result = result + value * local.z * camera.sky_sun_irradiance.xyz;
+                result = result + value * through * local.z * camera.sky_sun_irradiance.xyz;
             }
         }
         // The sky dome: a cosine-weighted direction around the shading normal.
@@ -2390,22 +2456,24 @@ fn environment_light(
             let direction = to_world(frame, local_dir);
             let radiance = sky_dome_radiance(direction);
             let pdf = local_dir.z / PI;
-            if (pdf > 0.0 && !occluded(origin, direction, 1.0e7)) {
+            if (pdf > 0.0) {
+                let through = visibility(origin, direction, 1.0e7, inside, absorption);
                 let value = bsdf_eval(material, wo, local_dir, inside);
                 let bsdf_density = bsdf_pdf(material, wo, local_dir, inside);
                 let mis = select(balance(pdf, bsdf_density), 1.0, direct_only(material));
-                result = result + value * local_dir.z * radiance * (mis / pdf);
+                result = result + value * through * local_dir.z * radiance * (mis / pdf);
             }
         }
     } else if (camera.environment_map.z > 0.5) {
         let sample = sample_environment_map(env_pick, env_uv);
         if (sample.valid && sample.pdf > 0.0) {
             let local = to_local(frame, sample.direction);
-            if (local.z > 0.0 && !occluded(origin, sample.direction, 1.0e7)) {
+            if (local.z > 0.0) {
+                let through = visibility(origin, sample.direction, 1.0e7, inside, absorption);
                 let value = bsdf_eval(material, wo, local, inside);
                 let bsdf_density = bsdf_pdf(material, wo, local, inside);
                 let mis = select(balance(sample.pdf, bsdf_density), 1.0, direct_only(material));
-                result = result + value * local.z * sample.radiance * (mis / sample.pdf);
+                result = result + value * through * local.z * sample.radiance * (mis / sample.pdf);
             }
         }
     }
@@ -2697,16 +2765,19 @@ fn portal_light(
         return vec3<f32>(0.0);
     }
     let origin = position + frame.normal * SURFACE_BIAS;
-    if (occluded(origin, direction, t - SURFACE_BIAS)) {
+    let through = visibility(origin, direction, t - SURFACE_BIAS, inside, medium_absorption(material, inside));
+    if (!(through.r > 0.0 || through.g > 0.0 || through.b > 0.0)) {
         return vec3<f32>(0.0);
     }
     let value = bsdf_eval(material, wo, local, inside);
     let light_pdf = share * portal_density;
     let area_density = share * area_pdf(picked, hit, position);
     let bsdf_density = bsdf_pdf(material, wo, local, inside);
+    // The shadow ray crosses a pane now, so the rectangle and portal strategies can find the same
+    // light the BSDF sample finds; their densities belong in this vertex's weight.
     let mis = select(power_three(light_pdf, area_density, bsdf_density), 1.0, direct_only(material));
     let ies = area_ies_weight(picked, -direction);
-    return value * local.z * camera.area_radiance[picked].rgb * LIGHT_EXPOSURE * ies * (mis / light_pdf);
+    return value * local.z * camera.area_radiance[picked].rgb * LIGHT_EXPOSURE * ies * through * (mis / light_pdf);
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -2882,7 +2953,8 @@ fn emitter_light(
     if (!(shadow_distance > 0.0)) {
         return vec3<f32>(0.0);
     }
-    if (occluded(origin, shadow / shadow_distance, shadow_distance - 0.01)) {
+    let through = visibility(origin, shadow / shadow_distance, shadow_distance - 0.01, inside, medium_absorption(material, inside));
+    if (!(through.r > 0.0 || through.g > 0.0 || through.b > 0.0)) {
         return vec3<f32>(0.0);
     }
     let value = bsdf_eval(material, wo, local, inside);
@@ -2891,7 +2963,7 @@ fn emitter_light(
         return vec3<f32>(0.0);
     }
     let mis = select(balance(pdf, bsdf_pdf(material, wo, local, inside)), 1.0, direct_only(material));
-    return value * local.z * emitted * (mis / pdf);
+    return value * local.z * emitted * through * (mis / pdf);
 }
 
 // The five parts of one vertex's direct light (Y27), kept apart so the light-mix path can tag
@@ -2941,9 +3013,8 @@ fn direct_light(
         if (local.z > 0.0) {
             let value = bsdf_eval(material, wo, local, inside);
             let origin = position + frame.normal * SURFACE_BIAS;
-            if (!occluded(origin, camera.key_direction.xyz, 1.0e7)) {
-                key_term = value * local.z * camera.key.xyz;
-            }
+            let through = visibility(origin, camera.key_direction.xyz, 1.0e7, inside, medium_absorption(material, inside));
+            key_term = value * through * local.z * camera.key.xyz;
         }
     }
     var point_term = vec3<f32>(0.0);
@@ -2960,7 +3031,8 @@ fn direct_light(
                 let direction = to_light / distance;
                 let local = to_local(frame, direction);
                 let origin = position + frame.normal * SURFACE_BIAS;
-                if (local.z > 0.0 && !occluded(origin, direction, distance - SURFACE_BIAS)) {
+                if (local.z > 0.0) {
+                    let through = visibility(origin, direction, distance - SURFACE_BIAS, inside, medium_absorption(material, inside));
                     let value = bsdf_eval(material, wo, local, inside);
                     // A point light's radiant power is watts: the irradiance it gives a surface is
                     // `power / (4 PI d^2)`, and it is never cut off at a range (ADR 0039).
@@ -2971,7 +3043,7 @@ fn direct_light(
                         / (4.0 * PI * distance_squared);
                     let ies = point_ies_weight(picked, -direction);
                     let mis = balance(1.0 / share, 0.0);
-                    point_term = value * local.z * camera.point_colour[picked].rgb * irradiance * ies * (mis / share);
+                    point_term = value * through * local.z * camera.point_colour[picked].rgb * irradiance * ies * (mis / share);
                 }
             }
         }
@@ -3038,7 +3110,8 @@ fn area_light(
         return portal_part;
     }
     let origin = position + frame.normal * SURFACE_BIAS;
-    if (occluded(origin, direction, distance - SURFACE_BIAS)) {
+    let through = visibility(origin, direction, distance - SURFACE_BIAS, inside, medium_absorption(material, inside));
+    if (!(through.r > 0.0 || through.g > 0.0 || through.b > 0.0)) {
         return portal_part;
     }
     let value = bsdf_eval(material, wo, local, inside);
@@ -3046,14 +3119,14 @@ fn area_light(
     let pdf = share * density;
     if (!portal_has(picked)) {
         let mis = select(balance(pdf, bsdf_pdf(material, wo, local, inside)), 1.0, direct_only(material));
-        return value * local.z * camera.area_radiance[picked].rgb * LIGHT_EXPOSURE * ies * (mis / pdf);
+        return value * local.z * camera.area_radiance[picked].rgb * LIGHT_EXPOSURE * ies * through * (mis / pdf);
     }
     // A light with a portal keeps this area sample and adds the portal sample beside it, both
     // sharing one path with the BSDF sample by the three-way power heuristic (Y24).
     let bsdf_density = bsdf_pdf(material, wo, local, inside);
     let portal_density = share * portal_pdf(picked, point, position);
     let mis = select(power_three(pdf, portal_density, bsdf_density), 1.0, direct_only(material));
-    let area_part = value * local.z * camera.area_radiance[picked].rgb * LIGHT_EXPOSURE * ies * (mis / pdf);
+    let area_part = value * local.z * camera.area_radiance[picked].rgb * LIGHT_EXPOSURE * ies * through * (mis / pdf);
     return area_part + portal_part;
 }
 
@@ -3624,13 +3697,11 @@ fn reservoir_target(
             return zero;
         }
         let origin = position + frame.normal * SURFACE_BIAS;
-        if (occluded(origin, direction, distance - SURFACE_BIAS)) {
-            return zero;
-        }
+        let through = visibility(origin, direction, distance - SURFACE_BIAS, inside, medium_absorption(material, inside));
         let value = bsdf_eval(material, wo, local, inside);
         let irradiance = LIGHT_EXPOSURE * camera.point_colour[index].a * 1.0e6 / (4.0 * PI * distance_squared);
         let ies = point_ies_weight(index, -direction);
-        let colour = value * local.z * camera.point_colour[index].rgb * irradiance * ies;
+        let colour = value * through * local.z * camera.point_colour[index].rgb * irradiance * ies;
         return ReservoirTarget(colour, luminance_of(colour), source);
     }
     let index = word & 2147483647u;
@@ -3662,12 +3733,10 @@ fn reservoir_target(
         return zero;
     }
     let origin = position + frame.normal * SURFACE_BIAS;
-    if (occluded(origin, direction, distance - SURFACE_BIAS)) {
-        return zero;
-    }
+    let through = visibility(origin, direction, distance - SURFACE_BIAS, inside, medium_absorption(material, inside));
     let value = bsdf_eval(material, wo, local, inside);
     let ies = area_ies_weight(index, -direction);
-    let unweighted = value * local.z * camera.area_radiance[index].rgb * LIGHT_EXPOSURE * ies;
+    let unweighted = value * through * local.z * camera.area_radiance[index].rgb * LIGHT_EXPOSURE * ies;
     let bsdf_density = bsdf_pdf(material, wo, local, inside);
     let mis = select(balance(source, bsdf_density), 1.0, direct_only(material));
     let colour = unweighted * mis;

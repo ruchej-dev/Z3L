@@ -1109,6 +1109,85 @@ fn a_pane_darkens_what_is_behind_it_by_the_tint_and_the_path_it_travels_inside()
 }
 
 #[test]
+fn a_shadow_ray_crosses_a_pane_with_fresnel_and_beer_lambert() {
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to trace a shadow ray through a pane");
+        return;
+    };
+    let thickness = 16.0f32;
+    let base = 200.0f32;
+    let tint = [0.001f32, 0.002, 0.004];
+    let ior = 1.5f64;
+    // The camera sits under the pane and looks straight down at the floor, so only the shadow rays
+    // from the floor to the window cross the glass.
+    let eye = DVec3::new(0.0, 0.0, 100.0);
+    let camera = Camera::default()
+        .looked_from(eye, DVec3::X, DVec3::Y, -DVec3::Z)
+        .with_projection(scene::Projection::Orthographic { height: 10.0 });
+    let request = Request::new(16, 16, 512).expect("a small render");
+    for (name, light_origin) in [("normal", DVec3::new(0.0, 0.0, 1200.0)), ("grazing", DVec3::new(1700.0, 0.0, 300.0))]
+    {
+        let mut frame = SceneFrame::default();
+        frame.push(Drawable::new(id(1), plate(-5000.0, -5000.0, 5000.0, 5000.0, 0.0), DMat4::IDENTITY, [1.0; 4]));
+        frame.lighting.key_color = [0.0; 3];
+        frame.lighting.environment = [0.0; 3];
+        let half = 100.0;
+        let light = scene::AreaLight {
+            origin: light_origin,
+            half_width: DVec3::new(half, 0.0, 0.0),
+            half_height: DVec3::new(0.0, half, 0.0),
+            color: [1.0; 3],
+            power: 100.0,
+            portal: None,
+        };
+        frame.lighting.areas.push(light);
+        let mut glazed = frame.clone();
+        let surface = scene::Surface {
+            roughness: 0.0,
+            ior: ior as f32,
+            transmission: 1.0,
+            absorption: tint,
+            ..scene::Surface::MATTE
+        };
+        for drawable in slab(base, thickness, surface) {
+            glazed.push(drawable);
+        }
+        let trace = |scene: &SceneFrame, revision| {
+            let mut tracer = Tracer::new(&device).expect("the integrator compiles");
+            tracer.prepare(&device, scene, revision).expect("the frame uploads");
+            let progress = Progress::new(request.samples());
+            let snapshots = Snapshots::new();
+            let mut watch = Watch::new(&progress, &snapshots);
+            watch.bounces = 1;
+            let accumulation =
+                tracer.render(&device, &queue, camera, &scene.lighting, request, watch).expect("the frame renders");
+            linear_of(&accumulation)
+        };
+        let plain = trace(&frame, 91);
+        let through = trace(&glazed, 92);
+        let (plain_mean, through_mean) = (picture_mean(&plain), picture_mean(&through));
+        let cos_i = light_origin.z / light_origin.length();
+        let reflectance = crate::bsdf::fresnel_dielectric(cos_i, ior);
+        // The beam bends at the entry face (Snell), so the distance it crosses inside the slab is the
+        // refracted `thickness / cos_t`, not the straight chord at the incidence angle.
+        let sin_t = (1.0 - cos_i * cos_i).sqrt() / ior;
+        let cos_t = (1.0 - sin_t * sin_t).sqrt();
+        let inside = f64::from(thickness) / cos_t;
+        let expected_ratio = (1.0 - reflectance) * (1.0 - reflectance) * (-f64::from(tint[0]) * inside).exp();
+        let measured_ratio = through_mean[0] / plain_mean[0];
+        println!(
+            "{name}: plain {plain_mean:?}, through {through_mean:?}, ratio {measured_ratio:.6}, expected {expected_ratio:.6}"
+        );
+        assert!(plain_mean[0] > 1.0e-4, "the floor is lit without the pane: {plain_mean:?}");
+        let relative = (measured_ratio - expected_ratio).abs() / expected_ratio;
+        assert!(
+            relative < 0.03,
+            "{name}: the pane transmits {measured_ratio:.6}, Fresnel times Beer-Lambert says {expected_ratio:.6} ({relative:.3} off)"
+        );
+    }
+}
+
+#[test]
 fn a_frosted_pane_spreads_the_bar_behind_it_and_the_clear_one_does_not() {
     // Y10's clause, in the picture: the same bright bar under a pane of roughness zero and of 0.6. The
     // clear one is a sharp bar and the picture the tracer took before this entry, sample for sample;
@@ -2991,9 +3070,9 @@ fn the_split_filter_beats_the_single_wavelet_at_one_accumulation_on_the_board_fi
 // ---- Y26: the photon map prototype ----
 
 /// A matte floor, a glass ball that gathers the window into a caustic, a brushed metal ball beside
-/// it, and one rectangular window above: the fixture of Y26. The off path cannot reach the caustic
-/// through the glass at a useful sample count (its shadow rays stop at the pane and a delta point
-/// light cannot be found by BSDF sampling), which is what the photon map exists to carry.
+/// it, and one rectangular window above: the fixture of Y26. The off path cannot reach the focused
+/// caustic through the glass at a useful sample count (its shadow rays cross the ball straight and a
+/// delta point light cannot be found by BSDF sampling), which is what the photon map exists to carry.
 fn photon_fixture() -> (SceneFrame, Camera) {
     let mut frame = SceneFrame::default();
     frame.push(Drawable::new(
