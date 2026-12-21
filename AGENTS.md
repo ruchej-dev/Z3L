@@ -126,7 +126,8 @@ undo entry, the feedback budget and the cursor. Scene work has its own procedure
 `.pi/skills/render-photo-staging/SKILL.md` before staging or iterating a photographic render,
 `.pi/skills/headless-recipe-workflow/SKILL.md` before editing a scene through `z3l run` or any
 headless recipe, `.pi/skills/panel-geometry-feature/SKILL.md` before adding or changing a
-kernel-backed panel feature, `.pi/skills/visual-render-check/SKILL.md` before judging a render, a
+kernel-backed panel feature, `.pi/skills/body-family/SKILL.md` before adding or changing a document
+body family (bent panel, profile, plinth), `.pi/skills/visual-render-check/SKILL.md` before judging a render, a
 viewport picture or a suspected image defect, and `.pi/skills/scene-clean-materialize/SKILL.md`
 before cleaning an imported or messy scene. Read `.pi/skills/material-authoring/SKILL.md` when authoring or tuning a render material: the
 family ranges, the decor scale and fibre axis, the coat and normal choices, and the preview/render

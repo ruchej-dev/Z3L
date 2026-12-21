@@ -47,6 +47,10 @@ prints them all. `target/debug/z3l guide` prints the domain's unit rule and the 
 | `light.params.set` | `intensity` | sun multiplier, or watts for point/area |
 | `light.rig.create` | `centre` | micrometres |
 | `node.decor_direction.set` | `along_length`, `along_width`, `{"angle": …}` | millidegrees for the angle |
+| `node.material.set_many` | selector `bounds.min/max`, `size_under` | micrometres (world box / local largest side) |
+| `node.material.set_many` | `material`, `finish` | render library ids, not catalogue `ItemId`s |
+| `panel.edge_banding.set_many` | `material`, `edges` | catalogue `ItemId` string; `{"kind":"all"|"existing"}` or `{"kind":"edge","edge":1..4}` |
+| `panel.edge_banding.set` | `panel`, `edge`, `material`, `included_in_size` | edge id 1..4, catalogue `ItemId` |
 
 ## Recipe shape
 
