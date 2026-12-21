@@ -142,6 +142,16 @@ pub enum ToolKind {
         /// Whether the press applies the machining; `false` removes it.
         apply: bool,
     },
+    /// Arms the contact-plane pick on the selected node (U214): the next click on the object's own
+    /// surface writes its local contact point and outward normal through `node.contact_plane.set`.
+    ContactPlane,
+    /// Arms the host-face pick on the selected node (U214): the next click on an opposing allowed
+    /// host face attaches the item through `node.contact.place` in one undo entry.
+    ContactPlace,
+    /// Clears the selected node's contact plane through `node.contact_plane.clear` (U214).
+    ContactClear,
+    /// Detaches the selected node from its contact host through `node.contact.detach` (U214).
+    ContactDetach,
 }
 
 /// One input method of a tool: what U67 draws as the tool's list.
@@ -960,7 +970,7 @@ const MODEL: [GroupSpec; 5] = [
     },
 ];
 
-const FURNITURE: [GroupSpec; 6] = [
+const FURNITURE: [GroupSpec; 7] = [
     GroupSpec {
         id: "furniture.product",
         label: Message::GroupProduct,
@@ -1078,6 +1088,47 @@ const FURNITURE: [GroupSpec; 6] = [
             planned("furniture.machining.groove", Message::ToolGroove),
             planned("furniture.machining.edgeband", Message::ToolEdgeband),
             planned("furniture.machining.hinge-hole", Message::ToolHingeHole),
+        ],
+    },
+    GroupSpec {
+        id: "furniture.contact",
+        label: Message::GroupContact,
+        tools: &[
+            // Authoring a contact surface is an external tool rather than an inspector section
+            // (U214): the plane pick names the asset's own face, the place cell names an opposing
+            // host face, and clearing or detaching are the two ways off the contact.
+            ToolSpec {
+                id: "furniture.contact.plane",
+                label: Message::CmdSetContactPlane,
+                icon: Some(icons::scene::CONTACT_PLANE),
+                run: Some(ToolKind::ContactPlane),
+                method: None,
+                variants: &[],
+            },
+            ToolSpec {
+                id: "furniture.contact.place",
+                label: Message::CmdPlaceOnContact,
+                icon: Some(icons::scene::CONTACT_PLACE),
+                run: Some(ToolKind::ContactPlace),
+                method: None,
+                variants: &[],
+            },
+            ToolSpec {
+                id: "furniture.contact.detach",
+                label: Message::CmdDetachContact,
+                icon: Some(icons::scene::CONTACT_DETACH),
+                run: Some(ToolKind::ContactDetach),
+                method: None,
+                variants: &[],
+            },
+            ToolSpec {
+                id: "furniture.contact.clear",
+                label: Message::CmdClearContactPlane,
+                icon: Some(icons::scene::CONTACT_CLEAR),
+                run: Some(ToolKind::ContactClear),
+                method: None,
+                variants: &[],
+            },
         ],
     },
     GroupSpec {
@@ -1507,6 +1558,10 @@ mod tests {
         assert_eq!(
             live("furniture"),
             [
+                "furniture.contact.clear",
+                "furniture.contact.detach",
+                "furniture.contact.place",
+                "furniture.contact.plane",
                 "furniture.machining.apply",
                 "furniture.machining.drill",
                 "furniture.machining.remove",
@@ -1786,6 +1841,10 @@ mod tests {
             ToolKind::Drilling,
             ToolKind::DrillingMachining { apply: true },
             ToolKind::DrillingMachining { apply: false },
+            ToolKind::ContactPlane,
+            ToolKind::ContactPlace,
+            ToolKind::ContactDetach,
+            ToolKind::ContactClear,
             ToolKind::ContourBoolean(engine::ContourOp::Union),
             ToolKind::ContourBoolean(engine::ContourOp::Subtract),
             ToolKind::ContourBoolean(engine::ContourOp::Intersect),
@@ -1850,9 +1909,9 @@ mod tests {
         // The planned groups draw nothing, so the Model tab is the four primitives, the profile
         // member, the extrusion, the loft, the sweep and the three body booleans (W1, N42, F1, F2).
         assert_eq!(tab("model").expect("model").columns(), 11);
-        // The Products group's one cell, the Panels group's four live ones (U123, U126, N43) and
-        // the machining group's three: the drill and its two common-panel buttons (K10, U131).
-        assert_eq!(tab("furniture").expect("furniture").columns(), 8);
+        // The Products group's one cell, the Panels group's four live ones (U123, U126, N43), the
+        // machining group's three (K10, U131) and the contact group's four (U214).
+        assert_eq!(tab("furniture").expect("furniture").columns(), 12);
         assert_eq!(tab("scene").expect("scene").columns(), 3);
         // The View tab's four cells beside the groups are the projection pair and the two display
         // switches: the Snaps group of twelve cells is the second row.

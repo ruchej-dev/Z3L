@@ -879,30 +879,30 @@ pub const ROWS: &[Row] = &[
     Row {
         id: "node.contact_plane.set",
         label: Message::CmdSetContactPlane,
-        places: &[Place::Card],
+        places: &[Place::Ribbon],
         applies: Applies::Context(ActsOn::Node),
-        icon: None,
+        icon: Some(crate::icons::scene::CONTACT_PLANE),
     },
     Row {
         id: "node.contact_plane.clear",
         label: Message::CmdClearContactPlane,
-        places: &[Place::Card],
+        places: &[Place::Ribbon],
         applies: Applies::Context(ActsOn::Node),
-        icon: None,
+        icon: Some(crate::icons::scene::CONTACT_CLEAR),
     },
     Row {
         id: "node.contact.place",
         label: Message::CmdPlaceOnContact,
-        places: &[Place::Card],
+        places: &[Place::Ribbon],
         applies: Applies::Context(ActsOn::Node),
-        icon: None,
+        icon: Some(crate::icons::scene::CONTACT_PLACE),
     },
     Row {
         id: "node.contact.detach",
         label: Message::CmdDetachContact,
-        places: &[Place::Card],
+        places: &[Place::Ribbon],
         applies: Applies::Context(ActsOn::Node),
-        icon: None,
+        icon: Some(crate::icons::scene::CONTACT_DETACH),
     },
     Row {
         id: "node.placement.set",
@@ -1598,12 +1598,14 @@ mod tests {
     }
 
     #[test]
-    fn the_contact_commands_are_drawn_by_the_placement_card() {
-        // H5: the plane pick, the clear button and the attach gesture live on the placement card.
+    fn the_contact_commands_are_drawn_by_the_ribbon() {
+        // U214: the contact surface is an external ribbon tool rather than a card section.
         for id in ["node.contact_plane.set", "node.contact_plane.clear", "node.contact.place", "node.contact.detach"] {
             let row = row(id).unwrap_or_else(|| panic!("`{id}` has no row"));
-            assert!(row.has(Place::Card), "`{id}` is drawn by the placement card");
+            assert!(row.has(Place::Ribbon), "`{id}` is drawn by the ribbon");
+            assert!(!row.has(Place::Card), "`{id}` left the placement card");
             assert!(!row.has(Place::Api), "`{id}` is no longer API-only");
+            assert!(row.icon.is_some(), "`{id}` names its cell's artwork");
         }
     }
 

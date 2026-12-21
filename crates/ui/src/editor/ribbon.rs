@@ -13,8 +13,9 @@
 
 use egui::Ui;
 
+use engine::node_cmds::{NODE_CONTACT_DETACH_ID, NODE_CONTACT_PLANE_CLEAR_ID};
 use engine::object_cmds::{OBJECT_EXTRUDE_HEIGHT_SET_ID, OBJECT_PATH_EXTRUDE_ID};
-use engine::{EditScope, ObjectExtrudeHeightSet, ObjectPathExtrude, Session};
+use engine::{EditScope, NodeContactDetach, NodeContactPlaneClear, ObjectExtrudeHeightSet, ObjectPathExtrude, Session};
 use model::{Id, Path, PathError, Project};
 use text::{Lang, Message};
 use units::Length;
@@ -73,6 +74,7 @@ impl Editor {
             drilling: self.drilling.is_some(),
             sweep: self.sweep_arm().is_some(),
             loft: self.loft_arm().is_some(),
+            contact: self.contact_arm().map(|arm| arm.target),
         });
         let draft = self.drawing.as_ref().map(|draft| (draft.tool(), draft.len(), draft.is_closed()));
         let context = toolbars::RibbonContext {
@@ -94,6 +96,9 @@ impl Editor {
             decor_grid: view.decor_grid,
             draft,
             build: self.panel_build(),
+            contact_eligible: selected.is_some_and(|id| session.project().parent_of(id).is_some()),
+            contact_plane: selected.is_some_and(|id| session.project().contact_plane(id).is_some()),
+            contact_bound: selected.is_some_and(|id| session.project().contact_host(id).is_some()),
         };
         let mut actions = Vec::new();
         let list_rect = toolbars::show(ui, &mut self.toolbars, context, &mut actions);
@@ -212,6 +217,35 @@ impl Editor {
                 ToolAction::Loft => self.start_loft(session.project()),
                 ToolAction::CreatePlinth => self.create_plinth(session, target, lang)?,
                 ToolAction::AreaPull { object } => self.arm_area_pull(object),
+                ToolAction::ContactPlane => {
+                    let Some(node) = self.selection.primary() else {
+                        return Err(Message::ContactNeedsSelection.text(lang).to_owned());
+                    };
+                    // The arm toggles itself: a second press on the same node ends the pick.
+                    self.arm_contact_plane(node);
+                }
+                ToolAction::ContactPlace => {
+                    let Some(node) = self.selection.primary() else {
+                        return Err(Message::ContactNeedsSelection.text(lang).to_owned());
+                    };
+                    self.arm_contact_host(node);
+                }
+                ToolAction::ContactClear => {
+                    let Some(node) = self.selection.primary() else {
+                        return Err(Message::ContactNeedsSelection.text(lang).to_owned());
+                    };
+                    let params = json(&NodeContactPlaneClear { node })?;
+                    dispatch(session, NODE_CONTACT_PLANE_CLEAR_ID, &params)?;
+                    self.cancel_contact_arm();
+                }
+                ToolAction::ContactDetach => {
+                    let Some(node) = self.selection.primary() else {
+                        return Err(Message::ContactNeedsSelection.text(lang).to_owned());
+                    };
+                    let params = json(&NodeContactDetach { node })?;
+                    dispatch(session, NODE_CONTACT_DETACH_ID, &params)?;
+                    self.cancel_contact_arm();
+                }
                 ToolAction::Extrude { object, height } => {
                     self.extrude(session, object, height, lang)?;
                     outcome.extruded = Some((object, height));

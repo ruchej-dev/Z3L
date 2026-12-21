@@ -765,10 +765,10 @@ pub(crate) struct Document {
     settings: project::SceneSettings,
     /// The camera figure's fixed world size, in millimetres, from the workspace settings (U212).
     camera_size_mm: f32,
-    translate_gizmo: TranslateGizmo,
+    pub(crate) translate_gizmo: TranslateGizmo,
     /// Whether the window is currently hiding the pointer for the carry (ADR 0156).
     cursor_hidden: bool,
-    rotate_gizmo: RotateGizmo,
+    pub(crate) rotate_gizmo: RotateGizmo,
     vertex_gizmo: VertexGizmo,
     pub(crate) contour_gizmo: ContourGizmo,
     pub(crate) draw_gizmo: DrawGizmo,
@@ -7121,7 +7121,10 @@ impl Document {
         // the model it measures (U128).
         self.paint_dimensions(ui, rect);
         self.contact_gizmo.paint(ui, rect, self.scene.camera, self.session.project());
-        if let Some((host, point, normal)) = self.translate_gizmo.rehost_face() {
+        // The contact face a move or a turn holds is highlighted live beside the armed preview,
+        // so the person sees the surface the piece touches before releasing (U214).
+        let contact_face = self.translate_gizmo.contact_face().or_else(|| self.rotate_gizmo.contact_face());
+        if let Some((host, point, normal)) = contact_face {
             paint_world_face(ui, rect, self.scene.camera, self.session.project(), host, point, normal);
         }
         let paint_target = gizmo_math::Target {

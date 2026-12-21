@@ -381,6 +381,51 @@ pub(super) fn ready(kind: ToolKind, tool: &ToolSpec, state: &Toolbars, context: 
             hint: tool_hint(tool.label.text(lang), tool.key()),
             action: Some(ToolAction::ToggleShadows),
         },
+        // The contact cells act on one selected placed node (U214). A pick cell is enabled on any
+        // such node and draws pressed while its gesture waits for the click; the two commands need
+        // the record they clear or detach from, and their hints name what is missing.
+        ToolKind::ContactPlane => {
+            let enabled = context.contact_eligible;
+            let hint = if enabled {
+                tool_hint(tool.label.text(lang), tool.key())
+            } else {
+                tool_hint(Message::ContactNeedsSelection.text(lang), tool.key())
+            };
+            Ready { enabled, armed: is_armed(active, kind), hint, action: enabled.then_some(ToolAction::ContactPlane) }
+        }
+        ToolKind::ContactPlace => {
+            let enabled = context.contact_eligible && context.contact_plane;
+            let hint = if !context.contact_eligible {
+                tool_hint(Message::ContactNeedsSelection.text(lang), tool.key())
+            } else if !context.contact_plane {
+                tool_hint(Message::ContactAttachNeedsPlane.text(lang), tool.key())
+            } else {
+                tool_hint(tool.label.text(lang), tool.key())
+            };
+            Ready { enabled, armed: is_armed(active, kind), hint, action: enabled.then_some(ToolAction::ContactPlace) }
+        }
+        ToolKind::ContactClear => {
+            let enabled = context.contact_eligible && context.contact_plane;
+            let hint = if !context.contact_eligible {
+                tool_hint(Message::ContactNeedsSelection.text(lang), tool.key())
+            } else if !context.contact_plane {
+                tool_hint(Message::ContactClearNeedsPlane.text(lang), tool.key())
+            } else {
+                tool_hint(tool.label.text(lang), tool.key())
+            };
+            Ready { enabled, armed: false, hint, action: enabled.then_some(ToolAction::ContactClear) }
+        }
+        ToolKind::ContactDetach => {
+            let enabled = context.contact_eligible && context.contact_bound;
+            let hint = if !context.contact_eligible {
+                tool_hint(Message::ContactNeedsSelection.text(lang), tool.key())
+            } else if !context.contact_bound {
+                tool_hint(Message::ContactDetachNeedsHost.text(lang), tool.key())
+            } else {
+                tool_hint(tool.label.text(lang), tool.key())
+            };
+            Ready { enabled, armed: false, hint, action: enabled.then_some(ToolAction::ContactDetach) }
+        }
     }
 }
 

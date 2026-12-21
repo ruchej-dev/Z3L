@@ -23,6 +23,7 @@ use egui::{Align2, Color32, FontId, Pos2, Response, Stroke, Ui};
 use geom::{DQuat, DVec3};
 use model::{Id, Placement};
 use scene::Camera;
+use text::Message;
 use units::Degrees;
 
 use crate::gizmo_math::{
@@ -66,6 +67,19 @@ struct Drag {
     rule: Option<model::RotateRule>,
     /// Whether the document's bodies measure this drag (ADR 0180).
     measured: bool,
+    /// The host face a single bound item turns on, when there is one (U214).
+    contact: Option<ContactBound>,
+    /// Whether the ring under the hand was held because it would leave the contact normal (U214).
+    contact_held: bool,
+}
+
+/// The host face a single bound item turns on (U214).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ContactBound {
+    /// The host node whose face carries the item.
+    host: Id,
+    /// The host face's outward normal in world space: the one axis a bound item may turn about.
+    face_world: DVec3,
 }
 
 impl Drag {
@@ -78,6 +92,15 @@ impl Drag {
         // accumulating, so a pointer that moves by half a step carries its travel to the next one
         // instead of losing it (U151, ADR 0279).
         let asked = on_step(self.angle.to_degrees(), step.map_or(0.0, Degrees::degrees_f64)).to_radians();
+        // A bound item turns only about its contact normal: any other ring would lift or tilt its
+        // contact point off the host face plane, which the write guard refuses (U214).
+        let axis_world = self.frame.axis(self.axis);
+        self.contact_held = self.contact.is_some_and(|contact| axis_world.dot(contact.face_world).abs() < 1.0 - 1.0e-3);
+        if self.contact_held {
+            self.granted = 0.0;
+            self.stop = None;
+            return;
+        }
         let (granted, stop) = match &self.rule {
             Some(rule) => {
                 let limit = rule.limit(self.frame.axis(self.axis), asked);
@@ -107,6 +130,20 @@ impl RotateGizmo {
     /// Whether this frame's pointer release belongs to a gizmo drag and must not select.
     pub(crate) fn consumed_click(&self) -> bool {
         self.consumed_click
+    }
+
+    /// The host face highlighted live while a bound item turns (U214).
+    pub(crate) fn contact_face(&self) -> Option<(Id, DVec3, DVec3)> {
+        let drag = self.drag.as_ref()?;
+        let contact = drag.contact?;
+        Some((contact.host, drag.pivot, contact.face_world))
+    }
+
+    /// The step sentence the status bar prints while a bound item turns (U214).
+    pub(crate) fn contact_step(&self) -> Option<Message> {
+        let drag = self.drag.as_ref()?;
+        drag.contact?;
+        Some(if drag.contact_held { Message::ContactStepSpinLocked } else { Message::ContactStepSpin })
     }
 
     /// The drawable ids, pivot and world turn the renderer should preview, if a drag turned something.
@@ -236,6 +273,17 @@ impl RotateGizmo {
         let Some(anchor) = targets.last() else {
             return Ok(None);
         };
+        let contact = if targets.len() == 1 {
+            let node = anchor.node;
+            target.project.contact_host(node).and_then(|binding| {
+                target.project.contact_plane(node)?;
+                let host_world = target.project.world_placement(binding.host())?;
+                let face_world = (host_world.rotation() * binding.face()).try_normalize()?;
+                Some(ContactBound { host: binding.host(), face_world })
+            })
+        } else {
+            None
+        };
 
         self.drag = Some(Drag {
             node: anchor.node,
@@ -250,6 +298,8 @@ impl RotateGizmo {
             stop: None,
             rule: target.rotate_rule(),
             measured: target.rotate_kind.measured(),
+            contact,
+            contact_held: false,
         });
         if !ui.input(|input| input.pointer.primary_down()) {
             self.drag = None;
@@ -427,6 +477,8 @@ mod tests {
             stop: None,
             rule: None,
             measured: false,
+            contact: None,
+            contact_held: false,
         }
     }
 

@@ -118,10 +118,9 @@ impl ContactGizmo {
                 let Some(local_normal) = inverse.transform_vector(probe.face.normal).try_normalize() else {
                     return Ok(None);
                 };
-                let local_normal = if arm.flip { -local_normal } else { local_normal };
                 let Ok(plane) = ContactPlane::new(origin, local_normal) else { return Ok(None) };
-                let world_normal = if arm.flip { -probe.face.normal } else { probe.face.normal };
-                self.preview = Some(ContactPreview::Plane { world_origin: probe.face.point, world_normal });
+                self.preview =
+                    Some(ContactPreview::Plane { world_origin: probe.face.point, world_normal: probe.face.normal });
                 if clicked {
                     return Ok(Some(ContactPick::Plane { node: arm.node, plane }));
                 }

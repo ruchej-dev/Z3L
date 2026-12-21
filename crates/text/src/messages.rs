@@ -3146,18 +3146,6 @@ messages! {
     CmdClearContactPlane = ["Clear contact plane", "Убрать контактную плоскость"],
     CmdPlaceOnContact = ["Place on contact", "Поставить на контактную поверхность"],
     CmdDetachContact = ["Detach from host", "Открепить от хоста"],
-    ContactHost = ["Host", "Хост"],
-    ContactPlane = ["Contact plane", "Контактная плоскость"],
-    ContactHostMissing = ["Host {}", "Хост {}"],
-    ContactAttached = ["Attached to {}", "Прикреплено к {}"],
-    ContactNoPlane = ["No contact plane", "Контактной плоскости нет"],
-    ContactPlaneOrigin = ["Origin {}, {}, {}", "Начало {}, {}, {}"],
-    ContactPlaneNormal = ["Normal {}, {}, {}", "Нормаль {}, {}, {}"],
-    ContactPlaneFlip = ["Flip normal", "Перевернуть нормаль"],
-    ContactPlaneFlipNeedsArm = [
-        "Set a contact plane to flip its normal",
-        "Задайте контактную плоскость, чтобы перевернуть нормаль"
-    ],
     ContactPlaneArmed = [
         "Click the surface of this object to set its contact plane",
         "Укажите поверхность объекта, чтобы задать контактную плоскость"
@@ -3177,6 +3165,39 @@ messages! {
     ContactHostPickRefused = [
         "Point at a host face the contact plane opposes",
         "Укажите грань хоста, которой противоположна контактная плоскость"
+    ],
+    GroupContact = ["Contact surface", "Контактная поверхность"],
+    ContactNeedsSelection = [
+        "Select a node to set its contact plane",
+        "Выберите узел, чтобы задать его контактную плоскость"
+    ],
+    ContactClearNeedsPlane = [
+        "Set a contact plane before clearing it",
+        "Сначала задайте контактную плоскость, чтобы убрать её"
+    ],
+    ContactDetachNeedsHost = [
+        "Attach the node to a host before detaching it",
+        "Сначала прикрепите узел к хосту, чтобы открепить его"
+    ],
+    ContactStepCarry = [
+        "Carry the piece to an opposing host face and click to attach it there, Esc cancels",
+        "Поднесите предмет к встречной грани хоста и щёлкните, чтобы прикрепить его туда; Esc отменяет"
+    ],
+    ContactStepDrop = [
+        "Click to attach the piece on this host face, Esc cancels",
+        "Щёлкните, чтобы прикрепить предмет к этой грани хоста; Esc отменяет"
+    ],
+    ContactStepSlide = [
+        "Carry the bound piece along its host face; click to put it down, Esc cancels",
+        "Перемещайте прикреплённый предмет по грани хоста; щёлкните, чтобы отпустить; Esc отменяет"
+    ],
+    ContactStepSpin = [
+        "Turn the bound piece about its contact normal, Esc cancels",
+        "Вращайте прикреплённый предмет вокруг его контактной нормали; Esc отменяет"
+    ],
+    ContactStepSpinLocked = [
+        "A bound piece turns only about its contact normal",
+        "Прикреплённый предмет вращается только вокруг своей контактной нормали"
     ],
     CmdSetDecor = ["Place the material's picture", "Задать раскладку декора"],
     CmdSetTextureDirection = ["Set the texture direction", "Задать направление текстуры"],

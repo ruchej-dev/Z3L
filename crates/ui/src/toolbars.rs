@@ -176,6 +176,14 @@ pub enum ToolAction {
         /// Whether the press applies the machining; `false` removes it and leaves the lines.
         apply: bool,
     },
+    /// Arms the contact-plane pick on the selected node, or drops an arm already on it (U214).
+    ContactPlane,
+    /// Arms the host-face pick on the selected node, or drops an arm already on it (U214).
+    ContactPlace,
+    /// Clears the selected node's contact plane through `node.contact_plane.clear` (U214).
+    ContactClear,
+    /// Detaches the selected node from its contact host through `node.contact.detach` (U214).
+    ContactDetach,
 }
 
 /// Every drawing tool a key starts, in shortcut order: the draw group then the shapes.
@@ -253,6 +261,10 @@ pub enum ToolActivity {
     Sweep,
     /// The loft mode is armed and collects closed section drawings in order (F2).
     Loft,
+    /// The contact-plane pick is armed and waits for a click on the node's surface (U214).
+    ContactPlane,
+    /// The host-face pick is armed and waits for a click on an opposing host face (U214).
+    ContactPlace,
 }
 
 /// The sources of an armed tool, from which the pressed cell follows.
@@ -281,6 +293,8 @@ pub struct Armed {
     pub sweep: bool,
     /// The loft mode is armed and collecting ordered closed sections (F2).
     pub loft: bool,
+    /// The contact gesture that owns the next click, when one is armed (U214).
+    pub contact: Option<crate::ContactTarget>,
 }
 
 /// The activity whose button is pressed, from what the editor holds.
@@ -289,7 +303,7 @@ pub struct Armed {
 /// and what it will become, a box draft names the field it will write and a fill arm names its
 /// class. None outranks another because the editor never holds two at once.
 pub fn tool_activity(armed: Armed) -> Option<ToolActivity> {
-    let Armed { drawing, frame, fill, measure, pull, boolean, points, drilling, sweep, loft } = armed;
+    let Armed { drawing, frame, fill, measure, pull, boolean, points, drilling, sweep, loft, contact } = armed;
     let drawing = match (drawing, frame, fill, measure) {
         (Some((tool, DrawIntent::Path)), _, _, _) => Some(ToolActivity::Draw(tool)),
         (Some((tool, DrawIntent::Body)), _, _, _) => Some(ToolActivity::Body(tool)),
@@ -316,6 +330,12 @@ pub fn tool_activity(armed: Armed) -> Option<ToolActivity> {
         .or(drilling.then_some(ToolActivity::Drilling))
         .or(sweep.then_some(ToolActivity::Sweep))
         .or(loft.then_some(ToolActivity::Loft));
+    // The contact gestures own the pointer the same way, and their two cells draw pressed while
+    // the pick waits for its click (U214).
+    let drawing = drawing.or(contact.map(|target| match target {
+        crate::ContactTarget::Plane => ToolActivity::ContactPlane,
+        crate::ContactTarget::Host => ToolActivity::ContactPlace,
+    }));
     drawing.or(pull.then_some(ToolActivity::AreaPull)).or(boolean.map(|(kind, op)| match kind {
         crate::editor::BooleanOperand::Rings => ToolActivity::ContourBoolean(op),
         crate::editor::BooleanOperand::Bodies => ToolActivity::BodyBoolean(op),
@@ -350,6 +370,8 @@ fn is_armed(activity: Option<ToolActivity>, kind: ToolKind) -> bool {
         (Some(ToolActivity::BodyBoolean(armed)), ToolKind::BodyBoolean(op)) => armed == op,
         (Some(ToolActivity::Sweep), ToolKind::Sweep) => true,
         (Some(ToolActivity::Loft), ToolKind::Loft) => true,
+        (Some(ToolActivity::ContactPlane), ToolKind::ContactPlane) => true,
+        (Some(ToolActivity::ContactPlace), ToolKind::ContactPlace) => true,
         _ => false,
     }
 }
@@ -513,6 +535,13 @@ pub struct RibbonContext {
     pub draft: Option<(DrawTool, usize, bool)>,
     /// What the next click of the Panel cell makes: the class and the build the card holds (U123).
     pub build: crate::editor::PanelBuild,
+    /// Whether the primary selection can carry a contact surface: a placed node of the scene, not
+    /// the root frame (U214).
+    pub contact_eligible: bool,
+    /// Whether the primary selection already carries a contact plane (U214).
+    pub contact_plane: bool,
+    /// Whether the primary selection is bound to a contact host (U214).
+    pub contact_bound: bool,
 }
 
 /// Draws the ribbon: one row of tabs and, while it is open, the groups of the active tab.
@@ -976,6 +1005,9 @@ mod tests {
             decor_grid: false,
             draft: None,
             build: crate::editor::PanelBuild::default(),
+            contact_eligible: true,
+            contact_plane: true,
+            contact_bound: true,
         }
     }
 
@@ -1127,14 +1159,18 @@ mod tests {
                 "furniture",
                 &[
                     "Apply drilling",
+                    "Clear contact plane",
                     // The drill's hint says what the two clicks do, in the domain's words (K10).
                     "Click the hole's centre, then a point along its axis",
+                    "Detach from host",
                     "Panel by points: Three points",
                     "Panel from contour: click the outline, then close the ring",
                     "Panel: Rectangle",
+                    "Place on contact",
                     "Plinth",
                     "Product frame",
                     "Remove drilling",
+                    "Set contact plane",
                 ],
             ),
             ("scene", &["Assembly", "Camera", "Light"]),

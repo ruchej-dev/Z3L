@@ -3330,3 +3330,148 @@ fn the_camera_view_draws_the_render_field_as_a_dashed_frame() {
     assert!((frame.min.y - 60.0).abs() < 1.0e-6 && (frame.max.y - 780.0).abs() < 1.0e-6);
     println!("the camera view is in {}", path.display());
 }
+
+/// Draws an object carry over a host face with the contact attachment previewed: the host face is
+/// highlighted live, the ghost shows the landing, the step sentence names the drop, and the ribbon
+/// shows the Furniture tab's contact cells (U214, ADR 0377).
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/contact-carry.png"]
+fn the_contact_carry_highlights_the_host_face_offscreen() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let ctx = egui::Context::default();
+    let workspace = testkit::scratch_dir("ui-shots").join("contact-carry-workspace.json");
+    let root = model::Container::new(model::Id::new(1).expect("root"), "Root", model::Placement::IDENTITY, Vec::new());
+    let mut project = model::Project::new(root).expect("an empty project");
+    let root = project.root().id();
+    let host = project
+        .add_object(
+            root,
+            "Worktop",
+            model::Placement::IDENTITY,
+            model::Geometry::mesh(testkit::cube_mesh(testkit::millimetres(200))),
+        )
+        .expect("a host object");
+    let item_place = model::Placement::new(geom::DVec3::new(-300.0, -260.0, 150.0), geom::DQuat::IDENTITY)
+        .expect("an item placement");
+    let item = project
+        .add_object(root, "Handle", item_place, model::Geometry::mesh(testkit::cube_mesh(testkit::millimetres(40))))
+        .expect("an item object");
+    let plane = model::ContactPlane::new(
+        [units::Length::ZERO, units::Length::ZERO, units::Length::from_millimetres(-20).expect("-20")],
+        -geom::DVec3::Z,
+    )
+    .expect("the item's contact plane");
+    project.set_contact_plane(item, Some(plane)).expect("set the contact plane");
+    let session = engine::Session::with_directory(project, testkit::sample_catalog())
+        .with_contact(crate::scene_build::contact_engine())
+        .with_shapes(crate::contact_shapes::contact_shapes_engine());
+    let mut settings = Settings::default();
+    settings.appearance.theme = ThemeChoice::Dark;
+    settings.panels.scene = PanelState { visible: false, expanded: false };
+    settings.panels.inspector = PanelState { visible: false, expanded: false };
+    let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session).expect("the shell");
+    if let Some(tab) = ui::toolbars::spec::tab("furniture") {
+        app.tabs.active_mut().editor.set_ribbon_tab(tab);
+    }
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+    let _ = settle(&mut app, &ctx, &render_state, screen);
+    app.tabs.active_mut().frame_all();
+    let _ = settle(&mut app, &ctx, &render_state, screen);
+    app.tabs.active_mut().editor.select_node(Some(item));
+    app.shell.mode = ui::TransformMode::Object;
+    let _ = settle(&mut app, &ctx, &render_state, screen);
+
+    let (item_at, host_at) = {
+        let document = app.tabs.active();
+        let project = document.session.project();
+        let rect = document.scene_rect().expect("a settled frame gives the scene a rectangle");
+        let camera = document.camera();
+        let world = project.world_placement(item).expect("the item's world frame");
+        let (min, max) = project.bounds_local(item).expect("the item's box");
+        let item_at = crate::gizmo_math::screen_point(camera, rect, world.transform_point((min + max) * 0.5))
+            .expect("the item is on screen");
+        let host_world = project.world_placement(host).expect("the host's world frame");
+        let (min, max) = project.bounds_local(host).expect("the host's box");
+        let mut host_at = None;
+        'search: for ix in 1..=5 {
+            for iy in 1..=5 {
+                let a = f64::from(ix) / 6.0;
+                let b = f64::from(iy) / 6.0;
+                let local = geom::DVec3::new(min.x + (max.x - min.x) * a, min.y + (max.y - min.y) * b, max.z);
+                let Some(at) = crate::gizmo_math::screen_point(camera, rect, host_world.transform_point(local)) else {
+                    continue;
+                };
+                if !rect.contains(at) {
+                    continue;
+                }
+                let ray = crate::gizmo_math::ray_to(at, rect, camera);
+                if let Some(probe) = crate::gizmo_math::surface_under(
+                    project,
+                    document.session.contact(),
+                    ray.origin(),
+                    ray.direction(),
+                    model::Sight::none(),
+                ) && probe.hit.id == host
+                {
+                    host_at = Some(at);
+                    break 'search;
+                }
+            }
+        }
+        (item_at, host_at.expect("a visible host top-face point"))
+    };
+    let click = |pointer: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+        pos: pointer,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let frames = vec![
+        vec![egui::Event::PointerMoved(item_at)],
+        vec![egui::Event::PointerMoved(item_at), click(item_at, true), click(item_at, false)],
+        vec![egui::Event::PointerMoved(host_at)],
+        vec![egui::Event::PointerMoved(host_at)],
+        vec![egui::Event::PointerMoved(host_at)],
+    ];
+    let mut jobs = Vec::new();
+    for events in frames {
+        let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+            app.frame(ui);
+        });
+        let mut delta = std::mem::take(&mut output.textures_delta);
+        {
+            let mut renderer = render_state.renderer.write();
+            for (id, images) in &delta.set {
+                for image in images {
+                    renderer.update_texture(&render_state.device, &render_state.queue, *id, image);
+                }
+            }
+            for id in &delta.free {
+                renderer.free_texture(id);
+            }
+        }
+        delta.clear();
+        jobs = ctx.tessellate(output.shapes, output.pixels_per_point);
+    }
+    assert!(
+        app.tabs.active().translate_gizmo.contact_face().is_some(),
+        "the carry previews a host face under the pointer"
+    );
+    let pixels_per_point = ctx.pixels_per_point();
+    let size =
+        [(WINDOW.x * pixels_per_point).round().max(1.0) as u32, (WINDOW.y * pixels_per_point).round().max(1.0) as u32];
+    let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the frame paints");
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let path = directory.join("contact-carry.png");
+    testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+    app.tabs.active_mut().release_target();
+    let picture = Picture { width: size[0], height: size[1], rgba };
+    assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+    println!("the contact carry is in {}", path.display());
+}
