@@ -2982,12 +2982,41 @@ fn quality_card(ui: &mut Ui, settings: &mut Settings, bounds: Bounds, stage: &St
     });
 }
 
-/// The environment card: the scene's own HDRI map or physical sky (Y32).
+/// The word a maker reads for one bundled standard HDRI map (Y53).
+fn builtin_hdri_label(map: model::BuiltinHdri) -> Message {
+    match map {
+        model::BuiltinHdri::BrightDaylight => Message::RenderEnvironmentBrightDaylight,
+        model::BuiltinHdri::OvercastSoft => Message::RenderEnvironmentOvercastSoft,
+        model::BuiltinHdri::WarmSunrise => Message::RenderEnvironmentWarmSunrise,
+        model::BuiltinHdri::BlueHour => Message::RenderEnvironmentBlueHour,
+        model::BuiltinHdri::DarkStudioSoftboxes => Message::RenderEnvironmentDarkStudio,
+        model::BuiltinHdri::HighKeyStudio => Message::RenderEnvironmentHighKeyStudio,
+        model::BuiltinHdri::GoldenWindowLight => Message::RenderEnvironmentGoldenWindow,
+        model::BuiltinHdri::RainyCoolDay => Message::RenderEnvironmentRainyCoolDay,
+        model::BuiltinHdri::VerticalStripReflections => Message::RenderEnvironmentVerticalStrip,
+        model::BuiltinHdri::HorizontalStripReflections => Message::RenderEnvironmentHorizontalStrip,
+        model::BuiltinHdri::OverheadSoftboxAndSides => Message::RenderEnvironmentOverheadSoftbox,
+        model::BuiltinHdri::FourCornerReflectionStudio => Message::RenderEnvironmentFourCornerStudio,
+        model::BuiltinHdri::WarmCoolSplitStudio => Message::RenderEnvironmentWarmCoolSplit,
+        model::BuiltinHdri::SatinMaterialStudio => Message::RenderEnvironmentSatinMaterial,
+    }
+}
+
+/// The caption above one group of bundled standard HDRI maps.
+fn builtin_hdri_set_label(set: model::BuiltinHdriSet) -> Message {
+    match set {
+        model::BuiltinHdriSet::Lighting => Message::RenderEnvironmentLightingSet,
+        model::BuiltinHdriSet::Studio => Message::RenderEnvironmentStudioSet,
+    }
+}
+
+/// The environment card: the scene's own HDRI map or physical sky (Y32, Y53).
 ///
 /// Every mode's rows stay in place and disabled when another mode is chosen, so switching a mode
 /// never moves a sibling row: one label column, one field width, and the mode row is the only
 /// segmented choice. A committed field dispatches the record through `scene.environment.set`; the
-/// shell owns the command and its undo entry.
+/// shell owns the command and its undo entry. A bundled standard map is chosen from one labelled
+/// list above the custom path field and commits at once, keeping the draft's rotation and intensity.
 fn environment_card(ui: &mut Ui, settings: &mut Settings, action: &mut Option<Action>, lang: text::Lang) {
     let mut edit = settings.environment.clone();
     let mut edited = false;
@@ -3014,6 +3043,60 @@ fn environment_card(ui: &mut Ui, settings: &mut Settings, action: &mut Option<Ac
     ui.add_space(theme::STEP);
     let hdri = edit.mode == EnvironmentMode::Hdri;
     let sky = edit.mode == EnvironmentMode::Sky;
+    ui.add_enabled_ui(hdri, |ui| {
+        ui.label(Message::RenderEnvironmentStandard.text(lang))
+            .on_hover_text(Message::RenderEnvironmentStandardHint.text(lang));
+    });
+    ui.add_enabled_ui(hdri, |ui| {
+        let selected_builtin = model::BuiltinHdri::from_path(&edit.path);
+        let selected_text = selected_builtin
+            .map(|map| builtin_hdri_label(map).text(lang))
+            .unwrap_or_else(|| Message::RenderEnvironmentCustomMap.text(lang));
+        let mut chosen: Option<&'static str> = None;
+        egui::ComboBox::from_id_salt("render.environment.standard")
+            .width(ui.available_width())
+            // Every bundled map and both set captions fit without scrolling the list.
+            .height(theme::STEP * 125.0)
+            .selected_text(selected_text)
+            .show_ui(ui, |ui| {
+                ui.set_max_width(ui.available_width().max(160.0));
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let row = |ui: &mut Ui, label: &str, selected: bool| -> bool {
+                    ui.add(
+                        egui::Button::new(RichText::new(label).color(theme::text(ui)))
+                            .selected(selected)
+                            .min_size(egui::vec2(ui.available_width().max(0.0), 24.0)),
+                    )
+                    .clicked()
+                };
+                let custom = Message::RenderEnvironmentCustomMap.text(lang);
+                if row(ui, custom, selected_builtin.is_none()) {
+                    chosen = Some("");
+                }
+                for set in [model::BuiltinHdriSet::Lighting, model::BuiltinHdriSet::Studio] {
+                    ui.label(RichText::new(builtin_hdri_set_label(set).text(lang)).small().color(theme::text_dim(ui)));
+                    for map in model::BuiltinHdri::ALL.into_iter().filter(|map| map.set() == set) {
+                        let name = builtin_hdri_label(map).text(lang);
+                        if row(ui, name, selected_builtin == Some(map)) {
+                            chosen = Some(map.path());
+                        }
+                    }
+                }
+            });
+        if let Some(path) = chosen {
+            let path = path.to_owned();
+            if path != edit.path {
+                let builtin = model::BuiltinHdri::from_path(&path).is_some();
+                edit.path = path;
+                edit.touch();
+                edited = true;
+                settings.environment_error = None;
+                if builtin {
+                    commit_now = true;
+                }
+            }
+        }
+    });
     ui.add_enabled_ui(hdri, |ui| {
         ui.label(Message::RenderEnvironmentPath.text(lang));
     });
@@ -5228,6 +5311,60 @@ mod tests {
         assert!(
             matches!(&action, Some(Action::SetEnvironment(environment)) if matches!(environment, model::Environment::Sky(_))),
             "Sky applies at once: {action:?}"
+        );
+    }
+
+    #[test]
+    fn the_standard_map_picker_lists_all_fourteen_maps_and_selects_and_clears_in_one_action() {
+        // Y53: the Environment card offers every bundled map with its human name beside the custom
+        // path, selecting one commits one environment record keeping rotation/intensity, and Custom
+        // file clears the built-in selection back to an editable custom draft.
+        for map in model::BuiltinHdri::ALL {
+            let label = builtin_hdri_label(map);
+            assert!(!label.text(text::Lang::En).is_empty());
+            assert!(!label.text(text::Lang::Ru).is_empty());
+        }
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        page.screen = egui::vec2(1400.0, 3000.0);
+        let initial =
+            model::Environment::hdri("studio.hdr", units::Degrees::from_millidegrees(30_000), 1.5).expect("a map");
+        page.environment = initial;
+        page.settings.sync_environment(&page.environment);
+        let custom = Message::RenderEnvironmentCustomMap.text(text::Lang::En);
+        let (_, output) = page.frame(Vec::new());
+        assert!(text_center_where(&output, |text| text == custom).is_some(), "a custom path reads Custom file");
+        assert_eq!(page.click(custom), None, "opening the list asks for nothing yet");
+        let (_, output) = page.frame(Vec::new());
+        for set in [model::BuiltinHdriSet::Lighting, model::BuiltinHdriSet::Studio] {
+            let heading = builtin_hdri_set_label(set).text(text::Lang::En);
+            assert!(text_center_where(&output, |text| text == heading).is_some(), "`{heading}` heading is drawn");
+        }
+        for map in model::BuiltinHdri::ALL {
+            let label = builtin_hdri_label(map).text(text::Lang::En);
+            assert!(text_center_where(&output, |text| text == label).is_some(), "`{label}` is listed");
+        }
+        let chosen = model::BuiltinHdri::WarmSunrise;
+        let action = page.click(builtin_hdri_label(chosen).text(text::Lang::En));
+        let expected =
+            model::Environment::builtin(chosen, units::Degrees::from_millidegrees(30_000), 1.5).expect("a bundled map");
+        assert_eq!(action, Some(Action::SetEnvironment(expected.clone())), "one standard map commits in one action");
+
+        // The shell applies it; the face names the map, and choosing Custom file clears that path.
+        page.environment = expected;
+        page.settings.sync_environment(&page.environment);
+        let selected = builtin_hdri_label(chosen).text(text::Lang::En);
+        let (_, output) = page.frame(Vec::new());
+        assert!(text_center_where(&output, |text| text == selected).is_some(), "the chosen map is on the face");
+        assert_eq!(page.click(selected), None, "opening the list again asks for nothing");
+        let action = page.click(custom);
+        assert_eq!(action, None, "clearing a built-in map waits for a custom path or Apply");
+        assert_eq!(page.settings.environment.mode, EnvironmentMode::Hdri);
+        assert_eq!(page.settings.environment.path, "", "Custom file clears the built-in path");
+        let (_, output) = page.frame(Vec::new());
+        assert!(text_center_where(&output, |text| text == custom).is_some(), "the face returns to Custom file");
+        assert!(
+            text_center_where(&output, |text| text == Message::RenderEnvironmentPathHint.text(text::Lang::En))
+                .is_some()
         );
     }
 
