@@ -100,6 +100,12 @@ pub struct PanelCreate {
     /// which is the ordinary board and the file of a scene that never had a front in it.
     #[serde(default, skip_serializing_if = "PanelTrims::is_zero")]
     pub trims: PanelTrims,
+    /// The bend operation the panel is born with, if the construction method bends the body.
+    ///
+    /// A bent panel is a straight developed board with this bend applied; the developed
+    /// `nominal_size` is the form's own size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bend: Option<BentForm>,
 }
 
 impl PanelCreate {
@@ -332,119 +338,81 @@ fn bevel_clear_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> R
     Ok(CommandOutcome::changed())
 }
 
-/// Stable id of the bent-panel creation command.
-pub const BENT_CREATE_ID: &str = "panel.bent.create";
+/// Stable id of the bend-operation command.
+pub const BEND_SET_ID: &str = "panel.bend.set";
 
-/// User-facing label of the bent-panel creation command.
-pub const BENT_CREATE_LABEL: Message = Message::CmdCreateBentPanel;
+/// User-facing label of the bend-operation command.
+pub const BEND_SET_LABEL: Message = Message::CmdSetPanelBend;
 
-/// Parameters for `panel.bent.create`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct PanelBentCreate {
-    /// Id of the container that receives the bent panel.
-    pub parent: Id,
-    /// User-visible name; it must contain a non-whitespace character.
-    pub name: String,
-    /// Panel-body material from the session catalogue; its record carries the thickness.
-    pub material: ItemId,
-    /// K3's bent form with its typed numbers.
-    pub form: BentForm,
-    /// Placement of the node relative to the parent container.
-    pub placement: Placement,
-}
-
-impl PanelBentCreate {
-    fn parse(params: &Value) -> Result<Self, CommandError> {
-        serde_json::from_value(params.clone())
-            .map_err(|error| CommandError::InvalidParams { command: BENT_CREATE_ID, message: error.to_string() })
-    }
-
-    fn validate_name(&self) -> Result<(), CommandError> {
-        if self.name.trim().is_empty() {
-            return Err(CommandError::InvalidParams {
-                command: BENT_CREATE_ID,
-                message: "bent panel name must not be empty".to_owned(),
-            });
-        }
-        Ok(())
-    }
-}
-
-/// The `panel.bent.create` command.
-pub(crate) const BENT_CREATE: CommandSpec =
-    CommandSpec::new::<PanelBentCreate>(BENT_CREATE_ID, BENT_CREATE_LABEL, bent_create_enabled, bent_create_run)
-        .creating(Creation::new(Level::Part));
-
-fn bent_create_enabled(session: &Session, params: &Value) -> bool {
-    let Ok(params) = PanelBentCreate::parse(params) else {
-        return false;
-    };
-    params.validate_name().is_ok()
-        && session.project().is_container(params.parent)
-        && allow_creation(session.project(), params.parent, session.active_product()).is_ok()
-        && session.catalogue().board(params.material).is_some()
-        && params.form.shape().is_ok()
-}
-
-fn bent_create_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
-    let params = PanelBentCreate::parse(params)?;
-    params.validate_name()?;
-    let material =
-        deps.catalogue.board(params.material).ok_or(CommandError::UnknownMaterial { material: params.material })?;
-    // The form is validated before the id is allocated so a refusal spends no id.
-    params
-        .form
-        .shape()
-        .map_err(|error| CommandError::InvalidParams { command: BENT_CREATE_ID, message: error.to_string() })?;
-    let id = project.add_bent_panel(
-        params.parent,
-        params.name,
-        params.form,
-        Some(params.material),
-        material.thickness,
-        params.placement,
-    )?;
-    Ok(CommandOutcome::created(id))
-}
-
-/// Stable id of the bent-panel form-edit command.
-pub const BENT_SET_ID: &str = "panel.bent.set";
-
-/// User-facing label of the bent-panel form-edit command.
-pub const BENT_SET_LABEL: Message = Message::CmdSetBentPanelForm;
-
-/// Parameters for `panel.bent.set`.
+/// Parameters for `panel.bend.set`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct PanelBentSet {
-    /// Id of the bent panel to edit.
+pub struct PanelBendSet {
+    /// Id of the panel the bend is applied to.
     pub panel: Id,
-    /// The new validated form.
+    /// The validated bend form.
     pub form: BentForm,
 }
 
-impl PanelBentSet {
+impl PanelBendSet {
     fn parse(params: &Value) -> Result<Self, CommandError> {
         serde_json::from_value(params.clone())
-            .map_err(|error| CommandError::InvalidParams { command: BENT_SET_ID, message: error.to_string() })
+            .map_err(|error| CommandError::InvalidParams { command: BEND_SET_ID, message: error.to_string() })
     }
 }
 
-/// The `panel.bent.set` command.
-pub(crate) const BENT_SET: CommandSpec =
-    CommandSpec::new::<PanelBentSet>(BENT_SET_ID, BENT_SET_LABEL, bent_set_enabled, bent_set_run);
+/// The `panel.bend.set` command.
+pub(crate) const BEND_SET: CommandSpec =
+    CommandSpec::new::<PanelBendSet>(BEND_SET_ID, BEND_SET_LABEL, bend_set_enabled, bend_set_run);
 
-fn bent_set_enabled(session: &Session, params: &Value) -> bool {
-    let Ok(params) = PanelBentSet::parse(params) else {
+fn bend_set_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = PanelBendSet::parse(params) else {
         return false;
     };
-    session.project().validate_bent_form(params.panel, params.form).is_ok()
+    session.project().validate_panel_bend(params.panel, params.form).is_ok()
 }
 
-fn bent_set_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
-    let params = PanelBentSet::parse(params)?;
-    project.set_bent_form(params.panel, params.form)?;
+fn bend_set_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
+    let params = PanelBendSet::parse(params)?;
+    project.set_panel_bend(params.panel, params.form)?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the bend-removal command.
+pub const BEND_CLEAR_ID: &str = "panel.bend.clear";
+
+/// User-facing label of the bend-removal command.
+pub const BEND_CLEAR_LABEL: Message = Message::CmdClearPanelBend;
+
+/// Parameters for `panel.bend.clear`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PanelBendClear {
+    /// Id of the panel whose bend is removed.
+    pub panel: Id,
+}
+
+impl PanelBendClear {
+    fn parse(params: &Value) -> Result<Self, CommandError> {
+        serde_json::from_value(params.clone())
+            .map_err(|error| CommandError::InvalidParams { command: BEND_CLEAR_ID, message: error.to_string() })
+    }
+}
+
+/// The `panel.bend.clear` command.
+pub(crate) const BEND_CLEAR: CommandSpec =
+    CommandSpec::new::<PanelBendClear>(BEND_CLEAR_ID, BEND_CLEAR_LABEL, bend_clear_enabled, bend_clear_run);
+
+fn bend_clear_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = PanelBendClear::parse(params) else {
+        return false;
+    };
+    session.project().panel(params.panel).is_some_and(|panel| panel.bend().is_some())
+}
+
+fn bend_clear_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
+    let params = PanelBendClear::parse(params)?;
+    project.clear_panel_bend(params.panel)?;
     Ok(CommandOutcome::changed())
 }
 
@@ -747,6 +715,7 @@ fn create_enabled(session: &Session, params: &Value) -> bool {
         && session.project().is_container(params.parent)
         && allow_creation(session.project(), params.parent, session.active_product()).is_ok()
         && session.catalogue().board(params.material).is_some()
+        && params.bend.is_none_or(|form| form.nominal_size().is_ok_and(|size| size == params.nominal_size))
 }
 
 /// Stable id of the typed panel creation command.
@@ -809,6 +778,7 @@ impl PanelCreateStandard {
             outline: None,
             bevels: Vec::new(),
             trims: PanelTrims::ZERO,
+            bend: None,
         })
     }
 }
@@ -856,6 +826,17 @@ pub(super) fn create_panel(
     params: PanelCreate,
 ) -> Result<Id, CommandError> {
     params.validate_name()?;
+    if let Some(form) = params.bend {
+        let size = form
+            .nominal_size()
+            .map_err(|error| CommandError::InvalidParams { command: CREATE_ID, message: error.to_string() })?;
+        if size != params.nominal_size {
+            return Err(CommandError::InvalidParams {
+                command: CREATE_ID,
+                message: "the bend form and the nominal size do not describe the same panel".to_owned(),
+            });
+        }
+    }
     let material = catalog.board(params.material).ok_or(CommandError::UnknownMaterial { material: params.material })?;
     let thickness = material.thickness;
     let before = project.revision();
@@ -919,6 +900,12 @@ pub(super) fn create_panel(
             }
         }
     };
+    if let Some(form) = params.bend {
+        // The bend is the operation applied to the straight developed body, in the same revision
+        // and the same undo entry as the panel's creation.
+        project.set_panel_bend(id, form)?;
+        project.settle_revision(before);
+    }
     if let Some(trims) = (!params.trims.is_zero()).then_some(params.trims) {
         // The trims belong to the act of making the part: the plan's board already has the size and
         // the placement its ends describe, so the record rides in the same revision and the same
@@ -1728,6 +1715,7 @@ mod tests {
             outline: Some(PanelOutline::Contour { contour: anchored }),
             bevels: Vec::new(),
             trims: PanelTrims::ZERO,
+            bend: None,
         };
         let panel = session
             .dispatch(CREATE_ID, &params(&request))

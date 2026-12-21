@@ -3066,33 +3066,44 @@ fn the_profile_cell_creates_a_profile_member_in_one_undo_entry() {
 }
 
 #[test]
-fn the_bent_panel_cell_creates_a_bent_panel_entity_in_one_undo_entry() {
+fn the_bent_panel_cell_arms_the_points_by_ends_and_creates_a_bent_panel_in_one_undo_entry() {
     let (project, product) = testkit::sample_product_project();
     let mut session = Session::with_directory(project, sample_catalog());
     assert!(session.open_product(product), "the fixture product opens");
     let mut editor = Editor::new();
     assert!(editor.arm_creation(session.project(), product), "the product is armed for the creation");
+    editor
+        .apply_ribbon_actions(
+            &mut session,
+            vec![ToolAction::DrawPanelPoints { method: crate::PanelPoints::Bent }],
+            crate::Lang::En,
+        )
+        .expect("the bent panel cell arms the by-ends tool");
+    assert_eq!(editor.points().map(crate::PointsDraft::method), Some(crate::PanelPoints::Bent));
     let before = session.project().revision();
     let children = session.project().container(product).expect("product").children().len();
-    editor
-        .apply_ribbon_actions(&mut session, vec![ToolAction::CreateBentPanel], crate::Lang::En)
-        .expect("the bent panel cell creates a bent panel");
+    let point = |x: i64, y: i64, z: i64| {
+        [Length::from_millimetres(x), Length::from_millimetres(y), Length::from_millimetres(z)]
+            .map(|value| value.expect("a length"))
+    };
+    for p in [point(0, 0, 0), point(0, 0, 400), point(600, 0, 0), point(300, -120, 0)] {
+        editor.points_push(p).expect("a snapped point lands");
+    }
+    assert!(editor.points().expect("the draft").is_complete(), "the fourth point completes the figure");
+    let created = editor.commit_points(&mut session, crate::Lang::En).expect("the bent panel commits");
     assert_eq!(session.project().revision(), before.checked_next().expect("one revision"), "one undo entry");
     assert_eq!(
         session.project().container(product).expect("product").children().len(),
         children + 1,
         "one bent panel is added to the open product"
     );
-    let created = editor.selection.primary().expect("the new bent panel is selected");
-    let bent = session.project().bent_panel(created).expect("the node is a bent panel entity");
-    assert!(matches!(bent.form(), model::BentForm::Wall { .. }), "the default form is K3's bent wall");
+    let panel = session.project().panel(created).expect("the panel is the one entity");
+    let form = panel.bend().expect("the bend operation is applied");
+    assert!(matches!(form, model::BentForm::Arc { .. }), "the ends make a chord-arc form");
     assert_eq!(session.project().class(created).and_then(|class| class.slug()), Some("bent-panel"));
-    assert_eq!(
-        session.project().panel(created).expect("developed panel").material(),
-        Some(testkit::sample_material_id())
-    );
+    assert_eq!(panel.material(), Some(testkit::sample_material_id()));
     session.undo().expect("one undo removes the bent panel");
-    assert!(session.project().bent_panel(created).is_none(), "the created bent panel is gone");
+    assert!(session.project().panel(created).is_none(), "the created bent panel is gone");
     assert_eq!(session.project().container(product).expect("product").children().len(), children, "the tree is back");
     assert!(!session.can_undo(), "the creation was one undo entry");
 }

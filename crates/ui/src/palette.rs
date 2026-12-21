@@ -14,7 +14,8 @@ use engine::node_cmds::{
     NODE_MATERIAL_SET_ID, NODE_NAME_AUTO_ID, NODE_PIVOT_CENTER_ID, NODE_RENAME_ID, NODE_UNGROUP_ID,
 };
 use engine::panel_cmds::{
-    BENT_CREATE_ID as PANEL_BENT_CREATE_ID, BUILD_SET_ID as PANEL_BUILD_SET_ID, CREATE_ID as PANEL_CREATE_ID,
+    BEND_CLEAR_ID as PANEL_BEND_CLEAR_ID, BEND_SET_ID as PANEL_BEND_SET_ID, BUILD_SET_ID as PANEL_BUILD_SET_ID,
+    CREATE_ID as PANEL_CREATE_ID,
 };
 use engine::profile_cmds::OBJECT_PROFILE_CREATE_ID;
 use engine::scene_cmds::{CAMERA_CREATE_ID, LIGHT_CREATE_ID, SCENE_ACTIVE_CAMERA_SET_ID};
@@ -540,6 +541,7 @@ fn params_for(id: &str, session: &Session, context: &PaletteContext, lang: Lang)
                 outline: None,
                 bevels: Vec::new(),
                 trims: model::PanelTrims::ZERO,
+                bend: None,
             })
         }
         engine::node_cmds::ASSEMBLY_CREATE_ID => json(&AssemblyCreate {
@@ -554,19 +556,20 @@ fn params_for(id: &str, session: &Session, context: &PaletteContext, lang: Lang)
             projection: CameraProjection::DEFAULT,
             look_at: None,
         }),
-        PANEL_BENT_CREATE_ID => {
-            let material = session
-                .catalogue()
-                .boards()
-                .next()
-                .ok_or_else(|| Message::PaletteAddPanelMaterial.text(lang).to_owned())?
-                .id;
-            crate::editor::default_bent_panel_create(
-                create_parent(session, context),
-                Message::ToolBentPanel.text(lang).to_owned(),
-                material,
-            )
-            .and_then(|params| json(&params))
+        PANEL_BEND_SET_ID => {
+            let panel = context.primary(lang)?;
+            let board =
+                session.project().panel(panel).ok_or_else(|| Message::PaletteNeedsSelection.text(lang).to_owned())?;
+            let form = model::BentForm::fitted(model::BendKind::Arc, board.nominal_size(), model::BendAxis::Y, false)
+                .map_err(|error| error.to_string())?;
+            json(&engine::panel_cmds::PanelBendSet { panel, form })
+        }
+        PANEL_BEND_CLEAR_ID => {
+            let panel = context.primary(lang)?;
+            if session.project().panel(panel).is_none() {
+                return Err(Message::PaletteNeedsSelection.text(lang).to_owned());
+            }
+            json(&engine::panel_cmds::PanelBendClear { panel })
         }
         OBJECT_PROFILE_CREATE_ID => crate::editor::default_profile_create(
             create_parent(session, context),
@@ -686,28 +689,24 @@ mod tests {
     }
 
     #[test]
-    fn the_bent_panel_row_creates_the_same_bent_entity_the_ribbon_cell_creates() {
-        let (project, product) = testkit::sample_product_project();
-        let mut session = Session::with_directory(project, sample_catalog());
-        assert!(session.open_product(product), "the fixture product opens");
-        let context = PaletteContext::new(Vec::new(), product);
+    fn the_bend_row_applies_a_bend_to_the_selected_panel_in_one_undo() {
+        let (mut session, context, shelf) = fixture();
         let mut palette = Palette::new();
         palette.open();
         let revision = session.project().revision();
         let outcome = palette
-            .activate(&mut session, &context, engine::panel_cmds::BENT_CREATE_ID)
-            .expect("the palette creates a bent panel");
-        let created = outcome.created_id().expect("a node is created");
+            .activate(&mut session, &context, engine::panel_cmds::BEND_SET_ID)
+            .expect("the palette bends the selected panel");
+        assert!(outcome.created_id().is_none(), "the panel stays the same entity");
+        let panel = session.project().panel(shelf).expect("the panel");
+        let form = panel.bend().expect("the bend operation is stored");
+        assert_eq!(form.nominal_size().expect("size"), panel.nominal_size(), "the fitted bend keeps the size");
         assert_eq!(session.project().revision(), revision.checked_next().expect("one revision"));
-        let bent = session.project().bent_panel(created).expect("a bent panel entity");
-        assert_eq!(bent.form().width(), units::Length::from_micrometres(500_000), "the default 500 mm width");
-        assert_eq!(session.project().class(created).and_then(|class| class.slug()), Some("bent-panel"));
-        assert_eq!(
-            session.project().panel(created).expect("developed panel").material(),
-            Some(testkit::sample_material_id())
-        );
-        session.undo().expect("one undo removes the bent panel");
-        assert!(session.project().bent_panel(created).is_none());
+        assert_eq!(session.project().class(shelf).and_then(|class| class.slug()), Some("bent-panel"));
+        session.undo().expect("one undo removes the bend");
+        let panel = session.project().panel(shelf).expect("the panel");
+        assert!(panel.bend().is_none());
+        assert_eq!(panel.nominal_size(), testkit::sample_panel_nominal_size());
     }
 
     #[test]

@@ -1993,6 +1993,7 @@ impl Document {
             outline: outline.cloned(),
             bevels: Vec::new(),
             trims: model::PanelTrims::ZERO,
+            bend: None,
         };
         let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
         let outcome = self
@@ -5334,6 +5335,7 @@ impl Document {
                     outline: Some(ghost.outline.clone()),
                     bevels: ghost.bevels.clone(),
                     trims: ghost.trims,
+                    bend: None,
                 },
                 ghost.placement,
                 Some(arm.class),
@@ -5575,10 +5577,11 @@ impl Document {
     /// U126). The class row is a menu the maker reads before the click: the plane's own role, or one
     /// of the three roles by name (ADR 0239).
     fn points_view(draft: &ui::PointsDraft, lang: ui::Lang) -> ToolView {
+        let bent = draft.method() == ui::PanelPoints::Bent;
         let finish = !draft.method().commits_on_click() && draft.is_finished();
         ToolView {
-            title: Some(Message::ToolPanelPoints),
-            choices: vec![Self::points_class_row(draft)],
+            title: Some(if bent { Message::ToolBentPanel } else { Message::ToolPanelPoints }),
+            choices: if bent { Vec::new() } else { vec![Self::points_class_row(draft)] },
             records: None,
             rows: Vec::new(),
             toggle: None,
@@ -5587,7 +5590,10 @@ impl Document {
             } else {
                 ui::ToolCommit::Gesture
             },
-            note: draft.refusal().map(|message| message.text(lang).to_owned()),
+            note: draft
+                .refusal()
+                .map(|message| message.text(lang).to_owned())
+                .or_else(|| bent.then(|| Message::BentPointsHint.text(lang).to_owned())),
         }
     }
 
@@ -7991,7 +7997,6 @@ impl Document {
                 match node {
                     model::Node::Container(_)
                     | model::Node::Panel(_)
-                    | model::Node::BentPanel(_)
                     | model::Node::Object(_)
                     | model::Node::Instance(_) => {
                         Some(ui::render_page::RegionOption { id, name: node.name().to_owned() })
@@ -10630,7 +10635,6 @@ mod import_tests {
                 match node {
                     model::Node::Container(container) => walk(container.children(), into),
                     model::Node::Panel(panel) => into.push(panel),
-                    model::Node::BentPanel(panel) => into.push(panel.panel()),
                     _ => {}
                 }
             }
@@ -10650,9 +10654,6 @@ mod import_tests {
                         walk(project, container.children(), into);
                     }
                     model::Node::Panel(panel) => {
-                        into.push(project.class(panel.id()).unwrap_or(ClassCode::UNCLASSIFIED));
-                    }
-                    model::Node::BentPanel(panel) => {
                         into.push(project.class(panel.id()).unwrap_or(ClassCode::UNCLASSIFIED));
                     }
                     _ => {}

@@ -751,7 +751,7 @@ impl Project {
         }
         for child in container.children() {
             match child {
-                Node::Panel(_) | Node::BentPanel(_) | Node::Object(_) => {
+                Node::Panel(_) | Node::Object(_) => {
                     if covered_by(self, child.id(), targets) {
                         continue;
                     }

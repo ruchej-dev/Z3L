@@ -114,8 +114,8 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `command:object.sweep.section.set` | command | Set sweep section / Задать сечение по траектории — object.sweep.section.set | `crates/engine/src/sweep_cmds.rs` |
 | `command:object.sweep.twist.set` | command | Set station twist / Задать поворот станции — object.sweep.twist.set | `crates/engine/src/sweep_cmds.rs` |
 | `command:object.tool.set` | command | Set tool mark / Пометить как инструмент — object.tool.set | `crates/engine/src/object_cmds.rs` |
-| `command:panel.bent.create` | command | Create bent panel / Создать гнутую панель — panel.bent.create | `crates/engine/src/panel_cmds/panel.rs` |
-| `command:panel.bent.set` | command | Edit bent panel / Изменить гнутую панель — panel.bent.set | `crates/engine/src/panel_cmds/panel.rs` |
+| `command:panel.bend.clear` | command | Remove bend / Убрать изгиб — panel.bend.clear | `crates/engine/src/panel_cmds/panel.rs` |
+| `command:panel.bend.set` | command | Bend panel / Согнуть панель — panel.bend.set | `crates/engine/src/panel_cmds/panel.rs` |
 | `command:panel.bevel.clear` | command | Clear end bevel / Убрать скос торца — panel.bevel.clear | `crates/engine/src/panel_cmds/panel.rs` |
 | `command:panel.bevel.set` | command | Set end bevel / Задать скос торца — panel.bevel.set | `crates/engine/src/panel_cmds/panel.rs` |
 | `command:panel.bow.clear` | command | Clear edge bow / Убрать прогиб кромки — panel.bow.clear | `crates/engine/src/panel_cmds/banding.rs` |
@@ -822,6 +822,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0385` | adr | 0385. Contact planes snap as scored candidate pairs with hysteresis and an explicit mate tool | `docs/decisions/0385-contact-planes-snap-as-scored-candidate-pairs-with-hysteresis-and-an-explicit-mate-tool.md` |
 | `adr:0386` | adr | 0386. A bent panel is its own entity with a validated bend form | `docs/decisions/0386-a-bent-panel-is-its-own-entity-with-a-validated-bend-form.md` |
 | `adr:0387` | adr | 0387. The Render place is a hierarchy, and a viewport leaf can be a live render pane | `docs/decisions/0387-the-render-place-is-a-hierarchy-and-a-leaf-can-be-a-live-pane.md` |
+| `adr:0388` | adr | 0388. A bent panel is a straight panel with a bend operation, constructed by ends | `docs/decisions/0388-a-bent-panel-is-a-straight-panel-with-a-bend-operation.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
 | `domain:basis-file#materials-the-catalogue-and-the-library-set` | domain | Materials, the catalogue and the library set | `docs/domain/basis-file.md` |

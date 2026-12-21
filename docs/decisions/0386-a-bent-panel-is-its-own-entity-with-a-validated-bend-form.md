@@ -1,6 +1,6 @@
 # 0386. A bent panel is its own entity with a validated bend form
 
-- Status: Accepted
+- Status: Superseded by 0388
 - Date: 2026-12-21
 
 ## Context

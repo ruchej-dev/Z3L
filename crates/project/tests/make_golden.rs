@@ -16,11 +16,10 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use model::{
-    BendAxis, BentForm, BentPanel, Bounds, CameraLens, CameraNode, CameraProjection, ClassCode, Constructive,
-    Container, CornerFeatureKind, CutoutDepth, CutoutShape, EdgeBanding, EdgeBevel, EdgeId, EdgeRef, Envelope,
-    FaceSide, Feature, Footprint, Geometry, Id, ItemId, LightNode, LightSize, LightSpec, LoftSection, MaterialRef,
-    Object, Panel, PanelNominalSize, PanelRect, Path, Placement, Primitive, ProfileGuide, ProfileMember, Project,
-    SectionPlacement,
+    BendAxis, BentForm, Bounds, CameraLens, CameraNode, CameraProjection, ClassCode, Constructive, Container,
+    CornerFeatureKind, CutoutDepth, CutoutShape, EdgeBanding, EdgeBevel, EdgeId, EdgeRef, Envelope, FaceSide, Feature,
+    Footprint, Geometry, Id, ItemId, LightNode, LightSize, LightSpec, LoftSection, MaterialRef, Object, Panel,
+    PanelNominalSize, PanelRect, Path, Placement, Primitive, ProfileGuide, ProfileMember, Project, SectionPlacement,
 };
 use project::SceneFile;
 use serde_json::Value;
@@ -253,23 +252,30 @@ fn scene() -> SceneFile {
             )
             .expect("a window")
             .into(),
-            BentPanel::new(
-                id(21),
-                "Bent",
-                BentForm::Arc {
+            {
+                let form = BentForm::Arc {
                     chord: millimetres(600),
                     sagitta: millimetres(80),
                     width: millimetres(400),
                     shift: Length::ZERO,
                     axis: BendAxis::Y,
                     concave: false,
-                },
-                None,
-                millimetres(18),
-                Placement::IDENTITY,
-            )
-            .expect("a bent panel")
-            .into(),
+                };
+                let mut panel = model::Panel::new(
+                    id(21),
+                    "Bent",
+                    form.nominal_size().expect("developed size"),
+                    None,
+                    millimetres(18),
+                    Placement::IDENTITY,
+                )
+                .expect("a bent panel");
+                panel.apply_bend(form).expect("bend applied");
+                panel
+                    .set_property(model::SYSTEM_CLASS, model::PropertyValue::class(ClassCode::BENT_PANEL))
+                    .expect("class");
+                panel.into()
+            },
             drawer.into(),
             // An instance of a catalogue record stores the record and the box it was measured at and
             // nothing the record owns: the golden carries the reference and the fallback, and the

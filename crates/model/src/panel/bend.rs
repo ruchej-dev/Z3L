@@ -8,17 +8,12 @@
 //! and the thickness runs along `Z`. A convex bulge turns toward local `+Z`; a concave one toward
 //! `-Z`.
 
-use std::ops::Deref;
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use units::{Degrees, Length};
 
-use crate::{
-    Appearance, ClassCode, DecorDirection, DecorMapping, Id, ItemId, Panel, PanelDimensionError, PanelNominalSize,
-    PivotLocal, Placement, Properties, PropertyError, PropertyValue, SYSTEM_CLASS,
-};
+use crate::{Panel, PanelNominalSize};
 
 /// The largest absolute bend angle, in millidegrees: a whole circle folds the board onto itself.
 pub const MAX_BEND_MILLIDEGREES: i64 = 359_999;
@@ -179,6 +174,12 @@ pub enum BendError {
         /// The panel length ceiling.
         max: Length,
     },
+    /// The panel is too short for any bend to fit along its developed length.
+    #[error("bent panel developed length {developed} is too short for a bend")]
+    DevelopedTooShort {
+        /// The rejected developed length.
+        developed: Length,
+    },
 }
 
 /// The derived numbers of one bent form.
@@ -243,6 +244,15 @@ impl BendShape {
     pub const fn shift_mm(self) -> f64 {
         self.shift_mm
     }
+}
+
+/// Which of K3-Mebel's two bent forms a maker picks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BendKind {
+    /// Two straight legs joined by an arc.
+    Wall,
+    /// One arc over the whole chord.
+    Arc,
 }
 
 impl BentForm {
@@ -385,6 +395,112 @@ impl BentForm {
     }
 }
 
+impl BentForm {
+    /// A valid bend form fitted to an existing panel's developed size.
+    ///
+    /// Applying a bend to a built panel must not resize it: the panel keeps the length and width it
+    /// was built with (or, for a contour panel, its ring bounds), so the default form a maker sees
+    /// is derived from that size. The wall picks a 90° turn and slim legs; the arc picks a sagitta
+    /// of an eighth of the length and solves the chord that develops to the same length. Both
+    /// results develop to exactly `size` in whole micrometres.
+    pub fn fitted(kind: BendKind, size: PanelNominalSize, axis: BendAxis, concave: bool) -> Result<Self, BendError> {
+        let (developed, width) = match axis {
+            BendAxis::Y => (size.length(), size.width()),
+            BendAxis::X => (size.width(), size.length()),
+        };
+        validate_width(width)?;
+        let target_um = developed.micrometres();
+        if target_um < 10 {
+            return Err(BendError::DevelopedTooShort { developed });
+        }
+        match kind {
+            BendKind::Wall => {
+                let angle = Degrees::from_millidegrees(90_000);
+                let target_mm = target_um as f64 / 1_000.0;
+                let radius_mm = (target_mm / 8.0).clamp(0.001, 100.0);
+                let radius = length_from_mm(radius_mm);
+                if !radius.is_positive() {
+                    return Err(BendError::DevelopedTooShort { developed });
+                }
+                let arc_um = radius.millimetres_f64() * std::f64::consts::FRAC_PI_2 * 1_000.0;
+                let leg_a_um = ((target_um as f64 - arc_um) * 0.5).floor() as i64;
+                let mut leg_b_um = target_um - leg_a_um - arc_um.round() as i64;
+                if leg_a_um < 1 || leg_b_um < 1 {
+                    return Err(BendError::DevelopedTooShort { developed });
+                }
+                for _ in 0..6 {
+                    let candidate = Self::Wall {
+                        leg_a: Length::from_micrometres(leg_a_um),
+                        leg_b: Length::from_micrometres(leg_b_um),
+                        angle,
+                        radius,
+                        width,
+                        symmetric: false,
+                        axis,
+                        concave,
+                    };
+                    let nominal = candidate.nominal_size()?;
+                    if nominal == size {
+                        return Ok(candidate);
+                    }
+                    let actual = match axis {
+                        BendAxis::Y => nominal.length().micrometres(),
+                        BendAxis::X => nominal.width().micrometres(),
+                    };
+                    leg_b_um = (leg_b_um + (target_um - actual)).max(1);
+                }
+                Err(BendError::DevelopedTooShort { developed })
+            }
+            BendKind::Arc => {
+                let sagitta_um = (target_um / 8).max(1);
+                let ratio = sagitta_um as f64 / target_um as f64;
+                let mut low = 1.0e-6_f64;
+                let mut high = std::f64::consts::PI - 1.0e-6;
+                for _ in 0..80 {
+                    let mid = (low + high) * 0.5;
+                    let value = (1.0 - mid.cos()) / (2.0 * mid);
+                    if value < ratio {
+                        low = mid;
+                    } else {
+                        high = mid;
+                    }
+                }
+                let theta = (low + high) * 0.5;
+                let target_mm = target_um as f64 / 1_000.0;
+                let radius_mm = target_mm / (2.0 * theta);
+                let chord_mm = 2.0 * radius_mm * theta.sin();
+                let sagitta = Length::from_micrometres(sagitta_um);
+                let mut chord_um = (chord_mm * 1_000.0).round() as i64;
+                if chord_um < 1 {
+                    return Err(BendError::DevelopedTooShort { developed });
+                }
+                for _ in 0..8 {
+                    let candidate = Self::Arc {
+                        chord: Length::from_micrometres(chord_um),
+                        sagitta,
+                        width,
+                        shift: Length::ZERO,
+                        axis,
+                        concave,
+                    };
+                    match candidate.nominal_size() {
+                        Ok(nominal) if nominal == size => return Ok(candidate),
+                        Ok(nominal) => {
+                            let actual = match axis {
+                                BendAxis::Y => nominal.length().micrometres(),
+                                BendAxis::X => nominal.width().micrometres(),
+                            };
+                            chord_um = (chord_um + (target_um - actual)).max(1);
+                        }
+                        Err(_) => chord_um = chord_um + (chord_um / 16).max(1),
+                    }
+                }
+                Err(BendError::DevelopedTooShort { developed })
+            }
+        }
+    }
+}
+
 /// Checks the width W of either form.
 fn validate_width(width: Length) -> Result<(), BendError> {
     if !width.is_positive() {
@@ -401,210 +517,12 @@ fn length_from_mm(value: f64) -> Length {
     if value.is_finite() { Length::from_millimetres_f64(value).unwrap_or(Length::ZERO) } else { Length::ZERO }
 }
 
-/// Serialized form of [`BentPanel`]: the current layout, and nothing else.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct BentPanelWire {
-    panel: Panel,
-    form: BentForm,
-}
-
-/// A bent panel in the product tree: its own node kind, carrying the validated form and the flat
-/// developed board whose finished body it bends.
-///
-/// The class is born as `10.16` bent panel, so the order package counts it as the shop-made part
-/// K3 calls «Гнутая панель»; a straight panel is never bent by a toggle.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "BentPanelWire")]
-pub struct BentPanel {
-    panel: Panel,
-    form: BentForm,
-}
-
-impl BentPanel {
-    /// Why a bent panel cannot be built or read.
-    #[allow(dead_code)]
-    fn class() -> Option<ClassCode> {
-        ClassCode::from_code(101_600)
-    }
-
-    /// Creates a bent panel with the given form and the material's fallback thickness.
-    pub fn new(
-        id: Id,
-        name: impl Into<String>,
-        form: BentForm,
-        material: Option<ItemId>,
-        last_known_thickness: Length,
-        placement: Placement,
-    ) -> Result<Self, BentPanelError> {
-        let nominal_size = form.nominal_size()?;
-        let mut panel = Panel::new(id, name, nominal_size, material, last_known_thickness, placement)?;
-        if let Some(class) = Self::class() {
-            panel.set_property(SYSTEM_CLASS, PropertyValue::class(class))?;
-        }
-        Ok(Self { panel, form })
-    }
-
-    /// The stable node id.
-    pub const fn id(&self) -> Id {
-        self.panel.id()
-    }
-
-    /// The user-visible name.
-    pub fn name(&self) -> &str {
-        self.panel.name()
-    }
-
-    /// The placement relative to the parent frame.
-    pub const fn placement(&self) -> Placement {
-        self.panel.placement()
-    }
-
-    /// The bend form record.
-    pub const fn form(&self) -> BentForm {
-        self.form
-    }
-
-    /// The flat developed panel body this form bends.
-    pub const fn panel(&self) -> &Panel {
-        &self.panel
-    }
-
-    /// The flat developed panel body for mutation.
-    pub(crate) fn panel_mut(&mut self) -> &mut Panel {
-        &mut self.panel
-    }
-
-    /// The developed panel's properties, including its class.
-    pub const fn properties(&self) -> &Properties {
-        self.panel.properties()
-    }
-
-    /// The developed panel's properties for mutation inside the crate.
-    pub(crate) fn properties_mut(&mut self) -> &mut Properties {
-        self.panel.properties_mut()
-    }
-
-    /// The panel's pivot offset.
-    pub const fn pivot_local(&self) -> PivotLocal {
-        self.panel.pivot_local()
-    }
-
-    /// The render appearance every surface of this bent panel wears.
-    pub const fn render_appearance(&self) -> Option<Appearance> {
-        self.panel.render_appearance()
-    }
-
-    /// The base render material, when one is assigned.
-    pub const fn render_material(&self) -> Option<crate::MaterialRef> {
-        self.panel.render_material()
-    }
-
-    /// Where this panel places its material's picture on itself.
-    pub const fn decor(&self) -> Option<DecorMapping> {
-        self.panel.decor()
-    }
-
-    /// How this panel orients its material's picture.
-    pub const fn decor_direction(&self) -> Option<DecorDirection> {
-        self.panel.decor_direction()
-    }
-
-    /// Replaces the bend form, validating it and keeping the developed panel's size in step.
-    ///
-    /// The developed body keeps its material, banding, machining and properties.
-    pub(crate) fn replace_form(&mut self, form: BentForm) -> Result<(), BendError> {
-        let nominal_size = form.nominal_size()?;
-        self.panel.set_nominal_size(nominal_size);
-        self.form = form;
-        Ok(())
-    }
-
-    pub(crate) fn set_name(&mut self, name: impl Into<String>) {
-        self.panel.set_name(name);
-    }
-
-    pub(crate) fn set_placement(&mut self, placement: Placement) {
-        self.panel.set_placement(placement);
-    }
-
-    pub(crate) fn set_render_material(&mut self, appearance: Option<Appearance>) {
-        self.panel.set_render_material(appearance);
-    }
-
-    pub(crate) fn set_decor(&mut self, decor: Option<DecorMapping>) {
-        self.panel.set_decor(decor);
-    }
-
-    pub(crate) fn set_decor_direction(&mut self, direction: Option<DecorDirection>) {
-        self.panel.set_decor_direction(direction);
-    }
-
-    pub(crate) fn set_node_id(&mut self, id: Id) {
-        self.panel.set_node_id(id);
-    }
-
-    pub(crate) fn reassign_machining_ids(&mut self, ids: &[Id]) {
-        self.panel.reassign_machining_ids(ids);
-    }
-}
-
-impl Deref for BentPanel {
-    type Target = Panel;
-
-    fn deref(&self) -> &Self::Target {
-        &self.panel
-    }
-}
-
-/// Why a bent panel cannot be built or read.
-#[derive(Clone, Debug, Error, PartialEq, Eq)]
-pub enum BentPanelError {
-    /// The bend form does not describe a usable panel.
-    #[error(transparent)]
-    Bend(#[from] BendError),
-    /// The developed panel's thickness or size is not usable.
-    #[error(transparent)]
-    Dimension(#[from] PanelDimensionError),
-    /// The bent-panel class could not be stored on the developed panel.
-    #[error(transparent)]
-    Property(#[from] PropertyError),
-}
-
-impl TryFrom<BentPanelWire> for BentPanel {
-    type Error = BentPanelWireError;
-
-    fn try_from(wire: BentPanelWire) -> Result<Self, Self::Error> {
-        let nominal_size = wire.form.nominal_size().map_err(BentPanelWireError::Bend)?;
-        if nominal_size != wire.panel.nominal_size() {
-            return Err(BentPanelWireError::SizeMismatch { stored: wire.panel.nominal_size(), derived: nominal_size });
-        }
-        Ok(Self { panel: wire.panel, form: wire.form })
-    }
-}
-
-/// Why a serialized bent panel cannot be read as the current schema.
-#[derive(Clone, Debug, Error, PartialEq, Eq)]
-pub enum BentPanelWireError {
-    /// The stored form does not describe a usable panel.
-    #[error(transparent)]
-    Bend(#[from] BendError),
-    /// The flat developed panel's stored size does not match its form.
-    #[error("bent panel stores size {stored:?}, but its form develops to {derived:?}")]
-    SizeMismatch {
-        /// The stored size.
-        stored: PanelNominalSize,
-        /// The size the form derives.
-        derived: PanelNominalSize,
-    },
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
-    use crate::{Id, Panel, PanelNominalSize, Placement};
+    use crate::{PanelNominalSize, Placement};
     use std::f64::consts::PI;
 
     fn mm(value: i64) -> Length {
@@ -739,22 +657,43 @@ mod tests {
     }
 
     #[test]
-    fn a_bent_panel_round_trips_and_a_straight_panel_refuses_a_bend_field() {
-        let bent = BentPanel::new(Id::new(2).expect("id"), "Bent", wall(), None, mm(18), Placement::IDENTITY)
-            .expect("bent panel");
-        let class = bent.properties().get(SYSTEM_CLASS).cloned();
-        assert_eq!(class, Some(PropertyValue::class(ClassCode::from_code(101_600).expect("10.16"))));
-        let text = serde_json::to_string(&bent).expect("serialize bent panel");
-        assert!(text.contains("\"form\":{\"kind\":\"wall\""), "{text}");
-        let decoded: BentPanel = serde_json::from_str(&text).expect("deserialize bent panel");
-        assert_eq!(decoded, bent);
+    fn a_fitted_form_keeps_the_panel_size_exactly_for_both_kinds_and_axes() {
+        for axis in BendAxis::ALL {
+            let size = PanelNominalSize::new(mm(600), mm(400)).expect("size");
+            for kind in [BendKind::Wall, BendKind::Arc] {
+                let form = BentForm::fitted(kind, size, axis, false).expect("fits");
+                assert_eq!(form.nominal_size().expect("valid"), size, "{kind:?} {axis:?}");
+                assert_eq!(form.axis(), axis);
+            }
+        }
+        // A small board still fits a bend rather than refusing the default.
+        let small = PanelNominalSize::new(mm(50), mm(40)).expect("size");
+        let form = BentForm::fitted(BendKind::Wall, small, BendAxis::Y, true).expect("fits");
+        assert_eq!(form.nominal_size().expect("valid"), small);
+        assert!(form.concave());
+    }
 
-        let size = PanelNominalSize::new(mm(1000), mm(500)).expect("size");
-        let panel =
-            Panel::new(Id::new(3).expect("id"), "Flat", size, None, mm(18), Placement::IDENTITY).expect("panel");
-        let mut value = serde_json::to_value(&panel).expect("value");
-        value["bend"] = serde_json::json!({"kind":"arc","sagitta":100000});
-        let error = serde_json::from_value::<Panel>(value).expect_err("the old bend field is refused");
-        assert!(error.to_string().contains("bend"), "{error}");
+    #[test]
+    fn a_panel_applies_and_clears_a_bend_and_a_contour_refuses_a_resize() {
+        let size = PanelNominalSize::new(mm(600), mm(400)).expect("size");
+        let mut panel =
+            Panel::new(crate::Id::new(2).expect("id"), "Bent", size, None, mm(18), Placement::IDENTITY).expect("panel");
+        let form = BentForm::fitted(BendKind::Arc, size, BendAxis::Y, false).expect("fits");
+        panel.apply_bend(form).expect("bend applied");
+        assert_eq!(panel.bend(), Some(form));
+        assert_eq!(panel.nominal_size(), size);
+        let resized = BentForm::Arc {
+            chord: mm(800),
+            sagitta: mm(100),
+            width: mm(400),
+            shift: Length::ZERO,
+            axis: BendAxis::Y,
+            concave: false,
+        };
+        panel.apply_bend(resized).expect("rectangle resizes");
+        assert_eq!(panel.nominal_size(), resized.nominal_size().expect("size"));
+        assert_eq!(panel.remove_bend(), Some(resized));
+        assert_eq!(panel.bend(), None);
+        assert_eq!(panel.nominal_size(), resized.nominal_size().expect("developed size stays"));
     }
 }

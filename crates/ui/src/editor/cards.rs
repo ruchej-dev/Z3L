@@ -148,9 +148,7 @@ impl Editor {
 
     /// Whether the primary selection is a straight panel whose card has the vertical category strip.
     pub fn panel_card_selected(&self, session: &Session) -> bool {
-        self.selection
-            .primary()
-            .is_some_and(|id| session.project().panel(id).is_some() && session.project().bent_panel(id).is_none())
+        self.selection.primary().is_some_and(|id| session.project().panel(id).is_some())
     }
 
     /// Draws the vertical category strip for the selected panel in the current `Ui`.
@@ -225,7 +223,6 @@ impl Editor {
         // it for its light. The object card draws the same row after its head.
         if self.selection.ids().len() == 1
             && session.project().panel(primary).is_some()
-            && session.project().bent_panel(primary).is_none()
             && let Some(error) = crate::cutaway_row::row(ui, session, primary)
         {
             self.card.set_error(error);
@@ -233,16 +230,12 @@ impl Editor {
         // The contact planes are the body's, not a card family's (U216): the shared panel is drawn
         // once through the common card shell, so every body and container sees the same rows on
         // every class and every panel category.
-        if session.project().bent_panel(primary).is_none() {
-            match self.contact_card.show(ui, session, primary) {
-                ContactAction::None => {}
-                ContactAction::ArmPlane(node) => self.arm_contact_plane(node),
-                ContactAction::ArmTarget(node) => self.arm_contact_host(node),
-            }
+        match self.contact_card.show(ui, session, primary) {
+            ContactAction::None => {}
+            ContactAction::ArmPlane(node) => self.arm_contact_plane(node),
+            ContactAction::ArmTarget(node) => self.arm_contact_host(node),
         }
-        if let Some(bent) = session.project().bent_panel(primary).cloned() {
-            self.card.show_bent(ui, session, primary, &bent);
-        } else if session.project().panel(primary).is_some() {
+        if session.project().panel(primary).is_some() {
             // While a move or turn is in flight the card shows the coordinates the hand is
             // changing, so the live readout stays in front of the person carrying the piece.
             if live.is_some() {

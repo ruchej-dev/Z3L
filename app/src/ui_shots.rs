@@ -2651,12 +2651,12 @@ fn the_profile_card_is_painted_offscreen_in_both_themes() {
     }
 }
 
-/// Draws the new bent-panel ribbon cell, the bent card and a wall and an arc bent panel in both
-/// themes (U218, ADR 0386).
+/// Draws the bent-panel ribbon cell, the full panel card with its bend section and a wall and an
+/// arc bent panel in both themes (U220, ADR 0388).
 ///
-/// The picture answers what rectangles cannot: the new `scene/bent` glyph sits beside its sibling
-/// panel cells at the ribbon's 26 pt size, the bent card shows only the form fields with one label
-/// column, and the viewport draws real curved slabs rather than flat boards.
+/// The picture answers what rectangles cannot: the `scene/bent` glyph sits beside its sibling
+/// panel cells at the ribbon's 26 pt size, the card shows the panel's own family sections beside
+/// the bend fields in one label column, and the viewport draws real curved slabs.
 #[test]
 #[ignore = "needs a GPU adapter; writes target/ui-shots/bent-panel-{dark,light}.png"]
 fn the_bent_panel_cell_card_and_geometry_are_painted_offscreen() {
@@ -2687,7 +2687,7 @@ fn the_bent_panel_cell_card_and_geometry_are_painted_offscreen() {
             )
             .expect("a product");
         let wall = project
-            .add_bent_panel(
+            .add_panel_with_bend(
                 product,
                 "Bent wall",
                 model::BentForm::Wall {
@@ -2706,7 +2706,7 @@ fn the_bent_panel_cell_card_and_geometry_are_painted_offscreen() {
             )
             .expect("a bent wall");
         project
-            .add_bent_panel(
+            .add_panel_with_bend(
                 product,
                 "Bent arc",
                 model::BentForm::Arc {

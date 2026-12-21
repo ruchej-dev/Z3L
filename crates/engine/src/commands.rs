@@ -345,8 +345,8 @@ static COMMANDS: &[CommandSpec] = &[
     panel_cmds::BOW_CLEAR,
     panel_cmds::BEVEL_SET,
     panel_cmds::BEVEL_CLEAR,
-    panel_cmds::BENT_CREATE,
-    panel_cmds::BENT_SET,
+    panel_cmds::BEND_SET,
+    panel_cmds::BEND_CLEAR,
     plinth_cmds::OBJECT_PLINTH_CREATE,
     plinth_cmds::OBJECT_PLINTH_TYPE_SET,
     panel_cmds::EDGE_PROFILE_SET,
@@ -1081,11 +1081,11 @@ mod tests {
         // assistant all take one undo entry per assignment (U129, ADR 0245).
         let slot = registry.get("node.material.set").expect("node.material.set is registered");
         assert_eq!(slot.label().text(Lang::En), "Assign material");
-        // A bent panel is its own entity with its own form record (U218, ADR 0386).
-        let bent = registry.get("panel.bent.create").expect("panel.bent.create is registered");
-        assert_eq!(bent.label().text(Lang::En), "Create bent panel");
-        let edit_bent = registry.get("panel.bent.set").expect("panel.bent.set is registered");
-        assert_eq!(edit_bent.label().text(Lang::En), "Edit bent panel");
+        // A bend is a geometric operation applied to a panel body (U220, ADR 0387).
+        let bend = registry.get("panel.bend.set").expect("panel.bend.set is registered");
+        assert_eq!(bend.label().text(Lang::En), "Bend panel");
+        let clear_bend = registry.get("panel.bend.clear").expect("panel.bend.clear is registered");
+        assert_eq!(clear_bend.label().text(Lang::En), "Remove bend");
         // The bulk twin of the slot: one selector, one revision, one undo entry for a whole group
         // (U173).
         let slots = registry.get("node.material.set_many").expect("node.material.set_many is registered");

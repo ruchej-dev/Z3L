@@ -609,18 +609,18 @@ fn a_bent_panel_round_trips_through_the_scene_file() {
         axis: model::BendAxis::Y,
         concave: false,
     };
-    let panel = model::BentPanel::new(id(2), "Bent", form, None, mm(18_000), Placement::IDENTITY).expect("bent panel");
+    let mut panel =
+        model::Panel::new(id(2), "Bent", form.nominal_size().expect("size"), None, mm(18_000), Placement::IDENTITY)
+            .expect("bent panel");
+    panel.apply_bend(form).expect("bend applied");
+    panel.set_property(model::SYSTEM_CLASS, model::PropertyValue::class(model::ClassCode::BENT_PANEL)).expect("class");
     let root = TreeContainer::new(id(1), "Root", Placement::IDENTITY, vec![panel.into()]);
     let project = Project::new(root).expect("a valid project");
     SceneFile::new(project).write(&target).expect("write the scene");
     let loaded = SceneFile::read(&target).expect("read the scene");
-    let bent = loaded.document().bent_panel(id(2)).expect("the bent panel survives the file");
-    assert_eq!(bent.form(), form, "the form survives the file");
-    assert_eq!(
-        loaded.document().panel(id(2)).expect("the developed panel").nominal_size(),
-        form.nominal_size().expect("developed size"),
-        "the developed size survives"
-    );
+    let bent = loaded.document().panel(id(2)).expect("the bent panel survives the file");
+    assert_eq!(bent.bend(), Some(form), "the form survives the file");
+    assert_eq!(bent.nominal_size(), form.nominal_size().expect("developed size"), "the developed size survives");
     assert_eq!(
         loaded.document().class(id(2)).and_then(model::ClassCode::slug),
         Some("bent-panel"),
@@ -629,15 +629,22 @@ fn a_bent_panel_round_trips_through_the_scene_file() {
 }
 
 #[test]
-fn an_old_straight_panel_bend_field_is_refused_by_name() {
+fn a_bent_panel_with_a_mismatched_size_is_refused_by_name() {
     let bytes = rebuild(|text| {
-        text.replacen(
-            "\"kind\": \"shelf\"",
-            "\"bend\": {\"kind\": \"arc\", \"sagitta\": 100000}, \"kind\": \"shelf\"",
-            1,
-        )
+        let value: serde_json::Value = serde_json::from_str(&text).expect("the golden is JSON");
+        let mut value = value;
+        // Rewrite the panel's stored `bend` onto a panel whose nominal size is not the form's.
+        let root = value.get_mut("document").and_then(|doc| doc.get_mut("root")).expect("root");
+        let panel = root
+            .get_mut("children")
+            .and_then(|children| children.as_array_mut())
+            .and_then(|children| {
+                children.iter_mut().filter_map(|child| child.get_mut("panel")).find(|panel| panel.get("bend").is_some())
+            })
+            .expect("a panel in the fixture");
+        panel["nominal_size"]["length"] = serde_json::json!(100_000);
+        serde_json::to_string(&value).expect("rewrite")
     });
-    assert_ne!(bytes, GOLDEN, "the fixture carries a straight panel");
-    let error = SceneFile::parse(&bytes).expect_err("a straight panel with a bend field is refused");
-    assert!(error.to_string().contains("bend"), "the refusal names the old bend field: {error}");
+    let error = SceneFile::parse(&bytes).expect_err("a mismatched bend is refused");
+    assert!(error.to_string().contains("bend"), "the refusal names the bend: {error}");
 }

@@ -20,7 +20,7 @@
 use geom::{DMat3, DQuat, DVec3};
 use units::Length;
 
-use crate::{Contour, ContourSegment, PanelNominalSize, Placement, PlacementError};
+use crate::{BendAxis, BendError, BentForm, Contour, ContourSegment, PanelNominalSize, Placement, PlacementError};
 
 /// Why a set of points names no board.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
@@ -46,6 +46,12 @@ pub enum PointsError {
     /// The frame the points span is not a rigid placement.
     #[error(transparent)]
     Placement(#[from] PlacementError),
+    /// The fourth point lies on the chord, so the board has no bulge.
+    #[error("the bulge point names a straight board; pick a point off the chord")]
+    NoBulge,
+    /// The bend form the points imply is not usable.
+    #[error(transparent)]
+    Bend(#[from] BendError),
 }
 
 /// The plane three points span, as the frame a board is drawn in.
@@ -140,6 +146,59 @@ pub fn board_from_three(
     let wide = plane.local(third)?[1];
     let size = PanelNominalSize::new(long, wide).map_err(|_| PointsError::OutOfRange)?;
     Ok(PointsBoard { plane, size })
+}
+
+/// The bent board four points name: two at one end, the opposite end and a bulge point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BentBoard {
+    /// The frame the panel is born in: `X` along the chord, `Y` along the width, `Z` toward the
+    /// bulge side, origin at the first point.
+    pub frame: Placement,
+    /// The developed nominal size of the bent board.
+    pub size: PanelNominalSize,
+    /// The chord-arc bend operation the bulge point names.
+    pub form: BentForm,
+}
+
+/// The bent board four points name: `start` and `height` fix one end and the width, `end` is the
+/// opposite end on the chord, and `bulge` sets the sagitta and the side the arc bulges toward.
+///
+/// The first point is the panel's zero corner; the width runs from `start` to `height`, the chord
+/// from `start` toward `end` square to the width, and the bulge is the signed distance of `bulge`
+/// from the chord line along the plane normal. A bulge on the normal's positive side leaves
+/// `concave` false, so the arc bulges toward the panel's face `A`.
+pub fn bent_board_from_ends(
+    start: [Length; 3],
+    height: [Length; 3],
+    end: [Length; 3],
+    bulge: [Length; 3],
+) -> Result<BentBoard, PointsError> {
+    let origin = world(start)?;
+    let width_vec = world(height)? - origin;
+    let y = unit(width_vec).ok_or(PointsError::ZeroSide)?;
+    let chord_vec = world(end)? - origin;
+    let along = chord_vec - y * chord_vec.dot(y);
+    let x = unit(along).ok_or(PointsError::Collinear)?;
+    let chord = along.length();
+    let z = x.cross(y).normalize();
+    let offset = world(bulge)? - origin;
+    let signed = offset.dot(z);
+    let sagitta = signed.abs();
+    if !sagitta.is_finite() || sagitta < 1.0e-6 {
+        return Err(PointsError::NoBulge);
+    }
+    let form = BentForm::Arc {
+        chord: length(chord)?,
+        sagitta: length(sagitta)?,
+        width: length(width_vec.length())?,
+        shift: Length::ZERO,
+        axis: BendAxis::Y,
+        concave: signed < 0.0,
+    };
+    let size = form.nominal_size()?;
+    let rotation = DQuat::from_mat3(&DMat3::from_cols(x, y, z)).normalize();
+    let frame = Placement::new(origin, rotation)?;
+    Ok(BentBoard { frame, size, form })
 }
 
 /// The ring a set of points encloses, measured on the plane its first three points span.
@@ -336,5 +395,36 @@ mod tests {
     fn a_ring_needs_three_points() {
         assert_eq!(ring_from_points(&[point(0, 0, 0), point(600, 0, 0)]), Err(PointsError::NotEnoughPoints { got: 2 }));
         assert_eq!(ring_from_points(&[]), Err(PointsError::NotEnoughPoints { got: 2 }));
+    }
+
+    #[test]
+    fn four_points_by_ends_name_a_contour_arc_board_and_its_placement() {
+        // Two points fix the left end and its height, the third the opposite end on the floor and
+        // the fourth the bulge off the chord.
+        let board = bent_board_from_ends(point(0, 0, 0), point(0, 0, 400), point(600, 0, 0), point(300, -150, 0))
+            .expect("a bent board");
+        assert_eq!(board.form.axis(), BendAxis::Y);
+        assert!(!board.form.concave(), "a positive bulge turns toward face A");
+        let BentForm::Arc { chord, sagitta, width, .. } = board.form else {
+            panic!("the ends make a chord-arc form");
+        };
+        assert_eq!(chord, Length::from_millimetres(600).expect("chord"));
+        assert_eq!(sagitta, Length::from_millimetres(150).expect("sagitta"));
+        assert_eq!(width, Length::from_millimetres(400).expect("width"));
+        assert_eq!(board.size.width(), width);
+        assert!(board.size.length() > chord, "the developed arc is longer than its chord");
+        let x = board.frame.transform_vector(DVec3::X);
+        let y = board.frame.transform_vector(DVec3::Y);
+        let z = board.frame.transform_vector(DVec3::Z);
+        assert!(x.abs_diff_eq(DVec3::X, 1.0e-9));
+        assert!(y.abs_diff_eq(DVec3::Z, 1.0e-9));
+        assert!(z.abs_diff_eq(DVec3::new(0.0, -1.0, 0.0), 1.0e-9), "the normal is X × Z: {z:?}");
+        let flipped = bent_board_from_ends(point(0, 0, 0), point(0, 0, 400), point(600, 0, 0), point(300, 150, 0))
+            .expect("a concave board");
+        assert!(flipped.form.concave());
+        assert_eq!(
+            bent_board_from_ends(point(0, 0, 0), point(0, 0, 400), point(600, 0, 0), point(300, 0, 0)),
+            Err(PointsError::NoBulge)
+        );
     }
 }

@@ -16,7 +16,6 @@
 use engine::node_cmds::ASSEMBLY_CREATE_ID;
 use engine::object_cmds::{OBJECT_PRIMITIVE_CREATE_ID, OBJECT_PRIMITIVE_REPLACE_ID, ObjectPrimitiveReplace};
 use engine::panel_cmds::CREATE_ID as PANEL_CREATE_ID;
-use engine::panel_cmds::{BENT_CREATE_ID, PanelBentCreate};
 use engine::product_cmds::{PRODUCT_CREATE_ID, ProductCreate};
 use engine::profile_cmds::{OBJECT_PROFILE_CREATE_ID, ObjectProfileCreate};
 
@@ -26,9 +25,9 @@ use engine::{
     ObjectPrimitiveCreate, PanelCreate, Session,
 };
 use model::{
-    CameraProjection, ClassCode, EdgeBevel, Envelope, Id, ItemId, LightKind, LightSize, PanelNominalSize, PanelOutline,
-    PanelType, Path, Placement, PlinthKind, PlinthSource, PrimitiveShape, ProfileEnds, ProfileGuide, Project,
-    SectionPlacement,
+    BentForm, CameraProjection, ClassCode, EdgeBevel, Envelope, Id, ItemId, LightKind, LightSize, PanelNominalSize,
+    PanelOutline, PanelType, Path, Placement, PlinthKind, PlinthSource, PrimitiveShape, ProfileEnds, ProfileGuide,
+    Project, SectionPlacement,
 };
 use text::{Lang, Message};
 use units::Length;
@@ -54,6 +53,8 @@ pub struct PanelShape {
     pub bevels: Vec<EdgeBevel>,
     /// The end trims a front was laid with, one per nominal edge.
     pub trims: model::PanelTrims,
+    /// The bend operation the board is born with, for a bent construction method.
+    pub bend: Option<BentForm>,
 }
 
 impl Editor {
@@ -171,6 +172,7 @@ impl Editor {
             outline: shape.outline,
             bevels: shape.bevels,
             trims: shape.trims,
+            bend: shape.bend,
         })?;
         let outcome = dispatch(session, PANEL_CREATE_ID, &params)?;
         let created = outcome.created_id();
@@ -406,19 +408,6 @@ impl Editor {
         Ok(())
     }
 
-    /// Dispatches `panel.bent.create` for a new bent panel of the default bent-wall form.
-    ///
-    /// One press creates the entity with the first catalogue board's thickness and selects it, so
-    /// its dedicated form card is in front of the maker. One command, one undo entry.
-    pub(super) fn create_bent_panel(&mut self, session: &mut Session, parent: Id, lang: Lang) -> Result<(), String> {
-        let material = Self::panel_material(session)?;
-        let name = Self::free_name(session, parent, Message::ToolBentPanel.text(lang));
-        let params = default_bent_panel_create(parent, name, material)?;
-        let outcome = dispatch(session, BENT_CREATE_ID, &json(&params)?)?;
-        self.select_created(outcome.created_id());
-        Ok(())
-    }
-
     /// Dispatches `object.plinth.create` for K3's automatic 100 mm panel plinth: along the lower
     /// edges of every floor-standing product's facade panels, in the first catalogue board when one
     /// exists. One command, one undo entry; the new plinth becomes the selection (N43, ADR 0355).
@@ -439,29 +428,6 @@ impl Editor {
         self.selection.replace(id);
         self.initialized = true;
     }
-}
-
-/// The bent panel the ribbon cell and the palette create: a valid K3 bent wall, 300 mm legs, a
-/// 90° turn, 100 mm radius and 500 mm width, in the first catalogue board's thickness.
-pub(crate) fn default_bent_panel_create(parent: Id, name: String, material: ItemId) -> Result<PanelBentCreate, String> {
-    let length =
-        |mm: i64| Length::from_millimetres(mm).ok_or_else(|| "a default bent-panel size is out of range".to_owned());
-    Ok(PanelBentCreate {
-        parent,
-        name,
-        material,
-        form: model::BentForm::Wall {
-            leg_a: length(300)?,
-            leg_b: length(300)?,
-            angle: units::Degrees::from_millidegrees(90_000),
-            radius: length(100)?,
-            width: length(500)?,
-            symmetric: false,
-            axis: model::BendAxis::Y,
-            concave: false,
-        },
-        placement: Placement::IDENTITY,
-    })
 }
 
 /// The profile member the ribbon cell creates: a 40 × 20 mm section swept 600 mm straight.

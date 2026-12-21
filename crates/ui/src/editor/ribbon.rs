@@ -217,7 +217,6 @@ impl Editor {
                 ToolAction::CreateCamera => self.create_camera(session, target)?,
                 ToolAction::CreateLight => self.create_light(session, target)?,
                 ToolAction::CreateProfile => self.create_profile(session, target, lang)?,
-                ToolAction::CreateBentPanel => self.create_bent_panel(session, target, lang)?,
                 ToolAction::Sweep => self.start_sweep(session.project()),
                 ToolAction::Loft => self.start_loft(session.project()),
                 ToolAction::CreatePlinth => self.create_plinth(session, target, lang)?,

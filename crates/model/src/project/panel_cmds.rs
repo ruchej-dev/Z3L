@@ -77,15 +77,18 @@ impl Project {
         if panel.bevel_violation(nominal_size, &geometry)?.is_some() {
             return Err(ProjectError::BevelRemovesBody { panel: id });
         }
-        if self.bent_panel(id).is_some() {
-            return Err(ProjectError::BentPanelSizeDerived { id });
+        if panel.bend().is_some() {
+            return Err(ProjectError::BendDefinesSize { id });
         }
         Ok(())
     }
 
-    /// Adds a bent panel to an existing container and bumps the revision once.
+    /// Adds a straight panel with a bend operation applied in one revision.
+    ///
+    /// The developed size follows the form; the panel is born with class `10.16` bent-panel so the
+    /// order package counts it as the shop-made bent part K3 names.
     #[allow(clippy::too_many_arguments)]
-    pub fn add_bent_panel(
+    pub fn add_panel_with_bend(
         &mut self,
         parent: Id,
         name: impl Into<String>,
@@ -97,39 +100,81 @@ impl Project {
         if !self.is_container(parent) {
             return Err(ProjectError::ContainerNotFound { id: parent });
         }
+        let nominal_size = form.nominal_size().map_err(|error| ProjectError::Bend { panel: parent, error })?;
         let next_revision = self.next_revision()?;
         let id = self.allocate_id()?;
-        let panel = BentPanel::new(id, name, form, material, last_known_thickness, placement)?;
-        if self.attach(parent, None, Node::BentPanel(panel)).is_none() {
+        let mut panel = Panel::new(id, name, nominal_size, material, last_known_thickness, placement)?;
+        panel.apply_bend(form).map_err(|error| match error {
+            PanelError::Bend(error) => ProjectError::Bend { panel: id, error },
+            other => ProjectError::Panel(other),
+        })?;
+        if let Some(class) = ClassCode::from_code(101_600) {
+            panel.set_property(SYSTEM_CLASS, PropertyValue::class(class))?;
+        }
+        if self.attach(parent, None, Node::Panel(panel)).is_none() {
             return Err(ProjectError::ContainerNotFound { id: parent });
         }
         self.revision = next_revision;
         Ok(id)
     }
 
-    /// Checks a bent panel's new form against the document's limits.
-    pub fn validate_bent_form(&self, id: Id, form: BentForm) -> Result<(), ProjectError> {
-        if self.bent_panel(id).is_none() {
-            return Err(ProjectError::NotABentPanel { id });
-        }
+    /// Checks a panel's new bend form against the document's limits.
+    pub fn validate_panel_bend(&self, id: Id, form: BentForm) -> Result<(), ProjectError> {
+        let panel = self.panel(id).ok_or(ProjectError::PanelNotFound { id })?;
         form.shape().map_err(|error| ProjectError::Bend { panel: id, error })?;
+        let mut candidate = panel.clone();
+        candidate.apply_bend(form).map_err(|error| match error {
+            PanelError::Bend(error) => ProjectError::Bend { panel: id, error },
+            other => ProjectError::Panel(other),
+        })?;
+        validate_panel_banding(&candidate)?;
+        let geometry = candidate.geometry_with_fallbacks()?;
+        validate_panel_machining(&candidate, &geometry)?;
         Ok(())
     }
 
-    /// Replaces a bent panel's form and bumps the revision once.
-    pub fn set_bent_form(&mut self, id: Id, form: BentForm) -> Result<Revision, ProjectError> {
-        self.validate_bent_form(id, form)?;
-        // Validate the developed geometry against the existing machining before moving the size.
-        let mut candidate = self.bent_panel(id).cloned().ok_or(ProjectError::NotABentPanel { id })?;
-        candidate.replace_form(form).map_err(|error| ProjectError::Bend { panel: id, error })?;
-        validate_panel_banding(candidate.panel())?;
-        let geometry = candidate.panel().geometry_with_fallbacks()?;
-        validate_panel_machining(candidate.panel(), &geometry)?;
+    /// Applies or replaces a panel's bend operation and bumps the revision once.
+    ///
+    /// The panel keeps its outline, material, banding, machining and properties; its developed size
+    /// follows the form and its class becomes the bent-panel class `10.16` in the same revision.
+    pub fn set_panel_bend(&mut self, id: Id, form: BentForm) -> Result<Revision, ProjectError> {
+        self.validate_panel_bend(id, form)?;
         let next_revision = self.next_revision()?;
-        let Some((_depth, panel)) = self.bent_panel_mut(id) else {
-            return Err(ProjectError::NotABentPanel { id });
+        let Some((_depth, panel)) = self.panel_mut(id) else {
+            return Err(ProjectError::PanelNotFound { id });
         };
-        panel.replace_form(form).map_err(|error| ProjectError::Bend { panel: id, error })?;
+        panel.apply_bend(form).map_err(|error| match error {
+            PanelError::Bend(error) => ProjectError::Bend { panel: id, error },
+            other => ProjectError::Panel(other),
+        })?;
+        if let Some(class) = ClassCode::from_code(101_600) {
+            let _ = panel.set_property(SYSTEM_CLASS, PropertyValue::class(class));
+        }
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
+    /// Removes a panel's bend operation and bumps the revision once.
+    ///
+    /// The developed panel stays as a straight board of the same size; a class that only named the
+    /// bent panel is cleared with it.
+    pub fn clear_panel_bend(&mut self, id: Id) -> Result<Revision, ProjectError> {
+        if self.panel(id).is_none() {
+            return Err(ProjectError::PanelNotFound { id });
+        }
+        if self.panel(id).and_then(Panel::bend).is_none() {
+            return Err(ProjectError::NoBendOnPanel { id });
+        }
+        let next_revision = self.next_revision()?;
+        let Some((_depth, panel)) = self.panel_mut(id) else {
+            return Err(ProjectError::PanelNotFound { id });
+        };
+        panel.remove_bend();
+        if let Some(class) = ClassCode::from_code(101_600)
+            && panel.properties().get(SYSTEM_CLASS) == Some(&PropertyValue::class(class))
+        {
+            panel.clear_property(SYSTEM_CLASS);
+        }
         self.revision = next_revision;
         Ok(next_revision)
     }

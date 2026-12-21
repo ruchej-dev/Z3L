@@ -626,7 +626,6 @@ const fn kind(node: &Node) -> &'static str {
     match node {
         Node::Container(_) => "container",
         Node::Panel(_) => "panel",
-        Node::BentPanel(_) => "bent_panel",
         Node::Object(_) => "object",
         Node::Camera(_) => "camera",
         Node::Light(_) => "light",
