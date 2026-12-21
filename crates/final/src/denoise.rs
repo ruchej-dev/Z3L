@@ -79,6 +79,24 @@ pub const DEMODULATED_SIGNAL_SIGMA: f32 = 3.0;
 /// the glossy spheres and the glass need (`plan/notes/U165.md`).
 pub const RETIRE_RELATIVE_ERROR: f32 = 0.01;
 
+/// How many standard errors wide the retirement bound is (Y39).
+///
+/// The error bar is estimated from the pixel's own sum of squares, and a sample variance from a
+/// heavy-tailed distribution underestimates the true spread at low sample counts, so a pixel could
+/// stop with a wrong mean long before the requested count. Retirement therefore asks for a wider
+/// confidence bound: the estimated standard error times this factor must stay under
+/// [`RETIRE_RELATIVE_ERROR`]. One and a half standard errors delays a synthetic heavy-tail pixel
+/// from the thirty-second sample to hundreds later while a smooth pixel whose error is already
+/// well under the target still retires at [`MIN_SAMPLES`].
+pub const RETIRE_CONFIDENCE: f32 = 1.5;
+
+/// The standard-error fraction a pixel must drop under before it may retire.
+///
+/// This is [`RETIRE_RELATIVE_ERROR`] divided by [`RETIRE_CONFIDENCE`], and it is the one number
+/// both the host's [`retires`] and the shader's retirement test compare the estimated error
+/// against.
+pub const RETIRE_ERROR_BAR: f32 = RETIRE_RELATIVE_ERROR / RETIRE_CONFIDENCE;
+
 /// The luminance a pixel's noise is measured against, Rec. 709's weights.
 pub const LUMINANCE: [f32; 3] = [0.2126, 0.7152, 0.0722];
 
@@ -659,15 +677,16 @@ pub fn relative_error(mean: [f32; 3], variance: [f32; 3]) -> f32 {
     spread.max(0.0).sqrt() / light
 }
 
-/// Whether a pixel has converged enough to stop tracing: enough samples and an error under
-/// [`RETIRE_RELATIVE_ERROR`]. `count` is the number of samples the pixel has taken, which the device
-/// accumulates. This is the function the shader's retirement test transcribes.
+/// Whether a pixel has converged enough to stop tracing: enough samples and an error under the
+/// wider retirement bound [`RETIRE_ERROR_BAR`]. `count` is the number of samples the pixel has
+/// taken, which the device accumulates. This is the function the shader's retirement test
+/// transcribes.
 pub fn retires(count: f32, mean: [f32; 3], variance: [f32; 3]) -> bool {
     // A number that is not a number is never a reason to stop looking at a pixel.
     if !count.is_finite() || mean.iter().chain(variance.iter()).any(|value| !value.is_finite()) {
         return false;
     }
-    count >= MIN_SAMPLES as f32 && relative_error(mean, variance) < RETIRE_RELATIVE_ERROR
+    count >= MIN_SAMPLES as f32 && relative_error(mean, variance) < RETIRE_ERROR_BAR
 }
 
 /// How much of the filtered pixel replaces the raw one: `α = r² / (r² + t²)`.
@@ -856,15 +875,23 @@ mod tests {
     }
 
     #[test]
-    fn a_pixel_retires_at_the_target_and_never_before_its_thirty_second_sample() {
+    fn a_pixel_retires_at_the_wider_bound_and_never_before_its_thirty_second_sample() {
         let converged = [0.5f32; 3];
-        // A relative error of exactly the target on a light of one half: the width is the target times
-        // the light.
+        // The target relative error on a light of one half: the width is the target times the light.
         let width = RETIRE_RELATIVE_ERROR * luminance(converged);
-        let variance = [width * width; 3];
-        assert!((relative_error(converged, variance) - RETIRE_RELATIVE_ERROR).abs() < 1.0e-6);
-        assert!(!retires(31.0, converged, variance), "a pixel cannot judge its own error below thirty-two samples");
-        assert!(!retires(32.0, converged, variance), "the target itself is not yet under the target");
+        let at_target = [width * width; 3];
+        assert!((relative_error(converged, at_target) - RETIRE_RELATIVE_ERROR).abs() < 1.0e-6);
+        assert!(!retires(31.0, converged, at_target), "a pixel cannot judge its own error below thirty-two samples");
+        assert!(!retires(32.0, converged, at_target), "the target itself is not yet under the target");
+        // One percent is now wider than the 1.5-sigma bound allows: the old gate would have stopped
+        // here, and the revised one waits for a smaller error bar (Y39).
+        let old_gate = [width * 0.9 * width * 0.9; 3];
+        assert!(relative_error(converged, old_gate) < RETIRE_RELATIVE_ERROR);
+        assert!(!retires(32.0, converged, old_gate), "one percent error is not a 1.5-sigma 1 percent bound");
+        // Just above the bar is not under the bar; half the target is.
+        let edge = width / RETIRE_CONFIDENCE * 1.001;
+        let at_bar = [edge * edge; 3];
+        assert!(!retires(32.0, converged, at_bar), "an error above the wider bar is not yet under it");
         let better = [width * 0.5 * width * 0.5; 3];
         assert!(retires(32.0, converged, better), "half the target error retires at the thirty-second sample");
         assert!(retires(4096.0, converged, better));
@@ -874,6 +901,65 @@ mod tests {
         assert!(!retires(64.0, [0.0; 3], [1.0e-3; 3]), "and one that reports noise is not");
         // A broken value is never a reason to stop tracing.
         assert!(!retires(64.0, [f32::NAN; 3], [0.0; 3]));
+    }
+
+    /// The first sample count at which a pixel stream would retire under a confidence factor.
+    ///
+    /// Each sample is one grey value on all three channels; the helper uses the same running sum and
+    /// sum of squares the device accumulator keeps, so the test measures the rule the shader and the
+    /// host share rather than a hand-built mean.
+    fn first_retirement(samples: &[f32], confidence: f32) -> Option<usize> {
+        let mut sum = [0.0f32; 3];
+        let mut squares = [0.0f32; 3];
+        for (index, value) in samples.iter().copied().enumerate() {
+            let count = (index + 1) as f32;
+            let light = [value; 3];
+            for channel in 0..3 {
+                sum[channel] += light[channel];
+                squares[channel] += light[channel] * light[channel];
+            }
+            let mean = std::array::from_fn(|channel| sum[channel] / count);
+            let variance =
+                std::array::from_fn(|channel| variance_of_mean([sum[channel]; 3], [squares[channel]; 3], count)[0]);
+            if count >= MIN_SAMPLES as f32 && relative_error(mean, variance) * confidence < RETIRE_RELATIVE_ERROR {
+                return Some(index + 1);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn a_heavy_tail_pixel_retires_later_under_the_wider_bound_and_a_smooth_one_not_earlier() {
+        // The synthetic heavy-tail pixel: thirty-two samples alternating around 0.5 give a misleading
+        // error bar of 0.79 % (under the old one-sigma gate), then three rare spikes arrive at
+        // samples 33, 70 and 120. The old rule retires at 32 and never sees them; the revised rule
+        // keeps tracing until the spikes are diluted into a sub-0.67 % error bar.
+        let mut heavy = vec![0.5f32; 1000];
+        for (index, slot) in heavy.iter_mut().take(32).enumerate() {
+            *slot = if index % 2 == 0 { 0.522 } else { 0.478 };
+        }
+        for (at, value) in [(33usize, 2.0f32), (70, 1.5), (120, 1.5)] {
+            if let Some(slot) = heavy.get_mut(at - 1) {
+                *slot = value;
+            }
+        }
+        let old = first_retirement(&heavy, 1.0).expect("the old rule retires the heavy tail");
+        let revised = first_retirement(&heavy, RETIRE_CONFIDENCE).expect("the revised rule retires it later");
+        assert_eq!(old, 32, "the old one-sigma gate stopped the heavy tail at the floor");
+        assert!(revised > old, "the wider bound keeps the heavy tail tracing: {revised} against {old}");
+
+        // A smooth converged pixel: no sample deviates from its mean, so its error bar is zero and
+        // the wider bound must not retire it any earlier than the old rule (both at the floor).
+        let smooth = vec![0.5f32; 64];
+        let old_smooth = first_retirement(&smooth, 1.0).expect("the old rule retires the smooth pixel");
+        let revised_smooth =
+            first_retirement(&smooth, RETIRE_CONFIDENCE).expect("the revised rule retires the smooth pixel");
+        println!(
+            "retirement counts: heavy-tail old {old} revised {revised}; smooth old {old_smooth} revised {revised_smooth}"
+        );
+        assert!(revised_smooth >= old_smooth, "the wider bound never retires a smooth pixel earlier");
+        assert_eq!(old_smooth, MIN_SAMPLES as usize, "a constant pixel still retires at the floor");
+        assert_eq!(revised_smooth, MIN_SAMPLES as usize, "and stays there under the wider bound");
     }
 
     #[test]

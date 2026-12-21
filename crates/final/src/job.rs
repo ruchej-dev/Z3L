@@ -100,6 +100,8 @@ pub struct Settings {
     environment_map: Option<scene::EnvironmentMap>,
     /// Whether the transport samples one wavelength per path and converts through CIE XYZ (Y35).
     spectral: bool,
+    /// Whether a converged pixel may retire before the requested sample count (Y39); on by default.
+    retire: bool,
 }
 
 impl Settings {
@@ -132,6 +134,7 @@ impl Settings {
             reservoir_lights: crate::DEFAULT_RESERVOIR_LIGHTS,
             environment_map: None,
             spectral: false,
+            retire: true,
         })
     }
 
@@ -324,6 +327,23 @@ impl Settings {
     /// Whether this render samples one wavelength per path.
     pub fn spectral(&self) -> bool {
         self.spectral
+    }
+
+    /// The same render with early retirement switched on or off (Y39).
+    ///
+    /// On is the default tracer: a pixel whose error bar falls under the wider retirement bound
+    /// stops taking samples before the request is exhausted. Off is the diagnostic switch — every
+    /// pixel is traced to the full requested sample count even when it already looks converged, so
+    /// an experiment can measure what early retirement cost a picture. It changes no other setting
+    /// and never touches the document.
+    pub fn with_retire(mut self, retire: bool) -> Self {
+        self.retire = retire;
+        self
+    }
+
+    /// Whether a pixel whose error bar converged may stop before the requested sample count.
+    pub fn retires(&self) -> bool {
+        self.retire
     }
 
     /// The same render with `lights` fresh light candidates drawn per reservoir vertex per sample.
@@ -545,6 +565,7 @@ pub fn run(
             reservoir: settings.reservoir,
             reservoir_lights: settings.reservoir_lights,
             spectral: settings.spectral,
+            retire: settings.retire,
             light_ids,
         },
     )?;
@@ -883,6 +904,17 @@ mod tests {
         assert!(blended.iter().all(|channel| (channel - 0.4).abs() < 1.0e-6), "{blended:?}");
         let whole = Settings::default_for(request).expect("a setting");
         assert_eq!(pictures.finished(&whole).expect("the filtered picture"), filtered, "the default is the filter");
+    }
+
+    #[test]
+    fn early_retirement_is_on_by_default_and_its_switch_turns_it_off() {
+        let request = Request::new(64, 64, 1).expect("a small request");
+        let defaults = Settings::default_for(request).expect("a setting");
+        assert!(defaults.retires(), "a pixel may retire early by default (Y39)");
+        let full = defaults.clone().with_retire(false);
+        assert!(!full.retires(), "the switch traces every pixel to the requested count");
+        assert_eq!(full.exposure(), defaults.exposure(), "and touches no other setting");
+        assert!(full.with_retire(true).retires(), "and switches back on");
     }
 
     #[test]

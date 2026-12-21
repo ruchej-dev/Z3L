@@ -249,6 +249,7 @@ fn render_one(
         .and_then(|settings| settings.with_denoise_strength(args.denoise_strength / 100.0))
         .map(|settings| if args.no_denoise { settings.without_denoise() } else { settings })
         .map(|settings| if args.neural_denoise { settings.with_neural_denoise() } else { settings })
+        .map(|settings| settings.with_retire(!args.no_retire))
         .and_then(|settings| settings.with_time_budget(args.time_budget))
         .and_then(|settings| settings.with_bounces(args.bounces))
         .and_then(|settings| settings.with_sample_clamp(args.clamp))
@@ -398,6 +399,7 @@ fn perform_batch_with(args: &RenderBatchArgs, store: Option<&Store>) -> Result<V
                 CameraChoice::Fit => "fit",
             },
             "no_denoise": variant_args.no_denoise,
+            "no_retire": variant_args.no_retire,
             "neural_denoise": variant_args.neural_denoise,
             "denoise_strength": variant_args.denoise_strength,
             "time_budget": variant_args.time_budget,
@@ -528,6 +530,7 @@ fn apply_override(args: &mut RenderArgs, key: &str, value: &str) -> Result<(), C
         return Ok(());
     }
     if key == "no_denoise"
+        || key == "no_retire"
         || key == "neural_denoise"
         || key == "global_light"
         || key == "photon_map"
@@ -542,6 +545,7 @@ fn apply_override(args: &mut RenderArgs, key: &str, value: &str) -> Result<(), C
         };
         match key {
             "no_denoise" => args.no_denoise = flag,
+            "no_retire" => args.no_retire = flag,
             "neural_denoise" => args.neural_denoise = flag,
             "photon_map" => args.photon_map = flag,
             "reservoir" => args.reservoir = flag,
@@ -605,6 +609,12 @@ fn apply_manifest_base(base: &mut RenderArgs, key: &str, value: &Value) -> Resul
             let flag =
                 value.as_bool().ok_or_else(|| CliError::Usage("manifest `no_denoise` is true or false".to_owned()))?;
             base.no_denoise = flag;
+            Ok(())
+        }
+        "no_retire" => {
+            let flag =
+                value.as_bool().ok_or_else(|| CliError::Usage("manifest `no_retire` is true or false".to_owned()))?;
+            base.no_retire = flag;
             Ok(())
         }
         "global_light" => {
@@ -694,7 +704,7 @@ fn manifest_variants(items: &[Value]) -> Result<Vec<Vec<(String, String)>>, CliE
                     check_sweep_value(key, &text)?;
                     overrides.push((key.clone(), text));
                 }
-                "no_denoise" | "neural_denoise" | "global_light" => {
+                "no_denoise" | "no_retire" | "neural_denoise" | "global_light" => {
                     let flag = value.as_bool().ok_or_else(|| {
                         CliError::Usage(format!("manifest variant {} `{key}` is true or false", index + 1))
                     })?;
@@ -759,6 +769,7 @@ fn expand_batch(batch: &RenderBatchArgs) -> Result<Vec<Variant>, CliError> {
         global_light: batch.global_light,
         camera: batch.camera,
         no_denoise: batch.no_denoise,
+        no_retire: batch.no_retire,
         denoise_strength: batch.denoise_strength,
         neural_denoise: batch.neural_denoise,
         time_budget: batch.time_budget,
@@ -1101,6 +1112,7 @@ mod tests {
             global_light: true,
             camera: super::super::CameraChoice::Fit,
             no_denoise: true,
+            no_retire: false,
             denoise_strength: 100.0,
             neural_denoise: false,
             time_budget: 0.0,
@@ -1184,6 +1196,7 @@ mod tests {
                 global_light: true,
                 camera: super::super::CameraChoice::Fit,
                 no_denoise: true,
+                no_retire: false,
                 denoise_strength: 100.0,
                 neural_denoise: false,
                 time_budget: 0.0,
@@ -1243,6 +1256,7 @@ mod tests {
             global_light: true,
             camera: super::super::CameraChoice::Fit,
             no_denoise: false,
+            no_retire: false,
             denoise_strength: 100.0,
             neural_denoise: false,
             time_budget: 0.0,
@@ -1353,6 +1367,7 @@ mod tests {
             global_light: true,
             camera: super::super::CameraChoice::Fit,
             no_denoise: true,
+            no_retire: false,
             denoise_strength: 100.0,
             neural_denoise: false,
             time_budget: 0.0,
@@ -1482,6 +1497,7 @@ mod tests {
             global_light: true,
             camera: super::super::CameraChoice::Fit,
             no_denoise: true,
+            no_retire: false,
             denoise_strength: 100.0,
             neural_denoise: false,
             time_budget: 0.0,
@@ -1537,6 +1553,7 @@ mod tests {
             global_light: true,
             camera: super::super::CameraChoice::Fit,
             no_denoise: true,
+            no_retire: false,
             denoise_strength: 100.0,
             neural_denoise: false,
             time_budget: 0.0,
@@ -1606,6 +1623,7 @@ mod tests {
             global_light: true,
             camera: super::super::CameraChoice::Fit,
             no_denoise: true,
+            no_retire: false,
             denoise_strength: 100.0,
             neural_denoise: false,
             time_budget: 0.0,
@@ -1667,6 +1685,7 @@ mod tests {
             global_light: true,
             camera: super::super::CameraChoice::Fit,
             no_denoise: true,
+            no_retire: false,
             denoise_strength: 100.0,
             neural_denoise: false,
             time_budget: 0.0,
@@ -1733,6 +1752,7 @@ mod tests {
             global_light: true,
             camera: super::super::CameraChoice::Fit,
             no_denoise: true,
+            no_retire: false,
             denoise_strength: 100.0,
             neural_denoise: false,
             time_budget: 0.0,
@@ -1780,6 +1800,7 @@ mod tests {
             global_light: true,
             camera: super::super::CameraChoice::Scene,
             no_denoise: false,
+            no_retire: false,
             denoise_strength: 100.0,
             neural_denoise: false,
             time_budget: 0.0,
@@ -1840,6 +1861,7 @@ mod tests {
             global_light: true,
             camera: CameraChoice::Scene,
             no_denoise: false,
+            no_retire: false,
             denoise_strength: 100.0,
             neural_denoise: false,
             time_budget: 0.0,
@@ -1882,6 +1904,7 @@ mod tests {
                         neural: false,
                         keep_frames: keep,
                         min_samples: r#final::denoise::MIN_SAMPLES,
+                        retire: true,
                         budget: None,
                         bounces: 24,
                         sample_clamp: 1.0e6,
@@ -2003,6 +2026,7 @@ mod tests {
             global_light: false,
             camera: CameraChoice::Scene,
             no_denoise: true,
+            no_retire: false,
             denoise_strength: 100.0,
             neural_denoise: false,
             time_budget: 0.0,
@@ -2280,6 +2304,7 @@ mod tests {
             global_light: true,
             camera: CameraChoice::Scene,
             no_denoise: false,
+            no_retire: false,
             denoise_strength: 100.0,
             neural_denoise: false,
             time_budget: 0.0,
@@ -2321,6 +2346,7 @@ mod tests {
                         neural: false,
                         keep_frames: keep,
                         min_samples: r#final::denoise::MIN_SAMPLES,
+                        retire: true,
                         budget: None,
                         bounces: 24,
                         sample_clamp: 1.0e6,
@@ -2417,6 +2443,7 @@ mod tests {
                         neural: false,
                         keep_frames: false,
                         min_samples: r#final::denoise::MIN_SAMPLES,
+                        retire: true,
                         budget: Some(std::time::Duration::from_secs(3600)),
                         bounces: 24,
                         sample_clamp: 1.0e6,

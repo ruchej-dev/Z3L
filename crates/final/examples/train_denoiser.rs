@@ -333,6 +333,7 @@ fn trace(
                 neural: false,
                 keep_frames,
                 min_samples: r#final::denoise::MIN_SAMPLES,
+                retire: true,
                 budget: None,
                 bounces: 24,
                 sample_clamp: 1.0e6,
