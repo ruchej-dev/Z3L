@@ -171,6 +171,11 @@ struct Uploaded {
     /// frame the tracer owns instead of inferring it from a reference count.
     _faces: wgpu::Buffer,
     _nodes: wgpu::Buffer,
+    /// Whether the frame uses the two-level instance layout (Y48).
+    instanced: bool,
+    /// Where the instance records start in `_tables` and how many there are (Y48).
+    instance_base: u32,
+    instance_count: u32,
     /// The static energy table and Sobol directions merged into one words buffer (Y27).
     _tables: wgpu::Buffer,
     /// The packed decor pictures and their table; the environment and IES tables are appended per
@@ -398,16 +403,25 @@ impl Tracer {
         }
         let soup = faces_of(frame)?;
         let decors = layout::decors(&soup.decors);
-        let tree = Bvh::build(soup.faces);
+        let tree = Bvh::from_soup(&soup);
         let emitters = layout::emitters(&tree)?;
         let faces = layout::faces(&tree, &emitters.slots)?;
         let nodes = layout::nodes(&tree)?;
+        let instances = layout::instances(&tree, &emitters);
+        let instanced = tree.is_instanced();
         let face_buffer = storage_buffer(device, "Z3L final render faces", &faces);
         let node_buffer = storage_buffer(device, "Z3L final render nodes", &nodes);
         let emitter_buffer = storage_buffer(device, "Z3L final render emitters", &emitters.table);
         // The two tables the shader transcribes rather than retypes — the sampler's direction
-        // numbers and the conductors' measured energy completion — travel in one buffer (Y27).
-        let tables_buffer = storage_buffer(device, "Z3L final render tables", &layout::tables());
+        // numbers and the conductors' measured energy completion — travel in one buffer (Y27); the
+        // shared-geometry instances are appended after them so the bindings stay at eight (Y48).
+        let mut tables_data = layout::tables();
+        let instance_base = u32::try_from(tables_data.len()).unwrap_or(u32::MAX);
+        let instance_count = if instanced { u32::try_from(instances.len()).unwrap_or(u32::MAX) } else { 0 };
+        if instanced {
+            tables_data.extend_from_slice(bytemuck::cast_slice(&instances));
+        }
+        let tables_buffer = storage_buffer(device, "Z3L final render tables", &tables_data);
         let bounds = tree.nodes().first().map(|node| {
             let bounds = node.bounds();
             (bounds.min(), bounds.max())
@@ -429,6 +443,9 @@ impl Tracer {
             node_count,
             _faces: face_buffer,
             _nodes: node_buffer,
+            instanced,
+            instance_base,
+            instance_count,
             _tables: tables_buffer,
             decor_table: decors,
             _emitters: emitter_buffer,
@@ -943,6 +960,9 @@ impl Tracer {
             spectral: watch.spectral,
             min_samples: watch.min_samples,
             retire: watch.retire,
+            instanced: uploaded.instanced,
+            instance_base: uploaded.instance_base,
+            instance_count: uploaded.instance_count,
         };
         if photons.cells[3] == 1
             && let Some(first) = accumulators.bands.first()

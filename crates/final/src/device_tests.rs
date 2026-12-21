@@ -273,6 +273,60 @@ fn a_render_twice_at_one_revision_builds_one_tree() {
 }
 
 #[test]
+fn instanced_array_members_render_the_same_pixels_as_expanded_members() {
+    // Y48: the instanced frame keeps one template per source and places members by rigid instance;
+    // a frame with the same drawables expanded by hand must trace the same picture pixel for pixel.
+    let mesh = quad(1200.0);
+    let panel = DMat4::from_scale_rotation_translation(
+        DVec3::ONE,
+        DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2),
+        DVec3::new(-600.0, 2000.0, -600.0),
+    );
+    let floor = DMat4::from_translation(DVec3::new(-1500.0, -1500.0, 0.0));
+    let mut expanded = SceneFrame::default();
+    let mut instanced = SceneFrame::default();
+    let source = Drawable::new(id(1), Arc::clone(&mesh), panel, [0.9, 0.9, 0.88, 1.0]);
+    expanded.push(source.clone());
+    instanced.push(source.clone());
+    for member in 2..=4u64 {
+        let offset = DMat4::from_translation(DVec3::new((member - 1) as f64 * 800.0, 0.0, 0.0));
+        let transform = offset * panel;
+        expanded.push(Drawable::new(id(member), Arc::clone(&mesh), transform, [0.9, 0.9, 0.88, 1.0]));
+        instanced.push(
+            Drawable::new(id(member), Arc::clone(&mesh), transform, [0.9, 0.9, 0.88, 1.0]).with_geometry_source(id(1)),
+        );
+    }
+    let floor_mesh = quad(3000.0);
+    for frame in [&mut expanded, &mut instanced] {
+        frame.push(Drawable::new(id(9), Arc::clone(&floor_mesh), floor, [0.6, 0.6, 0.58, 1.0]));
+        frame.lighting.key_direction = DVec3::new(0.0, -0.7, 0.7).try_normalize().unwrap_or(DVec3::Z);
+        frame.lighting.key_color = [1.0, 1.0, 1.0];
+    }
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to compare an instanced render with");
+        return;
+    };
+    let request = Request::new(48, 32, 4).expect("a small render");
+    let camera = pinned_camera();
+    let flat = trace_linear(&device, &queue, &expanded, camera, request);
+    let placed = trace_linear(&device, &queue, &instanced, camera, request);
+    let flat_linear = linear_of(&flat);
+    let placed_linear = linear_of(&placed);
+    assert_eq!(flat_linear.len(), placed_linear.len());
+    let mut largest = 0.0f32;
+    for (a, b) in flat_linear.iter().zip(&placed_linear) {
+        for channel in 0..3 {
+            largest = largest.max((a[channel] - b[channel]).abs());
+        }
+    }
+    assert!(largest <= 1.0e-5, "instanced and expanded renders differ by {largest}");
+    let instanced_soup = faces_of(&instanced).expect("the instanced frame flattens");
+    let expanded_soup = faces_of(&expanded).expect("the expanded frame flattens");
+    assert_eq!(instanced_soup.faces.len(), 4, "two source triangles plus two floor triangles");
+    assert_eq!(expanded_soup.faces.len(), 10, "four panels and the floor expanded");
+}
+
+#[test]
 fn a_pixel_is_lit_where_the_viewport_projects_the_panel_it_sees() {
     let (frame, camera) = fixture();
     let Some((device, queue)) = gpu_device() else {
