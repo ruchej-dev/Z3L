@@ -47,6 +47,7 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+
 ## Bugs
 
 ## Next
@@ -262,6 +263,9 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/scene_build.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs`
 
 ## Done
+
+- `[x]` **U212** Redo the camera as a Blender-style depth-tested object: a pyramid with a rectangular base and a shaded direction triangle, fixed world size, photographic default aim
+  `files: app/src/scene_build.rs` — `0b7533f`
 
 - `[x]` **Y39** Sampling stops only when a pixel is converged, and a switch can turn the early stop off for an experiment
   Why: A pixel retires when its own estimate of the relative error falls under 1 percent after

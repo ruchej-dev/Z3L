@@ -168,7 +168,7 @@ field of view or an orthographic visible height. The viewport draws an authored 
 depth-tested wireframe object of fixed world size (`ViewportSettings::camera_size_mm`): a pyramid
 from its origin to a rectangular lens base with the camera's aspect, plus a flat up triangle above
 the lens; the final render omits it and a view looking through that camera omits its own figure
-([ADR 0371](../decisions/0371-camera-is-a-depth-tested-wireframe-object-with-a-level-default-aim.md)).
+([ADR 0374](../decisions/0374-camera-is-a-depth-tested-wireframe-object-with-a-level-default-aim.md)).
 A camera created without `look_at` takes a level photographic default aim — looking along `+Y`
 20° down with `+X` horizontal — instead of the identity rotation at the floor. A sun light emits
 along its local `-Z`; a point

@@ -1,4 +1,4 @@
-# 0371. A camera is a depth-tested wireframe object, and a fresh camera has a level aim
+# 0374. A camera is a depth-tested wireframe object, and a fresh camera has a level aim
 
 - Status: Accepted
 - Date: 2026-12-21
