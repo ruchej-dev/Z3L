@@ -775,6 +775,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- Secondary rays now leave a surface along its geometric normal instead of the bump-bent shading normal, with an offset that starts at 0.1 mm, grows with the distance travelled and is clamped at 0.5 mm: a textured board no longer leaks light at contacts or shows dark dots along a terminator, and a grazing shadow ray stays on the face it left (Y38).
+
 - A glass pane no longer casts a black shadow: a shadow ray crosses glazing with its Fresnel reflectance and Beer-Lambert absorption, so daylight through a window lights the room and a floor under the pane reads its physical transmittance; an opaque face still stops the ray (Y37, ADR 0247).
 
 - The profile card now fits the narrowest inspector column in Russian, and a profile's section contour can be chosen from a catalogue profile record or a closed scene contour with a small preview; replacing it is one undo entry (`object.profile.contour.set`) (X170).

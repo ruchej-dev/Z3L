@@ -235,21 +235,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    gate; lookup finds the room shell, contact-plane and primitive mechanisms with file and doc
    citations; the skill passes cargo xtask skills and AGENTS names it; cargo xtask ci is green.
   `files: xtask/src/main.rs,plan/map.md,AGENTS.md,.pi/skills,docs/domain,plan/STATUS.md`
-- `[ ]` **Y38** A secondary ray leaves a surface along its geometric normal and a scaled offset, so contacts do not leak
-  Why: The secondary ray starts `SURFACE_BIAS = 0.1` mm along `frame.normal`, which is the
-   shading normal after bump and normal maps; on a 16 mm panel, a tight gap or a textured board
-   the offset can point across the surface and either miss the face it left or leave the
-   geometric surface, which shows as light leaks at contacts and dots along a terminator. The
-   audit raised it as a correctness item, not a look item.
-  Shape: Offset along the geometric normal on the side the ray leaves, scaled by the hit
-   distance and clamped to a fraction of the smallest panel thickness, or a self-intersection
-   test that retries with a growing offset. The same rule serves the shadow ray, the BSDF ray
-   and the photon gather; the constant stays as the floor and the scale is one number with both
-   ends written first.
-  Done: A panel test at 16 mm with a bump map traces 4096 samples and shows no leak or dot in a
-   stated A/B against the no-bump render; the grazing-incidence test that reproduced the leak
-   passes; no ray offset is larger than a stated fraction of the shortest panel edge.
-  `files: crates/final/src/gpu/shader.wgsl`
 - `[ ]` **Y39** Sampling stops only when a pixel is converged, and a switch can turn the early stop off for an experiment
   Why: A pixel retires when its own estimate of the relative error falls under 1 percent after
    32 samples (`retires`, `shader.wgsl`, `RETIRE_RELATIVE_ERROR`), and nothing can turn that
@@ -324,6 +309,22 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/scene_build.rs,crates/final/src/gpu/shader.wgsl,crates/final/src/gpu/layout.rs`
 
 ## Done
+
+- `[x]` **Y38** A secondary ray leaves a surface along its geometric normal and a scaled offset, so contacts do not leak
+  Why: The secondary ray starts `SURFACE_BIAS = 0.1` mm along `frame.normal`, which is the
+   shading normal after bump and normal maps; on a 16 mm panel, a tight gap or a textured board
+   the offset can point across the surface and either miss the face it left or leave the
+   geometric surface, which shows as light leaks at contacts and dots along a terminator. The
+   audit raised it as a correctness item, not a look item.
+  Shape: Offset along the geometric normal on the side the ray leaves, scaled by the hit
+   distance and clamped to a fraction of the smallest panel thickness, or a self-intersection
+   test that retries with a growing offset. The same rule serves the shadow ray, the BSDF ray
+   and the photon gather; the constant stays as the floor and the scale is one number with both
+   ends written first.
+  Done: A panel test at 16 mm with a bump map traces 4096 samples and shows no leak or dot in a
+   stated A/B against the no-bump render; the grazing-incidence test that reproduced the leak
+   passes; no ray offset is larger than a stated fraction of the shortest panel edge.
+  `files: crates/final/src/gpu/shader.wgsl` — `5c2ea14`
 
 - `[x]` **Y37** A shadow ray passes through glazing with its Fresnel and absorption, so a window lights the room
   Why: The audit of 2026-12-20 named the first correctness gap: `occluded()` in the tracer is a
