@@ -45,10 +45,17 @@ pub const TOOL_PREVIEW: &str = "render_preview";
 pub const TOOL_MATERIALS: &str = "materials";
 /// The tool that opens or focuses a user-interface surface of the running window (J36).
 pub const TOOL_OPEN: &str = "ui_open";
+/// The tool that acts on the running window's view state: tabs, panels, selection, fields and named
+/// controls (J37).
+pub const TOOL_ACTION: &str = "ui_action";
 
 /// The sentence `ui_open` answers with in a process that has no window to open a surface in.
 pub const NO_WINDOW_OPEN: &str = "this process serves a document without a window: `ui_open` asks the window a person is looking \
      at to open a surface, and there is none here";
+
+/// The sentence `ui_action` answers with in a process that has no window to act on.
+pub const NO_WINDOW_ACTION: &str = "this process serves a document without a window: `ui_action` asks the window a person is \
+     looking at to change its view state, and there is none here";
 
 /// The arguments of `render_preview`: the size of the picture.
 ///
@@ -528,6 +535,23 @@ pub fn headless_definitions() -> Vec<Tool> {
              tell the person the surface's path in the interface instead.",
             object_schema::<OpenRequest>(),
         ),
+        Tool::new(
+            TOOL_ACTION,
+            "Act on the running window's view state, mirroring what a person does by hand with no \
+             document write, no revision move and no undo entry: `open` and `close` a surface \
+             (`materials`, `render`, `settings`, `assistant`); `switch_tab` to the tab at `index` \
+             (0-based, as `ui_inspect` lists them); `panel` shows, hides, folds or unfolds the \
+             `scene` tree or `inspector`; `select` replaces the node selection with `nodes` (empty \
+             clears); `find_in_tree` reveals and selects `node` and optionally filters by `text`; \
+             `focus` and `type` act on `field` (`assistant_input` or `tree_filter`) and `type` \
+             records the text the person sees filled in; `click` presses a named control \
+             (`assistant_toggle`, `assistant_stop`, `find_in_tree`). Plan mode permits every view \
+             action: opening, navigating, focusing and reading change no document, while every \
+             document-mutating command stays refused by plan mode. Each action names itself in the \
+             status line and shows its target on screen for a moment. A process with no window \
+             attached refuses it and says so.",
+            object_schema::<UiRequest>(),
+        ),
     ]
 }
 
@@ -559,6 +583,8 @@ pub enum Surface {
     Render,
     /// The Settings window.
     Settings,
+    /// The assistant panel.
+    Assistant,
 }
 
 impl Surface {
@@ -568,8 +594,164 @@ impl Surface {
             Self::Materials => "materials",
             Self::Render => "render",
             Self::Settings => "settings",
+            Self::Assistant => "assistant",
         }
     }
+
+    /// Every surface, in the wire's order.
+    pub const ALL: [Self; 4] = [Self::Materials, Self::Render, Self::Settings, Self::Assistant];
+}
+
+/// One of the window's two folding side panels (J37).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UiPanel {
+    /// The scene tree on the left.
+    Scene,
+    /// The inspector card on the right.
+    Inspector,
+}
+
+impl UiPanel {
+    /// The wire word for the panel.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Scene => "scene",
+            Self::Inspector => "inspector",
+        }
+    }
+}
+
+/// What a `panel` action asks of one side panel (J37).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UiPanelState {
+    /// Show and unfold the panel.
+    Show,
+    /// Hide the panel.
+    Hide,
+    /// Fold the panel to its strip.
+    Fold,
+    /// Unfold the panel from its strip.
+    Unfold,
+}
+
+impl UiPanelState {
+    /// The wire word for the state.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Show => "show",
+            Self::Hide => "hide",
+            Self::Fold => "fold",
+            Self::Unfold => "unfold",
+        }
+    }
+}
+
+/// One named field of the window the assistant may focus or type into (J37).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UiField {
+    /// The assistant panel's message field.
+    AssistantInput,
+    /// The scene tree's search field.
+    TreeFilter,
+}
+
+impl UiField {
+    /// The wire word for the field.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::AssistantInput => "assistant_input",
+            Self::TreeFilter => "tree_filter",
+        }
+    }
+}
+
+/// One named control of the window the assistant may press (J37).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UiControl {
+    /// The header Assistant button and its key: show or hide the assistant panel.
+    AssistantToggle,
+    /// The assistant panel's Stop button: stop the turn in flight.
+    AssistantStop,
+    /// The tree's Find in tree button: reveal the selected node in the scene tree.
+    FindInTree,
+}
+
+impl UiControl {
+    /// The wire word for the control.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::AssistantToggle => "assistant_toggle",
+            Self::AssistantStop => "assistant_stop",
+            Self::FindInTree => "find_in_tree",
+        }
+    }
+}
+
+/// The arguments of `ui_action`: one view-state operation on the running window (J37).
+///
+/// Every variant is view state or a named control over it: none writes a document, moves a revision
+/// or leaves an undo entry. The enum is internally tagged by `action`, so the action name and its
+/// arguments are one flat JSON object as the person reads it in the interface.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum UiRequest {
+    /// Open or focus a surface; the same view operation as `ui_open`.
+    Open {
+        /// The surface to open or focus.
+        surface: Surface,
+    },
+    /// Close a surface (the assistant panel, Settings, the Materials window or the Render place).
+    Close {
+        /// The surface to close.
+        surface: Surface,
+    },
+    /// Switch to the tab at `index` (0-based, in `ui_inspect`'s tab order).
+    SwitchTab {
+        /// The tab's index in the window's tab row.
+        index: usize,
+    },
+    /// Show, hide, fold or unfold one side panel.
+    Panel {
+        /// Which side panel.
+        panel: UiPanel,
+        /// What to do with it.
+        state: UiPanelState,
+    },
+    /// Replace the viewport selection with `nodes`; an empty list clears it.
+    Select {
+        /// The node ids to select, oldest first; the last is primary.
+        nodes: Vec<Id>,
+    },
+    /// Reveal one node in the scene tree, optionally narrowing the tree's search text.
+    FindInTree {
+        /// The node to select and reveal; the current primary when absent.
+        #[serde(default)]
+        node: Option<Id>,
+        /// Search text to leave in the tree filter; clear when absent.
+        #[serde(default)]
+        text: Option<String>,
+    },
+    /// Give the keyboard focus to one named field of the window.
+    Focus {
+        /// The field to focus.
+        field: UiField,
+    },
+    /// Fill a named field with `text` (after focusing it), showing the typed text as feedback.
+    Type {
+        /// The field to fill.
+        field: UiField,
+        /// The text the field now holds.
+        text: String,
+    },
+    /// Press one named control of the window.
+    Click {
+        /// The control to press.
+        control: UiControl,
+    },
 }
 
 /// The arguments of `ui_open`: the one surface to open or focus.
@@ -671,6 +853,7 @@ mod tests {
                 TOOL_PREVIEW,
                 TOOL_MATERIALS,
                 TOOL_OPEN,
+                TOOL_ACTION,
             ]
         );
         let offered = attached_definitions();
@@ -687,6 +870,7 @@ mod tests {
                 TOOL_PREVIEW,
                 TOOL_MATERIALS,
                 TOOL_OPEN,
+                TOOL_ACTION,
                 TOOL_INSPECT,
             ],
             "an attached channel adds the window's own report to the same tools"
@@ -707,6 +891,56 @@ mod tests {
         let refusal = parse::<OpenRequest>(TOOL_OPEN, Some(arguments)).expect_err("an unknown surface is refused");
         let sentence = refusal.body()["error"].as_str().unwrap_or_default();
         assert!(sentence.contains("library"), "the sentence names the value: {sentence}");
+    }
+
+    #[test]
+    fn the_action_tool_reads_every_view_operation_and_refuses_an_unknown_one() {
+        let parse_action = |value: Value| {
+            let object: JsonObject = serde_json::from_value(value).expect("an arguments object");
+            parse::<UiRequest>(TOOL_ACTION, Some(object))
+        };
+        assert_eq!(
+            parse_action(json!({"action": "open", "surface": "assistant"})).expect("open"),
+            UiRequest::Open { surface: Surface::Assistant }
+        );
+        assert_eq!(
+            parse_action(json!({"action": "close", "surface": "settings"})).expect("close"),
+            UiRequest::Close { surface: Surface::Settings }
+        );
+        assert_eq!(
+            parse_action(json!({"action": "switch_tab", "index": 1})).expect("tab"),
+            UiRequest::SwitchTab { index: 1 }
+        );
+        assert_eq!(
+            parse_action(json!({"action": "panel", "panel": "scene", "state": "unfold"})).expect("panel"),
+            UiRequest::Panel { panel: UiPanel::Scene, state: UiPanelState::Unfold }
+        );
+        assert_eq!(
+            parse_action(json!({"action": "select", "nodes": [4, 5]})).expect("select"),
+            UiRequest::Select { nodes: vec![Id::new(4).expect("id"), Id::new(5).expect("id")] }
+        );
+        assert_eq!(
+            parse_action(json!({"action": "find_in_tree", "node": 4, "text": "front"})).expect("find"),
+            UiRequest::FindInTree { node: Id::new(4), text: Some("front".to_owned()) }
+        );
+        assert_eq!(
+            parse_action(json!({"action": "focus", "field": "assistant_input"})).expect("focus"),
+            UiRequest::Focus { field: UiField::AssistantInput }
+        );
+        assert_eq!(
+            parse_action(json!({"action": "type", "field": "tree_filter", "text": "front"})).expect("type"),
+            UiRequest::Type { field: UiField::TreeFilter, text: "front".to_owned() }
+        );
+        assert_eq!(
+            parse_action(json!({"action": "click", "control": "find_in_tree"})).expect("click"),
+            UiRequest::Click { control: UiControl::FindInTree }
+        );
+        let refused = parse_action(json!({"action": "open", "surface": "materials", "extra": 1}))
+            .expect_err("an unknown key is refused");
+        let sentence = refused.body()["error"].as_str().unwrap_or_default();
+        assert!(sentence.contains("extra"), "the sentence names the key: {sentence}");
+        let unknown = parse_action(json!({"action": "teleport"})).expect_err("an unknown action is refused");
+        assert!(unknown.failed());
     }
 
     #[test]

@@ -136,6 +136,12 @@ pub(crate) struct Chat {
     findings: Vec<Finding>,
     /// The revision [`Self::findings`] was derived from, so a frame polls the rules once.
     findings_revision: Option<u64>,
+    /// The rectangle the panel drew last frame, so the shell can highlight it (J37).
+    last_window_rect: Option<egui::Rect>,
+    /// The rectangle the message field drew last frame, for the same highlight (J37).
+    last_field_rect: Option<egui::Rect>,
+    /// The last assistant UI action this tab's panel names while the highlight is live (J37).
+    activity: Option<String>,
 }
 
 impl Default for Chat {
@@ -165,6 +171,9 @@ impl Chat {
             field_focus: false,
             findings: Vec::new(),
             findings_revision: None,
+            last_window_rect: None,
+            last_field_rect: None,
+            activity: None,
         }
     }
 
@@ -307,6 +316,26 @@ impl Chat {
         self.field_focus = true;
     }
 
+    /// Fills the message field with `text` as the assistant's `ui_action` asks (J37).
+    pub(crate) fn set_input(&mut self, text: String) {
+        self.input = text;
+    }
+
+    /// Names the assistant's last UI action in the panel while its highlight is live (J37).
+    pub(crate) fn set_activity(&mut self, activity: Option<String>) {
+        self.activity = activity;
+    }
+
+    /// The rectangle the panel drew last frame, when it was open.
+    pub(crate) const fn last_window_rect(&self) -> Option<egui::Rect> {
+        self.last_window_rect
+    }
+
+    /// The rectangle the message field drew last frame.
+    pub(crate) const fn last_field_rect(&self) -> Option<egui::Rect> {
+        self.last_field_rect
+    }
+
     /// Re-reads the rules when the document has moved since the last look.
     ///
     /// The pass is a derivation and costs a walk of the tree and a pair of boxes per part, so it runs
@@ -369,6 +398,7 @@ impl Chat {
         lang: Lang,
         workshop: &materials::Workshop,
         surfaces: &mut Vec<mcp::Surface>,
+        actions: &mut Vec<mcp::UiRequest>,
     ) {
         let Some(mut turn) = self.turn.take() else {
             return;
@@ -384,7 +414,10 @@ impl Chat {
             // material operations answered by the functions the tool server publishes, and a view
             // operation queued for the shell to open after this step (J36).
             let conversation = &mut self.conversation;
-            let mut door = mcp::MessageDoor::new(session, scope).with_workshop(workshop).with_surfaces(surfaces);
+            let mut door = mcp::MessageDoor::new(session, scope)
+                .with_workshop(workshop)
+                .with_surfaces(surfaces)
+                .with_actions(actions);
             turn.advance(backend, conversation, lang, &mut door);
         }
         self.checklist = turn.checklist().to_vec();
@@ -413,7 +446,7 @@ impl Chat {
         held: bool,
     ) -> ChatAction {
         let mut action = ChatAction::None;
-        egui::Window::new(Message::SectionAssistant.text(lang))
+        let shown = egui::Window::new(Message::SectionAssistant.text(lang))
             .id(Id::unique("assistant_panel"))
             .open(open)
             .default_size(egui::vec2(WIDTH, HEIGHT))
@@ -422,6 +455,7 @@ impl Chat {
             .show(ctx, |ui| {
                 action = self.body(ui, mode, lang, held);
             });
+        self.last_window_rect = shown.map(|shown| shown.response.rect);
         if !*open {
             action = ChatAction::Close;
         }
@@ -479,6 +513,11 @@ impl Chat {
                     RichText::new(Message::AssistantWorkingStep.with(lang, [step.clone()])).color(theme::text_dim(ui)),
                 );
             }
+        }
+        if let Some(activity) = &self.activity {
+            ui.label(
+                RichText::new(Message::AssistantUiAction.with(lang, [activity.clone()])).color(theme::text_dim(ui)),
+            );
         }
         if self.backend.is_none() {
             let (words, ink) = if self.blocked {
@@ -636,6 +675,7 @@ impl Chat {
         // hold the keyboard while nothing could be typed into it, and the shell stops reading its own
         // shortcuts for a frame a focused text edit owns (X122).
         let caret = std::mem::take(&mut self.field_focus) && enabled;
+        let mut field_rect = None;
         let (entered, asked) = ui
             .allocate_ui_with_layout(
                 egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
@@ -679,11 +719,13 @@ impl Chat {
                     if caret {
                         response.request_focus();
                     }
+                    field_rect = Some(response.rect);
                     let entered = response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
                     (entered, asked)
                 },
             )
             .inner;
+        self.last_field_rect = field_rect;
         if let Some(asked) = asked {
             *action = asked;
         }

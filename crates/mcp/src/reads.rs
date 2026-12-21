@@ -20,8 +20,8 @@ use materials::{MaterialRequest, Workshop};
 use crate::chat::{BATCH_TOOL, CHECKLIST_TOOL, ToolCall, Tools};
 use crate::server::{asking, findings, listing, material_request};
 use crate::tools::{
-    Answer, CommandListRequest, FindingsRequest, NO_WINDOW_OPEN, OpenRequest, Surface, TOOL_FINDINGS, TOOL_LIST,
-    TOOL_MATERIALS, TOOL_OPEN, TOOL_QUERY,
+    Answer, CommandListRequest, FindingsRequest, NO_WINDOW_ACTION, NO_WINDOW_OPEN, OpenRequest, Surface, TOOL_ACTION,
+    TOOL_FINDINGS, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_QUERY, UiRequest,
 };
 
 /// The door one chat message is: the session it edits, the scope every batch of it lands in, and
@@ -34,12 +34,15 @@ pub struct MessageDoor<'a> {
     workshop: Option<&'a Workshop>,
     /// Where a view operation queues the surfaces the host window should open; `None` is headless.
     surfaces: Option<&'a mut Vec<Surface>>,
+    /// Where a view action queues the window operations the host should perform (J37); `None` is
+    /// headless.
+    actions: Option<&'a mut Vec<UiRequest>>,
 }
 
 impl<'a> MessageDoor<'a> {
     /// The door over `session`, whose every batch lands inside `scope`.
     pub const fn new(session: &'a mut Session, scope: EditScope) -> Self {
-        Self { session, scope, workshop: None, surfaces: None }
+        Self { session, scope, workshop: None, surfaces: None, actions: None }
     }
 
     /// The same door over the workshop material library the window and the CLI read (J36).
@@ -51,6 +54,13 @@ impl<'a> MessageDoor<'a> {
     /// The same door with a place to queue the surfaces a `ui_open` call asks the window to open.
     pub fn with_surfaces(mut self, surfaces: &'a mut Vec<Surface>) -> Self {
         self.surfaces = Some(surfaces);
+        self
+    }
+
+    /// The same door with a place to queue the view actions a `ui_action` call asks the window to
+    /// perform (J37).
+    pub fn with_actions(mut self, actions: &'a mut Vec<UiRequest>) -> Self {
+        self.actions = Some(actions);
         self
     }
 }
@@ -95,6 +105,37 @@ impl Tools for MessageDoor<'_> {
                         }))
                     }
                     None => Answer::refused(NO_WINDOW_OPEN),
+                }
+            }
+            TOOL_ACTION => {
+                let request = match serde_json::from_value::<UiRequest>(call.arguments.clone()) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        return Answer::refused(format!("`{}` cannot read its arguments: {error}", call.name));
+                    }
+                };
+                match self.actions.as_mut() {
+                    Some(actions) => {
+                        let action = match &request {
+                            UiRequest::Open { surface } => format!("open {}", surface.word()),
+                            UiRequest::Close { surface } => format!("close {}", surface.word()),
+                            UiRequest::SwitchTab { index } => format!("switch to tab {index}"),
+                            UiRequest::Panel { panel, state } => format!("{} panel {}", state.word(), panel.word()),
+                            UiRequest::Select { nodes } => format!("select {} node(s)", nodes.len()),
+                            UiRequest::FindInTree { .. } => "find in tree".to_owned(),
+                            UiRequest::Focus { field } => format!("focus {}", field.word()),
+                            UiRequest::Type { field, .. } => format!("type into {}", field.word()),
+                            UiRequest::Click { control } => format!("click {}", control.word()),
+                        };
+                        actions.push(request);
+                        Answer::ok(serde_json::json!({
+                            "action": action,
+                            "view_state": true,
+                            "revision_moved": false,
+                            "queued": true,
+                        }))
+                    }
+                    None => Answer::refused(NO_WINDOW_ACTION),
                 }
             }
             _ => answer(self.session, call),
@@ -187,6 +228,33 @@ mod tests {
         assert_eq!(opened.body()["view_state"], true);
         assert_eq!(requested, vec![Surface::Materials], "the host opens what was queued");
         assert!(mistyped.failed(), "an unknown surface is refused, not guessed");
+    }
+
+    #[test]
+    fn a_view_action_queues_with_a_window_and_refuses_without_one() {
+        let (project, _) = testkit::sample_product_project();
+        let mut session = Session::with_directory(project, sample_catalog());
+        let scope = session.edit_scope();
+        let mut door = MessageDoor::new(&mut session, scope);
+        let refused = door.read(&ToolCall::new("c1", TOOL_ACTION, json!({"action": "switch_tab", "index": 0})));
+        assert!(refused.failed(), "a headless door has no window to act on");
+        let sentence = refused.body()["error"].as_str().unwrap_or_default();
+        assert!(sentence.contains("without a window"), "the refusal says why: {sentence}");
+        assert!(sentence.contains("ui_action"), "and names the call: {sentence}");
+
+        let scope = session.edit_scope();
+        let mut requested = Vec::new();
+        let (accepted, mistyped) = {
+            let mut door = MessageDoor::new(&mut session, scope).with_actions(&mut requested);
+            let accepted =
+                door.read(&ToolCall::new("c2", TOOL_ACTION, json!({"action": "focus", "field": "assistant_input"})));
+            let mistyped = door.read(&ToolCall::new("c3", TOOL_ACTION, json!({"action": "focus", "field": "nowhere"})));
+            (accepted, mistyped)
+        };
+        assert!(!accepted.failed(), "an attached door queues the action: {:?}", accepted.body());
+        assert_eq!(accepted.body()["view_state"], true);
+        assert_eq!(requested, vec![UiRequest::Focus { field: crate::tools::UiField::AssistantInput }]);
+        assert!(mistyped.failed(), "an unknown field is refused, not guessed");
     }
 
     #[test]

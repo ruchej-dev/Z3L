@@ -31,9 +31,9 @@ use crate::SceneSink;
 use crate::preview::{MAX_BYTES, PreviewSize, Previewer, base64};
 use crate::report::{self, Write};
 use crate::tools::{
-    Answer, BatchRequest, CommandListRequest, FindingsRequest, NO_WINDOW_OPEN, OpenRequest, PreviewRequest, RunRequest,
-    StepRequest, TOOL_BATCH, TOOL_FINDINGS, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN,
-    TOOL_UNDO, UndoRequest, parse,
+    Answer, BatchRequest, CommandListRequest, FindingsRequest, NO_WINDOW_ACTION, NO_WINDOW_OPEN, OpenRequest,
+    PreviewRequest, RunRequest, StepRequest, TOOL_ACTION, TOOL_BATCH, TOOL_FINDINGS, TOOL_LIST, TOOL_MATERIALS,
+    TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_UNDO, UiRequest, UndoRequest, parse,
 };
 
 /// What the server tells a client about the vocabulary it is about to use.
@@ -71,8 +71,10 @@ every rendered channel including emboss and Light controls, manages textures, fo
 libraries and library packages, and traces a material preview, with the same validation, backup \
 and refusal sentences as the material window and `z3l materials`. Its length fields are integer \
 micrometres on the wire, its angles integer millidegrees, and its colour channels linear RGB in \
-0..=1. `ui_open` opens the Materials window, the Render place or Settings in a running window as \
-view state; a process with no window refuses it and names the reason.";
+0..=1. `ui_open` opens the Materials window, the Render place, Settings or the assistant panel in \
+a running window as view state, and `ui_action` switches tabs, shows or hides panels, selects and \
+reveals nodes, focuses or fills fields and presses named controls — all view state, allowed in plan \
+mode and visible on screen; a process with no window refuses both and names the reason.";
 
 /// The one session a served process dispatches into, where its document is written, and what draws
 /// its pictures.
@@ -269,10 +271,15 @@ impl CommandServer {
                 let _: OpenRequest = parse::<OpenRequest>(TOOL_OPEN, arguments).map_err(tool_error)?;
                 Ok(Answer::refused(NO_WINDOW_OPEN))
             }
+            TOOL_ACTION => {
+                let _: UiRequest = parse::<UiRequest>(TOOL_ACTION, arguments).map_err(tool_error)?;
+                Ok(Answer::refused(NO_WINDOW_ACTION))
+            }
             other => Err(ErrorData::invalid_params(
                 format!(
                     "no tool is named `{other}`; this server offers {TOOL_LIST}, {TOOL_RUN}, {TOOL_BATCH}, \
-                     {TOOL_UNDO}, {TOOL_QUERY}, {TOOL_FINDINGS}, {TOOL_PREVIEW}, {TOOL_MATERIALS}, {TOOL_OPEN}"
+                     {TOOL_UNDO}, {TOOL_QUERY}, {TOOL_FINDINGS}, {TOOL_PREVIEW}, {TOOL_MATERIALS}, {TOOL_OPEN}, \
+                     {TOOL_ACTION}"
                 ),
                 None,
             )),

@@ -20,6 +20,8 @@
 )]
 
 mod area_gizmo;
+/// The assistant's visible interface actions and highlight overlay (J37).
+mod assistant_ui;
 mod box_gizmo;
 /// Which build is running: version, commit and file format, printed by the log and `--version` (K6).
 mod build_info;
@@ -424,6 +426,11 @@ struct App {
     /// it is are the shell's; what it says is the active tab's ([`Document::chat`]). The header's
     /// cell and `Ctrl+J` are one act and both write this flag (X106, ADR 0222, J24).
     assistant_open: bool,
+    /// The assistant's last interface action: its live highlight, event log and target rectangles
+    /// (J37). Window view state: never a document field and never an undo entry.
+    assistant_ui: assistant_ui::AssistantUi,
+    /// A field whose keyboard focus waits for the next frame's widgets to be drawn (J37).
+    pending_focus: Option<mcp::UiField>,
     /// The material window: the workshop's render materials and the one record it edits (Y14).
     ///
     /// It is a floating tool of the shell, opened from the render place, so it outlives a tab switch
@@ -687,6 +694,8 @@ impl App {
             queued: Vec::new(),
             frames: 0,
             assistant_open: false,
+            assistant_ui: assistant_ui::AssistantUi::default(),
+            pending_focus: None,
             material_window: ui::material_window::MaterialWindow::new(),
             material_use: ui::material_window::Use::default(),
             material_use_key: Vec::new(),
@@ -811,6 +820,13 @@ impl App {
             preview,
             texture,
         );
+        if self.material_window.is_open() {
+            if let Some(rect) = self.material_window.last_rect() {
+                self.assistant_ui.remember_rect("ui.surface.materials", rect);
+            }
+        } else {
+            self.assistant_ui.remember_rect("ui.surface.materials", egui::Rect::NOTHING);
+        }
         match act {
             Some(ui::material_window::Act::Set(material)) => self.file_material(*material),
             Some(ui::material_window::Act::Remove(material)) => self.remove_material(material),
@@ -2337,6 +2353,7 @@ impl App {
                 mcp::material_request(request, &workshop, previewer.as_ref().map(|p| p as &dyn mcp::Previewer))
             }
             mcp::Call::Open(request) => self.open_surface(request.surface),
+            mcp::Call::Ui(request) => self.apply_ui_action(request.clone()),
             mcp::Call::Dispatch(request) => {
                 // A batch that arrives while a chat turn is open lands in the turn's own edit scope,
                 // so a process that edits in several calls of one message leaves one undo entry
@@ -2360,8 +2377,9 @@ impl App {
     /// Opens or focuses one user-interface surface as view state (J36).
     ///
     /// The same view state the interface's own controls write: the Materials window, the active
-    /// tab's Render place and Settings. Nothing here touches the document, its revision or its undo
-    /// history; the answer says so in the same words the `ui_open` tool publishes.
+    /// tab's Render place, Settings and the assistant panel. Nothing here touches the document, its
+    /// revision or its undo history; the answer says so in the same words the `ui_open` tool
+    /// publishes, and the action is named and highlighted on screen (J37).
     fn open_surface(&mut self, surface: mcp::Surface) -> mcp::Answer {
         match surface {
             mcp::Surface::Materials => self.material_window.open(),
@@ -2370,13 +2388,322 @@ impl App {
                 self.settings_open = true;
                 self.settings_notice = None;
             }
+            mcp::Surface::Assistant => {
+                self.assistant_open = true;
+                self.chat_mut().focus_field();
+            }
         }
+        let sentence = self.announce_ui_action(
+            format!("open {}", surface.word()),
+            assistant_ui::FeedbackKind::Surface,
+            surface_target(surface),
+            None,
+        );
         mcp::Answer::ok(serde_json::json!({
             "surface": surface.word(),
             "open": true,
             "view_state": true,
             "revision_moved": false,
+            "highlighted": true,
+            "action": sentence,
         }))
+    }
+
+    /// Closes one user-interface surface as view state (J37).
+    fn close_surface(&mut self, surface: mcp::Surface) -> mcp::Answer {
+        match surface {
+            mcp::Surface::Materials => self.material_window.close(),
+            mcp::Surface::Render => self.tabs.active_mut().render_open = false,
+            mcp::Surface::Settings => self.settings_open = false,
+            mcp::Surface::Assistant => self.assistant_open = false,
+        }
+        let sentence = self.announce_ui_action(
+            format!("close {}", surface.word()),
+            assistant_ui::FeedbackKind::Surface,
+            surface_target(surface),
+            None,
+        );
+        mcp::Answer::ok(serde_json::json!({
+            "surface": surface.word(),
+            "open": false,
+            "view_state": true,
+            "revision_moved": false,
+            "highlighted": true,
+            "action": sentence,
+        }))
+    }
+
+    /// Records one assistant view action for the visible feedback and names it in the panel.
+    fn announce_ui_action(
+        &mut self,
+        action: String,
+        kind: assistant_ui::FeedbackKind,
+        target: String,
+        typed: Option<String>,
+    ) -> String {
+        let sentence = self.assistant_ui.record(action, kind, target, typed);
+        for (_, document) in self.tabs.iter_mut() {
+            document.chat.set_activity(None);
+        }
+        self.tabs.active_mut().chat.set_activity(Some(sentence.clone()));
+        sentence
+    }
+
+    /// Performs one `ui_action` on the window's view state (J37).
+    ///
+    /// Every branch changes only what the window shows: tabs, panel visibility and fold, selection,
+    /// tree reveal/filter, field focus/text and named controls. None touches the document, its
+    /// revision or its undo history, so every branch is allowed in plan mode. The answer names the
+    /// action and says the revision did not move, and the action is recorded for the visible
+    /// highlight and the status/panel sentence.
+    fn apply_ui_action(&mut self, request: mcp::UiRequest) -> mcp::Answer {
+        use mcp::UiRequest;
+        match request {
+            UiRequest::Open { surface } => self.open_surface(surface),
+            UiRequest::Close { surface } => self.close_surface(surface),
+            UiRequest::SwitchTab { index } => {
+                let ids: Vec<TabId> = self.tabs.iter().map(|(id, _)| id).collect();
+                let Some(id) = ids.get(index).copied() else {
+                    return mcp::Answer::refused(format!(
+                        "there is no tab at index {index}: the window has {} open tab(s), 0 to {}",
+                        ids.len(),
+                        ids.len().saturating_sub(1)
+                    ));
+                };
+                if self.tabs.activate(id) {
+                    let sentence = self.announce_ui_action(
+                        format!("switch to tab {index}"),
+                        assistant_ui::FeedbackKind::Tab,
+                        "ui.header".to_owned(),
+                        None,
+                    );
+                    let title = self.tabs.active().file_name(text::Lang::En);
+                    return mcp::Answer::ok(serde_json::json!({
+                        "action": sentence,
+                        "tab": index,
+                        "title": title,
+                        "view_state": true,
+                        "revision_moved": false,
+                        "highlighted": true,
+                    }));
+                }
+                mcp::Answer::refused(format!("tab {index} could not be activated"))
+            }
+            UiRequest::Panel { panel, state } => {
+                use mcp::{UiPanel, UiPanelState};
+                let target = match panel {
+                    UiPanel::Scene => "ui.panel.scene",
+                    UiPanel::Inspector => "ui.panel.inspector",
+                };
+                match (panel, state) {
+                    (UiPanel::Scene, UiPanelState::Show) => self.shell.panels.reveal_scene(),
+                    (UiPanel::Scene, UiPanelState::Hide) => self.shell.panels.scene.visible = false,
+                    (UiPanel::Scene, UiPanelState::Fold) => self.shell.panels.scene.expanded = false,
+                    (UiPanel::Scene, UiPanelState::Unfold) => self.shell.panels.unfold_scene(),
+                    (UiPanel::Inspector, UiPanelState::Show) => {
+                        self.shell.panels.inspector.visible = true;
+                        self.shell.panels.inspector.expanded = true;
+                    }
+                    (UiPanel::Inspector, UiPanelState::Hide) => self.shell.panels.inspector.visible = false,
+                    (UiPanel::Inspector, UiPanelState::Fold) => self.shell.panels.inspector.expanded = false,
+                    (UiPanel::Inspector, UiPanelState::Unfold) => self.shell.panels.inspector.expanded = true,
+                }
+                self.sync_panels();
+                let sentence = self.announce_ui_action(
+                    format!("{} panel {}", state.word(), panel.word()),
+                    assistant_ui::FeedbackKind::Panel,
+                    target.to_owned(),
+                    None,
+                );
+                mcp::Answer::ok(serde_json::json!({
+                    "action": sentence,
+                    "panel": panel.word(),
+                    "state": state.word(),
+                    "view_state": true,
+                    "revision_moved": false,
+                    "highlighted": true,
+                }))
+            }
+            UiRequest::Select { nodes } => {
+                let project = self.tabs.active().session.project();
+                for node in &nodes {
+                    if node.get() == project.root().id().get() || !project.contains_node(*node) {
+                        return mcp::Answer::refused(format!(
+                            "node {} is not in the active scene's tree: `query` reports the ids that exist",
+                            node.get()
+                        ));
+                    }
+                }
+                let count = nodes.len();
+                let document = self.tabs.active_mut();
+                document.editor.select_nodes(nodes);
+                if let Err(error) = document.sync_selection() {
+                    return mcp::Answer::refused(error);
+                }
+                let target = if count == 0 { "ui.viewport" } else { "ui.panel.scene" };
+                let sentence = self.announce_ui_action(
+                    format!("select {count} node(s)"),
+                    assistant_ui::FeedbackKind::Navigate,
+                    target.to_owned(),
+                    None,
+                );
+                let selected: Vec<u64> = self.tabs.active().editor.selected_nodes().iter().map(|id| id.get()).collect();
+                mcp::Answer::ok(serde_json::json!({
+                    "action": sentence,
+                    "selection": selected,
+                    "view_state": true,
+                    "revision_moved": false,
+                    "highlighted": true,
+                }))
+            }
+            UiRequest::FindInTree { node, text } => {
+                let document = self.tabs.active_mut();
+                if let Some(node) = node {
+                    let project = document.session.project();
+                    if node.get() == project.root().id().get() || !project.contains_node(node) {
+                        return mcp::Answer::refused(format!(
+                            "node {} has no scene-tree row to reveal: `query` reports the ids that exist",
+                            node.get()
+                        ));
+                    }
+                    document.editor.select_node(Some(node));
+                    document.editor.find_in_tree(project);
+                }
+                if let Some(text) = text {
+                    document.editor.tree_filter_mut().search = text;
+                }
+                self.shell.panels.reveal_scene();
+                let sentence = self.announce_ui_action(
+                    "find in tree".to_owned(),
+                    assistant_ui::FeedbackKind::Navigate,
+                    "ui.panel.scene".to_owned(),
+                    None,
+                );
+                let selected: Vec<u64> = self.tabs.active().editor.selected_nodes().iter().map(|id| id.get()).collect();
+                mcp::Answer::ok(serde_json::json!({
+                    "action": sentence,
+                    "selection": selected,
+                    "view_state": true,
+                    "revision_moved": false,
+                    "highlighted": true,
+                }))
+            }
+            UiRequest::Focus { field } => {
+                match field {
+                    mcp::UiField::AssistantInput => {
+                        self.assistant_open = true;
+                        self.chat_mut().focus_field();
+                    }
+                    mcp::UiField::TreeFilter => {
+                        self.shell.panels.reveal_scene();
+                        self.pending_focus = Some(field);
+                    }
+                }
+                let target = field_target(field);
+                let sentence = self.announce_ui_action(
+                    format!("focus {}", field.word()),
+                    assistant_ui::FeedbackKind::Focus,
+                    target.to_owned(),
+                    None,
+                );
+                mcp::Answer::ok(serde_json::json!({
+                    "action": sentence,
+                    "field": field.word(),
+                    "view_state": true,
+                    "revision_moved": false,
+                    "highlighted": true,
+                }))
+            }
+            UiRequest::Type { field, text } => {
+                match field {
+                    mcp::UiField::AssistantInput => {
+                        self.assistant_open = true;
+                        let chat = self.chat_mut();
+                        chat.set_input(text.clone());
+                        chat.focus_field();
+                    }
+                    mcp::UiField::TreeFilter => {
+                        self.shell.panels.reveal_scene();
+                        self.tabs.active_mut().editor.tree_filter_mut().search = text.clone();
+                        self.pending_focus = Some(field);
+                    }
+                }
+                let target = field_target(field);
+                let sentence = self.announce_ui_action(
+                    format!("type into {}", field.word()),
+                    assistant_ui::FeedbackKind::Type,
+                    target.to_owned(),
+                    Some(text.clone()),
+                );
+                mcp::Answer::ok(serde_json::json!({
+                    "action": sentence,
+                    "field": field.word(),
+                    "text": text,
+                    "view_state": true,
+                    "revision_moved": false,
+                    "highlighted": true,
+                }))
+            }
+            UiRequest::Click { control } => {
+                use mcp::UiControl;
+                let target = match control {
+                    UiControl::AssistantToggle => "ui.assistant",
+                    UiControl::AssistantStop => "ui.assistant.field",
+                    UiControl::FindInTree => "ui.panel.scene",
+                };
+                match control {
+                    UiControl::AssistantToggle => self.toggle_assistant(),
+                    UiControl::AssistantStop => {
+                        self.chat_mut().stop();
+                        self.assistant_ui.clear();
+                    }
+                    UiControl::FindInTree => {
+                        let found = self.tabs.active_mut().find_in_tree();
+                        if !found {
+                            return mcp::Answer::refused(
+                                "no node is selected to find in the tree: select a node first",
+                            );
+                        }
+                        self.shell.panels.reveal_scene();
+                    }
+                }
+                let sentence = self.announce_ui_action(
+                    format!("click {}", control.word()),
+                    assistant_ui::FeedbackKind::Click,
+                    target.to_owned(),
+                    None,
+                );
+                let stopping = matches!(control, UiControl::AssistantStop);
+                if stopping {
+                    // Stopping clears the highlight and the panel's activity line (J37), while the
+                    // action log still records that Stop was pressed.
+                    self.assistant_ui.clear();
+                    for (_, document) in self.tabs.iter_mut() {
+                        document.chat.set_activity(None);
+                    }
+                }
+                mcp::Answer::ok(serde_json::json!({
+                    "action": sentence,
+                    "control": control.word(),
+                    "view_state": true,
+                    "revision_moved": false,
+                    "highlighted": !stopping,
+                }))
+            }
+        }
+    }
+
+    /// Gives a pending keyboard focus to the named field after the widgets have drawn (J37).
+    fn apply_pending_focus(&mut self, ctx: &egui::Context) {
+        let Some(field) = self.pending_focus.take() else {
+            return;
+        };
+        match field {
+            mcp::UiField::AssistantInput => self.chat_mut().focus_field(),
+            mcp::UiField::TreeFilter => {
+                ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique(ui::TREE_SEARCH_ID)));
+            }
+        }
     }
 
     /// Whether a gesture holds the window, so a command would land in the middle of it.
@@ -2441,12 +2768,16 @@ impl App {
         }
         let workshop = materials::Workshop::new(self.settings_store.materials());
         let mut surfaces = Vec::new();
+        let mut actions = Vec::new();
         {
             let document = self.tabs.active_mut();
-            document.chat.serve(&mut document.session, lang, &workshop, &mut surfaces);
+            document.chat.serve(&mut document.session, lang, &workshop, &mut surfaces, &mut actions);
         }
         for surface in surfaces {
             let _ = self.open_surface(surface);
+        }
+        for action in actions {
+            let _ = self.apply_ui_action(action);
         }
     }
 
@@ -2475,7 +2806,13 @@ impl App {
                 let text = self.chat().input.trim().to_owned();
                 self.send_chat(text, lang);
             }
-            ChatAction::Stop => self.chat_mut().stop(),
+            ChatAction::Stop => {
+                self.chat_mut().stop();
+                self.assistant_ui.clear();
+                for (_, document) in self.tabs.iter_mut() {
+                    document.chat.set_activity(None);
+                }
+            }
             ChatAction::AllowEndpoint => self.allow_endpoint(lang),
             ChatAction::DenyEndpoint => self.chat_mut().clear_consent(),
             ChatAction::Mode(mode) => {
@@ -2873,6 +3210,9 @@ impl App {
                 materials: &materials,
             }),
         );
+        if let Some(rect) = outcome.rect {
+            self.assistant_ui.remember_rect("ui.surface.settings", rect);
+        }
         if outcome.scene_changed || scene != before_scene {
             self.tabs.active_mut().set_scene_settings(scene);
         }
@@ -3490,6 +3830,7 @@ impl App {
     fn design_area(&mut self, ui: &mut egui::Ui) -> Chrome {
         let design = ui.available_rect_before_wrap();
         if self.tabs.active().render_open {
+            self.assistant_ui.remember_rect("ui.surface.render", design);
             self.render_page(ui);
             self.status_bar(ui);
             return Chrome::empty();
@@ -3529,6 +3870,16 @@ impl App {
             picker: self.tabs.active().material_picker_rect(),
             product: self.product_card.rect(),
         };
+        if let Some(rect) = rects.left {
+            self.assistant_ui.remember_rect("ui.panel.scene", rect);
+        } else {
+            self.assistant_ui.remember_rect("ui.panel.scene", egui::Rect::NOTHING);
+        }
+        if let Some(rect) = rects.right {
+            self.assistant_ui.remember_rect("ui.panel.inspector", rect);
+        } else {
+            self.assistant_ui.remember_rect("ui.panel.inspector", egui::Rect::NOTHING);
+        }
         self.workspace(ui, &chrome);
         self.handle_render_pane_actions(&ctx);
         if let Some(rect) = rects.left {
@@ -3810,7 +4161,7 @@ impl App {
         {
             let Self { tabs, .. } = self;
             let lang = ui::language(ui.ctx());
-            egui::Panel::top("header").show(ui, |ui| {
+            let header = egui::Panel::top("header").show(ui, |ui| {
                 header_action = header::show(ui, &header_state, |ui| {
                     file_action = tabs.active_mut().show_file_menu(ui);
                     if let Some(action) = crate::render_menu::show(ui, lang) {
@@ -3818,6 +4169,7 @@ impl App {
                     }
                 });
             });
+            self.assistant_ui.remember_rect("ui.header", header.response.rect);
         }
         if let Some(action) = file_action {
             self.handle_file_action(action, ui.ctx());
@@ -3843,6 +4195,12 @@ impl App {
         }
 
         let chrome = self.design_area(ui);
+        if let Some(rect) = self.tabs.active().scene_rect() {
+            self.assistant_ui.remember_rect("ui.viewport", rect);
+        } else {
+            self.assistant_ui.remember_rect("ui.viewport", egui::Rect::NOTHING);
+        }
+        self.apply_pending_focus(ui.ctx());
         if std::mem::take(&mut self.pending_render) {
             self.start_render(ui.ctx());
         }
@@ -3880,6 +4238,24 @@ impl App {
         }
         self.material_window_frame(ui.ctx());
         self.assistant(ui.ctx());
+        if self.assistant_open {
+            if let Some(rect) = self.chat().last_window_rect() {
+                self.assistant_ui.remember_rect("ui.assistant", rect);
+            }
+            if let Some(rect) = self.chat().last_field_rect() {
+                self.assistant_ui.remember_rect("ui.assistant.field", rect);
+            }
+        } else {
+            self.assistant_ui.remember_rect("ui.assistant", egui::Rect::NOTHING);
+            self.assistant_ui.remember_rect("ui.assistant.field", egui::Rect::NOTHING);
+        }
+        let now = std::time::Instant::now();
+        self.assistant_ui.paint(ui, now);
+        if !self.assistant_ui.is_live(now) {
+            for (_, document) in self.tabs.iter_mut() {
+                document.chat.set_activity(None);
+            }
+        }
         self.take_snaps();
         self.product_frame_card(ui.ctx());
         self.home_surface(ui.ctx());
@@ -3892,6 +4268,25 @@ impl App {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
         chrome
+    }
+}
+
+/// The rect key an assistant `ui_open` or `ui_action` highlights for a surface (J37).
+fn surface_target(surface: mcp::Surface) -> String {
+    match surface {
+        mcp::Surface::Materials => "ui.surface.materials",
+        mcp::Surface::Render => "ui.surface.render",
+        mcp::Surface::Settings => "ui.surface.settings",
+        mcp::Surface::Assistant => "ui.assistant",
+    }
+    .to_owned()
+}
+
+/// The rect key an assistant `ui_action` highlights for a named field (J37).
+fn field_target(field: mcp::UiField) -> &'static str {
+    match field {
+        mcp::UiField::AssistantInput => "ui.assistant.field",
+        mcp::UiField::TreeFilter => "ui.panel.scene",
     }
 }
 

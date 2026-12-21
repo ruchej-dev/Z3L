@@ -35,8 +35,8 @@ use text::Lang;
 
 use crate::chat::{BATCH_TOOL, BackendError, CHECKLIST_TOOL, ChatBackend, Conversation, Reply, ToolCall};
 use crate::tools::{
-    CommandListRequest, FindingsRequest, OpenRequest, StepRequest, TOOL_FINDINGS, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN,
-    TOOL_QUERY,
+    CommandListRequest, FindingsRequest, OpenRequest, StepRequest, TOOL_ACTION, TOOL_FINDINGS, TOOL_LIST,
+    TOOL_MATERIALS, TOOL_OPEN, TOOL_QUERY, UiRequest,
 };
 
 /// The environment variable a key is read from first.
@@ -430,12 +430,13 @@ fn request_body(endpoint: &Endpoint, transcript: &Conversation) -> Value {
 
 /// The tools a model may call, with the schema each one's own argument type publishes.
 ///
-/// Seven and not two: a write and a checklist, the three reads the tool server already publishes —
-/// `command_list`, `query` and `inspect` — the shared `materials` library tool and the `ui_open`
-/// view operation. The reads and the materials tool are the same functions a foreign client calls,
-/// so a model in the panel and a model over MCP read one answer (ADR 0185). Without them a model can
-/// only guess a command's parameter names, and every guess that is wrong costs a whole batch and a
-/// request (J14 measured the guess; X130 measured the cost).
+/// Eight and not two: a write and a checklist, the three reads the tool server already publishes —
+/// `command_list`, `query` and `inspect` — the shared `materials` library tool, the `ui_open` view
+/// operation and the `ui_action` view-state operations. The reads, the materials tool and the view
+/// tools are the same functions a foreign client calls, so a model in the panel and a model over
+/// MCP read one answer (ADR 0185). Without them a model can only guess a command's parameter names,
+/// and every guess that is wrong costs a whole batch and a request (J14 measured the guess; X130
+/// measured the cost).
 fn tools() -> Value {
     json!([
         {
@@ -532,12 +533,31 @@ fn tools() -> Value {
                 "name": TOOL_OPEN,
                 "description": "Open or focus a user-interface surface of the window the person is \
                                 looking at as view state: `materials` for the Render place's \
-                                Materials window, `render` for the active tab's Render place and \
-                                `settings` for the Settings window. Writes no document data, moves \
-                                no revision and leaves no undo entry. Call it when the person asks \
-                                to open a window or when showing the surface helps; if the answer \
-                                says no window is attached, tell them the interface path instead.",
+                                Materials window, `render` for the active tab's Render place, \
+                                `settings` for the Settings window and `assistant` for the \
+                                assistant panel. Writes no document data, moves no revision and \
+                                leaves no undo entry. Call it when the person asks to open a window \
+                                or when showing the surface helps; if the answer says no window is \
+                                attached, tell them the interface path instead.",
                 "parameters": schema::<OpenRequest>(),
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": TOOL_ACTION,
+                "description": "Act on the window's view state the way a person does by hand, \
+                                with no document write, no revision move and no undo entry: close \
+                                a surface, switch tabs, show/hide/fold/unfold the scene tree or \
+                                inspector, select nodes, find a node in the tree (and narrow it by \
+                                search text), focus or fill the assistant input or tree filter, \
+                                and press a named control (`assistant_toggle`, `assistant_stop`, \
+                                `find_in_tree`). Every action is allowed in plan mode because it \
+                                changes only what the window shows; it is named in the status line \
+                                and its target is highlighted on screen for a moment. If the \
+                                answer says no window is attached, tell the person the interface \
+                                path instead.",
+                "parameters": schema::<UiRequest>(),
             }
         },
     ])
@@ -584,8 +604,12 @@ fn system_message() -> String {
          rotation `[0, 0, 0, 1]`, never a bare array; a box is one `object.cuboid.create` with all \
          three sides, never one body per face.\n\n\
          You can open the program's own surfaces as view state with `{TOOL_OPEN}`: `materials` \
-         opens the Render place's Materials window, `render` shows the Render place and `settings` \
-         opens Settings. It writes no document data and leaves no undo entry. When someone asks how \
+         opens the Render place's Materials window, `render` shows the Render place, `settings` \
+         opens Settings and `assistant` opens the assistant panel. It writes no document data and \
+         leaves no undo entry. Use `{TOOL_ACTION}` to switch tabs, show/hide/fold/unfold a side \
+         panel, select or find nodes in the scene tree, focus or fill the assistant input or tree \
+         filter, close a surface and press named controls; every view action works in plan mode and \
+         the person sees the action named and its target highlighted. When someone asks how \
          to create procedural textures, give the concrete path Render → Materials window → Textures \
          tab → Generate texture…, mention the Procedural tab's emboss relief maps, and offer to do \
          the same work with `{TOOL_MATERIALS}` (`texture_generate` can draw and attach a decor in \
@@ -1037,7 +1061,16 @@ mod tests {
             .unwrap_or_default();
         assert_eq!(
             offered,
-            vec![BATCH_TOOL, CHECKLIST_TOOL, TOOL_LIST, TOOL_QUERY, TOOL_FINDINGS, TOOL_MATERIALS, TOOL_OPEN,],
+            vec![
+                BATCH_TOOL,
+                CHECKLIST_TOOL,
+                TOOL_LIST,
+                TOOL_QUERY,
+                TOOL_FINDINGS,
+                TOOL_MATERIALS,
+                TOOL_OPEN,
+                TOOL_ACTION
+            ],
             "one write, one checklist, the three reads, the materials tool and the view operation"
         );
         assert_eq!(name(&session, panel).as_deref(), Some("Left"), "the answer landed");
@@ -1066,6 +1099,7 @@ mod tests {
         );
         assert!(message.contains("Procedural tab"), "the emboss relief maps are named too");
         assert!(message.contains(TOOL_OPEN), "the model knows it can open a surface");
+        assert!(message.contains(TOOL_ACTION), "and act on the window's view state");
         assert!(message.contains(TOOL_MATERIALS), "and that it can do the work through the materials tool");
         let offered = tools();
         let names: Vec<&str> = offered
@@ -1074,6 +1108,7 @@ mod tests {
             .unwrap_or_default();
         assert!(names.contains(&TOOL_MATERIALS), "the wire exposes the materials tool: {names:?}");
         assert!(names.contains(&TOOL_OPEN), "the wire exposes the view open tool: {names:?}");
+        assert!(names.contains(&TOOL_ACTION), "and the view action tool: {names:?}");
     }
 
     #[test]
