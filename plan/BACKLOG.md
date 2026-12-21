@@ -110,29 +110,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **O46** A catalogue record names its render material in the window and headless authoring, so an edge band wears the facade finish
-  Why: Observation: the 2026-12-19 kitchen catalogue (`~/.config/z3l/nomenclature/packages/k3`)
-   holds 2799 edge-banding items, none matching EGGER H1424 or H1713 and existing scenes use
-   legacy 1 mm ids; a record already carries `render_material` in its envelope
-   (`crates/catalog/src/wire.rs`, O16), the catalogue window authors records (O23, O28, O43)
-   but its card has no render-appearance row, and there is no headless authoring operation to
-   create or edit a record with a render material, so the 0.5 mm body and 2.0 mm facade bands
-   linked to the Pale Oak record could not be created without hand-editing package files.
-   Expectation: a workshop can author an edge-banding record with thickness, width and render
-   appearance through the window and a headless command, and can list or read records
-   headlessly.
-  Shape: Add the render appearance row (base and optional finish chosen from the workshop
-   render library, unset and lost-id shown as today) to the catalogue record card for every
-   kind that can wear one; add one validated authoring operation in the catalogue write layer
-   used by the card and by a headless `z3l catalogue`/command surface to create, edit, list and
-   read records including thickness, width and `render_material`, reusing `FolderWriter`'s lock
-   and whole-directory validation and never writing package files from UI code directly.
-  Done: A test authors 0.5 mm and 2.0 mm edge-banding records linked to a render material,
-   reloads the package and asserts `Catalogue::banding` and `Catalogue::material` return the
-   new fields and the JSON carries `render_material`; the card edits and clears the appearance;
-   a write naming a missing library number or an invalid width is a named refusal; headless
-   list/read works; cargo xtask ci is green.
-  `files: crates/ui/src/catalogue.rs,crates/catalog/src/write.rs,crates/catalog/src/wire.rs,app/src/cli.rs`
 - `[ ]` **I9** K3 bent panels, profiles and plinths and Basis bent panels import as those entities instead of being refused or baked
   Why: Observation: `plan/questions.md` keeps a Basis `Bent` panel refused with a sentence
    until the bend exists and `crates/import/src/basis/scene.rs` refuses a node with `Bent` or
@@ -233,6 +210,30 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: xtask/src/main.rs,plan/map.md,AGENTS.md,.pi/skills,docs/domain,plan/STATUS.md`
 
 ## Done
+
+- `[x]` **O46** A catalogue record names its render material in the window and headless authoring, so an edge band wears the facade finish
+  Why: Observation: the 2026-12-19 kitchen catalogue (`~/.config/z3l/nomenclature/packages/k3`)
+   holds 2799 edge-banding items, none matching EGGER H1424 or H1713 and existing scenes use
+   legacy 1 mm ids; a record already carries `render_material` in its envelope
+   (`crates/catalog/src/wire.rs`, O16), the catalogue window authors records (O23, O28, O43)
+   but its card has no render-appearance row, and there is no headless authoring operation to
+   create or edit a record with a render material, so the 0.5 mm body and 2.0 mm facade bands
+   linked to the Pale Oak record could not be created without hand-editing package files.
+   Expectation: a workshop can author an edge-banding record with thickness, width and render
+   appearance through the window and a headless command, and can list or read records
+   headlessly.
+  Shape: Add the render appearance row (base and optional finish chosen from the workshop
+   render library, unset and lost-id shown as today) to the catalogue record card for every
+   kind that can wear one; add one validated authoring operation in the catalogue write layer
+   used by the card and by a headless `z3l catalogue`/command surface to create, edit, list and
+   read records including thickness, width and `render_material`, reusing `FolderWriter`'s lock
+   and whole-directory validation and never writing package files from UI code directly.
+  Done: A test authors 0.5 mm and 2.0 mm edge-banding records linked to a render material,
+   reloads the package and asserts `Catalogue::banding` and `Catalogue::material` return the
+   new fields and the JSON carries `render_material`; the card edits and clears the appearance;
+   a write naming a missing library number or an invalid width is a named refusal; headless
+   list/read works; cargo xtask ci is green.
+  `files: crates/ui/src/catalogue.rs,crates/catalog/src/write.rs,crates/catalog/src/wire.rs,app/src/cli.rs` — `f668f01`
 
 - `[x]` **U214** Contact surfaces are an external tool with step guides and live highlights, not a card section
   Why: the contact plane authoring/attach mechanism (H5, ADR 0369) sits inside the

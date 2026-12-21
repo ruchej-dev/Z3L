@@ -32,6 +32,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A catalogue record now carries its Render appearance in the catalogue card — a Base render material and an optional Finish chosen from the workshop render library, with unset, missing-id and finish-needs-base states shown by name — and the same validated authoring is available headlessly through `z3l catalogue list|read|create|edit`, creating and editing thickness, width, properties and render material/finish; a missing record or a render base/finish the library does not carry is refused by name and role before anything is written (O46).
+
 - Contact surfaces are now authored and placed from the Furniture tab's CONTACT SURFACE ribbon group — four icon cells for *Set contact plane*, *Place on contact*, *Detach from host* and *Clear contact plane* with step sentences in the status bar — instead of a placement-card form; an item carrying a contact plane now lands on an opposing allowed host face when carried in the move tool, a bound item in the rotate tool turns only about its contact normal, and the host face is highlighted live during both gestures (U214, ADR 0378).
 
 - Dragging or rotating an authored camera now updates the view looking through that camera live in the same gesture instead of settling on release, and a camera view draws the camera's actual render field as a dashed passepartout frame matching its resolution, aspect and projection, following resolution, aspect and projection changes live (U213).
