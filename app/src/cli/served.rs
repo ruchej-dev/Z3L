@@ -142,6 +142,7 @@ fn attach(args: &McpArgs) -> Result<(), CliError> {
                 mcp::Call::Undo => mcp::undo(&mut session),
                 mcp::Call::Inspect => mcp::Answer::refused(NO_WINDOW),
                 mcp::Call::Materials(request) => mcp::material_request(request, &workshop, previewer.as_deref()),
+                mcp::Call::Open(_) => mcp::Answer::refused(mcp::NO_WINDOW_OPEN),
             };
             pending.answer(answer);
         }

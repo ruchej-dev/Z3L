@@ -363,7 +363,13 @@ impl Chat {
     /// Every batch of the message lands in one scope, so `undo` takes the whole answer back in one
     /// step; the scope closes here when the turn is over, whether it spoke, failed, ran out of
     /// calls or was stopped. A turn that dispatches nothing leaves no entry at all.
-    pub(crate) fn serve(&mut self, session: &mut Session, lang: Lang) {
+    pub(crate) fn serve(
+        &mut self,
+        session: &mut Session,
+        lang: Lang,
+        workshop: &materials::Workshop,
+        surfaces: &mut Vec<mcp::Surface>,
+    ) {
         let Some(mut turn) = self.turn.take() else {
             return;
         };
@@ -374,11 +380,11 @@ impl Chat {
         };
         let scope = *self.scope.get_or_insert_with(|| session.edit_scope());
         {
-            // The door the window is: every batch of the message in its one scope, and the reads
-            // answered by the functions the tool server publishes, so the model in the panel and a
-            // model over MCP read one answer (ADR 0185).
+            // The door the window is: every batch of the message in its one scope, the reads and
+            // material operations answered by the functions the tool server publishes, and a view
+            // operation queued for the shell to open after this step (J36).
             let conversation = &mut self.conversation;
-            let mut door = mcp::MessageDoor::new(session, scope);
+            let mut door = mcp::MessageDoor::new(session, scope).with_workshop(workshop).with_surfaces(surfaces);
             turn.advance(backend, conversation, lang, &mut door);
         }
         self.checklist = turn.checklist().to_vec();

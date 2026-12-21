@@ -15,10 +15,14 @@
 //! Changes when: the read tools change, or the shell stops owning the session a turn edits.
 
 use engine::{BatchOptions, BatchReport, BatchStep, EditScope, Session};
+use materials::{MaterialRequest, Workshop};
 
 use crate::chat::{BATCH_TOOL, CHECKLIST_TOOL, ToolCall, Tools};
-use crate::server::{asking, findings, listing};
-use crate::tools::{Answer, CommandListRequest, FindingsRequest, TOOL_FINDINGS, TOOL_LIST, TOOL_QUERY};
+use crate::server::{asking, findings, listing, material_request};
+use crate::tools::{
+    Answer, CommandListRequest, FindingsRequest, NO_WINDOW_OPEN, OpenRequest, Surface, TOOL_FINDINGS, TOOL_LIST,
+    TOOL_MATERIALS, TOOL_OPEN, TOOL_QUERY,
+};
 
 /// The door one chat message is: the session it edits, the scope every batch of it lands in, and
 /// the reads the model may ask for between the batches.
@@ -26,12 +30,28 @@ use crate::tools::{Answer, CommandListRequest, FindingsRequest, TOOL_FINDINGS, T
 pub struct MessageDoor<'a> {
     session: &'a mut Session,
     scope: EditScope,
+    /// The workshop material library when the shell hands one in; `None` is a headless door.
+    workshop: Option<&'a Workshop>,
+    /// Where a view operation queues the surfaces the host window should open; `None` is headless.
+    surfaces: Option<&'a mut Vec<Surface>>,
 }
 
 impl<'a> MessageDoor<'a> {
     /// The door over `session`, whose every batch lands inside `scope`.
     pub const fn new(session: &'a mut Session, scope: EditScope) -> Self {
-        Self { session, scope }
+        Self { session, scope, workshop: None, surfaces: None }
+    }
+
+    /// The same door over the workshop material library the window and the CLI read (J36).
+    pub const fn with_workshop(mut self, workshop: &'a Workshop) -> Self {
+        self.workshop = Some(workshop);
+        self
+    }
+
+    /// The same door with a place to queue the surfaces a `ui_open` call asks the window to open.
+    pub fn with_surfaces(mut self, surfaces: &'a mut Vec<Surface>) -> Self {
+        self.surfaces = Some(surfaces);
+        self
     }
 }
 
@@ -41,7 +61,44 @@ impl Tools for MessageDoor<'_> {
     }
 
     fn read(&mut self, call: &ToolCall) -> Answer {
-        answer(self.session, call)
+        match call.name.as_str() {
+            TOOL_MATERIALS => {
+                let request = match serde_json::from_value::<MaterialRequest>(call.arguments.clone()) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        return Answer::refused(format!("`{}` cannot read its arguments: {error}", call.name));
+                    }
+                };
+                match self.workshop {
+                    Some(workshop) => material_request(&request, workshop, None),
+                    None => Answer::refused(
+                        "this door has no workshop material library: use `z3l materials`, the material window \
+                         or the MCP `materials` tool, and read channels with `query` (`render_materials`)",
+                    ),
+                }
+            }
+            TOOL_OPEN => {
+                let request = match serde_json::from_value::<OpenRequest>(call.arguments.clone()) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        return Answer::refused(format!("`{}` cannot read its arguments: {error}", call.name));
+                    }
+                };
+                match self.surfaces.as_mut() {
+                    Some(surfaces) => {
+                        surfaces.push(request.surface);
+                        Answer::ok(serde_json::json!({
+                            "surface": request.surface.word(),
+                            "open": true,
+                            "view_state": true,
+                            "revision_moved": false,
+                        }))
+                    }
+                    None => Answer::refused(NO_WINDOW_OPEN),
+                }
+            }
+            _ => answer(self.session, call),
+        }
     }
 }
 
@@ -103,6 +160,69 @@ mod tests {
 
         let found = answer(&session, &ToolCall::new("c3", TOOL_FINDINGS, json!({})));
         assert_eq!(found.body(), &findings(&session));
+    }
+
+    #[test]
+    fn a_view_open_queues_the_surface_with_a_window_and_refuses_without_one() {
+        let (project, _) = testkit::sample_product_project();
+        let mut session = Session::with_directory(project, sample_catalog());
+        let scope = session.edit_scope();
+        let mut door = MessageDoor::new(&mut session, scope);
+        let refused = door.read(&ToolCall::new("c1", TOOL_OPEN, json!({ "surface": "materials" })));
+        assert!(refused.failed(), "a headless door has no window to open");
+        let sentence = refused.body()["error"].as_str().unwrap_or_default();
+        assert!(sentence.contains("without a window"), "the refusal says why: {sentence}");
+        assert!(sentence.contains("ui_open"), "and names the call: {sentence}");
+
+        let scope = session.edit_scope();
+        let mut requested = Vec::new();
+        let (opened, mistyped) = {
+            let mut door = MessageDoor::new(&mut session, scope).with_surfaces(&mut requested);
+            let opened = door.read(&ToolCall::new("c2", TOOL_OPEN, json!({ "surface": "materials" })));
+            let mistyped = door.read(&ToolCall::new("c3", TOOL_OPEN, json!({ "surface": "not_a_window" })));
+            (opened, mistyped)
+        };
+        assert!(!opened.failed(), "an attached door queues the surface: {:?}", opened.body());
+        assert_eq!(opened.body()["surface"], "materials");
+        assert_eq!(opened.body()["view_state"], true);
+        assert_eq!(requested, vec![Surface::Materials], "the host opens what was queued");
+        assert!(mistyped.failed(), "an unknown surface is refused, not guessed");
+    }
+
+    #[test]
+    fn the_materials_tool_reaches_the_workshop_layer_from_a_chat_door() {
+        let folder = testkit::scratch_dir("reads-materials-tool");
+        let store = materials::Store::at(folder);
+        let workshop = materials::Workshop::new(Some(store.clone()));
+        let (project, _) = testkit::sample_product_project();
+        let mut session = Session::with_directory(project, sample_catalog());
+        let scope = session.edit_scope();
+        let mut door = MessageDoor::new(&mut session, scope).with_workshop(&workshop);
+        let created = door.read(&ToolCall::new(
+            "c1",
+            TOOL_MATERIALS,
+            json!({ "action": "create", "id": 7, "name": "Shop oak", "kind": "surface" }),
+        ));
+        assert!(!created.failed(), "the door creates the Surface: {:?}", created.body());
+        let generated = door.read(&ToolCall::new(
+            "c2",
+            TOOL_MATERIALS,
+            json!({
+                "action": "texture_generate",
+                "target": "procedural/oak.png",
+                "settings": { "family": "wood", "width": 32, "height": 32, "seed": 5 },
+                "material": 7,
+            }),
+        ));
+        assert!(!generated.failed(), "the door generates and attaches the decor: {:?}", generated.body());
+        let library = store.read().expect("the library reads");
+        let id = materials::MaterialId::new(7).expect("a positive id");
+        let record = library.get(id).expect("the created record");
+        assert_eq!(
+            record.base().and_then(materials::Base::decor).map(materials::Decor::picture),
+            Some("textures/procedural/oak.png")
+        );
+        assert!(store.root().join("textures/procedural/oak.png").is_file(), "the generated picture landed");
     }
 
     #[test]

@@ -49,9 +49,9 @@ use tokio::time::timeout;
 use crate::ServeError;
 use crate::server::{result, tool_error};
 use crate::tools::{
-    Answer, BatchRequest, CommandListRequest, FindingsRequest, PreviewRequest, RunRequest, TOOL_BATCH, TOOL_FINDINGS,
-    TOOL_INSPECT, TOOL_LIST, TOOL_MATERIALS, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_UNDO, UndoRequest,
-    attached_definitions, parse,
+    Answer, BatchRequest, CommandListRequest, FindingsRequest, OpenRequest, PreviewRequest, RunRequest, TOOL_BATCH,
+    TOOL_FINDINGS, TOOL_INSPECT, TOOL_LIST, TOOL_MATERIALS, TOOL_OPEN, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_UNDO,
+    UndoRequest, attached_definitions, parse,
 };
 
 /// The file the channel publishes its port and token in, inside the settings folder.
@@ -119,6 +119,8 @@ pub enum Call {
     Inspect,
     /// `materials`: one shared material-library operation or a material preview (J34).
     Materials(Box<MaterialRequest>),
+    /// `ui_open`: open or focus one UI surface of the window as view state (J36).
+    Open(OpenRequest),
 }
 
 impl Call {
@@ -133,6 +135,7 @@ impl Call {
             Self::Preview(_) => "preview",
             Self::Inspect => "window report",
             Self::Materials(_) => "material",
+            Self::Open(_) => "open surface",
         }
     }
 }
@@ -756,7 +759,9 @@ These tools drive a running Z3L window: the document a person is looking at, not
 `ui_inspect` first to learn which scenes are open, which one is in front and what is selected; \
 `command_list` names every command this build dispatches and answers the JSON Schema of the one \
 whose id you name; \
-`query` reads the scene and never writes; `render_preview` answers the picture the window draws. A change lands at the next frame of the window, so it is \
+`query` reads the scene and never writes; `render_preview` answers the picture the window draws; \
+`ui_open` opens the Materials window, the Render place or Settings as view state with no revision \
+and no undo entry. A change lands at the next frame of the window, so it is \
 one undo entry the person can take back.";
 
 impl ServerHandler for AttachedServer {
@@ -823,11 +828,13 @@ fn intent(name: &str, arguments: Option<Map<String, Value>>) -> Result<Call, Err
         TOOL_MATERIALS => {
             Call::Materials(Box::new(parse::<MaterialRequest>(TOOL_MATERIALS, arguments).map_err(tool_error)?))
         }
+        TOOL_OPEN => Call::Open(parse::<OpenRequest>(TOOL_OPEN, arguments).map_err(tool_error)?),
         other => {
             return Err(ErrorData::invalid_params(
                 format!(
                     "no tool is named `{other}`; a window offers {TOOL_INSPECT}, {TOOL_LIST}, {TOOL_RUN}, \
-                     {TOOL_BATCH}, {TOOL_UNDO}, {TOOL_QUERY}, {TOOL_FINDINGS}, {TOOL_PREVIEW}, {TOOL_MATERIALS}"
+                     {TOOL_BATCH}, {TOOL_UNDO}, {TOOL_QUERY}, {TOOL_FINDINGS}, {TOOL_PREVIEW}, {TOOL_MATERIALS}, \
+                     {TOOL_OPEN}"
                 ),
                 None,
             ));
@@ -846,6 +853,16 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+
+    #[test]
+    fn the_open_tool_parses_into_the_view_call() {
+        let arguments = serde_json::from_value(json!({ "surface": "render" })).expect("an arguments object");
+        let call = intent(TOOL_OPEN, Some(arguments)).expect("ui_open parses");
+        assert!(
+            matches!(call, Call::Open(request) if request.surface == crate::tools::Surface::Render),
+            "the surface reaches the host as the view call"
+        );
+    }
 
     #[test]
     fn a_token_is_hex_and_differs_between_runs() {

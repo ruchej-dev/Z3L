@@ -21,8 +21,8 @@ use materials::MaterialRequest;
 use model::Id;
 use rmcp::model::{JsonObject, Tool};
 use schemars::JsonSchema;
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// The tool that lists what this build can dispatch.
@@ -43,6 +43,12 @@ pub const TOOL_INSPECT: &str = "ui_inspect";
 pub const TOOL_PREVIEW: &str = "render_preview";
 /// The tool that performs the material-library operations the window and the CLI share (J34).
 pub const TOOL_MATERIALS: &str = "materials";
+/// The tool that opens or focuses a user-interface surface of the running window (J36).
+pub const TOOL_OPEN: &str = "ui_open";
+
+/// The sentence `ui_open` answers with in a process that has no window to open a surface in.
+pub const NO_WINDOW_OPEN: &str = "this process serves a document without a window: `ui_open` asks the window a person is looking \
+     at to open a surface, and there is none here";
 
 /// The arguments of `render_preview`: the size of the picture.
 ///
@@ -513,6 +519,15 @@ pub fn headless_definitions() -> Vec<Tool> {
              linear RGB, 0 to 1.",
             object_schema::<MaterialRequest>(),
         ),
+        Tool::new(
+            TOOL_OPEN,
+            "Open or focus a user-interface surface of the running window as view state: `materials` \
+             opens the Render place's Materials window, `render` shows the active tab's Render place \
+             and `settings` opens the Settings window. It changes no document data, moves no revision \
+             and leaves no undo entry. A process with no window attached refuses it and says so: then \
+             tell the person the surface's path in the interface instead.",
+            object_schema::<OpenRequest>(),
+        ),
     ]
 }
 
@@ -532,6 +547,39 @@ pub fn attached_definitions() -> Vec<Tool> {
         object_schema::<InspectRequest>(),
     ));
     tools
+}
+
+/// A user-interface surface of the running window that a view operation can open or focus (J36).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Surface {
+    /// The Render place's Materials window.
+    Materials,
+    /// The active tab's Render place.
+    Render,
+    /// The Settings window.
+    Settings,
+}
+
+impl Surface {
+    /// The wire word for the surface, the same on the channel and in the chat wire.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Materials => "materials",
+            Self::Render => "render",
+            Self::Settings => "settings",
+        }
+    }
+}
+
+/// The arguments of `ui_open`: the one surface to open or focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpenRequest {
+    /// The surface to open or focus: `materials` (the Render place's Materials window), `render`
+    /// (the active tab's Render place) or `settings` (the Settings window). This is view state: it
+    /// writes no document data, moves no revision and leaves no undo entry.
+    pub surface: Surface,
 }
 
 /// The arguments of `ui_inspect`: none.
@@ -613,7 +661,17 @@ mod tests {
         let names: Vec<&str> = headless.iter().map(|tool| tool.name.as_ref()).collect();
         assert_eq!(
             names,
-            vec![TOOL_LIST, TOOL_RUN, TOOL_BATCH, TOOL_UNDO, TOOL_QUERY, TOOL_FINDINGS, TOOL_PREVIEW, TOOL_MATERIALS]
+            vec![
+                TOOL_LIST,
+                TOOL_RUN,
+                TOOL_BATCH,
+                TOOL_UNDO,
+                TOOL_QUERY,
+                TOOL_FINDINGS,
+                TOOL_PREVIEW,
+                TOOL_MATERIALS,
+                TOOL_OPEN,
+            ]
         );
         let offered = attached_definitions();
         let attached: Vec<&str> = offered.iter().map(|tool| tool.name.as_ref()).collect();
@@ -628,10 +686,27 @@ mod tests {
                 TOOL_FINDINGS,
                 TOOL_PREVIEW,
                 TOOL_MATERIALS,
+                TOOL_OPEN,
                 TOOL_INSPECT,
             ],
             "an attached channel adds the window's own report to the same tools"
         );
+    }
+
+    #[test]
+    fn the_open_tool_reads_its_three_surfaces_and_refuses_another() {
+        let arguments =
+            serde_json::from_value::<JsonObject>(json!({ "surface": "materials" })).expect("an arguments object");
+        let request: OpenRequest = parse(TOOL_OPEN, Some(arguments)).expect("a surface parses");
+        assert_eq!(request.surface, Surface::Materials);
+        assert_eq!(Surface::Render.word(), "render");
+        assert_eq!(Surface::Settings.word(), "settings");
+
+        let arguments =
+            serde_json::from_value::<JsonObject>(json!({ "surface": "library" })).expect("an arguments object");
+        let refusal = parse::<OpenRequest>(TOOL_OPEN, Some(arguments)).expect_err("an unknown surface is refused");
+        let sentence = refusal.body()["error"].as_str().unwrap_or_default();
+        assert!(sentence.contains("library"), "the sentence names the value: {sentence}");
     }
 
     #[test]

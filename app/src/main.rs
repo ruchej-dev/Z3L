@@ -2277,6 +2277,7 @@ impl App {
                 let previewer = self.render_state.clone().map(preview::ScenePreview::new);
                 mcp::material_request(request, &workshop, previewer.as_ref().map(|p| p as &dyn mcp::Previewer))
             }
+            mcp::Call::Open(request) => self.open_surface(request.surface),
             mcp::Call::Dispatch(request) => {
                 // A batch that arrives while a chat turn is open lands in the turn's own edit scope,
                 // so a process that edits in several calls of one message leaves one undo entry
@@ -2295,6 +2296,28 @@ impl App {
                 answer
             }
         }
+    }
+
+    /// Opens or focuses one user-interface surface as view state (J36).
+    ///
+    /// The same view state the interface's own controls write: the Materials window, the active
+    /// tab's Render place and Settings. Nothing here touches the document, its revision or its undo
+    /// history; the answer says so in the same words the `ui_open` tool publishes.
+    fn open_surface(&mut self, surface: mcp::Surface) -> mcp::Answer {
+        match surface {
+            mcp::Surface::Materials => self.material_window.open(),
+            mcp::Surface::Render => self.tabs.active_mut().render_open = true,
+            mcp::Surface::Settings => {
+                self.settings_open = true;
+                self.settings_notice = None;
+            }
+        }
+        mcp::Answer::ok(serde_json::json!({
+            "surface": surface.word(),
+            "open": true,
+            "view_state": true,
+            "revision_moved": false,
+        }))
     }
 
     /// Whether a gesture holds the window, so a command would land in the middle of it.
@@ -2357,8 +2380,15 @@ impl App {
         if self.gesture_in_flight() {
             return;
         }
-        let document = self.tabs.active_mut();
-        document.chat.serve(&mut document.session, lang);
+        let workshop = materials::Workshop::new(self.settings_store.materials());
+        let mut surfaces = Vec::new();
+        {
+            let document = self.tabs.active_mut();
+            document.chat.serve(&mut document.session, lang, &workshop, &mut surfaces);
+        }
+        for surface in surfaces {
+            let _ = self.open_surface(surface);
+        }
     }
 
     /// Draws the assistant panel and performs the one action it asked for.
