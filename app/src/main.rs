@@ -978,11 +978,12 @@ impl App {
     /// The map is the window's list of users and of ids that are gone; it is derived, so it is rebuilt
     /// only when something it is derived from changed, and never on a frame that changed nothing.
     fn refresh_material_use(&mut self, library: &materials::Catalog) {
-        let key: Vec<(u64, u64)> = self
-            .tabs
-            .iter()
-            .map(|(_, document)| (document.session.project().revision().get(), document.session.materials_version()))
-            .collect();
+        let mut key: Vec<(u64, u64)> = vec![(self.tabs.active_id().0, 0)];
+        key.extend(
+            self.tabs.iter().map(|(_, document)| {
+                (document.session.project().revision().get(), document.session.materials_version())
+            }),
+        );
         if key == self.material_use_key {
             return;
         }
@@ -997,6 +998,20 @@ impl App {
             }
         }
         used.missing = used.named.keys().copied().filter(|id| library.get(*id).is_none()).collect();
+        let active = self.tabs.active();
+        let mut collect = |project: &model::Project| {
+            for (reference, _) in project.nodes_by_material() {
+                if let Some(material) = materials::MaterialId::new(reference.get()) {
+                    used.scene.insert(material);
+                }
+            }
+        };
+        collect(active.session.project());
+        for id in active.session.project().query(&model::NodeQuery::any().with_kind(model::StructuralKind::Instance)) {
+            if let Some(document) = active.session.instances().document(id) {
+                collect(document);
+            }
+        }
         self.material_use = used;
         self.material_use_key = key;
     }

@@ -658,6 +658,16 @@ messages! {
     MaterialPickerBuiltIn = ["Plain board", "Плита без записи"],
     MaterialPickerNoBoards = ["The catalogue holds no board for a panel.", "В каталоге нет плиты для панели."],
     MaterialPickerPreview = ["Preview", "Предпросмотр"],
+    MaterialsSceneFilter = ["Scene materials", "Материалы сцены"],
+    MaterialsSceneFilterHint = [
+        "Show only materials used in the active scene",
+        "Показать только материалы, используемые в активной сцене"
+    ],
+    MaterialsSceneEmpty = ["This scene uses no material yet.", "В этой сцене пока нет материалов."],
+    MaterialsSceneNoMatch = [
+        "No scene material matches.",
+        "Среди материалов сцены нет подходящих."
+    ],
     SectionSurface = ["Surface", "Поверхность"],
     SectionDecorMapping = ["Picture placement", "Раскладка рисунка"],
     DecorFromRecord = ["The material record's numbers", "Числа из записи материала"],

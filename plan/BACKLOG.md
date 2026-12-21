@@ -118,21 +118,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **Y51** Show progressive intermediate render results while a render runs
-  Why: During a render the user sees only a progress bar, not intermediate image results; the
-   owner wants to watch the image emerge while rendering, like progressive previews in modern
-   renderers.
-  Shape: Audit how the tracer publishes snapshots/checkpoints and how the live render pane and
-   Render place consume them; show intermediate image results during a render
-   (progressive/accumulated or denoised periodic checkpoints) in the picture area, updating at
-   a readable throttle without hurting render throughput; make sure the final result replaces
-   the intermediate cleanly, Cancel stops updates, camera draft and full run paths both work,
-   and large images do not cause stalls; add tests for publishing/consuming intermediate frames
-   and a visual/manual check of progressive display.
-  Done: While a render runs the picture area shows evolving intermediate results instead of
-   only a bar; intermediate frames update cleanly and are replaced by the final image; tests
-   cover the publication/display path and cancellation; cargo xtask ci is green.
-  `files: app/src/render_place.rs,crates/ui/src/render_page.rs,crates/final/src/lib.rs,app/src/scene_build.rs,crates/text/src/messages.rs`
 - `[ ]` **Y52** Render start: no mosaic/distorted first frame and no Settled badge over the picture
   Why: During the first render start the picture shows a mosaic/distorted image that reads as a
    bug (likely an unconverted/low-resolution first snapshot or draft being displayed), and a
@@ -319,6 +304,22 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/environment_load.rs,crates/ui/src/render_page.rs,crates/model/src/environment.rs,crates/text/src/messages.rs,assets/hdr`
 
 ## Done
+
+- `[x]` **Y51** Show progressive intermediate render results while a render runs
+  Why: During a render the user sees only a progress bar, not intermediate image results; the
+   owner wants to watch the image emerge while rendering, like progressive previews in modern
+   renderers.
+  Shape: Audit how the tracer publishes snapshots/checkpoints and how the live render pane and
+   Render place consume them; show intermediate image results during a render
+   (progressive/accumulated or denoised periodic checkpoints) in the picture area, updating at
+   a readable throttle without hurting render throughput; make sure the final result replaces
+   the intermediate cleanly, Cancel stops updates, camera draft and full run paths both work,
+   and large images do not cause stalls; add tests for publishing/consuming intermediate frames
+   and a visual/manual check of progressive display.
+  Done: While a render runs the picture area shows evolving intermediate results instead of
+   only a bar; intermediate frames update cleanly and are replaced by the final image; tests
+   cover the publication/display path and cancellation; cargo xtask ci is green.
+  `files: app/src/render_place.rs,crates/ui/src/render_page.rs,crates/final/src/lib.rs,app/src/scene_build.rs,crates/text/src/messages.rs` — `9c28703`
 
 - `[x]` **Y50** Render settings window redesign, region UX, camera settings and copy feedback
   Why: The Render place/card still reads like a draft: Atmosphere sits above the Global light
