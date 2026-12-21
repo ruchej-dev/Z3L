@@ -1565,9 +1565,11 @@ mod tests {
         // The first checkpoint arrives within a sample or two of a small image; the loop is bounded so
         // a machine that cannot publish at all fails on the assertion rather than hanging.
         let mut waited = 0;
-        // A busy machine may take longer than the usual first checkpoint to compile the pipeline;
-        // the bound only keeps a broken run from hanging the suite, not a performance limit.
-        while place.picture().is_none() && waited < 10_000 {
+        // A busy machine or a GPU held by another fixture in this binary can take a minute to
+        // compile the pipeline and publish the first checkpoint; the bound only keeps a broken run
+        // from hanging the suite, not a performance limit (Y38 observed the 20 s bound fail while
+        // the learned-denoiser fixture held the device for 70 s).
+        while place.picture().is_none() && waited < 120_000 {
             place.poll(&ctx, Some(&state));
             std::thread::sleep(Duration::from_millis(2));
             waited += 1;
