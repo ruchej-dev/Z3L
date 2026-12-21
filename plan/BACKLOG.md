@@ -118,33 +118,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **Y50** Render settings window redesign, region UX, camera settings and copy feedback
-  Why: The Render place/card still reads like a draft: Atmosphere sits above the Global light
-   checkbox that enables it, the Light mix checkbox is unclear (owner asks for Maxwell-like
-   naming), the selected camera's settings cannot be changed there, choosing a render-object
-   node from a dropdown is unusable in a thousand-object scene, the Area/Region controls live
-   at the bottom with unnecessary coordinates/sizes and an object picker, the header shows a
-   pointless 'Scene: Untitled', and the copy-path button shows a 'Path copied' line that breaks
-   layout instead of using an icon and the status bar.
-  Shape: Redesign the main render card/settings window using established 3D render-window
-   conventions (e.g. Maxwell/Corona/Blender): group sections clearly and put the region/area
-   controls at the top; fix the Atmosphere vs Global light hierarchy and rename Light mix and
-   related controls to clear, informative labels; make the selected camera's settings editable
-   in the render settings (reuse camera card/commands or a camera section) including focus;
-   remove the need to pick a render object node from a dropdown — the render form offers whole
-   scene vs drawn frame/region only, with region defined by the viewport-dragged frame, and
-   remove region coordinates/sizes from the card; while choosing a region frame keep a dimmed
-   full-scene draft visible in the viewport so the maker sees where the frame is drawn; remove
-   the header scene-name clutter and move any useful info to the status bar; replace Copy path
-   with an icon button and report 'copied' in the status bar instead of adding a line under it;
-   audit every control/label, add tests for actions and layout, and record the UX decisions in
-   the note.
-  Done: The render settings window is organised by real render-workflow sections with clear
-   light/environment naming, editable selected-camera settings, top region controls, no region
-   numbers or object-node dropdown, dimmed full-scene draft during region selection, no
-   scene-name header clutter, icon-based copy with status-bar feedback; tests and visual check
-   pass; cargo xtask ci is green.
-  `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/document.rs,app/src/render_plan.rs,crates/ui/src/camera_card.rs,crates/text/src/messages.rs`
 - `[ ]` **Y51** Show progressive intermediate render results while a render runs
   Why: During a render the user sees only a progress bar, not intermediate image results; the
    owner wants to watch the image emerge while rendering, like progressive previews in modern
@@ -346,6 +319,34 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/environment_load.rs,crates/ui/src/render_page.rs,crates/model/src/environment.rs,crates/text/src/messages.rs,assets/hdr`
 
 ## Done
+
+- `[x]` **Y50** Render settings window redesign, region UX, camera settings and copy feedback
+  Why: The Render place/card still reads like a draft: Atmosphere sits above the Global light
+   checkbox that enables it, the Light mix checkbox is unclear (owner asks for Maxwell-like
+   naming), the selected camera's settings cannot be changed there, choosing a render-object
+   node from a dropdown is unusable in a thousand-object scene, the Area/Region controls live
+   at the bottom with unnecessary coordinates/sizes and an object picker, the header shows a
+   pointless 'Scene: Untitled', and the copy-path button shows a 'Path copied' line that breaks
+   layout instead of using an icon and the status bar.
+  Shape: Redesign the main render card/settings window using established 3D render-window
+   conventions (e.g. Maxwell/Corona/Blender): group sections clearly and put the region/area
+   controls at the top; fix the Atmosphere vs Global light hierarchy and rename Light mix and
+   related controls to clear, informative labels; make the selected camera's settings editable
+   in the render settings (reuse camera card/commands or a camera section) including focus;
+   remove the need to pick a render object node from a dropdown — the render form offers whole
+   scene vs drawn frame/region only, with region defined by the viewport-dragged frame, and
+   remove region coordinates/sizes from the card; while choosing a region frame keep a dimmed
+   full-scene draft visible in the viewport so the maker sees where the frame is drawn; remove
+   the header scene-name clutter and move any useful info to the status bar; replace Copy path
+   with an icon button and report 'copied' in the status bar instead of adding a line under it;
+   audit every control/label, add tests for actions and layout, and record the UX decisions in
+   the note.
+  Done: The render settings window is organised by real render-workflow sections with clear
+   light/environment naming, editable selected-camera settings, top region controls, no region
+   numbers or object-node dropdown, dimmed full-scene draft during region selection, no
+   scene-name header clutter, icon-based copy with status-bar feedback; tests and visual check
+   pass; cargo xtask ci is green.
+  `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/document.rs,app/src/render_plan.rs,crates/ui/src/camera_card.rs,crates/text/src/messages.rs` — `1eeee89`
 
 - `[x]` **U229** Material window: pick an object and assign the selected material
   Why: Assigning a material to an object currently requires selecting the object first and

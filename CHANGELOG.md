@@ -22,6 +22,7 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Render settings are reorganised around the render workflow: frame-area choice (whole scene or drawn region) sits at the top with no crop numbers or node picker, the selected authored camera gets its editable projection/lens/focus card, light settings put Global light before the atmosphere and name per-light kept channels **Multilight**, the scene name leaves the header, and copying the save path is an icon with status-bar feedback (Y50).
 - The material window now has an **Assign to object** action: the window steps aside, shows a compact pick hint and assigns the open render material to the panel or object you click in the viewport in one undo entry, then returns with the assigned node named in its status; Escape or Cancel leaves the scene untouched and catalogue instances explain why they cannot take the material (U229).
 - The live render pane now shows its picture centred and letterboxed with a compact centred bar of preview controls — camera, preset, samples, Scene view, a Settings gear that opens the full Render place, and Render/Stop — clear of the side panels (Y49).
 - The camera card gains a folded **Camera presets** section with a searchable list of camera and phone lenses (sensor height, focal length, f-stop, focus distance and frame size); choosing one applies its projection, lens and frame in one undo entry, the fields stay editable, and any manual mix reads **Custom** (U228).
