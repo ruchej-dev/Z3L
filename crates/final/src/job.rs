@@ -614,7 +614,9 @@ pub fn run(
             reservoir_lights: settings.reservoir_lights,
             spectral: settings.spectral,
             retire: settings.retire,
-            denoise_levels: settings.denoise_levels,
+            // The filter's levels are the filter's work: with the filter off the samples are the
+            // picture (`Pictures::finished` returns raw), so skip its host passes entirely (Y43).
+            denoise_levels: if settings.denoise { settings.denoise_levels } else { 0 },
             aovs: settings.aovs(),
             light_ids,
         },

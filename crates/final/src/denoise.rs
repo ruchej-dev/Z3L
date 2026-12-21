@@ -372,11 +372,24 @@ impl Frame {
     /// The same filter with explicit levels and variance guidance: the learned denoiser's wider
     /// prior (`LEARNED_LEVELS`, `LEARNED_SIGMA_VARIANCE`) and the plain filter's own numbers.
     pub fn filtered_with(&self, signal_sigma: f32, levels: u32, variance_gain: f32) -> Vec<[f32; 3]> {
+        self.filtered_with_cancel(signal_sigma, levels, variance_gain, &|| false).unwrap_or_default()
+    }
+
+    fn filtered_with_cancel(
+        &self,
+        signal_sigma: f32,
+        levels: u32,
+        variance_gain: f32,
+        cancel: &(impl Fn() -> bool + Sync),
+    ) -> Option<Vec<[f32; 3]>> {
+        if cancel() {
+            return None;
+        }
         let mut source: Vec<[f32; 3]> = self.pixels.iter().map(|pixel| finite(pixel.mean)).collect();
         // Zero levels is the samples themselves: no firefly guard and no kernel runs, so the picture
         // a diagnostic with `--denoise-levels 0` writes is the raw average unchanged (Y40).
         if levels == 0 {
-            return source;
+            return Some(source);
         }
         // A caustic through glass can land a whole sample on a bright face once in a thousand draws:
         // a bright speck survives every average and the filter spreads it into a stain. A three-by-
@@ -387,6 +400,9 @@ impl Frame {
         if width > 2 && self.height > 2 {
             let mut medians = vec![0.0f32; source.len()];
             for y in 0..self.height as usize {
+                if cancel() {
+                    return None;
+                }
                 for x in 0..width {
                     let mut window = [0.0f32; 9];
                     let mut count = 0usize;
@@ -414,16 +430,24 @@ impl Frame {
                 }
             }
         }
+        if cancel() {
+            return None;
+        }
         let mut target = vec![[0.0f32; 3]; source.len()];
         // The normals are made unit once instead of once per tap, which is a square root per pixel
         // and level rather than twenty-five.
         let normals: Vec<[f32; 3]> = self.guides.iter().map(Guide::unit_normal).collect();
         let geometric_normals: Vec<[f32; 3]> = self.guides.iter().map(Guide::unit_geometric_normal).collect();
         let variances: Vec<f32> = self.pixels.iter().map(|pixel| luminance(finite(pixel.variance)).max(0.0)).collect();
-        let gradients: Vec<(f32, f32)> = (0..self.height)
-            .flat_map(|y| (0..self.width).map(move |x| (x, y)))
-            .map(|(x, y)| self.distance_gradient(x, y))
-            .collect();
+        let mut gradients: Vec<(f32, f32)> = Vec::with_capacity(self.pixels.len());
+        for y in 0..self.height {
+            if cancel() {
+                return None;
+            }
+            for x in 0..self.width {
+                gradients.push(self.distance_gradient(x, y));
+            }
+        }
         let width = self.width as usize;
         // A level is one pass over the whole image and every row of it is independent, so the rows are
         // shared out: a megapixel of the configured levels is a fraction of one core's second on
@@ -437,10 +461,16 @@ impl Frame {
         let threads = cores.clamp(1, (self.height as usize).max(1));
         let band = (self.height as usize).div_ceil(threads).max(1);
         for level in 0..levels {
+            if cancel() {
+                return None;
+            }
             let step = 1i32 << level;
             let (rows, source_now) = (self.height, &source);
             let run = |first: usize, chunk: &mut [[f32; 3]]| {
                 for (row, line) in chunk.chunks_mut(width).enumerate() {
+                    if cancel() {
+                        return;
+                    }
                     let Some(y) = u32::try_from(first + row).ok().filter(|y| *y < rows) else { continue };
                     for (x, slot) in line.iter_mut().enumerate() {
                         *slot = self.filter_at(
@@ -468,9 +498,12 @@ impl Frame {
                     }
                 });
             }
+            if cancel() {
+                return None;
+            }
             std::mem::swap(&mut source, &mut target);
         }
-        source
+        Some(source)
     }
 
     /// The frame split by albedo for a demodulated diffuse-indirect filter, and the albedo itself.
@@ -549,23 +582,53 @@ impl Frame {
 
     /// The filter and blend with explicit levels, signal and variance stops.
     pub fn denoise_with(&self, signal_sigma: f32, levels: u32, variance_gain: f32) -> Vec<[f32; 3]> {
-        if levels == 0 {
-            return self.pixels.iter().map(|pixel| finite(pixel.mean)).collect();
+        self.denoise_with_cancel(signal_sigma, levels, variance_gain, &|| false).unwrap_or_default()
+    }
+
+    /// The same filter that stops when `progress` is cancelled (Y43).
+    pub(crate) fn denoise_with_progress(
+        &self,
+        signal_sigma: f32,
+        levels: u32,
+        variance_gain: f32,
+        progress: &crate::gpu::Progress,
+    ) -> Option<Vec<[f32; 3]>> {
+        self.denoise_with_cancel(signal_sigma, levels, variance_gain, &|| progress.cancelled())
+    }
+
+    fn denoise_with_cancel(
+        &self,
+        signal_sigma: f32,
+        levels: u32,
+        variance_gain: f32,
+        cancel: &(impl Fn() -> bool + Sync),
+    ) -> Option<Vec<[f32; 3]>> {
+        if cancel() {
+            return None;
         }
-        let filtered = self.filtered_with(signal_sigma, levels, variance_gain);
-        self.pixels
-            .iter()
-            .zip(filtered)
-            .map(|(pixel, filtered)| {
+        if levels == 0 {
+            return Some(self.pixels.iter().map(|pixel| finite(pixel.mean)).collect());
+        }
+        let filtered = self.filtered_with_cancel(signal_sigma, levels, variance_gain, cancel)?;
+        let width = self.width as usize;
+        let mut out = Vec::with_capacity(self.pixels.len());
+        for row in self.pixels.chunks(width.max(1)) {
+            if cancel() {
+                return None;
+            }
+            for pixel in row {
+                let index = out.len();
+                let filtered = filtered.get(index).copied().unwrap_or([0.0; 3]);
                 let weight = blend_weight(pixel.count, pixel.mean, pixel.variance);
                 let raw = finite(pixel.mean);
-                [
+                out.push([
                     raw[0] + (filtered[0] - raw[0]) * weight,
                     raw[1] + (filtered[1] - raw[1]) * weight,
                     raw[2] + (filtered[2] - raw[2]) * weight,
-                ]
-            })
-            .collect()
+                ]);
+            }
+        }
+        Some(out)
     }
 
     /// The pixel index of one coordinate, or `None` outside the image.

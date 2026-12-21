@@ -31,6 +31,7 @@
 //! Changes when: what a run needs from the shell, what the page shows while it runs, or where a save
 //! lands, changes.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -75,7 +76,7 @@ struct RunThread {
     device: wgpu::Device,
     queue: wgpu::Queue,
     ctx: egui::Context,
-    frame: scene::SceneFrame,
+    frame: Arc<scene::SceneFrame>,
     camera: scene::Camera,
     revision: u64,
     light_ids: r#final::LightIds,
@@ -263,6 +264,11 @@ pub(crate) struct RenderPlace {
     /// The tracer the last run left behind, kept so the next camera draft reuses its compiled
     /// pipelines and the frame's BVH instead of rebuilding them on every turn (U167).
     tracer: Option<Tracer>,
+    /// A tracer being compiled on a background thread for the first run (Y43).
+    warming: Option<JoinHandle<Option<Tracer>>>,
+    /// The scene path and environment the loaded map was decoded from, so camera moves do not
+    /// re-read an HDRI from disk every draft (Y43).
+    environment_key: Option<(Option<PathBuf>, model::Environment)>,
     /// The HDRI environment map loaded from the document's path for the next run (Y32).
     environment_map: Option<scene::EnvironmentMap>,
     /// The kept light mix of the last mixed render and its per-light overrides (Y27).
@@ -273,6 +279,16 @@ pub(crate) struct RenderPlace {
     pending_plan: Option<Result<crate::render_plan::WindowPlan, String>>,
     /// Each scene light's own linear colour by node id, for turning a chosen colour into a scale (Y27).
     light_bases: Vec<(u64, [f32; 3])>,
+}
+
+impl Drop for RenderPlace {
+    fn drop(&mut self) {
+        // A background warm-up still compiling owns the device: joining it before the tab and the
+        // window drop their GPU handles keeps a detached thread off process teardown (Y43).
+        if let Some(thread) = self.warming.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 impl RenderPlace {
@@ -296,6 +312,8 @@ impl RenderPlace {
             draft_due: None,
             draft_pending: false,
             tracer: None,
+            warming: None,
+            environment_key: None,
             environment_map: None,
             mix: None,
             light_ids: r#final::LightIds::default(),
@@ -419,8 +437,69 @@ impl RenderPlace {
     }
 
     /// Stores the decoded HDRI map the document asks for before a run starts (Y32).
+    #[cfg(test)]
     pub(crate) fn set_environment_map(&mut self, map: Option<scene::EnvironmentMap>) {
         self.environment_map = map;
+    }
+
+    /// Loads and caches the scene's HDRI map when its path or environment setting changed (Y43).
+    ///
+    /// A camera move asks for another draft with the same document, so the decoded map is reused
+    /// instead of reading and parsing the HDR picture on every pointer frame.
+    pub(crate) fn prepare_environment(
+        &mut self,
+        scene_path: Option<&Path>,
+        environment: &model::Environment,
+    ) -> Result<(), String> {
+        let key = (scene_path.map(Path::to_path_buf), environment.clone());
+        if self.environment_key.as_ref() == Some(&key) {
+            return Ok(());
+        }
+        let map = crate::environment_load::load_environment_map(scene_path, environment)?;
+        self.environment_map = map;
+        self.environment_key = Some(key);
+        Ok(())
+    }
+
+    /// Compiles the tracer on a background thread so the first render does not pay the driver's
+    /// shader compilation when it starts (Y43).
+    pub(crate) fn warm(&mut self, render_state: Option<&egui_wgpu::RenderState>) {
+        if self.tracer.is_some() || self.warming.is_some() {
+            return;
+        }
+        let Some(state) = render_state else {
+            return;
+        };
+        let device = state.device.clone();
+        let queue = state.queue.clone();
+        let Ok(thread) = std::thread::Builder::new().name("z3l-final-warm".to_owned()).spawn(move || {
+            let tracer = r#final::Tracer::new(&device).ok();
+            let mut tracer = tracer?;
+            // Pipeline creation alone is not the whole driver cost: the first dispatch compiles the
+            // shader programs on some drivers. Trace one 16 x 16 pixel sample of an empty frame on
+            // the background thread, so the first render finds both pipelines ready (Y43).
+            let request = r#final::Request::new(r#final::MIN_SIDE, r#final::MIN_SIDE, 1).ok()?;
+            let settings = r#final::Settings::new(request, 1.0).ok()?.without_denoise();
+            let progress = r#final::Progress::new(1);
+            let snapshots = r#final::Snapshots::new();
+            let light_ids = r#final::LightIds::default();
+            if let Ok(camera) = scene::Camera::new(geom::DVec3::ZERO, 1_000.0) {
+                let frame = scene::SceneFrame::default();
+                let _ = r#final::run(
+                    &mut tracer,
+                    &device,
+                    &queue,
+                    r#final::Input { frame: &frame, camera, revision: 0, light_ids: &light_ids },
+                    &settings,
+                    &progress,
+                    &snapshots,
+                );
+            }
+            Some(tracer)
+        }) else {
+            return;
+        };
+        self.warming = Some(thread);
     }
 
     /// Whether the place holds a free camera of its own, detached from the scene's.
@@ -512,6 +591,12 @@ impl RenderPlace {
         self.preview_active && self.preview.is_some()
     }
 
+    /// Whether the background warm-up handed a tracer to the place, for a shot test (Y43).
+    #[cfg(test)]
+    pub(crate) fn is_tracer_ready(&self) -> bool {
+        self.tracer.is_some()
+    }
+
     /// The camera a run would use: the place's free one when it has one, the scene's own otherwise.
     pub(crate) fn camera_for(&self, document: scene::Camera) -> scene::Camera {
         self.free_camera.unwrap_or(document)
@@ -585,17 +670,17 @@ impl RenderPlace {
         }
     }
 
-    /// A drag ended: redraw from the settled camera when the place already holds a picture or a run.
+    /// A drag ended: redraw from the settled camera after the interactive debounce (Y43).
     pub(crate) fn settle_camera(&mut self) {
         if self.free_camera.is_some() {
-            self.schedule(Duration::ZERO);
+            self.schedule(FULL_REDRAW_DELAY);
         }
     }
 
-    /// The wheel moved: redraw once the notches pause, unless a drag is still pending.
+    /// The wheel moved: redraw once the notches have paused for the same debounce (Y43).
     pub(crate) fn settle_zoom(&mut self) {
         if self.free_camera.is_some() {
-            self.schedule(ZOOM_SETTLE);
+            self.schedule(FULL_REDRAW_DELAY);
         }
     }
 
@@ -609,30 +694,41 @@ impl RenderPlace {
         self.draft_due.is_some() || self.draft_pending
     }
 
-    /// Takes the due camera redraw, if it is time and no full run is in flight.
+    /// Takes the due full-quality redraw, once the debounce has passed and no worker still holds
+    /// the tracer (Y43).
+    ///
+    /// A draft or full run still finishing is cancelled and waited for, so the new run takes the
+    /// tracer it hands back instead of compiling a second pipeline; the pending redraw stays due
+    /// and the frame loop asks for the next frame.
     pub(crate) fn take_due_re_render(&mut self, now: Instant) -> bool {
         match self.pending {
-            Some(at) if now >= at && self.job.is_none() => {
+            Some(at) if now >= at => {
+                if let Some(job) = &self.job {
+                    job.progress.cancel();
+                    return false;
+                }
+                if let Some(draft) = &self.draft {
+                    draft.progress.cancel();
+                    return false;
+                }
                 self.pending = None;
                 self.draft_due = None;
                 self.draft_pending = false;
-                if let Some(draft) = &self.draft {
-                    draft.progress.cancel();
-                }
                 true
             }
             _ => false,
         }
     }
 
-    /// Takes the due draft preview start, if the place is in camera mode and no draft is running.
+    /// Takes the due cheap interactive draft start, if the place is in camera mode and no worker
+    /// holds the tracer (Y43).
     pub(crate) fn take_due_draft(&mut self, now: Instant) -> bool {
         if self.mode != PictureMode::Camera {
             self.draft_due = None;
             return false;
         }
         match self.draft_due {
-            Some(at) if now >= at && self.draft.is_none() => {
+            Some(at) if now >= at && self.draft.is_none() && self.job.is_none() => {
                 self.draft_due = None;
                 true
             }
@@ -747,7 +843,14 @@ impl RenderPlace {
     /// the camera, so it stays the few hundred milliseconds it is for and never pays for the
     /// expensive final-render passes the page keeps for the plate (Y20, Y21).
     fn draft_settings(&self, request: r#final::Request) -> Result<RenderSettings, String> {
-        self.base_settings(request)?.with_light_mix(false).with_time_budget(0.0).map_err(|error| error.to_string())
+        self.base_settings(request)?
+            .with_light_mix(false)
+            .with_time_budget(0.0)
+            // An interactive pass is raw samples: the split à-trous filter on the host was the
+            // draft's whole cost, and it settles on the full run rather than on every camera move
+            // (Y43).
+            .map(RenderSettings::without_denoise)
+            .map_err(|error| error.to_string())
     }
 
     /// The full-resolution picture the look asks for, blended from the kept pair (Y23).
@@ -828,6 +931,14 @@ impl RenderPlace {
     /// is still current, and the last finished picture stays underneath it all the while.
     pub(crate) fn poll(&mut self, ctx: &eframe::egui::Context, render_state: Option<&egui_wgpu::RenderState>) -> bool {
         let mut changed = false;
+        // A finished background warm-up keeps its tracer for the next run (Y43).
+        if self.warming.as_ref().is_some_and(JoinHandle::is_finished)
+            && let Some(thread) = self.warming.take()
+            && let Ok(Some(tracer)) = thread.join()
+            && self.tracer.is_none()
+        {
+            self.tracer = Some(tracer);
+        }
         if let Some(state) = render_state {
             changed |= self.take_finished_draft(Some(state));
             changed |= self.take_finished(Some(state));
@@ -1075,7 +1186,7 @@ impl RenderPlace {
 
     /// Hands the textures back to the window's renderer, so a replaced picture leaves none behind.
     #[cfg(test)]
-    fn release(&mut self, state: &egui_wgpu::RenderState) {
+    pub(crate) fn release(&mut self, state: &egui_wgpu::RenderState) {
         for slot in [&mut self.shown, &mut self.preview] {
             if let Some(shown) = slot.take() {
                 state.renderer.write().free_texture(&shown.id);
@@ -1090,22 +1201,31 @@ impl RenderPlace {
         let RunThread { name, device, queue, ctx, frame, camera, revision, light_ids, settings, progress, snapshots } =
             setup;
         let cached = self.tracer.take();
+        let warming = if cached.is_none() { self.warming.take() } else { None };
         std::thread::Builder::new().name(name.to_owned()).spawn(move || {
             let mut tracer = match cached {
                 Some(tracer) => tracer,
-                None => match Tracer::new(&device) {
-                    Ok(tracer) => tracer,
-                    Err(error) => {
-                        ctx.request_repaint();
-                        return (Err(error.to_string()), None);
+                None => {
+                    // Wait for the background warm-up inside the worker when one is in flight, so
+                    // the UI thread never joins a compile and two pipelines are never built at once.
+                    let warmed = warming.and_then(|thread| thread.join().ok().flatten());
+                    match warmed {
+                        Some(tracer) => tracer,
+                        None => match Tracer::new(&device) {
+                            Ok(tracer) => tracer,
+                            Err(error) => {
+                                ctx.request_repaint();
+                                return (Err(error.to_string()), None);
+                            }
+                        },
                     }
-                },
+                }
             };
             let result = r#final::run(
                 &mut tracer,
                 &device,
                 &queue,
-                Input { frame: &frame, camera, revision, light_ids: &light_ids },
+                Input { frame: frame.as_ref(), camera, revision, light_ids: &light_ids },
                 &settings,
                 &progress,
                 &snapshots,
@@ -1127,10 +1247,11 @@ impl RenderPlace {
         &mut self,
         ctx: &eframe::egui::Context,
         render_state: Option<&egui_wgpu::RenderState>,
-        frame: scene::SceneFrame,
+        frame: impl Into<Arc<scene::SceneFrame>>,
         camera: scene::Camera,
         revision: u64,
     ) -> Result<(), String> {
+        let frame = frame.into();
         if self.job.is_some() {
             return Err("a render is already running".to_owned());
         }
@@ -1209,10 +1330,11 @@ impl RenderPlace {
         &mut self,
         ctx: &eframe::egui::Context,
         render_state: Option<&egui_wgpu::RenderState>,
-        frame: scene::SceneFrame,
+        frame: impl Into<Arc<scene::SceneFrame>>,
         camera: scene::Camera,
         revision: u64,
     ) -> Result<(), String> {
+        let frame = frame.into();
         if self.mode != PictureMode::Camera {
             return Ok(());
         }
@@ -1274,12 +1396,15 @@ impl RenderPlace {
     }
 }
 
-/// The longest side of a camera draft preview, in pixels: a quarter of a 1080-pixel window side is
-/// enough to place a cabinet and small enough to draw in a few hundredths of a second (U167).
+/// The longest side of an interactive camera draft, in pixels (Y43).
+///
+/// A 480-pixel picture with the raw sample pass is tens of milliseconds of GPU work; the old 480
+/// pixels with the host filter took a tenth of a second per pointer move.
 const DRAFT_LONG_SIDE: u32 = 480;
 
-/// The samples a draft preview takes: enough for shapes and bright/dark sides, not for a plate.
-const DRAFT_SAMPLES: u32 = 8;
+/// The samples an interactive camera draft takes: enough for clean shapes and lit sides without
+/// the host filter, cheap enough to update while the hand moves (Y43).
+const DRAFT_SAMPLES: u32 = 4;
 
 /// The pixel size of a draft preview with the final image's aspect.
 fn draft_size(width: u32, height: u32) -> (u32, u32) {
@@ -1301,8 +1426,9 @@ const ORBIT_RADIANS_PER_POINT: f64 = 0.008;
 /// Zoom sensitivity per scroll point, the viewport's fine share.
 const ZOOM_PER_SCROLL_POINT: f64 = 0.004;
 
-/// How long the wheel waits before a settled camera redraws, so a run of notches is one render.
-const ZOOM_SETTLE: Duration = Duration::from_millis(250);
+/// How long the interactive picture holds before a settled camera redraws the full quality picture
+/// (Y43): about a second after the hand stops, like a rendered viewport's settle debounce.
+const FULL_REDRAW_DELAY: Duration = Duration::from_millis(1000);
 
 /// The longest estimate the status row prints: a day.
 ///
@@ -1404,6 +1530,128 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    #[test]
+    fn a_due_draft_and_a_due_full_redraw_wait_for_the_worker_holding_the_tracer() {
+        // Y43: one tracer travels between workers; neither the due draft nor the due full redraw
+        // starts a second compile while another worker still holds it.
+        let mut place = RenderPlace::new();
+        place.mode = PictureMode::Camera;
+        place.draft_due = Some(Instant::now());
+        let image = Image::new(8, 8).expect("a small image");
+        let pictures = r#final::Pictures::new(image.clone(), image.clone(), 1).expect("one size");
+        let pictures_again = pictures.clone();
+        let progress = Arc::new(Progress::new(1));
+        let snapshots = Arc::new(Snapshots::new());
+        let thread = std::thread::spawn(move || (Ok(pictures), None));
+        place.job = Some(Job {
+            progress,
+            snapshots,
+            thread,
+            width: 8,
+            height: 8,
+            total: 1,
+            started: Instant::now(),
+            inner: None,
+            frame: PictureFrame::full(8, 8),
+        });
+        let due = Instant::now() + Duration::from_secs(1);
+        assert!(place.has_pending_draft());
+        assert!(!place.take_due_draft(due), "the draft waits for the running job to hand back the tracer");
+        assert!(place.has_pending_draft(), "the due draft stays pending");
+        while place.job.as_ref().is_some_and(|job| !job.thread.is_finished()) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let _ = place.take_finished(None);
+        assert!(place.job.is_none());
+        assert!(place.take_due_draft(due), "once the job is joined the due draft starts");
+
+        // A full redraw due while a draft is running cancels that draft and waits for it to
+        // release the tracer before it starts.
+        let mut place = RenderPlace::new();
+        let pinned = scene::Camera::new(geom::DVec3::ZERO, 2_000.0).expect("a camera");
+        hold(&mut place);
+        place.orbit(pinned, 20.0, 5.0);
+        let settled = Instant::now();
+        place.settle_camera();
+        let progress = Arc::new(Progress::new(1));
+        let snapshots = Arc::new(Snapshots::new());
+        let thread = std::thread::spawn(move || (Ok(pictures_again), None));
+        place.draft = Some(Job {
+            progress,
+            snapshots,
+            thread,
+            width: 8,
+            height: 8,
+            total: 1,
+            started: Instant::now(),
+            inner: None,
+            frame: PictureFrame::full(8, 8),
+        });
+        let due = settled + FULL_REDRAW_DELAY + Duration::from_millis(1);
+        assert!(place.has_pending_re_render());
+        assert!(!place.take_due_re_render(due), "the full redraw waits for the draft to release the tracer");
+        assert!(place.draft.as_ref().is_some_and(|draft| draft.progress.cancelled()), "the draft is cancelled");
+        assert!(place.has_pending_re_render(), "and the redraw stays due");
+        while place.draft.as_ref().is_some_and(|draft| !draft.thread.is_finished()) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let ctx = eframe::egui::Context::default();
+        place.poll(&ctx, None);
+        assert!(place.draft.is_none());
+        assert!(place.take_due_re_render(due), "once the draft is joined the full redraw is taken");
+        assert!(!place.has_pending_re_render());
+    }
+
+    #[test]
+    fn a_warm_tracer_is_stored_and_used_by_the_first_draft() {
+        // Y43: the first render starts with the tracer compiled on the background warm thread; the
+        // worker joins a warm-up still in flight and hands the tracer back for the next run.
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to warm the final tracer on");
+            return;
+        };
+        let ctx = eframe::egui::Context::default();
+        let (frame, camera) = fixture();
+        let mut place = RenderPlace::new();
+        place.mode = PictureMode::Camera;
+        place.settings.width = 64;
+        place.settings.height = 48;
+        place.warm(Some(&state));
+        assert!(place.warming.is_some(), "the warm-up starts on a background thread");
+        place.start_draft(&ctx, Some(&state), frame, camera, 1).expect("the draft starts");
+        assert!(place.warming.is_none(), "the worker took the warm-up handle");
+        while place.draft.as_ref().is_some_and(|job| !job.thread.is_finished()) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        place.poll(&ctx, Some(&state));
+        assert!(place.tracer.is_some(), "the draft kept the warmed tracer for the next run");
+        assert!(place.picture().is_some(), "and published its interactive picture");
+        place.release(&state);
+    }
+
+    #[test]
+    fn the_environment_map_is_cached_until_its_path_or_setting_moves() {
+        // Y43: a camera move repeats the draft with the same scene and environment; it must not
+        // read and parse the HDRI picture again on every pointer frame.
+        let directory = testkit::scratch_dir("render-environment-cache");
+        let scene = directory.join("room.z3l");
+        let hdr = directory.join("studio.hdr");
+        let mut bytes = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 2\n".to_vec();
+        bytes.extend_from_slice(&[128, 0, 0, 129, 0, 128, 0, 128]);
+        std::fs::write(&hdr, &bytes).expect("a small HDRI");
+        let environment =
+            model::Environment::hdri("studio.hdr", units::Degrees::ZERO, 1.0).expect("the environment setting");
+        let mut place = RenderPlace::new();
+        place.prepare_environment(Some(&scene), &environment).expect("the map loads once");
+        assert!(place.environment_map.is_some());
+        std::fs::remove_file(&hdr).expect("the map leaves the disk");
+        place
+            .prepare_environment(Some(&scene), &environment)
+            .expect("the cached map is reused without reading the disk");
+        let turned = model::Environment::hdri("studio.hdr", units::Degrees::from_millidegrees(90_000), 1.0)
+            .expect("a turned environment");
+        assert!(place.prepare_environment(Some(&scene), &turned).is_err(), "a changed setting asks for the file again");
+    }
 
     #[test]
     fn global_light_starts_off_and_reaches_the_render_settings() {
@@ -1805,12 +2053,12 @@ mod tests {
     }
 
     #[test]
-    fn a_camera_draft_keeps_the_page_look_but_never_runs_the_learned_pass_or_budget() {
-        // The draft preview is the camera's quick look while the pointer moves: exposure, studio and
-        // the wavelet Denoise follow the page, but the learned pass and the time budget are final
-        // render work and never slow a draft (Y20, Y21).
+    fn a_camera_draft_keeps_the_page_look_but_skips_the_host_filter_and_final_passes() {
+        // The draft preview is the camera's quick look while the pointer moves (Y20, Y21, Y43):
+        // exposure and studio follow the page, but the host filter, the learned pass and the
+        // time budget are final render work and never slow an interactive move.
         let mut place = RenderPlace::new();
-        let request = r#final::Request::new(480, 270, 8).expect("a draft request");
+        let request = r#final::Request::new(360, 245, 4).expect("a draft request");
         place.settings.exposure = 2.0;
         place.settings.studio = 40.0;
         place.settings.denoise_strength = 60.0;
@@ -1818,12 +2066,13 @@ mod tests {
         place.settings.budget_seconds = 30;
         let full = place.render_settings(request).expect("the full settings build");
         assert!(full.neural_denoise(), "the full render honours the learned switch");
+        assert!(full.denoises(), "and the host filter");
         assert_eq!(full.time_budget(), 30.0, "and the time budget");
         let draft = place.draft_settings(request).expect("the draft settings build");
         assert_eq!(draft.exposure(), 2.0, "the draft keeps the exposure");
         assert_eq!(draft.environment(), [0.4; 3], "and the studio");
-        assert!(draft.denoises(), "and the wavelet filter");
-        assert_eq!(draft.denoise_strength(), 0.6, "at the page's strength");
+        assert!(!draft.denoises(), "the interactive pass is raw samples: no host filter");
+        assert_eq!(draft.denoise_strength(), 0.6, "the strength stays available to the look");
         assert!(!draft.neural_denoise(), "a draft never pays for the learned pass");
         assert_eq!(draft.time_budget(), 0.0, "nor for the split direct/indirect budget path");
         // The same hold with Denoise off keeps the raw samples in both.
@@ -2013,19 +2262,35 @@ mod tests {
         place.settle_camera();
         assert!(!place.has_pending_re_render(), "nothing to redraw before the first run");
 
-        // Once the place holds a picture, a settled gesture asks for a redraw of the new camera and
-        // the redraw is taken when it is due and no run is in flight.
+        // Once the place holds a picture, a settled gesture asks for a redraw of the new camera
+        // about a second later: the cheap interactive picture holds while the hand may still move
+        // (Y43), and the full redraw is taken once when due.
         hold(&mut place);
+        let settled = Instant::now();
         place.settle_camera();
         assert!(place.has_pending_re_render());
-        assert!(place.take_due_re_render(Instant::now()), "a settled drag is due at once");
+        assert!(!place.take_due_re_render(settled), "the debounce holds the full redraw");
+        assert!(
+            !place.take_due_re_render(settled + Duration::from_millis(500)),
+            "still inside the one-second debounce"
+        );
+        assert!(
+            place.take_due_re_render(settled + FULL_REDRAW_DELAY + Duration::from_millis(1)),
+            "a settled drag is due after the debounce"
+        );
         assert!(!place.has_pending_re_render(), "and is taken once");
 
-        // The wheel waits a moment, so a run of notches is one render rather than one per notch.
+        // The wheel waits the same debounce, so a run of notches is one render rather than one per
+        // notch.
+        let zoomed = Instant::now();
         place.zoom(pinned, 10.0);
         place.settle_zoom();
         assert!(place.has_pending_re_render());
-        assert!(!place.take_due_re_render(Instant::now()), "the wheel waits for its notches to pause");
+        assert!(!place.take_due_re_render(zoomed), "the wheel waits for its notches to pause");
+        assert!(
+            place.take_due_re_render(zoomed + FULL_REDRAW_DELAY + Duration::from_millis(1)),
+            "the wheel's full redraw is due after the debounce"
+        );
 
         // Reset drops the free camera and asks for the scene's own picture again.
         place.reset_camera();
@@ -2046,6 +2311,200 @@ mod tests {
         place.set_environment_map(None);
         assert!(place.render_settings(request).expect("the settings").environment_map().is_none());
     }
+    #[test]
+    #[ignore = "performance measurement: needs a GPU adapter; prints and asserts the Y43 budgets"]
+    fn interactive_and_first_render_timings_meet_the_budget() {
+        use std::time::Instant;
+        let Ok(state) = crate::ui_shots::render_state() else {
+            println!("this machine has no GPU adapter to measure a live render on");
+            return;
+        };
+        let session = crate::scene_build::demo_session().expect("the demo session builds");
+        let ctx = eframe::egui::Context::default();
+        let workspace = testkit::scratch_dir("render-live-timing").join("settings.json");
+        let mut app =
+            crate::App::test_app(&ctx, Some(state.clone()), workspace, ui::settings::Settings::default(), session)
+                .expect("the app builds");
+        let (frame, camera, revision, warm_wait) = {
+            let document = app.tabs.active_mut();
+            document.render_open = true;
+            // The document opened with a background warm-up; the real window gives it the workshop's
+            // usual pause before Render/F12, so wait for it as that pause would.
+            let waited = Instant::now();
+            while document.render_place.tracer.is_none() && waited.elapsed() < Duration::from_secs(10) {
+                document.render_place.poll(&ctx, Some(&state));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let warm = waited.elapsed();
+            let frame = document.render_frame().expect("the render frame evaluates");
+            let camera = document.camera();
+            let revision = document.session.project().revision().get();
+            {
+                let (settings, _, _, _) = document.render_place.page_parts();
+                settings.width = 880;
+                settings.height = 600;
+                settings.samples = 8;
+                settings.auto_size = false;
+                settings.denoise = true;
+                settings.global_light = true;
+                settings.studio = 30.0;
+            }
+            (frame, camera, revision, warm)
+        };
+        println!("background warm: {:.1} ms", warm_wait.as_secs_f64() * 1000.0);
+        assert!(warm_wait <= Duration::from_secs(3), "the warm-up finishes in the background: {warm_wait:?}");
+
+        // First full render: from spáwn to the first picture published after sample one.
+        let started = Instant::now();
+        let plan = app.tabs.active_mut().render_place.plan(camera, None).expect("plan");
+        let document = app.tabs.active_mut();
+        document.render_place.set_plan(Ok(plan));
+        document.render_place.start(&ctx, Some(&state), frame.clone(), camera, revision).expect("full starts");
+        let mut first_picture = None;
+        while document.render_place.is_running() && started.elapsed() < Duration::from_secs(30) {
+            document.render_place.poll(&ctx, Some(&state));
+            if first_picture.is_none() && document.render_place.picture().is_some() {
+                first_picture = Some(started.elapsed());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        document.render_place.wait(&ctx, Some(&state));
+        let first_picture = first_picture.expect("the first render publishes a picture");
+        println!(
+            "first 880 x 600 render: first picture {:.1} ms, done {:.1} ms",
+            first_picture.as_secs_f64() * 1000.0,
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+        assert!(
+            first_picture <= Duration::from_millis(150),
+            "the first render picture is within 150 ms: {first_picture:?}"
+        );
+
+        // Interactive draft preview after a camera move, best of three.
+        let mut best_draft = Duration::MAX;
+        for _ in 0..3 {
+            let document = app.tabs.active_mut();
+            document.render_place.set_mode(ui::render_page::PictureMode::Camera);
+            document.render_place.orbit(camera, 8.0, 4.0);
+            let started = Instant::now();
+            document
+                .render_place
+                .start_draft(&ctx, Some(&state), frame.clone(), camera, revision)
+                .expect("draft starts");
+            while document.render_place.draft.is_some() && started.elapsed() < Duration::from_secs(5) {
+                document.render_place.poll(&ctx, Some(&state));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            best_draft = best_draft.min(started.elapsed());
+        }
+        println!("interactive draft latency: {:.1} ms", best_draft.as_secs_f64() * 1000.0);
+        assert!(
+            best_draft <= Duration::from_millis(100),
+            "the interactive draft answers within 100 ms: {best_draft:?}"
+        );
+
+        // A camera move during a running full render cancels it and brings the draft preview.
+        {
+            let document = app.tabs.active_mut();
+            document.render_place.set_mode(ui::render_page::PictureMode::View);
+            {
+                let (settings, _, _, _) = document.render_place.page_parts();
+                settings.samples = 64;
+            }
+            let plan = document.render_place.plan(camera, None).expect("plan");
+            document.render_place.set_plan(Ok(plan));
+            document.render_place.start(&ctx, Some(&state), frame.clone(), camera, revision).expect("full starts");
+        }
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(app.tabs.active().render_place.is_running(), "the long render is in flight");
+        let started = Instant::now();
+        {
+            let document = app.tabs.active_mut();
+            document.render_place.set_mode(ui::render_page::PictureMode::Camera);
+            document.render_place.orbit(camera, 12.0, 6.0);
+        }
+        let mut during_full = None;
+        while started.elapsed() < Duration::from_secs(3) {
+            let frame_now = app.tabs.active_mut().render_frame().expect("the frame stays cached");
+            let document = app.tabs.active_mut();
+            let now = Instant::now();
+            if document.render_place.take_due_draft(now) {
+                let camera_now = document.render_place.camera_for(document.camera());
+                document
+                    .render_place
+                    .start_draft(&ctx, Some(&state), frame_now, camera_now, revision)
+                    .expect("the draft starts once the cancelled run hands back its tracer");
+            }
+            document.render_place.poll(&ctx, Some(&state));
+            if document.render_place.is_draft_shown() {
+                during_full = Some(started.elapsed());
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let during_full = during_full.expect("an interactive preview follows a camera move during a render");
+        println!("preview after moving during a full render: {:.1} ms", during_full.as_secs_f64() * 1000.0);
+        assert!(
+            during_full <= Duration::from_millis(250),
+            "cancelling the full render and showing a preview answers within 250 ms: {during_full:?}"
+        );
+        app.tabs.active_mut().render_place.cancel();
+        app.tabs.active_mut().render_place.wait(&ctx, Some(&state));
+
+        // UI frames stay short while a draft is running and while a full render is running.
+        let measure_frames = |app: &mut crate::App| -> Duration {
+            let mut worst = Duration::ZERO;
+            for index in 0..6 {
+                let started = Instant::now();
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 840.0))),
+                    events: Vec::new(),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    app.frame(ui);
+                });
+                let elapsed = started.elapsed();
+                output.textures_delta.clear();
+                if index > 0 {
+                    worst = worst.max(elapsed);
+                }
+            }
+            worst
+        };
+        app.tabs.active_mut().render_place.set_mode(ui::render_page::PictureMode::Camera);
+        app.tabs.active_mut().render_place.orbit(camera, 8.0, 4.0);
+        app.tabs
+            .active_mut()
+            .render_place
+            .start_draft(&ctx, Some(&state), frame.clone(), camera, revision)
+            .expect("draft starts");
+        let draft_frame = measure_frames(&mut app);
+        app.tabs.active_mut().render_place.cancel();
+        app.tabs.active_mut().render_place.wait(&ctx, Some(&state));
+        {
+            let document = app.tabs.active_mut();
+            let (settings, _, _, _) = document.render_place.page_parts();
+            settings.samples = 64;
+            let plan = document.render_place.plan(camera, None).expect("plan");
+            document.render_place.set_plan(Ok(plan));
+            document.render_place.start(&ctx, Some(&state), frame.clone(), camera, revision).expect("full starts");
+        }
+        let full_frame = measure_frames(&mut app);
+        app.tabs.active_mut().render_place.cancel();
+        app.tabs.active_mut().render_place.wait(&ctx, Some(&state));
+        println!(
+            "worst UI frame: during draft {:.1} ms, during full render {:.1} ms",
+            draft_frame.as_secs_f64() * 1000.0,
+            full_frame.as_secs_f64() * 1000.0
+        );
+        assert!(draft_frame <= Duration::from_millis(33), "draft UI frame within 33 ms: {draft_frame:?}");
+        assert!(full_frame <= Duration::from_millis(33), "render UI frame within 33 ms: {full_frame:?}");
+        app.tabs.active_mut().render_place.release(&state);
+        app.tabs.active_mut().release_target();
+        drop(app);
+    }
+
     /// A room lit by an authored key and two named point lights, for a mixed render (Y27).
     fn mixed_fixture() -> (scene::SceneFrame, scene::Camera, r#final::LightIds, Vec<(u64, [f32; 3])>) {
         let (mut frame, camera) = fixture();

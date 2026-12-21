@@ -521,6 +521,10 @@ impl Tracer {
             mix_layout,
             reservoir,
         )?;
+        // A cancel that arrived on the last sample stops before any host filtering starts (Y43).
+        if watch.progress.cancelled() {
+            return Err(watch.progress.refusal());
+        }
         let levels = watch.denoise_levels;
         // The split direct/indirect filter runs for every ordinary render (Y41); a time budget keeps
         // the single-buffer picture beside it only so a diagnostic can compare the two at one
@@ -546,6 +550,9 @@ impl Tracer {
         let mut mix_variances = mix_on.then(|| vec![[0.0f32; 3]; capacity]);
         let mut mix_counts = mix_on.then(|| vec![0u32; capacity]);
         for band in &accumulators.bands {
+            if watch.progress.cancelled() {
+                return Err(watch.progress.refusal());
+            }
             // The rows this band owns, and the pad the filter's widest tap reaches into. The pad rows
             // are read from the band beside it: they were traced once, for that band.
             let start = band.first_row.saturating_sub(pad_rows());
@@ -553,6 +560,9 @@ impl Tracer {
             let rows = end.saturating_sub(start);
             let traced: Vec<layout::GpuPixel> =
                 read_rows(device, queue, &accumulators.bands, request.width(), start, rows)?;
+            if watch.progress.cancelled() {
+                return Err(watch.progress.refusal());
+            }
             if let Some(mix_channels) = mix_channels.as_mut()
                 && let (Some(guides), Some(variances), Some(counts)) =
                     (mix_guides.as_mut(), mix_variances.as_mut(), mix_counts.as_mut())
@@ -571,6 +581,9 @@ impl Tracer {
                 let band_base = usize::try_from(band.first_row).unwrap_or(0).saturating_mul(width);
                 let traced_base = usize::try_from(band.first_row - start).unwrap_or(0).saturating_mul(width);
                 for row in 0..usize::try_from(band.rows).unwrap_or(0) {
+                    if watch.progress.cancelled() {
+                        return Err(watch.progress.refusal());
+                    }
                     for column in 0..width {
                         let full = band_base + row * width + column;
                         let local = traced_base + row * width + column;
@@ -615,26 +628,61 @@ impl Tracer {
             // filters direct and diffuse indirect light apart, the indirect one demodulated by
             // albedo and multiplied back after the filter (Y21, Y41).
             let combined = || -> Result<Vec<[f32; 3]>, FinalError> {
-                let plain = frame.denoise_with(crate::denoise::SIGMA_RADIANCE, levels, crate::denoise::SIGMA_VARIANCE);
+                let plain = frame
+                    .denoise_with_progress(
+                        crate::denoise::SIGMA_RADIANCE,
+                        levels,
+                        crate::denoise::SIGMA_VARIANCE,
+                        watch.progress,
+                    )
+                    .ok_or_else(|| watch.progress.refusal())?;
                 match &neural_pass {
                     Some(pass) => {
+                        if watch.progress.cancelled() {
+                            return Err(watch.progress.refusal());
+                        }
                         let prior = frame.denoise_learned();
-                        pass.refine(device, queue, &frame, &prior)
+                        let refined = pass.refine(device, queue, &frame, &prior)?;
+                        if watch.progress.cancelled() {
+                            return Err(watch.progress.refusal());
+                        }
+                        Ok(refined)
                     }
                     None => Ok(plain),
                 }
             };
             let split_plain = if levels > 0 {
+                if watch.progress.cancelled() {
+                    return Err(watch.progress.refusal());
+                }
                 let direct = split_frame(request.width(), rows, &traced, true)?;
                 let indirect = split_frame(request.width(), rows, &traced, false)?;
-                let direct_plain =
-                    direct.denoise_with(crate::denoise::SIGMA_RADIANCE, levels, crate::denoise::SIGMA_VARIANCE);
+                let direct_plain = direct
+                    .denoise_with_progress(
+                        crate::denoise::SIGMA_RADIANCE,
+                        levels,
+                        crate::denoise::SIGMA_VARIANCE,
+                        watch.progress,
+                    )
+                    .ok_or_else(|| watch.progress.refusal())?;
+                if watch.progress.cancelled() {
+                    return Err(watch.progress.refusal());
+                }
                 let (demodulated, albedo) = indirect.demodulate();
-                let indirect_plain = demodulated.denoise_with(
-                    crate::denoise::DEMODULATED_SIGNAL_SIGMA,
-                    levels,
-                    crate::denoise::SIGMA_VARIANCE,
-                );
+                if watch.progress.cancelled() {
+                    return Err(watch.progress.refusal());
+                }
+                let indirect_plain = demodulated
+                    .denoise_with_progress(
+                        crate::denoise::DEMODULATED_SIGNAL_SIGMA,
+                        levels,
+                        crate::denoise::SIGMA_VARIANCE,
+                        watch.progress,
+                    )
+                    .ok_or_else(|| watch.progress.refusal())?;
+                if watch.progress.cancelled() {
+                    return Err(watch.progress.refusal());
+                }
                 let plain = direct_plain
                     .iter()
                     .zip(&indirect_plain)
@@ -651,7 +699,16 @@ impl Tracer {
                 // sample's own features and guide: one pass over the picture a person compares it to
                 // (Y20, Y41).
                 let chosen = match &neural_pass {
-                    Some(pass) => pass.refine(device, queue, &frame, &plain)?,
+                    Some(pass) => {
+                        if watch.progress.cancelled() {
+                            return Err(watch.progress.refusal());
+                        }
+                        let refined = pass.refine(device, queue, &frame, &plain)?;
+                        if watch.progress.cancelled() {
+                            return Err(watch.progress.refusal());
+                        }
+                        refined
+                    }
                     None => plain.clone(),
                 };
                 Some((plain, chosen))
@@ -963,6 +1020,11 @@ impl Tracer {
                 reason: format!("the device did not finish a sample: {error}"),
             })?;
             watch.progress.advance();
+            // A cancel that arrived during the sample stops here, before the checkpoint's reduce and
+            // read-back pay for a picture nobody will use (Y43).
+            if watch.progress.cancelled() {
+                return Err(watch.progress.refusal());
+            }
             if !watch.snapshots.pending() && checkpoints.due(watch.progress.done(), watch.progress.total()) {
                 self.publish(device, queue, accumulators, watch.progress.done(), watch.snapshots)?;
             }
@@ -1033,23 +1095,30 @@ struct Checkpoints {
     every: u32,
     /// When the last picture was published.
     last: Instant,
+    /// Whether the first sample's picture was already published (Y43).
+    first: bool,
 }
 
 impl Checkpoints {
     /// The checkpoints of a run of `samples` samples.
     fn new(samples: u32) -> Self {
-        Self { every: samples.div_ceil(MIN_CHECKPOINTS).max(1), last: Instant::now() }
+        Self { every: samples.div_ceil(MIN_CHECKPOINTS).max(1), last: Instant::now(), first: true }
     }
 
     /// Whether the picture after `done` samples is worth publishing.
     ///
-    /// Never the last one: the finished image follows it, and two pictures of the same sample count
-    /// would only teach a viewer that the number does not move.
+    /// The first sample publishes at once, so a render shows its first picture as soon as one
+    /// sample exists instead of waiting for the interval or the block (Y43). Never the last one:
+    /// the finished image follows it, and two pictures of the same sample count would only teach
+    /// a viewer that the number does not move.
     fn due(&mut self, done: u32, total: u32) -> bool {
         if done >= total {
             return false;
         }
-        if !done.is_multiple_of(self.every) && self.last.elapsed() < SNAPSHOT_INTERVAL {
+        if !std::mem::take(&mut self.first)
+            && !done.is_multiple_of(self.every)
+            && self.last.elapsed() < SNAPSHOT_INTERVAL
+        {
             return false;
         }
         self.last = Instant::now();
@@ -1757,7 +1826,8 @@ mod tests {
 
     #[test]
     fn a_run_publishes_the_frame_often_and_never_twice_at_one_sample_count() {
-        // Sixteen samples publish at every second one, and never at the last: the finished image
+        // Sixteen samples publish the first one at once so the picture appears as soon as there is
+        // a sample (Y43), then at every second one, and never at the last: the finished image
         // follows it with the same count (Y6).
         let mut checkpoints = Checkpoints::new(16);
         let mut published = Vec::new();
@@ -1766,7 +1836,7 @@ mod tests {
                 published.push(done);
             }
         }
-        assert_eq!(published, vec![2, 4, 6, 8, 10, 12, 14], "a draft publishes while it runs");
+        assert_eq!(published, vec![1, 2, 4, 6, 8, 10, 12, 14], "a draft publishes its first sample at once");
         // A run shorter than the interval still publishes a handful, from the sample count alone.
         let mut short = Checkpoints::new(4);
         let several: Vec<u32> = (1..=4).filter(|done| short.due(*done, 4)).collect();

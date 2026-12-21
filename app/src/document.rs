@@ -634,6 +634,21 @@ fn envelope_lines(outline: &[DVec2], corners: &[DVec2], height: f64) -> Vec<Vec<
     lines
 }
 
+/// The document facts a cached render frame is valid for (Y43).
+///
+/// The render frame is the tracer's input: geometry, materials, lights and the cutaway mark. Display
+/// style and theme colours are applied when it is built, but the tracer does not read them, so a
+/// camera move or a view style change does not rebuild the frame `Document::render_frame` hands out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RenderFrameKey {
+    revision: Revision,
+    visibility: u64,
+    product: Option<Id>,
+    directory: u64,
+    materials: u64,
+    interior: u64,
+}
+
 pub(crate) struct Document {
     pub(crate) session: Session,
     pub(crate) editor: Editor,
@@ -876,6 +891,10 @@ pub(crate) struct Document {
     /// conversations, and a turn paused by switching tabs resumes where it stopped when the tab is
     /// in front again (J24). The panel itself — whether it is up and where it sits — is the shell's.
     pub(crate) chat: Chat,
+    /// The render frame of the last `Document::render_frame` call and the document facts it was
+    /// built from (Y43): camera moves, drags and draft passes reuse the tracer's input instead of
+    /// evaluating the scene on every pointer frame.
+    render_cache: Option<(RenderFrameKey, Arc<SceneFrame>)>,
     /// This tab's final render: its numbers, its run, its picture and the image a save writes.
     ///
     /// It lives in the tab and not in the window: a render is a mode of one scene, so switching
@@ -1174,6 +1193,7 @@ impl Document {
                 .filter_map(|(number, text)| Some((*number, text.parse::<model::ItemId>().ok()?)))
                 .collect(),
             chat: Chat::new(),
+            render_cache: None,
             render_place: crate::render_place::RenderPlace::new(),
             render_open: false,
             #[cfg(test)]
@@ -1184,6 +1204,10 @@ impl Document {
         if document.cutaway_omitted_now() != document.scene_cutaway_omitted {
             document.refresh()?;
         }
+        // Compiling the final render's shader is deferred to a background thread at open, so the
+        // first render starts with the tracer ready instead of paying the driver's compile on the
+        // start frame (Y43).
+        document.render_place.warm(render_state);
         Ok(document)
     }
 
@@ -2702,7 +2726,20 @@ impl Document {
     /// A marked wall omits its branch from the viewport frame; the render keeps every face for
     /// shadows and secondary rays and marks the branch drawables for the camera ray alone. It builds
     /// on the same handles a rebuild does, so a render starts at its own frame.
-    pub(crate) fn render_frame(&mut self) -> Result<SceneFrame, String> {
+    pub(crate) fn render_frame(&mut self) -> Result<Arc<SceneFrame>, String> {
+        let key = RenderFrameKey {
+            revision: self.session.project().revision(),
+            visibility: self.editor.visibility_revision(),
+            product: self.session.active_product(),
+            directory: self.session.directory_version(),
+            materials: self.session.materials_version(),
+            interior: self.session.interior_version(),
+        };
+        if let Some((cached, frame)) = &self.render_cache
+            && *cached == key
+        {
+            return Ok(Arc::clone(frame));
+        }
         self.session.resolve_instances();
         let source: &dyn materials::PictureSource = self.session.materials();
         let materials =
@@ -2720,7 +2757,15 @@ impl Document {
         self.layout.apply_frame_display(&mut scene);
         self.display.apply(&mut scene);
         scene.camera = self.active_view_camera();
-        Ok(scene)
+        let frame = Arc::new(scene);
+        self.render_cache = Some((key, Arc::clone(&frame)));
+        Ok(frame)
+    }
+
+    /// Drops the cached render frame when the Render place closes (Y43), so a scene being edited
+    /// does not keep a second copy of its geometry until the next render is asked for.
+    pub(crate) fn forget_render_frame(&mut self) {
+        self.render_cache = None;
     }
 
     /// Applies the viewport section of the workspace settings to this scene.
