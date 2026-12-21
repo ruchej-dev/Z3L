@@ -664,6 +664,42 @@ mod tests {
     }
 
     #[test]
+    fn arraying_a_panel_keeps_every_other_panels_material_and_copies_the_sources() {
+        // U225 regression: creating an array once changed an unrelated frame's panel material. The
+        // array copies its source and touches no sibling outside the controller, so another panel's
+        // record must stay exactly as the maker set it.
+        let mut project = sample_project();
+        let source = Id::new(2).expect("shelf");
+        let source_material = sample_material();
+        project.set_panel_material(source, source_material, sample_thickness()).expect("source material");
+        let root = project.root().id();
+        let other_material = ItemId::new(1, 2).expect("another board");
+        let other = project
+            .add_panel(
+                root,
+                "Other frame side",
+                sample_nominal(),
+                Some(other_material),
+                sample_thickness(),
+                Placement::IDENTITY,
+            )
+            .expect("other panel");
+        let before = project.panel(other).expect("other panel").material();
+        let controller = project
+            .create_array(source, [3, 2, 1], [millimetres(700), millimetres(500), Length::ZERO], ArrayMode::Copies)
+            .expect("array");
+        assert_eq!(project.panel(other).expect("other panel").material(), before, "unrelated panel material unchanged");
+        let children = project.container(controller).expect("controller").children();
+        for member in children.iter().skip(1) {
+            let panel = match member {
+                Node::Panel(panel) => panel,
+                _ => panic!("a panel array has panel members"),
+            };
+            assert_eq!(panel.material(), Some(source_material), "every copied member keeps the source material");
+        }
+    }
+
+    #[test]
     fn the_record_survives_a_scene_file_and_its_source_reference_remaps_on_copy() {
         let (mut project, shelf) = sample_array_project();
         let controller = project

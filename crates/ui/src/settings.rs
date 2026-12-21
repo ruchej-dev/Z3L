@@ -1318,6 +1318,8 @@ pub enum SettingsSection {
     Panels,
     /// How an imported model is read.
     Files,
+    /// The active scene's factory material defaults (U225).
+    Scene,
     /// The shortcut table.
     Shortcuts,
     /// The assistant: the local control channel an agent attaches to.
@@ -1326,8 +1328,8 @@ pub enum SettingsSection {
 
 impl SettingsSection {
     /// Every section in the order the window lists them.
-    pub const ALL: [Self; 6] =
-        [Self::Appearance, Self::Viewport, Self::Panels, Self::Files, Self::Shortcuts, Self::Assistant];
+    pub const ALL: [Self; 7] =
+        [Self::Appearance, Self::Viewport, Self::Panels, Self::Files, Self::Scene, Self::Shortcuts, Self::Assistant];
 
     /// The user-visible name.
     pub const fn label(self) -> Message {
@@ -1336,6 +1338,7 @@ impl SettingsSection {
             Self::Viewport => Message::SectionViewport,
             Self::Panels => Message::SectionPanels,
             Self::Files => Message::SectionFiles,
+            Self::Scene => Message::SectionScene,
             Self::Shortcuts => Message::SectionShortcuts,
             Self::Assistant => Message::SectionAssistant,
         }
@@ -1345,8 +1348,10 @@ impl SettingsSection {
 /// What the settings window reports back to the shell.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SettingsOutcome {
-    /// A value changed and has to be applied and persisted.
+    /// A workspace value changed and has to be applied and persisted.
     pub changed: bool,
+    /// The active scene's factory defaults changed and have to be stored on the document.
+    pub scene_changed: bool,
     /// The window asked to close.
     pub close: bool,
     /// The address whose model list the page asked for, if the button was pressed this frame.
@@ -1355,6 +1360,19 @@ pub struct SettingsOutcome {
     /// takes the address, lists it off the frame and hands the rows back in [`ListedModels`]
     /// (ADR 0235).
     pub list_models: Option<String>,
+}
+
+/// The active scene's factory material defaults and the records they choose from.
+///
+/// The window edits the values through this view; the shell owns the document copy and writes them
+/// back when `scene_changed` is set, so the settings module never depends on the scene-file crate.
+pub struct SceneMaterialDefaults<'a> {
+    /// The scene's panel board/edge/finish choices.
+    pub panel: &'a mut model::PanelMaterialDefaults,
+    /// The active workshop catalogue, for board and band names.
+    pub catalogue: &'a catalog::Catalogue,
+    /// The active render material library, for finish names.
+    pub materials: &'a materials::Catalog,
 }
 
 /// Draws the Settings modal and returns whether a value changed or the window closed.
@@ -1369,6 +1387,7 @@ pub fn show(
     settings: &mut Settings,
     section: &mut SettingsSection,
     models: &ListedModels,
+    scene: Option<SceneMaterialDefaults<'_>>,
 ) -> SettingsOutcome {
     let mut outcome = SettingsOutcome::default();
     let lang = settings.appearance.language.lang();
@@ -1403,16 +1422,31 @@ pub fn show(
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.set_min_width(540.0);
-                        outcome.changed |= match *section {
-                            SettingsSection::Appearance => appearance_ui(ui, settings, lang),
-                            SettingsSection::Viewport => viewport_ui(ui, settings, lang),
-                            SettingsSection::Panels => panels_ui(ui, settings, lang),
-                            SettingsSection::Files => files_ui(ui, settings, lang),
-                            SettingsSection::Shortcuts => shortcuts_ui(ui, lang),
-                            SettingsSection::Assistant => {
-                                assistant_ui(ui, settings, models, lang, &mut outcome.list_models)
+                        match *section {
+                            SettingsSection::Appearance => {
+                                outcome.changed |= appearance_ui(ui, settings, lang);
                             }
-                        };
+                            SettingsSection::Viewport => {
+                                outcome.changed |= viewport_ui(ui, settings, lang);
+                            }
+                            SettingsSection::Panels => {
+                                outcome.changed |= panels_ui(ui, settings, lang);
+                            }
+                            SettingsSection::Files => {
+                                outcome.changed |= files_ui(ui, settings, lang);
+                            }
+                            SettingsSection::Scene => {
+                                if let Some(mut view) = scene {
+                                    outcome.scene_changed |= scene_ui(ui, &mut view, lang);
+                                }
+                            }
+                            SettingsSection::Shortcuts => {
+                                outcome.changed |= shortcuts_ui(ui, lang);
+                            }
+                            SettingsSection::Assistant => {
+                                outcome.changed |= assistant_ui(ui, settings, models, lang, &mut outcome.list_models);
+                            }
+                        }
                     });
             });
         });
@@ -1740,7 +1774,132 @@ fn panels_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
     changed
 }
 
-/// The *Viewport* page: the defaults a new viewport opens with.
+/// The *Scene* page: the active scene's factory material defaults for newly created panels (U225).
+fn scene_ui(ui: &mut Ui, scene: &mut SceneMaterialDefaults<'_>, lang: Lang) -> bool {
+    let mut changed = false;
+    ui.heading(Message::SectionScene.text(lang));
+    ui.label(egui::RichText::new(Message::SceneDefaultMaterials.text(lang)).strong());
+    ui.label(egui::RichText::new(Message::SceneDefaultsHint.text(lang)).small().color(theme::text_dim(ui)));
+    ui.add_space(theme::STEP);
+    let boards: Vec<catalog::BoardView> = scene.catalogue.boards().collect();
+    let edges: Vec<catalog::BandingView> = scene.catalogue.bandings().collect();
+    let finishes: Vec<(model::MaterialRef, String)> = scene
+        .materials
+        .records()
+        .filter_map(|record| {
+            model::MaterialRef::new(record.id().get()).map(|reference| (reference, record.name().to_owned()))
+        })
+        .collect();
+    egui::Grid::new("settings_scene_defaults").num_columns(2).spacing([theme::STEP * 2.0, theme::STEP]).show(
+        ui,
+        |ui| {
+            ui.label(Message::SceneDefaultBoard.text(lang));
+            let board_text = match scene.panel.board.and_then(|id| scene.catalogue.board(id)) {
+                Some(board) => board.name,
+                None => Message::SceneDefaultNone.text(lang).to_owned(),
+            };
+            let mut board = scene.panel.board;
+            egui::ComboBox::from_id_salt("settings_scene_board").width(300.0).selected_text(board_text).show_ui(
+                ui,
+                |ui| {
+                    changed |= ui.selectable_value(&mut board, None, Message::SceneDefaultNone.text(lang)).changed();
+                    for candidate in &boards {
+                        changed |=
+                            ui.selectable_value(&mut board, Some(candidate.id), candidate.name.as_str()).changed();
+                    }
+                },
+            );
+            if board != scene.panel.board {
+                scene.panel.board = board;
+                changed = true;
+            }
+            ui.end_row();
+            if let Some(id) = scene.panel.board.filter(|id| scene.catalogue.board(*id).is_none()) {
+                ui.label("");
+                ui.label(
+                    egui::RichText::new(Message::SceneDefaultMissing.with(lang, [id.to_string()]))
+                        .small()
+                        .color(theme::warn(ui)),
+                );
+                ui.end_row();
+            }
+
+            ui.label(Message::SceneDefaultEdge.text(lang));
+            let edge_text = match scene.panel.edge.and_then(|id| scene.catalogue.banding(id)) {
+                Some(edge) => edge.name,
+                None => Message::SceneDefaultNone.text(lang).to_owned(),
+            };
+            let mut edge = scene.panel.edge;
+            egui::ComboBox::from_id_salt("settings_scene_edge").width(300.0).selected_text(edge_text).show_ui(
+                ui,
+                |ui| {
+                    changed |= ui.selectable_value(&mut edge, None, Message::SceneDefaultNone.text(lang)).changed();
+                    for candidate in &edges {
+                        changed |=
+                            ui.selectable_value(&mut edge, Some(candidate.id), candidate.name.as_str()).changed();
+                    }
+                },
+            );
+            if edge != scene.panel.edge {
+                scene.panel.edge = edge;
+                changed = true;
+            }
+            ui.end_row();
+            if let Some(id) = scene.panel.edge.filter(|id| scene.catalogue.banding(*id).is_none()) {
+                ui.label("");
+                ui.label(
+                    egui::RichText::new(Message::SceneDefaultMissing.with(lang, [id.to_string()]))
+                        .small()
+                        .color(theme::warn(ui)),
+                );
+                ui.end_row();
+            }
+
+            ui.label(Message::SceneDefaultFinish.text(lang));
+            let finish_text = match scene.panel.finish.and_then(|reference| {
+                materials::MaterialId::new(reference.get())
+                    .and_then(|id| scene.materials.get(id))
+                    .map(|record| record.name().to_owned())
+            }) {
+                Some(name) => name,
+                None => Message::SceneDefaultNone.text(lang).to_owned(),
+            };
+            let mut finish = scene.panel.finish;
+            egui::ComboBox::from_id_salt("settings_scene_finish").width(300.0).selected_text(finish_text).show_ui(
+                ui,
+                |ui| {
+                    changed |= ui.selectable_value(&mut finish, None, Message::SceneDefaultNone.text(lang)).changed();
+                    for (reference, name) in &finishes {
+                        changed |= ui.selectable_value(&mut finish, Some(*reference), name.as_str()).changed();
+                    }
+                },
+            );
+            if finish != scene.panel.finish {
+                scene.panel.finish = finish;
+                changed = true;
+            }
+            ui.end_row();
+            if let Some(id) = scene.panel.finish.filter(|reference| {
+                materials::MaterialId::new(reference.get()).and_then(|id| scene.materials.get(id)).is_none()
+            }) {
+                ui.label("");
+                ui.label(
+                    egui::RichText::new(Message::SceneDefaultFinishMissing.with(lang, [id.get().to_string()]))
+                        .small()
+                        .color(theme::warn(ui)),
+                );
+                ui.end_row();
+            }
+        },
+    );
+    ui.add_space(theme::STEP * 2.0);
+    if ui.button(Message::ResetSceneDefaults.text(lang)).clicked() {
+        *scene.panel = model::PanelMaterialDefaults::default();
+        changed = true;
+    }
+    changed
+}
+
 /// The *File import* page: the one number a reader of another program's model is given.
 fn files_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
     let mut changed = false;
@@ -1791,6 +1950,7 @@ pub fn step_rows(ui: &mut Ui, snaps: &mut SnapSettings, lang: Lang) -> bool {
     changed
 }
 
+/// The *Viewport* page: the defaults a new viewport opens with.
 fn viewport_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
     let mut changed = false;
     ui.heading(Message::SectionViewport.text(lang));

@@ -95,6 +95,38 @@ fn plain_panel(editor: &mut Editor, session: &mut Session, parent: Id) -> Result
 }
 
 #[test]
+fn a_created_panel_takes_the_scene_material_defaults_in_one_undo_entry() {
+    // U225, ADR 0391: the editor's creation path reads the scene's configured board, edge band and
+    // finish, so a panel made by a tool carries the same defaults an engine fill does.
+    let (project, product) = testkit::sample_product_project();
+    let directory = sample_catalog();
+    let board = directory.boards().next().expect("a board").id;
+    let edge = directory.bandings().next().expect("an edge band").id;
+    let finish = model::MaterialRef::new(1).expect("a render finish");
+    let base = materials::Base::matte([0.6, 0.4, 0.2]).expect("a matte finish");
+    let record = materials::Material::of_base(materials::MaterialId::new(1).expect("finish id"), "Oak finish", base)
+        .expect("a finish record");
+    let mut session = Session::with_directory(project, directory);
+    assert!(session.open_product(product), "the fixture product opens");
+    session.set_materials(Arc::new(materials::Catalog::from(materials::Library::new([record]).expect("one finish"))));
+    session.set_panel_defaults(model::PanelMaterialDefaults {
+        board: Some(board),
+        edge: Some(edge),
+        finish: Some(finish),
+    });
+    let mut editor = Editor::new();
+    let before = session.project().revision();
+    let id = plain_panel(&mut editor, &mut session, product).expect("the panel is created");
+    let panel = session.project().panel(id).expect("a panel");
+    assert_eq!(panel.material(), Some(board), "the configured board is used");
+    assert_eq!(panel.edge_banding().len(), 4, "the configured edge bands all four ends");
+    assert_eq!(panel.render_material(), Some(finish), "the configured finish is assigned");
+    assert_eq!(session.project().revision().get(), before.get() + 1, "one revision for the creation");
+    session.undo().expect("one undo removes the panel");
+    assert!(session.project().panel(id).is_none());
+}
+
+#[test]
 fn mesh_edit_starts_only_on_a_single_mesh_object() {
     let (project, cube) = cube_project();
     let mut editor = Editor::new();

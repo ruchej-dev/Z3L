@@ -30,7 +30,7 @@ use text::{Lang, Message};
 use super::PanelCreate;
 #[cfg(test)]
 use super::panel::PanelBuildSet;
-use super::panel::create_panel;
+use super::panel::{create_panel, default_panel_board, default_panel_edge, default_panel_finish};
 use crate::class_rules::allow_creation;
 use crate::commands::{CommandError, CommandOutcome, CommandSpec, Creation, Deps};
 use crate::session::Session;
@@ -105,13 +105,16 @@ fn fill_enabled(session: &Session, params: &Value) -> bool {
         && project.is_container(params.parent)
         && params.fill().is_ok()
         && allow_creation(project, params.parent, session.active_product()).is_ok()
-        && session.catalogue().boards().next().is_some()
+        && default_panel_board(session.catalogue(), session.panel_defaults()).is_some()
 }
 
 fn fill_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = PanelFill::parse(params)?;
     let fill = params.fill()?;
-    let board = deps.catalogue.boards().next().ok_or(CommandError::NoMaterial { command: FILL_ID })?;
+    let board = default_panel_board(deps.catalogue, deps.panel_defaults)
+        .ok_or(CommandError::NoMaterial { command: FILL_ID })?;
+    let edge_band = default_panel_edge(deps.catalogue, deps.panel_defaults).map(|banding| banding.id);
+    let finish = default_panel_finish(deps.materials, deps.panel_defaults);
     let point = DVec3::from_array(params.at);
     // One measurement, the query's own: a program has nothing switched off, so it reads every face
     // in the way (ADR 0175, ADR 0226).
@@ -136,6 +139,8 @@ fn fill_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -> Result<Co
         bevels: plan.bevels,
         trims: plan.trims,
         bend: None,
+        edge_band,
+        finish,
     };
     let id = create_panel(project, deps.catalogue, create)?;
     Ok(CommandOutcome::created(id))

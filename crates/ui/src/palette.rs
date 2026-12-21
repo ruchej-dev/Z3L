@@ -524,12 +524,10 @@ fn params_for(id: &str, session: &Session, context: &PaletteContext, lang: Lang)
             json(&SceneActiveCameraSet { camera: Some(camera) })
         }
         PANEL_CREATE_ID => {
-            let material = session
-                .catalogue()
-                .boards()
-                .next()
-                .ok_or_else(|| Message::PaletteAddPanelMaterial.text(lang).to_owned())?
-                .id;
+            let material =
+                session.default_panel_board().ok_or_else(|| Message::PaletteAddPanelMaterial.text(lang).to_owned())?.id;
+            let edge_band = session.default_panel_edge().map(|edge| edge.id);
+            let finish = session.default_panel_finish();
             json(&PanelCreate {
                 parent: create_parent(session, context),
                 name: Message::ToolPanel.text(lang).to_owned(),
@@ -542,6 +540,8 @@ fn params_for(id: &str, session: &Session, context: &PaletteContext, lang: Lang)
                 bevels: Vec::new(),
                 trims: model::PanelTrims::ZERO,
                 bend: None,
+                edge_band,
+                finish,
             })
         }
         engine::node_cmds::ASSEMBLY_CREATE_ID => json(&AssemblyCreate {
@@ -577,7 +577,7 @@ fn params_for(id: &str, session: &Session, context: &PaletteContext, lang: Lang)
         )
         .and_then(|params| json(&params)),
         OBJECT_PLINTH_CREATE_ID => {
-            let material = session.catalogue().boards().next().map(|board| board.id);
+            let material = session.default_panel_board().map(|board| board.id);
             crate::editor::default_plinth_create(
                 create_parent(session, context),
                 Message::ToolPlinth.text(lang).to_owned(),

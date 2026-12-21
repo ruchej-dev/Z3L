@@ -2766,8 +2766,26 @@ impl App {
         }
         let before = self.settings.clone();
         self.assistant_models.poll();
-        let outcome =
-            ui::settings::show(ctx, &mut self.settings, &mut self.settings_section, self.assistant_models.listed());
+        let mut scene = self.tabs.active().scene_settings();
+        let before_scene = scene;
+        let (catalogue, materials) = {
+            let active = self.tabs.active();
+            (active.session.catalogue_shared(), active.session.materials_shared())
+        };
+        let outcome = ui::settings::show(
+            ctx,
+            &mut self.settings,
+            &mut self.settings_section,
+            self.assistant_models.listed(),
+            Some(ui::settings::SceneMaterialDefaults {
+                panel: &mut scene.panel,
+                catalogue: &catalogue,
+                materials: &materials,
+            }),
+        );
+        if outcome.scene_changed || scene != before_scene {
+            self.tabs.active_mut().set_scene_settings(scene);
+        }
         if outcome.changed {
             self.apply_settings(&before, ctx);
         }

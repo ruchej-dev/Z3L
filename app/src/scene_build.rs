@@ -40,10 +40,17 @@ use ui::settings::DEFAULT_CAMERA_SIZE_MM;
 #[cfg(test)]
 use units::Length;
 
-/// A panel's surface colour, taken in tree order, in linear RGB: v1 has no per-panel material
-/// colour and the three tones keep neighbouring parts readable.
+/// A panel's fallback surface colour, in linear RGB: three tones that keep neighbouring parts
+/// readable when no render material is assigned. The tone is chosen from the panel's stable node id,
+/// never its position in the tree, so an array or a deletion cannot repaint an unrelated panel (U225).
 pub(crate) const PANEL_COLORS: [[f32; 4]; 3] =
     [[0.62, 0.42, 0.22, 1.0], [0.50, 0.34, 0.20, 1.0], [0.45, 0.47, 0.50, 1.0]];
+
+/// The placeholder tone a panel with no render material draws in, chosen from its stable id.
+fn placeholder_color(id: Id) -> [f32; 4] {
+    let index = usize::try_from(id.get()).unwrap_or(0) % PANEL_COLORS.len();
+    PANEL_COLORS.get(index).copied().unwrap_or(PANEL_COLORS[0])
+}
 
 /// A common debug colour for every band on a panel.
 pub(crate) const EDGE_BAND_COLOR: [f32; 4] = [0.18, 0.20, 0.24, 1.0];
@@ -1675,7 +1682,6 @@ struct Evaluation<'a> {
     failures: Vec<SceneFailure>,
     /// The materials every drawable is painted from (Y7).
     materials: FrameMaterials<'a>,
-    palette_index: usize,
     /// The camera figure's fixed world size, in millimetres; `None` hides the camera (the final
     /// render), `Some(size)` draws it depth-tested like any other object (the viewport) (U212).
     camera_size_mm: Option<f32>,
@@ -1707,7 +1713,6 @@ impl<'a> Evaluation<'a> {
             levels: Vec::new(),
             failures: Vec::new(),
             materials,
-            palette_index: 0,
             camera_size_mm,
         }
     }
@@ -2140,8 +2145,7 @@ impl<'a> Evaluation<'a> {
         let request = PanelEval::new(panel, &geometry, world, &[], &band_profile, &cutter);
         let evaluated = self.cache.panel_of(owner, revision, &request, self.kernel, &self.options).map_err(describe)?;
         let transform = DMat4::from_rotation_translation(world.rotation(), world.translation());
-        let placeholder = PANEL_COLORS[self.palette_index % PANEL_COLORS.len()];
-        self.palette_index = self.palette_index.saturating_add(1);
+        let placeholder = placeholder_color(panel.id());
         // One material for the board itself — both faces and the edges — which is what a 3D object
         // carries (Y7). A panel that names none keeps the placeholder tone, so a shop that has not
         // filled its library still sees a board and not a black rectangle.
@@ -4823,13 +4827,75 @@ mod tests {
         let (store, library) = store_of("scene-build-placeholder", [board(1, [0.6, 0.45, 0.25], None)]);
         let scene = paint(&shelf_session(None, library.clone()), &store);
         let drawable = scene.frame.drawables.first().expect("the shelf draws");
-        assert_eq!(drawable.color, PANEL_COLORS[0], "a shop that has not named a material still sees a board");
+        assert_eq!(
+            drawable.color,
+            placeholder_color(id(2).expect("the shelf id")),
+            "a shop that has not named a material still sees a board"
+        );
         assert_eq!(drawable.surface, Surface::MATTE, "and it is the matte paint every drawable was");
         assert!(drawable.decor.is_none());
 
         // A reference the library does not hold is the same quiet answer, never a black rectangle.
         let scene = paint(&shelf_session(Some(material(9)), library), &store);
-        assert_eq!(scene.frame.drawables.first().expect("the shelf draws").color, PANEL_COLORS[0]);
+        assert_eq!(
+            scene.frame.drawables.first().expect("the shelf draws").color,
+            placeholder_color(id(2).expect("the shelf id"))
+        );
+    }
+
+    #[test]
+    fn arraying_a_panel_never_repaints_an_unrelated_panels_placeholder_tone() {
+        // U225: the fallback tone used to come from a tree-order counter, so an array's copied members
+        // inserted before another frame shifted every later panel's colour. The tone now follows the
+        // node id, so arraying one panel leaves the other frame's panel exactly as it was.
+        let root = Container::new(id(1).expect("root"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("a project");
+        let root = project.root().id();
+        let size = PanelNominalSize::new(millimetres(600).expect("length"), millimetres(400).expect("length"))
+            .expect("a size");
+        let source = project
+            .add_panel(root, "First", size, None, millimetres(18).expect("thickness"), Placement::IDENTITY)
+            .expect("first panel");
+        let other = project
+            .add_panel(
+                root,
+                "Second",
+                size,
+                None,
+                millimetres(18).expect("thickness"),
+                Placement::new(geom::DVec3::new(1_000.0, 0.0, 0.0), geom::DQuat::IDENTITY).expect("place"),
+            )
+            .expect("second panel");
+        let (_, library) = store_of("scene-build-array-placeholder", [board(1, [0.6, 0.45, 0.25], None)]);
+        let mut session = Session::new(project).with_materials(library);
+        let before = paint(&session, &store_of("scene-build-array-placeholder-read", []).0);
+        let tone_before = before
+            .frame
+            .drawables()
+            .iter()
+            .find(|drawable| drawable.id == other)
+            .expect("the unrelated panel draws")
+            .color;
+        session
+            .dispatch(
+                "node.array.create",
+                &serde_json::json!({
+                    "node": source,
+                    "counts": [3, 1, 1],
+                    "spacing": [700_000, 0, 0],
+                    "mode": "copies",
+                }),
+            )
+            .expect("the array lands");
+        let after = paint(&session, &store_of("scene-build-array-placeholder-after", []).0);
+        let tone_after = after
+            .frame
+            .drawables()
+            .iter()
+            .find(|drawable| drawable.id == other)
+            .expect("the unrelated panel still draws")
+            .color;
+        assert_eq!(tone_before, tone_after, "arraying another panel leaves its tone untouched");
     }
 
     #[test]
