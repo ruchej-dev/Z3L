@@ -352,13 +352,13 @@ impl Settings {
         self.retire
     }
 
-    /// The same render with `levels` à-trous filter levels (Y40), zero to [`crate::denoise::LEVELS`].
+    /// The same render with `levels` à-trous filter levels (Y40), zero to [`crate::denoise::MAX_LEVELS`].
     ///
     /// Zero returns the samples' own average unchanged and skips the firefly guard as well as the
     /// kernel, so a diagnostic picture at zero levels is the raw estimator exactly. A level count
     /// outside zero to the crate's fixed three is refused by name.
     pub fn with_denoise_levels(mut self, levels: u32) -> Result<Self, FinalError> {
-        let max = crate::denoise::LEVELS;
+        let max = crate::denoise::MAX_LEVELS;
         if !(0..=max).contains(&levels) {
             return Err(FinalError::DenoiseLevels { levels, min: 0, max });
         }
@@ -1110,14 +1110,14 @@ mod tests {
         let request = Request::new(64, 64, 1).expect("a small request");
         let defaults = Settings::default_for(request).expect("a setting");
         assert_eq!(defaults.denoise_levels(), crate::denoise::LEVELS);
-        assert_eq!(defaults.denoise_levels(), 3);
+        assert_eq!(defaults.denoise_levels(), 2, "two levels is the measured default (Y41)");
         assert!(defaults.aovs().is_empty(), "no diagnostic picture is kept by default");
-        for levels in 0..=crate::denoise::LEVELS {
+        for levels in 0..=crate::denoise::MAX_LEVELS {
             let settings = defaults.clone().with_denoise_levels(levels).expect("an in-range level count");
             assert_eq!(settings.denoise_levels(), levels);
             assert_eq!(settings.request(), request, "the level count touches no other setting");
         }
-        for hostile in [crate::denoise::LEVELS + 1, u32::MAX] {
+        for hostile in [crate::denoise::MAX_LEVELS + 1, u32::MAX] {
             let error = defaults.clone().with_denoise_levels(hostile).expect_err("a level count past three is refused");
             assert!(matches!(error, FinalError::DenoiseLevels { levels, max: 3, .. } if levels == hostile), "{error}");
             assert!(error.to_string().contains("denoise levels"), "{error}");

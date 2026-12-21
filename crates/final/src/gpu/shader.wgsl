@@ -155,7 +155,8 @@ struct Pixel {
     // xyz: the linear albedo of the face the ray met, or the studio where it met nothing;
     // w: how far the ray travelled in millimetres, or FAR_AWAY.
     albedo: vec4<f32>,
-    // xyz: the shading normal that faced the ray, or the ray's own direction where it met nothing.
+    // xyz: the shading normal that faced the ray, or the ray's own direction where it met nothing;
+    // w: the surface's roughness after decor and noise (Y41).
     normal: vec4<f32>,
     // xyz: the sum of the direct light of each sample; w: how many samples (Y21).
     direct: vec4<f32>,
@@ -168,6 +169,10 @@ struct Pixel {
     // x: the sum of the primary-vertex shadow visibility; y: how many shadow rays were averaged;
     // z and w unused (Y40).
     visibility: vec4<f32>,
+    // xyz: the geometric normal of the face the ray met; w: unused (Y41).
+    geometric: vec4<f32>,
+    // x: a stable id of the face's material; yzw: unused (Y41).
+    material: vec4<u32>,
 };
 
 struct Uniform {
@@ -3388,9 +3393,48 @@ fn retires(pixel: u32) -> bool {
     return width / light < camera.denoise.w;
 }
 
-// What the primary ray meets, as the filter reads it: the surface's albedo, the normal facing the ray
-// and the distance. One ray, from the pixel's centre, and the same three answers the path's first
-// bounce would give — a light's face, a body, or the studio (Y4, Y6).
+// A stable id of the face's material (Y41): the finish, coat, decor pictures, relief and optics
+// that `material_of` reads. Two neighbouring pixels belong to one material only when the same id
+// comes back; the albedo and geometry stops stay beside it.
+fn mix_material(current: u32, value: u32) -> u32 {
+    return hash(current ^ (value + 0x9e3779b9u + (current << 6u) + (current >> 2u)));
+}
+
+fn material_id_of(face: Face) -> u32 {
+    var id = 0x811c9dc5u;
+    id = mix_material(id, bitcast<u32>(face.finish.x));
+    id = mix_material(id, bitcast<u32>(face.finish.y));
+    id = mix_material(id, bitcast<u32>(face.finish.z));
+    id = mix_material(id, bitcast<u32>(face.finish.w));
+    id = mix_material(id, bitcast<u32>(face.colour.w));
+    id = mix_material(id, bitcast<u32>(face.tint.x));
+    id = mix_material(id, bitcast<u32>(face.tint.y));
+    id = mix_material(id, bitcast<u32>(face.tint.z));
+    id = mix_material(id, bitcast<u32>(face.tint.w));
+    id = mix_material(id, bitcast<u32>(face.uv_b.z));
+    id = mix_material(id, bitcast<u32>(face.uv_b.w));
+    id = mix_material(id, face.decor.x);
+    id = mix_material(id, face.decor.y);
+    id = mix_material(id, face.decor.z);
+    id = mix_material(id, face.decor.w);
+    id = mix_material(id, bitcast<u32>(face.sheen.x));
+    id = mix_material(id, bitcast<u32>(face.sheen.y));
+    id = mix_material(id, bitcast<u32>(face.sheen.z));
+    id = mix_material(id, bitcast<u32>(face.sheen.w));
+    id = mix_material(id, bitcast<u32>(face.sheen_tint.w));
+    id = mix_material(id, bitcast<u32>(face.coat_tint.w));
+    id = mix_material(id, bitcast<u32>(face.optics.x));
+    id = mix_material(id, bitcast<u32>(face.optics.y));
+    id = mix_material(id, bitcast<u32>(face.optics.z));
+    id = mix_material(id, bitcast<u32>(face.optics.w));
+    id = mix_material(id, bitcast<u32>(face.emboss_uv_b.w));
+    return select(id, 1u, id == 0u);
+}
+
+// What the primary ray meets, as the filter reads it: the surface's albedo, shading and geometric
+// normals, distance, roughness, material and shadow visibility. One ray, from the pixel's centre, and
+// the same answers the path's first bounce would give — a light's face, a body, or the studio (Y4,
+// Y6, Y41).
 fn write_guide(pixel: u32, guide_ray: Ray) {
     let hit = trace(guide_ray, FAR_AWAY, false);
     let face_of_light = trace_area(guide_ray, select(FAR_AWAY, hit.t, hit.t > 0.0));
@@ -3401,18 +3445,25 @@ fn write_guide(pixel: u32, guide_ray: Ray) {
         // The guide faces the ray, exactly as a body's hit normal does, so the filter compares two
         // normals written the same way. A back face never reaches here: it is not a surface.
         pixels[pixel].albedo = vec4<f32>(camera.area_radiance[index].rgb, distance);
-        pixels[pixel].normal = vec4<f32>(-normal, 0.0);
+        pixels[pixel].normal = vec4<f32>(-normal, 1.0);
+        pixels[pixel].geometric = vec4<f32>(-normal, 0.0);
+        pixels[pixel].material = vec4<u32>(4294967294u, 0u, 0u, 0u);
         return;
     }
     if (hit.t > 0.0) {
         let point = guide_ray.origin + guide_ray.direction * hit.t;
-        let material = material_of(faces[hit.face], point);
+        let face = faces[hit.face];
+        let material = material_of(face, point);
         pixels[pixel].albedo = vec4<f32>(material.albedo, hit.t);
-        pixels[pixel].normal = vec4<f32>(hit.normal, 0.0);
+        pixels[pixel].normal = vec4<f32>(hit.normal, material.roughness);
+        pixels[pixel].geometric = vec4<f32>(hit.geometric, 0.0);
+        pixels[pixel].material = vec4<u32>(material_id_of(face), 0u, 0u, 0u);
         return;
     }
     pixels[pixel].albedo = vec4<f32>(camera.environment.xyz, FAR_AWAY);
-    pixels[pixel].normal = vec4<f32>(-guide_ray.direction, 0.0);
+    pixels[pixel].normal = vec4<f32>(-guide_ray.direction, 1.0);
+    pixels[pixel].geometric = vec4<f32>(-guide_ray.direction, 0.0);
+    pixels[pixel].material = vec4<u32>(1u, 0u, 0u, 0u);
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -4298,8 +4349,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 
     var throughput = vec3<f32>(1.0);
     var radiance = vec3<f32>(0.0);
-    // The same samples split into direct light and diffuse indirect light (Y21). `radiance` stays
-    // the single sum it always was, so a render with no time budget is the picture of before.
+    // The same samples split into direct and indirect light by vertex (Y21, Y41). `indirect_path`
+    // turns on at the first diffuse vertex of the path rather than being decided by the first bounce
+    // alone, so a mirror or a pane keeps its own transmitted or reflected image in the direct part
+    // while a bounce off any diffuse surface — even one reached through glazing — is indirect.
+    // `radiance` stays the one total sum of the sample.
     var direct_sum = vec3<f32>(0.0);
     var indirect_sum = vec3<f32>(0.0);
     var indirect_path = false;
@@ -4536,10 +4590,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             break;
         }
         spectral_channel = scatter.channel;
-        if (bounce == 0u) {
-            // A diffuse first bounce carries the indirect light; a mirror or a pane keeps its own
-            // reflection in the direct part, where the filter treats it like any other edge.
-            indirect_path = material.transmission <= 0.01 && material.metallic <= 0.01 && material.roughness >= 0.35;
+        if (is_diffuse_surface(material)) {
+            // The diffuse vertex has now sent the path into the indirect part: every contribution
+            // from the next vertex on is indirect light, whatever the first bounce was.
+            indirect_path = true;
         }
         previous_pdf = scatter.pdf;
         throughput = throughput * scatter.weight;

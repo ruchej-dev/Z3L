@@ -199,7 +199,7 @@ pub const MAX_RESERVOIR_BYTES: u64 = 1_536 * 1024 * 1024;
 /// rectangle and crops the finished image back, so its pixels are the full render's own pixels and
 /// the filter sees the neighbours it would see in the full frame. Zero when the filter is off.
 pub fn denoise_pad_rows() -> u32 {
-    2 << (denoise::LEARNED_LEVELS.saturating_sub(1))
+    2 << (denoise::MAX_LEVELS.saturating_sub(1))
 }
 
 /// A rectangle of a full camera frame, in pixels from its top-left corner.

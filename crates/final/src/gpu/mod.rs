@@ -45,11 +45,11 @@ use crate::{Bvh, FinalError, Request};
 
 /// The most pixels one accumulator buffer holds.
 ///
-/// A device's largest storage binding is 128 MB by default and the accumulator is 144 bytes per
-/// pixel — its sums, its second moment, the guide, the split direct/indirect light (Y21) and the
-/// primary shadow visibility (Y40) — so half a million pixels is a band that fits on any device the
-/// editor runs on. The image is traced in bands of whole rows, which keeps the cap on the
-/// operator's paper rather than the binding.
+/// A device's largest storage binding is 128 MB by default and the accumulator is 176 bytes per
+/// pixel — its sums, its second moment, the guide with its geometric normal, roughness and material
+/// id (Y41), the split direct/indirect light (Y21) and the primary shadow visibility (Y40) — so half
+/// a million pixels is a band of 88 MB that fits on any device the editor runs on. The image is
+/// traced in bands of whole rows, which keeps the cap on the operator's paper rather than the binding.
 const MAX_STRIP_PIXELS: u64 = 500_000;
 
 /// The longest side of a snapshot, in pixels.
@@ -521,13 +521,16 @@ impl Tracer {
             mix_layout,
             reservoir,
         )?;
-        let split = watch.budget.is_some();
         let levels = watch.denoise_levels;
+        // The split direct/indirect filter runs for every ordinary render (Y41); a time budget keeps
+        // the single-buffer picture beside it only so a diagnostic can compare the two at one
+        // accumulation, and zero levels still returns the samples unchanged.
+        let keep_single = watch.budget.is_some();
         let neural_pass = if watch.neural && levels > 0 { Some(crate::neural::NeuralPass::new(device)?) } else { None };
         let mut sums = vec![[0.0f32; 4]; capacity];
         let mut denoised = vec![[0.0f32; 3]; capacity];
         let mut wavelet = neural_pass.as_ref().map(|_| vec![[0.0f32; 3]; capacity]);
-        let mut single = split.then(|| vec![[0.0f32; 3]; capacity]);
+        let mut single = keep_single.then(|| vec![[0.0f32; 3]; capacity]);
         let mut aov_values: Vec<(Aov, Vec<[f32; 3]>)> = Vec::new();
         for &aov in watch.aovs {
             if !aov_values.iter().any(|(seen, _)| *seen == aov) {
@@ -594,7 +597,6 @@ impl Tracer {
                 }
             }
             let frame = denoise_frame(request.width(), rows, &traced)?;
-            let plain = frame.denoise_with(crate::denoise::SIGMA_RADIANCE, levels, crate::denoise::SIGMA_VARIANCE);
             let width = u64::from(request.width());
             let Ok(from) = usize::try_from(u64::from(band.first_row - start) * width) else { continue };
             let Ok(length) = usize::try_from(u64::from(band.rows) * width) else { continue };
@@ -609,54 +611,33 @@ impl Tracer {
                     }
                 }
             }
-            if let Some(target) = wavelet.as_mut().and_then(|target| target.get_mut(into..into.saturating_add(length)))
-                && let Some(plain) = plain.get(from..to)
-            {
-                target.copy_from_slice(plain);
-            }
-            let refined = match &neural_pass {
-                Some(pass) => {
-                    let prior = frame.denoise_learned();
-                    pass.refine(device, queue, &frame, &prior)?
+            // Zero levels is the samples themselves and runs no filter; a render with any levels
+            // filters direct and diffuse indirect light apart, the indirect one demodulated by
+            // albedo and multiplied back after the filter (Y21, Y41).
+            let combined = || -> Result<Vec<[f32; 3]>, FinalError> {
+                let plain = frame.denoise_with(crate::denoise::SIGMA_RADIANCE, levels, crate::denoise::SIGMA_VARIANCE);
+                match &neural_pass {
+                    Some(pass) => {
+                        let prior = frame.denoise_learned();
+                        pass.refine(device, queue, &frame, &prior)
+                    }
+                    None => Ok(plain),
                 }
-                None => plain,
             };
-            if let Some(single) = single.as_mut()
-                && let Some(target) = single.get_mut(into..into.saturating_add(length))
-                && let Some(raw) = refined.get(from..to)
-            {
-                target.copy_from_slice(raw);
-            }
-            let chosen = if split {
-                // Y21: the budget run filters the direct light and the diffuse indirect light apart,
-                // the indirect one demodulated by albedo and multiplied back after the filter.
+            let split_plain = if levels > 0 {
                 let direct = split_frame(request.width(), rows, &traced, true)?;
                 let indirect = split_frame(request.width(), rows, &traced, false)?;
                 let direct_plain =
                     direct.denoise_with(crate::denoise::SIGMA_RADIANCE, levels, crate::denoise::SIGMA_VARIANCE);
-                let direct_final = match &neural_pass {
-                    Some(pass) => {
-                        let prior = direct.denoise_learned();
-                        pass.refine(device, queue, &direct, &prior)?
-                    }
-                    None => direct_plain,
-                };
                 let (demodulated, albedo) = indirect.demodulate();
                 let indirect_plain = demodulated.denoise_with(
                     crate::denoise::DEMODULATED_SIGNAL_SIGMA,
                     levels,
                     crate::denoise::SIGMA_VARIANCE,
                 );
-                let indirect_final = match &neural_pass {
-                    Some(pass) => {
-                        let prior = demodulated.denoise_learned_demodulated();
-                        pass.refine(device, queue, &demodulated, &prior)?
-                    }
-                    None => indirect_plain,
-                };
-                direct_final
+                let plain = direct_plain
                     .iter()
-                    .zip(&indirect_final)
+                    .zip(&indirect_plain)
                     .zip(&albedo)
                     .map(|((direct, indirect), albedo)| {
                         [
@@ -665,10 +646,34 @@ impl Tracer {
                             direct[2] + indirect[2] * albedo[2],
                         ]
                     })
-                    .collect()
+                    .collect::<Vec<_>>();
+                // The learned residual refines the filtered split picture itself, with the total
+                // sample's own features and guide: one pass over the picture a person compares it to
+                // (Y20, Y41).
+                let chosen = match &neural_pass {
+                    Some(pass) => pass.refine(device, queue, &frame, &plain)?,
+                    None => plain.clone(),
+                };
+                Some((plain, chosen))
             } else {
-                refined
+                None
             };
+            if let Some(target) = wavelet.as_mut().and_then(|target| target.get_mut(into..into.saturating_add(length)))
+                && let Some((plain, _)) = &split_plain
+                && let Some(plain) = plain.get(from..to)
+            {
+                target.copy_from_slice(plain);
+            }
+            let chosen = match split_plain {
+                Some((_, chosen)) => chosen,
+                None => combined()?,
+            };
+            if let Some(single) = single.as_mut()
+                && let Some(target) = single.get_mut(into..into.saturating_add(length))
+                && let Some(raw) = combined()?.get(from..to)
+            {
+                target.copy_from_slice(raw);
+            }
             if let (Some(target), Some(raw)) =
                 (denoised.get_mut(into..into.saturating_add(length)), chosen.get(from..to))
             {
@@ -1607,8 +1612,10 @@ impl Accumulation {
         &self.denoised
     }
 
-    /// The single-buffer picture of the same accumulation when the split direct/indirect filter ran
-    /// (Y21), so a test can compare the two at one sample count and one wall clock.
+    /// The single-buffer picture of the same accumulation when the run carried a time budget (Y21),
+    /// so a test can compare the split and single filters at one sample count and one wall clock.
+    /// The split filter is the default for every render since Y41; this diagnostic copy is kept only
+    /// for a budget run.
     pub fn single(&self) -> Option<&[[f32; 3]]> {
         self.single.as_deref()
     }
@@ -1618,7 +1625,8 @@ impl Accumulation {
         self.samples
     }
 
-    /// The à-trous picture beside the learned one, when the learned pass ran (Y20).
+    /// The plain filtered picture beside the learned one, when the learned pass ran (Y20); since Y41
+    /// it is the split direct/indirect picture the learned residual refines.
     pub fn wavelet(&self) -> Option<&[[f32; 3]]> {
         self.wavelet.as_deref()
     }

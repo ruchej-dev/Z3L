@@ -197,8 +197,8 @@ render draws the final image of a saved scene and writes it as a PNG, with no wi
                      how much of the filter's picture is blended into the samples, 0 to 100; 100 by
                      default, 0 is the samples as they are even with the filter on
   --denoise-levels <n>
-                     how many à-trous filter levels the denoise runs, 0 to 3; 3 by default, and 0
-                     writes the samples' own average unchanged (Y40)
+                     how many à-trous filter levels the denoise runs, 0 to 3; 2 by default (the
+                     measured level, Y41), and 0 writes the samples' own average unchanged (Y40)
   --aov <names>      write one linear diagnostic picture per comma-separated channel beside --out
                      as <stem>.<name>.png: raw, direct, indirect, albedo, normal, distance, variance,
                      visibility, or `all`. They are eight-bit linear PNGs with fixed scales: radiance

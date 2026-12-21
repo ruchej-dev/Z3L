@@ -173,12 +173,12 @@ pub(crate) fn decors(decors: &[scene::Decor]) -> DecorTable {
 
 /// One pixel of a strip as the shader writes it: its samples' sums, and what its primary ray met.
 ///
-/// Nine `vec4`s (144 bytes) in one buffer and one binding: the accumulator and its second moment,
+/// Eleven `vec4`s (176 bytes) in one buffer and one binding: the accumulator and its second moment,
 /// which are what the mean and the variance come from, the direct and indirect split (Y21), the
-/// guide, which is what the filter tells two surfaces apart by, and the primary shadow visibility
-/// (Y40). They travel together because one sample writes all of them and the filter reads them from
-/// one buffer — and because a compute shader has eight storage bindings to spend, and the frame's
-/// faces, nodes, two tables and two decor arrays already take six of them.
+/// guide — albedo, shading and geometric normals, distance, roughness, material id (Y41) — and the
+/// primary shadow visibility (Y40). They travel together because one sample writes all of them and
+/// the filter reads them from one buffer — and because a compute shader has eight storage bindings to
+/// spend, and the frame's faces, nodes, two tables and two decor arrays already take six of them.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct GpuPixel {
@@ -189,7 +189,8 @@ pub(crate) struct GpuPixel {
     /// `xyz` the linear albedo of the surface the primary ray met, or the studio where it met none;
     /// `w` how far that ray travelled in millimetres.
     pub(crate) albedo: [f32; 4],
-    /// `xyz` the shading normal that faced the ray, or the ray's own direction where it met nothing.
+    /// `xyz` the shading normal that faced the ray, or the ray's own direction where it met nothing;
+    /// `w` the surface's roughness after decor and noise (Y41).
     pub(crate) normal: [f32; 4],
     /// `xyz` the sum of the samples' direct light, `w` how many samples (Y21).
     pub(crate) direct: [f32; 4],
@@ -202,6 +203,10 @@ pub(crate) struct GpuPixel {
     /// `x` the sum of the primary-vertex shadow visibility, `y` how many shadow-ray
     /// observations it averages; `z` and `w` unused (Y40).
     pub(crate) visibility: [f32; 4],
+    /// `xyz` the geometric normal of the face the ray met; `w` unused (Y41).
+    pub(crate) geometric: [f32; 4],
+    /// `x` a stable id of the face's material; `yzw` unused (Y41).
+    pub(crate) material: [u32; 4],
 }
 
 impl GpuPixel {
@@ -210,7 +215,11 @@ impl GpuPixel {
         crate::denoise::Guide {
             albedo: [self.albedo[0], self.albedo[1], self.albedo[2]],
             normal: [self.normal[0], self.normal[1], self.normal[2]],
+            geometric_normal: [self.geometric[0], self.geometric[1], self.geometric[2]],
             distance: self.albedo[3],
+            roughness: self.normal[3],
+            material_id: self.material[0],
+            visibility: self.visibility_value(),
         }
     }
 
@@ -1758,6 +1767,30 @@ mod tests {
         );
         assert_eq!(faces[0].uv_b, [0.0, 0.0, scene::Coat::NONE.ior, 0.0], "and its default index");
         assert_eq!(faces[0].flags, [0, 0, 0, 0], "an ordinary face is visible to the camera ray");
+    }
+
+    #[test]
+    fn the_pixel_guide_carries_geometry_material_roughness_and_visibility() {
+        // Y41: the accumulator is eleven vec4 words (176 bytes) and its guide reads back the
+        // geometric normal, roughness, material id and averaged shadow visibility beside the three
+        // fields Y4 gave it.
+        let pixel = GpuPixel {
+            albedo: [0.4, 0.5, 0.6, 1234.0],
+            normal: [0.0, -1.0, 0.0, 0.3],
+            geometric: [0.0, -1.0, 0.0, 0.0],
+            material: [42, 0, 0, 0],
+            visibility: [3.0, 4.0, 0.0, 0.0],
+            ..GpuPixel::default()
+        };
+        let guide = pixel.guide();
+        assert_eq!(guide.albedo, [0.4, 0.5, 0.6]);
+        assert_eq!(guide.normal, [0.0, -1.0, 0.0]);
+        assert_eq!(guide.geometric_normal, [0.0, -1.0, 0.0]);
+        assert_eq!(guide.distance, 1234.0);
+        assert_eq!(guide.roughness, 0.3);
+        assert_eq!(guide.material_id, 42);
+        assert!((guide.visibility - 0.75).abs() < 1.0e-6, "three clear of four: {}", guide.visibility);
+        assert_eq!(std::mem::size_of::<GpuPixel>(), 176, "the guide's two new words keep the sixteen-byte alignment");
     }
 
     #[test]
