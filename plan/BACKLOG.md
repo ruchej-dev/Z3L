@@ -47,6 +47,21 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[ ]` **U230** Material window: Scene materials filter
+  Why: The material manager lists the whole library, so finding materials actually used in the
+   current scene among hundreds of records is hard; the owner asks for a Scene materials
+   button/filter or checkbox that shows only materials present in the scene.
+  Shape: Add a Scene materials filter toggle/button in the material window (and material picker
+   where shared): when active, the materials list/folders show only material records referenced
+   by nodes in the open document (panel base/edge/banding, object/instance materials, finishes
+   as applicable), with an empty-state sentence when the scene uses none; combine correctly
+   with the search text and folder tree; recompute from the document without per-frame document
+   scans beyond what the window already does; add tests for only-in-scene filtering, search
+   combination, refresh after assignment/removal and both empty states; follow ui-design skill.
+  Done: The material window offers a Scene materials filter that lists only records used in the
+   current scene, works with search and folders, updates after assignments, and explains the
+   empty case; tests and visual check pass; cargo xtask ci is green.
+  `files: crates/ui/src/material_window.rs,crates/ui/src/material_picker.rs,crates/engine/src/read.rs,crates/text/src/messages.rs`
 
 ## Bugs
 
@@ -145,21 +160,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    only a bar; intermediate frames update cleanly and are replaced by the final image; tests
    cover the publication/display path and cancellation; cargo xtask ci is green.
   `files: app/src/render_place.rs,crates/ui/src/render_page.rs,crates/final/src/lib.rs,app/src/scene_build.rs,crates/text/src/messages.rs`
-- `[ ]` **U230** Material window: Scene materials filter
-  Why: The material manager lists the whole library, so finding materials actually used in the
-   current scene among hundreds of records is hard; the owner asks for a Scene materials
-   button/filter or checkbox that shows only materials present in the scene.
-  Shape: Add a Scene materials filter toggle/button in the material window (and material picker
-   where shared): when active, the materials list/folders show only material records referenced
-   by nodes in the open document (panel base/edge/banding, object/instance materials, finishes
-   as applicable), with an empty-state sentence when the scene uses none; combine correctly
-   with the search text and folder tree; recompute from the document without per-frame document
-   scans beyond what the window already does; add tests for only-in-scene filtering, search
-   combination, refresh after assignment/removal and both empty states; follow ui-design skill.
-  Done: The material window offers a Scene materials filter that lists only records used in the
-   current scene, works with search and folders, updates after assignments, and explains the
-   empty case; tests and visual check pass; cargo xtask ci is green.
-  `files: crates/ui/src/material_window.rs,crates/ui/src/material_picker.rs,crates/engine/src/read.rs,crates/text/src/messages.rs`
 - `[ ]` **Y52** Render start: no mosaic/distorted first frame and no Settled badge over the picture
   Why: During the first render start the picture shows a mosaic/distorted image that reads as a
    bug (likely an unconverted/low-resolution first snapshot or draft being displayed), and a
