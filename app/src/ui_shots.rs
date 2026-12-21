@@ -1470,6 +1470,56 @@ fn the_product_card_is_painted_offscreen() {
     }
 }
 
+/// Draws the selected product-frame card in both theme variants: its envelope dimensions and the
+/// controls it no longer carries (U221).
+///
+/// The picture answers what a headless text assertion cannot: the three dimension fields share the
+/// inspector's label and field columns in both themes, the card has no generic container, array or
+/// contact-plane sections, and the numbers fit the narrowest inspector panel.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/frame-card-{dark,light}.png"]
+fn the_frame_card_is_painted_offscreen_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    for variant in VARIANTS {
+        let ctx = egui::Context::default();
+        let workspace = testkit::scratch_dir("ui-shots").join("frame-card-workspace.json");
+        let (project, product) = testkit::sample_product_project();
+        let session = engine::Session::with_directory(project, testkit::sample_catalog());
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        let panel = PanelState { visible: true, expanded: true };
+        settings.panels.inspector = panel;
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        app.tabs.active_mut().editor.select_node(Some(product));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the frame card paints");
+        let name = match variant {
+            ThemeChoice::Light => "frame-card-light.png",
+            ThemeChoice::Dark | ThemeChoice::System => "frame-card-dark.png",
+        };
+        let path = directory.join(name);
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the frame card is in {}", path.display());
+    }
+}
+
 /// Draws the catalogue material picker in both theme variants: its families, search, rows and
 /// preview over the scene.
 ///

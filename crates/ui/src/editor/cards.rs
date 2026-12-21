@@ -228,12 +228,19 @@ impl Editor {
             self.card.set_error(error);
         }
         // The contact planes are the body's, not a card family's (U216): the shared panel is drawn
-        // once through the common card shell, so every body and container sees the same rows on
-        // every class and every panel category.
+        // once through the common card shell, so every eligible body and plain container sees the
+        // same rows on every class and every panel category (a product frame is an envelope, U221).
         match self.contact_card.show(ui, session, primary) {
             ContactAction::None => {}
             ContactAction::ArmPlane(node) => self.arm_contact_plane(node),
             ContactAction::ArmTarget(node) => self.arm_contact_host(node),
+        }
+        // A product frame's envelope is the piece's primary fact, so its dimension block stands
+        // above the transform rather than under the generic container card (U221).
+        let product_frame = session.project().container(primary).is_some_and(model::Container::is_product);
+        if product_frame {
+            self.container_card.show(ui, session, primary, false);
+            ui.separator();
         }
         if session.project().panel(primary).is_some() {
             // While a move or turn is in flight the card shows the coordinates the hand is
@@ -273,7 +280,12 @@ impl Editor {
         } else {
             if session.project().parent_of(primary).is_some() {
                 let carried = live.filter(|(node, _)| *node == primary).map(|(_, at)| at);
-                if let Some(created) = self.placement_card.show(ui, session, primary, carried) {
+                let created = if session.project().container(primary).is_some_and(model::Container::is_product) {
+                    self.placement_card.show_without_array(ui, session, primary, carried)
+                } else {
+                    self.placement_card.show(ui, session, primary, carried)
+                };
+                if let Some(created) = created {
                     self.selection.replace(created);
                 }
                 self.pivot_card.show(ui, session, primary);
@@ -322,7 +334,7 @@ impl Editor {
                 }
             } else if session.project().light(primary).is_some() {
                 self.light_card.show(ui, session, primary);
-            } else if session.project().is_container(primary) {
+            } else if session.project().is_container(primary) && !product_frame {
                 // The arm that receives the next creation is this container's own view state, so
                 // the card is where it is read and where it is cleared: no second surface names it
                 // (U115).
@@ -334,6 +346,8 @@ impl Editor {
                     ContainerAction::ClearChild => self.clear_creation_parent(),
                     ContainerAction::None => {}
                 }
+            } else if product_frame {
+                // The frame card was drawn above the transform; no kind branch adds a second card.
             } else {
                 ui.label(Message::SelectNodeInTree.text(crate::language(ui.ctx())));
             }
@@ -823,8 +837,9 @@ mod tests {
 
     #[test]
     fn the_contact_planes_panel_is_one_shared_body_panel() {
-        // U216: every body and container card draws the same Contact planes section — panel, mesh
-        // object, primitive, group, instance and product — and none of its words says host.
+        // U216/U221: every body and plain container card draws the same Contact planes section —
+        // panel, mesh object, primitive, group and instance — and none of its words says host. A
+        // product frame is a reserved envelope, not a body, so it does not draw the panel.
         let (mut project, product) = sample_product_project();
         let root = project.root().id();
         let panel = project.root().children()[0].id();
@@ -846,7 +861,7 @@ mod tests {
             .expect("an instance");
         let mut session = Session::with_directory(project, sample_catalog());
         let mut editor = Editor::new();
-        for id in [panel, cube, ball, group, instance, product] {
+        for id in [panel, cube, ball, group, instance] {
             let texts = inspector_texts(&mut editor, &mut session, id);
             for label in [
                 Message::ContactPlanesTitle,
@@ -865,6 +880,11 @@ mod tests {
                 assert!(!lower.contains("host") && !lower.contains("хост"), "no host wording: {text:?}");
             }
         }
+        let frame = inspector_texts(&mut editor, &mut session, product);
+        assert!(
+            !drew(&frame, Message::ContactPlanesTitle.text(crate::Lang::En)),
+            "a product frame is an envelope and draws no contact panel: {frame:?}"
+        );
     }
 
     #[test]
@@ -925,10 +945,20 @@ mod tests {
         assert!(!drew(&object_card, "Create inside"), "nor is it the container card: {object_card:?}");
 
         let product_card = inspector_texts(&mut editor, &mut session, product);
-        assert!(drew(&product_card, "Container"), "a product frame is a container: {product_card:?}");
-        assert!(drew(&product_card, "Create inside"), "and the card offers to fill it: {product_card:?}");
+        assert!(drew(&product_card, "Dimensions"), "a product frame shows its envelope: {product_card:?}");
+        for side in ["Width", "Depth", "Height"] {
+            assert!(drew(&product_card, side), "the frame card edits its {side}: {product_card:?}");
+        }
+        assert!(
+            !drew(&product_card, "Create inside"),
+            "a frame card no longer shows the generic container arm: {product_card:?}"
+        );
+        assert!(!drew(&product_card, "Container"), "nor the container summary: {product_card:?}");
+        assert!(
+            !drew(&product_card, Message::SectionArray.text(crate::Lang::En)),
+            "and no array section: {product_card:?}"
+        );
         assert!(!drew(&product_card, "Edit mesh"), "a frame is not an object: {product_card:?}");
-        assert!(!drew(&product_card, "Dimensions"), "and it is not a panel: {product_card:?}");
 
         // One inspector is drawn per frame, so the three selections never bleed into each other.
         assert!(!drew(&object_card, "Container"), "the object card drew a container section: {object_card:?}");
@@ -1026,9 +1056,9 @@ mod tests {
             "the Properties family opens its own body: {props:?}"
         );
         editor.set_panel_category(crate::PanelCategory::Dimensions);
+        let frame = folded_inspector_texts(&mut editor, &mut session, product);
+        assert!(drew(&frame, "Width"), "the frame dimensions are a primary block, visible without a press: {frame:?}");
         let cases = [
-            (product, "Container", "Children"),
-            (product, "Create inside", Message::TreeAddChild.text(crate::Lang::En)),
             (camera, "Projection", Message::LensFocalLength.text(crate::Lang::En)),
             (camera, "Lens", Message::LensFocus.text(crate::Lang::En)),
             (camera, "Render view", Message::RenderFromCamera.text(crate::Lang::En)),

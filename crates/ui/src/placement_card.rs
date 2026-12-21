@@ -221,6 +221,31 @@ impl PlacementCard {
     ///
     /// The root container defines the world frame and has no placement, so it never reaches here.
     pub(crate) fn show(&mut self, ui: &mut Ui, session: &mut Session, node: Id, live: Option<Placement>) -> Option<Id> {
+        self.show_with(ui, session, node, live, true)
+    }
+
+    /// Draws the placement card without the shared Array section, for a product frame (U221).
+    ///
+    /// U222 moves the Array tool out of every node card; until then the frame card omits it because
+    /// its envelope is the product's own dimension rather than an arrayable part.
+    pub(crate) fn show_without_array(
+        &mut self,
+        ui: &mut Ui,
+        session: &mut Session,
+        node: Id,
+        live: Option<Placement>,
+    ) -> Option<Id> {
+        self.show_with(ui, session, node, live, false)
+    }
+
+    fn show_with(
+        &mut self,
+        ui: &mut Ui,
+        session: &mut Session,
+        node: Id,
+        live: Option<Placement>,
+        array: bool,
+    ) -> Option<Id> {
         // One token per frame for the six transform fields and the array fields: the edit that
         // takes it owns one undo entry.
         let fresh = session.edit_scope();
@@ -298,7 +323,13 @@ impl PlacementCard {
             self.draft = None;
             ui.ctx().request_repaint();
         }
-        self.show_array(ui, session, node, fresh, lang)
+        if array {
+            self.show_array(ui, session, node, fresh, lang)
+        } else {
+            self.array_draft = None;
+            self.array_error = None;
+            None
+        }
     }
 
     /// Draws the Array section: a creation button for an eligible node, or the settings and bake

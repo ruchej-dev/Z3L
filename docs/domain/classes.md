@@ -627,7 +627,9 @@ host frame. A bound item may slide on that face plane or turn about its normal b
 it; moving the host re-derives every bound item's placement in the same revision. Removing the host
 detaches every surviving bound item, and removing a target plane detaches only the items bound to
 that plane while the other planes and bindings of the host stay distinct (U215). Every body and
-container card draws the shared `Contact planes` panel: it lists the set with `Plane N` labels,
+plain container card draws the shared `Contact planes` panel (a product frame is an authored
+reserved envelope rather than a body, so its card carries no contact-plane controls, U221): it
+lists the set with `Plane N` labels,
 selects one plane for *Set primary* and *Remove plane*, offers *Add from face* (`node.contact_plane.add`
 with the picked face's outward normal), *Move to…* (`node.contact.place` on the selected source
 plane), *Detach* on a bound target (`node.contact.detach`), and the view-state `Highlight contact
