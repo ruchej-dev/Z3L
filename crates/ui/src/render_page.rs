@@ -2243,6 +2243,10 @@ fn frame_card(ui: &mut Ui, card: FrameCard<'_>) {
 /// shell owns the command and its undo entry.
 fn environment_card(ui: &mut Ui, settings: &mut Settings, action: &mut Option<Action>, lang: text::Lang) {
     let mut edit = settings.environment.clone();
+    // `changed` keeps the draft (the HDRI mode and its path) across frames; `committed` also sends
+    // the record through `scene.environment.set`. None and Sky commit on their click; HDRI waits
+    // for a non-empty path and Apply (Y46).
+    let mut changed = false;
     let mut committed = false;
     ui.label(RichText::new(Message::RenderEnvironmentMode.text(lang)).color(theme::text_dim(ui)));
     ui.horizontal_wrapped(|ui| {
@@ -2251,6 +2255,7 @@ fn environment_card(ui: &mut Ui, settings: &mut Settings, action: &mut Option<Ac
             let button = egui::Button::new(mode.label().text(lang)).selected(selected).min_size(egui::vec2(0.0, 24.0));
             if ui.add(button).clicked() {
                 edit.mode = mode;
+                changed = true;
                 if mode != EnvironmentMode::Hdri || !edit.path.trim().is_empty() {
                     committed = true;
                 } else {
@@ -2275,7 +2280,10 @@ fn environment_card(ui: &mut Ui, settings: &mut Settings, action: &mut Option<Ac
         );
         let response =
             if hdri { response.on_hover_text(Message::RenderEnvironmentPathHint.text(lang)) } else { response };
-        let _ = response;
+        if response.changed() {
+            changed = true;
+            settings.environment_error = None;
+        }
         let apply = ui.add_enabled(
             hdri && !edit.path.trim().is_empty(),
             egui::Button::new(Message::RenderEnvironmentApply.text(lang)).min_size(egui::vec2(80.0, 24.0)),
@@ -2353,8 +2361,10 @@ fn environment_card(ui: &mut Ui, settings: &mut Settings, action: &mut Option<Ac
         egui::Label::new(RichText::new(Message::RenderEnvironmentHint.text(lang)).small().color(theme::text_dim(ui)))
             .wrap_mode(egui::TextWrapMode::Wrap),
     );
-    if committed {
+    if changed || committed {
         settings.environment = edit;
+    }
+    if committed {
         settings.environment.commit(action, &mut settings.environment_error);
     }
     if let Some(error) = &settings.environment_error {
@@ -2922,6 +2932,11 @@ mod tests {
             let at = text_center_where(&output, |text| text == needle)
                 .or_else(|| text_center(&output, needle))
                 .unwrap_or_else(|| panic!("`{needle}` is not drawn"));
+            self.click_at(at)
+        }
+
+        /// Clicks a screen point with the primary button, the way a pointer does.
+        fn click_at(&mut self, at: egui::Pos2) -> Option<Action> {
             let press = |pressed| egui::Event::PointerButton {
                 pos: at,
                 button: egui::PointerButton::Primary,
@@ -4353,6 +4368,74 @@ mod tests {
             text_center_where(&output, |text| text == Message::RenderEnvironmentPathHint.text(text::Lang::En))
                 .is_some(),
             "an empty draft shows the path hint"
+        );
+    }
+
+    #[test]
+    fn the_hdri_choice_sticks_and_its_path_survives_frames_until_apply() {
+        // Y46: choosing HDRI from None keeps the mode and path across frames; typing a path is a
+        // draft edit until Apply, and an empty path sends nothing. None and Sky still commit at once.
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        page.screen = egui::vec2(1400.0, 2600.0);
+        let _ = page.frame(Vec::new());
+        assert_eq!(page.settings.environment.mode, EnvironmentMode::None);
+        // Clicking HDRI with an empty path changes no document record yet but the button must stay
+        // selected on the next frame and the path field must be editable.
+        assert_eq!(page.click(Message::RenderEnvironmentHdri.text(text::Lang::En)), None);
+        assert_eq!(page.settings.environment.mode, EnvironmentMode::Hdri);
+        let (_, output) = page.frame(Vec::new());
+        assert_eq!(page.settings.environment.mode, EnvironmentMode::Hdri, "the HDRI choice persists across frames");
+        let hint = text_center_where(&output, |text| text == Message::RenderEnvironmentPathHint.text(text::Lang::En))
+            .expect("the enabled empty path field draws its hint");
+        // Apply is disabled with an empty path and sends nothing.
+        assert_eq!(page.click(Message::RenderEnvironmentApply.text(text::Lang::En)), None);
+        assert!(page.settings.environment_error.is_none());
+
+        // Type a path: the text and the HDRI mode survive the following idle frames.
+        let _ = page.frame(vec![egui::Event::PointerMoved(hint)]);
+        let _ = page.frame(vec![egui::Event::PointerButton {
+            pos: hint,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let _ = page.frame(vec![egui::Event::PointerButton {
+            pos: hint,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let _ = page.frame(vec![egui::Event::Text("studio.hdr".to_owned())]);
+        assert_eq!(page.settings.environment.mode, EnvironmentMode::Hdri);
+        assert_eq!(page.settings.environment.path, "studio.hdr");
+        let (_, output) = page.frame(Vec::new());
+        assert_eq!(page.settings.environment.path, "studio.hdr", "the typed path survives the next frame");
+        assert!(text_center_where(&output, |text| text.contains("studio.hdr")).is_some());
+        assert_eq!(page.settings.environment_error, None);
+
+        // Apply sends the HDRI record.
+        let action = page.click(Message::RenderEnvironmentApply.text(text::Lang::En));
+        let expected = model::Environment::hdri("studio.hdr", units::Degrees::ZERO, 1.0).expect("an HDRI record");
+        assert_eq!(action, Some(Action::SetEnvironment(expected.clone())));
+
+        // Switching to None or Sky submits its record at once, without a separate Apply. The
+        // Environment None button shares its word with the Atmosphere None row; pick the one in
+        // the mode row beside HDRI.
+        page.environment = expected;
+        page.settings.sync_environment(&page.environment);
+        let (_, output) = page.frame(Vec::new());
+        let hdri_at = text_center_where(&output, |text| text == Message::RenderEnvironmentHdri.text(text::Lang::En))
+            .expect("the HDRI mode button is drawn");
+        let none_at = text_center_near(&output, Message::RenderEnvironmentNone.text(text::Lang::En), hdri_at.y)
+            .expect("the Environment None button is drawn on the mode row");
+        assert_eq!(page.click_at(none_at), Some(Action::SetEnvironment(model::Environment::None)));
+        page.environment = model::Environment::None;
+        page.settings.sync_environment(&page.environment);
+        let _ = page.frame(Vec::new());
+        let action = page.click(Message::RenderEnvironmentSky.text(text::Lang::En));
+        assert!(
+            matches!(&action, Some(Action::SetEnvironment(environment)) if matches!(environment, model::Environment::Sky(_))),
+            "Sky applies at once: {action:?}"
         );
     }
 
