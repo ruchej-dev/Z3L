@@ -2701,6 +2701,25 @@ messages! {
     SectionViewport = ["Viewport", "Область просмотра"],
     SectionPanels = ["Panels", "Панели"],
     SectionFiles = ["File import", "Импорт файлов"],
+    SectionScene = ["Scene", "Сцена"],
+    SceneDefaultMaterials = ["New panel materials", "Материалы новых панелей"],
+    SceneDefaultBoard = ["Board", "Плита"],
+    SceneDefaultEdge = ["Edge band", "Кромка"],
+    SceneDefaultFinish = ["Finish", "Отделка"],
+    SceneDefaultNone = ["No default", "Нет по умолчанию"],
+    SceneDefaultMissing = [
+        "Record {} is no longer in the workshop catalogue; new panels fall back to the first board and bare edges.",
+        "Записи {} больше нет в каталоге мастерской; новые панели получают первую плиту и кромки без ленты."
+    ],
+    SceneDefaultFinishMissing = [
+        "Material {} is no longer in the render library; new panels use the placeholder tone.",
+        "Материала {} больше нет в библиотеке рендера; новые панели получают условный цвет."
+    ],
+    SceneDefaultsHint = [
+        "These defaults belong to the scene and apply only to panels created afterwards; existing panels keep their own materials.",
+        "Эти умолчания принадлежат сцене и действуют только на созданные после панели; уже существующие панели сохраняют свои материалы."
+    ],
+    ResetSceneDefaults = ["Reset defaults", "Сбросить умолчания"],
     WeldTolerance = ["Weld tolerance", "Допуск сварки"],
     WeldToleranceHint = [
         "Corners of an imported model that lie this close to one another become one corner. A supplier's exporter rounds each facet on its own, so a file's shell can stay open by a few micrometres; the weld closes it before the body enters the document.",

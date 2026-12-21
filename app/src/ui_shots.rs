@@ -3115,6 +3115,58 @@ fn the_floor_at_full_and_at_forty_percent_shows_what_stands_under_it() {
     }
 }
 
+/// Draws the Settings › Scene factory material page in both themes (U225), with the longest real
+/// record names selected on the three rows.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/settings-scene-{dark,light}.png"]
+fn the_settings_scene_page_is_painted_offscreen_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+    for (name, variant) in [("dark", ThemeChoice::Dark), ("light", ThemeChoice::Light)] {
+        let ctx = egui::Context::default();
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("settings-scene-{name}.json"));
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        let mut session = crate::scene_build::demo_session().expect("the sample session builds");
+        let base = materials::Base::matte([0.62, 0.42, 0.22]).expect("a finish");
+        let record =
+            materials::Material::of_base(materials::MaterialId::new(1).expect("finish id"), "Oak veneer natural", base)
+                .expect("a finish record");
+        session.set_materials(std::sync::Arc::new(materials::Catalog::from(
+            materials::Library::new([record]).expect("one finish"),
+        )));
+        let board = session.catalogue().boards().next().expect("a board").id;
+        let edge = session.catalogue().bandings().next().expect("an edge band").id;
+        let finish = model::MaterialRef::new(1).expect("a render finish");
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        let mut scene = app.tabs.active().scene_settings();
+        scene.panel = model::PanelMaterialDefaults { board: Some(board), edge: Some(edge), finish: Some(finish) };
+        app.tabs.active_mut().set_scene_settings(scene);
+        app.settings_open = true;
+        app.settings_section = ui::settings::SettingsSection::Scene;
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let jobs = run_frame(&mut app, &ctx, &render_state, screen, Vec::new());
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the frame paints");
+        let path = directory.join(format!("settings-scene-{name}.png"));
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        println!("the {name} Settings › Scene page is in {}", path.display());
+    }
+}
+
 #[test]
 #[ignore = "needs a GPU adapter; writes target/ui-shots/settings-view-*.png"]
 fn the_settings_window_draws_the_floor_opacity_beside_the_three_strengths() {

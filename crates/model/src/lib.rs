@@ -41,6 +41,7 @@ mod ies;
 mod instance;
 mod light;
 mod loft;
+mod material_defaults;
 mod mesh;
 pub mod naming;
 mod node;
@@ -108,6 +109,7 @@ pub use ies::{
 pub use instance::{Bounds, BoundsError, Instance, MAX_BOUNDS_COORDINATE};
 pub use light::{LightDraft, LightError, LightKind, LightNode, LightSize, LightSpec};
 pub use loft::{LOFT_SECTION_TOLERANCE_UM, Loft, LoftError, LoftSection, MAX_LOFT_SECTIONS, MIN_LOFT_SECTIONS};
+pub use material_defaults::PanelMaterialDefaults;
 pub use mesh::{
     MAX_FACE_VERTICES, MAX_MESH_FACES, MAX_MESH_VERTICES, MAX_SNAP_PLACES, Mesh, MeshAsset, MeshError, MeshPlaces,
 };

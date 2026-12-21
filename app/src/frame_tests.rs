@@ -8995,6 +8995,83 @@ fn the_settings_window_offers_the_assistant_switch() {
     assert!(harness.app.settings.assistant.attach, "a fresh workspace leaves the door open");
 }
 
+#[test]
+fn the_settings_scene_page_edits_the_active_scenes_factory_material_defaults() {
+    // U225, ADR 0391: the scene page edits the active scene's board, edge and finish defaults. They
+    // are saved with the scene (marking it dirty), never in the workspace settings, and Reset clears
+    // all three in one click.
+    let mut harness = Harness::new("frame-settings-scene-page");
+    harness.settle();
+    let catalogue = harness.app.tabs.active().session.catalogue_shared();
+    let board = catalogue.boards().next().expect("a board for the fixture");
+    let edge = catalogue.bandings().next().expect("an edge band for the fixture");
+    let finish = harness
+        .app
+        .tabs
+        .active()
+        .session
+        .materials()
+        .records()
+        .next()
+        .and_then(|record| model::MaterialRef::new(record.id().get()))
+        .expect("a render finish for the fixture");
+    let defaults = model::PanelMaterialDefaults { board: Some(board.id), edge: Some(edge.id), finish: Some(finish) };
+    let mut scene = harness.app.tabs.active().scene_settings();
+    scene.panel = defaults;
+    harness.app.tabs.active_mut().set_scene_settings(scene);
+    assert!(harness.app.tabs.active().is_dirty(), "a scene default edit marks the scene dirty");
+
+    harness.app.settings_open = true;
+    harness.app.settings_section = ui::settings::SettingsSection::Scene;
+    harness.settle();
+    for text in ["Scene", "New panel materials", "Board", "Edge band", "Finish"] {
+        assert!(harness.drew(text), "the Scene page draws `{text}`: {:?}", harness.drawn);
+    }
+    assert!(harness.drew(board.name.as_str()), "the configured board is named");
+    assert!(harness.drew(edge.name.as_str()), "the configured edge band is named");
+    let reset = harness.text_rect("Reset defaults").center();
+    harness.click(reset, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.tabs.active().scene_settings().panel.is_empty(), "Reset clears all three defaults");
+    assert!(!harness.drew(edge.name.as_str()), "the cleared edge name is no longer selected");
+
+    // The board row is a real picker: open it on the first *No default* and choose the fixture board.
+    let combo = harness
+        .drawn_rects
+        .iter()
+        .filter(|(_, text)| text == "No default")
+        .map(|(rect, _)| rect.center())
+        .min_by(|a, b| a.y.total_cmp(&b.y))
+        .expect("the cleared board row shows No default");
+    harness.click(combo, egui::PointerButton::Primary);
+    harness.frame();
+    let choice = harness.drawn_rects.iter().find(|(_, text)| text == &board.name).map(|(rect, _)| rect.center());
+    let choice = choice.expect("the board combo lists the catalogue board");
+    harness.click(choice, egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(
+        harness.app.tabs.active().scene_settings().panel.board,
+        Some(board.id),
+        "picking the board row writes the active scene's factory board"
+    );
+    let path = harness.path.with_extension("z3l");
+    harness.app.tabs.active_mut().save(&path).expect("the scene saves");
+    assert!(!harness.app.tabs.active().is_dirty(), "saving clears the dirty marker a scene default set");
+    let saved = project::SceneFile::read(&path).expect("the scene reads back");
+    assert_eq!(saved.settings().panel.board, Some(board.id), "the factory board persists with the scene");
+
+    // A stale id is shown with a readable sentence instead of silently becoming another record.
+    let mut stale = harness.app.tabs.active().scene_settings();
+    stale.panel.board = Some(model::ItemId::new(1, 999_999).expect("a missing board id"));
+    harness.app.tabs.active_mut().set_scene_settings(stale);
+    harness.settle();
+    assert!(
+        harness.drawn.iter().any(|line| line.contains("999") && line.contains("catalogue")),
+        "a stale board id is named with its fallback: {:?}",
+        harness.drawn
+    );
+}
+
 /// A headless window around one session with a product open and one panel it can rename.
 ///
 /// The assistant's turn needs something to change, and a part is born only inside an open product

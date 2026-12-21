@@ -581,7 +581,7 @@ and a frame derives nothing. The panel itself stores no hole.
 ### 8.1. Colours
 
 - Colours are not stored in the scene document.
-- The base colour of a panel comes from the panel material. To distinguish panels that use the same material, a deterministic tint is applied from `panel.id()`, so the colour does not change when the scene is rebuilt.
+- The base colour of a panel comes from its render appearance when one is assigned; a panel with no render material (or a missing one) uses one of the three neutral fallback tones chosen deterministically from `panel.id()`, so the tone never moves when the scene is rebuilt, a panel is deleted or an array is created (U225).
 - All bandings on one panel get one common colour, different from the body colour. For now this is a debug colour, not the colour of a specific banding material.
 - If the panel material is missing, the panel is drawn in a neutral colour.
 - Later, colour and texture will come from the material; textures are a separate rendering task.
@@ -606,7 +606,7 @@ A panel with an issue stays in the document, is drawn where possible and shows a
 
 All changes are `engine` commands with stable ids and typed parameters. The UI never writes to the document directly.
 
-- `panel.create` — parent, name, nominal length, nominal width, material, placement. Thickness is not passed.
+- `panel.create` — parent, name, nominal length, nominal width, material, placement, optional kind/class/outline/bevels/trims/bend, and optional `edge_band` and `finish` factory defaults. Thickness is not passed. The edge band covers all four ends of a rectangle panel (contour ring ends stay bare) and finish assigns a base-only render appearance, all in the same revision and undo entry (U225, ADR 0391).
 - `panel.fill` — parent, a point in world millimetres, a class and a fill mode, with an optional place
   on the free axis and an optional name. It measures the niche at the point, plans the part exactly
   as the empty-space tool does, and writes it through `panel.create`'s own path: one revision and one

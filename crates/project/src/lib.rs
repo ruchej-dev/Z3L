@@ -30,7 +30,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use model::Project;
+use model::{PanelMaterialDefaults, Project};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -105,11 +105,14 @@ pub const DEFAULT_OVERLAY_LAP: Length = Length::from_micrometres(14_000);
 pub struct SceneSettings {
     /// The lap an overlay front takes past the opening, in micrometres.
     pub overlay_lap: Length,
+    /// The factory material defaults a newly created panel takes (U225, ADR 0391).
+    #[serde(default, skip_serializing_if = "PanelMaterialDefaults::is_empty")]
+    pub panel: PanelMaterialDefaults,
 }
 
 impl Default for SceneSettings {
     fn default() -> Self {
-        Self { overlay_lap: DEFAULT_OVERLAY_LAP }
+        Self { overlay_lap: DEFAULT_OVERLAY_LAP, panel: PanelMaterialDefaults::default() }
     }
 }
 
@@ -424,13 +427,8 @@ impl SceneFile {
     ///
     /// It is how a fixture or a tool writes the same envelope the editor writes: one format, one
     /// version, one set of preserved sections — empty here because this build authored all of it.
-    pub const fn from_document(document: Project) -> Self {
-        Self {
-            document,
-            settings: SceneSettings { overlay_lap: DEFAULT_OVERLAY_LAP },
-            materials: None,
-            extra: BTreeMap::new(),
-        }
+    pub fn from_document(document: Project) -> Self {
+        Self { document, settings: SceneSettings::default(), materials: None, extra: BTreeMap::new() }
     }
 
     /// The document carried by the file.

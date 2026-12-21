@@ -160,6 +160,8 @@ impl Editor {
         engine::allow_creation(session.project(), parent, session.active_product())
             .map_err(|refusal| refusal.to_string())?;
         let material = Self::panel_material(session)?;
+        let edge_band = session.default_panel_edge().map(|edge| edge.id);
+        let finish = session.default_panel_finish();
         let name = Self::free_name(session, parent, &name);
         let params = json(&PanelCreate {
             parent,
@@ -173,6 +175,8 @@ impl Editor {
             bevels: shape.bevels,
             trims: shape.trims,
             bend: shape.bend,
+            edge_band,
+            finish,
         })?;
         let outcome = dispatch(session, PANEL_CREATE_ID, &params)?;
         let created = outcome.created_id();
@@ -189,13 +193,11 @@ impl Editor {
         session.project().unique_child_name(parent, base)
     }
 
-    /// The material every created panel takes: the catalogue's first panel material.
+    /// The material every created panel takes: the scene's configured board, or the first board in
+    /// catalogue id order when the scene selects none or its record went stale (U225, ADR 0391).
     fn panel_material(session: &Session) -> Result<ItemId, String> {
         session
-            .catalogue()
-            .boards()
-            .collect::<Vec<_>>()
-            .first()
+            .default_panel_board()
             .map(|material| material.id)
             .ok_or_else(|| "Add a panel material to the catalogue first.".to_owned())
     }
@@ -413,7 +415,7 @@ impl Editor {
     /// edges of every floor-standing product's facade panels, in the first catalogue board when one
     /// exists. One command, one undo entry; the new plinth becomes the selection (N43, ADR 0355).
     pub(super) fn create_plinth(&mut self, session: &mut Session, parent: Id, lang: Lang) -> Result<(), String> {
-        let material = session.catalogue().boards().next().map(|board| board.id);
+        let material = session.default_panel_board().map(|board| board.id);
         let name = Self::free_name(session, parent, Message::ToolPlinth.text(lang));
         let params = default_plinth_create(parent, name, material)?;
         let outcome = dispatch(session, OBJECT_PLINTH_CREATE_ID, &json(&params)?)?;

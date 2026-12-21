@@ -350,6 +350,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `map:panel-end-profile` | map | Panel end profile | `plan/map.md` |
 | `map:panel-end-trim` | map | Panel end trim | `plan/map.md` |
 | `map:panel-evaluation` | map | Panel evaluation | `plan/map.md` |
+| `map:panel-factory-material-defaults` | map | Panel factory material defaults | `plan/map.md` |
 | `map:panel-from-a-drawn-ring` | map | Panel from a drawn ring | `plan/map.md` |
 | `map:panel-machining-commands` | map | Panel machining commands | `plan/map.md` |
 | `map:panel-outline-trims` | map | Panel outline trims | `plan/map.md` |
@@ -826,6 +827,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `adr:0388` | adr | 0388. A firefly is an uncertain spike above four times its local median | `docs/decisions/0388-a-firefly-is-an-uncertain-spike-above-four-times-its-local-median.md` |
 | `adr:0389` | adr | 0389 — A saved render carries its parameters inside the picture | `docs/decisions/0389-a-saved-render-carries-its-parameters-inside-the-picture.md` |
 | `adr:0390` | adr | 0390. A bent panel is a straight panel with a bend operation, constructed by ends | `docs/decisions/0390-a-bent-panel-is-a-straight-panel-with-a-bend-operation.md` |
+| `adr:0391` | adr | 0391. Panel factory defaults live in the scene, and fallback tones follow the node id | `docs/decisions/0391-panel-factory-defaults-live-in-the-scene-and-fallback-tones-follow-the-node-id.md` |
 | `domain:basis-file` | domain | The Basis-Mebelshchik files: container, documents and the objects they carry | `docs/domain/basis-file.md` |
 | `domain:basis-file#contours-and-trajectories` | domain | Contours and trajectories | `docs/domain/basis-file.md` |
 | `domain:basis-file#materials-the-catalogue-and-the-library-set` | domain | Materials, the catalogue and the library set | `docs/domain/basis-file.md` |

@@ -109,12 +109,36 @@ fn a_scene_without_the_settings_answers_the_builds_factory_numbers() {
 
     // A scene that carries its own number answers that one, both to a command and to its own save.
     let scene = SceneFile::new(bare.document().clone())
-        .with_settings(SceneSettings { overlay_lap: Length::from_millimetres(20).expect("a lap") })
+        .with_settings(SceneSettings {
+            overlay_lap: Length::from_millimetres(20).expect("a lap"),
+            ..SceneSettings::default()
+        })
         .with_extra(bare.extra().clone());
     let bytes = scene.to_bytes().expect("a scene serializes");
     let again = SceneFile::parse(&bytes).expect("the scene reads back");
     assert_eq!(again.settings().overlay_lap, Length::from_millimetres(20).expect("a lap"), "the number rides back");
     assert_eq!(again.to_bytes().expect("a scene serializes"), bytes, "a save gives the same bytes");
+}
+
+#[test]
+fn the_scene_carries_its_factory_panel_material_defaults() {
+    // U225, ADR 0391: the board, edge band and render finish a new panel takes belong to the scene
+    // and ride in its additively written settings section; an empty set writes no key, so the golden
+    // scene keeps its bytes.
+    let bare = SceneFile::parse(GOLDEN).expect("the golden loads");
+    assert!(bare.settings().panel.is_empty(), "the golden selects no factory material");
+    let defaults = model::PanelMaterialDefaults {
+        board: Some(ItemId::new(1, 9).expect("board id")),
+        edge: Some(ItemId::new(1, 101).expect("edge id")),
+        finish: Some(model::MaterialRef::new(4).expect("finish id")),
+    };
+    let scene = SceneFile::new(bare.document().clone())
+        .with_settings(SceneSettings { panel: defaults, ..bare.settings() })
+        .with_extra(bare.extra().clone());
+    let bytes = scene.to_bytes().expect("a scene serializes");
+    let again = SceneFile::parse(&bytes).expect("the scene reads back");
+    assert_eq!(again.settings().panel, defaults, "every factory default rides back");
+    assert_eq!(again.to_bytes().expect("a scene serializes"), bytes);
 }
 
 #[test]

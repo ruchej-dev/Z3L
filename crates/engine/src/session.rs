@@ -7,8 +7,9 @@ use catalog::{Catalogue, InteriorLibrary};
 use geom::Contact;
 use materials::Catalog;
 use model::{
-    BandingSpec, ClassCode, DerivedHoles, EdgeBanding, EdgeBevel, Geometry, Id, ItemId, PanelGeometry,
-    PanelNominalSize, PanelOutline, PanelTrims, Placement, Project, ProjectError, WorkshopProfile,
+    BandingSpec, ClassCode, DerivedHoles, EdgeBanding, EdgeBevel, Geometry, Id, ItemId, MaterialRef, PanelGeometry,
+    PanelMaterialDefaults, PanelNominalSize, PanelOutline, PanelTrims, Placement, Project, ProjectError,
+    WorkshopProfile,
 };
 use param::EdgeBandProfile;
 use serde::Serialize;
@@ -199,6 +200,11 @@ pub struct Session {
     /// sheet. The shell seeds it from the workspace settings (J12); a session born without one uses
     /// the record's defaults.
     profile: WorkshopProfile,
+    /// The scene's factory material defaults for newly created panels (U225, ADR 0391).
+    ///
+    /// Seeded from the scene file's `settings.panel` by the shell; never a workspace setting, so two
+    /// scenes can be built from different boards. A session born without one selects nothing.
+    panel_defaults: PanelMaterialDefaults,
     /// The one product the user is working in, or `None` while every product is closed.
     ///
     /// Openness is view state per session (ADR 0098, ADR 0029): it is opened and closed by a view
@@ -275,6 +281,7 @@ impl Session {
             shapes: Arc::new(NoShapes),
             mesh_boolean: Arc::new(param::NoMeshBoolean),
             profile: WorkshopProfile::default(),
+            panel_defaults: PanelMaterialDefaults::default(),
             active_product: None,
             agent: AgentMode::Build,
         }
@@ -411,6 +418,33 @@ impl Session {
     pub fn with_profile(mut self, profile: WorkshopProfile) -> Self {
         self.profile = profile;
         self
+    }
+
+    /// The scene's factory material defaults for newly created panels (U225, ADR 0391).
+    pub fn panel_defaults(&self) -> &PanelMaterialDefaults {
+        &self.panel_defaults
+    }
+
+    /// Replaces the scene's panel material defaults: a scene setting changes, no revision and no
+    /// undo entry.
+    pub fn set_panel_defaults(&mut self, defaults: PanelMaterialDefaults) {
+        self.panel_defaults = defaults;
+    }
+
+    /// The board a newly created panel takes: the scene's configured board when the catalogue still
+    /// holds it, otherwise the first board in catalogue id order, so creation is always deterministic.
+    pub fn default_panel_board(&self) -> Option<catalog::BoardView> {
+        crate::panel_cmds::default_panel_board(&self.catalogue, &self.panel_defaults)
+    }
+
+    /// The edge band a newly created rectangle panel takes, when the configured record still exists.
+    pub fn default_panel_edge(&self) -> Option<catalog::BandingView> {
+        crate::panel_cmds::default_panel_edge(&self.catalogue, &self.panel_defaults)
+    }
+
+    /// The render finish a newly created panel takes, when the configured record still exists.
+    pub fn default_panel_finish(&self) -> Option<MaterialRef> {
+        crate::panel_cmds::default_panel_finish(&self.materials, &self.panel_defaults)
     }
 
     /// The mistakes the rules can prove, in the report's stable order, writing nothing.
@@ -872,6 +906,8 @@ impl Session {
             shapes: &**shapes,
             mesh_boolean: &**mesh_boolean,
             profile,
+            panel_defaults: &self.panel_defaults,
+            materials: &self.materials,
         };
         let outcome = spec.run(project, &deps, params)?;
         project.sync_arrays()?;
@@ -1017,6 +1053,8 @@ impl Session {
                 bevels: bevels.clone(),
                 trims,
                 bend: None,
+                edge_band: None,
+                finish: None,
             };
             steps.push(BatchStep::new(PANEL_CREATE_ID, encoded(&create)?));
         }
@@ -1060,6 +1098,7 @@ impl Session {
             edit: None,
             next_scope: self.next_scope,
             profile: WorkshopProfile::default(),
+            panel_defaults: self.panel_defaults,
             preview: Preview::new(),
             instances: InstanceResolve::with_source(self.instances.source_shared()),
             contact: Arc::clone(&self.contact),
@@ -1129,6 +1168,8 @@ impl Session {
             shapes: &*self.shapes,
             mesh_boolean: &*self.mesh_boolean,
             profile: &self.profile,
+            panel_defaults: &self.panel_defaults,
+            materials: &self.materials,
         };
         let outcome = spec.run(&mut working, &deps, params)?;
         working.sync_arrays()?;
@@ -1279,6 +1320,8 @@ mod tests {
             bevels: Vec::new(),
             trims: model::PanelTrims::ZERO,
             bend: None,
+            edge_band: None,
+            finish: None,
         }
     }
 
@@ -1509,6 +1552,8 @@ mod tests {
             bevels: Vec::new(),
             trims: model::PanelTrims::ZERO,
             bend: None,
+            edge_band: None,
+            finish: None,
         };
         let params = json_params(&request);
         let before = session.project().revision();
@@ -1565,6 +1610,8 @@ mod tests {
             bevels: vec![bevel],
             trims: model::PanelTrims::ZERO,
             bend: None,
+            edge_band: None,
+            finish: None,
         };
         let before = session.project().revision();
 
@@ -1607,6 +1654,8 @@ mod tests {
             bevels: Vec::new(),
             trims: model::PanelTrims::ZERO,
             bend: None,
+            edge_band: None,
+            finish: None,
         };
         let before = session.project().revision();
         let id = session
@@ -1655,6 +1704,8 @@ mod tests {
             bevels: Vec::new(),
             trims: model::PanelTrims::ZERO,
             bend: None,
+            edge_band: None,
+            finish: None,
         };
         let before = session.project().revision();
         assert!(session.dispatch("panel.create", &json_params(&request)).is_err(), "the cut leaves no edge");
@@ -3104,6 +3155,8 @@ mod tests {
             bevels: Vec::new(),
             trims: model::PanelTrims::ZERO,
             bend: None,
+            edge_band: None,
+            finish: None,
         };
         let panel_id = session
             .dispatch("panel.create", &json_params(&create))
@@ -5432,6 +5485,8 @@ mod tests {
             bevels: Vec::new(),
             trims: model::PanelTrims::ZERO,
             bend: Some(wall),
+            edge_band: None,
+            finish: None,
         };
         let before = session.project().revision();
         assert!(create_spec.enabled(&session, &json_params(&create)));

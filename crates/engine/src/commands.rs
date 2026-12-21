@@ -2,7 +2,8 @@
 
 use catalog::{Catalogue, InteriorLibrary};
 use geom::Contact;
-use model::{FillRefusal, Id, ItemId, Level, MachiningId, Project, ProjectError, Resting};
+use materials::Catalog as RenderCatalog;
+use model::{FillRefusal, Id, ItemId, Level, MachiningId, PanelMaterialDefaults, Project, ProjectError, Resting};
 use schemars::JsonSchema;
 use serde_json::{Value, json};
 use text::Message;
@@ -124,6 +125,10 @@ pub struct Deps<'a> {
     /// A factory's blank is a preset a command reads rather than a value it stores (O38): the numbers
     /// copied out of it enter the document, the profile does not.
     pub profile: &'a model::WorkshopProfile,
+    /// The scene's factory choices for a newly created panel (U225, ADR 0391).
+    pub panel_defaults: &'a PanelMaterialDefaults,
+    /// The render material library, for validating a factory finish default (U225).
+    pub materials: &'a RenderCatalog,
 }
 
 /// Metadata and implementation of one document command.

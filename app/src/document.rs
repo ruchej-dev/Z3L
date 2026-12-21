@@ -795,9 +795,11 @@ pub(crate) struct Document {
     /// Top-level sections of the loaded file that this build does not understand; written back on
     /// save so an older build never silently destroys a newer build's data.
     extra: PreservedSections,
-    /// The factory's numbers the scene was built with: the lap a front takes past the opening, and
-    /// later the rest of the workshop's defaults (ADR 0240).
+    /// The factory's numbers the scene was built with: the lap a front takes past the opening and
+    /// the material defaults a new panel takes (ADR 0240, ADR 0391).
     settings: project::SceneSettings,
+    /// The factory numbers as last opened or saved, so an unsaved settings edit makes the tab dirty.
+    settings_saved: project::SceneSettings,
     /// The camera figure's fixed world size, in millimetres, from the workspace settings (U212).
     camera_size_mm: f32,
     pub(crate) translate_gizmo: TranslateGizmo,
@@ -1091,7 +1093,7 @@ impl Document {
         colors: SceneColors,
     ) -> Result<Self, String> {
         let Prepared {
-            session,
+            mut session,
             kernel,
             cache,
             decors,
@@ -1127,6 +1129,7 @@ impl Document {
         }
         let mut file = FileMenu::new();
         file.set_path(path);
+        session.set_panel_defaults(scene_settings.panel);
 
         let mut document = Self {
             scene_revision: session.project().revision(),
@@ -1169,6 +1172,7 @@ impl Document {
             file,
             extra,
             settings: scene_settings,
+            settings_saved: scene_settings,
             camera_size_mm,
             translate_gizmo: TranslateGizmo::default(),
             cursor_hidden: false,
@@ -1253,7 +1257,7 @@ impl Document {
     /// Writes the scene and marks the document as saved.
     pub(crate) fn save(&mut self, path: &Path) -> Result<(), String> {
         SceneWriter::new(path, self.extra.clone()).with_settings(self.settings).write(self.session.project())?;
-        self.session.mark_saved();
+        self.mark_saved();
         self.file.set_path(Some(path.to_owned()));
         Ok(())
     }
@@ -1995,6 +1999,8 @@ impl Document {
             bevels: Vec::new(),
             trims: model::PanelTrims::ZERO,
             bend: None,
+            edge_band: None,
+            finish: None,
         };
         let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
         let outcome = self
@@ -2380,6 +2386,7 @@ impl Document {
     /// from, and the dirty marker is the one fact the person's tab row and the close question read.
     pub(crate) fn mark_saved(&mut self) {
         self.session.mark_saved();
+        self.settings_saved = self.settings;
     }
 
     /// The file the scene came from, if it has one.
@@ -2394,7 +2401,22 @@ impl Document {
 
     /// Whether the document differs from what was last saved.
     pub(crate) fn is_dirty(&self) -> bool {
-        self.session.is_dirty()
+        self.session.is_dirty() || self.settings != self.settings_saved
+    }
+
+    /// The factory numbers the scene was built with (ADR 0240, ADR 0391).
+    pub(crate) fn scene_settings(&self) -> project::SceneSettings {
+        self.settings
+    }
+
+    /// Replaces the scene's factory numbers, marking the tab dirty and seeding the next panel's
+    /// material defaults; no document revision or undo entry moves (ADR 0391).
+    pub(crate) fn set_scene_settings(&mut self, settings: project::SceneSettings) {
+        if self.settings == settings {
+            return;
+        }
+        self.settings = settings;
+        self.session.set_panel_defaults(settings.panel);
     }
 
     /// How many full scene evaluations this tab has run, for the X158 kitchen probes.
@@ -5320,9 +5342,9 @@ impl Document {
         }
     }
 
-    /// The thickness a filled part takes: the catalogue's first panel material.
+    /// The thickness a filled part takes: the scene's default board, or the first catalogue board.
     fn fill_thickness(&self) -> Option<Length> {
-        self.session.catalogue().boards().next().map(|board| board.thickness)
+        self.session.default_panel_board().map(|board| board.thickness)
     }
 
     /// Creates the ghost's part through one `panel.create`, class included.
