@@ -11,6 +11,7 @@ use serde::Serialize;
 
 use crate::tree::{Parents, attach, detach, find_container_mut, find_node_mut, forget_node, index_node};
 
+mod array_cmds;
 mod asset_part;
 mod camera_light_cmds;
 mod connection_cmds;

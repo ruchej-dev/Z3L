@@ -2779,6 +2779,58 @@ mod tests {
         assert!((local.max().x - 35.0).abs() < 1.0e-6 && (local.max().z - 18.0).abs() < 1.0e-6, "{local:?}");
     }
 
+    #[test]
+    fn an_array_draws_every_member_and_picks_the_member_under_the_ray() {
+        let size = PanelNominalSize::new(
+            Length::from_millimetres(400).expect("a length"),
+            Length::from_millimetres(300).expect("a width"),
+        )
+        .expect("a panel size");
+        let panel = Panel::new(
+            Id::new(2).expect("an id"),
+            "Chair",
+            size,
+            None,
+            Length::from_millimetres(18).expect("a thickness"),
+            Placement::IDENTITY,
+        )
+        .expect("a panel");
+        let root = Container::new(Id::new(1).expect("an id"), "Root", Placement::IDENTITY, vec![panel.into()]);
+        let mut project = Project::new(root).expect("a project");
+        let controller = project
+            .create_array(
+                Id::new(2).expect("the panel"),
+                [2, 3, 1],
+                [
+                    Length::from_millimetres(500).expect("x pitch"),
+                    Length::from_millimetres(600).expect("y pitch"),
+                    Length::ZERO,
+                ],
+                model::ArrayMode::Copies,
+            )
+            .expect("the array");
+        let members: Vec<Id> =
+            project.container(controller).expect("the controller").children().iter().map(Node::id).collect();
+        assert_eq!(members.len(), 6, "2 x 3 members, the source included");
+
+        let session = Session::with_directory(project, sample_catalog());
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        let evaluated = evaluate(&mut cache, &mut kernel, &session, &ViewFlags::default(), None).expect("the scene");
+        let drawn: Vec<Id> = evaluated.frame.drawables().iter().map(|drawable| drawable.id).collect();
+        for member in &members {
+            assert!(drawn.contains(member), "member {member} is drawn: {drawn:?}");
+        }
+        let eye = DVec3::new(700.0, 750.0, 500.0);
+        let ray = scene::Ray::new(eye, -DVec3::Z).expect("a ray through the middle cell");
+        let expected = members.get(3).copied().expect("the member at ix=1, iy=1");
+        assert_eq!(
+            evaluated.frame.pick_surface(ray, 1_000.0),
+            Some(expected),
+            "the ray picks the member it crosses, not the controller or a neighbour"
+        );
+    }
+
     fn panels_in<'a>(children: &'a [Node], panels: &mut Vec<&'a Panel>) {
         for child in children {
             match child {

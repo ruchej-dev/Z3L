@@ -15,6 +15,7 @@
 )]
 
 mod area_cmds;
+mod array_cmds;
 mod batch;
 mod catalogue_cmds;
 mod class_rules;
@@ -47,6 +48,10 @@ mod sweep_cmds;
 
 pub use area_cmds::{
     AreaBodyPlan, AreaExtrudeError, OBJECT_AREA_EXTRUDE_ID, OBJECT_AREA_EXTRUDE_LABEL, ObjectAreaExtrude,
+};
+pub use array_cmds::{
+    NODE_ARRAY_BAKE_ID, NODE_ARRAY_BAKE_LABEL, NODE_ARRAY_CREATE_ID, NODE_ARRAY_CREATE_LABEL, NODE_ARRAY_SET_ID,
+    NODE_ARRAY_SET_LABEL, NodeArrayBake, NodeArrayCreate, NodeArraySet,
 };
 pub use batch::{BatchEffect, BatchOptions, BatchReport, BatchStep, StepOutcome, StepReport};
 pub use catalogue_cmds::{

@@ -874,6 +874,7 @@ impl Session {
             profile,
         };
         let outcome = spec.run(project, &deps, params)?;
+        project.sync_arrays()?;
         self.follow_created_product(&outcome);
         Ok(outcome)
     }
@@ -1129,6 +1130,7 @@ impl Session {
             profile: &self.profile,
         };
         let outcome = spec.run(&mut working, &deps, params)?;
+        working.sync_arrays()?;
         let previous = std::mem::replace(&mut self.project, working);
         self.follow_created_product(&outcome);
         Ok((outcome, previous))

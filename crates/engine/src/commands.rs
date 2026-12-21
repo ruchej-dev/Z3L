@@ -9,6 +9,7 @@ use text::Message;
 use thiserror::Error;
 
 use crate::area_cmds;
+use crate::array_cmds;
 use crate::catalogue_cmds;
 use crate::class_rules::ClassRefusal;
 use crate::connection_cmds;
@@ -358,6 +359,9 @@ static COMMANDS: &[CommandSpec] = &[
     node_cmds::NODE_DELETE,
     node_cmds::NODE_DELETE_MANY,
     node_cmds::NODE_DUPLICATE,
+    array_cmds::NODE_ARRAY_CREATE,
+    array_cmds::NODE_ARRAY_SET,
+    array_cmds::NODE_ARRAY_BAKE,
     node_cmds::NODE_GROUP,
     node_cmds::NODE_REPARENT,
     node_cmds::NODE_UNGROUP,
@@ -1118,7 +1122,7 @@ mod tests {
         // Relinking a promoted interior asset moves the scene's instances to the commodity (N45).
         let relink = registry.get("catalogue.relink").expect("catalogue.relink is registered");
         assert_eq!(relink.label().text(Lang::En), "Use the catalogue item");
-        assert_eq!(registry.specs().len(), 138);
+        assert_eq!(registry.specs().len(), 141);
     }
 
     #[test]

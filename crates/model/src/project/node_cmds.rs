@@ -684,7 +684,7 @@ impl Project {
     }
 
     /// Moves a container's children into its parent and removes the container.
-    fn flatten_container(&mut self, container: Container) -> Result<Revision, ProjectError> {
+    pub(crate) fn flatten_container(&mut self, container: Container) -> Result<Revision, ProjectError> {
         let id = container.id();
         let parent_id = self.parent_of(id).ok_or(ProjectError::NodeNotFound { id })?;
         let next_revision = self.next_revision()?;

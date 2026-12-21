@@ -46,6 +46,9 @@ pub enum ProjectError {
     /// A contact plane, host binding or contact placement is invalid.
     #[error("invalid contact placement: {0}")]
     Contact(#[from] crate::ContactError),
+    /// An array record or array operation is invalid.
+    #[error("invalid array: {0}")]
+    Array(#[from] crate::ArrayError),
     /// A plinth's run, kind or entity is invalid.
     #[error("invalid plinth construction: {0}")]
     InvalidPlinth(#[from] PlinthError),

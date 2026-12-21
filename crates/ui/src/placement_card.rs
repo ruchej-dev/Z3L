@@ -22,21 +22,67 @@ use std::ops::RangeInclusive;
 
 use egui::{RichText, Ui};
 use engine::node_cmds::NODE_PLACEMENT_SET_ID;
-use engine::{EditScope, NodePlacementSet, Session};
-use model::{Id, Placement};
+use engine::{
+    EditScope, NODE_ARRAY_BAKE_ID, NODE_ARRAY_CREATE_ID, NODE_ARRAY_SET_ID, NodeArrayBake, NodeArrayCreate,
+    NodeArraySet, NodePlacementSet, Session,
+};
+use model::{ArrayMode, ArrayRecord, Id, Placement};
 use text::{Lang, Message};
+use units::Length;
 
-use crate::command::json;
+use crate::command::{dispatch, dispatch_in, json};
 use crate::form::labeled_against;
 use crate::scrub::{self, CommitPolicy, Parse, Scrub};
 use crate::section::section;
 use crate::theme;
+
+/// The three axis rows, in the order the array card draws them.
+const ARRAY_AXES: [(&str, usize); 3] = [("X", 0), ("Y", 1), ("Z", 2)];
 
 /// Persistent state of the placement card.
 #[derive(Debug, Default)]
 pub(crate) struct PlacementCard {
     draft: Option<Draft>,
     error: Option<String>,
+    array_draft: Option<ArrayDraft>,
+    array_error: Option<String>,
+}
+
+/// The array settings as the fields show them and the record they were read from.
+#[derive(Clone, Debug, PartialEq)]
+struct ArrayDraft {
+    node: Id,
+    base_counts: [u32; 3],
+    base_spacing: [Length; 3],
+    base_mode: ArrayMode,
+    counts: [u32; 3],
+    spacing: [f64; 3],
+    mode: ArrayMode,
+}
+
+impl ArrayDraft {
+    fn new(node: Id, record: &ArrayRecord) -> Self {
+        let spacing = record.spacing().map(Length::millimetres_f64);
+        Self {
+            node,
+            base_counts: record.counts(),
+            base_spacing: record.spacing(),
+            base_mode: record.mode(),
+            counts: record.counts(),
+            spacing,
+            mode: record.mode(),
+        }
+    }
+
+    fn matches(&self, record: &ArrayRecord) -> bool {
+        self.base_counts == record.counts() && self.base_spacing == record.spacing() && self.base_mode == record.mode()
+    }
+
+    fn changed(&self) -> bool {
+        self.counts != self.base_counts
+            || self.mode != self.base_mode
+            || self.spacing != self.base_spacing.map(Length::millimetres_f64)
+    }
 }
 
 /// The placement as the fields show it, and the document placement it was read from.
@@ -174,13 +220,14 @@ impl PlacementCard {
     /// on screen is the number the field edits whatever moved the piece (U137).
     ///
     /// The root container defines the world frame and has no placement, so it never reaches here.
-    pub(crate) fn show(&mut self, ui: &mut Ui, session: &mut Session, node: Id, live: Option<Placement>) {
-        // One token per frame for the six fields: the edit that takes it owns one undo entry.
+    pub(crate) fn show(&mut self, ui: &mut Ui, session: &mut Session, node: Id, live: Option<Placement>) -> Option<Id> {
+        // One token per frame for the six transform fields and the array fields: the edit that
+        // takes it owns one undo entry.
         let fresh = session.edit_scope();
         let Some(current) = live.or_else(|| session.project().node(node).map(|node| node.placement())) else {
             self.draft = None;
             self.error = None;
-            return;
+            return None;
         };
         if self.draft.as_ref().is_none_or(|draft| draft.node != node || draft.base != current) {
             self.error = None;
@@ -191,7 +238,7 @@ impl PlacementCard {
 
         let Some(draft) = self.draft.as_mut() else {
             ui.colored_label(theme::danger(ui), Message::OriginOutOfRange.text(crate::language(ui.ctx())));
-            return;
+            return None;
         };
 
         let mut edits: Vec<(Axis, f64, EditScope)> = Vec::new();
@@ -241,17 +288,200 @@ impl PlacementCard {
         if let Some(error) = &self.error {
             ui.colored_label(theme::danger(ui), error);
         }
-        if edits.is_empty() {
-            return;
-        }
-        for (axis, value, scope) in edits {
-            match apply_axis(session, node, current, axis, value, scope, lang) {
-                Ok(()) => self.error = None,
-                Err(error) => self.error = Some(error),
+        if !edits.is_empty() {
+            for (axis, value, scope) in edits {
+                match apply_axis(session, node, current, axis, value, scope, lang) {
+                    Ok(()) => self.error = None,
+                    Err(error) => self.error = Some(error),
+                }
             }
+            self.draft = None;
+            ui.ctx().request_repaint();
         }
-        self.draft = None;
-        ui.ctx().request_repaint();
+        self.show_array(ui, session, node, fresh, lang)
+    }
+
+    /// Draws the Array section: a creation button for an eligible node, or the settings and bake
+    /// button for an array controller. Returns the controller id when a creation just landed.
+    fn show_array(&mut self, ui: &mut Ui, session: &mut Session, node: Id, fresh: EditScope, lang: Lang) -> Option<Id> {
+        if let Some(record) = session.project().array_record(node) {
+            if self.array_draft.as_ref().is_none_or(|draft| draft.node != node || !draft.matches(&record)) {
+                self.array_error = None;
+                self.array_draft = Some(ArrayDraft::new(node, &record));
+            }
+            let mut draft = self.array_draft.take()?;
+            let mut field_scope = None;
+            let mut cancelled = Vec::new();
+            let mut refused: Option<String> = None;
+            let mut mode_changed = false;
+            let mut bake = false;
+            section(ui, "array", Message::SectionArray.text(lang), false, |ui| {
+                ui.label(RichText::new(Message::ArrayCounts.text(lang)).strong());
+                let count_max = u32::try_from(model::MAX_ARRAY_MEMBERS).unwrap_or(u32::MAX);
+                for (label, index) in ARRAY_AXES {
+                    labeled_against(ui, label, |ui| {
+                        let outcome = Scrub::new(&mut draft.counts[index])
+                            .speed(0.05)
+                            .range(1..=count_max)
+                            .decimals(0)
+                            .policy(CommitPolicy::Live)
+                            .edit(fresh)
+                            .show(ui);
+                        if outcome.commit
+                            && let Some(scope) = outcome.scope
+                        {
+                            field_scope = Some(scope);
+                        }
+                        if let Some(message) = outcome.error {
+                            refused.get_or_insert_with(|| message.text(lang).to_owned());
+                        }
+                        cancelled.extend(outcome.cancelled);
+                    });
+                }
+                ui.add_space(theme::STEP);
+                ui.label(RichText::new(Message::ArraySpacing.text(lang)).strong());
+                for (label, index) in ARRAY_AXES {
+                    labeled_against(ui, label, |ui| {
+                        let outcome = Scrub::new(&mut draft.spacing[index])
+                            .speed(0.5)
+                            .range(-1_000_000.0..=1_000_000.0)
+                            .decimals(3)
+                            .unit("mm")
+                            .parse(scrub::parse_millimetres)
+                            .policy(CommitPolicy::Live)
+                            .edit(fresh)
+                            .show(ui);
+                        if outcome.commit
+                            && let Some(scope) = outcome.scope
+                        {
+                            field_scope = Some(scope);
+                        }
+                        if let Some(message) = outcome.error {
+                            refused.get_or_insert_with(|| message.text(lang).to_owned());
+                        }
+                        cancelled.extend(outcome.cancelled);
+                    });
+                }
+                ui.add_space(theme::STEP);
+                labeled_against(ui, Message::ArrayMode.text(lang), |ui| {
+                    ui.selectable_value(&mut draft.mode, ArrayMode::Copies, Message::ArrayModeCopies.text(lang));
+                    ui.selectable_value(&mut draft.mode, ArrayMode::Linked, Message::ArrayModeLinked.text(lang));
+                });
+                if draft.mode != draft.base_mode {
+                    mode_changed = true;
+                }
+                ui.add_space(theme::STEP);
+                if ui.button(Message::CmdBakeArray.text(lang)).clicked() {
+                    bake = true;
+                }
+            });
+            if let Some(message) = refused {
+                self.array_error = Some(message);
+            }
+            for scope in cancelled {
+                session.cancel_edit(scope);
+            }
+            if bake {
+                let params = match json(&NodeArrayBake { node }) {
+                    Ok(params) => Some(params),
+                    Err(error) => {
+                        self.array_error = Some(error);
+                        None
+                    }
+                };
+                if let Some(params) = params {
+                    match dispatch(session, NODE_ARRAY_BAKE_ID, &params) {
+                        Ok(_) => {
+                            self.array_draft = None;
+                            self.array_error = None;
+                            ui.ctx().request_repaint();
+                        }
+                        Err(error) => self.array_error = Some(error),
+                    }
+                }
+                if let Some(error) = &self.array_error {
+                    ui.colored_label(theme::danger(ui), error);
+                }
+                return None;
+            }
+            if draft.changed() && (field_scope.is_some() || mode_changed) {
+                let mut spacing = [Length::ZERO; 3];
+                let mut valid = true;
+                for (axis, value) in draft.spacing.iter().enumerate() {
+                    if let Some(length) = scrub::millimetres(*value) {
+                        if let Some(slot) = spacing.get_mut(axis) {
+                            *slot = length;
+                        }
+                    } else {
+                        valid = false;
+                    }
+                }
+                if !valid {
+                    self.array_error = Some(Message::LengthErrorOutOfRange.text(lang).to_owned());
+                    self.array_draft = Some(draft);
+                    ui.colored_label(theme::danger(ui), Message::LengthErrorOutOfRange.text(lang));
+                    return None;
+                }
+                let params = json(&NodeArraySet { node, counts: draft.counts, spacing, mode: draft.mode });
+                let outcome = params.and_then(|params| match field_scope {
+                    Some(scope) => dispatch_in(Some(scope), session, NODE_ARRAY_SET_ID, &params),
+                    None => dispatch(session, NODE_ARRAY_SET_ID, &params),
+                });
+                match outcome {
+                    Ok(_) => {
+                        self.array_draft = None;
+                        self.array_error = None;
+                        ui.ctx().request_repaint();
+                    }
+                    Err(error) => {
+                        self.array_error = Some(error);
+                        self.array_draft = None;
+                    }
+                }
+                if let Some(error) = &self.array_error {
+                    ui.colored_label(theme::danger(ui), error);
+                }
+                return None;
+            }
+            if draft.changed() {
+                self.array_draft = Some(draft);
+            } else {
+                self.array_draft = None;
+            }
+        } else if session.project().can_create_array(node) {
+            self.array_draft = None;
+            let mut create = false;
+            section(ui, "array", Message::SectionArray.text(lang), false, |ui| {
+                if ui
+                    .button(Message::CmdCreateArray.text(lang))
+                    .on_hover_text(Message::ArrayCreateHint.text(lang))
+                    .clicked()
+                {
+                    create = true;
+                }
+            });
+            if create {
+                let defaults = session.project().default_array(node);
+                let params = defaults.map_err(|error| error.to_string()).and_then(|(counts, spacing)| {
+                    json(&NodeArrayCreate { node, counts, spacing, mode: ArrayMode::Copies })
+                });
+                match params.and_then(|params| dispatch(session, NODE_ARRAY_CREATE_ID, &params)) {
+                    Ok(outcome) => {
+                        self.array_error = None;
+                        ui.ctx().request_repaint();
+                        return outcome.created_id();
+                    }
+                    Err(error) => self.array_error = Some(error),
+                }
+            }
+        } else {
+            self.array_draft = None;
+            self.array_error = None;
+        }
+        if let Some(error) = &self.array_error {
+            ui.colored_label(theme::danger(ui), error);
+        }
+        None
     }
 }
 
@@ -383,7 +613,7 @@ mod tests {
         let panel = Id::new(2).expect("panel id");
         let (texts, boxes) = drawn(&context, |ui| {
             spacing = ui.spacing().item_spacing.x;
-            PlacementCard::default().show(ui, &mut session, panel, None);
+            let _ = PlacementCard::default().show(ui, &mut session, panel, None);
         });
         // A field paints its fill and its outline, so the same box arrives twice; one box is one row.
         let mut fields: Vec<egui::Rect> = Vec::new();
@@ -635,5 +865,234 @@ mod tests {
         assert!(text.contains("millimetres") && text.contains("micrometres"), "{text}");
         let node = Id::new(2).expect("id");
         assert!(Draft::new(node, Placement::IDENTITY).is_some(), "a valid placement still makes a draft");
+    }
+    /// The centre of an accessibility node with `label`, for a headless press.
+    fn node_center(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+        let update = output.platform_output.accesskit_update.as_ref()?;
+        update.nodes.iter().find_map(|(_, node)| {
+            if node.label() != Some(label) {
+                return None;
+            }
+            let bounds = node.bounds()?;
+            Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
+        })
+    }
+
+    fn press_event(at: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn collect_texts(output: &egui::FullOutput) -> Vec<String> {
+        let mut texts = Vec::new();
+        fn walk(shape: &egui::Shape, texts: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => texts.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk(shape, texts);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &output.shapes {
+            walk(&clipped.shape, &mut texts);
+        }
+        texts
+    }
+
+    #[test]
+    fn the_array_section_creates_a_controller_from_its_button_and_selects_it() {
+        let mut session = Session::with_directory(sample_project(), sample_catalog());
+        let panel = Id::new(2).expect("panel");
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 900.0));
+        let mut card = PlacementCard::default();
+        let mut created = None;
+        let output = crate::section::opening::card(&context, screen, |ui| {
+            if let Some(id) = card.show(ui, &mut session, panel, None) {
+                created = Some(id);
+            }
+        });
+        let at = node_center(&output, Message::CmdCreateArray.text(crate::Lang::En))
+            .expect("the Array section draws the Create array button");
+        for events in
+            [vec![egui::Event::PointerMoved(at)], vec![press_event(at, true)], vec![press_event(at, false)], Vec::new()]
+        {
+            let output =
+                context.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                    if let Some(id) = card.show(ui, &mut session, panel, None) {
+                        created = Some(id);
+                    }
+                });
+            output.drop_without_applying_deltas();
+        }
+        let controller = created.expect("pressing the button returns the controller id");
+        assert_eq!(session.project().parent_of(panel), Some(controller));
+        assert_eq!(session.project().array_record(controller).expect("record").counts(), [2, 1, 1]);
+        assert_eq!(session.project().revision().get(), 1, "one command, one revision");
+        session.undo().expect("one undo takes the whole array back");
+        assert!(session.project().array_record(controller).is_none());
+    }
+
+    #[test]
+    fn the_array_controller_card_shows_its_rows_and_switches_mode_and_bakes() {
+        use engine::NodeArrayCreate;
+        use model::ArrayMode;
+
+        let mut session = Session::with_directory(sample_project(), sample_catalog());
+        let panel = Id::new(2).expect("panel");
+        let params = json(&NodeArrayCreate {
+            node: panel,
+            counts: [2, 3, 1],
+            spacing: [
+                Length::from_millimetres(800).expect("x"),
+                Length::from_millimetres(600).expect("y"),
+                Length::ZERO,
+            ],
+            mode: ArrayMode::Copies,
+        })
+        .expect("params");
+        let controller =
+            dispatch(&mut session, NODE_ARRAY_CREATE_ID, &params).expect("create").created_id().expect("controller");
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 900.0));
+        let mut card = PlacementCard::default();
+        let output = crate::section::opening::card(&context, screen, |ui| {
+            let _ = card.show(ui, &mut session, controller, None);
+        });
+        let texts = collect_texts(&output);
+        for word in [
+            Message::SectionArray.text(crate::Lang::En),
+            Message::ArrayCounts.text(crate::Lang::En),
+            Message::ArraySpacing.text(crate::Lang::En),
+            Message::ArrayMode.text(crate::Lang::En),
+            Message::ArrayModeCopies.text(crate::Lang::En),
+            Message::ArrayModeLinked.text(crate::Lang::En),
+            Message::CmdBakeArray.text(crate::Lang::En),
+        ] {
+            assert!(texts.iter().any(|text| text == word), "the card draws `{word}`: {texts:?}");
+        }
+        let linked =
+            node_center(&output, Message::ArrayModeLinked.text(crate::Lang::En)).expect("the Linked choice is drawn");
+        for events in [
+            vec![egui::Event::PointerMoved(linked)],
+            vec![press_event(linked, true)],
+            vec![press_event(linked, false)],
+            Vec::new(),
+        ] {
+            let output =
+                context.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                    let _ = card.show(ui, &mut session, controller, None);
+                });
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(
+            session.project().array_record(controller).expect("record").mode(),
+            ArrayMode::Linked,
+            "the Linked choice dispatches the set command"
+        );
+        let bake = node_center(&output, Message::CmdBakeArray.text(crate::Lang::En)).expect("the Bake button");
+        for events in [
+            vec![egui::Event::PointerMoved(bake)],
+            vec![press_event(bake, true)],
+            vec![press_event(bake, false)],
+            Vec::new(),
+        ] {
+            let output =
+                context.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                    let _ = card.show(ui, &mut session, controller, None);
+                });
+            output.drop_without_applying_deltas();
+        }
+        assert!(session.project().array_record(controller).is_none(), "Bake removes the controller record");
+        assert!(session.project().container(controller).is_none(), "and flattens the controller");
+        session.undo().expect("one undo restores the controller");
+        assert!(session.project().array_record(controller).is_some());
+    }
+
+    #[test]
+    fn typing_a_count_in_the_array_card_updates_the_members_as_one_undo_entry() {
+        use engine::NodeArrayCreate;
+        use model::ArrayMode;
+
+        let mut session = Session::with_directory(sample_project(), sample_catalog());
+        let panel = Id::new(2).expect("panel");
+        let params = json(&NodeArrayCreate {
+            node: panel,
+            counts: [2, 3, 1],
+            spacing: [
+                Length::from_millimetres(800).expect("x"),
+                Length::from_millimetres(600).expect("y"),
+                Length::ZERO,
+            ],
+            mode: ArrayMode::Copies,
+        })
+        .expect("params");
+        let controller =
+            dispatch(&mut session, NODE_ARRAY_CREATE_ID, &params).expect("create").created_id().expect("controller");
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 900.0));
+        let mut card = PlacementCard::default();
+        let output = crate::section::opening::card(&context, screen, |ui| {
+            let _ = card.show(ui, &mut session, controller, None);
+        });
+        let update = output.platform_output.accesskit_update.as_ref().expect("accessibility is on");
+        let at = update
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                if node.role() != egui::accesskit::Role::SpinButton {
+                    return None;
+                }
+                if (node.numeric_value()? - 2.0).abs() > 1.0e-6 {
+                    return None;
+                }
+                let bounds = node.bounds()?;
+                Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
+            })
+            .expect("the X count field shows 2");
+        let mut draw = |events: Vec<egui::Event>| {
+            let output =
+                context.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                    let _ = card.show(ui, &mut session, controller, None);
+                });
+            output.drop_without_applying_deltas();
+        };
+        draw(vec![egui::Event::PointerMoved(at)]);
+        draw(vec![press_event(at, true)]);
+        draw(vec![press_event(at, false)]);
+        draw(vec![egui::Event::Text("4".to_owned())]);
+        draw(vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert_eq!(
+            session.project().array_record(controller).expect("record").counts(),
+            [4, 3, 1],
+            "the typed count landed"
+        );
+        assert_eq!(session.project().container(controller).expect("controller").children().len(), 12);
+        assert_eq!(session.project().revision().get(), 2, "creation and one typed edit only");
+        session.undo().expect("the typed count is one undo entry");
+        assert_eq!(session.project().array_record(controller).expect("record").counts(), [2, 3, 1]);
+        session.undo().expect("creation is the earlier entry");
+        assert!(session.project().array_record(controller).is_none());
+        assert!(!session.can_undo());
     }
 }

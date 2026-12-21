@@ -7,6 +7,7 @@
 //! state owned by the shell, never document data.
 
 use egui::{Align, Context, Id, Key, Layout, Modifiers, RichText, Sense, TextEdit, Ui, Vec2};
+use engine::NODE_ARRAY_CREATE_ID;
 use engine::OBJECT_PLINTH_CREATE_ID;
 use engine::node_cmds::{
     NODE_COMPONENT_CONVERT_TO_GROUP_ID, NODE_DELETE_ID, NODE_DELETE_MANY_ID, NODE_DUPLICATE_ID, NODE_GROUP_ID,
@@ -16,7 +17,7 @@ use engine::panel_cmds::{BUILD_SET_ID as PANEL_BUILD_SET_ID, CREATE_ID as PANEL_
 use engine::profile_cmds::OBJECT_PROFILE_CREATE_ID;
 use engine::scene_cmds::{CAMERA_CREATE_ID, LIGHT_CREATE_ID, SCENE_ACTIVE_CAMERA_SET_ID};
 use engine::{
-    AssemblyCreate, CameraCreate, CommandOutcome, CommandRegistry, CommandSpec, LightCreate,
+    AssemblyCreate, CameraCreate, CommandOutcome, CommandRegistry, CommandSpec, LightCreate, NodeArrayCreate,
     NodeComponentConvertToGroup, NodeDelete, NodeDeleteMany, NodeDuplicate, NodeGroup, NodeNameAuto, NodePivotCenter,
     NodeUngroup, PanelCreate, SceneActiveCameraSet, Session,
 };
@@ -463,6 +464,11 @@ fn params_for(id: &str, session: &Session, context: &PaletteContext, lang: Lang)
         NODE_DUPLICATE_ID => {
             let node = context.primary(lang)?;
             json(&NodeDuplicate { node })
+        }
+        NODE_ARRAY_CREATE_ID => {
+            let node = context.primary(lang)?;
+            let (counts, spacing) = session.project().default_array(node).map_err(|error| error.to_string())?;
+            json(&NodeArrayCreate { node, counts, spacing, mode: model::ArrayMode::Copies })
         }
         NODE_RENAME_ID => {
             context.primary(lang)?;

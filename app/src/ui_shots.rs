@@ -597,6 +597,99 @@ fn the_camera_card_is_painted_offscreen_in_both_themes() {
     }
 }
 
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/array-card-{dark,light}.png"]
+fn the_array_card_is_painted_offscreen_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let catalogue = catalog::default_catalogue().expect("the starter catalogue");
+    for variant in VARIANTS {
+        let name = if variant == ThemeChoice::Dark { "dark" } else { "light" };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("array-card-workspace-{name}.json"));
+        let mut session = engine::Session::with_directory(testkit::sample_project(), catalogue.clone());
+        let params = serde_json::to_value(engine::NodeArrayCreate {
+            node: model::Id::new(2).expect("the sample shelf"),
+            counts: [2, 3, 1],
+            spacing: [testkit::millimetres(800), testkit::millimetres(600), units::Length::ZERO],
+            mode: model::ArrayMode::Linked,
+        })
+        .expect("params");
+        let controller = session
+            .dispatch(engine::NODE_ARRAY_CREATE_ID, &params)
+            .expect("the array is created")
+            .created_id()
+            .expect("an id");
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        settings.panels.inspector = PanelState { visible: true, expanded: true };
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        app.tabs.active_mut().editor.select_nodes(vec![controller]);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+
+        let mut seen: std::collections::HashMap<egui::accesskit::NodeId, egui::accesskit::Node> =
+            std::collections::HashMap::new();
+        let mut opened = false;
+        for _ in 0..16 {
+            let output = frame_output(&mut app, &ctx, &render_state, screen, Vec::new());
+            if let Some(update) = output.platform_output.accesskit_update.as_ref() {
+                for (id, node) in &update.nodes {
+                    seen.insert(*id, node.clone());
+                }
+            }
+            if opened {
+                break;
+            }
+            let at = seen.values().find_map(|node| {
+                if node.role() != egui::accesskit::Role::DisclosureTriangle
+                    || node.is_expanded() != Some(false)
+                    || node.label() != Some("Array")
+                {
+                    return None;
+                }
+                let bounds = node.bounds()?;
+                Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
+            });
+            let Some(at) = at else { break };
+            opened = true;
+            let press = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            for events in [vec![egui::Event::PointerMoved(at)], vec![press(true)], vec![press(false)]] {
+                let _ = frame_output(&mut app, &ctx, &render_state, screen, events);
+            }
+        }
+        assert!(opened, "the Array section was opened");
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the array card paints");
+        let path = directory.join(format!("array-card-{name}.png"));
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the array card is in {}", path.display());
+    }
+}
+
 /// Draws one frame and uploads its texture deltas, returning the egui output for its accessibility
 /// tree (the shot helpers above paint a frame and drop it).
 fn frame_output(
