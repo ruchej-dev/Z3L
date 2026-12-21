@@ -48,6 +48,54 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
+- `[ ]` **U219** The Render place and its inspector card get a real hierarchy, and any viewport leaf can become a live render pane
+  Why: The owner dislikes the current Render window and inspector card (z3l render place): a
+   big empty dark canvas with a tiny 480x360 picture in the corner, no render status or
+   progress, a flat strip of View/Camera/Fit/1:1 text chips, and a right inspector that is a
+   uniform dump of cards (Frame, Save, Materials, Light) all at the same weight — Back to the
+   scene first, an amber Render button above the fields it uses, bare numbers without units or
+   hints (Width 948, Height 713, Samples 4, Time budget 0 s, Bounces 24, Sample clamp 0), no
+   presets explanation, Save with a long path and no open-folder/copy controls, sections cut
+   off by scroll, a single type size and weight, no empty state and no progress feedback. The
+   ui-design skill gives rules but no composition reference, so models produce correct but
+   bland screens. Separately, working on a scene and its render at once is impossible because
+   the Render place is a full separate page: a person must be able to turn one of the viewport
+   leaves into a render pane so one viewport edits the scene while another shows the render
+   live. A temporary owner audit brief sits at /tmp/z3l-render-ui/{glm,qwen}/BRIEF.md with
+   input/render-place.png; do not copy it into plan/notes, and the design attempts failed on
+   NVIDIA API errors, so this goes to core.
+  Shape: (1) Render place shell: a centred framed picture on a subtle backdrop
+   (checker/gradient) with padding, Fit/1:1 preserved; a top header with a Render title and
+   Back to scene breadcrumb/action; a bottom status strip with resolution, samples done/total,
+   elapsed time, a thin progress bar and a visible Stop/Cancel while rendering; obvious Draft
+   preview / Settled badges; and a clear empty state before the first render (prompt plus
+   camera/size summary) instead of a black rectangle. (2) Inspector card grouped into
+   collapsible sections with real hierarchy: Output (camera selector with preview,
+   resolution/aspect and region, preset cards Draft / Preview / Final with short descriptions);
+   Quality (samples, bounces, time budget and denoise as slider-plus-number pairs with units,
+   Advanced for sample clamp and similar); Save (format png/png16/tiff16, path with browse
+   button, Open folder, Copy, Save as…); Light/Environment (Sun / Environment / None / Sky /
+   HDRI map with path plus Apply and a picker/swatch; keep the HDRI map mode fix — clicking
+   HDRI must stay selected and path edits must persist until Apply); Materials…; a sticky
+   primary Render button at the bottom of the panel (or in the status strip) with Save as…
+   secondary; remove the stale host and disabled-text controls. (3) Typography and grid: clear
+   section headers (small caps/semibold), muted labels, values in one right-aligned column,
+   consistent row height and spacing, groups separated by spacing instead of nested boxes,
+   active tab with background and underline, consistent Title Case and units, both EN and RU
+   through Message. (4) A viewport leaf can become a live render pane: add a way (View menu,
+   viewport mode switch or command) to set a viewport leaf's content mode to Render; that leaf
+   shows the same live render pipeline (draft while navigating, settle, progress, region frame)
+   and its settings (camera/resolution/quality) while other leaves remain scene viewports
+   editing the same document; switching back restores the scene view; layout and split persist
+   in workspace view state; add tests and an offscreen visual check; update docs, skills, the
+   knowledge base and the plan map, with an ADR if needed.
+  Done: The Render place and its inspector card have the hierarchy above with empty, draft,
+   settled and rendering states covered by tests and offscreen screenshots in both themes; HDRI
+   mode clicks and path edits persist until Apply; a viewport leaf can be switched to a live
+   render pane and back while the other leaves stay interactive; docs, map and kb checks pass
+   and cargo xtask ci is green.
+  `files: app/src/render_place.rs,crates/ui/src/render_page.rs,app/src/document.rs,app/src/view_layout.rs,app/src/view_cluster.rs,crates/ui/src/settings.rs,app/src/cli/render.rs`
+
 ## Bugs
 
 ## Next
