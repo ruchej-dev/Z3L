@@ -22,6 +22,7 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- In a camera view the viewport now draws the camera's focus target — a reticle, a draggable cube and the readable distance — and dragging the cube moves the focus plane in one undo entry; the camera card's Lens section gains **Auto-focus** and **Pick focus** so the nearest surface or a clicked surface sets the focus distance (U227).
 - Linked array members now render as shared-geometry instances of their source: the source is evaluated once and its mesh, edge and material data are reused for every linked member with that member's own transform and selection id, so large linked arrays use far less memory and rebuild time while copies stay independent and saved scenes keep their member ids (U226, ADR 0392).
 
 - A bent panel is now an ordinary panel with an optional **bend operation** applied to its developed body instead of a separate bent-panel object: the panel card keeps every family — dimensions, placement, material, shape, banding, machining, fasteners, properties and diagnostics — with a **Bend** section in Dimensions offering Flat / Bent wall / Wall arc through `panel.bend.set` and `panel.bend.clear` in one undo entry each; the Furniture Panels `furniture.panels.bent` cell builds a board by four snapped **By ends** points (start, height, opposite end, bulge) in one `panel.create` with a fitted chord-arc bend, and class `10.16` follows the bend (U220, ADR 0390).

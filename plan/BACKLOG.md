@@ -140,28 +140,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    recorded in plan/notes/Y48.md; tests cover instanced arrays and fallbacks; cargo xtask ci is
    green.
   `files: crates/final/src/bvh.rs,crates/final/src/soup.rs,crates/final/src/lib.rs`
-- `[ ]` **U227** Camera focus viewport overlay, target gizmo and autofocus
-  Why: Camera focus is only a numeric focus-distance field in the camera card; the owner wants
-   the focus visible in the viewport only when looking through a camera, a clear focus setting,
-   and a focus-target gizmo (a ray with a cube that can be pulled onto an object) with
-   auto-focus on the nearest encountered object or a manually picked point/object.
-  Shape: Study the camera lens/focus model (CameraLens focus already stored), camera-view state
-   and viewport gizmos; add a viewport overlay drawn only in the camera view that shows where
-   the camera focuses and at what distance (focus plane/marker and readable distance), with no
-   overlay in free view; add a focus target gizmo: a ray from the camera along the aim/look
-   axis with a draggable cube handle whose placement adjusts focus distance (optionally
-   intersect target point), and a pick gesture that places the focus point at a picked surface
-   point/object; add an auto-focus action that finds the nearest surface hit along the view/aim
-   ray and writes the focus distance; keep all writes through existing camera lens commands in
-   one undo entry per edit, validate distances, and decide in the note whether the picked
-   target is stored document data or only used to derive focus (ADR if schema changes); make
-   the focus control in the camera card clear (distance + auto/pick buttons) and add tests for
-   autofocus, manual pick, gizmo drag, camera-view-only painting and bounds.
-  Done: In camera view the viewport shows a readable focus marker/distance that updates live
-   and is absent in free view; the target cube can be dragged/picked to set focus and
-   auto-focus lands on the nearest object; camera-card focus controls are clear; tests and
-   visual checks in both themes pass; cargo xtask ci is green.
-  `files: crates/ui/src/camera_card.rs,app/src/scene_gizmo.rs,app/src/document.rs,crates/engine/src/scene_cmds.rs,crates/model/src/camera.rs,app/src/ui_shots.rs`
 - `[ ]` **U228** Camera lens presets for known cameras and phones
   Why: The owner asks for camera presets of known camera brands and phone models so a user can
    start from a familiar lens instead of typing numbers.
@@ -459,6 +437,29 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/chat.rs,crates/mcp/src/chat.rs,crates/mcp/src/openai.rs,app/src/file_picker.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **U227** Camera focus viewport overlay, target gizmo and autofocus
+  Why: Camera focus is only a numeric focus-distance field in the camera card; the owner wants
+   the focus visible in the viewport only when looking through a camera, a clear focus setting,
+   and a focus-target gizmo (a ray with a cube that can be pulled onto an object) with
+   auto-focus on the nearest encountered object or a manually picked point/object.
+  Shape: Study the camera lens/focus model (CameraLens focus already stored), camera-view state
+   and viewport gizmos; add a viewport overlay drawn only in the camera view that shows where
+   the camera focuses and at what distance (focus plane/marker and readable distance), with no
+   overlay in free view; add a focus target gizmo: a ray from the camera along the aim/look
+   axis with a draggable cube handle whose placement adjusts focus distance (optionally
+   intersect target point), and a pick gesture that places the focus point at a picked surface
+   point/object; add an auto-focus action that finds the nearest surface hit along the view/aim
+   ray and writes the focus distance; keep all writes through existing camera lens commands in
+   one undo entry per edit, validate distances, and decide in the note whether the picked
+   target is stored document data or only used to derive focus (ADR if schema changes); make
+   the focus control in the camera card clear (distance + auto/pick buttons) and add tests for
+   autofocus, manual pick, gizmo drag, camera-view-only painting and bounds.
+  Done: In camera view the viewport shows a readable focus marker/distance that updates live
+   and is absent in free view; the target cube can be dragged/picked to set focus and
+   auto-focus lands on the nearest object; camera-card focus controls are clear; tests and
+   visual checks in both themes pass; cargo xtask ci is green.
+  `files: crates/ui/src/camera_card.rs,app/src/scene_gizmo.rs,app/src/document.rs,crates/engine/src/scene_cmds.rs,crates/model/src/camera.rs,app/src/ui_shots.rs` — `939caf8`
 
 - `[x]` **U226** Array proxy objects: share source geometry and instances in scene and evaluation
   Why: The owner asks whether arrays use proxy-object technology to lighten the scene and the
