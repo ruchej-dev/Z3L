@@ -47,31 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **U216** Contact planes are one shared body panel with a quiet depth-tested highlight, not model-card UI
-  Why: the owner wants the contact-plane panel to serve every body rather than the model card
-   only: panels, objects, groups, primitives, meshes, instances and interior assets all need
-   the same controls; the plane was drawn too bright over every body, and `host` wording did
-   not tell a maker what to click.
-  Shape: Extract one reusable `Contact planes` interface component from the kind cards and draw
-   it through the common card shell for every selected body or container regardless of class or
-   tab; the ribbon CONTACT SURFACE group and the inventory rows drive the same state and
-   commands. The panel lists the body's planes (select, add from a picked face, remove, set
-   primary, label), offers the session checkbox `Highlight contact plane` for the selected body
-   (view state, no document revision or undo), shows a bound target as body plus plane name
-   with Detach, and replaces every user-facing `host` sentence with plain step phrases naming
-   what to pick and what will happen (`Move to…`, `Target plane`, `Click to mate`, `Tab changes
-   plane`, `Esc cancels`) in English and Russian. Render planes as muted 3D geometry:
-   depth-tested quad/outline and a short normal arrow with depth bias and low-alpha tint,
-   accent only stronger for selected, hovered or active target, never an always-on-top overlay;
-   occluded planes stay hidden and the status bar names them. Record the shared-panel placement
-   and highlight rules in an ADR if they are a new interface pattern; run the ui-design audit
-   before/after and inspect offscreen shots in both themes.
-  Done: Every body card shows the same contact panel for a selected panel, object, group,
-   instance, primitive, mesh and product; the checkbox toggles only the selected body's plane
-   highlight without a revision and a plane behind geometry stays hidden; both themes and both
-   languages fit the narrowest inspector; no `host` wording remains in user strings; offscreen
-   shots are inspected; `cargo xtask ci` green.
-  `files: crates/ui/src/placement_card.rs,crates/ui/src/editor/cards.rs,crates/ui/src/editor/ribbon.rs,crates/ui/src/toolbars/spec.rs,crates/ui/src/toolbars/ready.rs,crates/ui/src/toolbars.rs,crates/ui/src/inventory.rs,app/src/contact_gizmo.rs,app/src/document.rs,crates/text/src/messages.rs,crates/ui/src/theme.rs,app/src/ui_shots.rs`
 
 ## Bugs
 
@@ -184,6 +159,32 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/translate_gizmo.rs,app/src/rotate_gizmo.rs,app/src/gizmo_math.rs,app/src/contact_gizmo.rs,app/src/document.rs,app/src/status_bar.rs,crates/ui/src/editor/contact.rs,crates/ui/src/editor/ribbon.rs,crates/ui/src/toolbars.rs,crates/model/src/project/contact_cmds.rs`
 
 ## Done
+
+- `[x]` **U216** Contact planes are one shared body panel with a quiet depth-tested highlight, not model-card UI
+  Why: the owner wants the contact-plane panel to serve every body rather than the model card
+   only: panels, objects, groups, primitives, meshes, instances and interior assets all need
+   the same controls; the plane was drawn too bright over every body, and `host` wording did
+   not tell a maker what to click.
+  Shape: Extract one reusable `Contact planes` interface component from the kind cards and draw
+   it through the common card shell for every selected body or container regardless of class or
+   tab; the ribbon CONTACT SURFACE group and the inventory rows drive the same state and
+   commands. The panel lists the body's planes (select, add from a picked face, remove, set
+   primary, label), offers the session checkbox `Highlight contact plane` for the selected body
+   (view state, no document revision or undo), shows a bound target as body plus plane name
+   with Detach, and replaces every user-facing `host` sentence with plain step phrases naming
+   what to pick and what will happen (`Move to…`, `Target plane`, `Click to mate`, `Tab changes
+   plane`, `Esc cancels`) in English and Russian. Render planes as muted 3D geometry:
+   depth-tested quad/outline and a short normal arrow with depth bias and low-alpha tint,
+   accent only stronger for selected, hovered or active target, never an always-on-top overlay;
+   occluded planes stay hidden and the status bar names them. Record the shared-panel placement
+   and highlight rules in an ADR if they are a new interface pattern; run the ui-design audit
+   before/after and inspect offscreen shots in both themes.
+  Done: Every body card shows the same contact panel for a selected panel, object, group,
+   instance, primitive, mesh and product; the checkbox toggles only the selected body's plane
+   highlight without a revision and a plane behind geometry stays hidden; both themes and both
+   languages fit the narrowest inspector; no `host` wording remains in user strings; offscreen
+   shots are inspected; `cargo xtask ci` green.
+  `files: crates/ui/src/placement_card.rs,crates/ui/src/editor/cards.rs,crates/ui/src/editor/ribbon.rs,crates/ui/src/toolbars/spec.rs,crates/ui/src/toolbars/ready.rs,crates/ui/src/toolbars.rs,crates/ui/src/inventory.rs,app/src/contact_gizmo.rs,app/src/document.rs,crates/text/src/messages.rs,crates/ui/src/theme.rs,app/src/ui_shots.rs` — `617e6b0`
 
 - `[x]` **U215** Contact planes are a per-body set of frames and a target plane id, not one plane and a host node
   Why: the owner needs a body to carry more than one contact plane (a cube top, a surface
