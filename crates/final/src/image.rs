@@ -161,6 +161,74 @@ impl Image {
     pub fn to_rgba8_with(&self, exposure: f32, look: &crate::look::Look) -> Vec<u8> {
         look.to_rgba8(self, exposure)
     }
+
+    /// Every pixel as sixteen-bit RGBA display values, row-major from the top, with alpha opaque.
+    ///
+    /// The picture is the same toned, display-referred image the eight-bit writer produces, only
+    /// retained at sixteen bits: the transfer function and the look run as usual, then the channel
+    /// is scaled to 0..=65535. The result is stored in native `u16` triples plus opaque alpha.
+    pub fn to_rgba16(&self, exposure: f32, look: &crate::look::Look) -> Vec<u16> {
+        let display = look.display(self, exposure);
+        let mut values = Vec::with_capacity(display.len().saturating_mul(4));
+        for pixel in display {
+            let quantise = |channel: f32| -> u16 {
+                let scaled = (channel.clamp(0.0, 1.0).max(0.0) * 65_535.0).round();
+                if scaled.is_finite() { scaled.clamp(0.0, 65_535.0) as u16 } else { 0 }
+            };
+            values.extend_from_slice(&[
+                quantise(srgb(pixel[0])),
+                quantise(srgb(pixel[1])),
+                quantise(srgb(pixel[2])),
+                65_535,
+            ]);
+        }
+        values
+    }
+}
+
+/// The file format a finished render is written in (Y35).
+///
+/// Eight-bit PNG is the default and the picture earlier builds wrote byte for byte. Sixteen-bit PNG
+/// and TIFF carry the same toned, display-referred picture at 65 536 levels per channel, so a grade
+/// or a print does not band on the eight-bit grid. The parser names the three forms and refuses
+/// anything else by name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Format {
+    /// Eight-bit RGBA PNG, the default.
+    #[default]
+    Png8,
+    /// Sixteen-bit RGBA PNG.
+    Png16,
+    /// Sixteen-bit RGB uncompressed baseline TIFF.
+    Tiff16,
+}
+
+impl Format {
+    /// Parses the CLI's word for a format, refusing anything else with the accepted names.
+    pub fn parse(word: &str) -> Result<Self, FinalError> {
+        match word {
+            "png" | "png8" => Ok(Self::Png8),
+            "png16" => Ok(Self::Png16),
+            "tiff16" | "tiff" => Ok(Self::Tiff16),
+            other => Err(FinalError::OutputFormat { name: other.to_owned() }),
+        }
+    }
+
+    /// The word the CLI and a report print for this format.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Png8 => "png",
+            Self::Png16 => "png16",
+            Self::Tiff16 => "tiff16",
+        }
+    }
+}
+
+/// The tone-mapped display value of one linear channel, quantised to sixteen bits.
+pub fn display_u16(radiance: f32, exposure: f32) -> u16 {
+    let display = display_channel(radiance, exposure).clamp(0.0, 1.0);
+    let scaled = (display * 65_535.0).round();
+    if scaled.is_finite() { scaled.clamp(0.0, 65_535.0) as u16 } else { 0 }
 }
 
 /// The blend of the samples' own average and the filter's picture of them.
@@ -291,6 +359,107 @@ pub fn save(image: &Image, exposure: f32, path: &Path) -> Result<(), FinalError>
 /// Writes `image` to `path` as one PNG at `exposure` under a look (Y22).
 pub fn save_with(image: &Image, exposure: f32, look: &crate::look::Look, path: &Path) -> Result<(), FinalError> {
     let bytes = encode_png_with(image, exposure, look)?;
+    write_atomic(path, &bytes)
+}
+
+/// The image as the bytes of one sixteen-bit RGBA PNG under a look (Y35).
+pub fn encode_png16(image: &Image, exposure: f32, look: &crate::look::Look) -> Result<Vec<u8>, FinalError> {
+    let values = image.to_rgba16(exposure, look);
+    let mut pixels = Vec::with_capacity(values.len().saturating_mul(2));
+    for value in values {
+        pixels.extend_from_slice(&value.to_be_bytes());
+    }
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, image.width(), image.height());
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Sixteen);
+        let mut writer = encoder.write_header().map_err(|error| FinalError::Image { reason: error.to_string() })?;
+        writer.write_image_data(&pixels).map_err(|error| FinalError::Image { reason: error.to_string() })?;
+        writer.finish().map_err(|error| FinalError::Image { reason: error.to_string() })?;
+    }
+    Ok(bytes)
+}
+
+/// The image as an uncompressed sixteen-bit RGB baseline TIFF under a look (Y35).
+///
+/// The encoder writes the little-endian baseline: one strip, three samples per pixel, RGB, no
+/// compression, tag values in one ten-entry IFD. Sixteen bits per channel keep the toned picture at
+/// the depth the task asks for without a dependency or a codec stack.
+pub fn encode_tiff16(image: &Image, exposure: f32, look: &crate::look::Look) -> Result<Vec<u8>, FinalError> {
+    let width = image.width();
+    let height = image.height();
+    if width == 0 || height == 0 {
+        return Err(FinalError::ImageSize { width, height });
+    }
+    let values = image.to_rgba16(exposure, look);
+    if values.len() != (width as usize).saturating_mul(height as usize).saturating_mul(4) {
+        return Err(FinalError::ImageSize { width, height });
+    }
+    let pixel_bytes = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixels| pixels.checked_mul(6))
+        .ok_or(FinalError::ImageSize { width, height })?;
+    let entries = 10u32;
+    let ifd_offset = 8u32;
+    let bits_offset = ifd_offset + 2 + entries * 12 + 4;
+    let pixel_offset = bits_offset + 6;
+    let mut bytes = Vec::with_capacity(pixel_offset as usize + pixel_bytes);
+    bytes.extend_from_slice(b"II");
+    bytes.extend_from_slice(&42u16.to_le_bytes());
+    bytes.extend_from_slice(&ifd_offset.to_le_bytes());
+    bytes.extend_from_slice(&(entries as u16).to_le_bytes());
+    let entry = |bytes: &mut Vec<u8>, tag: u16, kind: u16, count: u32, value: u32| {
+        bytes.extend_from_slice(&tag.to_le_bytes());
+        bytes.extend_from_slice(&kind.to_le_bytes());
+        bytes.extend_from_slice(&count.to_le_bytes());
+        bytes.extend_from_slice(&value.to_le_bytes());
+    };
+    entry(&mut bytes, 256, 3, 1, width);
+    entry(&mut bytes, 257, 3, 1, height);
+    entry(&mut bytes, 258, 3, 3, bits_offset);
+    entry(&mut bytes, 259, 3, 1, 1);
+    entry(&mut bytes, 262, 3, 1, 2);
+    entry(&mut bytes, 273, 4, 1, pixel_offset);
+    entry(&mut bytes, 277, 3, 1, 3);
+    entry(&mut bytes, 278, 4, 1, height);
+    entry(&mut bytes, 279, 4, 1, u32::try_from(pixel_bytes).unwrap_or(u32::MAX));
+    entry(&mut bytes, 284, 3, 1, 1);
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    for pixel in values.as_chunks::<4>().0 {
+        bytes.extend_from_slice(&pixel[0].to_le_bytes());
+        bytes.extend_from_slice(&pixel[1].to_le_bytes());
+        bytes.extend_from_slice(&pixel[2].to_le_bytes());
+    }
+    Ok(bytes)
+}
+
+/// Encodes `image` in `format` under `look` at `exposure`.
+pub fn encode_with(
+    image: &Image,
+    exposure: f32,
+    look: &crate::look::Look,
+    format: Format,
+) -> Result<Vec<u8>, FinalError> {
+    match format {
+        Format::Png8 => encode_png_with(image, exposure, look),
+        Format::Png16 => encode_png16(image, exposure, look),
+        Format::Tiff16 => encode_tiff16(image, exposure, look),
+    }
+}
+
+/// Writes `image` to `path` in `format` under `look` at `exposure` (Y35).
+pub fn save_with_format(
+    image: &Image,
+    exposure: f32,
+    look: &crate::look::Look,
+    format: Format,
+    path: &Path,
+) -> Result<(), FinalError> {
+    let bytes = encode_with(image, exposure, look, format)?;
     write_atomic(path, &bytes)
 }
 
@@ -676,6 +845,84 @@ mod tests {
         let small = Image::from_linear(1, 1, &[[0.0, 0.0, 0.0]]).expect("one pixel");
         let size = blend(&raw, &small, 0.5).expect_err("two sizes do not blend");
         assert!(matches!(size, FinalError::MismatchedPictures { .. }), "{size}");
+    }
+
+    #[test]
+    fn sixteen_bit_output_round_trips_linear_values_at_the_expected_bit_depth() {
+        let image = Image::from_linear(2, 1, &[[0.18, 0.5, 0.9], [0.18001, 0.50001, 0.90001]]).expect("two pixels");
+        let look = crate::look::Look::new();
+        let expected = image.to_rgba16(1.0, &look);
+        // Two linear values that the eight-bit grid collapses stay distinct at sixteen bits.
+        let eight = image.to_rgba8(1.0);
+        assert_eq!(eight[0], eight[4], "the eight-bit picture bands these two samples");
+        assert_ne!(expected[0], expected[4], "the sixteen-bit picture keeps them apart");
+
+        let bytes = encode_png16(&image, 1.0, &look).expect("a sixteen-bit PNG encodes");
+        let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+        let mut reader = decoder.read_info().expect("the bytes are a PNG");
+        let mut buffer = vec![0u8; reader.output_buffer_size().expect("a bounded image")];
+        let info = reader.next_frame(&mut buffer).expect("the frame decodes");
+        assert_eq!((info.width, info.height), (2, 1));
+        assert_eq!(info.bit_depth, png::BitDepth::Sixteen);
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        let decoded: Vec<u16> = buffer.as_chunks::<2>().0.iter().map(|pair| u16::from_be_bytes(*pair)).collect();
+        assert_eq!(decoded, expected, "the PNG carries the sixteen-bit pixel values exactly");
+
+        let tiff = encode_tiff16(&image, 1.0, &look).expect("a sixteen-bit TIFF encodes");
+        assert_eq!(&tiff[0..2], b"II", "little-endian TIFF header");
+        assert_eq!(u16::from_le_bytes([tiff[2], tiff[3]]), 42);
+        let ifd = u32::from_le_bytes([tiff[4], tiff[5], tiff[6], tiff[7]]) as usize;
+        let entries = u16::from_le_bytes([tiff[ifd], tiff[ifd + 1]]) as usize;
+        let mut pixel_offset = 0usize;
+        for index in 0..entries {
+            let at = ifd + 2 + index * 12;
+            let tag = u16::from_le_bytes([tiff[at], tiff[at + 1]]);
+            let value = u32::from_le_bytes([tiff[at + 8], tiff[at + 9], tiff[at + 10], tiff[at + 11]]) as usize;
+            if tag == 273 {
+                pixel_offset = value;
+            }
+        }
+        assert!(pixel_offset > 0, "the TIFF names its strip data");
+        let pixels = &tiff[pixel_offset..];
+        let mut decoded_tiff = Vec::new();
+        for pixel in pixels.as_chunks::<6>().0 {
+            for channel in pixel.as_chunks::<2>().0 {
+                decoded_tiff.push(u16::from_le_bytes(*channel));
+            }
+        }
+        let expected_rgb: Vec<u16> =
+            expected.as_chunks::<4>().0.iter().flat_map(|pixel| [pixel[0], pixel[1], pixel[2]]).collect();
+        assert_eq!(decoded_tiff, expected_rgb, "the TIFF carries the sixteen-bit RGB values exactly");
+        assert_eq!(display_u16(0.18, 1.0), expected[0], "the quantiser is the image's own");
+    }
+
+    #[test]
+    fn a_hostile_image_format_is_a_named_refusal_and_a_save_writes_the_chosen_one() {
+        for word in ["exr", "jpg", "tiff32", "PNG16"] {
+            let error = Format::parse(word).expect_err("an unknown format is refused");
+            assert!(matches!(error, FinalError::OutputFormat { .. }), "{word}: {error}");
+            assert!(error.to_string().contains(word), "the sentence names the word: {error}");
+            assert!(error.to_string().contains("png16") && error.to_string().contains("tiff16"));
+        }
+        assert_eq!(Format::parse("png").expect("png"), Format::Png8);
+        assert_eq!(Format::parse("png16").expect("png16"), Format::Png16);
+        assert_eq!(Format::parse("tiff16").expect("tiff16"), Format::Tiff16);
+
+        let directory = scratch_dir("final-format-save");
+        let picture = image();
+        let look = crate::look::Look::new();
+        let png16 = directory.join("picture-16.png");
+        let tiff16 = directory.join("picture-16.tiff");
+        save_with_format(&picture, 1.0, &look, Format::Png16, &png16).expect("the PNG saves");
+        save_with_format(&picture, 1.0, &look, Format::Tiff16, &tiff16).expect("the TIFF saves");
+        assert_eq!(std::fs::read(&png16).expect("the PNG reads"), encode_png16(&picture, 1.0, &look).expect("encoded"));
+        assert_eq!(
+            std::fs::read(&tiff16).expect("the TIFF reads"),
+            encode_tiff16(&picture, 1.0, &look).expect("encoded")
+        );
+        let small = Image::from_linear(1, 1, &[[0.0, 0.0, 0.0]]).expect("one pixel");
+        assert!(encode_with(&small, 1.0, &look, Format::Png8).is_ok());
+        assert!(matches!(Image::new(0, 1), Err(FinalError::ImageSize { .. })));
     }
 
     #[test]

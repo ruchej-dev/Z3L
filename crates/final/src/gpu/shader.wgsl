@@ -280,6 +280,8 @@ struct Uniform {
     reservoir: vec4<u32>,
     // x the point lights' class share of a draw, y the rectangles', z and w unused.
     reservoir_share: vec4<f32>,
+    // Spectral transport (Y35): x one when the path samples a wavelength, the rest unused.
+    spectral: vec4<u32>,
 };
 
 @group(0) @binding(0) var<uniform> camera: Uniform;
@@ -680,6 +682,55 @@ fn srgb_to_linear(channel: f32) -> f32 {
     return select(channel / 12.92, pow((channel + 0.055) / 1.055, 2.4), channel > 0.04045);
 }
 
+// ---------------------------------------------------------------------------------------------------
+// Spectral transport (Y35): one wavelength per path, with a clipped RGB response normalised so the
+// unweighted mean over 380..780 nm is white. See `spectral.rs` for the CPU reading.
+// ---------------------------------------------------------------------------------------------------
+var<private> path_wavelength: f32 = 550.0;
+
+fn spectral_on() -> bool {
+    return camera.spectral.x != 0u;
+}
+
+fn spectral_lobe(wavelength: f32, mean: f32, left: f32, right: f32) -> f32 {
+    let width = select(right, left, wavelength < mean);
+    let t = (wavelength - mean) / width;
+    return exp(-0.5 * t * t);
+}
+
+fn spectral_rgb_response(wavelength: f32) -> vec3<f32> {
+    let x = 1.056 * spectral_lobe(wavelength, 599.8, 37.9, 31.0)
+        + 0.362 * spectral_lobe(wavelength, 442.0, 16.0, 26.7)
+        - 0.065 * spectral_lobe(wavelength, 501.1, 20.4, 26.2);
+    let y = 0.821 * spectral_lobe(wavelength, 568.8, 46.9, 40.5)
+        + 0.286 * spectral_lobe(wavelength, 530.9, 16.3, 31.1);
+    let z = 1.217 * spectral_lobe(wavelength, 437.0, 11.8, 36.0)
+        + 0.681 * spectral_lobe(wavelength, 459.0, 26.0, 13.8);
+    let r = max(0.0, 3.2406 * x - 1.5372 * y - 0.4986 * z) * 2.2703711;
+    let g = max(0.0, -0.9689 * x + 1.8758 * y + 0.0415 * z) * 3.466611;
+    let b = max(0.0, 0.0557 * x - 0.2040 * y + 1.0570 * z) * 3.6597808;
+    return vec3<f32>(r, g, b);
+}
+
+fn spectral_basis(wavelength: f32) -> vec3<f32> {
+    let t = clamp((wavelength - 380.0) / 400.0, 0.0, 1.0);
+    let blue = max(1.0 - 2.0 * t, 0.0);
+    let red = max(2.0 * t - 1.0, 0.0);
+    let green = 1.0 - blue - red;
+    return vec3<f32>(red, green, blue);
+}
+
+fn spectral_scalar(colour: vec3<f32>) -> f32 {
+    return dot(colour, spectral_basis(path_wavelength));
+}
+
+fn spectral_colour(colour: vec3<f32>) -> vec3<f32> {
+    if (!spectral_on()) {
+        return colour;
+    }
+    return vec3<f32>(spectral_scalar(colour));
+}
+
 // An integer wrapped into `0..size`, which is what a print does when the board outruns the sample.
 fn wrapped(value: i32, size: i32) -> u32 {
     let remainder = value % size;
@@ -1016,6 +1067,18 @@ fn material_of(face: Face, point: vec3<f32>) -> Material {
     material.coat_anisotropy = clamp(face.emboss_uv_b.w, 0.0, 1.0);
     material.axis = vec2<f32>(1.0, 0.0);
     material.channel = 3u;
+    if (spectral_on()) {
+        material.albedo = vec3<f32>(spectral_scalar(material.albedo));
+        material.absorption = vec3<f32>(spectral_scalar(material.absorption));
+        material.sheen_tint = vec3<f32>(spectral_scalar(material.sheen_tint));
+        material.coat_tint = vec3<f32>(spectral_scalar(material.coat_tint));
+        if (is_pane(material)) {
+            let ratio = 550.0 / max(path_wavelength, 380.0);
+            let curve = ratio * ratio - 1.0;
+            material.ior = max(material.ior + material.dispersion * curve, 1.0);
+        }
+        material.dispersion = 0.0;
+    }
     return material;
 }
 
@@ -2480,14 +2543,14 @@ fn environment_light(
                 let origin = position + surface_offset(geometric, hit_distance);
                 let through = visibility(origin, to_sun, 1.0e7, inside, absorption);
                 let value = bsdf_eval(material, wo, local, inside);
-                result = result + value * through * local.z * camera.sky_sun_irradiance.xyz;
+                result = result + value * through * local.z * spectral_colour(camera.sky_sun_irradiance.xyz);
             }
         }
         // The sky dome: a cosine-weighted direction around the shading normal.
         let local_dir = sample_cosine(env_uv);
         if (local_dir.z > 0.0) {
             let direction = to_world(frame, local_dir);
-            let radiance = sky_dome_radiance(direction);
+            let radiance = spectral_colour(sky_dome_radiance(direction));
             let pdf = local_dir.z / PI;
             if (pdf > 0.0) {
                 let origin = position + surface_offset(geometric, hit_distance);
@@ -2508,7 +2571,7 @@ fn environment_light(
                 let value = bsdf_eval(material, wo, local, inside);
                 let bsdf_density = bsdf_pdf(material, wo, local, inside);
                 let mis = select(balance(sample.pdf, bsdf_density), 1.0, direct_only(material));
-                result = result + value * through * local.z * sample.radiance * (mis / sample.pdf);
+                result = result + value * through * local.z * spectral_colour(sample.radiance) * (mis / sample.pdf);
             }
         }
     }
@@ -2816,7 +2879,7 @@ fn portal_light(
     // light the BSDF sample finds; their densities belong in this vertex's weight.
     let mis = select(power_three(light_pdf, area_density, bsdf_density), 1.0, direct_only(material));
     let ies = area_ies_weight(picked, -direction);
-    return value * local.z * camera.area_radiance[picked].rgb * LIGHT_EXPOSURE * ies * through * (mis / light_pdf);
+    return value * local.z * spectral_colour(camera.area_radiance[picked].rgb) * LIGHT_EXPOSURE * ies * through * (mis / light_pdf);
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -2910,6 +2973,9 @@ fn emitted_radiance(face: Face, point: vec3<f32>, to_viewer: vec3<f32>, distance
     radiance = radiance * near_fade(distance, face.light.y, face.light.z);
     if (face.emitter.x > 0u) {
         radiance = radiance * decor_sample(face.emitter.x - 1u, decor_uv(face, point));
+    }
+    if (spectral_on()) {
+        radiance = vec3<f32>(spectral_scalar(radiance));
     }
     return radiance;
 }
@@ -3057,7 +3123,7 @@ fn direct_light(
             let value = bsdf_eval(material, wo, local, inside);
             let origin = position + surface_offset(geometric, hit_distance);
             let through = visibility(origin, camera.key_direction.xyz, 1.0e7, inside, medium_absorption(material, inside));
-            key_term = value * through * local.z * camera.key.xyz;
+            key_term = value * through * local.z * spectral_colour(camera.key.xyz);
         }
     }
     var point_term = vec3<f32>(0.0);
@@ -3088,7 +3154,7 @@ fn direct_light(
                         / (4.0 * PI * distance_squared);
                     let ies = point_ies_weight(picked, -direction);
                     let mis = balance(1.0 / share, 0.0);
-                    point_term = value * through * local.z * camera.point_colour[picked].rgb * irradiance * ies * (mis / share);
+                    point_term = value * through * local.z * spectral_colour(camera.point_colour[picked].rgb) * irradiance * ies * (mis / share);
                 }
             }
         }
@@ -3190,14 +3256,14 @@ fn area_light(
     let pdf = share * density;
     if (!portal_has(picked)) {
         let mis = select(balance(pdf, bsdf_pdf(material, wo, local, inside)), 1.0, direct_only(material));
-        return value * local.z * camera.area_radiance[picked].rgb * LIGHT_EXPOSURE * ies * through * (mis / pdf);
+        return value * local.z * spectral_colour(camera.area_radiance[picked].rgb) * LIGHT_EXPOSURE * ies * through * (mis / pdf);
     }
     // A light with a portal keeps this area sample and adds the portal sample beside it, both
     // sharing one path with the BSDF sample by the three-way power heuristic (Y24).
     let bsdf_density = bsdf_pdf(material, wo, local, inside);
     let portal_density = share * portal_pdf(picked, point, position);
     let mis = select(power_three(pdf, portal_density, bsdf_density), 1.0, direct_only(material));
-    let area_part = value * local.z * camera.area_radiance[picked].rgb * LIGHT_EXPOSURE * ies * through * (mis / pdf);
+    let area_part = value * local.z * spectral_colour(camera.area_radiance[picked].rgb) * LIGHT_EXPOSURE * ies * through * (mis / pdf);
     return area_part + portal_part;
 }
 
@@ -4176,6 +4242,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     // The scramble is per pixel and constant across its samples: changing it with `sample` would
     // move every point independently and destroy the Sobol net's stratification (`sampler.rs`).
     let pixel_seed = hash(full_pixel * 0x9e3779b9u);
+    var spectral_response_value = vec3<f32>(1.0);
+    if (spectral_on()) {
+        let wavelength_u = rand01(hash(pixel_seed ^ hash(sample * 0x9e3779b1u + 0x7f4a7c15u)));
+        path_wavelength = 380.0 + 400.0 * wavelength_u;
+        spectral_response_value = spectral_rgb_response(path_wavelength);
+    }
     let jitter = sample_pair(0u, sample, pixel_seed) - vec2<f32>(0.5);
     // The lens of one sample is the sampler's second pair, which is the eye's own: the pixel's jitter
     // and the point on the lens are the two draws a person notices first, so they keep the
@@ -4258,7 +4330,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 weight = power_three(previous_pdf, light_pdf, portal_pdf_value);
             }
             let ies = area_ies_weight(index, -ray.direction);
-            let term = throughput * camera.area_radiance[index].rgb * LIGHT_EXPOSURE * ies * weight;
+            let term = throughput * spectral_colour(camera.area_radiance[index].rgb) * LIGHT_EXPOSURE * ies * weight;
             radiance = radiance + term;
             if (indirect_path) { indirect_sum = indirect_sum + term; } else { direct_sum = direct_sum + term; }
             if (mix_count > 0u) {
@@ -4278,7 +4350,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                     env_weight = balance(previous_pdf, sky_pdf);
                 }
             }
-            let term = throughput * environment_radiance(ray.direction) * env_weight;
+            let term = throughput * spectral_colour(environment_radiance(ray.direction)) * env_weight;
             radiance = radiance + term;
             if (indirect_path) { indirect_sum = indirect_sum + term; } else { direct_sum = direct_sum + term; }
             if (mix_count > 0u) {
@@ -4461,6 +4533,14 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 break;
             }
             throughput = throughput / keep;
+        }
+    }
+    if (spectral_on()) {
+        radiance = radiance * spectral_response_value;
+        direct_sum = direct_sum * spectral_response_value;
+        indirect_sum = indirect_sum * spectral_response_value;
+        for (var channel = 0u; channel < mix_count; channel = channel + 1u) {
+            mix_sums[channel] = mix_sums[channel] * spectral_response_value;
         }
     }
     // One clamp, documented rather than felt: a pane can concentrate a light into a number an `f32`

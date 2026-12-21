@@ -332,6 +332,7 @@ fn trace(
                 snapshots: &snapshots,
                 neural: false,
                 keep_frames,
+                min_samples: r#final::denoise::MIN_SAMPLES,
                 budget: None,
                 bounces: 24,
                 sample_clamp: 1.0e6,
@@ -342,6 +343,7 @@ fn trace(
                 light_mix: false,
                 reservoir: false,
                 reservoir_lights: r#final::DEFAULT_RESERVOIR_LIGHTS,
+                spectral: false,
                 light_ids: &r#final::LightIds::default(),
             },
         )

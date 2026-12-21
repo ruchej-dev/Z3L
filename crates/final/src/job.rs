@@ -98,6 +98,8 @@ pub struct Settings {
     reservoir_lights: u32,
     /// The loaded HDRI environment map the shell decoded from the document's path (Y32).
     environment_map: Option<scene::EnvironmentMap>,
+    /// Whether the transport samples one wavelength per path and converts through CIE XYZ (Y35).
+    spectral: bool,
 }
 
 impl Settings {
@@ -129,6 +131,7 @@ impl Settings {
             reservoir: false,
             reservoir_lights: crate::DEFAULT_RESERVOIR_LIGHTS,
             environment_map: None,
+            spectral: false,
         })
     }
 
@@ -310,6 +313,19 @@ impl Settings {
         self.reservoir
     }
 
+    /// The same render in spectral transport mode (Y35): one wavelength per path, converted through
+    /// CIE 1931 XYZ to linear sRGB, with glass absorption and dispersion evaluated at that
+    /// wavelength. Off by default, which keeps the RGB tracer byte for byte.
+    pub fn with_spectral(mut self, spectral: bool) -> Self {
+        self.spectral = spectral;
+        self
+    }
+
+    /// Whether this render samples one wavelength per path.
+    pub fn spectral(&self) -> bool {
+        self.spectral
+    }
+
     /// The same render with `lights` fresh light candidates drawn per reservoir vertex per sample.
     ///
     /// A number outside [`crate::MIN_RESERVOIR_LIGHTS`] to [`crate::MAX_RESERVOIR_LIGHTS`] is
@@ -439,22 +455,26 @@ pub struct Input<'a> {
 /// mailbox the run publishes its checkpoints into — a place nobody listens to is a place that
 /// publishes and drops — and the finished image is published into it too, so the picture a surface
 /// keeps is the picture the caller may save.
-pub fn run(
-    tracer: &mut Tracer,
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    input: Input<'_>,
-    settings: &Settings,
-    progress: &Progress,
-    snapshots: &Snapshots,
-) -> Result<Pictures, FinalError> {
-    let request = settings.request;
-    if progress.total() != request.samples() {
-        return Err(FinalError::Progress { total: progress.total(), samples: request.samples() });
-    }
-    let Input { frame, camera, revision, light_ids } = input;
+/// Refuses settings that cannot share one run, naming the feature that has no channel for the other.
+fn check_combinations(settings: &Settings) -> Result<(), FinalError> {
     if settings.reservoir && settings.light_mix {
         return Err(FinalError::ReservoirIncompatible { feature: "a light mix" });
+    }
+    if settings.spectral {
+        let refused = if settings.photon_map {
+            Some("the photon map")
+        } else if settings.light_mix {
+            Some("a light mix")
+        } else if settings.reservoir {
+            Some("a direct-light reservoir")
+        } else if settings.neural && settings.denoise {
+            Some("the learned denoiser")
+        } else {
+            None
+        };
+        if let Some(feature) = refused {
+            return Err(FinalError::SpectralIncompatible { feature });
+        }
     }
     if settings.light_mix {
         let refused = if settings.photon_map {
@@ -470,6 +490,24 @@ pub fn run(
             return Err(FinalError::LightMixIncompatible { feature });
         }
     }
+    Ok(())
+}
+
+pub fn run(
+    tracer: &mut Tracer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    input: Input<'_>,
+    settings: &Settings,
+    progress: &Progress,
+    snapshots: &Snapshots,
+) -> Result<Pictures, FinalError> {
+    let request = settings.request;
+    if progress.total() != request.samples() {
+        return Err(FinalError::Progress { total: progress.total(), samples: request.samples() });
+    }
+    let Input { frame, camera, revision, light_ids } = input;
+    check_combinations(settings)?;
     tracer.prepare(device, frame, revision)?;
     // The frame's lights are the scene's; the studio is this render's, so it is written over the
     // frame's own value on the copy the tracer reads and never into the frame a viewport shares.
@@ -496,6 +534,7 @@ pub fn run(
             neural,
             keep_frames: false,
             budget,
+            min_samples: crate::denoise::MIN_SAMPLES,
             bounces: settings.bounces,
             sample_clamp: settings.effective_sample_clamp(),
             photon_map: settings.photon_map,
@@ -505,6 +544,7 @@ pub fn run(
             light_mix: settings.light_mix,
             reservoir: settings.reservoir,
             reservoir_lights: settings.reservoir_lights,
+            spectral: settings.spectral,
             light_ids,
         },
     )?;
@@ -932,5 +972,35 @@ mod tests {
         assert!(refusal(4).to_string().contains('4'), "the sentence names the counter");
         assert!(refusal(4).to_string().contains('8'), "and the request");
         assert!(!refusal(4).is_cancelled());
+    }
+
+    #[test]
+    fn spectral_mode_is_off_by_default_and_refused_beside_switches_it_cannot_carry() {
+        let request = Request::new(32, 32, 1).expect("a small request");
+        let defaults = Settings::default_for(request).expect("defaults");
+        assert!(!defaults.spectral(), "the RGB tracer is the default");
+        let spectral = defaults.clone().with_spectral(true);
+        assert!(spectral.spectral());
+        check_combinations(&spectral).expect("spectral alone is legal");
+
+        let photons = defaults.clone().with_spectral(true).with_photon_map(true);
+        let error = check_combinations(&photons).expect_err("the photon map has no wavelength");
+        assert!(matches!(error, FinalError::SpectralIncompatible { .. }), "{error}");
+        assert!(error.to_string().contains("spectral") && error.to_string().contains("photon"), "{error}");
+
+        let mix = defaults.clone().with_spectral(true).with_light_mix(true);
+        let error = check_combinations(&mix).expect_err("the light mix has no wavelength");
+        assert!(error.to_string().contains("light mix"), "{error}");
+
+        let reservoir = defaults.clone().with_spectral(true).with_reservoir(true);
+        let error = check_combinations(&reservoir).expect_err("the reservoir has no wavelength");
+        assert!(error.to_string().contains("reservoir"), "{error}");
+
+        let neural = defaults.clone().with_spectral(true).with_neural_denoise();
+        let error = check_combinations(&neural).expect_err("the learned denoiser has no wavelength");
+        assert!(error.to_string().contains("learned denoiser"), "{error}");
+
+        let timed = spectral.clone().with_time_budget(2.0).expect("a budget");
+        check_combinations(&timed).expect("a budget still carries a spectral path");
     }
 }
