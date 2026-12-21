@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The material window tree gains a **Scene materials** filter that shows only the render materials the active scene uses, combines with the search field and folder tree, and follows assignments and removals live; empty scenes and searches with no scene match explain themselves (U230).
+- Starting a render no longer leaves a blocky camera draft as the first frame and finished renders no longer show a Settled/Готово badge over the picture; the picture transitions cleanly from progressive results to the final image (Y52).
 - While a render runs the picture area now shows progressive intermediate results for full renders (including repeat renders) and evolving camera drafts, replaced cleanly by the finished denoised picture when complete; Cancel stops further updates (Y51).
 - Render settings are reorganised around the render workflow: frame-area choice (whole scene or drawn region) sits at the top with no crop numbers or node picker, the selected authored camera gets its editable projection/lens/focus card, light settings put Global light before the atmosphere and name per-light kept channels **Multilight**, the scene name leaves the header, and copying the save path is an icon with status-bar feedback (Y50).
 - The material window now has an **Assign to object** action: the window steps aside, shows a compact pick hint and assigns the open render material to the panel or object you click in the viewport in one undo entry, then returns with the assigned node named in its status; Escape or Cancel leaves the scene untouched and catalogue instances explain why they cannot take the material (U229).

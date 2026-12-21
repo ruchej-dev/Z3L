@@ -118,23 +118,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    end numbers with no refusal counted; an unrepresentable bend is still refused naming its
    object; cargo xtask ci is green.
   `files: crates/import/src/k3,crates/import/src/basis,app/src/document.rs`
-- `[ ]` **Y52** Render start: no mosaic/distorted first frame and no Settled badge over the picture
-  Why: During the first render start the picture shows a mosaic/distorted image that reads as a
-   bug (likely an unconverted/low-resolution first snapshot or draft being displayed), and a
-   'Готово/Settled' field/badge hangs in the left corner of the picture area and gets in the
-   way; the owner asks to fix both.
-  Shape: Reproduce the render-start artifact on a real scene and in tests; identify whether the
-   mosaic/distorted first frame comes from a raw first-sample snapshot, a draft/picture size or
-   texture-update mismatch, or an incorrect aspect/upscale path, and fix the
-   publication/display path so the first visible frame is a readable correct-aspect image (or
-   keep the previous/empty state until a clean frame is available); remove the Settled/Готово
-   overlay badge from the picture corner (move any needed state to the status bar or
-   unobtrusive place that never covers the image), and cover both defects with tests plus a
-   visual check of render start and finish.
-  Done: Starting a render no longer shows a mosaic or distorted first image — the picture
-   transitions cleanly to a correct-aspect render; the Settled/Готово badge no longer overlays
-   the picture; regression tests and visual check pass; cargo xtask ci is green.
-  `files: app/src/render_place.rs,crates/ui/src/render_page.rs,app/src/scene_build.rs,crates/final/src/lib.rs,crates/final/src/soup.rs,crates/text/src/messages.rs`
 - `[ ]` **U231** Settings window audit: fixed geometry, semantic collapsible layout and icon buttons
   Why: The Settings window jumps in size when switching sections and mixes high- and
    low-frequency controls in a chaotic order; the owner asks to audit it, fix its
@@ -304,6 +287,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/environment_load.rs,crates/ui/src/render_page.rs,crates/model/src/environment.rs,crates/text/src/messages.rs,assets/hdr`
 
 ## Done
+
+- `[x]` **Y52** Render start: no mosaic/distorted first frame and no Settled badge over the picture
+  Why: During the first render start the picture shows a mosaic/distorted image that reads as a
+   bug (likely an unconverted/low-resolution first snapshot or draft being displayed), and a
+   'Готово/Settled' field/badge hangs in the left corner of the picture area and gets in the
+   way; the owner asks to fix both.
+  Shape: Reproduce the render-start artifact on a real scene and in tests; identify whether the
+   mosaic/distorted first frame comes from a raw first-sample snapshot, a draft/picture size or
+   texture-update mismatch, or an incorrect aspect/upscale path, and fix the
+   publication/display path so the first visible frame is a readable correct-aspect image (or
+   keep the previous/empty state until a clean frame is available); remove the Settled/Готово
+   overlay badge from the picture corner (move any needed state to the status bar or
+   unobtrusive place that never covers the image), and cover both defects with tests plus a
+   visual check of render start and finish.
+  Done: Starting a render no longer shows a mosaic or distorted first image — the picture
+   transitions cleanly to a correct-aspect render; the Settled/Готово badge no longer overlays
+   the picture; regression tests and visual check pass; cargo xtask ci is green.
+  `files: app/src/render_place.rs,crates/ui/src/render_page.rs,app/src/scene_build.rs,crates/final/src/lib.rs,crates/final/src/soup.rs,crates/text/src/messages.rs` — `f01ad41`
 
 - `[x]` **Y51** Show progressive intermediate render results while a render runs
   Why: During a render the user sees only a progress bar, not intermediate image results; the
