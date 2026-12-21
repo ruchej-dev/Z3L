@@ -4,7 +4,10 @@ This folder is Z3L's bundled set of equirectangular HDRI maps, provided by the p
 the standard HDRI picker in the Render place. They are project assets, not third-party works; no
 external attribution or third-party licence applies.
 
-Every file is a Radiance RGBE `.hdr` picture (`FORMAT=32-bit_rle_rgbe`, 2048 × 1024, `-Y` rows).
+Every file is a Radiance RGBE `.hdr` picture (`#?RADIANCE`, `FORMAT=32-bit_rle_rgbe`, 2048 × 1024,
+equirectangular, `-Y` rows).
+
+## Basic lighting set
 
 | File | UI name (ru) | UI name (en) |
 |---|---|---|
@@ -17,7 +20,22 @@ Every file is a Radiance RGBE `.hdr` picture (`FORMAT=32-bit_rle_rgbe`, 2048 × 
 | `07_golden_window_light.hdr` | Тёплый оконный свет | Golden window light |
 | `08_rainy_cool_day.hdr` | Дождливый день | Rainy cool day |
 
-Technical notes:
+## Material and reflection studio set
+
+Six studio maps for evaluating furniture materials and reflections (`radiance_hdri_reflection_studio`):
+
+| File | UI name | Useful for |
+|---|---|---|
+| `09_vertical_strip_reflections.hdr` | Vertical Strip | Vertical facades, gloss (`Вертикальные фасады, глянец`) |
+| `10_horizontal_strip_reflections.hdr` | Horizontal Strip | Worktops, shelves, edges (`Столешницы, полки, кромки`) |
+| `11_overhead_softbox_and_sides.hdr` | Overhead Softbox | Even material evaluation (`Равномерная оценка материалов`) |
+| `12_four_corner_reflection_studio.hdr` | Four Corner Studio | Geometry, rounds, hardware (`Геометрия, скругления, фурнитура`) |
+| `13_warm_cool_split_studio.hdr` | Warm / Cool Split | Wood and metal colour rendering (`Цветопередача древесины и металла`) |
+| `14_satin_material_studio.hdr` | Satin Material | Matte and satin surfaces (`Матовые и сатиновые поверхности`) |
+
+Recommended checks: facades — 09 and 12; wood decors — 13; matte coatings — 14.
+
+## Technical notes
 
 - Every map is stored in Radiance RGBE RLE (`32-bit_rle_rgbe`).
 - Values are linear illumination radiance.
