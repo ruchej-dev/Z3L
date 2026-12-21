@@ -47,6 +47,39 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[ ]` **U217** Move, rotate and an explicit mate tool snap between contact planes with candidates and hysteresis
+  Why: the owner cannot tell which contact plane will catch a piece: a surface with a bottom
+   and a side plane and a cube with its own plane leaves several possible pairs, and carrying,
+   turning or explicitly choosing two planes must make plain which pair is active; contact
+   planes are movement and rotation freedom limiters, not a form.
+  Shape: Add `Consider contact planes` toggles to the Move and Rotate tools plus an explicit
+   `Mate by contact` sequence: pick a source plane on the moving body, then a target plane on
+   another body, both highlighted in distinct quiet styles, previewing the aligned ghost before
+   one confirm. Move collects valid (source, target) pairs within a pointer/catch radius,
+   scores by screen-space distance from the pointer to the target plane plus minimal rotation
+   and translation distance, previews the mate, snaps flush so normal translation and tilt are
+   locked while the body slides in the plane (and spins in Rotate), and writes one binding
+   (target node plus plane id) in one undo on release; leaving the catch zone or Escape
+   detaches or cancels with no revision. Rotate spins a bound body only around the contact
+   normal with other rings held and named, and for a free body with the toggle on
+   magnetic-snaps orientation when its plane becomes opposing a nearby target plane,
+   highlighting both; explicit mate aligns anti-parallel normals, flips a same-direction source
+   by 180 degrees about the plane frame axis, leaves spin free and is deterministic. When
+   several pairs compete: scoring selects one, 25 to 30 percent hysteresis prevents
+   flip-flopping, Tab/Shift+Tab or clicking a marker cycles remaining candidates, active and
+   other candidates are depth-tested outlines (no x-ray), a ghost and status sentence name the
+   chosen body and plane, and none snaps on a tie until the pointer is over one.
+   Multi-selection snaps only the primary or lead body and moves the rest rigidly or refuses
+   with a sentence. No new document fields beyond the plane set; one ADR records the gesture,
+   scoring and binding rules and the interface audit covers both themes.
+  Done: Tests pick a pair through the explicit tool and assert the same-direction flip, minimal
+   alignment, deterministic spin frame and one undo; moving a cube near a surface with bottom
+   and side planes chooses the expected plane, slides on it, resists flipping at an edge
+   (hysteresis), cycles to the second plane with Tab, breaks the catch at the threshold, and
+   shows both planes in depth-tested preview; rotate spins a bound item only about its normal
+   and magnetic-snaps a free plane; Escape and refused or multi-selection cases write nothing;
+   screenshots show no overlay; `cargo xtask ci` green.
+  `files: app/src/translate_gizmo.rs,app/src/rotate_gizmo.rs,app/src/gizmo_math.rs,app/src/contact_gizmo.rs,app/src/document.rs,app/src/status_bar.rs,crates/ui/src/editor/contact.rs,crates/ui/src/editor/ribbon.rs,crates/ui/src/toolbars.rs,crates/model/src/project/contact_cmds.rs`
 
 ## Bugs
 
@@ -124,39 +157,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    conventions, file anchors and diagnosis steps it teaches; no skill depends on a disabled pi
    MCP configuration; a new interface skill is listed in `AGENTS.md` §1.3 as the gate requires.
   `files: .pi/skills,crates/mcp/src/skills.rs,AGENTS.md`
-- `[ ]` **U217** Move, rotate and an explicit mate tool snap between contact planes with candidates and hysteresis
-  Why: the owner cannot tell which contact plane will catch a piece: a surface with a bottom
-   and a side plane and a cube with its own plane leaves several possible pairs, and carrying,
-   turning or explicitly choosing two planes must make plain which pair is active; contact
-   planes are movement and rotation freedom limiters, not a form.
-  Shape: Add `Consider contact planes` toggles to the Move and Rotate tools plus an explicit
-   `Mate by contact` sequence: pick a source plane on the moving body, then a target plane on
-   another body, both highlighted in distinct quiet styles, previewing the aligned ghost before
-   one confirm. Move collects valid (source, target) pairs within a pointer/catch radius,
-   scores by screen-space distance from the pointer to the target plane plus minimal rotation
-   and translation distance, previews the mate, snaps flush so normal translation and tilt are
-   locked while the body slides in the plane (and spins in Rotate), and writes one binding
-   (target node plus plane id) in one undo on release; leaving the catch zone or Escape
-   detaches or cancels with no revision. Rotate spins a bound body only around the contact
-   normal with other rings held and named, and for a free body with the toggle on
-   magnetic-snaps orientation when its plane becomes opposing a nearby target plane,
-   highlighting both; explicit mate aligns anti-parallel normals, flips a same-direction source
-   by 180 degrees about the plane frame axis, leaves spin free and is deterministic. When
-   several pairs compete: scoring selects one, 25 to 30 percent hysteresis prevents
-   flip-flopping, Tab/Shift+Tab or clicking a marker cycles remaining candidates, active and
-   other candidates are depth-tested outlines (no x-ray), a ghost and status sentence name the
-   chosen body and plane, and none snaps on a tie until the pointer is over one.
-   Multi-selection snaps only the primary or lead body and moves the rest rigidly or refuses
-   with a sentence. No new document fields beyond the plane set; one ADR records the gesture,
-   scoring and binding rules and the interface audit covers both themes.
-  Done: Tests pick a pair through the explicit tool and assert the same-direction flip, minimal
-   alignment, deterministic spin frame and one undo; moving a cube near a surface with bottom
-   and side planes chooses the expected plane, slides on it, resists flipping at an edge
-   (hysteresis), cycles to the second plane with Tab, breaks the catch at the threshold, and
-   shows both planes in depth-tested preview; rotate spins a bound item only about its normal
-   and magnetic-snaps a free plane; Escape and refused or multi-selection cases write nothing;
-   screenshots show no overlay; `cargo xtask ci` green.
-  `files: app/src/translate_gizmo.rs,app/src/rotate_gizmo.rs,app/src/gizmo_math.rs,app/src/contact_gizmo.rs,app/src/document.rs,app/src/status_bar.rs,crates/ui/src/editor/contact.rs,crates/ui/src/editor/ribbon.rs,crates/ui/src/toolbars.rs,crates/model/src/project/contact_cmds.rs`
 
 ## Done
 
