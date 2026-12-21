@@ -124,24 +124,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    conventions, file anchors and diagnosis steps it teaches; no skill depends on a disabled pi
    MCP configuration; a new interface skill is listed in `AGENTS.md` §1.3 as the gate requires.
   `files: .pi/skills,crates/mcp/src/skills.rs,AGENTS.md`
-- `[ ]` **U224** Bent-panel tool hints, tool-switch selection, frame-snap resize and status-bar refresh
-  Why: Activating the bent-panel tool (labelled By ends / «по торцам») gives no step hints;
-   choosing a new tool leaves the previously selected post selected; snapping to frame corners
-   while building a bent panel resized the frame as if its grip nodes were dragged; and the
-   status bar keeps old errors after later actions instead of changing after every action.
-  Shape: Give every active point/draw tool a clear step-hint sequence (what the next click
-   names, how many points remain, how to cancel) for the bent-panel By ends method and
-   siblings; define and implement the selection policy when a tool is chosen — a new tool
-   deactivates the previous object selection where the tool needs a fresh pick, and add a
-   regression test; make frame corner snapping during point picking win over frame resize
-   grips/node handles so the frame is never resized by a bent-panel pick, with a regression
-   test; make the status bar replace its message after every action and clear stale
-   errors/notices when a new action starts, with tests.
-  Done: Each of the four behaviours has a regression test or interaction test; step hints are
-   visible for the armed tool; selecting a tool deactivates the stale selection as specified;
-   snapping to a frame corner does not move or resize the frame; the status bar shows only the
-   current action's message; cargo xtask ci is green.
-  `files: app/src/points_gizmo.rs,app/src/status_bar.rs,crates/ui/src/toolbars.rs,crates/ui/src/panel_points.rs,app/src/document.rs`
 - `[ ]` **U225** Deterministic panel materials, array material bug and factory default materials
   Why: Created panels take an arbitrary/default material (observed as random and as a panel in
    another frame changing material when an array was made), and the owner asks for factory
@@ -294,6 +276,25 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/render_place.rs,crates/ui/src/render_page.rs,crates/final/src/lib.rs,app/src/scene_build.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **U224** Bent-panel tool hints, tool-switch selection, frame-snap resize and status-bar refresh
+  Why: Activating the bent-panel tool (labelled By ends / «по торцам») gives no step hints;
+   choosing a new tool leaves the previously selected post selected; snapping to frame corners
+   while building a bent panel resized the frame as if its grip nodes were dragged; and the
+   status bar keeps old errors after later actions instead of changing after every action.
+  Shape: Give every active point/draw tool a clear step-hint sequence (what the next click
+   names, how many points remain, how to cancel) for the bent-panel By ends method and
+   siblings; define and implement the selection policy when a tool is chosen — a new tool
+   deactivates the previous object selection where the tool needs a fresh pick, and add a
+   regression test; make frame corner snapping during point picking win over frame resize
+   grips/node handles so the frame is never resized by a bent-panel pick, with a regression
+   test; make the status bar replace its message after every action and clear stale
+   errors/notices when a new action starts, with tests.
+  Done: Each of the four behaviours has a regression test or interaction test; step hints are
+   visible for the armed tool; selecting a tool deactivates the stale selection as specified;
+   snapping to a frame corner does not move or resize the frame; the status bar shows only the
+   current action's message; cargo xtask ci is green.
+  `files: app/src/points_gizmo.rs,app/src/status_bar.rs,crates/ui/src/toolbars.rs,crates/ui/src/panel_points.rs,app/src/document.rs` — `975ee5b`
 
 - `[x]` **U223** Panel card audit for all panel kinds and the bent-panel furtype
   Why: A flat panel card still contains controls converting the panel to a bent panel, while
