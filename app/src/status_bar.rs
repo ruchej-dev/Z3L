@@ -187,7 +187,9 @@ impl StatusSummary {
                 summary.kind = Some(
                     match object.geometry() {
                         Geometry::Mesh(_) => Message::PrimitiveBadgeMesh,
-                        Geometry::Constructive(_) => Message::PrimitiveBadgeConstructive,
+                        Geometry::Constructive(body) => {
+                            ui::alias_label(body).unwrap_or(Message::PrimitiveBadgeConstructive)
+                        }
                         Geometry::Primitive(_) => Message::PrimitiveBadgePrimitive,
                         Geometry::Path(_) => Message::PrimitiveBadgePath,
                         Geometry::Contours(_) => Message::PrimitiveBadgeContours,
@@ -1052,6 +1054,27 @@ mod tests {
         );
         assert!(!line.contains("Shelf"), "an unselected sibling never reaches the bar: {line}");
         assert!(summary.warning.is_none(), "nothing is wrong with the selected panel");
+    }
+
+    #[test]
+    fn the_summary_names_a_plain_box_and_cylinder_as_their_aliases() {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let rect = model::Path::rectangle([Length::ZERO, Length::ZERO], [millimetres(200), millimetres(300)])
+            .expect("rectangle");
+        let box_body = model::Constructive::extrude(rect, millimetres(600)).expect("box body");
+        let box_id =
+            project.add_object(root, "Box", Placement::IDENTITY, Geometry::Constructive(box_body)).expect("box");
+        let polygon = model::Path::regular_polygon([Length::ZERO, Length::ZERO], [millimetres(100), Length::ZERO], 32)
+            .expect("polygon");
+        let cylinder_body = model::Constructive::extrude(polygon, millimetres(600)).expect("cylinder body");
+        let cylinder_id = project
+            .add_object(root, "Cylinder", Placement::IDENTITY, Geometry::Constructive(cylinder_body))
+            .expect("cylinder");
+        let box_summary = StatusSummary::of(&project, &sample_catalog(), &[box_id], None, Lang::En);
+        assert_eq!(box_summary.kind.as_deref(), Some("Box"), "a plain rectangle body reads as Box");
+        let cylinder_summary = StatusSummary::of(&project, &sample_catalog(), &[cylinder_id], None, Lang::En);
+        assert_eq!(cylinder_summary.kind.as_deref(), Some("Cylinder"), "a plain polygon body reads as Cylinder");
     }
 
     #[test]

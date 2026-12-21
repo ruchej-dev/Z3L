@@ -1227,9 +1227,18 @@ pub const ROWS: &[Row] = &[
     Row {
         id: "object.cuboid.create",
         // The registry's own word is the ribbon cell's, so the id and the button print one shape
-        // (X105). No surface runs it yet: the box cell is the rectangle gesture (ADR 0138), and the
-        // reason lives in `plan/debt.md`.
+        // (X105). The box cell draws its profile (ADR 0138); callers that already have three sides
+        // reach the constructive payload through this alias.
         label: Message::ToolBox,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
+    Row {
+        id: "object.cylinder.create",
+        // The cylinder alias: a tagged regular-polygon base swept on Z, labelled by the cylinder
+        // cell's word, so command_list names the shape the cell prints.
+        label: Message::ToolCylinder,
         places: &[Place::Api],
         applies: Applies::Always,
         icon: None,

@@ -108,11 +108,11 @@ pub use node_cmds::{
 };
 pub use object_cmds::{
     ConstructiveStep, ConstructiveTool, OBJECT_BOOLEAN_REMOVE_ID, OBJECT_BOOLEAN_SET_ID, OBJECT_CONSTRUCTIVE_CREATE_ID,
-    OBJECT_CONTOUR_REPLACE_ID, OBJECT_CUBOID_CREATE_ID, OBJECT_EXTRUDE_HEIGHT_SET_ID, OBJECT_MESH_CREATE_ID,
-    OBJECT_PATH_CREATE_ID, OBJECT_PRIMITIVE_CREATE_ID, OBJECT_TOOL_SET_ID, ObjectBooleanRemove, ObjectBooleanSet,
-    ObjectCollapse, ObjectConstructiveCreate, ObjectContourReplace, ObjectCuboidCreate, ObjectExtrudeCreate,
-    ObjectExtrudeHeightSet, ObjectMeshCreate, ObjectPathCreate, ObjectPathExtrude, ObjectPathReplace,
-    ObjectPrimitiveCreate, ObjectPrimitiveReplace, ObjectToolSet, PrimitiveKind,
+    OBJECT_CONTOUR_REPLACE_ID, OBJECT_CUBOID_CREATE_ID, OBJECT_CYLINDER_CREATE_ID, OBJECT_EXTRUDE_HEIGHT_SET_ID,
+    OBJECT_MESH_CREATE_ID, OBJECT_PATH_CREATE_ID, OBJECT_PRIMITIVE_CREATE_ID, OBJECT_TOOL_SET_ID, ObjectBooleanRemove,
+    ObjectBooleanSet, ObjectCollapse, ObjectConstructiveCreate, ObjectContourReplace, ObjectCuboidCreate,
+    ObjectCylinderCreate, ObjectExtrudeCreate, ObjectExtrudeHeightSet, ObjectMeshCreate, ObjectPathCreate,
+    ObjectPathExtrude, ObjectPathReplace, ObjectPrimitiveCreate, ObjectPrimitiveReplace, ObjectToolSet, PrimitiveKind,
 };
 pub use panel_cmds::{
     EdgeRule, PanelBendClear, PanelBendSet, PanelBevelClear, PanelBevelSet, PanelBowClear, PanelBowSet,

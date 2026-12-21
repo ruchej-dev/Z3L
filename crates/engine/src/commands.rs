@@ -388,6 +388,7 @@ static COMMANDS: &[CommandSpec] = &[
     object_cmds::OBJECT_PRIMITIVE_REPLACE,
     object_cmds::OBJECT_EXTRUDE_CREATE,
     object_cmds::OBJECT_CUBOID_CREATE,
+    object_cmds::OBJECT_CYLINDER_CREATE,
     object_cmds::OBJECT_EXTRUDE_HEIGHT_SET,
     object_cmds::OBJECT_CONTOUR_REPLACE,
     object_cmds::OBJECT_PATH_CREATE,
@@ -1122,7 +1123,10 @@ mod tests {
         // Relinking a promoted interior asset moves the scene's instances to the commodity (N45).
         let relink = registry.get("catalogue.relink").expect("catalogue.relink is registered");
         assert_eq!(relink.label().text(Lang::En), "Use the catalogue item");
-        assert_eq!(registry.specs().len(), 141);
+        // V7 adds the parameterised cylinder alias beside the box alias.
+        let cylinder = registry.get("object.cylinder.create").expect("object.cylinder.create is registered");
+        assert_eq!(cylinder.label().text(Lang::En), "Cylinder");
+        assert_eq!(registry.specs().len(), 142);
     }
 
     #[test]

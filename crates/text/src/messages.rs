@@ -206,6 +206,14 @@ messages! {
         "Extrude · drag the arrow or type the height  ·  Enter applies it  ·  Esc drops it",
         "Выдавливание · тяните стрелку или введите высоту  ·  Enter применяет  ·  Esc отменяет"
     ],
+    ConeStepHeight = [
+        "Cone · set the height  ·  Enter or click continues to top radius  ·  Esc cancels",
+        "Конус · задайте высоту  ·  Enter или щелчок переходят к верхнему радиусу  ·  Esc отменяет"
+    ],
+    ConeStepRadius = [
+        "Cone · set the top radius (0 is the apex)  ·  Enter applies it  ·  Esc cancels",
+        "Конус · задайте верхний радиус (0 — вершина)  ·  Enter применяет  ·  Esc отменяет"
+    ],
     VoidSize = ["Niche {}", "Ниша {}"],
     StatusRow = ["{} panels in the row", "В ряду {} панелей"],
     VoidOutside = [
@@ -2336,6 +2344,7 @@ messages! {
     ToolMethods = ["All methods", "Все способы"],
 
     FieldSides = ["Sides", "Стороны"],
+    FieldSegments = ["Segments", "Сегменты"],
     FieldSize = ["Size", "Размер"],
     FieldHeight = ["Height", "Высота"],
     Close = ["Close", "Закрыть"],

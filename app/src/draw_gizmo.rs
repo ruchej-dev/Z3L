@@ -24,7 +24,7 @@
 
 use eframe::egui::{self, Color32, Pos2, Shape, Stroke, Ui};
 use geom::{Contact, DVec2, DVec3};
-use model::{MAX_POLYGON_SIDES, MIN_POLYGON_SIDES, Path, Project, Sight};
+use model::{MAX_POLYGON_SIDES, MIN_POLYGON_SIDES, Path, PrimitiveKind, Project, Sight};
 use scene::Camera;
 use ui::{DrawDraft, DrawTool, Editor, FieldParam, FieldSet, PointState, field_row, guides, theme};
 use units::Length;
@@ -485,7 +485,7 @@ impl DrawGizmo {
 
     /// Paints the plane guide, the placed chain, the preview, the points, the snap marker and the
     /// two guides of the point being placed.
-    pub(crate) fn paint(&self, ui: &Ui, rect: egui::Rect, camera: Camera, draft: &DrawDraft) {
+    pub(crate) fn paint(&self, ui: &Ui, rect: egui::Rect, camera: Camera, draft: &DrawDraft, cone_height: Length) {
         let plane = self.plane(camera);
         let painter = ui.painter().with_clip_rect(rect);
 
@@ -511,13 +511,18 @@ impl DrawGizmo {
             if let Some(path) = self.preview() {
                 paint_path(&painter, camera, rect, plane, path, Stroke::new(1.5, PREVIEW_COLOR));
             }
-            // A sphere is not a figure in the document yet, so the ball it will become stands on the
-            // plane as a phantom: the equator is the preview and two meridians make it read as a
-            // ball rather than as a circle (ADR 0139).
-            if draft.tool().primitive_kind().is_some()
+            // A primitive is not in the document yet, so what it will become stands on the plane as
+            // a phantom: the sphere gets two great-circle meridians (ADR 0139), while a cone gets its
+            // own generators to an apex at the ribbon's height so it never reads as a ball (ADR 0141).
+            if let Some(kind) = draft.tool().primitive_kind()
                 && let Some(path) = self.preview()
             {
-                paint_phantom(&painter, camera, rect, plane, path);
+                match kind {
+                    PrimitiveKind::Sphere => paint_phantom(&painter, camera, rect, plane, path),
+                    PrimitiveKind::Cone => {
+                        paint_cone_phantom(&painter, camera, rect, plane, path, cone_height);
+                    }
+                }
             }
             for point in draft.points() {
                 paint_point(&painter, camera, rect, plane, *point, DRAFT_COLOR, POINT_RADIUS);
@@ -794,6 +799,50 @@ fn phantom_rings(plane: WorkPlane, centre: DVec2, radius: f64) -> [Vec<DVec3>; 2
     rings
 }
 
+/// How many generator lines a cone phantom draws from its base rim to its apex.
+const CONE_PHANTOM_GENERATORS: usize = 12;
+
+/// Paints the cone phantom: straight generators from the base rim up to the apex.
+fn paint_cone_phantom(
+    painter: &egui::Painter,
+    camera: Camera,
+    rect: egui::Rect,
+    plane: WorkPlane,
+    path: &Path,
+    height: Length,
+) {
+    let Some((centre, radius)) = path.circle_center_radius() else {
+        return;
+    };
+    let radius = radius.millimetres_f64();
+    let height = height.millimetres_f64();
+    if !radius.is_finite() || radius <= 0.0 || !height.is_finite() || height <= 0.0 {
+        return;
+    }
+    for [rim, apex] in cone_phantom_segments(plane, plane_point(centre), radius, height) {
+        let (Some(start), Some(end)) = (screen_point(camera, rect, rim), screen_point(camera, rect, apex)) else {
+            continue;
+        };
+        painter.add(Shape::line_segment([start, end], Stroke::new(1.2, PHANTOM_COLOR)));
+    }
+}
+
+/// The straight generators of the cone phantom, in world millimetres.
+///
+/// Each line starts on the drawn base circle and ends at the one apex `height` above the base
+/// centre along the plane normal, so the wireframe is a cone and never a sphere.
+fn cone_phantom_segments(plane: WorkPlane, centre: DVec2, radius: f64, height: f64) -> Vec<[DVec3; 2]> {
+    let apex = plane.world(centre) + plane.normal() * height;
+    (0..CONE_PHANTOM_GENERATORS)
+        .map(|index| {
+            let angle = core::f64::consts::TAU * index as f64 / CONE_PHANTOM_GENERATORS as f64;
+            let (sin, cos) = angle.sin_cos();
+            let rim = plane.world(centre + DVec2::new(cos, sin) * radius);
+            [rim, apex]
+        })
+        .collect()
+}
+
 /// Paints one path as a screen-space polyline through its sampled points.
 fn paint_path(
     painter: &egui::Painter,
@@ -1036,6 +1085,63 @@ mod tests {
             }
         }
         assert!(lifted, "the meridians leave the plane, so the phantom is a ball and not a circle");
+    }
+
+    #[test]
+    fn the_cone_phantom_is_generator_lines_to_an_apex_not_a_sphere() {
+        // A cone's phantom has an apex at the height above the base centre and straight generator
+        // lines from the drawn rim, with no great-circle meridians that would make it read as a ball.
+        let plane = WorkPlane::WORLD_XY;
+        let centre = DVec2::new(100.0, 50.0);
+        let radius = 40.0;
+        let height = 150.0;
+        let base = plane.world(centre);
+        let apex = base + plane.normal() * height;
+        let segments = cone_phantom_segments(plane, centre, radius, height);
+        assert_eq!(segments.len(), CONE_PHANTOM_GENERATORS, "one generator per sampled rim point");
+        for [rim, end] in segments {
+            assert!(((rim - base).length() - radius).abs() < 1e-9, "the generator starts on the base circle");
+            assert!((rim - base).z.abs() < 1e-9, "the rim lies on the base plane");
+            assert!((end - apex).length() < 1e-9, "every generator ends at the one apex");
+        }
+
+        // Painted through the real branch for a cone draft, only straight phantom segments appear,
+        // never the closed polyline rings of the sphere phantom.
+        let path = Path::circle([Length::ZERO, Length::ZERO], millimetres(40)).expect("circle");
+        let mut gizmo = DrawGizmo::new();
+        gizmo.plane = Some(WorkPlane::WORLD_XY);
+        gizmo.preview = Some(path);
+        gizmo.hover = Some(SnapOutcome {
+            point: [Length::ZERO, Length::ZERO],
+            kind: None,
+            locked: false,
+            screen: VIEWPORT.center(),
+        });
+        let draft = DrawDraft::new(DrawTool::Cone);
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(egui::RawInput { screen_rect: Some(VIEWPORT), ..Default::default() }, |ui| {
+            gizmo.paint(ui, VIEWPORT, Camera::default(), &draft, millimetres(150));
+        });
+        let mut generators = 0;
+        let mut polylines = 0;
+        fn count(shape: &Shape, generators: &mut usize, polylines: &mut usize) {
+            match shape {
+                Shape::LineSegment { stroke, .. } if stroke.color == PHANTOM_COLOR => *generators += 1,
+                Shape::Path(_) => *polylines += 1,
+                Shape::Vec(items) => {
+                    for item in items {
+                        count(item, generators, polylines);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &output.shapes {
+            count(&clipped.shape, &mut generators, &mut polylines);
+        }
+        output.drop_without_applying_deltas();
+        assert_eq!(generators, CONE_PHANTOM_GENERATORS, "the cone paints its generators");
+        assert_eq!(polylines, 1, "only the base preview polyline is drawn; no sphere meridian rings");
     }
 
     #[test]

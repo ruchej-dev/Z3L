@@ -3814,6 +3814,22 @@ impl Document {
         }
     }
 
+    /// Enter or the ✓ of a pull: a cone's first step advances to its top-radius step, and every
+    /// other pull (or a cone already on its top radius) commits once (ADR 0141).
+    fn advance_or_finish_extrude(
+        &mut self,
+        object: Id,
+        height: Length,
+        top: Option<Length>,
+        lang: text::Lang,
+    ) -> Result<(), String> {
+        if self.extrude_gizmo.advance_cone_step() {
+            self.preview_extrude(object, height, top)
+        } else {
+            self.finish_extrude(object, height, top, lang)
+        }
+    }
+
     /// Shows the pull's height as a session preview, without writing the document.
     ///
     /// The preview is the body itself at that height, evaluated from the same parameters the ✓
@@ -5256,7 +5272,13 @@ impl Document {
         // a click; the flag is cleared by the read so the field never holds the focus against the
         // next press. A frame's pull does not: its height is what the hand pulls, and a focused field
         // owns the number instead of the pointer (`update_box`, ADR 0119).
-        let focus = self.extrude_gizmo.take_focus().then_some(ToolParam::Height);
+        let focus = self.extrude_gizmo.take_focus().then(|| {
+            if self.extrude_gizmo.cone_step() == Some(crate::extrude_gizmo::ConeStep::TopRadius) {
+                ToolParam::TopRadius
+            } else {
+                ToolParam::Height
+            }
+        });
         let (reported, rect) = tool_card::show(ui, viewport, anchor, &mut view, focus, opacity);
         // A press on the card is chrome, exactly like a press on a panel: the card floats over the
         // scene, so its rectangle is handed to the viewport's own hit test next frame.
@@ -5291,16 +5313,21 @@ impl Document {
             // is the pull's own: `H`, no unit, no button pair, Enter and Escape the commit and the
             // cancel — one plate for the frame and the solid it is drawn with (N19, U104).
             let range = box_gizmo::MIN_SIDE_MM as f64..=maximum;
-            return Some(ToolView::pull(draft.height().millimetres_f64(), None, range, 3));
+            return Some(ToolView::pull(draft.height().millimetres_f64(), range, 3));
         }
         self.extrude_gizmo.object()?;
         let height = self.extrude_gizmo.height()?;
-        let top = self.extrude_gizmo.top();
         let maximum = (model::MAX_CONTOUR_COORDINATE.micrometres() / 1_000) as f64;
+        // A cone walks one number at a time: H for the height, then R for the top radius, with zero
+        // reaching the sharp apex as the bottom of R's range (ADR 0141). Every other pull draws H.
+        if self.extrude_gizmo.cone_step() == Some(crate::extrude_gizmo::ConeStep::TopRadius) {
+            let top = self.extrude_gizmo.top().unwrap_or(Length::ZERO);
+            return Some(ToolView::lettered(ToolParam::TopRadius, "R", top.millimetres_f64(), 0.0..=maximum, 3));
+        }
         let range = crate::extrude_gizmo::MIN_HEIGHT_MM..=maximum;
         // A pull's card is a number, not a dialog: `H` names it, no unit repeats it and the gesture's
         // own Enter and Escape commit and cancel, so the field is the only control it draws (U104).
-        Some(ToolView::pull(height.millimetres_f64(), top.map(Length::millimetres_f64), range, 3))
+        Some(ToolView::pull(height.millimetres_f64(), range, 3))
     }
 
     /// The view the card at the pointer draws: a tool's numbers, or a draft's or a contour edit's own
@@ -5835,7 +5862,7 @@ impl Document {
                     }
                 } else if let (Some(object), Some(height), top) =
                     (self.extrude_gizmo.object(), self.extrude_gizmo.height(), self.extrude_gizmo.top())
-                    && let Err(error) = self.finish_extrude(object, height, top, ui::language(ctx))
+                    && let Err(error) = self.advance_or_finish_extrude(object, height, top, ui::language(ctx))
                 {
                     self.last_error = Some(error);
                 }
@@ -7198,7 +7225,7 @@ impl Document {
             }
         } else if self.editor.drawing().is_some() {
             if let Some(draft) = self.editor.drawing() {
-                self.draw_gizmo.paint(ui, rect, self.scene.camera, draft);
+                self.draw_gizmo.paint(ui, rect, self.scene.camera, draft, self.editor.extrude_height());
             }
             // The plates are drawn whatever the pointer rests on, so the numbers stay beside the
             // point they belong to and a typed value costs no second move of the hand (ADR 0126).
@@ -8128,7 +8155,7 @@ impl Document {
                 && !ui.ctx().text_edit_focused()
                 && let (Some(object), Some(height), top) =
                     (self.extrude_gizmo.object(), self.extrude_gizmo.height(), self.extrude_gizmo.top())
-                && let Err(error) = self.finish_extrude(object, height, top, ui::language(ui.ctx()))
+                && let Err(error) = self.advance_or_finish_extrude(object, height, top, ui::language(ui.ctx()))
             {
                 self.last_error = Some(error);
             }

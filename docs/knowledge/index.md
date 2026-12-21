@@ -78,6 +78,7 @@ a domain section or a skill, and `cargo xtask kb <words>` to search it.
 | `command:object.constructive.create` | command | Create solid body / Создать тело — object.constructive.create | `crates/engine/src/object_cmds.rs` |
 | `command:object.contour.replace` | command | Replace contour / Заменить контур — object.contour.replace | `crates/engine/src/object_cmds.rs` |
 | `command:object.cuboid.create` | command | Box / Блок — object.cuboid.create | `crates/engine/src/object_cmds.rs` |
+| `command:object.cylinder.create` | command | Cylinder / Цилиндр — object.cylinder.create | `crates/engine/src/object_cmds.rs` |
 | `command:object.extrude.create` | command | Create extrusion / Создать выдавливание — object.extrude.create | `crates/engine/src/object_cmds.rs` |
 | `command:object.extrude.height.set` | command | Set extrusion height / Задать высоту выдавливания — object.extrude.height.set | `crates/engine/src/object_cmds.rs` |
 | `command:object.loft.create` | command | Create loft / Создать по сечениям — object.loft.create | `crates/engine/src/loft_cmds.rs` |

@@ -690,6 +690,63 @@ fn the_array_card_is_painted_offscreen_in_both_themes() {
     }
 }
 
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/primitive-alias-card-{dark,light}.png"]
+fn the_cylinder_alias_card_is_painted_offscreen_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let catalogue = catalog::default_catalogue().expect("the starter catalogue");
+    for variant in VARIANTS {
+        let name = if variant == ThemeChoice::Dark { "dark" } else { "light" };
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("primitive-alias-card-workspace-{name}.json"));
+        let mut session = engine::Session::with_directory(testkit::sample_project(), catalogue.clone());
+        let root = session.project().root().id();
+        let params = serde_json::to_value(engine::ObjectCylinderCreate {
+            parent: root,
+            name: "White melamine cylinder 18 mm".to_owned(),
+            radius: testkit::millimetres(125),
+            height: testkit::millimetres(600),
+            segments: 48,
+            placement: model::Placement::IDENTITY,
+        })
+        .expect("params");
+        let cylinder = session
+            .dispatch(engine::OBJECT_CYLINDER_CREATE_ID, &params)
+            .expect("the cylinder is created")
+            .created_id()
+            .expect("an id");
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        settings.panels.inspector = PanelState { visible: true, expanded: true };
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        app.tabs.active_mut().editor.select_nodes(vec![cylinder]);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the alias card paints");
+        let path = directory.join(format!("primitive-alias-card-{name}.png"));
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the cylinder alias card is in {}", path.display());
+    }
+}
+
 /// Draws one frame and uploads its texture deltas, returning the egui output for its accessibility
 /// tree (the shot helpers above paint a frame and drop it).
 fn frame_output(
@@ -1625,7 +1682,7 @@ fn the_model_ribbon_shows_the_profile_cell() {
 /// cannot: whether the cone cell's glyph reads beside the box, cylinder and sphere in the *Model*
 /// row, and whether two lettered fields fit one plate at the hand.
 #[test]
-#[ignore = "needs a GPU adapter; writes target/ui-shots/cone-pull.png"]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/cone-pull-{dark,light}.png"]
 fn the_cone_pull_is_painted_offscreen() {
     let render_state = match render_state() {
         Ok(render_state) => render_state,
@@ -1634,51 +1691,60 @@ fn the_cone_pull_is_painted_offscreen() {
             return;
         }
     };
-    let ctx = egui::Context::default();
-    let workspace = testkit::scratch_dir("ui-shots").join("cone-workspace.json");
-    let session = engine::Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
-    let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, Settings::default(), session)
-        .expect("the application builds");
-    // The picture must show the Model tab the cone cell lives on, not the tab a fresh workspace opens.
-    if let Some(tab) = ui::toolbars::spec::tab("model") {
-        app.tabs.active_mut().editor.set_ribbon_tab(tab);
-    }
-    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
-    let _ = settle(&mut app, &ctx, &render_state, screen);
-
-    // A base circle drawn by its centre and a rim point, which the cell commits as a sharp cone at
-    // the ribbon's height and hands to the pull.
-    let mm = testkit::millimetres;
-    let object = {
-        let document = app.tabs.active_mut();
-        document.editor.start_primitive_drawing(ui::DrawTool::Cone).expect("the cone cell draws a base round");
-        for point in [[0, 0], [250, 0]] {
-            document.editor.drawing_point([mm(point[0]), mm(point[1])]).expect("a point of the base circle");
-        }
-        document.commit_drawing(text::Lang::En).expect("the cone's base commits");
-        document.editor.selected_node().expect("the new cone is selected")
-    };
-    let pointer = screen.center();
-    for _ in 0..2 {
-        let _ = run_frame(&mut app, &ctx, &render_state, screen, vec![egui::Event::PointerMoved(pointer)]);
-    }
-    {
-        let document = app.tabs.active_mut();
-        document.preview_extrude(object, mm(400), Some(mm(90))).expect("the pulled cone previews");
-        assert!(document.tool_card_is_up(), "the pull draws its card");
-    }
-    let jobs = run_frame(&mut app, &ctx, &render_state, screen, vec![egui::Event::PointerMoved(pointer)]);
-    let pixels_per_point = ctx.pixels_per_point();
-    let size =
-        [(WINDOW.x * pixels_per_point).round().max(1.0) as u32, (WINDOW.y * pixels_per_point).round().max(1.0) as u32];
-    let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the frame paints");
     let directory = testkit::ui_shots_dir().expect("the shots directory is created");
-    let path = directory.join("cone-pull.png");
-    testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
-    app.tabs.active_mut().release_target();
-    let picture = Picture { width: size[0], height: size[1], rgba };
-    assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
-    println!("the cone's pull is in {}", path.display());
+    for variant in VARIANTS {
+        let name = if variant == ThemeChoice::Dark { "dark" } else { "light" };
+        let ctx = egui::Context::default();
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("cone-workspace-{name}.json"));
+        let session = engine::Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        // The picture must show the Model tab the cone cell lives on, not the tab a fresh workspace opens.
+        if let Some(tab) = ui::toolbars::spec::tab("model") {
+            app.tabs.active_mut().editor.set_ribbon_tab(tab);
+        }
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+
+        // A base circle drawn by its centre and a rim point, which the cell commits as a sharp cone at
+        // the ribbon's height and hands to the pull.
+        let mm = testkit::millimetres;
+        let object = {
+            let document = app.tabs.active_mut();
+            document.editor.start_primitive_drawing(ui::DrawTool::Cone).expect("the cone cell draws a base round");
+            for point in [[0, 0], [250, 0]] {
+                document.editor.drawing_point([mm(point[0]), mm(point[1])]).expect("a point of the base circle");
+            }
+            document.commit_drawing(text::Lang::En).expect("the cone's base commits");
+            document.editor.selected_node().expect("the new cone is selected")
+        };
+        let pointer = screen.center();
+        for _ in 0..2 {
+            let _ = run_frame(&mut app, &ctx, &render_state, screen, vec![egui::Event::PointerMoved(pointer)]);
+        }
+        {
+            let document = app.tabs.active_mut();
+            document.preview_extrude(object, mm(400), Some(units::Length::ZERO)).expect("the height step previews");
+            assert!(document.extrude_gizmo.advance_cone_step(), "the shot shows the second step");
+            document.preview_extrude(object, mm(400), Some(mm(90))).expect("the pulled cone previews");
+            assert!(document.tool_card_is_up(), "the pull draws its card");
+        }
+        let jobs = run_frame(&mut app, &ctx, &render_state, screen, vec![egui::Event::PointerMoved(pointer)]);
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the frame paints");
+        let path = directory.join(format!("cone-pull-{name}.png"));
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the cone's pull is in {}", path.display());
+    }
 }
 
 /// Draws a selected product frame with its fourteen grips into one picture.

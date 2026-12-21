@@ -4084,8 +4084,8 @@ fn draw_cone(harness: &mut Harness, tool: DrawTool) -> Id {
 #[test]
 fn a_cone_is_drawn_by_its_base_circle_and_finished_by_its_pull() {
     // The cone cell carries the sketch's circle methods for the round it stands on; the commit stores
-    // the shape sharp at the ribbon's height inside the pull's edit scope, and the ✓ writes the height
-    // and the taper as one entry (ADR 0141).
+    // the shape sharp at the ribbon's height inside the pull's edit scope. The pull walks height
+    // first, then top radius, and the second step's Enter writes both numbers in one undo entry.
     for (tool, base, centre) in [
         (DrawTool::Cone, 250.0, [0.0, 0.0]),
         (DrawTool::ConeDiameter, 250.0, [0.0, 0.0]),
@@ -4109,7 +4109,7 @@ fn a_cone_is_drawn_by_its_base_circle_and_finished_by_its_pull() {
             };
             let measured = cone.base_radius().millimetres_f64();
             assert!((measured - base).abs() < 0.001, "{tool:?}: the base radius is {base}, got {measured}");
-            assert!(cone.is_sharp(), "{tool:?}: a fresh cone ends in the apex the card may taper");
+            assert!(cone.is_sharp(), "{tool:?}: a fresh cone ends in the apex the pull may taper");
             assert_eq!(cone.height(), document.editor.extrude_height(), "{tool:?}: the ribbon's height");
             let world = project.world_placement(object).expect("{tool:?}: a world placement");
             assert!(
@@ -4118,59 +4118,164 @@ fn a_cone_is_drawn_by_its_base_circle_and_finished_by_its_pull() {
                 world.translation()
             );
         }
-        // The pull is already open on the node it created, and its two numbers are the card's.
-        let document = harness.app.tabs.active_mut();
-        assert!(document.extrude_gizmo.is_active(), "{tool:?}: the pull is open");
-        assert_eq!(document.extrude_gizmo.object(), Some(object));
-        assert_eq!(document.extrude_gizmo.top(), Some(Length::ZERO), "{tool:?}: the taper starts at the apex");
-        let view = document.tool_view(Lang::En).expect("{tool:?}: the pull draws a card");
-        assert_eq!(view.rows.len(), 2, "{tool:?}: the height and the top radius");
-        // Dragging previews the solid without writing it.
-        let revision = document.session.project().revision();
-        document.preview_extrude(object, mesh(300), Some(mesh(40))).expect("{tool:?}: the preview builds");
-        assert_eq!(document.session.project().revision(), revision, "{tool:?}: a preview writes nothing");
-        let preview = document.session.preview().geometry(object).expect("{tool:?}: a previewed solid");
-        let model::Geometry::Primitive(body) = preview else {
-            panic!("a cone body");
-        };
-        let model::PrimitiveShape::Cone(previewed) = body.base() else {
-            panic!("{tool:?}: the preview is a cone");
-        };
-        assert_eq!(previewed.height(), mesh(300));
-        assert_eq!(previewed.top_radius(), mesh(40));
-        // The ✓ writes both numbers into the scope the base opened: one undo takes the whole shape.
-        document.finish_extrude(object, mesh(300), Some(mesh(40)), Lang::En).expect("{tool:?}: the check stores");
-        let project = document.session.project();
-        let stored = project.object_primitive(object).expect("{tool:?}: still a cone");
-        let model::PrimitiveShape::Cone(cone) = stored.base() else {
-            panic!("{tool:?}: the shape is a cone");
-        };
-        assert_eq!(cone.height(), mesh(300), "{tool:?}: the pulled height");
-        assert_eq!(cone.top_radius(), mesh(40), "{tool:?}: the typed top radius");
-        assert!(!document.extrude_gizmo.is_active(), "{tool:?}: the pull closes on the check");
-        document.session.undo().expect("undo the drawn cone");
+        // Step 1 is height: one lettered H field, the live preview sharp at the ribbon height.
+        let ctx = harness.context();
+        {
+            let document = harness.app.tabs.active_mut();
+            assert!(document.extrude_gizmo.is_active(), "{tool:?}: the pull is open");
+            assert_eq!(document.extrude_gizmo.object(), Some(object));
+            assert_eq!(
+                document.extrude_gizmo.cone_step(),
+                Some(crate::extrude_gizmo::ConeStep::Height),
+                "{tool:?}: the cone starts on the height step"
+            );
+            assert_eq!(document.extrude_gizmo.top(), Some(Length::ZERO), "{tool:?}: the taper starts at the apex");
+            assert_eq!(document.extrude_gizmo.hint(), Some(Message::ConeStepHeight));
+            let view = document.tool_view(Lang::En).expect("{tool:?}: the pull draws a card");
+            assert_eq!(view.rows.len(), 1, "{tool:?}: only one active plate at a time");
+            assert_eq!(view.rows[0].param, ui::ToolParam::Height, "{tool:?}: the active step is H");
+        }
+        let revision = harness.revision();
+        {
+            let document = harness.app.tabs.active_mut();
+            document.preview_extrude(object, mesh(300), Some(Length::ZERO)).expect("{tool:?}: the preview builds");
+            assert_eq!(document.session.project().revision(), revision, "{tool:?}: a height preview writes nothing");
+            let preview = document.session.preview().geometry(object).expect("{tool:?}: a previewed solid");
+            let model::Geometry::Primitive(body) = preview else { panic!("a cone body") };
+            let model::PrimitiveShape::Cone(previewed) = body.base() else { panic!("a cone") };
+            assert_eq!(previewed.height(), mesh(300), "{tool:?}: the height step previews its height");
+            assert_eq!(previewed.top_radius(), mesh(0), "{tool:?}: still sharp while only the height is chosen");
+        }
+        // Typing 300 in H and pressing Enter advances to R without committing the node yet.
+        {
+            let document = harness.app.tabs.active_mut();
+            document.apply_tool_outcome(
+                &ctx,
+                ui::ToolOutcome {
+                    edits: vec![ui::ToolEdit { param: ui::ToolParam::Height, value: 300.0, scope: None }],
+                    action: Some(ui::ToolAction::Apply),
+                    ..ui::ToolOutcome::default()
+                },
+            );
+        }
+        {
+            let document = harness.app.tabs.active();
+            assert_eq!(
+                document.extrude_gizmo.cone_step(),
+                Some(crate::extrude_gizmo::ConeStep::TopRadius),
+                "{tool:?}: Enter on H advances to the top radius"
+            );
+            assert_eq!(document.extrude_gizmo.height(), Some(mesh(300)));
+            assert_eq!(document.extrude_gizmo.top(), Some(Length::ZERO));
+            assert_eq!(
+                document.session.project().revision().get(),
+                revision.get(),
+                "{tool:?}: advancing writes nothing"
+            );
+            assert_eq!(document.extrude_gizmo.hint(), Some(Message::ConeStepRadius));
+            let view = document.tool_view(Lang::En).expect("{tool:?}: the top-radius plate draws");
+            assert_eq!(view.rows.len(), 1, "{tool:?}: the R plate replaces H in place");
+            assert_eq!(view.rows[0].param, ui::ToolParam::TopRadius, "{tool:?}: the active step is R");
+            assert_eq!(*view.rows[0].range.start(), 0.0, "{tool:?}: R reaches zero for the apex");
+            let stored = document.session.project().object_primitive(object).expect("still stored");
+            let model::PrimitiveShape::Cone(stored) = stored.base() else { panic!("a cone") };
+            assert_eq!(stored.height(), document.editor.extrude_height(), "{tool:?}: the document waits for R");
+            let preview = document.session.preview().geometry(object).expect("{tool:?}: the live preview");
+            let model::Geometry::Primitive(body) = preview else { panic!("a cone body") };
+            let model::PrimitiveShape::Cone(previewed) = body.base() else { panic!("a cone") };
+            assert_eq!(previewed.height(), mesh(300), "{tool:?}: the chosen height stays in the preview");
+            assert_eq!(previewed.top_radius(), mesh(0), "{tool:?}: a sharp cone until R changes");
+        }
+        // Typing 40 in R and pressing Enter commits height and top radius in the one create scope.
+        {
+            let document = harness.app.tabs.active_mut();
+            document.apply_tool_outcome(
+                &ctx,
+                ui::ToolOutcome {
+                    edits: vec![ui::ToolEdit { param: ui::ToolParam::TopRadius, value: 40.0, scope: None }],
+                    action: Some(ui::ToolAction::Apply),
+                    ..ui::ToolOutcome::default()
+                },
+            );
+        }
+        {
+            let document = harness.app.tabs.active();
+            let stored = document.session.project().object_primitive(object).expect("{tool:?}: still a cone");
+            let model::PrimitiveShape::Cone(cone) = stored.base() else { panic!("a cone") };
+            assert_eq!(cone.height(), mesh(300), "{tool:?}: the height typed in step 1");
+            assert_eq!(cone.top_radius(), mesh(40), "{tool:?}: the top radius typed in step 2");
+            assert!(!document.extrude_gizmo.is_active(), "{tool:?}: the second Enter closes the pull");
+            assert_eq!(
+                document.session.project().revision().get(),
+                before.get() + 2,
+                "{tool:?}: base create then one replace"
+            );
+        }
+        harness.app.tabs.active_mut().session.undo().expect("undo the drawn cone");
         assert!(
-            document.session.project().object(object).is_none(),
+            harness.app.tabs.active().session.project().object(object).is_none(),
             "{tool:?}: one undo takes the base circle and the taper"
         );
     }
 }
 
 #[test]
-fn a_cancelled_cone_pull_leaves_no_cone() {
-    // The base circle wrote the node inside the pull's scope, so Escape rolls that scope back: no
-    // node, no undo entry (ADR 0141).
+fn the_cone_pull_takes_typed_height_then_top_radius_with_enter() {
+    // The pull takes the keyboard on H, Enter on the field advances to R, and Enter on R commits the
+    // whole cone in the base's one edit scope (ADR 0141 amended, V7).
     let mut harness =
-        Harness::with_session("cone-cancelled", crate::scene_build::empty_session().expect("an empty session"));
+        Harness::with_session("cone-typed", crate::scene_build::empty_session().expect("an empty session"));
     harness.settle();
     let object = draw_cone(&mut harness, DrawTool::Cone);
-    let document = harness.app.tabs.active_mut();
-    document.preview_extrude(object, mesh(500), Some(mesh(20))).expect("a preview");
-    document.cancel_extrude();
-    assert!(document.session.project().object(object).is_none(), "the cancelled cone is gone");
-    assert!(!document.extrude_gizmo.is_active(), "and the pull is closed");
-    assert_eq!(document.editor.selected_node(), None, "nothing is left to name");
-    assert!(!document.session.can_undo(), "the base circle it wrote is not an entry to undo");
+    harness.settle();
+    type_text(&mut harness, "300");
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    {
+        let document = harness.app.tabs.active();
+        assert_eq!(
+            document.extrude_gizmo.cone_step(),
+            Some(crate::extrude_gizmo::ConeStep::TopRadius),
+            "typing H and pressing Enter advances to R"
+        );
+        assert_eq!(document.extrude_gizmo.height(), Some(mesh(300)), "H kept the typed height");
+        assert_eq!(document.extrude_gizmo.top(), Some(Length::ZERO), "R starts sharp");
+    }
+    harness.settle();
+    type_text(&mut harness, "40");
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    {
+        let document = harness.app.tabs.active();
+        let stored = document.session.project().object_primitive(object).expect("the cone is stored");
+        let model::PrimitiveShape::Cone(cone) = stored.base() else { panic!("a cone") };
+        assert_eq!(cone.height(), mesh(300), "the typed height is committed with the cone");
+        assert_eq!(cone.top_radius(), mesh(40), "the typed top radius is committed");
+        assert!(!document.extrude_gizmo.is_active(), "the second Enter closes the pull");
+    }
+    harness.app.tabs.active_mut().session.undo().expect("one undo takes the cone");
+    assert!(harness.app.tabs.active().session.project().object(object).is_none());
+}
+
+#[test]
+fn a_cancelled_cone_pull_leaves_no_cone() {
+    // The base circle wrote the node inside the pull's scope, so Escape rolls that scope back from
+    // either step: no node, no undo entry (ADR 0141).
+    for top_step in [false, true] {
+        let mut harness =
+            Harness::with_session("cone-cancelled", crate::scene_build::empty_session().expect("an empty session"));
+        harness.settle();
+        let object = draw_cone(&mut harness, DrawTool::Cone);
+        let document = harness.app.tabs.active_mut();
+        if top_step {
+            assert!(document.extrude_gizmo.advance_cone_step(), "the height step advances to R");
+        }
+        let top = if top_step { mesh(20) } else { mesh(0) };
+        document.preview_extrude(object, mesh(500), Some(top)).expect("a preview");
+        document.cancel_extrude();
+        assert!(document.session.project().object(object).is_none(), "the cancelled cone is gone");
+        assert!(!document.extrude_gizmo.is_active(), "and the pull is closed");
+        assert_eq!(document.editor.selected_node(), None, "nothing is left to name");
+        assert!(!document.session.can_undo(), "the base circle it wrote is not an entry to undo");
+    }
 }
 
 #[test]
